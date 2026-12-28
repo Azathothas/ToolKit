@@ -186,8 +186,11 @@ class FakeAsb:
         start = int(cursor or 0)
         page = values[start : start + limit]
         nxt = start + limit
-        # The service leaves an empty list out. Measured with a new thread: {"data": {}}.
-        return {"data": {"values": page} if page else {}, **({"nextCursor": str(nxt)} if nxt < len(values) else {})}
+        more = {"nextCursor": str(nxt)} if nxt < len(values) else {}
+        if not values and self.meta.get(tid, {}).get("originator") == "Codex Desktop":
+            # Measured with a new thread of the service: it leaves the empty list out. A real fork has turns.
+            return {"data": {}}
+        return {"data": {"values": page}, **more}
 
     def list_threads(self, *, limit=50, cursor=None, originators=None) -> dict[str, Any]:
         self.asb_list_threads_calls.append({"originators": list(originators or [])})
