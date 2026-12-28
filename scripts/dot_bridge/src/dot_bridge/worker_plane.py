@@ -1054,6 +1054,9 @@ class TurnHandle:
         """The service sent output of this turn, and something after this moment of the monotonic clock."""
         return self._driver.first_output_ms is not None and self._driver._last_event_at >= moment
 
+    def when_over(self, then: Callable[[], None]) -> None:
+        self._driver.when_over(then)
+
     def events(self, *, timeout: float | None = None) -> Iterator[TurnEvent]:
         for event in self._driver.events(timeout=timeout):
             if event.kind == "subAgentActivity" and self.session.subagents.get("policy") == "client":

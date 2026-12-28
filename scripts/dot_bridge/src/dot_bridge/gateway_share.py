@@ -1,15 +1,22 @@
 # SPDX-License-Identifier: 0BSD
 """Profile-local conversation limits shared by the command and serving processes."""
 
+import logging
 import math
 import re
+import secrets
 import sqlite3
+import threading
 import time
-from time import monotonic
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timezone
+from time import monotonic
+
+from filelock import FileLock, Timeout
 
 from .errors import BridgeError, ValidationError
+
+log = logging.getLogger("dot_bridge.gateway_share")
 
 ACTIVE = 180
 RETURN = 900
@@ -69,6 +76,9 @@ class ShareLimit(BridgeError):
 class Shares:
     def __init__(self, home):
         self.home = home
+        self._guard = threading.Lock()
+        self._lease = None  # The locked file that says to every other gateway: this process lives.
+        self._over = {}  # Turns that ended while the file could not be written.
 
     @property
     def path(self):
@@ -103,9 +113,84 @@ class Shares:
                     "CREATE TABLE IF NOT EXISTS queue (kind TEXT, name TEXT, conversation TEXT, since REAL, beat REAL, "
                     "PRIMARY KEY(kind,name,conversation))"
                 )
+                # A turn that runs on Codex credits, and the gateway that serves it.
+                db.execute("CREATE TABLE IF NOT EXISTS running (run TEXT PRIMARY KEY, conversation TEXT, holder TEXT)")
                 yield db
         except (OSError, sqlite3.Error) as exc:
             raise BridgeError("Cannot read or update gateway conversation shares.") from exc
+
+    def _holder(self):
+        """The name of this process in the table. Its file stays locked until the process ends, in any way."""
+        with self._guard:
+            if self._lease is None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                name = "gateway-run-" + secrets.token_hex(8)
+                lease = FileLock(str(self.path.parent / (name + ".lock")), thread_local=False)
+                try:
+                    lease.acquire(timeout=5)
+                except (OSError, Timeout) as exc:
+                    raise BridgeError("Cannot read or update gateway conversation shares.") from exc
+                self._lease = name, lease
+            return self._lease[0]
+
+    def _lives(self, holder):
+        if self._lease and holder == self._lease[0]:
+            return True
+        file = self.path.parent / (holder + ".lock")
+        if not file.exists():
+            return False
+        try:
+            with FileLock(str(file), timeout=0):
+                pass
+        except (OSError, Timeout):
+            return True
+        with suppress(OSError):
+            file.unlink(missing_ok=True)
+        return False
+
+    def close(self):
+        """The turns of this process are over. Another gateway sees at once that it is gone."""
+        with self._guard:
+            lease, self._lease = self._lease, None
+        if lease:
+            lease[1].release()
+            with suppress(OSError):
+                (self.path.parent / (lease[0] + ".lock")).unlink(missing_ok=True)
+
+    def _refresh(self, db, now):
+        """A place lasts as long as its turn runs, whatever the clock does. All other times count from now at the latest."""
+        for run, rest in list(self._over.items()):
+            self._end(db, run, rest, now)
+        db.execute(
+            "UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation IN (SELECT conversation FROM running)",
+            (now, *CODEX),
+        )
+        for (holder,) in db.execute("SELECT DISTINCT holder FROM running").fetchall():
+            if not self._lives(holder):
+                # Nobody reads its turns now. Their clients have the usual time to come back.
+                db.execute("DELETE FROM running WHERE holder=?", (holder,))
+        db.execute("UPDATE visits SET seen=? WHERE seen>?", (now, now))
+
+    @staticmethod
+    def _end(db, run, rest, now):
+        row = db.execute("SELECT conversation FROM running WHERE run=?", (run,)).fetchone()
+        if not row:
+            return
+        db.execute("DELETE FROM running WHERE run=?", (run,))
+        if not db.execute("SELECT 1 FROM running WHERE conversation=?", row).fetchone():
+            seen = now - RETURN + REST if rest else now
+            db.execute("UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation=?", (seen, *CODEX, *row))
+
+    def end(self, run, rest):
+        """This turn is over. `rest`: it has answered, so its place is free a minute later without a next message."""
+        self._over[run] = rest
+        try:
+            with self.transaction() as db:
+                self._end(db, run, rest, time.time())
+        except BridgeError:
+            log.warning("the end of a turn is not written yet; the next request writes it")
+            return
+        self._over.pop(run, None)
 
     def set(self, kind, name, maximum, until):
         if type(maximum) is not int or not 0 <= maximum < 2**63:
@@ -135,18 +220,28 @@ class Shares:
         return ShareLimit(kind, name, 0, row[0], row[0] or now + 60, now) if row else None
 
     def wait(self, subjects, conversation, since):
-        """This conversation waits for a place at one of these. Repeat it as a sign of life."""
+        """This conversation waits for a place at one of these. Repeat it as a sign of life.
+
+        Returns since when it waits, and the mark of this sign. A client whose gateway ended keeps its rank, if it asks
+        the next one before its last sign of life is too old."""
         now = monotonic()
         with self.transaction() as db:
+            [(before,)] = db.execute(
+                "SELECT min(since) FROM queue WHERE conversation=? AND beat>=? AND beat<=?",
+                (conversation, now - SILENT, now + 1),
+            )
+            since = since if before is None else min(before, since)
             db.execute(
                 "DELETE FROM queue WHERE conversation=? OR beat<? OR beat>?", (conversation, now - SILENT, now + 1)
             )
             for subject in subjects:
                 db.execute("INSERT OR REPLACE INTO queue VALUES(?,?,?,?,?)", (*subject, conversation, since, now))
+        return since, now
 
-    def stop_waiting(self, conversation):
+    def stop_waiting(self, conversation, mark):
+        """The client left. If it waits at another gateway already, a newer sign of life is there and stays."""
         with self.transaction() as db:
-            db.execute("DELETE FROM queue WHERE conversation=?", (conversation,))
+            db.execute("DELETE FROM queue WHERE conversation=? AND beat=?", (conversation, mark))
 
     @staticmethod
     def _ahead(db, subject, conversation):
@@ -164,22 +259,17 @@ class Shares:
         with self.transaction() as db:
             db.execute("DELETE FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
 
-    def rest(self, subject, conversation):
-        """Its turn ended and no command of it runs. Give its place away after a minute without a next message."""
-        with self.transaction() as db:
-            db.execute(
-                "UPDATE visits SET seen=min(seen,?) WHERE kind=? AND name=? AND conversation=?",
-                (time.time() - RETURN + REST, *subject, conversation),
-            )
+    def admit(self, subjects, conversation, *, run=None, now=None):
+        """`run`: the turn that takes a place on Codex credits. It holds the place until `end`."""
+        self.admit_many(subjects, [conversation], run=run, now=now)
 
-    def admit(self, subjects, conversation, *, now=None):
-        self.admit_many(subjects, [conversation], now=now)
-
-    def admit_many(self, subjects, conversations, *, now=None):
+    def admit_many(self, subjects, conversations, *, run=None, now=None):
         if not self._available() and CODEX not in subjects:
             return
+        holder = self._holder() if run else None
         with self.transaction() as db:
             now = time.time() if now is None else now
+            self._refresh(db, now)
             db.execute("DELETE FROM visits WHERE seen<=?", (now - RETURN,))
             for conversation in conversations:
                 for subject in subjects:
@@ -215,6 +305,9 @@ class Shares:
                             raise ShareLimit(*subject, maximum, until, min(retry, until) if until else retry, now)
                     db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
                     db.execute("DELETE FROM queue WHERE conversation=?", (conversation,))
+            if run:
+                [conversation] = conversations
+                db.execute("INSERT OR REPLACE INTO running VALUES(?,?,?)", (run, conversation, holder))
 
 
 def command(home, args):

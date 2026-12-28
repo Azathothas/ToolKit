@@ -3857,6 +3857,7 @@ class AsbTurnDriver:
         self.interrupt_grace_s = float(interrupt_grace_s)
         self._resolver = tool_resolver or _default_tool_resolver
         self._on_finish = on_finish
+        self._when_over: list[Callable[[], None]] = []
         self._clock = clock
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
@@ -4198,6 +4199,14 @@ class AsbTurnDriver:
             self._last_event_at = self._clock()
             self._cond.notify_all()
 
+    def when_over(self, then: Callable[[], None]) -> None:
+        """Call this once, when the turn has ended or this reader leaves it. At once if that is so already."""
+        with self._lock:
+            if self._status not in TERMINAL_TURN_STATES:
+                self._when_over.append(then)
+                return
+        then()
+
     def detach(self) -> None:
         """Retire a stale local reader without cancelling the saved remote turn."""
         self._finish(TURN_FAILED, code="stream_lost", message="Detached from the remote turn.")
@@ -4391,6 +4400,7 @@ class AsbTurnDriver:
                 self.upstream_error = model_health.refusal(self.drift_home, key, model, self.upstream_error)
                 message = str(self.upstream_error)
             self._status = status
+            over, self._when_over = self._when_over, []
             self._pending.clear()
             self.error_code = code
             self.error_message = message
@@ -4404,6 +4414,8 @@ class AsbTurnDriver:
                 self._on_finish(self)
             except Exception as exc:
                 _log.warning("turn finish hook failed: %s", type(exc).__name__)
+        for then in over:
+            then()
         self._emit(
             TurnEvent(
                 type=status,

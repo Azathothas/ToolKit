@@ -213,6 +213,12 @@ def install(root: Path, port: int):
 
     hand_over = provider_bridge.WorkerBridge.hand_over
     provider_bridge.WorkerBridge.hand_over = lambda self: None if (root / "keep").exists() else hand_over(self)
+    started = worker_plane.WorkerPool.__init__
+
+    def start(self, *args, **kwargs):
+        started(self, *args, **kwargs | {"tool_deadline_s": float(os.environ["TWO_GATEWAYS_DEADLINE"])})
+
+    worker_plane.WorkerPool.__init__ = start
     if wait := os.environ.get("TWO_GATEWAYS_WAIT"):
         http_server.SHARE_WAIT_S = float(wait)
 

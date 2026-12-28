@@ -115,9 +115,160 @@ def test_a_place_is_free_a_minute_after_the_answer(reserve, monkeypatch, runs):
     refused = reserve.ask("second")
     # The client waits as long as it is told, and the place can be free much earlier.
     assert refused.status_code == 429 and 0 < int(refused.headers["retry-after"]) <= 60
-    later = time.time() + 70
+    # A command can run for hours. Its turn is open all the time.
+    later = time.time() + (86400 if runs else 70)
     monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=lambda: later))
     assert reserve.ask("second").status_code == (429 if runs else 200)
+
+
+class Clock:
+    def __init__(self, monkeypatch):
+        from dot_bridge import gateway_share
+
+        self.ahead = 0
+        monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=lambda: time.time() + self.ahead))
+
+
+@pytest.mark.parametrize("back", [300, 86400])
+def test_a_clock_that_goes_back_keeps_no_place_for_ever(reserve, monkeypatch, back):
+    """A finished conversation kept its place for as long as the clock had gone back."""
+    from dot_bridge import gateway_share
+
+    wall = Clock(monkeypatch)
+    reserve.shares.set(*CODEX, 1, None)
+    assert reserve.ask("first").status_code == 200
+    wall.ahead = -back
+    refused = reserve.ask("second")
+    assert refused.status_code == 429 and int(refused.headers["retry-after"]) <= 60
+    wall.ahead += gateway_share.RETURN + 5  # One normal period, by the new time of day.
+    assert reserve.ask("second").status_code == 200
+
+
+def test_the_end_of_a_closure_does_not_move_with_the_clock(tmp_path, monkeypatch):
+    wall, shares = Clock(monkeypatch), Shares(tmp_path)
+    shares.set(*CODEX, 0, time.time() + 100)
+    wall.ahead = -86400
+    assert shares.closed(*CODEX).retry_after > 86400
+    wall.ahead = 200
+    assert shares.closed(*CODEX) is None
+
+
+@pytest.mark.parametrize("left", [False, True], ids=["clients stay", "clients leave"])
+def test_a_turn_holds_its_place_as_long_as_it_runs(reserve, monkeypatch, left):
+    """The place of a turn ended after 15 minutes. A fourth turn then ran beside three long ones."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import httpx
+    from provider_harness import TOKEN
+
+    from dot_bridge import gateway_share
+
+    monkeypatch.setattr(gateway_share, "RETURN", 2)
+    monkeypatch.setattr(gateway_share, "REST", 1)
+    wall = Clock(monkeypatch)
+    reserve.shares.set(*CODEX, 3, None)
+    asb, open_turns, most = reserve.h.asb, {}, []
+
+    def script(thread, turn, text):
+        open_turns[turn] = thread
+        most.append(len(open_turns))
+        return [notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="OK", itemId="m")]
+
+    def finish():
+        for turn, thread in list(open_turns.items()):
+            del open_turns[turn]
+            asb.feed(thread).put(done(thread, turn))
+
+    asb.script = script
+
+    def ask(number, patience):
+        body = dict(model=CODEX_MODEL, stream=True, input=[dict(type="message", role="user", content="hello")])
+        headers = {"Authorization": f"Bearer {TOKEN}", "thread-id": f"worker {number}"}
+        try:
+            with httpx.stream("POST", reserve.h.base + PATH, json=body, headers=headers, timeout=patience) as reply:
+                end = time.monotonic() + patience
+                for _ in reply.iter_lines():
+                    if time.monotonic() > end:
+                        break
+                return reply.status_code
+        except httpx.TimeoutException:
+            return None
+
+    with ThreadPoolExecutor(4) as threads:
+        running = [threads.submit(ask, n, 1 if left else 60) for n in range(3)]
+        end = time.monotonic() + 15
+        while len(open_turns) < 3:
+            assert time.monotonic() < end
+            time.sleep(0.02)
+        began = time.monotonic()
+        while time.monotonic() - began < 6:  # Three times what a place without a turn lasts.
+            assert ask(4, 20) == 429
+            time.sleep(0.2)
+        for wall.ahead in (86400, -86400, 0):
+            assert ask(4, 20) == 429
+        assert most == [1, 2, 3]
+        finish()
+        if not left:
+            assert [r.result(20) for r in running] == [200] * 3
+        end = time.monotonic() + 15
+        while not open_turns:
+            assert time.monotonic() < end
+            last = threads.submit(ask, 4, 60)
+            while not last.done() and not open_turns:
+                time.sleep(0.02)
+        finish()
+        assert last.result(20) == 200
+    assert max(most) == 3
+
+
+def test_the_place_of_a_dead_gateway_ends_after_one_period(tmp_path):
+    import subprocess
+    import sys
+
+    from dot_bridge import gateway_share
+
+    shares = Shares(tmp_path)
+    shares.set(*CODEX, 1, None)
+    code = (
+        "import sys, time; from pathlib import Path; from dot_bridge.gateway_share import CODEX, Shares\n"
+        "shares = Shares(Path(sys.argv[1])); shares.admit([CODEX], 'long', run='r', now=1000.0)\n"
+        "print('up', flush=True); time.sleep(600)"
+    )
+    with subprocess.Popen([sys.executable, "-c", code, str(tmp_path)], stdout=subprocess.PIPE) as other:
+        try:
+            assert other.stdout.readline().strip() == b"up"
+            for now in (1001.0, 5000.0, 90000.0):
+                with pytest.raises(gateway_share.ShareLimit):
+                    shares.admit([CODEX], "next", now=now)
+        finally:
+            other.kill()
+    # The client of the lost turn has the usual time to come back.
+    with pytest.raises(gateway_share.ShareLimit):
+        shares.admit([CODEX], "next", now=90001.0)
+    with pytest.raises(gateway_share.ShareLimit):
+        shares.admit([CODEX], "next", now=90000.0 + gateway_share.RETURN)
+    shares.admit([CODEX], "next", now=90002.0 + gateway_share.RETURN)
+    assert not list((tmp_path / ".dot_bridge").glob("gateway-run-*"))
+
+
+def test_a_conversation_that_changes_its_model_changes_who_pays(reserve):
+    """Each request pays for itself, by the model that it names. The history goes to a new worker."""
+    dot = reserve.ask("one", DOT_MODEL)
+    assert dot.status_code == 200 and dot.headers["x-dot-bridge-billing"] != "codex"
+    history = ("hello", dot.json()["output"][-1], "go on")
+    # Closed: a conversation on Dot credits has no place on the other ones.
+    refused = reserve.ask("one", items=history)
+    assert refused.status_code == 429 and refused.headers["x-dot-bridge-billing"] == "none"
+    assert [credits for _, credits in reserve.turns] == ["dot"]
+    reserve.shares.set(*CODEX, 1, None)
+    codex = reserve.ask("one", items=history)
+    assert codex.status_code == 200 and codex.headers["x-dot-bridge-billing"] == "codex"
+    assert "hello" in str(reserve.h.asb.added[-1]["text"]) and "go on" in str(reserve.h.asb.added[-1]["text"])
+    assert reserve.ask("two").status_code == 429
+    # And back. The place on the other credits stays its own for a minute, and Dot needs none.
+    back = reserve.ask("one", DOT_MODEL, items=(*history, codex.json()["output"][-1], "and on"))
+    assert back.status_code == 200 and back.headers["x-dot-bridge-billing"] != "codex"
+    assert [credits for _, credits in reserve.turns] == ["dot", "codex", "dot"]
 
 
 def test_neither_credits_replace_the_other(reserve):

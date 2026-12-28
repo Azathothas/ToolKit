@@ -647,6 +647,12 @@ FILES = {
         "gateway_share",
         "Operator limits and recent conversation activity",
     ),
+    "D/gateway-run-{process}.lock": FileFamily(
+        "D/gateway-run-{process}.lock",
+        "Managed gateway, remote plan and logs",
+        "gateway_share",
+        "Shows that a gateway with turns on Codex credits still runs",
+    ),
     "D/restart-{port}.json": FileFamily(
         "D/restart-{port}.json",
         "Managed gateway, remote plan and logs",

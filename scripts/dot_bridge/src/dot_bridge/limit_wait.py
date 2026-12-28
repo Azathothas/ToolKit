@@ -5,7 +5,6 @@ One thread per gateway watches the evidence of the accounts that somebody waits 
 turn when the next check is due. The waiting requests send nothing.
 """
 
-import itertools
 import logging
 import threading
 import time
@@ -87,7 +86,6 @@ class LimitWaits:
         self._closed_home = closed
         self._changed = threading.Lock()
         self._waiting = []
-        self._order = itertools.count()
         self._thread = None
         self._closed = False
         self._next = None
@@ -121,7 +119,7 @@ class LimitWaits:
         wait.tried = {home for home in wait.tried if usable(dot_limits.member_evidence(home))}
         with self._changed:
             if wait.order is None:
-                wait.order = next(self._order)
+                wait.order = wait.started
             wait.go.clear()
             self._waiting.append(wait)
             self._waiting.sort(key=lambda w: w.order)

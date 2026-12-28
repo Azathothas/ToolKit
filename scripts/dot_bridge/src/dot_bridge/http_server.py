@@ -1396,6 +1396,7 @@ class GatewayServer(BridgeHTTPServer):
             finally:
                 if self.state:
                     self.state.files.close()
+                    self.state.shares.close()
 
 
 def default_pool_factory(config: HttpGatewayConfig) -> Callable[[Any, Any], Any]:
@@ -1635,7 +1636,7 @@ def create_http_server(
         _queue: tuple | None = (
             None  # The accounts at which this request waits for a place, its conversation, since when.
         )
-        _queued_at = 0.0
+        _queued_at = _queue_mark = 0.0
         _router: pool.DotPool | None = None  # The one that chooses the account: for Dot credits or for Codex credits.
         _limit_request: tuple | None = None
         _refusals: hedge.RefusalHistory | None = None
@@ -3433,13 +3434,17 @@ def create_http_server(
             if self._queue:
                 self._queued_at = time.monotonic()
                 with suppress(BridgeError):  # Without the file it still asks again, only without its rank.
-                    shares.wait(*self._queue)
+                    subjects, conversation, since = self._queue
+                    since, self._queue_mark = shares.wait(subjects, conversation, since)
+                    self._queue = subjects, conversation, since
+                    # The first of the list is also asked first here. It came here later after a restart.
+                    self._limit.order = since
 
         def _leave_queue(self):
             queue, self._queue = self._queue, None
             if queue:
                 with suppress(BridgeError):
-                    shares.stop_waiting(queue[1])
+                    shares.stop_waiting(queue[1], self._queue_mark)
 
         def _codex_route(self):
             return self._router is not None and self._router is state.codex_pool
@@ -3489,13 +3494,15 @@ def create_http_server(
                     ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
                 )
                 self._limit = wait
-            self._leave_queue()
             if full:
                 # Every place is taken. Ask again soon, for places end at any time.
                 self._limit.not_before = time.monotonic() + min(exc.retry_after, SHARE_WAIT_S)
-                if exc.conversation:
-                    self._queue = ([("account", name) for name in exc.accounts], exc.conversation, self._limit.started)
-                    self._stay_in_queue()
+            if full and exc.conversation:
+                since = self._queue[2] if self._queue else self._limit.started
+                self._queue = [("account", name) for name in exc.accounts], exc.conversation, since
+                self._stay_in_queue()
+            else:
+                self._leave_queue()
             if crossed or full:
                 # No member refused this request. The next free one may take it at once.
                 self._limit.tried.clear()
@@ -3544,7 +3551,7 @@ def create_http_server(
                 state.limit_waits.leave(wait)
                 if outcome == "go":
                     self._stay_in_queue()  # Until it asks for the place, which is the next thing it does.
-                else:
+                elif not self.server.closing.is_set():  # Else its client asks the next gateway, and keeps its rank.
                     self._leave_queue()
                 wait.waited += time.monotonic() - began
             if outcome == "go":
@@ -4303,14 +4310,24 @@ def create_http_server(
             with ExitStack() as claims:
                 claims.callback(log_refusal, True)
 
-                place = None
+                run = secrets.token_hex(16) if codex else None
+                ex = None
+
+                def end_run():
+                    if ex is None or isinstance(ex, replay.Receipt):
+                        shares.end(run, False)
+                        return
+                    handle = ex.handle
+                    # A turn holds its place while it runs or waits for a tool, also after its client has left.
+                    handle.when_over(lambda: shares.end(run, handle.status == "completed"))
+
+                if codex:
+                    claims.callback(end_run)
 
                 def admit_member(member, conversation):
-                    nonlocal place
-                    place = conversation
                     subjects = [("client", principal.client_name)] if principal.client_name else []
                     subjects.append(gateway_share.CODEX if codex else ("account", member.profile.name))
-                    shares.admit(subjects, conversation)
+                    shares.admit(subjects, conversation, run=run)
 
                 def leave(attempt, conversation):
                     ctx = attempt.member.profile
@@ -4377,9 +4394,6 @@ def create_http_server(
                         attempt_id=self._attempt_id(turn.member.account),
                         turn=turn,
                     )
-                    if codex and place and not ex.binding.calls:
-                        with suppress(BridgeError):  # Then it keeps the place a little longer.
-                            shares.rest(gateway_share.CODEX, place)
                     if not turn.attempt.keyed:
                         turn.attempt.request.receipt.rejected()
 
@@ -5830,6 +5844,7 @@ def create_http_server(
         test_limit,
         closed=lambda home: shares.closed("account", members[home]) if home in members else None,
     )
+    state.shares = shares
     server = listener or GatewayServer((config.host, config.port), GatewayHandler)
     server.RequestHandlerClass = GatewayHandler
     state.bound_port = server.server_port

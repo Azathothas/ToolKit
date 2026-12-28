@@ -58,6 +58,7 @@ class Gateways:
         monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(start), os.environ["PYTHONPATH"]]))
         monkeypatch.setenv("CG_PROFILES_CONFIG", str(profiles))
         monkeypatch.setenv("TWO_GATEWAYS_WAIT", wait)
+        monkeypatch.setenv("TWO_GATEWAYS_DEADLINE", str(DEADLINE))
         self.proc = None
         self.start()
 
@@ -65,7 +66,7 @@ class Gateways:
         marker = self.home / f".dot_bridge/restart-{self.port}.json"
         marker.unlink(missing_ok=True)
         words = f"serve --port {self.port} --token {TOKEN} --dot-pool fixture --pool-slots 20 --worker-max 24"
-        words += f" --limit-wait 600 --tool-deadline {DEADLINE}"
+        words += " --limit-wait 600"
         command = [sys.executable, "-m", "dot_bridge", "--codex-home", str(self.home), *words.split()]
         with open(self.root / "gateway.log", "ab") as log:
             self.proc = subprocess.Popen(command, stdout=log, stderr=log)

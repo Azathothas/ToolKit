@@ -1660,6 +1660,8 @@ It can return within fifteen minutes. That also holds if the limit is zero by th
 A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
 Take an open end and a maximum of zero. That time is then one minute.
 In a pool, a streaming request waits for a place on an account, as long as `--limit-wait` allows.
+The one that has waited longest goes first, also after a restart of the gateway. A request that does not stream never
+waits: it gets HTTP 429 at once, also when a place is free and others wait for it. Send it again after `Retry-After`.
 A member with a maximum of zero gets no request and no test turn before its `--until` time.
 In `/mcp`, each session counts as one conversation of its client.
 
@@ -1948,7 +1950,8 @@ Add `--allow-codex-credits --codex-model gpt-6.3-astra` to `dot_bridge serve` fo
 Open it with `dot_bridge gateway share set --codex --max 3`. Close it with `--max 0`. Both work at once, without a restart.
 
 Every other model uses Dot credits. No request changes from one kind of credits to the other.
-A conversation holds its place for 15 minutes while a command of it runs, and for one minute after its answer.
+A conversation holds its place as long as its turn runs or waits for a command, and for one minute after its answer.
+If the gateway loses the turn, for example at a restart, the conversation has 15 minutes to come back.
 One more gets HTTP 429 `gateway_share_limit`.
 An account whose window is full rests until the reset. The next turn of its conversations goes to another member.
 
