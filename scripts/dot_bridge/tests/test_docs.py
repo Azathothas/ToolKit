@@ -646,3 +646,7 @@ def test_decoder_registry_matches_setting_behavior():
 
     text = registry.ENVIRONMENT["DOT_BRIDGE_MEDIA_DECODERS"].purpose
     assert "above 32 use 32" in text and "zero" in text
+
+
+def test_restart_guide_describes_the_accept_queue():
+    assert "pending connection queue" in reference.GATEWAY_RUN
