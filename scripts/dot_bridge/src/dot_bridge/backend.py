@@ -548,7 +548,7 @@ class DotsBackendClient:
         self._routes_lock = threading.Lock()
         env_base = bridge_env.get("DOT_BRIDGE_BASE_URL")
         self.base_url = (base_url or env_base or str(wire.value("backend.base_url"))).rstrip("/")
-        self.user_agent = user_agent or codex_cli_user_agent()
+        self._user_agent = user_agent
         self.timeout = timeout
         self.max_retries = max(0, max_retries)
         self._sleep = sleep_fn or time.sleep
@@ -558,6 +558,13 @@ class DotsBackendClient:
         self._rl_lock = threading.Lock()
         self._last_codex_headers: dict[str, str] = {}
         self._last_codex_headers_at: float = 0.0
+
+    @property
+    def user_agent(self) -> str:
+        # Detection can run other programs for seconds on Windows. Only a request needs it, a local listing does not.
+        if self._user_agent is None:
+            self._user_agent = codex_cli_user_agent()
+        return self._user_agent
 
     def get_last_codex_rate_limit_headers(self) -> tuple[dict[str, str], float]:
         """Return passively captured x-codex-* rate-limit headers and monotonic timestamp."""

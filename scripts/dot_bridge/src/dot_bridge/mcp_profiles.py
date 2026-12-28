@@ -27,6 +27,8 @@ from .slot_holders import local_holders
 # MCP ToolAnnotations defaults apply when a hint is omitted from discovery.
 _HINT_DEFAULTS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
 PROFILE_READ_SECONDS = 0.35
+# A listing that asks the service needs network time. Local reads keep the short limit.
+PROFILE_LIST_SECONDS = 20
 ADMISSION_LOCK_SECONDS = 5
 
 
@@ -97,7 +99,7 @@ class ProfileRouter:
         self.capacity_reads = {}
         self.read_lock = threading.Lock()
 
-    def _sample(self, labels, operation, read, *, concurrency=1):
+    def _sample(self, labels, operation, read, *, concurrency=1, seconds=None):
         """Bound aggregate reads. A late wait rolls back only its own reservations."""
         changed = threading.Condition()
         values, errors = {}, {}
@@ -130,7 +132,10 @@ class ProfileRouter:
                         continue
                     self.reading[operation, label] += 1
                 threading.Thread(target=copy_context().run, args=(run, label), daemon=True).start()
-            changed.wait_for(lambda: len(values) + len(errors) == len(labels), timeout=PROFILE_READ_SECONDS)
+            changed.wait_for(
+                lambda: len(values) + len(errors) == len(labels),
+                timeout=PROFILE_READ_SECONDS if seconds is None else seconds,
+            )
             accepting = False
             for label in labels:
                 if label not in values:

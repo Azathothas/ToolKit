@@ -128,7 +128,16 @@ def _inventory(router, args, ctx, handler):
             raise CancelledError
         return _on_profile(router, label, args, replace(ctx), handler)
 
-    parts, errors = router._sample(router.profiles, "compute_list", inventory)
+    from . import mcp_profiles
+
+    # The operation name separates the two kinds: a slow service read must not refuse a local one.
+    offline = bool(args.get("offline"))
+    parts, errors = router._sample(
+        router.profiles,
+        "compute_list offline" if offline else "compute_list",
+        inventory,
+        seconds=None if offline else mcp_profiles.PROFILE_LIST_SECONDS,
+    )
     resources, summaries = [], {}
     for label in router.profiles:
         if label not in parts:

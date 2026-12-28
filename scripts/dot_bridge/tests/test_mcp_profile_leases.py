@@ -617,3 +617,40 @@ def test_keyed_env_start_avoids_a_held_registry_and_replays_its_handle(tmp_path)
         assert again["replayed"] and len(server._standalone) == 1
     finally:
         server.close()
+
+
+def test_client_construction_starts_no_program(tmp_path, monkeypatch):
+    """On Windows the version query took longer than the combined server waits for a local list."""
+    from unittest.mock import Mock
+    from dot_bridge import backend
+    from dot_bridge.auth import AuthManager
+
+    detect = Mock(return_value="codex_cli_rs/9.9.9")
+    monkeypatch.setattr(backend, "codex_cli_user_agent", detect)
+    with backend.DotsBackendClient(AuthManager(tmp_path)) as client:
+        detect.assert_not_called()
+        assert client.user_agent == client.user_agent == "codex_cli_rs/9.9.9"
+        detect.assert_called_once()
+
+
+def test_listing_at_the_service_gets_network_time(tmp_path, monkeypatch):
+    import time
+    from dot_bridge import compute_calls, mcp_profiles
+    from test_mcp_compute import call
+
+    server, _ = multi(tmp_path, 2, tool_set="compute")
+    monkeypatch.setattr(mcp_profiles, "PROFILE_READ_SECONDS", 0.1)
+
+    def inventory(manager, *, offline):
+        time.sleep(0.5)
+        return {"resources": [{"kind": "configuration", "name": manager.home.name}]}, 0
+
+    monkeypatch.setattr(compute_calls, "inventory", inventory)
+    try:
+        report, failed = call(server, "compute_list")
+        assert not failed and not report["profile_errors"], report
+        assert {row["name"] for row in report["resources"]} == {"p0", "p1"}
+        report, failed = call(server, "compute_list", offline=True)
+        assert report["profile_errors"] == {"p0": "busy", "p1": "busy"}
+    finally:
+        server.close()
