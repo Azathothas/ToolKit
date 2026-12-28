@@ -56,13 +56,19 @@ def test_start_wait_result_and_second_turn(farm):
 
 def test_several_workers_on_one_and_on_two_machines(farm):
     farm.add("m1", "m2")
+    release = farm.folder / "release"
     for name, machine in (("a", "m1"), ("b", "m1"), ("c", "m2")):
-        farm.spawn(
-            name, machine, farm.count(name) + f"SLEEP 10\nMODEL {name}"
-        )  # All three start before the first ends.
-    states = {row["name"]: row["status"] for row in farm.good("list")["agents"]}
-    assert states == dict(a="running", b="running", c="running")
-    assert sorted(machine_workers.running_on(farm.home, "m1")) == ["a", "b"]
+        farm.spawn(name, machine, farm.count(name) + f"UNTIL {release}\nMODEL {name}")
+
+    # A confirmed turn can still be queued until its runner takes it.
+    def states():
+        return {row["name"]: row["status"] for row in farm.good("list")["agents"]}
+
+    try:
+        until(lambda: states() == dict(a="running", b="running", c="running"))
+        assert sorted(machine_workers.running_on(farm.home, "m1")) == ["a", "b"]
+    finally:
+        release.touch()
     pages = farm.finish("a", "b", "c", all=True)
     assert all(f"model says {name}" in page["text"] for name, page in pages.items())
     assert [farm.runs(name) for name in "abc"] == [1, 1, 1]
