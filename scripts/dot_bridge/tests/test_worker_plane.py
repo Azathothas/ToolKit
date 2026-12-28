@@ -940,6 +940,8 @@ def worker_bundle(monkeypatch):
 
 
 def test_agents_dots_runs_forked_workers_with_follow_up_on_same_thread(tmp_path, worker_bundle):
+    from test_fix_f import finish_batch
+
     a = client(tmp_path, "host", worker_bundle)
     asb = worker_bundle.asb
     spawn = call(
@@ -953,7 +955,8 @@ def test_agents_dots_runs_forked_workers_with_follow_up_on_same_thread(tmp_path,
         context_window=872000,
     )
     assert not spawn["isError"]
-    result = call(a, "wait", timeout=2, verbose=True)
+    finish_batch(a, "solo")
+    result = call(a, "wait", timeout=0, verbose=True)
     ready = result["structuredContent"]["ready"][0]
     assert result["content"][0]["text"] == "answer to: 2+2?"
     assert ready["settings"]["route"] == "dot_worker"
@@ -967,7 +970,8 @@ def test_agents_dots_runs_forked_workers_with_follow_up_on_same_thread(tmp_path,
     assert "ignore it" in asb.updates[0]["developer_instructions"]
     assert asb.added[0]["model"] == "gpt-6.3-astra" and asb.added[0]["effort"] == "xhigh"
     assert not call(a, "send", name="solo", message="and 3+3?")["isError"]
-    assert call(a, "wait", timeout=2)["content"][0]["text"] == "answer to: and 3+3?"
+    finish_batch(a, "solo", turn=2)
+    assert call(a, "wait", timeout=0)["content"][0]["text"] == "answer to: and 3+3?"
     assert len(asb.forks) == 1 and asb.added[1]["thread"] == asb.added[0]["thread"]
     worker_bundle.ledger.record_turn.assert_called()
     assert worker_bundle.ledger.record_turn.call_args.kwargs["plane"] == "dot_worker"
