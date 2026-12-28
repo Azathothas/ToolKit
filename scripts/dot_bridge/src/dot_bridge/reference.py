@@ -2984,8 +2984,19 @@ Create an empty directory and run the receipt's `restore_argv` with that directo
 It selects the saved snapshot even after a later save. For Windows path conversion and a WSL restore, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
 
 Names containing a colon or backslash need a POSIX filesystem on restore. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
-The final receipt and manifest list excluded paths and counts by reason. A partial save exits with 2 and keeps the
-lease running, including with `--yes`. A failed save exits with 1.
+The receipt lists what was left out. More than 10 entries for one reason are summed by folder. `manifest.json` in the save
+directory names each one. A partial save exits with 2 and keeps the lease running, including with `--yes`. Its `detail`
+says what is missing and gives the command that goes on. A failed save exits with 1.
+
+Tools and settings that came with the machine are not saved, and they do not make a save partial. They are files in the
+folders of the installation (`~/.local`, `~/.cargo`, `~/.config` and the like) that nobody changed since the lease
+began. A tool that you install or change there is saved or named. Caches, sockets and the bridge's own state do not make a
+save partial either. Credential-like files, `node_modules`, build folders and files that Git ignores do.
+
+Bridge limit (fixed): 256 MiB for one save and 128 MiB for one file. A second copy of the same content does not count.
+/workspace and Git repositories go first, then the home directory, then tools, and in each of them the small files first.
+Of a repository's own settings, the user, remotes and branches are saved. Remote addresses that contain a login and all
+other settings are only named.
 
 A completed save with routine exclusions reports
 `saved_with_exclusions`. Declared outputs normally travel through retirement. Use `dot_bridge compute save dev --include-outputs`
