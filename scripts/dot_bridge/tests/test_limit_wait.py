@@ -1097,3 +1097,28 @@ def test_released_request_expires_while_the_producer_slot_is_busy(tmp_path, monk
         assert h.service.count("turn", limited=False) == 0
     finally:
         h.stop()
+
+
+def test_pending_probe_cannot_release_a_held_request(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from dot_bridge import limit_wait
+
+    due = dict(state="refused", probe_due=True, retry_after="2026-12-25T12:10:00+00:00")
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda home: due)
+    context = SimpleNamespace(codex_home=tmp_path)
+    finish = threading.Event()
+    waits = limit_wait.LimitWaits(60, lambda ctx: finish.wait())
+    request = limit_wait.Wait([context], 60)
+    waits._waiting.append(request)
+    # Pool selection has started the same probe that the waiting queue observes.
+    assert not waits.test(context, 0)
+    try:
+        assert not waits._step(request.homes)
+        assert not request.go.is_set()
+    finally:
+        finish.set()
+        assert waits.test(context, 5)
+    assert waits._step(request.homes)
+    assert request.go.is_set()

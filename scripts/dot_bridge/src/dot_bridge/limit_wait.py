@@ -189,17 +189,18 @@ class LimitWaits:
         """Test one due account, then let the first request go that an account can take."""
         # A pool member without a login has no evidence. It serves nobody, so it ends no wait.
         states = {home: state for home in homes if (state := self._state(home))}
+        ready = set()
         for home, state in states.items():
-            if state.get("probe_due") and self._tested.get(home) != state["retry_after"]:
-                self.test(homes[home], 2 * PROBE_TIMEOUT_S)
-                states[home] = self._state(home)
-        # A test that ended without evidence leaves the account due. The first request then decides.
-        # An account without a login has an empty state. It takes no request.
-        ready = {
-            home
-            for home, state in states.items()
-            if state and (usable(state) or state.get("probe_due") and self._tested.get(home) == state["retry_after"])
-        }
+            if state.get("probe_due"):
+                # Pool selection can already be probing this account. A reserved check
+                # time is not evidence that the probe has finished.
+                timeout = 0 if self._tested.get(home) == state["retry_after"] else 2 * PROBE_TIMEOUT_S
+                if not self.test(homes[home], timeout):
+                    continue
+                state = states[home] = self._state(home)
+            # After a finished probe with unchanged evidence, the first request decides.
+            if state and (usable(state) or state.get("probe_due") and self._tested.get(home) == state["retry_after"]):
+                ready.add(home)
         due = [s["retry_after"] for home, s in states.items() if home not in ready and s.get("retry_after")]
         now = time.monotonic()
         with self._changed:
