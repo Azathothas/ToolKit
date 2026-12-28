@@ -1,0 +1,309 @@
+# SPDX-License-Identifier: 0BSD
+"""Two real gateway processes on one home: during a graceful restart, after a kill, and after a crash at each step."""
+
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import psutil
+import pytest
+from conftest import write_auth_json
+from ports import free_port
+from provider_harness import TOKEN
+from shared_service import STEPS, host
+from test_limit_wait import until
+from test_pool_recovery import Client
+
+from dot_bridge import dot_limits
+from dot_bridge.gateway_restart import request_restart
+from dot_bridge.gateway_share import Shares
+
+DEADLINE = 4  # seconds that an open tool call may wait for its result
+
+
+class Gateways:
+    """`dot_bridge serve` on one home and port, started as an operator starts it."""
+
+    def __init__(self, root, monkeypatch, wait="1"):
+        self.root, self.home, self.port = root, root / "home", free_port()
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.remote, port = host()
+        self.service, self.shares = self.remote.service, Shares(self.home)
+        (self.home / ".dot_bridge").mkdir(parents=True)
+        for name in ("a", "b"):
+            write_auth_json(root / name, account_id="acct-" + name, user_id="user-" + name)
+        principal = f"tok:{hashlib.sha256(TOKEN.encode()).hexdigest()[:12]}:default"
+        pool = dict(id="fixture", members=["a", "b"], principals=[principal], share_history=True, probe=False)
+        (self.home / ".dot_bridge/dot-pools.json").write_text(json.dumps([pool]))
+        profiles = root / "profiles.json"
+        profiles.write_text(json.dumps({"profiles": {n: {"codexHomeDir": str(root / n)} for n in ("a", "b")}}))
+        start = root / "start"
+        start.mkdir()
+        (start / "sitecustomize.py").write_text(
+            "import sys, db_offline_guard\n"
+            "from pathlib import Path\n"
+            "db_offline_guard.install()\n"
+            "if any('gateway_restart import _worker' in word for word in sys.orig_argv):\n"
+            f"    sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
+            "    import shared_service\n"
+            f"    shared_service.install(Path({str(root)!r}), {port})\n"
+        )
+        monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(start), os.environ["PYTHONPATH"]]))
+        monkeypatch.setenv("CG_PROFILES_CONFIG", str(profiles))
+        monkeypatch.setenv("TWO_GATEWAYS_WAIT", wait)
+        self.proc = None
+        self.start()
+
+    def start(self):
+        marker = self.home / f".dot_bridge/restart-{self.port}.json"
+        marker.unlink(missing_ok=True)
+        words = f"serve --port {self.port} --token {TOKEN} --dot-pool fixture --pool-slots 20 --worker-max 24"
+        words += f" --limit-wait 600 --tool-deadline {DEADLINE}"
+        command = [sys.executable, "-m", "dot_bridge", "--codex-home", str(self.home), *words.split()]
+        with open(self.root / "gateway.log", "ab") as log:
+            self.proc = subprocess.Popen(command, stdout=log, stderr=log)
+        end = time.monotonic() + 60
+        while not marker.exists():
+            assert time.monotonic() < end and self.proc.poll() is None, self.log()
+            time.sleep(0.05)
+
+    def log(self):
+        return (self.root / "gateway.log").read_text(errors="replace")[-3000:]
+
+    def workers(self):
+        """The processes that serve, the oldest first."""
+        found = []
+        for child in psutil.Process(self.proc.pid).children():
+            try:
+                if any("gateway_restart import _worker" in word for word in child.cmdline()):
+                    found.append((child.create_time(), child))
+            except psutil.Error:
+                continue
+        return [child for _, child in sorted(found, key=lambda row: row[0])]
+
+    def restart(self):
+        """A graceful restart. Returns the old process and the new one."""
+        [old] = self.workers()
+        assert request_restart(self.home, self.port)["restarted"]
+        new = next(w for w in self.workers() if w.pid != old.pid)
+        return old, new
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate() if os.name == "nt" else self.proc.send_signal(signal.SIGINT)
+            try:
+                self.proc.wait(30)
+            except subprocess.TimeoutExpired:
+                for child in self.workers():
+                    child.kill()
+                self.proc.kill()
+                self.proc.wait()
+
+    def limit(self, name):
+        self.service.limited.add(name)
+        home = self.root / name
+        dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), source="worker")
+
+    def waiting(self):
+        with self.shares.transaction() as db:
+            return [row[0] for row in db.execute("SELECT DISTINCT conversation FROM queue ORDER BY since")]
+
+    def visits(self, name):
+        with self.shares.transaction() as db:
+            rows = db.execute("SELECT conversation FROM visits WHERE kind='account' AND name=?", (name,))
+            return [row[0] for row in rows]
+
+    def turns(self, name):
+        turns = list(self.service.turns.values())
+        return [t for t in turns if self.service.owner.get(t["thread"]) == name and t["task"] != "test"]
+
+
+@pytest.fixture
+def two(tmp_path, monkeypatch):
+    started = []
+
+    def make(**options):
+        started.append(Gateways(tmp_path, monkeypatch, **options))
+        return started[-1]
+
+    yield make
+    for gateways in started:
+        gateways.stop()
+
+
+def client(gateways, number):
+    made = Client(gateways, number)
+    made.patience = 120
+    return made
+
+
+def paused(gateways):
+    """A conversation at the first account whose tool call is open. The client has run it."""
+    gateways.shares.set("account", "b", 0, None)
+    one = client(gateways, 1).say()
+    assert one.take(one.send(30))
+    assert [len(gateways.turns(name)) for name in "ab"] == [1, 0]
+    gateways.shares.remove("account", "b")
+    return one
+
+
+def moved_once(gateways, one, answer):
+    assert answer == "finished after 1"
+    assert one.ran == ["task-1-1 step 0"]
+    [new] = gateways.turns("b")
+    told = [m["text"] for m in gateways.remote.asb.added if m["turn"] == new["row"]["id"]]
+    assert "result of task-1-1 step 0" in str(told)
+    time.sleep(DEADLINE + 1.5)
+    assert len(gateways.turns("a")) == len(gateways.turns("b")) == 1
+    assert gateways.service.offered == [], "the first worker got an answer to its call after the move"
+    assert gateways.turns("a")[0]["row"]["status"] == "TURN_STATUS_INTERRUPTED"
+
+
+@pytest.mark.parametrize("old_process", ["hands over", "keeps the call", "keeps the call, then killed"])
+def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_process):
+    gateways = two()
+    # An old request keeps the first process alive.
+    slow = client(gateways, 2).say()
+    gateways.service.silent = True
+    answers = []
+    threading.Thread(target=lambda: answers.append(slow.send(90)), daemon=True).start()
+    until(lambda: gateways.service.turns, 30)
+    gateways.service.silent = False
+    if old_process != "hands over":
+        (gateways.root / "keep").touch()
+    first = [name for name in "ab" if gateways.turns(name)]
+    gateways.shares.set("account", "b", 0, None)
+    one = client(gateways, 1).say()
+    assert one.take(one.send(30))
+    [turn] = [t for t in gateways.turns("a") if t["task"] == "task-1-1"]
+    gateways.shares.remove("account", "b")
+    old, new = gateways.restart()
+    assert first and old.is_running() and new.is_running()
+    if old_process != "hands over":
+        assert turn["thread"] in gateways.remote.reading(old.pid)
+    gateways.limit("a")
+    if old_process.endswith("killed"):
+        old.kill()
+        old.wait(10)
+    answer = one.work(60)
+    assert answer == "finished after 1" and one.ran == ["task-1-1 step 0"]
+    assert old_process.endswith("killed") or old.is_running()
+    time.sleep(DEADLINE + 1.5)
+    turns = [t for name in "ab" for t in gateways.turns(name) if t["task"] == "task-1-1"]
+    assert [gateways.service.owner[t["thread"]] for t in turns] == ["a", "b"]
+    assert not [row for row in gateways.service.offered if row[0].startswith(turn["row"]["id"] + "-")]
+    assert turn["row"]["status"] == "TURN_STATUS_INTERRUPTED"
+    if not old_process.endswith("killed"):
+        gateways.service.wake(old=True)
+        until(lambda: answers, 30)
+
+
+@pytest.mark.parametrize("still_limited", [True, False])
+@pytest.mark.parametrize("step", STEPS)
+def test_a_crash_in_the_middle_of_a_move(two, step, still_limited):
+    gateways = two()
+    one = paused(gateways)
+    gateways.limit("a")
+    (gateways.root / "die").write_text(step)
+    assert one.post() is None, "the gateway did not die"
+    assert (gateways.root / "died").exists(), one.failures
+    gateways.proc.wait(30)
+    if not still_limited:
+        # The first account takes requests again before the client comes back.
+        gateways.service.limited.clear()
+        home = gateways.root / "a"
+        dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), success=True, source="worker")
+    gateways.start()
+    answer = one.work(90)
+    assert answer == "finished after 1" and one.ran == ["task-1-1 step 0"]
+    time.sleep(DEADLINE + 1.5)
+    # The result went to one worker, once: as the reply to its call, or in the history of a new turn.
+    delivered = [row for row in gateways.service.taken if "result of task-1-1 step 0" in row[1]]
+    delivered += [m for m in gateways.remote.asb.added if "result of task-1-1 step 0" in m["text"]]
+    assert len(delivered) == 1, delivered
+    assert all(success for _, _, success in gateways.service.offered)
+    running = [t for name in "ab" for t in gateways.turns(name) if t["row"]["status"] == "TURN_STATUS_IN_PROGRESS"]
+    assert not running
+
+
+@pytest.mark.parametrize("wait", ["1", "10"])
+@pytest.mark.parametrize("killed", [False, True])
+def test_twelve_clients_keep_their_order_over_a_restart(two, killed, wait):
+    gateways = two(wait=wait)
+    gateways.shares.set("account", "a", 0, None)
+    gateways.shares.set("account", "b", 1, None)
+    gateways.service.steps = 0
+    assert client(gateways, 1).say().work(30) == "finished after 0"
+    order, failed, clients = [], [], []
+
+    def work(number):
+        try:
+            assert clients[number - 2].work(400) == "finished after 0"
+            order.append(number)
+        except BaseException as exc:  # noqa: BLE001
+            failed.append((number, repr(exc)))
+
+    def join(number):
+        clients.append(client(gateways, number).say())
+        clients[-1].patience = 400
+        threading.Thread(target=work, args=(number,), daemon=True).start()
+        until(lambda: len(gateways.waiting()) == number - 1, 15)
+
+    for number in range(2, 8):
+        join(number)
+    old, new = gateways.restart()
+    for number in range(8, 14):
+        join(number)
+    ranks = gateways.waiting()
+    if killed:
+        old.kill()
+        old.wait(10)
+    for served in range(1, 13):
+        [holder] = gateways.visits("b")
+        gateways.shares.leave(("account", "b"), holder)
+        until(lambda count=served: failed or len(order) == count, 45)
+        assert not failed
+        assert order == list(range(2, 2 + served))
+        assert gateways.visits("b") == [ranks[served - 1]]
+    assert gateways.waiting() == []
+    assert new.is_running()
+    assert len(gateways.turns("b")) == 13
+    if killed:
+        assert all(c.failures for c in clients[:6]) and not any(c.failures for c in clients[6:])
+
+
+def test_a_request_that_does_not_wait_overtakes_nobody(two):
+    gateways = two()
+    gateways.shares.set("account", "a", 0, None)
+    gateways.shares.set("account", "b", 1, None)
+    gateways.service.steps = 0
+    assert client(gateways, 1).say().work(30) == "finished after 0"
+    streams = client(gateways, 2).say()
+    answers = []
+    threading.Thread(target=lambda: answers.append(streams.work(60)), daemon=True).start()
+    until(lambda: gateways.waiting(), 15)
+    asks = client(gateways, 3).say()
+    asks.body["stream"] = False
+    [holder] = gateways.visits("b")
+    refused = httpx.post(
+        gateways.base + "/v1/responses",
+        json=asks.body,
+        headers={"Authorization": f"Bearer {TOKEN}", **asks.headers},
+        timeout=30,
+    )
+    assert refused.status_code == 429 and refused.json()["error"]["code"] == "gateway_share_limit"
+    gateways.shares.leave(("account", "b"), holder)
+    while not answers:
+        assert asks.post() is None or answers
+        assert asks.failures[-1][:2] == (429, "gateway_share_limit") and int(asks.failures[-1][2]) >= 1
+        time.sleep(0.05)
+    [holder] = gateways.visits("b")
+    gateways.shares.leave(("account", "b"), holder)
+    assert asks.work(30) == "finished after 0"
