@@ -338,3 +338,32 @@ def test_first_gateway_commands_match():
     assert start.token_file == [str(check.token_file)]
     assert check.url == f"http://{start.host}:{start.port}/mcp"
     assert "--port" in intro and "--spawn" not in intro
+
+
+def test_first_task_has_progress_and_cost_table():
+    import re
+    import shlex
+    from dot_bridge.docs import people_text
+    from dot_bridge.cli import _build_parser
+
+    first = people_text({"bridge.tag": "release"})
+    assert "### How is it going?" in first
+    table = first.split("### How is it going?")[1].split("\n\nThe rest")[0]
+    for label in [
+        "What you started",
+        "Look",
+        "Message",
+        "Stop",
+        "Who pays",
+        "worker_list",
+        "worker_send",
+        "worker_close",
+        "Dot credits",
+        "compute job stop",
+        "machine kill",
+        "fleet stop",
+    ]:
+        assert label in table
+    parser = _build_parser()
+    for command in re.findall(r"`dot_bridge ([^`]+)`", table):
+        parser.parse_args(shlex.split(command))

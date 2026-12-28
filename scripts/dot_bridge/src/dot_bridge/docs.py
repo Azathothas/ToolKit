@@ -1430,6 +1430,21 @@ See [worker failure diagnostics](#worker-failure-diagnostics).
 
 For Claude Code, run `dot_bridge install-mcp --target claude-code` after step 3 and restart it.
 
+### How is it going?
+
+Use the same profile that started the work. For the first row, ask the client to use the named tools.
+For terminal commands, substitute your own names and put a follow-up in `next.md`.
+
+| What you started | Look | Message | Stop | Who pays |
+| --- | --- | --- | --- | --- |
+| First worker in your client | `worker_list`, then `worker_result` | `worker_send` | `worker_close` also archives the thread | Dot credits by default |
+| Fleet session | `dot_bridge fleet watch review --once` | `dot_bridge fleet send review --message next.md` | `dot_bridge fleet stop review` | Gateway account’s Dot credits |
+| Worker on a Linux machine | `dot_bridge machine status HOST` | `dot_bridge machine send HOST review next.md` | `dot_bridge machine kill HOST review` stops the turn | Gateway profile’s Dot credits by default |
+| Shell job on a lease | `dot_bridge compute job log dev check` | No chat | `dot_bridge compute job stop dev check` leaves the lease running | No model turn for the job itself |
+
+Check `dot_bridge quota` for available credit information. The list-price estimates in
+`dot_bridge usage` do not tell you how many credits were deducted.
+
 The rest of this file is the full reference, written for operators and for the agents that use these tools."""
 
 
