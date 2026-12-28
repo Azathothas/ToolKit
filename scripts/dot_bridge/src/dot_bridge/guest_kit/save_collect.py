@@ -327,7 +327,10 @@ def inside(path, places):
 
 def secret_path(scan, path):
     """If a part of a path has the name of a credential, below the folder that the save begins with."""
-    root = inside(path, (scan["home"] / JOBS, *scan["roots"], *scan["temporary"], *scan["extra"]))
+    if inside(path, scan["closed"]):
+        return True  # The link that led here has the name of a credential.
+    root = inside(path, (scan["home"] / JOBS, *scan["roots"], *scan["temporary"]))
+    # What a link leads to is judged by its whole path: nobody chose a folder there as one to be saved.
     parts = path.relative_to(root).parts if root else path.parts
     if root == scan["home"] / JOBS:
         parts = parts[1:]  # The name of a job says nothing about its files.
@@ -393,6 +396,7 @@ def survey(scan, until):
     start = scan["start"] = machine_start(scan)
     places, temporary = beside_roots(scan)
     extra, told, owned = scan["extra"], scan["told"], scan["owned"] = [], [], set()
+    scan["closed"] = []
     scan["temporary"] = temporary
     counts, loose, empty, left = {}, [], [], set()
 
@@ -426,6 +430,8 @@ def survey(scan, until):
     def follow(path):
         """What a link leads to outside of the saved folders is walked once, like a folder of its own."""
         target = Path(os.path.realpath(path))
+        if secret_path(scan, path) and not inside(target, (*scan["roots"], *temporary)):
+            scan["closed"].append(target)
         if inside(target, (*scan["roots"], *temporary, *extra)) or target.parts[1:2] in (("proc",), ("sys",), ("dev",)):
             return
         try:
@@ -702,6 +708,9 @@ class Collection:
         try:
             if repo and (why := self.exclusion(path)):
                 self.omit(path, *why)
+                return
+            if not repo and secret_path(self.scan, path):  # A second link can have told so after the walk.
+                self.omit(path, "credential", True, path.lstat().st_size)
                 return
             self.remaining()
             with parent_directory(path) as parent:

@@ -1111,6 +1111,45 @@ Collection.collect = collect"""
     assert code == 0 and any(row["path"] == str(target) for row in receipt["excluded"]), receipt
 
 
+@pytest.mark.parametrize(
+    ("link", "target"),
+    [
+        ("settings", "vault/deploy.pem"),
+        ("settings", "vault/.env"),
+        ("settings", "secrets/app.conf"),
+        ("folder", "secrets"),
+        ("deploy.pem", "vault/plain.txt"),
+        (".aws", "vault"),
+    ],
+)
+@pytest.mark.parametrize("second", [False, True])
+def test_a_credential_behind_a_link_is_named(machine, tmp_path, link, target, second):
+    """The name of the link counts and the name of what it leads to, whichever link the walk meets first."""
+    begin_lease(machine)
+    for name in ("vault/deploy.pem", "vault/.env", "vault/plain.txt", "secrets/app.conf"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("private fixture")
+    (machine.work / link).symlink_to(tmp_path / target)
+    if second:
+        for name in ("- first", "zz last"):
+            (machine.work / name).symlink_to(tmp_path / target)
+    code, receipt = machine.save()
+    lost = [row["path"] for row in receipt["excluded"] if row["partial"] and row["reason"] == "credential"]
+    assert code == 2 and any(path.startswith(str(tmp_path / target)) for path in lost), receipt
+    assert not [path for path in saved_paths(machine) if "private" in path or target in path]
+    assert all(b"private fixture" not in p.read_bytes() for p in (machine.dest / "objects").iterdir())
+    assert machine.save("--include-credentials")[0] == 0
+    assert any(target in path for path in saved_paths(machine))
+
+
+def test_an_ordinary_file_behind_a_link_is_saved(machine, tmp_path):
+    begin_lease(machine)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/results.csv").write_text("work")
+    (machine.work / "way").symlink_to(tmp_path / "data")
+    assert machine.save()[0] == 0 and saved_paths(machine) == {f"external{tmp_path}/data/results.csv"}
+
+
 def test_a_job_may_have_the_name_of_a_build_folder(machine):
     log = machine.home / ".local/state/dot-bridge/jobs/build/log-0"
     log.parent.mkdir(parents=True)
