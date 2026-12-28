@@ -806,8 +806,9 @@ def test_a_home_without_a_sign_in_starts_no_gateway_of_its_own(place, monkeypatc
     from dot_bridge import gateway
 
     root = place.home / ".dot_bridge"
-    for path in (place.home / "auth.json", root / "managed.json"):
-        path.unlink()
+    (place.home / "auth.json").unlink()
+    assert machine_supervisor.Gateway(place.home).record() is None  # One of an earlier day can still run.
+    (root / "managed.json").unlink()
     monkeypatch.setattr(gateway, "manage", lambda *a, **k: pytest.fail("started another gateway"))
     with pytest.raises(BridgeError) as refused:
         machines.require_gateway(place.home)
