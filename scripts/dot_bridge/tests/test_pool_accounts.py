@@ -160,3 +160,23 @@ def test_a_pool_takes_accounts_of_several_workspaces(seats):
     assert load_dot_pool(seats, config.id) == config
     entry = json.loads((seats.codex_home / ".dot_bridge" / "dot-pools.json").read_text())[0]
     assert entry["member_key"] == "user" and entry["share_history"] is True
+
+
+def test_request_waits_for_timed_reopening_beside_indefinite_closure(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    from dot_bridge import gateway_share
+
+    now = time.time()
+    clock.return_value = now
+    monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=clock))
+    monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.01)
+    _, served = pooled(h, monkeypatch, tmp_path)
+    shares = Shares(h.home)
+    shares.set("account", "a", 0, None)
+    shares.set("account", "b", 0, now + 120)
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], person(1))
+        held(h, reply)
+        assert not served
+        clock.return_value = now + 120
+        assert completed(reply.result(5))["output_text"] == "DONE"
+    assert served == [("b", "turn", False)]

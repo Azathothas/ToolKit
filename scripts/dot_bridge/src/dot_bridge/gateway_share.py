@@ -51,6 +51,10 @@ class ShareLimit(BridgeError):
             f"until {self.fields['until'] or 'changed'}. Retry at {self.fields['retry_at']}."
         )
 
+    def next_opening(self):
+        """Seconds before a place may open. An indefinite closure only has a suggested recheck time."""
+        return self.retry_after if self.fields["max"] or self.fields["until"] else math.inf
+
 
 class Shares:
     def __init__(self, home):

@@ -574,7 +574,7 @@ class DotPool:
                 return
             left = end - time.monotonic()
             if share_refusals and (not remaining or left <= 0):
-                raise min(share_refusals, key=lambda exc: exc.retry_after)
+                raise min(share_refusals, key=ShareLimit.next_opening)
             if left <= 0 or not candidates:
                 if delays and len(delays) == len(candidates):
                     raise PoolError("pool_limited", status_code=429, retry_after=min(delays))
@@ -861,7 +861,7 @@ class DotPool:
                     if not ready and limited:
                         raise dot_limits.refusal(min(limited, key=lambda r: r["retry_after"]))
                     if not ready and shut:
-                        raise min(shut, key=lambda exc: exc.retry_after)
+                        raise min(shut, key=ShareLimit.next_opening)
                     if limited:
                         failover = True
                     if not ready and (
