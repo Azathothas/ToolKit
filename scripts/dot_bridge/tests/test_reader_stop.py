@@ -131,8 +131,9 @@ def test_unread_turn_expires_without_another_request(gateway, restart, monkeypat
     if restart:
         h.stop()
     clock = Mock(wraps=time)
-    offset = 290
+    offset = 299
     clock.time.side_effect = lambda: time.time() + offset
+    clock.monotonic.side_effect = lambda: time.monotonic() + offset
     monkeypatch.setattr(replay, "time", clock)
     if restart:
         h.start()
@@ -162,6 +163,7 @@ def test_finished_turn_survives_reader_deadline(gateway, monkeypatch):
     h.asb.listed_turns[thread] = [dict(id=turn, status="completed", items=[item])]
     clock = Mock(wraps=time)
     clock.time.side_effect = lambda: time.time() + 301
+    clock.monotonic.side_effect = lambda: time.monotonic() + 301
     # The access row precedes release of the receipt. An overlapping pass must
     # skip an owned turn, then the background sweep must settle it unaided.
     [marker] = (h.home / ".dot_bridge" / "replay" / "detached").iterdir()
@@ -174,3 +176,20 @@ def test_finished_turn_survives_reader_deadline(gateway, monkeypatch):
     reply = h.post(PATH, request(PATH, True), HEADERS)
     assert streamed_text(reply, PATH) == "finished"
     assert not h.asb.interrupts and len(h.asb.added) == 1
+
+
+def test_clock_jump_after_restart_does_not_expire_a_recent_reader(gateway, monkeypatch):
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    h.restart()
+    clock = Mock(wraps=time)
+    clock.time.side_effect = lambda: time.time() + 3600
+    monkeypatch.setattr(replay, "time", clock)
+    h.server.state.expire_readers()
+    assert not h.asb.interrupts
+    clock.time.side_effect = lambda: time.time() - 3600
+    clock.monotonic.side_effect = lambda: time.monotonic() + 301
+    h.server.state.expire_readers()
+    assert h.asb.interrupts == [turn]

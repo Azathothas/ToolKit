@@ -811,6 +811,14 @@ class Receipt:
             and not self.data.get("stalled")
         )
 
+    def reader_age(self):
+        # Monotonic time is shared across processes on the same boot. Keep the
+        # wall timestamp for older receipts and a clock reset after a reboot.
+        since = self.data.get("reader_monotonic")
+        if since is not None and (elapsed := time.monotonic() - since) >= 0:
+            return elapsed
+        return time.time() - self.data["reader_since"]
+
     def leave_reader(self, account, elapsed):
         """Index the admitted receipt by conversation while it has no reader."""
         self.save(
@@ -821,6 +829,7 @@ class Receipt:
                     safe=False,
                     reader_account=_digest(account),
                     reader_since=time.time() - elapsed,
+                    reader_monotonic=time.monotonic() - elapsed,
                 )
             )
         )
@@ -965,6 +974,8 @@ class Receipt:
         ):
             phase = "not_admitted"
         elif not expired and not require_proof and self.age() >= PENDING_TTL:
+            if self.detached() and "reader_since" in saved and self.reader_age() < READER_TIMEOUT_S:
+                return False
             phase = "expired"
         else:
             return False
@@ -1239,7 +1250,7 @@ def expire_readers(home, connect):
                 if (
                     receipt.detached()
                     and marker.name == _digest(saved["key"])
-                    and time.time() - saved["reader_since"] >= READER_TIMEOUT_S
+                    and receipt.reader_age() >= READER_TIMEOUT_S
                 ):
                     asb = connect(saved["reader_account"])
                     receipt.stop_detached(home, asb, expired=True)

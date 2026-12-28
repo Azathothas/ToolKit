@@ -2985,6 +2985,7 @@ class WorkerBridge:
         if detached and "reader_since" in saved:
             # A repeat arrived. It owns the receipt until it publishes or loses its reader again.
             saved["reader_since"] = time.time()
+            saved["reader_monotonic"] = time.monotonic()
             receipt.save(**saved)
             saved = receipt.data
         if receipt:
