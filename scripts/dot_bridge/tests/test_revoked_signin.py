@@ -424,11 +424,15 @@ def test_the_quota_repeats_its_requests_only_once_for_the_whole_report(run, serv
     assert paths.count("/wham/usage") == 1 + 4, paths
 
 
-def test_the_report_names_both_services_that_failed(run, service, renewals, monkeypatch):
+def test_the_report_names_both_services_that_failed(home, service, renewals, monkeypatch, capsys):
     """Both parts come from the one reading. Neither may disappear with the request that was saved."""
     monkeypatch.setattr("dot_bridge.upstream.random.uniform", lambda *a: 0.0)
     service.answer = (503, {}, {})
-    report = json.loads(run("quota", "--json", code=0))
+    assert cli.main(["--codex-home", str(home), *service.flags, "quota", "--json"]) == 0
+    out = capsys.readouterr()
+    report = json.loads(out.out)
+    # The log warns beside the report, never inside it.
+    assert all(" WARNING dot_bridge." in line for line in out.err.splitlines()), out.err
     assert report["wham_usage_error"] and report["asb_rate_limits_error"], report
     assert {"wham_usage_error", "asb_rate_limits_error"} <= set(report["partial_reasons"])
     assert "wham_usage" not in report and "asb_rate_limits" not in report
