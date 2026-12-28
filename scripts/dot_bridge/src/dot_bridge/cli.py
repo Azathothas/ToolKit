@@ -72,7 +72,7 @@ from .install_mcp import (
     validate_worker_model,
 )
 from .mcp_stdio import McpDispatcher, run_stdio_server
-from .profiles import ProfileContext, discover_profiles, resolve_profile, selected_profiles
+from .profiles import ProfileContext, discover_profiles, has_auth_file, resolve_profile, selected_profiles
 from .provider_bridge import DEFAULT_TRANSCRIPT_WINDOW_SHARE
 from .registry import process as bridge_env
 from .runtime_env import (
@@ -3877,11 +3877,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "doctor":
             report = _run_doctor(args, pctx)
-            if (
-                not args.as_json
-                and report.get("auth", {}).get("error")
-                and not (pctx.codex_home / "auth.json").exists()
-            ):
+            if not args.as_json and report.get("auth", {}).get("error") and not has_auth_file(pctx.codex_home):
                 from .post_install import _login_command, _shell_path
 
                 step = (

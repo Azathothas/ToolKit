@@ -24,6 +24,10 @@ def _expand_path(raw: str) -> Path:
     return Path(expanded).resolve()
 
 
+def has_auth_file(codex_home: Path) -> bool:
+    return (codex_home / "auth.json").is_file()
+
+
 def default_codex_home() -> Path:
     return (Path.home() / ".codex").resolve()
 
@@ -58,7 +62,7 @@ class ProfileInfo:
             "user_data_dir": str(self.user_data_dir) if self.user_data_dir else None,
             "share_codex_home": self.share_codex_home,
             "is_default": self.is_default,
-            "auth_exists": (self.codex_home / "auth.json").is_file(),
+            "auth_exists": has_auth_file(self.codex_home),
         }
 
 
