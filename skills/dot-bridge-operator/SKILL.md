@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=cfeeb9dbc38fa5e0cf911dd53d01a8fb1f21da6e4d3a18e4b0058c2436e67b9c -->
+<!-- bridge-sha256: PinnedSha256=1c137adfb038fd583b737a7a5cb3870389b25ea394905891619db87b7bf2d4c9 -->
 
 # dot-bridge-operator
 
@@ -250,13 +250,16 @@ Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. 
 |---|---|---|
 | Dot worker | HTTP 400 `dot_worker_limit` | The error event has `dot_worker_limit`. |
 | Dot room | HTTP 400 `dot_worker_limit` | The error event has `dot_worker_limit`. |
-| Dot room, daily | HTTP 429 `orbit_daily_limit` | The error event has `orbit_daily_limit`. |
+| Dot, daily | HTTP 429 `orbit_daily_limit` | Chat and Messages have the same code. Responses has `invalid_prompt` with the code in `reason`. |
 | Codex credits | HTTP 429 `usage_limit_exceeded` | Chat and Messages have the same code. Responses has `invalid_prompt` with the code in `reason`. |
 
 After a Codex refusal, the gateway reads the usage windows again. Check `full_windows`, `windows`, `reset_at` and
 `retry_after` in the error. `service_code` keeps the code of the service, which can be `out_of_workspace_credits`
 for a full window. If no window is full or readable, that code is the public code and the message says so.
-For Responses, HTTP 429 has the type `usage_limit_reached`, so Codex CLI stops and shows the window and its reset.
+For these two limits, HTTP 429 on Responses has the type `usage_limit_reached`, so Codex CLI stops and shows the text.
+The daily notice has no reset time, and the message says so.
+An unclassified refusal while a worker takes a tool result keeps HTTP 429 `usage_limit_exceeded`: the turn is still open,
+and the same request can deliver the result again.
 
 A reset clock of the present minute, or up to 5 minutes before it, means now. The bridge checks again after 45 seconds.
 
@@ -375,6 +378,60 @@ For each try, check `acquire_ms`, `fork_ms` and `verify_ms` when present.
 
 Acquisition includes fork queue time, the fork call and verification. Reused sessions can skip acquisition.
 These intervals overlap. Missing timings remain unknown.
+
+### Restart a gateway without a pause
+
+Run `dot_bridge gateway restart --graceful` to load new code, tokens or files into a running gateway.
+It works for a managed gateway and for `serve`. Use another terminal and the same profile.
+With several listeners, choose one with `--port PORT`. The new process starts with the original arguments
+on the same listening socket, so no connection is refused.
+It has two seconds to get ready. If it does not, the old process keeps serving.
+
+The old process finishes the requests that it accepted. It ends when they have ended, after 4 hours at the latest.
+Set another limit with `--drain-seconds SECONDS`. Requests that still run then are cut.
+It gives each conversation to the new process as soon as no request uses it. The worker stays the same.
+A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
+
+An MCP session belongs to the process that made it. The new process answers HTTP 404 `session_not_found`.
+Initialize a new session, as the MCP rules say. Check the outcome of a pending tool call before you send it again.
+After the old process ends, take its unfinished workers with `worker_adopt`.
+A gateway that a release up to 0.2.0 started needs one ordinary restart first.
+The bearer of a managed gateway stays the same. `dot_bridge gateway token` prints it for a client that reads it by command. Keep it out of logs.
+
+### Limit the conversations of one client
+
+Give each client a bearer of its own, alone in a token file with its own name.
+`dot_bridge serve --token-file client.token` names that bearer `client`. Repeat `--token-file` for more clients.
+The bearer of a managed gateway has the name `managed-token`.
+Raw tokens, files with several entries and entries for a profile work as before, without a name.
+
+Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
+For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
+Add `--until 2027-01-31T18:00:00Z` to end the limit by itself.
+See all limits with `dot_bridge gateway share list`.
+End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
+A change applies to the next turn. No restart is needed, and a restart keeps the limits.
+
+A conversation takes a place for three minutes after its last turn began.
+It can return within fifteen minutes, even if the limit is zero by then. So `--max 0` lets open work finish.
+A new conversation over the limit gets HTTP 429 with the name, the maximum, the end and the time to retry.
+With an open end and a maximum of zero, that time is one minute.
+In `/mcp`, each session counts as one conversation of its client.
+
+### Two gateways or two releases on one profile
+
+A gateway takes its port before it opens any record. A second one that does not get the port changes nothing.
+It names the process, version and start of the living gateway. A supervisor can leave that one running.
+`/healthz` gives `version` and `started_at` to callers on the same computer. A release up to 0.2.0 gives neither.
+
+Two gateways can use one profile on two ports, also this release beside 0.1.20 or 0.2.0.
+Send each conversation to one of them. After its gateway ends, the other one goes on with the same worker.
+A request whose worker is idle in the other gateway waits three seconds.
+It then continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
+Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
+
+An older release refuses to start on a profile that a newer one served last, with the code `older_release`.
+To go back on purpose, add `--allow-older-release` once to `serve` or `dot_bridge gateway start`.
 
 ### Reading the usage report
 
@@ -1622,6 +1679,7 @@ dot_bridge gateway status --owner-only
 | `--max N` | `optional` | `Maximum active conversations. Zero closes new admissions.` |
 | `--until UNTIL` | `optional` | `Expire the share limit at this ISO 8601 time with UTC offset.` |
 | `--graceful` | `optional` | `Restart on the same listening socket and drain active requests.` |
+| `--drain-seconds SECONDS` | `optional` | `For restart --graceful: end requests that still run on the old process after this time (default 14400). The new process serves all new requests at once.` |
 | `--dry-run` | `optional` | `Preview autostart registration changes.` |
 | `--if-unused` | `at most one in group 2` | `Stop only an unused, unchanged managed gateway.` |
 | `--if-idle SECONDS` | `at most one in group 2` | `Stop only after this many idle seconds and zero requests in flight. Exit 1 on refusal.` |
@@ -1645,6 +1703,7 @@ dot_bridge gateway status --owner-only
 | `--default-context-window DEFAULT_CONTEXT_WINDOW` | `optional` | `Context window used when the client omits it.` |
 | `--codex-bin CODEX_BIN` | `optional` | `codex binary tried first for token refresh (then the packaged app, then PATH).` |
 | `--rotate-token` | `optional` | `start: mint a new managed token (the gateway must be stopped).` |
+| `--allow-older-release` | `optional` | `Start although a newer dot_bridge served this home last. Its newer settings and limits then do not apply.` |
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker strategies to try in order. Repeat as for serve --worker-strategy.` |
 | `--worker-max N` | `optional` | `Bridge limit on concurrent Dot worker turns per profile (default 16). See serve --worker-max.` |
 | `--worker-environment {none,managed}` | `optional` | `Choose client tools only or tools in the Dot worker container. For pc_readonly use serve.` |
@@ -2869,6 +2928,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway-child.log[.1 through .3]` | `Managed gateway, remote plan and logs` | `gateway` | `Rotating child output` |
 | `D/gateway-exit.json` | `Managed gateway, remote plan and logs` | `gateway` | `Supervisor exit and retry record` |
 | `D/gateway-listening.port` | `Local changes` | `gateway` | `Port of the supervised listener` |
+| `D/gateway-release.json` | `Managed gateway, remote plan and logs` | `gateway` | `Release and start time of the last gateway on this home` |
 | `D/gateway-settings.good.json` | `Managed gateway, remote plan and logs` | `gateway` | `Checksummed settings for verified repair` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |
 | `D/gateway-shares.sqlite3` | `Managed gateway, remote plan and logs` | `gateway_share` | `Operator limits and recent conversation activity` |
@@ -3239,6 +3299,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `not_owner` | `agent_spec` | `The worker or its owner changed. Check worker_list. After the owner exits, call worker_adopt.` |
 | `not_started` | `compute` | `Check the executable, its working directory and free space for the job record.` |
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
+| `older_release` | `gateway` | `Start the newer release, or add --allow-older-release once to go back on purpose.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check bridge_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
 | `out_of_workspace_credits` | `agent_spec` | `Members share the workspace's Codex credits. Add credits or use Dot credits.` |

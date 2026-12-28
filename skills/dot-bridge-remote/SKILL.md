@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=fa10d8d0f4d97996716755be45e3b739eefb745586d41efe0f08d14fd2859719 -->
+<!-- bridge-sha256: PinnedSha256=6262906335af08e87bc4c68beb23cde89861f344c5ca460eb700e91e9457d33a -->
 
 # dot-bridge-remote
 
@@ -418,6 +418,7 @@ dot_bridge serve --token-file FILE
 | `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--limit-wait SECONDS` | `optional, default 4500.0` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
+| `--allow-older-release` | `optional` | `Start although a newer dot_bridge served this home last. Its newer settings and limits then do not apply.` |
 | `--pool-slots N` | `optional, default 8` | `Concurrent requests per Dot pool member.` |
 | `--dot-pool DOT_POOL` | `at most one in group 2` | `Profile pool this gateway may use to create Dot workers.` |
 | `--pool-profiles A,B` | `at most one in group 2` | `Serve a Dot pool from these profiles with --share-history and one unbound bearer.` |
