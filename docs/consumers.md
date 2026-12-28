@@ -40,6 +40,10 @@ Follow the [bridge setup steps](../scripts/dot_bridge/README.md#install) for eac
 For Windows profiles, review the [profile installation plan](../scripts/cg_profile/README.md#install).
 Restart clients after setup.
 
+⚠ 0.2.0 renamed tools, commands and fields, a break for every caller of 0.1.x. For example the `agent_*` tools are
+`worker_*` and `bridge_capabilities`, `cloudenv` is `configuration`, and the tool set `agents` is `workers`. An old
+name is refused and the refusal names the new one. A script or client entry that uses one changes it.
+
 ---
 
 ## The register

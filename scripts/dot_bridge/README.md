@@ -261,7 +261,7 @@ For launcher shims alone, run `./scripts/dot_bridge/dot_bridge install` on Unix 
 | `--claude-desktop-dir DIR` | The folder that Claude Desktop "Edit Config" opens |
 | `--scope` | Claude Code supports `user`, `project` and `local`. Local scope needs the Claude CLI. Use `--claude-cli PATH` if needed. |
 | `--default-effort xhigh` | Write the delegated worker effort into the server arguments. A request can override it. |
-| `--tool-set` | `agents` (the `worker_*` tools) is the default for all targets. Use `full` for room, project, account and environment tools. |
+| `--tool-set` | `workers` (the `worker_*` tools and `bridge_capabilities`) is the default for a new entry. Use `full` for room, project, account and environment tools, or `compute` for the `env_*` and `compute_*` tools alone. |
 | `--all-profiles` | Every discovered `cg_profile` account |
 | `--uninstall`, `--dry-run` | Remove the entry, or print the plan |
 
@@ -679,7 +679,7 @@ The gateway checks the configured port and reads the login again on each managed
 | `--max-body-mib` | 64 | Request body cap, 1 to 256. `--max-body-mb` is a deprecated alias. |
 | `--rate-limit-per-minute` | 600 | Requests for each principal each minute. `--rate-limit` is the old name. |
 | `--allowed-host` | none | Add a `Host` header value if a proxy changes it. The loopback SSH plan keeps the local value. |
-| `--mcp-tool-set` | `agents` | Expose worker tools over HTTP. `full` also exposes account and computer tools. `legacy` selects the older set. |
+| `--mcp-tool-set` | `workers` | Expose worker tools over HTTP. `full` also exposes account and computer tools. `compute` has the env and compute tools. `legacy` selects the older set. |
 | `--mcp-result-root DIR` | none | Permit agent file paths and result writes in a server directory. See [remote transfers](#file-locations-and-remote-transfers). |
 | `--allowed-file-root`, `--enable-destructive-tools` | off | Opt in to `/mcp` file tools and destructive tools |
 | `--allow-danger-sandbox` | off | Allow dangerous sandbox policies on `aeon_child` |
@@ -1079,7 +1079,7 @@ Managed assignments queue in order across batches and spawns. Each profile allow
 
 The queue is shared across processes. `worker_list` shows `assignment_status`, `queue_position` and `retry_after_s`. Set `queue_timeout_s` for the managed queue and fork capacity waits. Startup can reach its own deadline first. Check `queue_reason` and `queued_s` in `worker_list`.
 
-A missing cloud configuration builds in the background during `preparing cloud environment`. This creates the private configuration `dot-bridge cloud worker`. It outlives the worker, and only the web page of the service can delete it. A failed build reports `cloud_env_config_error`. <!--fact:agents.turn_clock-->The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.<!--/fact-->
+A missing cloud configuration builds in the background during `preparing cloud environment`. This creates the private configuration `dot-bridge cloud worker`. It outlives the worker. `dot_bridge configuration delete "dot-bridge cloud worker" --default-configuration` removes it. A failed build reports `cloud_env_config_error`. <!--fact:agents.turn_clock-->The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.<!--/fact-->
 
 Each managed batch assignment can release its container after the bridge verifies its required outputs. A single worker keeps the container for follow-ups until another job needs the slot or you close it. After release, read saved results with `worker_result` and spawn a fresh worker for more work. Busy managed requests through the provider API can return HTTP 429. The MCP queue also applies to `/mcp` over HTTP.
 
@@ -1185,7 +1185,7 @@ Installed packages stay inside the box. Export results from /workspace before st
 
 ### Cloud worker environment (dot-bridge cloud worker)
 
-Ordinary env and pool drafts can use the published 0.1.12 worker recipe. To enable compute on a configuration, run `dot_bridge configuration verify --compute-configuration NAME` and use its guarded update command to publish the compute manifest.
+Ordinary env and pool drafts also start on a configuration that an earlier release published. To enable compute on a configuration, run `dot_bridge configuration verify --compute-configuration NAME` and use its guarded update command to publish the compute manifest.
 
 An unavailable explicit selection blocks admission. The implicit default can fall back to the base image. Check `source` and `fallback`. For stale content, run `dot_bridge configuration update` (usually 80 to 140 seconds).
 
