@@ -972,17 +972,19 @@ def test_helper_requests_of_a_cloud_conversation_run_without_a_container():
 
 
 def test_silent_managed_turn_reports_the_polled_container_phase(tmp_path, monkeypatch):
-    import threading
-
     monkeypatch.setattr("dot_bridge.provider_bridge.CONTAINER_POLL_S", 0.0)
     h = harness(tmp_path, worker_environment="managed")
+    h.asb.script = lambda *_: []
+    unary = h.asb.unary
 
-    def script(thread, turn, text):
-        timer = threading.Timer(1.0, lambda: h.asb.feed(thread).put(done(thread, turn)))
-        timer.start()
-        return []
+    def polled(method, *args, **kwargs):
+        result = unary(method, *args, **kwargs)
+        if method.endswith("/ReadEnvironmentStatuses") and h.asb.status_polls == 2:
+            [turn] = h.asb.added
+            h.asb.feed(turn["thread"]).put(done(turn["thread"], turn["turn"]))
+        return result
 
-    h.asb.script = script
+    h.asb.unary = polled
     try:
         r = h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "hi", "stream": True})
         summaries = "".join(
