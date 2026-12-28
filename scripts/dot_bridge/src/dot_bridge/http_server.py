@@ -1241,6 +1241,11 @@ class BridgeHTTPServer(ThreadingHTTPServer):
         with checked_bind(self.socket, self.server_address):
             self._bind_address()
 
+    def get_request(self):
+        request, address = super().get_request()
+        request.setblocking(True)  # On Windows it takes over the mode of a listener that two gateways share.
+        return request, address
+
 
 class GatewayServer(BridgeHTTPServer):
     """Closing the server also closes the worker bridge (spares archived, bindings detached)."""

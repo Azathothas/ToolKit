@@ -300,6 +300,28 @@ def test_a_connection_accepted_by_the_other_gateway_cannot_block_the_control_loo
                         pass
 
 
+def test_a_connection_of_the_shared_listener_waits_for_late_bytes():
+    """On Windows an accepted connection takes over the mode of its listener, and a read without data would fail."""
+    from http.server import BaseHTTPRequestHandler
+
+    from dot_bridge.http_server import BridgeHTTPServer
+
+    with BridgeHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as server:
+        server.socket.setblocking(False)
+        with socket.create_connection(server.server_address, timeout=5) as client:
+            for _ in range(200):
+                try:
+                    request, _ = server.get_request()
+                    break
+                except BlockingIOError:
+                    time.sleep(0.01)
+            with request, ThreadPoolExecutor(1) as pool:
+                read = pool.submit(request.recv, 4)
+                time.sleep(0.3)
+                client.sendall(b"late")
+                assert read.result(5) == b"late"
+
+
 def test_restart_reports_a_serving_successor_with_an_unconfirmed_drain(tmp_path, monkeypatch):
     from dot_bridge import gateway_restart
 
