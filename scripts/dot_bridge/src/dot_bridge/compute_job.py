@@ -223,7 +223,8 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
             if (left := until - time.monotonic()) <= 0:
                 return None, STILL_RUNS
             spec["for_s"] = min(FOLLOW_S, left)
-        capture = compute_calls.Capture(spec["for_s"] + 120, sink=sink)
+        deadline = spec["for_s"] + 120
+        capture = compute_calls.Capture(deadline if until is None else min(deadline, left), sink=sink)
         report, code, proc, _ = compute_calls._connect(manager, lease, remote_argv("follow", spec), "auto", capture)
         if proc is not None and proc.sink_error is not None:
             raise proc.sink_error

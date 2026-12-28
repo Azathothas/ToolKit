@@ -1123,3 +1123,19 @@ def test_remote_log_limits_match_the_guide():
 
     assert f"{job_remote.READ_BYTES >> 10} KiB" in reference.COMPUTE
     assert f"{job_remote.PART_BYTES >> 20} MiB" in reference.COMPUTE
+
+
+def test_silent_transport_respects_the_wait_deadline(lease, monkeypatch):
+    deadlines = []
+    clock = [0.0]
+
+    def silent(manager, lease, argv, route, capture):
+        deadlines.append(capture.timeout_s)
+        clock[0] += capture.timeout_s
+        return {"reason": "timeout"}, 1, None, None
+
+    lease.clock.monotonic = lambda: clock[0]
+    monkeypatch.setattr(compute_calls, "_connect", silent)
+    out, _ = compute_job.tool(lease.manager, "dev", "wait", name="build", timeout_s=2)
+    assert out["reason"] == "wait_timeout"
+    assert deadlines == [2]
