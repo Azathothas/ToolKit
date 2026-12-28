@@ -10,7 +10,6 @@ import contextlib
 import hashlib
 import hmac
 import json
-import logging
 import os
 import secrets
 import shutil
@@ -285,11 +284,6 @@ class Farm:
             done(t, n),
         ]
         self.supervisor = None
-        self.log = []
-        handler = logging.Handler()
-        handler.emit = lambda record: self.log.append(record.getMessage())
-        monkeypatch.setattr(machine_supervisor.log, "handlers", [handler])
-        monkeypatch.setattr(machine_supervisor.log, "level", logging.INFO)
         self.session = self.connect()
 
     def connect(self):

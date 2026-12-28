@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """One test for each finding of the first review of machine workers, on the real machine program."""
 
-import contextlib
+import logging
 import json
 import os
 import subprocess
@@ -228,21 +228,23 @@ def test_a_flood_from_a_machine_without_a_tunnel_is_bounded(farm, monkeypatch):
     end_host(farm.folder / "hosts")
 
 
-def test_a_flood_over_the_standing_connection_ends_it(farm, monkeypatch):
+def test_a_flood_over_the_standing_connection_ends_it(farm, monkeypatch, caplog):
     from dot_bridge import machine_supervisor
 
-    monkeypatch.setattr(machine_supervisor, "FLOOD_LINES", 2000)
+    caplog.set_level(logging.INFO, logger=machine_supervisor.log.name)
+    # One pipe write exceeds the line limit without depending on the producer's scheduling.
+    monkeypatch.setattr(machine_supervisor, "FLOOD_LINES", 64)
     farm.add("m1", "m2")
     farm.up("m1")
     farm.up("m2")
-    states = farm.supervisor.value.states
-    port = states["m1"]["port"]
-    pid = next(pid for pid in on_host(farm, "m1", "python3 -I -c") if "sh" not in os.readlink(f"/proc/{pid}/exe"))
-    with contextlib.suppress(OSError), open(f"/proc/{pid}/fd/1", "w") as out:
-        for _ in range(5000):
-            out.write('DOT-BRIDGE-MACHINE {"beat": true}\n')
-    until(lambda: states["m1"].get("port") not in (None, port))
-    assert "reason=flood" in "\n".join(farm.log) and states["m2"]["state"] == "up"
+    links = farm.supervisor.value.links
+    first, other = links["m1"], links["m2"]
+    with open(f"/proc/{first.child.pid}/fd/1", "wb", buffering=0) as output:
+        output.write(b'DOT-BRIDGE-MACHINE {"beat":true}\n' * 65)
+
+    until(lambda: links.get("m1") not in (None, first))
+    assert "tunnel machine=m1 state=waiting reason=flood" in caplog.messages
+    assert links["m2"] is other
 
 
 def test_failed_state_write_releases_partial_file(tmp_path):
