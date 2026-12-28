@@ -290,9 +290,12 @@ def report(member, now):
     taken, free = facts["disk_used_bytes"], facts["disk_free_bytes"]
     used = facts.get("memory_used_bytes")
     missed = facts.get("missed") or {}
+    speed = member.get("speed") or {}  # From `compute measure`. That of an earlier boot says nothing now.
     known = {
+        "speed_seconds": speed.get("seconds") if speed.get("boot") and speed["boot"] == facts.get("boot") else None,
         "cpu_model": facts.get("cpu_model"),
         "cpu_type": chip(facts.get("cpu_model")),
+        "jobs_running": sum(state == "running" for _, state in (facts.get("jobs") or {}).values()),
         "load": facts.get("load"),
         "cpu_percent": facts.get("cpu_percent"),
         "memory_used_percent": None if used is None else percent(used, facts["memory_bytes"], up=1),
@@ -562,7 +565,7 @@ def condition(row):
 
 # --- compute list in a terminal -------------------------------------------------------------------------------
 
-COLUMNS = ("NAME", "STATE", "SIZE", "PROCESSOR", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL", "PROFILE")
+COLUMNS = ("NAME", "STATE", "SIZE", "PROCESSOR", "SPEED", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL", "PROFILE")
 
 
 def amount(count):
@@ -591,6 +594,11 @@ def age_text(lease):
     return span(age) + (f", up {span(up)}" if up is not None and age - up >= 120 else "")
 
 
+def speed_text(seconds):
+    """The time of one small task on all processors. Less is faster."""
+    return f"{seconds:.2f}s" if isinstance(seconds, (int, float)) else "-"
+
+
 def lease_row(row):
     lease, dash = row.get("compute") or {}, "-"
     seen = lease.get("machine") or {}
@@ -608,6 +616,7 @@ def lease_row(row):
         lease.get("condition") or row["state"],
         seen.get("size") or dash,
         seen.get("cpu_type") or dash,
+        speed_text(seen.get("speed_seconds")),
         share("disk_used_percent"),
         share("process_percent"),
         dash if seen.get("observed_seconds_ago") is None else span(seen["observed_seconds_ago"]) + " ago",

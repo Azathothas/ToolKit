@@ -592,6 +592,34 @@ def test_list_and_top_show_the_processor_and_the_idle_choice_takes_it(live, monk
         work_placement.choose(m, False, "8573C")
 
 
+def test_top_shows_the_work_the_measured_speed_and_what_is_not_given_out(live, monkeypatch):  # noqa: F811
+    from dot_bridge import machine_workers, machines
+
+    m = live.m
+    row = m.record(HANDLE)
+    facts = dict(cpus=4, memory_bytes=1 << 30, disk_bytes=10**9, disk_used_bytes=1, disk_free_bytes=10**9)
+    facts.update(processes=1, process_limit=9, kernel="6", at=time.time(), boot="boot-1")
+    jobs = {"0000000a": ["build", "running"], "0000000b": ["test", "running"], "0000000c": ["old", 0]}
+    row["compute"].update(machine={**facts, "jobs": jobs}, speed={"seconds": 0.834, "boot": "boot-1"}, fleet="f1")
+    m._store(HANDLE, row)
+    monkeypatch.setattr(
+        machines, "load", lambda home: {"box": {"lease": True, "host": HANDLE + ".dbr"}, "own": {"host": "x"}}
+    )
+    monkeypatch.setattr(machine_workers, "running_on", lambda home, name: ["w1"] if name == "box" else ["w2", "w3"])
+    (found,), errors = compute_top.profile_machines(m.home, "p", time.time())
+    assert not errors and (found["jobs_running"], found["workers_running"]) == (2, 1)
+    assert found["speed_seconds"] == 0.834 and found["given_out"] is False
+    shown = compute_top.table({"machines": [found], "errors": {}})
+    assert "0.83s" in shown and "2j 1w" in shown and "Not given out yet" in shown
+    row = m.record(HANDLE)
+    row["compute"]["machine"]["boot"] = "boot-2"  # It started again, perhaps on another host.
+    row["compute"].pop("fleet")
+    m._store(HANDLE, row)
+    monkeypatch.setattr(machines, "load", lambda home: 1 / 0)
+    (found,), errors = compute_top.profile_machines(m.home, "p", time.time())
+    assert not errors and found["speed_seconds"] is None and found["workers_running"] is None and found["given_out"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="The program runs on Linux")
 def test_the_look_reads_the_processor_of_a_real_machine():
     import subprocess

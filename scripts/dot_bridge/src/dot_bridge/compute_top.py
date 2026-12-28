@@ -18,7 +18,7 @@ from .compute_session import NEW_DISK_TEXT
 
 SCHEMA = "compute-top/1"
 COLUMNS = (
-    *("NAME", "STATE", "PROCESSOR", "CPU", "LOAD", "MEMORY", "DISK", "PROCS", "NET IN/OUT"),
+    *("NAME", "STATE", "PROCESSOR", "SPEED", "WORK", "CPU", "LOAD", "MEMORY", "DISK", "PROCS", "NET IN/OUT"),
     *("SEEN", "ENDS", "PROFILE"),
 )
 GONE = ("expired", "replaced", "ending", "closing")  # Nobody can act on the disk of a machine that ended.
@@ -66,7 +66,24 @@ def timer_findings(lease):
     return found
 
 
-def machine(home, profile, handle, row, now):
+def workers_on(home):
+    """{lease: number of its workers that run now} from the records of this PC, or None if they cannot be read."""
+    from . import machines
+    from .compute_session import SUFFIX
+    from .machine_workers import running_on
+
+    try:
+        counts = {}
+        for name, one in machines.load(home).items():
+            if one.get("lease"):
+                handle = one["host"].removesuffix(SUFFIX)
+                counts[handle] = counts.get(handle, 0) + len(running_on(home, name))
+        return counts
+    except Exception:  # noqa: BLE001 - the machines are shown without them
+        return None
+
+
+def machine(home, profile, handle, row, now, workers=None):
     """One machine for the answer. Every key is always there, and null is a value that nobody knows."""
     lease = projection(home, handle, row)
     seen = lease["machine"] or {}
@@ -96,6 +113,9 @@ def machine(home, profile, handle, row, now):
         "cpus": seen.get("cpus"),
         "cpu_model": seen.get("cpu_model"),
         "cpu_type": seen.get("cpu_type"),
+        "speed_seconds": seen.get("speed_seconds"),
+        "jobs_running": seen.get("jobs_running"),
+        "workers_running": workers,
         "cpu_percent": seen.get("cpu_percent"),
         "load_1m": load[0],
         "load_5m": load[1],
@@ -118,6 +138,7 @@ def machine(home, profile, handle, row, now):
         "remaining_seconds": lease["remaining_seconds"],
         "kept_until": lease["kept_until"],
         "assigned_to": row["compute"].get("assigned_to"),
+        "given_out": not row["compute"].get("fleet"),
         "shares": lease["shares"] or [],
         "group": lease["group"],
         "warnings": found,
@@ -141,11 +162,12 @@ def profile_machines(place, profile, now):
         rows = Environments(place, None, None).records(errors=unread)
     except Exception as exc:  # noqa: BLE001
         rows, unread = {}, {"leases": getattr(exc, "code", type(exc).__name__)}
+    workers = workers_on(place) if rows else {}
     for handle, row in rows.items():
         if not isinstance(row.get("compute"), dict) or row["compute"].get("class") != "dot_draft":
             continue
         try:
-            one = machine(place, profile, handle, row, now)
+            one = machine(place, profile, handle, row, now, None if workers is None else workers.get(handle, 0))
             table({"machines": [one], "errors": {}})  # A damaged value shows here and costs only this lease.
             machines.append(one)
         except Exception as exc:  # noqa: BLE001
@@ -166,6 +188,12 @@ def look(home, *, only=False):
     return {"schema": SCHEMA, "at": utc(now), "machines": machines, "errors": errors}
 
 
+def work_text(row):
+    """`2 jobs, 1 worker`, as short as a column needs it: `2j 1w`."""
+    counts = [(row["jobs_running"], "j"), (row["workers_running"], "w")]
+    return " ".join(f"{count}{letter}" for count, letter in counts if count) or "-"
+
+
 def cells(row):
     dash, mark = "-", "?" if row["old"] and row["observed_at"] else ""
 
@@ -184,6 +212,8 @@ def cells(row):
         row["name"] or row["handle"],
         row["state"],
         row["cpu_type"] or dash,
+        compute_machine.speed_text(row["speed_seconds"]),
+        work_text(row),
         share("cpu_percent"),
         dash if row["load_1m"] is None else f"{row['load_1m']:.1f}/{row['cpus']}{mark}",
         share("memory_used_percent", "memory_bytes", 2**30),  # As in the size of a machine: 4v24g53d.
@@ -211,6 +241,8 @@ def table(answer):
         told = [found["text"] for found in row["warnings"]] + compute_machine.shared(row)
         if isinstance(who := row.get("assigned_to"), str) and who.isprintable() and len(who) <= 80:
             told.append(f"Assigned to {who}.")
+        if not row["given_out"]:
+            told.append("Not given out yet. compute up --count still checks it, or was stopped (--continue, --cancel).")
         lines += [f"{row['name'] or row['handle']}: {text}" for text in told]
     return "\n".join([*lines, *(f"Could not read {what}: {code}" for what, code in answer["errors"].items())])
 
