@@ -1,6 +1,6 @@
 # PROGRESS.md
 
-On the operator's PC, read `.tmp/t58/STATE.md` for rollout, gateway and branch details.
+On the operator's PC, read `.tmp/t58/HANDOFF.md` for rollout, gateway and branch details.
 [INDEX.md](INDEX.md) lists the entries. [RULES.md](RULES.md) holds standing rules.
 [tooling.md](tooling.md) records acceptance commands and results.
 
