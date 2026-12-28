@@ -556,3 +556,7 @@ def test_restart_guide_gives_drain_limits():
     low, high = DRAIN_LIMITS
     assert f"from {low} to {high} seconds" in reference.GATEWAY_RUN
     assert "gateway restart --graceful" in (docs.BRIDGE / "NOTES-new.md").read_text()
+
+
+def test_pool_slot_guide_gives_minimum():
+    assert "`--pool-slots` accepts integers of 1 or more" in reference.CLIENTS
