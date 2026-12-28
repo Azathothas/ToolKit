@@ -821,6 +821,17 @@ def command(manager, args):
             raise ValidationError(
                 "--via chooses the way between two other machines. A copy from or to this PC has only one way. Omit --via."
             )
+        if manager is not None:
+            leases = {end.host.removesuffix(".dbr") for _, ends in pairs for end in ends if end.kind == "lease"}
+            if leases:
+                rows = manager.records()
+                aliases = compute_session.guest_aliases(rows)
+                for name in sorted(leases):
+                    if name not in aliases and not rows.get(name, {}).get("compute"):
+                        raise BridgeError(
+                            f"No lease named {name} in this profile, check `dot_bridge compute list --offline`.",
+                            code=compute_session.NO_ACTIVE_RECORD,
+                        )
         with routes(manager) as (argv, forward):
             if len(pairs) > 1:
                 return several(args, pairs, argv, forward)
