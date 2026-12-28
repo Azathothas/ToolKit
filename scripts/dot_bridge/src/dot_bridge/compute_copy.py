@@ -380,7 +380,7 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
         for i, proc in enumerate(processes):
             try:
                 send(proc, ready[1 - i])
-            except BrokenPipeError:
+            except OSError:  # Windows says EINVAL, not EPIPE, for a pipe whose reader ended.
                 # The peer may already have reported the reason on its output.
                 while (word := heard(proc, progress)) is not None:
                     if "error" in word:
