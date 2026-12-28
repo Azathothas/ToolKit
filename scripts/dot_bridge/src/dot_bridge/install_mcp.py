@@ -611,23 +611,23 @@ def _verified_splice(candidate: str, expected: dict[str, Any], original: str) ->
     return _with_newline(tomli_w.dumps(expected), _dominant_newline(original))
 
 
-def _render_dot_bridge_section(entry: dict[str, Any]) -> str:
-    return tomli_w.dumps({"mcp_servers": {MCP_SERVER_NAME: entry}}).strip() + "\n"
+def _render_server_section(entry: dict[str, Any], name: str) -> str:
+    return tomli_w.dumps({"mcp_servers": {name: entry}}).strip() + "\n"
 
 
-def _splice_toml_section(original_text: str, *, entry: dict[str, Any] | None) -> str:
-    """Insert, replace, or remove [mcp_servers.dot_bridge] while preserving comments & formatting."""
+def _splice_toml_section(original_text: str, *, entry: dict[str, Any] | None, name: str = MCP_SERVER_NAME) -> str:
+    """Insert, replace, or remove [mcp_servers.<name>] while preserving comments & formatting."""
     lines = original_text.splitlines(keepends=True)
     new_lines: list[str] = []
     skip = False
     replaced = False
     nl = _dominant_newline(original_text)
-    section_block = _with_newline(_render_dot_bridge_section(entry), nl) if entry is not None else ""
+    section_block = _with_newline(_render_server_section(entry, name), nl) if entry is not None else ""
 
     for line in lines:
         m = _TABLE_HEADER_RE.match(line)
         if m:
-            if _matches_header(m.group(1), "mcp_servers", MCP_SERVER_NAME):
+            if _matches_header(m.group(1), "mcp_servers", name):
                 if not replaced and entry is not None:
                     new_lines.append(section_block)
                     replaced = True
@@ -919,6 +919,12 @@ def update_codex_config(
         _write_config_text(config_path, rendered, bom=bom)
         maintenance = _post_commit_rotation(resolved_home, backup_path)
 
+    others = []
+    if not uninstall and not preserve_settings:
+        from .client_entries import repair_codex_file
+
+        others = repair_codex_file(resolved_home, desired["command"], apply=not dry_run, managed=False)
+    status_changed = changed or any(row["action"] in ("repair", "repaired") for row in others)
     switching = None
     if desired and previous and Path(current["command"]) != Path(desired["command"]):
         switching = f"Switching MCP from {current['command']} to {desired['command']}"
@@ -930,9 +936,10 @@ def update_codex_config(
         "provider_changed": provider is not None,
         "provider_changes": provider_changes,
         "provider_advice": advice,
-        "status": "no change" if not changed else "would update" if dry_run else "updated",
+        "status": "no change" if not status_changed else "would update" if dry_run else "updated",
         **(maintenance if changed and not dry_run else {}),
-        "changed": changed,
+        "changed": status_changed,
+        **({"other_entries": others} if others else {}),
         "dry_run": dry_run,
         "action": "uninstall" if uninstall else "install",
         "backup_path": str(backup_path) if backup_path else None,

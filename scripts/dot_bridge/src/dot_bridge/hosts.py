@@ -456,11 +456,26 @@ def install_claude(
             _atomic_write_text(_record_path(path), json.dumps(new_record, indent=2) + "\n")
         return out
 
+    def others(result):
+        """The entries with other names in the same file, one for each further account."""
+        if uninstall:
+            return result
+        from .client_entries import repair_claude_file
+        from .install_mcp import launcher_command
+
+        rows = repair_claude_file(
+            path, str(command or launcher_command()), apply=not dry_run, managed=False, locked=True
+        )
+        if rows:
+            result["other_entries"] = rows
+            result["changed"] |= any(row["action"] in ("repair", "repaired") for row in rows)
+        return result
+
     if dry_run:
-        return update()
+        return others(update())
     path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(path) + ".bridge.lock", timeout=10):
-        result = update()
+        result = others(update())
         if target == "claude-code" and scope == "user" and not existing_only:
             from .fileio import atomic_write_text
 

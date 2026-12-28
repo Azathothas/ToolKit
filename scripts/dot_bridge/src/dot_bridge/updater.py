@@ -491,7 +491,7 @@ def old_base(base_tag, tag):
     else:
         command = command_line(
             [
-                *("uv", "tool", "install", "--reinstall", "--python", "3.13"),
+                *(find_uv() or "uv", "tool", "install", "--reinstall", "--python", "3.13"),
                 f"git+{REPO}@{tag}#subdirectory=scripts/dot_bridge",
             ]
         )
@@ -499,7 +499,7 @@ def old_base(base_tag, tag):
         "version": TAG.fullmatch(base_tag)[1],
         "problem": (
             f"The first installation is still {TAG.fullmatch(base_tag)[1]}. It refuses `dot_bridge configuration "
-            "update` and `configuration pool update` with `invalid choice`. Everything else works. "
+            "update` and `configuration pool update` as unknown. Everything else works. "
             "Close the clients and replace it once with this command."
         ),
         "command": command,

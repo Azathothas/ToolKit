@@ -278,6 +278,20 @@ def plan_post_install(home: Path, *, yes: bool, uninstall: bool, no_agents_md=Fa
     return plan
 
 
+def _client_entries(home, *, apply):
+    """The saved entries of all accounts. The one of this home is in `mcp`."""
+    from .client_entries import repair_known
+    from .install_mcp import launcher_command
+    from .profiles import discover_profiles
+
+    try:
+        homes = [profile.codex_home for profile in discover_profiles()]
+    except ValidationError:
+        homes = []
+    homes = list(dict.fromkeys(Path(h).resolve() for h in [home, *homes]))
+    return repair_known(homes, launcher_command(), apply=apply)
+
+
 def _kept_edits(plan):
     return any(row["problem"] and row["problem"] != "unmanaged guidance" for row in (plan["documents"] or {}).values())
 
@@ -289,6 +303,18 @@ def _render_document(key, row):
     print(key, detail, row["path"])
     if row.get("backup_path"):
         print("Backup", row["backup_path"])
+
+
+def _render_entries(plan):
+    from .client_entries import advice
+
+    files = plan.get("client_entries") or {}
+    for path, rows in files.items():
+        for row in rows:
+            if row["action"] == "repaired":
+                print(f"Repaired the client entry {row['name']} in {path}. Restart that client.")
+    for line in advice(files):
+        print(line)
 
 
 def _render(plan: dict) -> None:
@@ -304,6 +330,7 @@ def _render(plan: dict) -> None:
     for key, row in (plan["documents"] or {}).items():
         _render_document(key, row)
     print("MCP detach" if plan["uninstall"] else "MCP setup", plan["mcp"]["status"])
+    _render_entries(plan)
 
 
 def post_install(
@@ -355,6 +382,7 @@ def post_install(
     plan = plan_post_install(home, yes=yes, uninstall=False, no_agents_md=no_agents_md, force=force)
     codex_plan = plan["codex_cli"]
     if dry_run:
+        plan["client_entries"] = _client_entries(home, apply=False)
         plan["mode"] = "dry_run"
         code = (
             1
@@ -396,12 +424,18 @@ def post_install(
         print(result["provider_advice"])
     if result["switching"] and not as_json:
         print(result["switching"])
+    plan["client_entries"] = _client_entries(home, apply=True)
+    if result.get("other_entries"):
+        plan["client_entries"][result["config_path"]] = result[
+            "other_entries"
+        ]  # Written above, with this home's entry.
     plan["codex_cli"]["used"] = str(codex)
     if not as_json:
         for key, row in plan["documents"].items():
             if row["problem"] or row.get("diff_summary"):
                 _render_document(key, row)
         print("MCP setup", result["status"])
+        _render_entries(plan)
 
     code = _check_sign_in(plan, home, codex)
     if code == 0:

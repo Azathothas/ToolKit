@@ -1,0 +1,264 @@
+# SPDX-License-Identifier: 0BSD
+"""Saved client entries of any name that start this command.
+
+A user with several accounts has one entry for each: other names, other --codex-home. Each of them must start after
+an update. Only what this release refuses is changed. The name, the home and all other arguments stay.
+"""
+
+import json
+import os
+import re
+import shutil
+import tomllib
+from contextlib import nullcontext
+from pathlib import Path
+
+from .errors import ValidationError
+
+BARE = ("dot_bridge", "dot_bridge.cmd", "dot_bridge.exe")
+PYTHON_FORM = ["-P", "-m", "dot_bridge"]
+CREDENTIALS = re.compile(r"""(?im)(?:token|api[_-]?key|password|authorization)["']?\s*=""")
+
+
+def _same(left, right):
+    return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
+
+
+def _owner(command, args, launcher):
+    """ours, other (another existing installation), missing (its program is gone) or None for another program."""
+    from .install_mcp import launcher_directory
+
+    if not isinstance(command, str) or not command:
+        return None
+    if args[:3] == PYTHON_FORM:
+        if not re.fullmatch(r"python(?:3(?:[.]\d+)?)?(?:[.]exe)?", Path(command).name, re.I):
+            return None
+        import sys
+
+        if _same(command, sys.executable):
+            return "ours"
+        return "missing" if Path(command).is_absolute() and not Path(command).is_file() else "other"
+    if command in BARE:
+        found = shutil.which(command)
+        return "ours" if found is None or Path(found).resolve() == Path(launcher).resolve() else "other"
+    if not launcher_directory(command):
+        return None
+    if _same(command, launcher) or Path(command).resolve() == Path(launcher).resolve():
+        return "ours"
+    return "other" if Path(command).is_file() else "missing"
+
+
+def _refusal(words):
+    """(understood, why the server would not start with these arguments). Nothing is run."""
+    from .cli import _build_parser
+
+    try:
+        options = _build_parser(json_errors=True).parse_args(words)
+    except ValidationError as exc:
+        return False, str(exc).removesuffix(" No work was admitted.")
+    except SystemExit:
+        return False, "These arguments do not start a server."
+    if options.command != "mcp":
+        return False, f"The entry runs the command {options.command}, not mcp."
+    home = options.codex_home
+    if home and options.profiles is None and not Path(home).expanduser().is_dir():
+        return True, f"The profile directory {home} does not exist."
+    return True, None
+
+
+def examine(entry, launcher):
+    """(row, new entry or None) for an entry that starts this command, else None."""
+    from .install_mcp import _configured_option, without_old_tool_set
+
+    if not isinstance(entry, dict) or "url" in entry:
+        return None
+    args = entry.get("args", [])
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        args = None
+    owner = _owner(entry.get("command"), args or [], launcher)
+    if owner is None:
+        return None
+    if args is None:
+        return dict(action="none", codex_home=None, problem="Its arguments are not a list of text."), None
+    prefix = args[:3] if args[:3] == PYTHON_FORM else []
+    words = args[len(prefix) :]
+    row = dict(action="none", codex_home=_configured_option(words, "--codex-home"), problem=None)
+    if owner == "other":
+        return dict(row, skipped="other_installation", launcher=entry["command"]), None
+    if owner == "missing":
+        return dict(row, problem=f"Its program {entry['command']} does not exist."), None
+    try:
+        fixed = without_old_tool_set(words)
+    except ValidationError as exc:
+        return dict(row, problem=str(exc)), None
+    understood, row["problem"] = _refusal(fixed)
+    if fixed == words or not understood:
+        return row, None  # Arguments that this release does not understand stay as the user wrote them.
+    row.update(action="repair", change="The entry named its tool set by a name from 0.1.x.")
+    return row, {**entry, "args": [*prefix, *fixed]}
+
+
+def _groups(doc):
+    """Every server table of a Claude file: the user's and that of each project."""
+    yield "", doc.get("mcpServers")
+    projects = doc.get("projects")
+    for folder, project in projects.items() if isinstance(projects, dict) else ():
+        if isinstance(project, dict):
+            yield folder, project.get("mcpServers")
+
+
+def _plan(groups, launcher, managed):
+    from .install_mcp import MCP_SERVER_NAME
+
+    rows, changes = [], []
+    for scope, servers in groups:
+        for name, entry in servers.items() if isinstance(servers, dict) else ():
+            if name == MCP_SERVER_NAME and not scope and not managed:
+                continue  # Its installer reports and repairs it.
+            found = examine(entry, launcher)
+            if found is None:
+                continue
+            row, new = found
+            rows.append(dict(name=name, **({"project": scope} if scope else {}), **row))
+            if new is not None:
+                changes.append((servers, name, new))
+    return rows, changes
+
+
+def _done(rows, apply):
+    for row in rows:
+        if row["action"] == "repair" and apply:
+            row["action"] = "repaired"
+    return rows
+
+
+def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
+    """The rows of one Claude file. `managed` includes the entry that install-mcp writes."""
+    from filelock import FileLock
+
+    from .fileio import atomic_write_text
+    from .hosts import _config
+    from .install_mcp import _backup_file
+
+    if not path.is_file():
+        return []
+    rows, changes = _plan(_groups(_config(path)), launcher, managed)
+    if not apply or not changes:
+        return rows
+    with nullcontext() if locked else FileLock(str(path) + ".bridge.lock", timeout=10):
+        raw = path.read_bytes()
+        doc = _config(path)
+        rows, changes = _plan(_groups(doc), launcher, managed)
+        if not changes:
+            return rows
+        for servers, name, new in changes:
+            servers[name] = new
+
+        def check_original():
+            if path.read_bytes() != raw:
+                raise ValidationError(f"Claude configuration changed during repair: {path}")
+
+        check_original()
+        _backup_file(path)
+        ending = "\n" if raw.endswith(b"\n") else ""
+        atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + ending, before_replace=check_original)
+        if _config(path) != doc:
+            raise ValidationError(f"The repair of {path} could not be verified. Its backup is beside it.")
+        return _done(rows, apply)
+
+
+def repair_codex_file(home, launcher, *, apply, managed=True):
+    """The rows of one config.toml. The rest of the file keeps its text."""
+    from .install_mcp import (
+        _read_config_text,
+        _splice_toml_section,
+        _tracked_backup,
+        _verified_splice,
+        _write_config_text,
+        config_lock,
+    )
+
+    home = Path(home).expanduser().resolve()
+    path = home / "config.toml"
+    if not path.is_file():
+        return []
+
+    def read():
+        try:
+            text, bom = _read_config_text(path)
+            data = tomllib.loads(text)
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            raise ValidationError(f"Could not parse {path}: {exc}") from exc
+        return text, bom, data, *_plan([("", data.get("mcp_servers"))], launcher, managed)
+
+    text, bom, data, rows, changes = read()
+    if not changes:
+        return rows
+    if path.is_symlink() or CREDENTIALS.search(text):
+        reason = "is a link" if path.is_symlink() else "can hold inline credentials, and a backup would copy them"
+        for row in rows:
+            if row["action"] == "repair":
+                row.update(action="none", problem=f"{row.pop('change')} {path} {reason}. Remove --tool-set by hand.")
+        return rows
+    if not apply:
+        return rows
+    with config_lock(home):
+        text, bom, data, rows, changes = read()
+        candidate = text
+        for servers, name, new in changes:
+            candidate = _splice_toml_section(candidate, entry=new, name=name)
+            servers[name] = new
+        if changes:
+            _tracked_backup(home, path)
+            _write_config_text(path, _verified_splice(candidate, data, text), bom=bom)
+        return _done(rows, apply)
+
+
+def claude_files(homes):
+    """The Claude Code files that this computer is known to use, with the custom folders that install-mcp recorded."""
+    from .hosts import claude_code_dirs, claude_path
+
+    recorded = []
+    for record in (r for home in homes for r in (Path(home) / ".dot_bridge/claude-profiles").glob("*.json")):
+        try:
+            folder = json.loads(record.read_bytes())
+        except (OSError, ValueError):
+            continue  # The update names a broken record.
+        if isinstance(folder, str) and Path(folder).is_absolute():
+            recorded.append(folder)
+    default = Path.home() / ".claude"
+    folders = claude_code_dirs(recorded, all_profiles=True)
+    return list(dict.fromkeys(claude_path("claude-code", d or default).resolve() for d in folders))
+
+
+def repair_known(homes, launcher, *, apply, skip=()):
+    """Every known client file that has such an entry: {path: rows}. One unreadable file stops no other."""
+    skip = {Path(p).resolve() for p in skip}
+    work = [(path, lambda path=path: repair_claude_file(path, launcher, apply=apply)) for path in claude_files(homes)]
+    work += [
+        (Path(home) / "config.toml", lambda home=home: repair_codex_file(home, launcher, apply=apply)) for home in homes
+    ]
+    out = {}
+    for path, repair in work:
+        if path.resolve() in skip:
+            continue
+        try:
+            rows = repair()
+        except (ValidationError, OSError, RuntimeError, ValueError) as exc:
+            rows = [dict(name=None, action="none", codex_home=None, problem=str(exc))]
+        if rows:
+            out[str(path)] = rows
+    return out
+
+
+def advice(files):
+    """One line for each entry that would not start now."""
+    lines = []
+    for path, rows in files.items():
+        for row in rows:
+            what = f"The client entry {row['name']} in {path}" if row["name"] else f"The client file {path}"
+            if row["action"] == "repair":
+                lines.append(f"{what} does not start. {row['change']} Run dot_bridge update to repair it.")
+            if row["problem"]:
+                lines.append(f"{what} does not start. {row['problem']} Correct or remove it.")
+    return lines

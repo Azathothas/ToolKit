@@ -2729,6 +2729,18 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     }
     advisories.extend(host_skill_advisories(pctx.codex_home, spec_hash(), skip=foreign_skills))
     advisories.extend(skill_advisories(checks["hosts"]))
+    from .client_entries import advice, repair_known
+    from .install_mcp import launcher_command
+
+    homes = list(dict.fromkeys([pctx.codex_home, *(p.codex_home for p in pctx.discovered)]))
+    checked = {str(config_toml), *(str(row.get("config_path")) for row in hosts.values())}
+    checks["client_entries"] = {
+        path: rows
+        for path, found in repair_known(homes, launcher_command(), apply=False).items()
+        # The checks above have already named these.
+        if (rows := [r for r in found if r["name"] not in (None, MCP_SERVER_NAME) or path not in checked])
+    }
+    advisories.extend(advice(checks["client_entries"]))
     checks["mcp_config"] = mcp_status
     checks["model_provider_config"] = provider_status
     from .claude import inspect_providers
@@ -3390,6 +3402,21 @@ def main(argv: list[str] | None = None) -> int:
             return int(result.get("status") == "partial")
 
         if args.command == "install-mcp":
+
+            def with_known_files(report, results):
+                """The saved entries of the other accounts, in every client file that this computer is known to use."""
+                from .client_entries import repair_known
+                from .install_mcp import launcher_command
+
+                if not args.uninstall:
+                    homes = [row["codex_home"] for row in results if row.get("codex_home")]
+                    homes += [str(p.codex_home) for p in discover_profiles(args.cg_config)]
+                    done = [row["config_path"] for row in results if row.get("config_path")]
+                    files = repair_known(dict.fromkeys(homes), launcher_command(), apply=not args.dry_run, skip=done)
+                    if files:
+                        report["client_entries"] = files
+                return report
+
             explicit_home = Path(args.codex_home).expanduser() if args.codex_home else None
             if args.target != "codex":
                 from .hosts import claude_host_dir, install_claude
@@ -3431,7 +3458,7 @@ def main(argv: list[str] | None = None) -> int:
                     result["documents"] = refresh(root, args.target, preview=args.dry_run)
                 if deprecations:
                     result["deprecations"] = deprecations
-                _emit({"results": [result]}, as_json=args.as_json)
+                _emit(with_known_files({"results": [result]}, [result]), as_json=args.as_json)
                 return 0
             if args.claude_config_dir or args.claude_desktop_dir or args.claude_cli or args.scope != "user":
                 raise ValidationError("Select a Claude target for Claude settings.")
@@ -3451,7 +3478,8 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
             )
             partial = any(r.get("status") == "partial" for r in results)
-            _emit({"results": results, **({"status": "partial"} if partial else {})}, as_json=args.as_json)
+            report = {"results": results, **({"status": "partial"} if partial else {})}
+            _emit(with_known_files(report, results), as_json=args.as_json)
             return int(partial)
 
         if args.command == "install-provider":

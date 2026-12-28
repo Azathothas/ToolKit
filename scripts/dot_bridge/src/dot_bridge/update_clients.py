@@ -194,7 +194,7 @@ def repair(homes, launcher, apply, force, unattended, documents=None):
             out[name] = {
                 "documents": rows,
                 "mcp": mcp["status"],
-                **({"provider_advice": mcp["provider_advice"]} if mcp.get("provider_advice") else {}),
+                **{k: mcp[k] for k in ("provider_advice", "other_entries") if mcp.get(k)},
                 "config_path": str(config),
                 "config_sha256": hashlib.sha256(config.read_bytes()).hexdigest() if apply else None,
             }
@@ -212,7 +212,25 @@ def repair(homes, launcher, apply, force, unattended, documents=None):
             raise
         except (ValidationError, ValueError, OSError, RuntimeError) as exc:
             out[str(root)] = _profile_error(root, home, launcher, exc)
+    _other_entries(homes, launcher, apply, out)
     return out
+
+
+def _other_entries(homes, launcher, apply, out):
+    """Entries of any name and home that start this launcher, in each client file that no step above has written."""
+    try:
+        from dot_bridge.client_entries import repair_known
+    except ImportError:
+        return  # The selected release is older and reads its own names.
+    rows = {row["config_path"]: row for row in out.values() if row.get("config_path")}
+    done = [path for path, row in rows.items() if "mcp" in row]
+    for path, entries in repair_known(homes, launcher, apply=apply, skip=done).items():
+        if path in rows:
+            entries = [entry for entry in entries if entry["name"]]  # Its own row has the error of the file.
+            if entries:
+                rows[path]["other_entries"] = entries
+        elif any(entry["name"] for entry in entries):
+            out[path] = dict(config_path=path, other_entries=entries)
 
 
 def _repair_claude(root, home, config, shared, launcher, apply, force, unattended, documents, owners, skill_plans, out):
@@ -343,6 +361,7 @@ def _repair_claude(root, home, config, shared, launcher, apply, force, unattende
         mcp=("updated" if apply else "would update") if mcp["changed"] else "no change",
         config_path=str(config),
         codex_home=str(home),
+        **({"other_entries": mcp["other_entries"]} if mcp.get("other_entries") else {}),
         config_sha256=hashlib.sha256(config.read_bytes()).hexdigest() if apply else None,
     )
 
