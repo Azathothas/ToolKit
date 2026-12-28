@@ -304,10 +304,12 @@ def reason_of(word, end):
 
 def no_start(end):
     text = "Endpoint ended during setup. "
+    if end.kind == "local":
+        return f"This PC: {text}Read the lines above and repeat the copy."
     if end.kind == "ssh":
         text += f"{end.host} is not a lease of this profile, so SSH looked for it with your own configuration. "
     return (
-        f"{end.host or 'This PC'}: {text}Read the line of SSH above. The copy needs a login without a question, a known "
+        f"{end.host}: {text}Read the line of SSH above. The copy needs a login without a question, a known "
         "host key and Python 3.11 or later there."
     )
 
