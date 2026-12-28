@@ -439,12 +439,12 @@ def test_guide_explains_what_a_configuration_costs():
 
 
 def test_six_named_creates_bake_each_configuration_concurrently(tmp_path, monkeypatch):
+    """No build ends before all six have begun. A program that makes one after the other never gets there."""
     import threading
-    import time
     from concurrent.futures import ThreadPoolExecutor
 
     names = [cwe.COMPUTE_CONFIG_NAME, *(f"{cwe.COMPUTE_CONFIG_NAME} {n}" for n in range(2, 7))]
-    builds = {}
+    builds = []
     spec = cwe.build_spec()
 
     class Service(ConfigAsb):
@@ -457,25 +457,25 @@ def test_six_named_creates_bake_each_configuration_concurrently(tmp_path, monkey
             return super().unary(method, request, **kwargs)
 
     service = Service()
-    begin = threading.Barrier(len(names))
+    begin, all_begun = threading.Barrier(len(names)), threading.Barrier(len(names))
 
     def bake(asb, ident, **kwargs):
-        started = time.monotonic()
-        time.sleep(0.16)
-        assert ident not in builds
-        builds[ident] = started, time.monotonic()
+        builds.append(ident)
+        try:
+            all_begun.wait(timeout=30)
+        except threading.BrokenBarrierError:
+            raise AssertionError(f"Only {len(builds)} of {len(names)} builds ran side by side.") from None
         return {"ok": True}
 
     def create(name):
-        begin.wait(timeout=5)
+        begin.wait(timeout=30)
         return cwe.cloudenv_command(service, tmp_path, "create", config_name=name)
 
     monkeypatch.setattr(cwe, "build_snapshot", bake)
     with ThreadPoolExecutor(len(names)) as pool:
         results = list(pool.map(create, names))
     assert all(code == 0 and out["created"] and out["verify"]["ok"] for out, code in results)
-    assert len(builds) == len(names)
-    assert max(start for start, end in builds.values()) < min(end for start, end in builds.values())
+    assert len(builds) == len(set(builds)) == len(names)
 
 
 def test_visible_machine_blocks_a_compute_bake(tmp_path, monkeypatch):

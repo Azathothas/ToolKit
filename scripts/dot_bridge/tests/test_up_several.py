@@ -51,7 +51,7 @@ def up(cloud, monkeypatch, capsys):
 
 def test_the_missing_configurations_are_made_side_by_side(cloud, up):
     configurations.create_many(cloud.manager, 2, lambda text: None)
-    cloud.most = 0
+    cloud.most, cloud.together = 0, 3
     code, machines, said = up("a", "b", "c", "d", "e", "--add-configuration")
     assert code == 0 and len({row["configuration"] for row in machines}) == 5
     assert cloud.most == 3 and len(cloud.approved) == 5  # Three were missing, and none was made for nothing.
@@ -68,6 +68,7 @@ def test_without_the_option_it_says_first_how_many_fit(cloud, up):
 
 
 def test_a_profile_without_a_configuration_gets_one_for_each_name(cloud, up):
+    cloud.together = 3
     code, machines, said = up("a", "b", "c", "--add-configuration")
     assert code == 0 and cloud.most == 3 and len({row["configuration"] for row in machines}) == 3
     assert "3 machines are wanted, and 0 of 0 configurations are free. 3 more" in said[0]

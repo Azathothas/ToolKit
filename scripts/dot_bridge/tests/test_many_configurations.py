@@ -22,7 +22,7 @@ from dot_bridge import env_access as env
 from dot_bridge.errors import BridgeError, CloudEnvBusyError
 
 BASE = cwe.COMPUTE_CONFIG_NAME
-BAKE = 0.6  # Stands for the 390 to 450 s of a real build.
+MEET_S = 30  # Only a program that does not work side by side waits as long as this.
 
 
 class Cloud:
@@ -31,6 +31,10 @@ class Cloud:
     def __init__(self, home, *names):
         self.auth = SimpleNamespace(codex_home=home, read=lambda **kw: SimpleNamespace(account_id="fixture"))
         self.lock = threading.RLock()
+        self.begun = threading.Condition(self.lock)
+        self.together = 1  # No build ends before so many ran at the same time.
+        self.may_end = threading.Event()
+        self.may_end.set()
         self.configs = {}
         self.drafts, self.archived, self.approved, self.calls = {}, set(), {}, []
         self.now = self.most = 0
@@ -46,12 +50,18 @@ class Cloud:
 
     def baked(self, machine):
         """The long part: the machine of this build installs."""
-        with self.lock:
+        with self.begun:
             self.now += 1
             self.most = max(self.most, self.now)
-        time.sleep(BAKE)
-        with self.lock:
-            self.now -= 1
+            self.begun.notify_all()
+            met = self.begun.wait_for(lambda: self.most >= self.together, timeout=MEET_S)
+        try:
+            assert met, f"Only {self.most} of {self.together} builds ran side by side."
+            assert self.may_end.wait(MEET_S), "Nobody let the build end."
+            time.sleep(0.02)  # So that one build too many is seen. No test needs it to pass.
+        finally:
+            with self.lock:
+                self.now -= 1
 
     def archive_thread(self, thread):
         self.archived.add(thread)
@@ -155,12 +165,12 @@ def proved(cloud, name):
 
 def test_six_configurations_take_the_time_of_one(cloud):
     """Seen live: six creates at once, one built and five waited, 6 to 10 minutes each."""
-    said, began = [], time.monotonic()
+    said, cloud.together = [], 6
     report, code = configurations.create_many(cloud.manager, 6, said.append)
-    spent = time.monotonic() - began
-    assert code == 0 and report["status"] == "ready" and report["ready"] == 6 and report["next_call"] is None
+    assert code == 0, report
+    assert report["status"] == "ready" and report["ready"] == 6 and report["next_call"] is None
     assert [row["name"] for row in report["configurations"]] == names(1, 6)
-    assert cloud.most == 6 and len(cloud.approved) == 6 and spent < 6 * BAKE
+    assert cloud.most == 6 and len(cloud.approved) == 6
     assert len({proved(cloud, name) for name in names(1, 6)}) == 6  # No proof stands for two of them.
     assert "6 at a time" in said[0] and "stays until you delete it" in said[0]
     assert configurations.places(cloud.manager) == {"free": 6, "configurations": 6}
@@ -168,12 +178,14 @@ def test_six_configurations_take_the_time_of_one(cloud):
 
 
 def test_more_than_the_limit_go_on_as_places_get_free(cloud):
+    cloud.together = 2
     report, code = configurations.create_many(cloud.manager, 5, lambda text: None, at_once=2)
     assert code == 0 and cloud.most == 2 and len(cloud.approved) == 5
 
 
 def test_creates_of_several_processes_choose_different_names(cloud):
     """Each has a manager of its own and no lock in common but the files."""
+    cloud.together = 6
 
     def one(_):
         manager = env.Environments(cloud.manager.home, FakeBackend(), cloud)
@@ -246,7 +258,14 @@ def test_an_interrupt_finishes_what_runs_and_begins_nothing_more(cloud, monkeypa
 
     monkeypatch.setattr(configurations, "wait", wait)
     said = []
-    report, code = configurations.create_many(cloud.manager, 3, said.append, at_once=1)
+    cloud.may_end.clear()
+
+    def say(text):
+        said.append(text)
+        if text.startswith("Stopping."):
+            cloud.may_end.set()
+
+    report, code = configurations.create_many(cloud.manager, 3, say, at_once=1)
     states = [row["state"] for row in report["configurations"]]
     assert code == 130 and seen and states == ["ready", "not_started", "not_started"]
     assert proved(cloud, BASE) and len(cloud.approved) == 1 and any(line.startswith("Stopping.") for line in said)
@@ -269,8 +288,15 @@ def test_an_addition_of_another_version_does_not_block_the_next_one(cloud, made)
 def test_the_one_line_each_minute_speaks_for_all(cloud, monkeypatch):
     monkeypatch.setattr(compute_repeat, "EVERY_S", 0.1)
     said = []
-    with compute_repeat.minutes(said.append):
-        configurations.create_many(cloud.manager, 3, said.append)
+    cloud.may_end.clear()
+
+    def say(text):
+        said.append(text)
+        if text.startswith("Still "):
+            cloud.may_end.set()
+
+    with compute_repeat.minutes(say):
+        assert configurations.create_many(cloud.manager, 3, say)[1] == 0
     lines = {line for line in said if line.startswith("Still ")}
     assert lines and all(line.startswith("Still making 3 configurations, ") for line in lines)
 
