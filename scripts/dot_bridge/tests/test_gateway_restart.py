@@ -126,41 +126,83 @@ def test_replacement_opens_the_selected_release(tmp_path, monkeypatch):
         assert gateway_restart._python(stack, True) == selected / "tools" / "dot-bridge" / expected
 
 
-def test_drain_deadline_ends_stalled_connection(tmp_path):
+@pytest.fixture
+def served(tmp_path):
+    """A running foreground gateway: its address and a call that restarts it."""
     from dot_bridge.gateway_restart import request_restart
 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    command = [
-        sys.executable,
-        "-c",
-        "import sys; from pathlib import Path; from dot_bridge import gateway_restart as r; "
-        "r.DRAIN_SECONDS=0.25; sys.exit(r.supervise(sys.argv[1:], Path(sys.argv[2])))",
-        "--codex-home",
-        str(tmp_path),
-        "serve",
-        "--port",
-        str(port),
-        "--token",
-        "test-bearer",
-    ]
-    proc = subprocess.Popen(command, env={**os.environ, "DOT_BRIDGE_BASE_URL": url, "DOT_BRIDGE_ASB_URL": url})
+    home = str(tmp_path)
+    command = [sys.executable, "-m", "dot_bridge", "--codex-home", home, "serve", "--port", str(port)]
+    env = {**os.environ, "DOT_BRIDGE_BASE_URL": url, "DOT_BRIDGE_ASB_URL": url}
+    proc = subprocess.Popen([*command, "--token", "test-bearer"], env=env)
     try:
-        end = time.monotonic() + 10
+        end = time.monotonic() + 15
         while not (tmp_path / ".dot_bridge" / f"restart-{port}.json").exists():
             assert time.monotonic() < end and proc.poll() is None
             time.sleep(0.03)
-        with socket.create_connection(("127.0.0.1", port), timeout=3) as stalled:
-            stalled.sendall(b"GET /healthz HTTP/1.1\r\n")
-            time.sleep(0.1)
-            assert request_restart(tmp_path, port)["restarted"]
-            try:
-                assert stalled.recv(1) == b""
-            except ConnectionResetError:
-                pass
+        yield port, lambda **options: request_restart(tmp_path, port, **options)
         assert httpx.get(url + "/healthz", timeout=2, trust_env=False).status_code == 200
     finally:
         proc.terminate()
-        proc.wait(timeout=5)
+        proc.wait(timeout=15)
+
+
+def test_drain_deadline_ends_stalled_connection(served):
+    port, restart = served
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as stalled:
+        stalled.sendall(b"GET /healthz HTTP/1.1\r\n")
+        time.sleep(0.1)
+        assert restart(drain=0.25) == dict(restarted=True, port=port, drain_seconds=0.25)
+        try:
+            assert stalled.recv(1) == b""
+        except ConnectionResetError:
+            pass
+
+
+def rpc(connection, method, session=None):
+    params = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
+    body = {"jsonrpc": "2.0", "id": 1, "method": method, **({"params": params} if method == "initialize" else {})}
+    headers = {"Authorization": "Bearer test-bearer", "Content-Type": "application/json"}
+    if session:
+        headers["Mcp-Session-Id"] = session
+    connection.request("POST", "/mcp", json.dumps(body), headers)
+    reply = connection.getresponse()
+    return reply, json.loads(reply.read())
+
+
+def test_an_open_connection_moves_to_the_new_process(served):
+    port, restart = served
+    kept = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    reply, _ = rpc(kept, "initialize")
+    session = reply.headers["Mcp-Session-Id"]
+    assert rpc(kept, "ping", session)[0].headers["Connection"] is None
+    before = kept.sock
+    started = httpx.get(f"http://127.0.0.1:{port}/healthz", trust_env=False).json()["started_at"]
+    time.sleep(1.1)  # The start time has whole seconds.
+    assert restart()["drain_seconds"] == 4 * 3600
+    # The retiring process answers what already comes on its connection. Then it closes it.
+    reply, answer = rpc(kept, "ping", session)
+    assert reply.status == 200 and answer["result"] == {} and reply.headers["Connection"] == "close"
+    assert before.fileno() == -1 or before.recv(1) == b""
+    # A client that gets 404 for its session starts a new one by the MCP rules, and it works.
+    reply, answer = rpc(kept, "ping", session)
+    assert reply.status == 404 and answer["error"]["code"] == "session_not_found"
+    reply, _ = rpc(kept, "initialize")
+    assert reply.status == 200 and reply.headers["Mcp-Session-Id"] != session
+    assert rpc(kept, "ping", reply.headers["Mcp-Session-Id"])[0].status == 200
+    kept.close()
+    assert httpx.get(f"http://127.0.0.1:{port}/healthz", trust_env=False).json()["started_at"] > started
+
+
+@pytest.mark.parametrize("seconds", [-1, 86401, float("nan")])
+def test_a_drain_time_out_of_range_changes_nothing(tmp_path, seconds):
+    from dot_bridge.errors import ValidationError
+    from dot_bridge.gateway_restart import request_restart
+
+    with pytest.raises(ValidationError):
+        request_restart(tmp_path, drain=seconds)
+    assert not list(tmp_path.iterdir())

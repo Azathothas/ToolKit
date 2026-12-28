@@ -2404,6 +2404,13 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--graceful", action="store_true", help="Restart on the same listening socket and drain active requests."
     )
+    parser.add_argument(
+        "--drain-seconds",
+        type=float,
+        metavar="SECONDS",
+        help="For restart --graceful: end requests that still run on the old process after this time (default 14400). "
+        "The new process serves all new requests at once.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Preview autostart registration changes.")
     guard = parser.add_mutually_exclusive_group()
     guard.add_argument("--if-unused", action="store_true", help="Stop only an unused, unchanged managed gateway.")
@@ -2530,8 +2537,8 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     if args.action in ("share", "restart") and getattr(args, "if_idle", None) is not None:
         raise ValidationError("--if-idle requires gateway stop.")
     if args.action == "share":
-        if args.graceful or args.port is not None:
-            raise ValidationError("Share limits apply to the profile. Omit --port and --graceful.")
+        if args.graceful or args.port is not None or getattr(args, "drain_seconds", None) is not None:
+            raise ValidationError("Share limits apply to the profile. Omit --port, --graceful and --drain-seconds.")
         from .gateway_share import command
 
         return command(home, args)
@@ -2544,7 +2551,9 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
             raise ValidationError("Use gateway restart --graceful.")
         from .gateway_restart import request_restart
 
-        return request_restart(home, args.port)
+        return request_restart(home, args.port, getattr(args, "drain_seconds", None))
+    if getattr(args, "drain_seconds", None) is not None:
+        raise ValidationError("--drain-seconds applies to gateway restart --graceful only.")
     if args.action == "autostart":
         from .autostart import registration
 

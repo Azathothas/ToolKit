@@ -735,6 +735,10 @@ The gateway binds `127.0.0.1:18426` by default and refuses to start without a be
 
 A gateway binds its port before it opens worker records. A second gateway that does not get the port changes nothing. Two gateways, also of different releases from 0.1.20 on, can use one profile home on two ports. Send each conversation to one of them. When its gateway ends, the other one goes on with the same worker. A request that finds an idle worker held by the other gateway waits 3 seconds. Then it continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
 
+`dot_bridge gateway restart --graceful` starts a new process on the same socket. The old one finishes the requests that it accepted, for up to 4 hours. Set another time with `--drain-seconds`. It gives each conversation to the new process as soon as no request uses it, and closes kept connections after their next answer. An MCP client gets HTTP 404 for its old session and starts a new one, as the MCP rules say. Its unfinished workers wait for `worker_adopt` after the old process ends.
+
+`/healthz` names the version and the start time of the process to callers on the same computer. An older release refuses to serve a home that a newer one served last. To go back on purpose, add `--allow-older-release` once.
+
 Tokens come from `--token-file`, `--token-sha256`, `--token` or `DOT_BRIDGE_HTTP_TOKEN`. They compare as SHA-256 digests in constant time. `PROFILE=TOKEN` pins a token to one profile.
 
 A signed-in loopback provider with one unmapped gateway token also accepts its own profile's current ChatGPT access token.

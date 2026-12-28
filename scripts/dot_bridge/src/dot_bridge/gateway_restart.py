@@ -16,19 +16,26 @@ from pathlib import Path
 import psutil
 from filelock import FileLock
 
-from .errors import BridgeError
+from .errors import BridgeError, ValidationError
 from .fileio import atomic_write_text
 from .release_layout import VERSIONS, install_root, reader, selected
 
 HANDOFF_SECONDS = 2.0
-DRAIN_SECONDS = 30
+CLOSE_SECONDS = 10
+# Requests that wait for a usage limit, and then a whole turn, fit in it. Without requests the old process ends at once.
+DRAIN_SECONDS = 4 * 3600
+DRAIN_LIMITS = (0, 86400)
 _control = None
 _listener = None
 _controller_pid = None
 
 
 class Drain(Exception):
-    pass
+    """The successor accepts now. `seconds`: how long the accepted requests may still run."""
+
+    def __init__(self, seconds):
+        super().__init__(seconds)
+        self.seconds = seconds
 
 
 def _send_socket(control, sock, pid):
@@ -90,8 +97,8 @@ def check_control(server):
         command = _control.recv_bytes()
         if command == b"socket":
             _send_socket(_control, server.socket, _controller_pid)
-        elif command == b"drain":
-            raise Drain
+        elif command.startswith(b"drain "):
+            raise Drain(float(command.split()[1]))
         else:
             raise KeyboardInterrupt
 
@@ -105,11 +112,11 @@ def serve(server):
         return
     try:
         server.serve_forever(poll_interval=0.05)
-    except Drain:
+    except Drain as drain:
         server.retiring.set()
         server.socket.close()
         _control.send_bytes(b"draining")
-        server.wait_for_connections(DRAIN_SECONDS)
+        server.wait_for_connections(drain.seconds)
 
 
 def _python(stack, replacing):
@@ -186,7 +193,7 @@ class Generation:
         # A timed-out candidate cannot have accepted anything before this commit.
         self.control.send_bytes(b"accept")
 
-    def replace(self, args, deadline):
+    def replace(self, args, deadline, drain):
         self.control.send_bytes(b"socket")
         _wait(self.control, deadline)
         with _receive_socket(self.control) as listener:
@@ -196,7 +203,7 @@ class Generation:
             pending.control.recv_bytes()
             pending.start(deadline)
             with suppress(OSError):
-                self.control.send_bytes(b"drain")
+                self.control.send_bytes(f"drain {drain}".encode())
             if self.control.poll(2):
                 with suppress(EOFError):
                     self.control.recv_bytes()
@@ -228,12 +235,15 @@ def supervise(args, home):
             request = root / ("restart-" + record["generation"])
             if request.is_file():
                 try:
-                    deadline = min(float(request.read_text()), time.monotonic() + HANDOFF_SECONDS)
-                    replacement = active.replace(args, deadline)
+                    asked, _, drain = request.read_text().partition(" ")
+                    drain = float(drain) if drain else DRAIN_SECONDS
+                    deadline = min(float(asked), time.monotonic() + HANDOFF_SECONDS)
+                    replacement = active.replace(args, deadline, drain)
                 except (EOFError, OSError, ValueError, BridgeError) as exc:
                     print(f"Gateway replacement failed: {exc}", file=sys.stderr)
                 else:
-                    draining.append((active, time.monotonic() + DRAIN_SECONDS))
+                    # Its own deadline comes first. Then it closes its connections and its workers.
+                    draining.append((active, time.monotonic() + drain + CLOSE_SECONDS))
                     active = replacement
                     record["generation"] = secrets.token_hex(16)
                     atomic_write_text(marker, json.dumps(record), private=True)
@@ -254,7 +264,10 @@ def supervise(args, home):
             marker.unlink(missing_ok=True)
 
 
-def request_restart(home, port=None):
+def request_restart(home, port=None, drain=None):
+    if drain is not None and not DRAIN_LIMITS[0] <= drain <= DRAIN_LIMITS[1]:
+        raise ValidationError(f"Set --drain-seconds from {DRAIN_LIMITS[0]} to {DRAIN_LIMITS[1]}.")
+    drain = DRAIN_SECONDS if drain is None else drain
     root = home / ".dot_bridge"
     with FileLock(root / "gateway.lock"):
         targets = []
@@ -269,14 +282,14 @@ def request_restart(home, port=None):
             raise BridgeError("Select one running restart-capable gateway with --port PORT.")
         marker, record = targets[0]
         request = root / ("restart-" + record["generation"])
-        atomic_write_text(request, str(time.monotonic() + HANDOFF_SECONDS), private=True)
+        atomic_write_text(request, f"{time.monotonic() + HANDOFF_SECONDS} {drain}", private=True)
         # Allow the retiring process to acknowledge and publish the handoff.
         end = time.monotonic() + HANDOFF_SECONDS + 3
         while time.monotonic() < end:
             try:
                 pending = request.exists()
                 if json.loads(marker.read_text())["generation"] != record["generation"]:
-                    return dict(restarted=True, port=int(marker.stem.split("-")[1]), drain_seconds=DRAIN_SECONDS)
+                    return dict(restarted=True, port=int(marker.stem.split("-")[1]), drain_seconds=drain)
             except FileNotFoundError:
                 break
             if not pending:
