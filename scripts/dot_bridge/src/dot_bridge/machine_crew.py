@@ -89,10 +89,19 @@ def sender():
 
 def machines():
     own, names = agent.group()
+    if not names and led():
+        text = "This machine left the group, so nothing from here reaches the other machines. Workers there go on. "
+        raise Problem(text + "On the PC: dot_bridge machine status, and compute group NAME --join TEAM.", "left_group")
     if not names:
         text = "This machine is in no group. On the PC: dot_bridge compute group NAME --join TEAM for each lease."
         raise Problem(text, "machine_unknown")
     return names
+
+
+def led():
+    """Whether this caller leads or has led workers. Then an empty group is one that this machine has left."""
+    folder = me()[1]
+    return bool(folder and agent.read_json(folder / "worker.json").get("lead") or notes_of())
 
 
 def one(name):
@@ -269,7 +278,8 @@ def plain(machine, name, state, code, why):
 
 
 def left(machine, name):
-    text = f"{machine} is not in this group any more, so nothing from here reaches it. Its worker may still run. "
+    who = f"{machine} is not in this group any more" if agent.group()[1] else "This machine left the group"
+    text = f"{who}, so nothing from here reaches {machine}. Its worker may still run. "
     return plain(machine, name, "unknown", "left_group", text + f"On the PC: dot_bridge machine status {machine}")
 
 
