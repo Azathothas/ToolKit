@@ -56,3 +56,19 @@ def test_missing_fleet_input(tmp_path, action, option):
     args = SimpleNamespace(fleet_action=action, name="review", fleet_file=tmp_path / "missing.md")
     with pytest.raises(ValidationError, match=f"File not found.*{option}"):
         fleet.run(args, tmp_path, None)
+
+
+@pytest.mark.parametrize("pin", [None, "dot-bridge-v0.2.0"])
+def test_offline_update_preview_stays_a_preview(monkeypatch, pin):
+    from types import SimpleNamespace
+
+    from dot_bridge import updater
+
+    def offline(tag):
+        raise URLError(ConnectionRefusedError())
+
+    monkeypatch.setattr(updater, "release", offline)
+    result = updater.update_release(SimpleNamespace(to=pin, dry_run=True))
+    expected = "dot_bridge update" + (f" --to {pin}" if pin else "")
+    assert result["retry"] == expected + " --dry-run"
+    assert "release" in result["error"]

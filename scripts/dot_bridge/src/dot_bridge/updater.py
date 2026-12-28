@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -649,8 +650,15 @@ def left_behind(tag, homes, launcher):
 
 def update_release(args, *, ask=None):
     report = {"retry": "dot_bridge update" + (f" --to {args.to}" if args.to and TAG.fullmatch(args.to) else "")}
+    if args.dry_run:
+        report["retry"] += " --dry-run"
     try:
-        tag = release(args.to)
+        try:
+            tag = release(args.to)
+        except (urllib.error.URLError, TimeoutError) as exc:
+            return dict(
+                report, error=f"Could not check the release. No changes made. Check access to the release site. ({exc})"
+            )
         root = install_root()
         launcher = public_launcher(root)
         version, base_commit = base_version(root, launcher)
