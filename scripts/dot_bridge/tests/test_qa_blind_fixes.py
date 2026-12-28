@@ -329,6 +329,8 @@ def test_async_cloud_env_busy_keeps_its_code_message_and_retry(tmp_path, dots):
 
 
 def test_managed_spawn_queues_while_another_is_starting_or_recently_closed(tmp_path, dots, monkeypatch):
+    from test_fix_f import poll, wait_ready
+
     monkeypatch.setenv("DOT_BRIDGE_CLOUD_ENV_CONFIG", "base")
     a = client(tmp_path, "host", dots)
     pool = make_pool(tmp_path, dots.backend, dots.asb)
@@ -341,9 +343,21 @@ def test_managed_spawn_queues_while_another_is_starting_or_recently_closed(tmp_p
     )  # fmt: skip
     a.team._own(row)
     a.team._save(row)
+    # Observe a real admission attempt while the first worker still owns the slot.
+    checked = threading.Event()
+    busy = a.team._managed_agent_busy
+
+    def observe():
+        held = busy()
+        if held:
+            checked.set()
+        return held
+
+    monkeypatch.setattr(a.team, "_managed_agent_busy", observe)
     queued = call(a, "spawn", name="second", prompt="x", backend="dots", environment="managed")
     assert not queued["isError"] and queued["structuredContent"]["status"] == "queued"
-    assert not call(a, "wait", names=["second"], timeout=0.4)["structuredContent"]["ready"]
+    assert checked.wait(10)
+    assert not call(a, "wait", names=["second"], timeout=0)["structuredContent"]["ready"]
     assert not dots.asb.forks
     # A container archived moments ago and not verified stopped may still hold the session.
     now = pool.clock()
@@ -360,17 +374,16 @@ def test_managed_spawn_queues_while_another_is_starting_or_recently_closed(tmp_p
     )
     with a.team.lock:
         a.team._path("first").unlink()
-    waiting = call(a, "wait", names=["second"], timeout=0.6)["structuredContent"]["agents"][0]
+    # The scheduler publishes the retry delay only after probing the registry.
+    page = poll(a, lambda p: p["ready"] or "retry_after_s" in p["agents"][0], names=["second"], timeout=0.6)
+    assert not page["ready"]
+    waiting = page["agents"][0]
     assert waiting["status"] == "queued" and 0 < waiting["retry_after_s"] <= 2
     assert not dots.asb.forks
     # Verified deletion frees the reservation without a shared cooldown floor.
     pool.registry.update("h" * 64, lambda old: {**old, "container": "stopped"})
     assert pool.managed_slot_busy() is None
-    # The registry probe and this client's wait cap are both two seconds. Allow a second poll for completion.
-    for _ in range(2):
-        ready = call(a, "wait", names=["second"], timeout=2)["structuredContent"]["ready"]
-        if ready:
-            break
+    ready = wait_ready(a, ["second"])
     assert ready and ready[0]["status"] == "completed"
     call(a, "close", name="second")
     a.close()
