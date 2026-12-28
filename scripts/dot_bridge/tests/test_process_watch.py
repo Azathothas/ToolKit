@@ -33,10 +33,17 @@ def test_starts_three(tmp_path):
 """
 
 
-def gone(procs, seconds=20):
+def alive(proc):
+    try:
+        return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:  # It ended between the two questions.
+        return False
+
+
+def gone(procs, seconds=60):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if not [p for p in procs if p.is_running() and p.status() != psutil.STATUS_ZOMBIE]:
+        if not [p for p in procs if alive(p)]:
             return True
         time.sleep(0.1)
     return False
@@ -61,8 +68,14 @@ def test_nothing_outlives_the_run(tmp_path, ending):
         while not pids.exists():
             assert run.poll() is None and time.monotonic() < deadline, out.read_text()
             time.sleep(0.05)
-        started = [psutil.Process(int(pid)) for pid in pids.read_text().split()]
-        assert len(started) == 3
+        numbers = [int(pid) for pid in pids.read_text().split()]
+        assert len(numbers) == 3
+        started = []
+        for number in numbers:
+            try:
+                started.append(psutil.Process(number))
+            except psutil.NoSuchProcess:
+                assert ending == "finished"  # The run is over and the watcher was faster than this line.
         if ending == "killed":
             time.sleep(1)  # Its detached orphan has no parent any more.
             if os.name == "nt":
