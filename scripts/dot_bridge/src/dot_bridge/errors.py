@@ -545,8 +545,9 @@ def require_sign_in(client: Any, home: Any, *, local: bool = True) -> None:
 
         unread = isinstance(exc.__cause__, (OSError, ValueError))
         text = "Cannot read the sign-in of this profile. " if unread else "Nobody is signed in to this profile. "
-        action = f"Run `{sign_in_step(home).command}`."
-        raise SignInMissing(text + action, details={"suggested_action": action}) from exc
+        step = sign_in_step(home)
+        action = f"Run `{step.command}`."
+        raise SignInMissing(text + action, details={"suggested_action": action, "next_argv": step.argv}) from exc
 
 
 class BackendError(BridgeError):

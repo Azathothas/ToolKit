@@ -9,7 +9,7 @@ from contextvars import copy_context
 from . import compute_job
 from .compute_autostart import register
 from .compute_errors import printable
-from .errors import BridgeError, ValidationError
+from .errors import BridgeError, SignInMissing, ValidationError, require_sign_in
 from .work_placement import manager_for
 
 
@@ -53,6 +53,17 @@ def start(manager, args, script):
 
 
 def command(manager, args):
+    if not (args.resume or args.continue_fleet or args.cancel_fleet):
+        try:
+            require_sign_in(manager.backend, manager.home)
+        except SignInMissing as exc:
+            from .compute_lifecycle import result
+
+            if not args.as_json:
+                return str(exc), 1
+            report = result(manager.home, state="refused", reason=exc.code)
+            report.update(detail=str(exc), next_argv=exc.details["next_argv"], error_class="local_precondition")
+            return report, 1
     if args.count is not None or args.continue_fleet or args.cancel_fleet:
         from .compute_fleet import command as fleet_command
 

@@ -268,3 +268,21 @@ def test_partial_results_keep_local_data(tmp_path, monkeypatch, words, code, fie
     assert "post-install" in text.splitlines()[1]
     assert cli.main(["--json", *argv]) == code
     assert field in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_compute_up_sign_in_before_enrollment(tmp_path, monkeypatch, capsys, installed):
+    import json
+    from dot_bridge import cli, runtime_env
+    from dot_bridge.post_install import sign_in_step
+
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: str(tmp_path / "my client") if installed else None)
+    step = sign_in_step(tmp_path)
+    args = ["--codex-home", str(tmp_path), "compute", "up", "dev"]
+    assert cli.main(args) == 1
+    text = capsys.readouterr().out
+    assert step.command in text.splitlines()[0] and "tailnet" not in text
+    assert cli.main([*args, "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["schema"] == "compute/1" and result["reason"] == "auth_error"
+    assert result["next_argv"] == step.argv and step.command in result["detail"]
