@@ -456,3 +456,5 @@ def test_a_slow_start_of_the_new_process_costs_no_request(tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=15)
+    if os.name == "posix":
+        assert not (tmp_path / ".dot_bridge" / f"restart-{port}.json").exists()

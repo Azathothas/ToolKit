@@ -1183,6 +1183,8 @@ def clean_stop():
         raise KeyboardInterrupt
 
     names = [getattr(signal, name) for name in ("SIGINT", "SIGBREAK") if hasattr(signal, name)]
+    if os.name == "posix":
+        names.append(signal.SIGTERM)
     before = {name: signal.signal(name, stop) for name in names}
     try:
         yield
