@@ -526,7 +526,11 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                         and all(type(item.get(key, 0)) is int and item.get(key, 0) >= 0 for key in ("files", "bytes")),
                         "Invalid exclusion.",
                     )
-                manifest["skipped"] += beside(*others.result(), manifest)
+                rows = beside(*others.result(), manifest)
+                manifest["skipped"] += rows
+                running = [row["path"].removeprefix("job ") for row in rows if row["path"].startswith("job ")]
+                if running and for_retirement:
+                    say(f"Still running, and ended with the machine: job {', '.join(map(printable, running))}")
                 done("look and collect")
                 credential_policy = (
                     "Credential-like files included. File contents and Git history may contain secrets."

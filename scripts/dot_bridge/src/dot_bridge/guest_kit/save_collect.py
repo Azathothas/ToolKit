@@ -242,12 +242,15 @@ def installed(name):
 
 
 def job_files():
-    """What the running jobs of this lease have open: they write on, and that is no reason to keep the machine."""
+    """What the running jobs of this lease have open for writing: that they write on is no reason to keep the machine."""
     found = set()
     for process in Path("/proc").glob("[0-9]*"):
         try:
             if b"DOT_BRIDGE_JOB=" in (process / "environ").read_bytes():
-                found.update(os.readlink(item) for item in (process / "fd").iterdir())
+                for item in (process / "fd").iterdir():
+                    flags = re.search(r"flags:\s*(\d+)", (process / "fdinfo" / item.name).read_text())
+                    if flags and int(flags[1], 8) & os.O_ACCMODE:
+                        found.add(os.readlink(item))
         except OSError:
             continue
     return sorted(name for name in found if name.startswith("/"))

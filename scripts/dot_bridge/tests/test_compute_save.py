@@ -1176,6 +1176,33 @@ def test_what_appears_during_the_save_was_never_read(machine, monkeypatch, name,
     assert code == (0 if ends else 2), receipt
 
 
+@pytest.mark.parametrize(("mode", "ends"), [(">>", True), ("<>", True), ("<", False)])
+def test_only_a_file_that_a_job_writes_is_its_own(machine, monkeypatch, mode, ends):
+    data = machine.work / "results.csv"
+    data.write_text("first line\n")
+    env = {**os.environ, "DOT_BRIDGE_JOB": "x"}
+    check = compute_save.verify_repos
+    monkeypatch.setattr(compute_save, "verify_repos", lambda *a: (data.write_text("newer"), check(*a)))
+    with subprocess.Popen(["sh", "-c", f"exec 5{mode}'{data}'; echo ready; exec sleep 60"], env=env, stdout=-1) as job:
+        try:
+            job.stdout.readline()
+            code, receipt = machine.save()
+        finally:
+            job.kill()
+    (row,) = [row for row in receipt["excluded"] if row["path"] == str(data)]
+    assert code == (0 if ends else 2) and row["partial"] is not ends, receipt
+
+
+@pytest.mark.parametrize("ending", [False, True])
+def test_a_running_job_is_said_before_it_ends_with_the_machine(machine, live, monkeypatch, capsys, ending):  # noqa: F811
+    machine.held["jobs"] = [["server", True], ["setup", False], ["train", True]]
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: ({}, 0))
+    words = ["down", "work", "--save"] if ending else ["save", "work"]
+    assert cli.main(["--codex-home", str(live.m.home), "compute", *words, str(machine.dest)]) == 0
+    said = capsys.readouterr().err
+    assert ("Still running, and ended with the machine: job server, train" in said) is ending
+
+
 def test_a_job_may_have_the_name_of_a_build_folder(machine):
     log = machine.home / ".local/state/dot-bridge/jobs/build/log-0"
     log.parent.mkdir(parents=True)
