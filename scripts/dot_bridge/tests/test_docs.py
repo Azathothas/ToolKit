@@ -466,7 +466,9 @@ def test_guide_examples_use_runnable_copy_and_save_operands():
     for command in re.findall(r"(?:^|`)dot_bridge (compute (?:copy|save|down) [^\n`]+)", manual, re.M):
         args = shlex.split(command)
         if args[1] == "copy":
-            assert any(endpoint(value).kind == "lease" for value in args[2:])
+            # PowerShell expands the first returned fleet name before invoking the CLI.
+            operands = [value.replace("${first}", "work-7") for value in args[2:]]
+            assert any(endpoint(value).kind == "lease" for value in operands)
         if args[1] == "save" or "--save" in args:
             assert "[DIR]" not in args
 
