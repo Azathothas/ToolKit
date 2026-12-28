@@ -634,8 +634,8 @@ So give that access only to people who may have a shell on your machines.
 A worker on one machine can start and follow workers on other machines, without this PC in between.
 Put the leases into one group with `dot_bridge compute group NAME --join TEAM`, and register each one with
 `dot_bridge machine add NAME --lease NAME`. Then run `dot_bridge machine run NAME boss order.md --lead`.
-Inside its turn the lead uses `dot_bridge machine run`, `status`, `wait`, `answer`, `send`, `kill` and `list` for the
-machines of the group. Its first order lists them. This PC shows the same workers in `machine status`.
+Inside its turn the lead has the same machine commands (run, status, wait, answer, send, kill and list) for the
+machines of the group. Its first order shows them. This PC shows the same workers in `machine status`.
 Say in the order of a lead: wait in a loop, and do not end the turn while a worker runs.
 Each machine keeps its own token and its own tunnel to the gateway on this PC.
 The machines of a group trust each other: a lead has a shell on every one.
