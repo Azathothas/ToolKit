@@ -574,16 +574,20 @@ def company(root, folder, request, workdir):
     Workers of one line of handovers never work there together: each of them would do the work of the others again.
     """
     names, place = [], os.path.realpath(workdir)
-    line = {*line_of(root, folder.name), *line_of(root, request.get("took_over"))}
+    line, handover = {*line_of(root, folder.name), *line_of(root, request.get("took_over"))}, request.get("handover")
     for other, note in workers_of(root):
         if other == folder or not works(other):
             continue
         if os.path.realpath(read_json(turns_of(other)[-1][2] / "request.json").get("workdir") or "/") != place:
             continue
         name = name_of(other, note)
-        if request.get("handover") or line.intersection(line_of(root, other.name)):
+        if line.intersection(line_of(root, other.name)):
             text = f"{name} works in {workdir} now, and nothing was started beside it. Go on with {name}: wait for it, "
             raise Refusal("validation_error", text + "send to it, or kill it first.", reason="folder in use")
+        if handover and "took_over" not in note:
+            text = f"{name} works in {workdir} now. An earlier version started it, so it can be a handover of the same "
+            text += "worker, and nothing was started beside it. Wait for it. If it has another task, start with run."
+            raise Refusal("validation_error", text, reason="folder in use")
         names.append(name)
     return names
 
@@ -1061,6 +1065,7 @@ def taken_over(root, request):
     text += f"Read the last answer first, and look at the files themselves before you rely on it.\n{git_state(workdir)}"
     found = {key: request.get(key) or last.get(key) for key in ("model", "effort")}
     found.update({key: request.get(key) or note.get(key) for key in ("lead", "weight")})
+    found["timeout"] = request.get("timeout") or last.get("timeout")  # A limit of the user holds for the work.
     prompt = f"{text}\nYour order:\n\n{request['prompt']}"
     return dict(request, **found, workdir=workdir, prompt=prompt, crew=crew, took_over=old.name)
 
@@ -1099,7 +1104,7 @@ def from_lead(root, earlier, request):
     For a start of the PC the PC does both. The lead gets no token and no way of its own: only the answer.
     """
     last = read_json(earlier[-1][2] / "request.json") if earlier else {}
-    found = {key: request.get(key) or last.get(key) for key in ("model", "effort", "workdir")}
+    found = {key: request.get(key) or last.get(key) for key in ("model", "effort", "workdir", "timeout")}
     found["client"] = read_json(root / "setup.json").get("client")
     if not found["model"] or not found["effort"]:
         raise Refusal("validation_error", "Say which model and effort: --model MODEL --effort EFFORT.")
