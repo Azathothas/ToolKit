@@ -216,14 +216,17 @@ def shutdown(process):
 
 
 class TransferError(OSError):
-    """`moved`: file data has arrived, so a lost SSH connection (255) is a break in the middle and no refused login.
-    The code None is an end that still runs. It has refused nothing."""
+    """`moved`: file data has arrived. `worked`: both ends have answered in this try, so their names and logins are
+    right. A lost SSH connection (255) is then a break, and no refused login. The code None is an end that still runs.
+    It has refused nothing."""
 
-    def __init__(self, reason, codes, moved=False):
+    def __init__(self, reason, codes, moved=False, worked=False):
         super().__init__(reason)
         self.moved = moved
-        cut = all(code is None or code < 0 or code in (0, 75, 255) for code in codes) and any(codes)
-        self.retryable = (75 in codes and all(code in (None, 0, 75) for code in codes)) or (moved and cut)
+        self.worked = worked or moved
+        self.cut = all(code is None or code < 0 or code in (0, 75, 255) for code in codes) and any(codes)
+        self.away = codes == [255]  # Only SSH said something. It did not reach the machine, or was not let in.
+        self.retryable = (75 in codes and all(code in (None, 0, 75) for code in codes)) or (self.worked and self.cut)
         self.unreached = UNREACHED in codes and not moved
 
 
@@ -315,6 +318,17 @@ def no_start(end):
 
 
 def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=None):
+    """One try. A copy that was under way and fell silent is a break like any other."""
+    seen = {}
+    try:
+        return exchange(ends, commands, forward, grant, streams, show, stop, seen)
+    except TimeoutError as exc:
+        if not seen.get("ready"):
+            raise
+        raise TransferError(str(exc), [75], moved=bool(seen.get("sent")), worked=True) from exc
+
+
+def exchange(ends, commands, forward, grant, streams, show, stop, seen):
     way = way_of(grant)
     remote = [i for i, e in enumerate(ends) if e.kind != "local"]
     server = 0 if way == RELAY else next((i for i, e in enumerate(ends) if e.kind == "lease"), remote[0])
@@ -357,6 +371,7 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
             if "error" in word:
                 raise TransferError(reason_of(word, end), [word["exit"]])
             ready.append(word)
+        seen["ready"] = True
         for i, proc in enumerate(processes):
             send(proc, ready[1 - i])
         if way == PC:
@@ -389,6 +404,7 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
                 opened = event
                 continue
             last = event
+            seen["sent"] = last.get("sent")
             show(last)
         if last and show is show_progress:
             print(file=sys.stderr)
@@ -413,6 +429,7 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
                 else "Receiver did not confirm publication. Check the endpoint diagnostic and destination, then repeat the copy.",
                 codes,
                 moved=bool(last and last.get("sent")),
+                worked=True,
             )
         monitor.join()
         # The receiver published only what the source had confirmed. A connection that broke after that changes nothing.
@@ -464,6 +481,7 @@ def carried(ends, forward, ready, streams, secret, processes):
 
 
 SIDE_BY_SIDE = 4
+AWAY_S = 120  # So long does a copy that was under way wait for the line of this PC.
 STOPPED = "stopped at the keyboard"
 
 
@@ -562,6 +580,7 @@ def attempts(way, ends, argv, forward, streams, show, say, stop):
         say(f"{PC_STREAMS} streams instead of {streams}: more would hold up the sessions of this PC.")
         streams = PC_STREAMS
     breaks = interruptions = 0
+    worked, away, told_away = False, None, False
     while True:
         if stop is not None and stop.is_set():
             raise RuntimeError(STOPPED)
@@ -574,18 +593,34 @@ def attempts(way, ends, argv, forward, streams, show, say, stop):
                     result["interruptions"] = interruptions
                 return result, 0
         except TransferError as exc:
+            if worked and exc.away:
+                # Both logins have worked in this copy, so the line is away and the name is right.
+                away = away or time.monotonic()
+                if time.monotonic() - away < AWAY_S:
+                    if not told_away:
+                        say("a machine cannot be reached now; trying again for two minutes")
+                    told_away = True
+                    pause(5, stop)
+                    continue
+                say("connection lost; repeat the command to resume")
+                return None, 75
             if not exc.retryable:
                 raise
+            worked, away, told_away = worked or exc.worked, None, False
             interruptions += 1
             breaks = 1 if exc.moved else breaks + 1
             if breaks == 3:
                 say("connection lost; repeat the command to resume")
                 return None, 75
             say("connection lost, reconnecting")
-            if stop is None:
-                time.sleep(breaks)
-            else:
-                stop.wait(breaks)
+            pause(breaks, stop)
+
+
+def pause(seconds, stop):
+    if stop is None:
+        time.sleep(seconds)
+    else:
+        stop.wait(seconds)
 
 
 def told_end(result):

@@ -143,6 +143,72 @@ def test_a_break_in_the_middle_goes_on_with_what_is_there(hub):
     assert hub.clean()
 
 
+@pytest.fixture
+def ssh(tmp_path):
+    """A program in the place of ssh. It does not reach the machine in the tries that are named."""
+
+    def make(*fails):
+        count = tmp_path / "logins"
+        program = f"""import os,sys
+n=os.path.getsize({str(count)!r}) if os.path.exists({str(count)!r}) else 0
+open({str(count)!r},'a').write('x')
+if n in {fails!r}: sys.exit(255)
+os.execv(sys.argv[1],sys.argv[1:])"""
+        return [sys.executable, "-c", program, sys.executable, "-IB", "-c", copy.BOOT]
+
+    return make
+
+
+def between(hub, argv, **options):
+    """A copy between box1 and box2, which both start with these words."""
+    ends = [copy.Endpoint("ssh", str(hub.src), "box1"), copy.Endpoint("ssh", str(hub.dst), "box2")]
+    hub.said = []
+    return copy.one(ends, lambda end: argv, None, 4, lambda last: None, hub.said.append, via="relay", **options)
+
+
+def test_a_line_that_is_away_right_after_a_break_is_waited_for(hub, ssh, monkeypatch):
+    fill(hub.src / "large", 24 * PIECE)
+    (hub.place / "cut").write_text(str(9 * PIECE))
+    pauses = []
+    monkeypatch.setattr(copy, "pause", lambda seconds, stop: pauses.append(seconds), raising=False)
+    result, code = between(hub, ssh(2, 3, 4, 5, 6))  # The logins 0 and 1 are those of the first try.
+    assert code == 0 and snapshot(hub.dst) == snapshot(hub.src) and result["interruptions"] == 1
+    assert pauses[0] == 1 and set(pauses[1:]) == {5}
+    assert [text for text in hub.said if "cannot be reached" in text] == [hub.said[2]]
+    assert not any("not a lease" in text for text in hub.said)
+
+
+def test_a_line_that_stays_away_ends_the_copy_as_a_break(hub, ssh, monkeypatch):
+    fill(hub.src / "large", 24 * PIECE)
+    (hub.place / "cut").write_text(str(9 * PIECE))
+    monkeypatch.setattr(copy, "pause", lambda seconds, stop: time.sleep(0.05), raising=False)
+    monkeypatch.setattr(copy, "AWAY_S", 0.5, raising=False)
+    assert between(hub, ssh(*range(2, 500))) == (None, 75) and "repeat the command" in hub.said[-1]
+
+
+def test_a_wrong_name_is_told_at_the_first_login(hub, ssh):
+    fill(hub.src / "file", 10)
+    with pytest.raises(copy.TransferError, match="^box1: .* not a lease"):
+        between(hub, ssh(0, 1))
+    assert len(hub.said) == 1
+
+
+def test_a_connection_that_falls_silent_is_a_break(hub, monkeypatch):
+    fill(hub.src / "large", 60 * PIECE)
+    (hub.place / "slow").touch()
+    monkeypatch.setattr(copy, "IDLE_TIMEOUT", 6)
+
+    def freeze():
+        while not (parts := list(hub.dst.glob(".dot-bridge-copy-*/data"))) or parts[0].stat().st_blocks < 6 * 2048:
+            time.sleep(0.01)
+        os.kill(hub.processes("connect")[0], signal.SIGSTOP)
+        (hub.place / "slow").unlink()
+
+    threading.Thread(target=freeze, daemon=True).start()
+    result, code = hub.run()
+    assert code == 0 and "connection lost, reconnecting" in hub.said and snapshot(hub.dst) == snapshot(hub.src)
+
+
 def test_a_file_that_changes_while_it_is_read_is_refused_with_the_reason(hub):
     source, target = fill(hub.src / "live", 24 * PIECE), hub.dst / "live"
     target.write_bytes(b"old")
