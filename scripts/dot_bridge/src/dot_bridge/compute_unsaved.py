@@ -41,7 +41,7 @@ def exclusion(name):
     name=name.lower()
     if saving and name in (".config",".docker"): return "user configuration"
     if name.startswith((".dot-bridge", ".leasekit")) or name in (".dw",".codex",".config",".docker","compute-guest-in",".dot_bridge",".dot-bridge-cloud-worker","dot-bridge-cloud-worker"): return "platform state"
-    if name in (".cache",".cargo",".rustup",".venv","node_modules","__pycache__","target","build","out","dist","rootfs"): return "build or cache"
+    if not saving and name in (".cache",".cargo",".rustup",".venv","node_modules","__pycache__","target","build","out","dist","rootfs"): return "build or cache"
     if not credentials and (name in (".ssh",".aws",".gnupg",".kube",".netrc",".gitconfig",".git-credentials",".npmrc",".pypirc","authorized_keys","credentials","auth","key","keys") or any(fnmatch.fnmatchcase(name,p) for p in (".env",".env.*","*.pem","*.key","*.p12","*.pfx","id_*","*token*","*credential*","auth.*","auth_*","auth-*","*.keystore","*.gpg","*_key","*.env",".envrc","*secret*"))): return "credential"
 def path_exclusion(path):
     return next((reason for part in path.parts if (reason:=exclusion(part))),None)
@@ -148,13 +148,13 @@ def walk(root,omit):
             path=folder/entry.name
             if entry.name==".git": skip(path,"Git metadata"); continue
             if path in roots and path!=root: continue
-            why=exclusion(entry.name)
+            why=exclusion(entry.name) or (remade(path) if saving else None)
             if why=="credential" and count and not (folder==home and entry.name.startswith(".")):
                 top=str(root/path.relative_to(root).parts[0]); item=data.setdefault(top,[0,0]); item[0]+=1
             if why or folder==root and omit(entry.name):
                 skip(path,why or "home or platform exclusion")
                 # Keep discovering embedded repositories even in dependency trees, as down always did.
-                if why=="build or cache" and entry.name=="node_modules" and entry.is_dir(follow_symlinks=False):
+                if why in ("build or cache","can be made again") and entry.name=="node_modules" and entry.is_dir(follow_symlinks=False):
                     stack.append((path,False))
                 continue
             try:

@@ -332,7 +332,8 @@ def test_limits_and_pruned_directories_are_named(machine):
     reasons = {Path(item["path"]).name: item["reason"] for item in manifest["skipped"]}
     assert reasons["large"] == "one-file size limit"
     assert reasons["outputs"] == "declared output"
-    assert reasons[".cache"] == reasons["build"] == "build or cache"
+    assert reasons[".cache"] == "can be made again" and "build" not in reasons
+    assert reasons["result"] == "one-file size limit"  # "generated" has 9 bytes, and it can be the only copy.
     assert "total size limit" in reasons.values()
     assert len(manifest["files"]) == 1
 
@@ -432,9 +433,9 @@ def test_a_tool_that_the_user_installed_or_changed_is_saved_or_named(machine):
         "home/.profile",
     }
     named = {row["path"]: row for row in receipt["excluded"] if row["partial"]}
-    assert set(named) == {
-        str(home / name) for name in (".local/bin/linked", ".local/opt/node/lib/node_modules", ".config")
-    }
+    assert set(named) == {str(home / name) for name in (".local/bin/linked", ".config")}
+    (again,) = [row for row in receipt["excluded"] if row["path"].endswith("/lib/node_modules")]
+    assert again["reason"] == "can be made again" and again["files"] == 1
     assert named[str(home / ".config")]["files"] == 1
 
 
@@ -520,6 +521,123 @@ def test_a_receipt_stays_short(machine, tmp_path):
     restored.mkdir()
     output = subprocess.check_output([machine.dest / "restore.sh", restored], text=True)
     assert json.loads(output.splitlines()[-1])["excluded"] == receipt["excluded"]
+
+
+REMADE = {
+    "node_modules/pkg/index.js": None,
+    ".venv/lib/x.py": ".venv/pyvenv.cfg",
+    "venv/lib/x.py": "venv/pyvenv.cfg",
+    "target/debug/x": "Cargo.toml",
+    "__pycache__/x.pyc": None,
+    ".pytest_cache/x": None,
+    ".ruff_cache/x": None,
+    ".mypy_cache/x": None,
+}
+
+
+@pytest.mark.parametrize("git_ignores", [None, False, True])
+def test_folders_that_a_tool_makes_again_are_named_and_no_reason_to_stay(machine, git_ignores):
+    app = machine.work / "app"
+    repository(app) if git_ignores is not None else app.mkdir()
+    for name, mark in REMADE.items():
+        (app / name).parent.mkdir(parents=True, exist_ok=True)
+        (app / name).write_text("made by a tool")
+        if mark:
+            (app / mark).write_text("mark")
+    # Names of ordinary packages. Inside such a folder they are no credentials and no lost folders.
+    (app / "node_modules/keys").mkdir()
+    (app / "node_modules/keys/test.pem").write_text("made by a tool")
+    (app / "node_modules/empty").mkdir()
+    if git_ignores:
+        (app / ".gitignore").write_text("".join(name.split("/")[0] + "/\n" for name in REMADE))
+    for name in (".cache/uv/x", ".cache/pip/x", ".npm/_cacache/x", ".cargo/registry/x"):
+        (machine.home / name).parent.mkdir(parents=True, exist_ok=True)
+        (machine.home / name).write_text("a package")
+    code, receipt = machine.save()
+    assert code == 0 and receipt["state"] == "saved_with_exclusions", receipt
+    again = {row["path"]: row for row in json.loads((machine.dest / "manifest.json").read_bytes())["skipped"]}
+    folders = {str(app / name.split("/")[0]) for name in REMADE}
+    folders |= {str(machine.home / name) for name in (".cache", ".npm/_cacache", ".cargo/registry")}
+    assert {path for path, row in again.items() if row["reason"] == "can be made again"} == folders
+    row = again[str(app / "node_modules")]
+    assert row["files"] == 2 and row["bytes"] == 2 * len("made by a tool") and row["partial"] is False
+    assert not any(path.split("/")[2] in {name.split("/")[0] for name in REMADE} for path in saved_paths(machine))
+
+
+def test_the_name_of_a_folder_alone_does_not_make_it_a_cache(machine, tmp_path):
+    names = ("build/x", "dist/x", "out/x", "bin/x", "rootfs/x", "target/x", "venv/x", ".venv/x", ".cargo/config.toml")
+    for name in names:
+        (machine.work / "app" / name).parent.mkdir(parents=True, exist_ok=True)
+        (machine.work / "app" / name).write_text("the only copy")
+    (machine.work / "app/node_modules").write_text("a file")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    assert saved_paths(machine) == {"workspace/app/" + name for name in (*names, "node_modules")}
+
+
+def test_files_that_git_ignores_are_saved(machine, tmp_path):
+    repo = repository(machine.work / "app")
+    (repo / ".gitignore").write_text("data/\n*.log\nbuild/\nempty/\n")
+    for name in ("data/deep/set", "run.log", "build/result", "data/.env", "data/node_modules/x"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("ignored: " + name)
+    (repo / "empty").mkdir()
+    inner = repository(repo / "data/inner")
+    (inner / "draft").write_text("of the inner one")
+    code, receipt = machine.save()
+    assert code == 2 and {row["path"] for row in receipt["excluded"] if row["partial"]} == {str(repo / "data/.env")}
+    (repo / "data/.env").unlink()
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/app"
+    for name in ("data/deep/set", "run.log", "build/result"):
+        assert (after / name).read_text() == "ignored: " + name
+    assert (after / "empty").is_dir() and not (after / "data/node_modules").exists()
+    assert (after / "data/inner/draft").read_text() == "of the inner one"
+    for path, copy in ((repo, after), (inner, after / "data/inner")):
+        assert git_bytes(path, "status", "--porcelain") == git_bytes(copy, "status", "--porcelain")
+
+
+def test_a_build_tree_over_the_limit_costs_no_source_file_and_is_named(machine):
+    small_limits(machine, 1000, 2500)
+    repo = repository(machine.work / "app")
+    (repo / ".gitignore").write_text("build/\n")
+    (repo / "build").mkdir()
+    for number in range(20):
+        (repo / f"build/{number}").write_bytes(bytes([number]) * 300)
+    (repo / "draft").write_bytes(b"d" * 900)
+    (machine.home / "notes").write_bytes(b"n" * 800)
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    assert {"workspace/app/draft", "home/notes"} <= saved_paths(machine)
+    (row,) = [row for row in receipt["excluded"] if row["reason"] == "total size limit"]
+    assert row["path"] == str(repo / "build") and row["files"] >= 17 and row["bytes"] == 300 * row["files"]
+
+
+def test_a_tracked_build_folder_does_not_withhold_the_history(machine, tmp_path):
+    repo = repository(machine.work / "app")
+    (repo / "build").mkdir()
+    (repo / "build/x").write_text("committed")
+    git(repo, "add", "-f", "build")
+    git(repo, "commit", "-qm", "build folder")
+    (repo / "build/x").write_text("changed")
+    assert machine.save()[0] == 0
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert git_bytes(restored / "workspace/app", "log", "--all") == git_bytes(repo, "log", "--all")
+    assert (restored / "workspace/app/build/x").read_text() == "changed"
+
+
+def test_what_can_be_made_again_is_told_with_its_size(machine, live, capsys):  # noqa: F811
+    folder = machine.work / "app/node_modules"
+    folder.mkdir(parents=True)
+    (folder / "x").write_bytes(b"x" * 5000)
+    assert cli.main(["--codex-home", str(live.m.home), "compute", "save", "work", str(machine.dest)]) == 0
+    assert f"Not saved, can be made again: 5.0 kB in {folder}" in capsys.readouterr().err
 
 
 def test_a_job_may_have_the_name_of_a_build_folder(machine):

@@ -23,6 +23,8 @@ BROUGHT = (
     *(".local/opt", ".local/bin", ".local/share", ".cargo", ".rustup", ".npm", ".agents", ".pki"),
     *(".config", ".docker", ".gitconfig", ".bashrc", ".profile", ".bash_logout"),
 )
+# Package caches. The other folders that a tool makes again from saved files: remade().
+AGAIN = "can be made again"
 CACHES = (".cache", ".npm/_cacache", ".npm/_logs", ".npm/_npx", "go/pkg", ".cargo/registry", ".cargo/git")
 CARGO_LOCKS = (".cargo/.package-cache", ".cargo/.package-cache-mutate", ".cargo/.global-cache")
 JOBS = ".local/state/dot-bridge/jobs"
@@ -79,6 +81,30 @@ def below(path, root, names):
     return None
 
 
+def remade(path, home):
+    """AGAIN for a folder that a tool makes again from files that are saved. Its name alone is enough only where no
+    other folder has that name: build, dist, out and bin can hold the only copy of something."""
+    if not path.is_dir() or path.is_symlink():
+        return None
+    if (
+        path.name in ("node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache")
+        or (path.name in (".venv", "venv") and (path / "pyvenv.cfg").is_file())
+        or (path.name == "target" and (path.parent / "Cargo.toml").is_file())
+        or any(path == home / name for name in CACHES)
+    ):
+        return AGAIN
+    return None
+
+
+def inside_remade(path, roots, home, seen={}):  # noqa: B006 - a memory of this one program
+    """If the folder itself or one that holds it, up to its root, is made again by a tool."""
+    if path not in seen:
+        seen[path] = bool(remade(path, home)) or (
+            path not in roots and path != path.parent and inside_remade(path.parent, roots, home)
+        )
+    return seen[path]
+
+
 def machine_start(scan):
     """When the lease began, in ns by the machine's own clock: the oldest file that its first start left.
 
@@ -118,6 +144,22 @@ def sort_out(scan, until):
     def cache(path):
         return below(path, home, CACHES)
 
+    counting = time.monotonic() + 10
+
+    def total(folder):
+        """The sum of a folder that is not saved, or nothing if counting takes too long."""
+        files = size = 0
+        for name, _, names in os.walk(folder):
+            if time.monotonic() > counting:
+                return {}
+            for item in names:
+                try:
+                    size += os.lstat(os.path.join(name, item)).st_size
+                    files += 1
+                except OSError:
+                    pass
+        return dict(files=files, bytes=size)
+
     def changed(path, top):
         """(files, bytes) that changed below a folder since the start, or None if that cannot be told."""
         seen, files, size, looked, stack = [], 0, 0, {}, [Path(path)]
@@ -152,7 +194,7 @@ def sort_out(scan, until):
 
     loose = []
     for path in scan["loose"]:
-        if platform(path) or cache(path):
+        if platform(path) or cache(path) or below(path, home, CARGO_LOCKS):
             continue
         if start and (top := below(path, home, BROUGHT)):
             try:
@@ -164,19 +206,21 @@ def sort_out(scan, until):
             except OSError:
                 pass
         loose.append(path)
-    whole = {}  # folders of the platform and caches that the walk met
+    whole = {}  # folders of the platform that the walk met
     for path in [*scan["loose"], *(row["path"] for row in scan["skipped"])]:
         if top := platform(path):
             whole[top] = "platform state"
-        elif top := cache(path):
-            whole[top] = "build or cache"
+    folders = []
     for row in scan["skipped"]:
         path = Path(row["path"])
-        if path in whole or platform(path) or cache(path):
+        if platform(path) or (cache(path) and row["reason"] != AGAIN):
             continue
-        if path.name == "__pycache__":
-            row["partial"] = False
-        if path.parent == home / JOBS and row["reason"] in ("build or cache", "credential"):
+        if inside_remade(path.parent, scan["roots"], home):
+            continue  # The outer folder is named.
+        if row["reason"] == "empty directory inside repository":
+            folders.append(path)
+            continue
+        if path.parent == home / JOBS and row["reason"] == "credential":
             # The name of a job says nothing about its files.
             for folder, names, files in os.walk(path):
                 observed[folder] = signature(os.lstat(folder))
@@ -188,6 +232,8 @@ def sort_out(scan, until):
                 if not found[0]:
                     continue
                 row.update(files=found[0], bytes=found[1])
+        if row["reason"] == AGAIN:
+            row.update(total(path), partial=False)
         rows.append(row)
     repos = []
     for found in scan["lost"]:
@@ -197,7 +243,6 @@ def sort_out(scan, until):
         if start and (top := below(path, home, BROUGHT)) and (new := changed(path, top)) and not new[0]:
             continue
         repos.append(found)
-    folders = []
     for path in scan["empty_dirs"]:
         if platform(path) or cache(path):
             continue
@@ -227,7 +272,7 @@ class Collection:
         self.total = 0
         self.known = {}
         self.sizes = set()
-        self.untracked = []
+        self.untracked, self.ignored = [], []
         self.hardlinks = {}
         self.manifest = dict(
             version=1, roots=list(map(str, scan["roots"])), repositories=[], files=[], skipped=scan["skipped"]
@@ -267,10 +312,11 @@ class Collection:
             self.scan["skipped"][-1].update(files=1, bytes=size)
 
     def order(self, path):
-        """What a size limit drops last: the work folder and repositories, then the home, then tools."""
+        """What a size limit drops last: the work folder and repositories, then the home, then what Git ignores
+        (2, set where it is found), then tools."""
         if path.is_relative_to(self.scan["work"]):
             return 0
-        return 2 if below(path, self.scan["home"], BROUGHT) else 1
+        return 3 if below(path, self.scan["home"], BROUGHT) else 1
 
     def location(self, path):
         for root, label in zip((self.scan["work"], self.scan["home"], self.scan["shm"]), ("workspace", "home", "shm")):
@@ -539,6 +585,30 @@ class Collection:
             if ref != b"refs/stash" and not ref.startswith((b"refs/heads/", b"refs/tags/", b"refs/remotes/")):
                 self.omit(str(repo) + " " + os.fsdecode(ref), "uncollected Git ref", True)
 
+    def inside_remade(self, path, repo):
+        return inside_remade(path, (repo,), self.scan["home"])
+
+    def ignore(self, path, repo):
+        """What Git ignores can be the only copy of something: a data set, results, a local setting."""
+        if self.inside_remade(path, repo):
+            return  # The walk named it.
+        stack = [path]
+        while stack:
+            item = stack.pop()
+            self.remaining()
+            try:
+                if item.is_symlink() or not item.is_dir():
+                    self.ignored.append(item)
+                elif why := self.exclusion(item):
+                    self.omit(item, why)
+                elif not remade(item, self.scan["home"]):
+                    names = os.listdir(item)
+                    # Another repository below this one is collected by itself.
+                    if ".git" not in names and not {"HEAD", "objects", "refs"} <= set(names):
+                        stack += [item / name for name in names]
+            except OSError as exc:
+                self.omit(item, exc.strerror or "unreadable", True)
+
     def changes(self, repo, scratch, row):
         index = Path(os.fsdecode(self.git(repo, "rev-parse", "--path-format=absolute", "--git-path", "index")[:-1]))
         env = dict(os.environ, GIT_INDEX_FILE=str(scratch / "index"), GIT_LITERAL_PATHSPECS="1")
@@ -550,11 +620,11 @@ class Collection:
             return self.git(repo, *args, env=env, **kw)
 
         for name in git("ls-files", "-oz", "--exclude-standard").split(b"\0"):
-            if name and not name.endswith(b"/"):
+            if name and not name.endswith(b"/") and not self.inside_remade((repo / os.fsdecode(name)).parent, repo):
                 self.untracked.append(repo / os.fsdecode(name))
         for name in git("ls-files", "-oiz", "--directory", "--exclude-standard").split(b"\0"):
             if name:
-                self.omit(repo / os.fsdecode(name), "git ignored")
+                self.ignore(repo / os.fsdecode(name), repo)
 
         if git("ls-files", "--unmerged", "-z"):
             # Patches cannot represent a multi-stage index. Keep the user's current working bytes.
@@ -694,13 +764,14 @@ class Collection:
             except (OSError, ValueError) as exc:
                 self.omit(path, str(exc), True)
         waiting = []
-        for path, inside in [*((p, True) for p in self.untracked), *((p, False) for p in self.scan["loose"])]:
-            try:
-                size = path.lstat().st_size
-            except OSError:
-                size = 0  # file() says what is wrong with it.
-            rank = self.order(path)
-            waiting.append((0 if inside and rank == 1 else rank, size, str(path)))
+        for found, least, most in ((self.untracked, 0, 0), (self.ignored, 2, 2), (self.scan["loose"], 0, 3)):
+            for path in found:
+                try:
+                    size = path.lstat().st_size
+                except OSError:
+                    size = 0  # file() says what is wrong with it.
+                rank = self.order(path)
+                waiting.append((rank if rank == 3 else min(max(rank, least), most), size, str(path)))
         # The small files first, so that one large one never costs a thousand others their place.
         for _, _, path in sorted(waiting):
             self.file(Path(path))
@@ -803,6 +874,7 @@ def prepare(directory, scanner, credentials):
     )
     until = time.monotonic() + 290
     scope = dict(saving=True, credentials=credentials, observations={}, directory_entries={}, signature=signature)
+    scope["remade"] = lambda path: remade(path, scope["home"])
     exec(scanner, scope)
     sort_out(scope, until)
     manifest = Collection(directory, scope, until).collect()

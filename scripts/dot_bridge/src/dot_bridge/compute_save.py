@@ -482,6 +482,11 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                         timeout_ms=5000,
                     )
         excluded, more = by_folder(manifest), {}
+        if again := [row for row in excluded if row["reason"] == save_collect.AGAIN and row.get("bytes")]:
+            again.sort(key=lambda row: -row["bytes"])
+            texts = [f"{size_text(row['bytes'])} in {printable(row['path'])}" for row in again[:3]]
+            others = f", and {len(again) - 3} more in the receipt" if len(again) > 3 else ""
+            say(f"Not saved, can be made again: {', '.join(texts)}{others}")
         if partial:
             more["detail"], more["next_argv"] = go_on(manager, lease, directory, excluded, for_retirement)
             say(more["detail"])
