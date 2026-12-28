@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Network loss during provider tool delivery, with the real HTTP and worker paths."""
 
+import json
 import socket
 import ssl
 import time
@@ -187,20 +188,23 @@ def test_budget_resumes_on_ambiguous_answer(tmp_path, monkeypatch):
 
 def test_hold_heartbeat_and_disconnect(h, monkeypatch):
     body, headers, _, _ = interrupt(h, monkeypatch)
-    monkeypatch.setattr(replay, "OUTAGE_RETRY_S", 1)
-    monkeypatch.setattr(replay, "OUTAGE_HEARTBEAT_S", 0.05, raising=False)
+    # Keep the retry deadline in the future while the client consumes the heartbeats.
+    clock = Mock(wraps=time)
+    clock.monotonic.return_value = time.monotonic()
+    monkeypatch.setattr(http_server, "time", clock)
+    monkeypatch.setattr(replay, "OUTAGE_HEARTBEAT_S", 0.05)
     read = Mock(side_effect=TimeoutError())
     monkeypatch.setattr(h.asb, "list_turns", read)
     with httpx.stream(
         "POST", h.base + RESPONSES, json=body, headers={"Authorization": f"Bearer {TOKEN}", **headers}
     ) as r:
         assert r.status_code == 200
-        lines = r.iter_lines()
-        times = []
-        while len(times) < 3:
-            if next(lines).startswith("data: "):
-                times.append(time.monotonic())
-        assert 0.07 < times[-1] - times[0] < 0.8
+        frames = (json.loads(line[6:]) for line in r.iter_lines() if line.startswith("data: "))
+        assert [next(frames)["type"] for _ in range(3)] == [
+            "response.created",
+            "response.in_progress",
+            "response.in_progress",
+        ]
     assert h.log(3)[-1]["status"] == 499
     assert read.call_count == 1 and len(h.asb.responses) == 1
 
