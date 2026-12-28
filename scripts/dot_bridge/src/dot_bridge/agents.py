@@ -2093,6 +2093,15 @@ class AgentTeam:
             if hs and (member is None or member in hs)
         }
 
+    def _closing(self, row):
+        """(turn, members) of a batch whose last member has ended and whose outcome this session writes just now."""
+        partial = row.get("partial_batch")
+        if not partial or row.get("owner") != self.session or (row["name"], partial["turn"]) not in self.jobs:
+            return None
+        if row.get("inflight", {}).get(str(partial["turn"])) != []:
+            return None
+        return partial["turn"], [h for _, t, h, _ in self._unread(row, set(partial["parts"])) if t is partial]
+
     def _guidance(self, row, member=None, *, discard=False, collected=()):
         facts = self._facts(row, member, discard=discard, collected=collected)
         if member and facts["pending_operations"]:
@@ -8923,6 +8932,10 @@ class AgentTeam:
                 for r in selected:
                     targets = None if not names or r["name"] in names else wanted_helpers[r["name"]]
                     pending = work[r["name"]] = self._pending_work(r)
+                    # The page of the last member carries the outcome of the batch. Without this short wait the
+                    # interim record gave the page away, and the outcome never reached the caller.
+                    if (closing := self._closing(r)) and closing[1]:
+                        pending.setdefault(*closing)
                     if not self._adoption_pending(r) and r["id"] not in self._discard_closes:
                         for entry in self._unread(r, targets):
                             _, turn, _, helpers = entry

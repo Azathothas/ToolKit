@@ -525,3 +525,29 @@ def test_question_requires_whole_unquoted_final_line(text):
 
     assert _question(text, {}) is None
     assert _question("[[NEEDS_INPUT]] Color?", {"partial": True}) is None
+
+
+def test_the_last_member_brings_the_outcome_of_its_batch(tmp_path, monkeypatch):
+    """A busy computer needs time between the end of the last member and the record of the batch."""
+    from dot_bridge.analytics import AnalyticsLedger
+
+    monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
+    real = AnalyticsLedger.record_turn
+
+    def slow(self, *args, **kwargs):
+        time.sleep(1)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(AnalyticsLedger, "record_turn", slow)
+    asb = FakeAsb()
+    asb.script = lambda t, n, p: response(t, n, "[[NEEDS_INPUT]] Color?") if p == "ask" else []
+    d = server(tmp_path, make_bundle(asb))
+    try:
+        parts = [dict(name=p, prompt=p, expect_input=p == "ask") for p in ("ask", "slow")]
+        tool(d, "spawn", name="pair", assignments=parts, timeout_s=2)
+        assert wait_ready(d, ["pair"], all=True)[0]["question"] == "Color?"
+        other = wait_ready(d, ["pair"])[0]
+        assert other["name"] == "slow" and other["batch_outcome"]["status"] == "partial_failure"
+    finally:
+        tool(d, "close", name="pair", discard_unread=True)
+        d.close()
