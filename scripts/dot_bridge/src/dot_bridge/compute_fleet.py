@@ -29,6 +29,7 @@ from filelock import FileLock, Timeout
 from . import compute_fleet_look as look
 from .compute_errors import Outcome, printable
 from .compute_fleet_mark import unmark
+from .compute_unsaved import plural
 from .errors import BridgeError, ValidationError
 from .fileio import atomic_write_text
 
@@ -157,10 +158,13 @@ def plan(manager, args, say):
     if not count <= most <= 2 * MOST:
         raise ValidationError(f"--over is the number of machines to lease in all: {count} to {2 * MOST}.")
     if (seen := places(manager)) is None:
-        say(f"The free configurations could not be counted. Leasing {most} machines to give out the best {count}.")
+        say(f"The free configurations could not be counted. Leasing {count_text(most)} to give out the best {count}.")
         return most
     free, known = seen
-    text = f"{count} machines are wanted, and {free} of {known} configurations are free, one for each lease."
+    text = (
+        f"{count_text(count)} {'is' if count == 1 else 'are'} wanted, and {free} of {plural(known, 'configuration')} "
+        f"{'is' if free == 1 else 'are'} free, one for each lease."
+    )
     if free < count and not args.add_configuration:
         error = BridgeError(
             f"{text} Nothing was started. "
@@ -171,10 +175,33 @@ def plan(manager, args, say):
         error.free = free
         raise error
     total = max(count, min(most, free))  # Nobody gets a configuration that stays, only for a machine that is spare.
-    new = f" {count - free} configurations are made first." if free < count else ""
+    new = f" {plural(count - free, 'configuration')} will be made first." if free < count else ""
     spare = f"{total - count} more than wanted" if total > count else "and no spare one, so there is no choice"
     say(f"{text}{new} Leasing {total}, {spare}.")
     return total
+
+
+def count_text(count):
+    return plural(count, "machine")
+
+
+def check_key(manager, options):
+    """A guest joins the tailnet of the user, and each start asks for the key. Without one all of them would be refused
+    in the same words, so ask once and before anything starts."""
+    from .tailnet_worker import TailnetConfig
+
+    if options["plain"] or options["persistent_tailnet"] is False:
+        return
+    given = options["tailscale_credential_file"] or getattr(manager, "tailscale_credential_file", None)
+    try:
+        TailnetConfig.from_env(TailnetConfig.credential_path(given)).credentials()
+    except BridgeError as exc:
+        raise BridgeError(
+            "Nothing was started. Add --ephemeral-tailnet, or --plain for machines without a guest: by default a guest "
+            "joins your tailnet for good, and no usable Tailscale key was found. If you have one, name its file with "
+            "--tailscale-credential-file or DOT_BRIDGE_TS_CREDENTIAL_FILE.",
+            code="invalid_input",
+        ) from exc
 
 
 def new_names(manager, prefix, total):
@@ -348,7 +375,10 @@ class Call:
                 todo[name] = handle
         if not todo:
             return
-        self.say(f"starting {len(todo)} machines, {min(STARTS_AT_ONCE, len(todo))} side by side")
+        if None in todo.values():
+            check_key(self.manager, data["options"])  # With --continue the key can be gone.
+        together = f", {min(STARTS_AT_ONCE, len(todo))} side by side" if len(todo) > 1 else ""
+        self.say(f"starting {count_text(len(todo))}{together}")
 
         def one(name):
             report, code = bring_up(self.manager, self.args, self.fleet, name, todo[name], self.note, self.stop)
@@ -375,10 +405,10 @@ class Call:
         ready = [name for name in ready if name not in self.why]
         if not ready:
             return []
-        self.say(f"measuring {len(ready)} machines at the same time, twice each")
+        self.say(f"measuring {count_text(len(ready))}{' at the same time' * (len(ready) > 1)}, twice each")
         failed = self.measure(ready, rows)
         if failed:
-            self.say(f"measuring {len(failed)} machines again")
+            self.say(f"measuring {count_text(len(failed))} again")
             self.stop.wait(AGAIN_S)
             failed = self.measure(failed, rows)
         self.why.update(failed)
@@ -420,7 +450,7 @@ class Call:
         while order and len(good) < wanted:
             size = wanted - len(good)
             batch, order[:size] = order[:size], []
-            self.say(f"{'setting up and ' if self.script else ''}checking {len(batch)} machines")
+            self.say(f"{'setting up and ' if self.script else ''}checking {count_text(len(batch))}")
             for name, result in self.side(one, batch, look.AT_ONCE).items():
                 if isinstance(result, Exception):
                     result = {"ok": False, "faults": [": ".join(look.failure(result).values())]}
@@ -470,7 +500,8 @@ class Call:
         names = [name for name in names if name in rows]
         if not names:
             return
-        self.say(f"ending {len(names)} machines that were not given out, after a look at each")
+        was = "was" if len(names) == 1 else "were"
+        self.say(f"ending {count_text(len(names))} that {was} not given out, after a look at each")
         done = self.side(lambda name: end_one(self.manager, self.fleet, rows[name][0]), names, ENDS_AT_ONCE)
         for name, result in done.items():
             self.steps[name] = "end"
@@ -518,6 +549,7 @@ class Call:
     def report(self):
         """The list, from the records of the leases."""
         from .compute_admission import prefix
+        from .compute_lifecycle import lifetime_text, utc
         from .compute_session import alias_of
 
         data, records = self.fleet.data, self.manager.records(errors={})
@@ -536,6 +568,8 @@ class Call:
             one = {"name": name, "handle": handle, "state": self.state_of(name, row, out)}
             if row and (speed := row["compute"].get("speed")):
                 self.speeds.setdefault(name, speed)
+            if row and one["state"] != "ending" and isinstance(grant := row["compute"].get("grant"), (int, float)):
+                one["expires_at"], one["lifetime"] = utc(grant), lifetime_text(row, grant, time.time())
             if name in self.why:
                 one["detail"] = self.why[name]
             elif one["state"] == "starting" and self.steps.get(name):
@@ -555,6 +589,7 @@ class Call:
             "not_given_out": sorted(rows),
             "kept": sorted(name for name in kept if name not in out),
             "seconds": round(time.monotonic() - self.began),
+            "ttl": data["options"]["ttl"],
             "machines": machines,
         }
         up = [*prefix(self.manager), "up"]
@@ -603,20 +638,27 @@ def table(report):
         if text := one.get("detail"):
             notes[one["name"]] = printable(text)
     out, minutes = report["given_out"], report["seconds"] / 60
-    lines = [*look.aligned(rows), look.SPEED_NOTE, *same_words(notes)]
-    lines.append(f"{len(out)} of {report['wanted']} machines were given out, after {minutes:.1f} min.")
+    measured = [look.SPEED_NOTE] if any(one.get("speed") for one in machines) else []
+    lines = [*look.aligned(rows), *measured, *same_words(notes)]
+    was = "was" if report["wanted"] == 1 else "were"
+    lines.append(f"{len(out)} of {count_text(report['wanted'])} {was} given out, after {minutes:.1f} min.")
+    if ends := sorted((one["expires_at"], one["lifetime"]) for one in machines if "expires_at" in one):
+        # A user takes --ttl for the end. It is how long the timer renews, and the first grant is often longer.
+        lines.append(
+            f"{'Its end' if len(ends) == 1 else 'The first end'}: {ends[0][1]}. The service ends a machine, and --ttl "
+            f"{report['ttl']} only says how long it is renewed. dot_bridge compute down NAME ends one earlier."
+        )
     if slow := [m["name"] for m in machines if m["name"] in out and (m.get("speed") or {}).get("slow")]:
         lines.append(f"Slow, and no faster one was left: {', '.join(slow)}.")
     if kept := report["kept"]:
+        what = "is an ordinary lease now and was" if len(kept) == 1 else "are ordinary leases now and were"
         lines.append(
-            f"{len(kept)} machines are ordinary leases now and were not ended: {', '.join(kept)}. "
+            f"{count_text(len(kept))} {what} not ended: {', '.join(kept)}. "
             f"dot_bridge compute down {' '.join(kept)} shows what is on them and asks."
         )
     if left := report["not_given_out"]:
-        lines.append(
-            f"{len(left)} more leases of this call are there and were not given out: {', '.join(left)}. They end by "
-            "themselves at the end of their --ttl."
-        )
+        what = "is there and was" if len(left) == 1 else "are there and were"
+        lines.append(f"{plural(len(left), 'more lease')} of this call {what} not given out: {', '.join(left)}.")
     if argv := report.get("continue_argv"):
         lines.append(f"Go on:    {command_text(argv)}")
     if argv := report.get("cancel_argv"):
@@ -723,10 +765,11 @@ def begin(manager, args, say):
         keep_request(None if args.keep is True else args.keep)
     asked(manager.home, args.group)
     tools, _ = look.tool_names(args.tools), new_names(manager, prefix, 1)
-    total = plan(manager, args, say)
     options = {name: getattr(args, name, None) for name in OPTIONS}
     if path := options["tailscale_credential_file"]:
         options["tailscale_credential_file"] = str(Path(path).expanduser().resolve())
+    check_key(manager, options)
+    total = plan(manager, args, say)
     fleet = Fleet.new(
         manager.home,
         prefix,

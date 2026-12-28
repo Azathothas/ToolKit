@@ -2524,7 +2524,9 @@ $names = ($reply | ConvertFrom-Json).given_out
    named machine never goes there. Use one by its name, with ssh, a job, a copy or `compute keep`, and it is an ordinary
    lease that stays. The same holds for one with a file, a job, a container or a volume on it, also a file that your
    setup script left before the check failed. The command names it, and `compute down` ends it. One that does not
-   answer is not ended either. All of them end with their `--ttl` at the latest.
+   answer is not ended either.
+   The service ends every machine with its grant, after at most 6 hours, also with a shorter `--ttl`: that only says how long
+   the grant is renewed. The table says when the first one ends.
 3. **Look again later.** `dot_bridge compute check` has one line for each machine: login, programs, free disk and
    memory, open files, the way to GitHub and PyPI, Docker, and whether it is still the same disk. Its exit code is 0
    only if all are good. After a restart by the service a machine can be on another host, so

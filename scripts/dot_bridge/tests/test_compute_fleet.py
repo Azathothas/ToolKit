@@ -69,7 +69,7 @@ def cloud(tmp_path, monkeypatch):
             handle = "env-" + f"{self.leases:032x}"
         member = {"schema": compute_draft.SCHEMA, "class": "dot_draft", "generation": handle, "alias": name}
         member.update({"fleet": fleet} if fleet else {}, workspace_id="w")
-        member.update({"admitted_at": 1.0} if admitted else {})
+        member.update({"admitted_at": 1.0} if admitted else {}, grant=time.time() + 6 * 3600 - 60, ttl_seconds=3600)
         manager._store(handle, {"mode": "draft", "state": "running", "created": time.time(), "compute": member})
         return handle
 
@@ -172,6 +172,8 @@ def cloud(tmp_path, monkeypatch):
     monkeypatch.setattr(work_placement, "manager_for", lambda home, args: nullcontext(manager))
     monkeypatch.setattr(compute_fleet, "PAUSES", (0.01, 0.01))
     monkeypatch.setattr(compute_fleet, "LEAVE", leave)
+    self.check_key = compute_fleet.check_key
+    monkeypatch.setattr(compute_fleet, "check_key", lambda *a: None)
     monkeypatch.setattr(compute_fleet, "hand_over", give)
 
     def up(*argv):
@@ -232,7 +234,7 @@ def test_configurations_are_added_for_wanted_machines_only(cloud, capsys):
     cloud.free = 2
     out, code = cloud.up("work", "--count", "3", "--add-configuration")
     assert code == 0 and cloud.leases == 3 and len(out["given_out"]) == 3
-    assert "1 configurations are made first. Leasing 3" in capsys.readouterr().err
+    assert "1 configuration will be made first. Leasing 3" in capsys.readouterr().err
 
 
 def test_a_refused_lease_in_the_middle_costs_one_spare_machine(cloud):
@@ -550,6 +552,54 @@ def test_the_table_has_one_line_for_each_machine(cloud):
     lines = text.splitlines()
     assert lines[0].split()[:3] == ["NAME", "STATE", "SPEED"] and "work-3" in lines[4] and "SLOW" in lines[4]
     assert "3 of 3 machines were given out" in text
+
+
+def test_one_machine_is_said_in_the_singular(cloud, capsys):
+    out, _ = cloud.up("work", "--count", "1", "--over", "1")
+    said = capsys.readouterr().err + compute_fleet.table(out)
+    for words in (
+        "1 machine is wanted",
+        "starting 1 machine\n",
+        "checking 1 machine\n",
+        "1 of 1 machine was given out",
+    ):
+        assert words in said, said
+    assert "1 machines" not in said and "1 configurations" not in said
+
+
+def test_the_words_about_speed_stand_only_beside_a_speed(cloud):
+    cloud.refuse = {"work-1"}
+    out, _ = cloud.up("work", "--count", "1", "--over", "1")
+    assert "SPEED is" not in compute_fleet.table(out)
+    cloud.refuse = set()
+    out, _ = cloud.up("--continue", out["id"])
+    assert "SPEED is" in compute_fleet.table(out)
+
+
+def test_the_table_says_what_ends_a_machine(cloud):
+    """--ttl 1h, and the service granted six hours: nothing ends the lease after one hour."""
+    out, _ = cloud.up("work", "--count", "2", "--over", "2", "--ttl", "1h")
+    text = compute_fleet.table(out)
+    assert "The first end: expires in 5 h 5" in text and "--ttl 1h only says how long it is renewed" in text
+    assert out["machines"][0]["expires_at"].endswith("Z")
+
+
+@pytest.mark.parametrize("options,refused", [((), True), (("--plain",), False), (("--ephemeral-tailnet",), False)])
+def test_a_missing_key_is_said_once_before_anything_starts(cloud, monkeypatch, tmp_path, capsys, options, refused):
+    monkeypatch.setattr(compute_fleet, "check_key", cloud.check_key)
+    monkeypatch.setenv("DOT_BRIDGE_TS_CREDENTIAL_FILE", str(tmp_path / "no such file"))
+    if not refused:
+        assert cloud.up("work", "--count", "1", *options)[1] == 0
+        return
+    with pytest.raises(BridgeError) as found:
+        cloud.up("work", "--count", "3")
+    text = str(found.value)
+    assert (
+        text.startswith("Nothing was started. Add --ephemeral-tailnet, or --plain")
+        and found.value.code == "invalid_input"
+    )
+    assert cloud.leases == 0 and not cloud.starts and "starting" not in capsys.readouterr().err
+    assert not compute_fleet.open_lists(cloud.home)
 
 
 def test_the_start_takes_the_mark_into_the_request(tmp_path, monkeypatch):

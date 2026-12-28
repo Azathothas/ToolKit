@@ -53,4 +53,4 @@ def take(manager, leases, say=lambda text: None):
             unmark(member, USED)
 
         change(manager, worker, edit)
-        say(f"{name} was a spare machine of compute up --count. You use it, so it is kept until its --ttl.")
+        say(f"{name} was a spare machine of compute up --count. You use it, so it is kept as an ordinary lease.")

@@ -373,14 +373,20 @@ def down_several(manager, args, *, ask, say):
     named = named_leases(manager, [args.handle, *args.more_handles], say)
     leases = {name: found for name, found in named.items() if found}
     most = QUICK_S if args.yes else unsaved.ANSWER_S + HOLDINGS_S
-    say(f"Looking for what only exists on {len(leases)} machines, for at most {most} s{' together' * args.yes}.")
+    say(
+        f"Looking for what only exists on {plural(len(leases), 'machine')}, for at most {most} s{' together' * args.yes}."
+    )
     began = time.monotonic()
     handles = {name: handle for name, (handle, _) in leases.items()}
     machines = look_at(manager, handles, skip_copy=args.skip_copy, quick=args.yes)
     say(table(machines))
     doubtful = [name for name, seen in machines.items() if everything(seen) or unknown(seen)]
     rows = [{"name": name, **(machines.get(name) or {"state": "gone", "handle": None})} for name in named]
-    if doubtful and not args.yes and not (ask and ask(f"Stop {len(leases)} machines and lose what the table shows?")):
+    if (
+        doubtful
+        and not args.yes
+        and not (ask and ask(f"Stop {plural(len(leases), 'machine')} and lose what the table shows?"))
+    ):
         why = f"Nothing was stopped, because of {', '.join(doubtful)}."
         report = {"schema": "compute-down/1", "state": "refused", "machines": rows}
         report.update(
@@ -417,6 +423,6 @@ def down_several(manager, args, *, ask, say):
         elif text := lost_text(row):
             row["not_saved"] = text
             say(f"{row['name']}: {text}")
-    say(f"{len(rows) - failed} of {len(rows)} machines ended in {time.monotonic() - began:.0f} s.")
+    say(f"{len(rows) - failed} of {plural(len(rows), 'machine')} ended in {time.monotonic() - began:.0f} s.")
     state = "released" if not failed else "pending"
     return {"schema": "compute-down/1", "state": state, "machines": rows}, int(bool(failed))

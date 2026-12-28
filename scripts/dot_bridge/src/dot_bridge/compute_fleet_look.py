@@ -326,7 +326,7 @@ def measure_command(manager, args):
 
 
 def measure_table(report):
-    rows, notes = [("NAME", *SPEED_COLUMNS)], [SPEED_NOTE]
+    rows, notes = [("NAME", *SPEED_COLUMNS)], [SPEED_NOTE] * any("seconds" in one for one in report["machines"])
     for one in sorted(report["machines"], key=lambda row: row.get("seconds", float("inf"))):
         rows.append((one["name"], *speed_cells(one if "seconds" in one else None, one.get("ratio"))))
         if "reason" in one:
