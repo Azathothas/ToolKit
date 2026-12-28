@@ -179,3 +179,17 @@ def test_the_command_and_the_record_for_the_machines(tmp_path, capsys):
         ):
             row = read_json(tmp_path / ".dot_bridge" / "serve-1234.json")
             assert ("token_file" in row) is served and (not served or row["settings"]["codex_models"] == [CODEX_MODEL])
+
+
+def test_recorded_refusal_without_reset_reports_a_retry_time(reserve):
+    reserve.shares.set(*CODEX, 3, None)
+    reserve.full.update("ab")
+    for thread in ("first", "second"):
+        assert reserve.ask(thread).status_code == 429
+    attempts = len(reserve.turns)
+    reply = reserve.ask("third")
+    assert reply.status_code == 429 and len(reserve.turns) == attempts
+    error = reply.json()["error"]
+    assert error["code"] == "usage_limit_exceeded"
+    assert "recorded Codex usage limit" in error["message"] and "Retry at " in error["message"]
+    assert 0 < int(reply.headers["retry-after"]) <= codex_limits.UNKNOWN_S

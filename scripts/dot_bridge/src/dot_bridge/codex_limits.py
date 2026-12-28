@@ -13,7 +13,7 @@ from pathlib import Path
 from filelock import FileLock, Timeout
 
 from .dot_limits import _ensure_store, scope
-from .errors import UsageLimitExceededError
+from .errors import BridgeError
 from .fileio import atomic_write_text
 
 WORKER = "usage_limit_exceeded"
@@ -92,12 +92,15 @@ def blocked(evidence):
     return evidence.get("state") == "refused"
 
 
+class RecordedLimit(BridgeError):
+    """The pool deferred a turn using a previously recorded service refusal."""
+
+    code = WORKER
+    before_dispatch = True
+
+
 def refusal(evidence):
     until = evidence["retry_after"]
-    error = UsageLimitExceededError(
-        f"The Codex window of every account of this pool is full. The first one opens at {until}.",
-        method="gateway",
-        retry_after=max(1, datetime.fromisoformat(until).timestamp() - time.time()),
-    )
-    error.before_dispatch = True
+    error = RecordedLimit(f"The pool is waiting after a recorded Codex usage limit. Retry at {until}.")
+    error.retry_after = max(1, datetime.fromisoformat(until).timestamp() - time.time())
     return error
