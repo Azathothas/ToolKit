@@ -325,13 +325,22 @@ def test_instant_attach_failure_adds_no_lookup(tmp_path, fast):
     service = Service()
     service.script = partial
     service.turns_error, service.state_error, service.items_error = unknown(), unknown(), unknown("LIST_ITEMS")
-    driver = started(service, tmp_path, interrupt_grace_s=0.1)
-    service.attach_error = unknown("ATTACH")
-    assert driver.wait(2) == "running"
-    # One reading for each attempt. The failure that follows at once is not read again.
+    attach = service.attach
+
+    def scripted_attach(tid, **kwargs):
+        if 1 <= service.attach_count < 8:
+            service.attach_count += 1
+            raise unknown("ATTACH")
+        if service.attach_count:
+            for event in rest(THREAD, TURN):
+                service.feed(tid).put(event)
+        yield from attach(tid, **kwargs)
+
+    service.attach = scripted_attach
+    driver = started(service, tmp_path)
+    assert driver.wait(15) == "completed" and driver.text == ANSWER
+    assert service.attach_count == 9 and len(service.added) == 1
     assert 4 < service.reads.count("ListTurns") <= service.attach_count + 1
-    driver.interrupt("cancelled")
-    driver.wait(8)
 
 
 def test_synchronous_attach_failure_adds_no_lookup(fast):
