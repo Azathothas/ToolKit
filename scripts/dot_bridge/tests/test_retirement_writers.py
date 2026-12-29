@@ -240,3 +240,128 @@ def test_writer_label_is_independent_of_marker_identity(lease):  # noqa: F811
         with pytest.raises(BridgeError, match="file upload") as blocked:
             compute_lifecycle.request_retirement(lease.m, HANDLE, False)
     assert blocked.value.code == "lease_writer_active"
+
+
+def test_second_stop_does_not_commit_while_first_awaits_service(lease, monkeypatch):  # noqa: F811
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from dot_bridge import env_access
+
+    entered, answer = threading.Event(), threading.Event()
+
+    def status(environment):
+        entered.set()
+        assert answer.wait(10)
+        raise TimeoutError()
+
+    monkeypatch.setitem(env_access.STOP_WAIT_S, "stop", 0)
+    lease.m.service.status.side_effect = status
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(lease.m.stop, HANDLE)
+        try:
+            assert entered.wait(10)
+            with pytest.raises(BridgeError):
+                lease.m.stop(HANDLE)
+            assert lease.m.record(HANDLE)["state"] == "running"
+            assert not lease.m._stop_request(HANDLE).exists()
+        finally:
+            answer.set()
+        with pytest.raises((BridgeError, TimeoutError)):
+            first.result()
+    lease.slot.release.assert_not_called()
+
+
+def test_recover_stop_checks_writers_before_reading_service(lease):  # noqa: F811
+    from dot_bridge.compute_writers import activity
+
+    row = lease.m.record(HANDLE)
+    row.update(owner="a" * 64, guarded=True)
+    lease.m._store(HANDLE, row)
+    with activity(lease.m, HANDLE, "copy"):
+        with pytest.raises(BridgeError) as refused:
+            lease.m.stop(HANDLE, recover=True)
+    assert refused.value.code == "lease_writer_active"
+    lease.m.service.status.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="fork and immediate process death")
+@pytest.mark.parametrize("cut", ["proof", "before_discard", "after_ack", "before_release"])
+def test_env_stop_recovers_at_durable_boundaries(lease, cut):  # noqa: F811
+    import os
+    from dot_bridge import compute_draft
+
+    manager = lease.m
+    pid = os.fork()
+    if not pid:
+        try:
+            manager.lock = type(manager)(manager.home, manager.backend, manager.asb).lock
+
+            def die(*args, **kwargs):
+                os._exit(97)
+
+            if cut == "proof":
+                manager.service.status.side_effect = die
+            elif cut == "before_discard":
+                original = lease.service._call.side_effect
+                lease.service._call.side_effect = lambda name, req: (
+                    die() if name == "DISCARD_ONBOARDING" else original(name, req)
+                )
+            elif cut == "after_ack":
+                manager._wait = die
+            else:
+                manager._wait = lambda *a, **kw: {"phase": "deleted"}
+                lease.slot.release.side_effect = die
+            manager.stop(HANDLE)
+        except BaseException:
+            import traceback
+
+            traceback.print_exc()
+        finally:
+            os._exit(98)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 97
+    current = manager.record(HANDLE)
+    assert current["state"] == ("running" if cut == "proof" else "cleanup_pending")
+    if cut == "before_discard":
+        assert current["discard_revision"] and not current.get("discard_ack")
+    if cut in ("after_ack", "before_release"):
+        assert compute_draft.own_discard(current)
+    if cut == "proof":
+        from dot_bridge.compute_writers import activity
+
+        with activity(manager, HANDLE, "copy"):
+            pass
+    manager._wait = lambda *a, **kw: {"phase": "deleted"}
+    assert manager.stop(HANDLE)["phase"] == "deleted"
+    assert manager.record(HANDLE) is None
+
+
+def test_env_stop_preserves_a_renewal_while_service_proof_is_pending(lease, monkeypatch):  # noqa: F811
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from test_compute_lifecycle import spec
+    from test_compute_routes import admitted_row
+    from dot_bridge import compute_draft
+
+    now = 1800000000
+    grant = now + 90
+    row = admitted_row(lease, clock=now - 3600, grant=grant)
+    entered, answer = threading.Event(), threading.Event()
+
+    def delayed(*args):
+        entered.set()
+        assert answer.wait(10)
+        raise TimeoutError
+
+    monkeypatch.setattr(compute_draft, "retirement_proof", delayed)
+    lease.m.asb.unary.side_effect = [spec(row, grant), {}, spec(row, grant + 21600)]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        stop = pool.submit(lease.m.stop, HANDLE)
+        try:
+            assert entered.wait(10)
+            assert compute_lifecycle.renew(lease.m, HANDLE, now, ahead=1)
+        finally:
+            answer.set()
+        with pytest.raises(TimeoutError):
+            stop.result()
+    current = lease.m.record(HANDLE)
+    assert current["state"] == "running" and current["compute"]["grant"] == grant + 21600

@@ -3289,6 +3289,11 @@ class Environments:
                 if recover and owner is None and not pending_only:
                     if row is None and (released := self.released_status(worker)):
                         return released
+                    if row and "compute" in row and row.get("state") == "running":
+                        from .compute_writers import activity
+
+                        with activity(self, worker, "inspection"):
+                            return self._recover_owner(worker, self.record(worker))
                     return self._recover_owner(worker, row)
                 own = row and row.get("owner") == (_sha(owner, 64) if owner is not None else None)
                 if pending_only and row:
