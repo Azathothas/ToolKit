@@ -376,6 +376,20 @@ for number in range(1000):
         assert [number for who, number, _ in rows if who == name] == list(range(1000))
 
 
+def test_a_row_cut_by_a_full_disk_spoils_no_other_row(tmp_path, monkeypatch):
+    from dot_bridge.fileio import append_shared
+
+    log, write = tmp_path / "access.jsonl", os.write
+    append_shared(log, b"[1]\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", lambda fd, data: write(fd, data[:3]))
+        with pytest.raises(OSError, match="Short append"):
+            append_shared(log, b"[22222]\n")
+    for row in (b"[3]\n", b"[4]\n"):
+        append_shared(log, row)
+    assert log.read_bytes() == b"[1]\n[22\n[3]\n[4]\n"
+
+
 def test_machines_find_the_gateway_after_a_graceful_restart(tmp_path):
     """Windows names the process that opened the socket for good, also after a handover. Workers then lost the gateway."""
     from dot_bridge.gateway_restart import request_restart

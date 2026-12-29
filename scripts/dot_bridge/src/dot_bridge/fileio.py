@@ -201,6 +201,32 @@ def _replace_open(src: Path | str, dst: Path | str) -> bool:
         kernel.CloseHandle(wintypes.HANDLE(handle))
 
 
+def _half_row(fd: int, path: Path) -> bool:
+    """If the file ends within a row: a full disk took the rest of it. The next row must not become a part of it.
+
+    Another process can be in the middle of its write, so the same end counts only when it is still there a moment
+    later. A pipe or a file that cannot be read has no answer here."""
+    import stat
+
+    with suppress(OSError):
+        ends = []
+        for pause in (0, 0.005):
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not info.st_size:
+                return False
+            if pause:
+                time.sleep(pause)
+            reader = open_shared(path)
+            try:
+                ends.append(os.lseek(reader, -1, os.SEEK_END))
+                if os.read(reader, 1) == b"\n":
+                    return False
+            finally:
+                os.close(reader)
+        return ends[0] == ends[1]
+    return False
+
+
 def append_shared(path: Path, data: bytes) -> None:
     """Append one row to a file that other processes append to at the same time.
 
@@ -230,6 +256,8 @@ def append_shared(path: Path, data: bytes) -> None:
             raise ctypes.WinError(ctypes.get_last_error())
         fd = msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
     try:
+        if _half_row(fd, path):
+            data = b"\n" + data
         if os.write(fd, data) != len(data):
             raise OSError(errno.ENOSPC, "Short append", str(path))
     finally:
