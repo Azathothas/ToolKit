@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=b7ec1b747a997c0af0d2016ee4ce745be9691f8eba4f0420c26e7e876250c50b -->
+<!-- bridge-sha256: PinnedSha256=dfa0f4566d79a637053c3ce5b96581e75c86ce33d46fb994fe562c7bfcb47f0f -->
 
 # dot-bridge-operator
 
@@ -430,7 +430,7 @@ By default accepted requests get four hours to finish.
 Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. Zero cuts outstanding requests immediately.
 
 The supervisor allows another 10 seconds for cleanup. Then it forces the old process to exit.
-The old gateway may not confirm draining. The replacement can already be serving then.
+If the old gateway did not confirm draining, read the status. The replacement can already be serving.
 Run `dot_bridge gateway status` before trying another restart.
 
 It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
@@ -786,7 +786,7 @@ dot_bridge machine run HOST NAME prompt.md
 | `--lead` | `optional` | `Let this worker start and follow workers on the other machines of its group (compute group). Its order gets the commands and the advice to wait in a loop.` |
 | `--light` | `optional` | `It only reads, writes text or makes small edits. Without MACHINE, a machine gets one heavy worker or three light ones for each 4 processors before another one is full.` |
 
-A machine or worker name has at most 64 ASCII characters. Start with a letter or digit. Later characters may also include periods, underscores and hyphens.
+Use up to 64 ASCII characters for a machine name. The same holds for a worker name. Start with a letter or digit. Later characters may also include periods, underscores and hyphens.
 
 Save a nonempty UTF-8 prompt file on this computer. Use an absolute remote path or a path starting with `~/` for `--dir`. Omit `--model` to use the selected worker model. Omit `--effort` to use the configured worker effort.
 
