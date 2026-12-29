@@ -243,6 +243,7 @@ def test_an_editor_or_a_special_file_is_found_before_any_purchase(monkeypatch, s
     monkeypatch.setattr(r.end, "holdings", lambda *a: None)
     monkeypatch.setattr(r.end.compute_writers, "activity", lambda *a, **k: nullcontext())
     monkeypatch.setattr(r.compute_configurations, "places", lambda m: pytest.fail("went on to the purchase"))
+    monkeypatch.setattr(r, "answers", lambda *a: True)
     for name in ("workspace_idle", "inventory"):
         monkeypatch.setattr(r.work, name, lambda *a: None)
 
@@ -318,3 +319,46 @@ def test_a_name_can_be_replaced_a_second_time(tmp_path, monkeypatch, change):
     monkeypatch.setattr(r, "reserve", lambda m, i: started.append(1) or i.update(outcome="no_free_configuration"))
     r.command(manager, "dev", yes=True, end_old=True)
     assert bool(started) == bool(change)
+
+
+@pytest.mark.parametrize("phase", ["offline", "refused port", "went wrong"])
+def test_a_machine_that_does_not_answer_is_kept_and_the_person_told(tmp_path, monkeypatch, phase):
+    """A real case: 503 and environment_offline, then no SSH server, then "Something went wrong" to each command."""
+    from contextlib import nullcontext
+    from dot_bridge import compute_fitness, compute_lifecycle as life, compute_replace as r
+    from dot_bridge.errors import AsbRpcError, CloudEnvOfflineError
+
+    failure = {
+        "offline": CloudEnvOfflineError("environment_offline: Environment is not connected", status_code=409),
+        "refused port": CloudEnvOfflineError("its SSH server is not running", status_code=409),
+        "went wrong": AsbRpcError("Something went wrong. Request ID: x", status_code=500),
+    }[phase]
+    member = dict(schema=2, alias="dev", generation="old", workspace_id="d", admission="admitted", admitted_at=1)
+    member.update(grant=2_000_000_000, checkpoint={"verified_at": 1_900_000_000})
+    row = dict(state="running", mode="draft", environment_id="e", compute=member)
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "l", record=lambda h: row, records=lambda: {"old": row})
+
+    def no_answer(*a, **k):
+        raise failure
+
+    monkeypatch.setattr(r.work.compute_fleet_look, "on_machine", no_answer)
+    monkeypatch.setattr(r, "local", lambda *a: None)
+    monkeypatch.setattr(r.end.compute_writers, "activity", lambda *a, **k: nullcontext())
+    monkeypatch.setattr(r.candidates, "admit", lambda *a: pytest.fail("leased a candidate for nothing"))
+    source = dict(handle="old", alias="dev", generation="old", disk="d")
+    monkeypatch.setattr(r, "snapshot", lambda *a: [dict(source)])
+    assert life.out_of_reach(failure) and compute_fitness.verdict(member, 1_900_000_100) is None
+    for yes in (False, True):
+        report, code = r.command(manager, "dev", yes=yes)
+        found = report["machines"][0]
+        assert code == 1 and found["reason"] == "replacement_unverified"
+        for part in (
+            "dev does not answer",
+            "nothing was ended",
+            "2033-05-18",
+            "2030-03-17",
+            "neither pushed nor saved",
+        ):
+            assert part in found["detail"]
+        assert "repeat with --yes" not in found["detail"]
+    assert member["alias"] == "dev" and row["state"] == "running"

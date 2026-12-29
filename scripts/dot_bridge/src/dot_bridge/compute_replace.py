@@ -73,6 +73,30 @@ def snapshot(manager, target, visible=None):
     return sources
 
 
+def silent(name, member):
+    """A machine that does not answer. It can come back by itself, so nothing here calls it lost or ends it."""
+    utc = end.compute_lifecycle.utc
+    until = f" until its lease ends at {utc(member['grant'])}" if member.get("grant") else " until its lease ends"
+    copied = (member.get("checkpoint") or {}).get("verified_at")
+    last = f"The last copy of its outputs is from {utc(copied)}." if copied else "Its outputs were never copied."
+    return (
+        f"{name} does not answer, so its workspace cannot be read and nothing can be moved. No candidate was leased and "
+        f"nothing was ended. It keeps its name, and its files stay on it{until}. It can come back by itself: try again "
+        f"in some minutes. If it does not, all work is lost that was neither pushed nor saved. {last} To go on without "
+        "it, start another one with dot_bridge compute up."
+    )
+
+
+def answers(manager, row):
+    from .compute_admission import FAILURES, unavailable
+
+    try:
+        work.compute_fleet_look.on_machine(manager, row, ["true"], 20)
+    except FAILURES as exc:
+        return not unavailable(exc)
+    return True
+
+
 def reserve(manager, item):
     row = manager.record(item["handle"])
     if row is None:
@@ -90,6 +114,8 @@ def reserve(manager, item):
             code="conflict",
         )
     with end.compute_writers.activity(manager, item["handle"], "inspection", exclusive=True):
+        if not answers(manager, row):
+            raise BridgeError(silent(item.get("alias") or item["handle"], member), code="replacement_unverified")
         end.holdings(manager, row, None)
         # What would stop the copy or the handover is told before anything is paid.
         work.workspace_idle(manager, item)
@@ -387,7 +413,11 @@ def preview(manager, sources, *, confirmation=False):
                 seen = left.look(manager, worker)
                 found = dict(paths=left.short(seen), count=len(seen["paths"]) + seen["more"], complete=seen["complete"])
             except Exception:  # noqa: BLE001 - a preview without an answer says so
-                lines.append("What exists only outside /workspace could not be read now.")
+                if answers(manager, row):
+                    lines.append("What exists only outside /workspace could not be read now.")
+                else:
+                    blocked.append(silent(name, member))
+                    lines = [lines[0], blocked[-1]]
         previous = item.get("alias") and compute_replace_old.old_name(rows, item)
         machines.append(
             dict(
@@ -402,7 +432,13 @@ def preview(manager, sources, *, confirmation=False):
                 name=name,
                 stage="preview",
                 state="blocked" if blocked else "preview",
-                reason="replacement_access_in_use" if blocked else "confirmation_required" if confirmation else None,
+                reason="replacement_unverified"
+                if blocked and blocked[-1] in lines
+                else "replacement_access_in_use"
+                if blocked
+                else "confirmation_required"
+                if confirmation
+                else None,
                 candidates=[],
                 moves=moves,
                 notifications=notices,

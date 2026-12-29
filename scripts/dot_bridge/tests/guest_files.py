@@ -17,7 +17,7 @@ class LinuxOs:
         return getattr(os, name)
 
     @staticmethod
-    def listxattr(path):
+    def listxattr(path, follow_symlinks=True):
         return []
 
     @staticmethod
