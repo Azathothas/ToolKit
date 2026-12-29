@@ -1734,7 +1734,7 @@ It then continues from its full history on a new worker. While a turn runs there
 Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
 
 A newer version may have served the profile last. This release then refuses to start with `older_release`.
-Version 0.2.0 has no such check.
+Version 0.2.0 does not check this.
 To go back on purpose, add `--allow-older-release` once to `serve` or `dot_bridge gateway start`."""
 
 CLIENTS = """## Images, documents and generated files
