@@ -85,7 +85,10 @@ def login(access, args):
         ) from None
     if not password or len(password.encode()) > 65535 or any(c in password for c in "\0\r\n"):
         raise ValidationError("Supply one nonempty registry token of at most 65535 bytes.")
-    script = """token=$REGISTRY_PASSWORD; unset REGISTRY_PASSWORD
+    script = """set +x
+umask 077
+unset token
+token=$REGISTRY_PASSWORD; unset REGISTRY_PASSWORD
 printf '%s' "$token" | docker login --username "$1" --password-stdin "$2" >/dev/null 2>&1"""
 
     def authenticate():

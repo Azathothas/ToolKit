@@ -196,3 +196,33 @@ def test_failed_start_reaps_new_daemon(tmp_path, monkeypatch, fault):
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait(timeout=5)
+
+
+def test_login_uses_private_file_modes(manager, tmp_path, monkeypatch, capsys):
+    import os
+    import subprocess
+
+    if os.name != "posix":
+        pytest.skip("Guest login runs on Linux")
+    client = tmp_path / "docker"
+    credential = tmp_path / "credential"
+    client.write_text('#!/bin/sh\ncat > "$CREDENTIAL"\n')
+    client.chmod(0o700)
+    monkeypatch.setattr("getpass.getpass", lambda *args: "sample-value")
+    access, run = call(manager, monkeypatch, capsys, "configure", "registry", "--username", "build")
+
+    def execute(env_id, argv, *, environment, timeout_ms):
+        result = subprocess.run(
+            argv,
+            env={**environment, "PATH": str(tmp_path) + os.pathsep + os.defpath, "CREDENTIAL": str(credential)},
+            capture_output=True,
+            umask=0o022,
+            timeout=5,
+        )
+        assert result.stdout == result.stderr == b""
+        return {"exit_code": result.returncode}
+
+    access.service.execute.side_effect = execute
+    assert run() == 0
+    assert credential.stat().st_mode & 0o077 == 0
+    assert credential.read_bytes() == b"sample-value"
