@@ -1273,7 +1273,8 @@ def test_client_is_still_there_when_the_long_wait_ends(h, monkeypatch, cause):
         h.start()
     passed = 0
     clock = Mock(wraps=time)
-    clock.time.side_effect = lambda: time.time() + passed
+    start = time.time()
+    clock.time.side_effect = lambda: start + passed
     monkeypatch.setattr(pool, "time", clock)
     monkeypatch.setattr(replay, "time", clock)
     for _ in range(30):
