@@ -2693,6 +2693,11 @@ def _doctor_report(args, pctx, cli_info, binary):
         )
     from .updater import old_base_advice
 
+    if os.name == "posix":
+        from .posix_install import staging_advice
+        from .release_layout import install_root
+
+        advisories.extend(staging_advice(install_root()))
     if advice := old_base_advice():
         advisories.append(advice)
 

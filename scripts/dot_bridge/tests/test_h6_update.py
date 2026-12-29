@@ -111,7 +111,12 @@ def update(tmp_path, monkeypatch):
     monkeypatch.setattr(updater.shutil, "which", lambda _: str(launcher))
     monkeypatch.setattr(updater, "resolve_profile", lambda **kw: SimpleNamespace(codex_home=home, discovered=[]))
     monkeypatch.setattr(updater, "clients", lambda *a, **kw: {})
-    monkeypatch.setattr(updater, "install_version", lambda folder, _: folder.mkdir())
+
+    def install_version(folder, _command):
+        folder.mkdir()
+        (folder / "lease").touch()
+
+    monkeypatch.setattr(updater, "install_version", install_version)
     monkeypatch.setattr(updater, "verify", lambda *_: None)
     monkeypatch.setattr(updater, "replace_first", lambda *_: None)
     return args, root, home, launcher
@@ -125,7 +130,10 @@ def test_publish_then_recover_and_clean(update):
     (versions / "previous").write_text("")
     (versions / "dot-bridge-v1.0.0").mkdir()
     assert "error" not in updater.update_release(args)
-    assert {p.name for p in versions.iterdir()} == {"current", args.to}
+    expected = {"current", args.to}
+    if os.name == "posix":
+        expected.add("dot-bridge-v1.0.0")  # An unmarked directory belongs to the user.
+    assert {p.name for p in versions.iterdir()} == expected
 
 
 def test_path_failure_rolls_back(update, monkeypatch):
@@ -139,7 +147,7 @@ def test_path_failure_rolls_back(update, monkeypatch):
     monkeypatch.setattr(updater, "verify", verify)
     assert "failed PATH check" in updater.update_release(args)["error"]
     assert selected(root / VERSIONS) is None
-    assert not list((root / VERSIONS).glob("dot-bridge-v*"))
+    assert (root / VERSIONS / args.to / "inactive-since").is_file()
 
 
 @pytest.mark.parametrize("cause", ["network", "worker", "gateway", "edit", "preview"])
@@ -661,6 +669,7 @@ def test_posix_first_installation_switches_all_names_at_once(tmp_path, monkeypat
     scripts.mkdir(parents=True)
     bins = tmp_path / "bin"
     bins.mkdir()
+    (root / "lib/python3.13/site-packages").mkdir(parents=True)
     names = sorted(n.removesuffix(".exe") for n in upgrade_install.NAMES)
     for name in names:
         (scripts / name).write_text("old")
@@ -671,6 +680,7 @@ def test_posix_first_installation_switches_all_names_at_once(tmp_path, monkeypat
 
     def install(candidate, private):
         (candidate / "bin").mkdir(parents=True)
+        (candidate / "lib/python3.13/site-packages").mkdir(parents=True)
         for name in names:
             (candidate / "bin" / name).write_text("new")
 
@@ -867,8 +877,16 @@ def test_preview_counts_only_required_package_installs(update, monkeypatch, stat
         args.to = "dot-bridge-v" + updater.__version__
     else:
         folder = versions / args.to
-        folder.mkdir()
-        (folder / "lease").touch()
+        if state == "installing" and os.name == "posix":
+            from dot_bridge.posix_install import owned_directory, owner_file
+
+            with owned_directory(folder):
+                (folder / "installing").touch()
+            marker = owner_file(folder)
+            marker.write_text(json.dumps(dict(json.loads(marker.read_bytes()), boot="previous-boot")))
+        else:
+            folder.mkdir()
+            (folder / "lease").touch()
         if state == "installing":
             (folder / "installing").touch()
         else:

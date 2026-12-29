@@ -316,6 +316,10 @@ def clean(versions, *, keep=None):
     if versions.resolve() != versions.parent.resolve() / VERSIONS:
         raise ValueError(f"Refusing linked version directory {versions}")
     active = selected(versions)
+    if os.name == "posix":
+        from . import posix_install
+
+        posix_install.collect_versions(versions)
     for path in versions.iterdir():
         if re.fullmatch(r"\.(current|previous)\.[\w-]+\.tmp", path.name):
             path.unlink(missing_ok=True)
@@ -324,6 +328,12 @@ def clean(versions, *, keep=None):
             continue
         if path.resolve().parent != versions.resolve() or path.is_symlink():
             raise ValueError(f"Unexpected linked release directory {path}")
+        if (
+            os.name == "posix"
+            and not path.name.endswith(".retired")
+            and (posix_install.owner_file(path).exists() or posix_install.unmarked_version(path))
+        ):
+            continue
         if not path.name.endswith(".retired") and not (path / "lease").is_file():
             # Before the lease exists the installer has created at most its intent marker.
             (path / "installing").unlink(missing_ok=True)
@@ -466,9 +476,21 @@ def check_windows_locks(prefix):
 
 
 def install_version(folder, command):
-    folder.mkdir()
+    if os.name == "posix":
+        from .posix_install import owned_directory, owner_file
+
+        with owned_directory(folder):
+            _populate_release(folder, command)
+            owner_file(folder).unlink()  # The complete release retains the inside name of the same lease.
+    else:
+        folder.mkdir()
+        _populate_release(folder, command)
+
+
+def _populate_release(folder, command):
     (folder / "installing").touch()
-    (folder / "lease").touch()
+    if os.name != "posix":
+        (folder / "lease").touch()
     # uv can outlive a killed updater. Its open lease keeps recovery from removing the
     # destination while uv can still create files there, even when uv runs outside that tree.
     with reader(folder) as lease:
@@ -955,6 +977,11 @@ def update_release(args, *, ask=None):
                 status="unsupported_installation",
                 error="This tool runs an editable checkout. Update its source checkout.",
             )
+        if os.name == "posix":
+            from . import posix_install
+
+            if advice := posix_install.staging_advice(root):
+                report["installation_advisories"] = advice
         try:
             tag = release(args.to)
         except (urllib.error.URLError, TimeoutError) as exc:
@@ -1002,6 +1029,8 @@ def update_release(args, *, ask=None):
         active = selected(versions)
         target = None if tag == base_tag and not base_commit else tag
         folder = versions / tag
+        if os.name == "posix" and target and target != active and posix_install.unmarked_version(folder):
+            raise ValueError(posix_install.removal_advice(folder))
         if target and folder.is_symlink():
             raise ValueError(f"Unexpected linked release directory {folder}")
         needs_install = (
@@ -1156,7 +1185,12 @@ def update_release(args, *, ask=None):
                 atomic_write_text(journal, json.dumps(record))
 
             try:
-                if target and (folder / "installing").exists():
+                if os.name == "posix" and target and posix_install.unmarked_version(folder):
+                    raise ValueError(posix_install.removal_advice(folder))
+                if target and (
+                    (folder / "installing").exists()
+                    or (os.name == "posix" and posix_install.owner_file(folder).exists())
+                ):
                     raise ValueError("The target installation is still in use or incomplete. Retry dot_bridge update.")
                 report["install_required"] = target is not None and target != active and not folder.exists()
                 if report["install_required"]:

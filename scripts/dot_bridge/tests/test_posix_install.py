@@ -76,3 +76,101 @@ def test_published_writer_also_locks_the_anchor(tmp_path):
         with pytest.raises(BlockingIOError):
             with updater.writer(anchor):
                 pass
+
+
+def test_unmarked_staging_survives_recovery_and_has_an_exact_removal_command(tmp_path):
+    root = tmp_path / "tools with spaces/dot-bridge"
+    versions = root / ".bridge-versions"
+    foreign = versions / "dot-bridge-v0.2.1"
+    foreign.mkdir(parents=True)
+    (foreign / "private").write_text("keep")
+    private = root / ".bridge-first/release-old"
+    private.mkdir(parents=True)
+    (private / "payload").touch()
+    updater.clean(versions)
+    assert (foreign / "private").read_text() == "keep" and private.exists()
+    from dot_bridge.posix_install import staging_advice
+
+    advice = staging_advice(root)
+    for folder in (private, foreign):
+        assert any(line.endswith(shlex.join(["rm", "-rf", "--", str(folder)])) for line in advice)
+
+
+def test_killed_generation_waits_for_the_inherited_uv_lease(tmp_path):
+    import time
+    from dot_bridge import posix_install
+
+    anchor = tmp_path / "dot-bridge"
+    store = anchor / ".bridge-first"
+    store.mkdir(parents=True)
+    folder = store / ("release-" + "a" * 32)
+    (anchor / "uv-receipt.toml").touch()
+    finish = tmp_path / "finish"
+    ready = tmp_path / "ready"
+    code = """
+import os, sys
+from pathlib import Path
+from dot_bridge.posix_install import owned_directory, install_candidate
+folder, uv = map(Path, sys.argv[1:])
+with owned_directory(folder):
+    install_candidate(str(uv), "source", folder / "tools/dot-bridge", folder / "bin", environment=os.environ.copy())
+"""
+    uv = tmp_path / "uv"
+    executable(
+        uv,
+        "exec "
+        + shlex.quote(sys.executable)
+        + " -c "
+        + shlex.quote(
+            "from pathlib import Path; import sys,time; ready,finish=map(Path,sys.argv[1:]); ready.touch(); "
+            "exec('while not finish.exists() and time.monotonic()<deadline: time.sleep(.02)',dict(finish=finish,time=time,deadline=time.monotonic()+20))"
+        )
+        + " "
+        + shlex.quote(str(ready))
+        + " "
+        + shlex.quote(str(finish))
+        + "\n",
+    )
+    with subprocess.Popen([sys.executable, "-c", code, folder, uv]) as creator:
+        try:
+            end = time.monotonic() + 10
+            while not ready.exists():
+                assert creator.poll() is None and time.monotonic() < end
+                time.sleep(0.02)
+            creator.kill()
+            creator.wait()
+            posix_install.collect_first(anchor)
+            assert folder.is_dir()
+        finally:
+            finish.touch()
+    end = time.monotonic() + 10
+    while folder.is_dir():
+        assert time.monotonic() < end
+        posix_install.collect_first(anchor)
+        time.sleep(0.02)
+    assert not list(store.glob("*.owner.json"))
+
+
+def test_owner_birth_and_boot_are_checked_even_with_a_free_lock(tmp_path):
+    import json
+    from dot_bridge import posix_install
+
+    anchor = tmp_path / "dot-bridge"
+    store = anchor / ".bridge-first"
+    store.mkdir(parents=True)
+    folder = store / ("release-" + "b" * 32)
+    with posix_install.owned_directory(folder):
+        pass
+    marker = posix_install.owner_file(folder)
+    owner = json.loads(marker.read_bytes())
+    posix_install.collect_first(anchor)
+    assert folder.is_dir()
+    marker.write_text(json.dumps(dict(owner, started=owner["started"] - 10)))
+    posix_install.collect_first(anchor)
+    assert not folder.exists()
+    with posix_install.owned_directory(folder):
+        pass
+    owner = json.loads(marker.read_bytes())
+    marker.write_text(json.dumps(dict(owner, boot="previous-boot")))
+    posix_install.collect_first(anchor)
+    assert not folder.exists()
