@@ -434,8 +434,8 @@ def test_status_and_doctor_name_a_signed_out_member(tmp_path, monkeypatch, capsy
         assert all("other members serve" not in a for a in advice)
 
 
-@pytest.mark.parametrize("warm", [False, True])
-def test_voluntary_move_needs_no_catalog_fetch(h, clock, monkeypatch, tmp_path, warm):  # noqa: F811
+@pytest.mark.parametrize("warm,closing", [(False, False), (True, False), (True, True)])
+def test_voluntary_move_needs_no_catalog_fetch(h, clock, monkeypatch, tmp_path, warm, closing):  # noqa: F811
     from dot_bridge.placement import Window
 
     clock.return_value = time.time()
@@ -473,7 +473,21 @@ def test_voluntary_move_needs_no_catalog_fetch(h, clock, monkeypatch, tmp_path, 
         return fetch(backend, home, *args)
 
     monkeypatch.setattr(catalog, "_fetch", counted)
+    if closing:
+        # This conversation visited the destination before. The operator closes it after
+        # verification, just as this optional move arrives to renew the old visit.
+        with shares.transaction() as db:
+            [(visit,)] = db.execute("SELECT conversation FROM visits WHERE kind='account' AND name='a'")
+        shares.admit([("account", "b")], visit)
+        admit = Shares.admit
+
+        def close_before_admission(store, subjects, conversation, **options):
+            if ("account", "b") in subjects:
+                shares.set("account", "b", 0, None)
+            return admit(store, subjects, conversation, **options)
+
+        monkeypatch.setattr(Shares, "admit", close_before_admission)
     follow = body | {"input": [user, *answer["output"], user]}
     assert completed(h.post(PATH, follow, headers))["output_text"] == "DONE"
     assert tmp_path / "b" not in fetches
-    assert [name for name, kind, _ in served if kind == "turn"] == ["a", "b" if warm else "a"]
+    assert [name for name, kind, _ in served if kind == "turn"] == ["a", "b" if warm and not closing else "a"]

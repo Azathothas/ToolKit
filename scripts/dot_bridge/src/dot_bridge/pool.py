@@ -696,6 +696,7 @@ class DotPool:
         client_home=None,
         refusal_history=None,
         admit_member=None,
+        admit_incoming=None,
         leave: Callable[[Attempt, str], None] | None = None,
         starts_anew: Callable[[Attempt], bool] | None = None,
         signed_out: Callable[[Member], bool] | None = None,
@@ -1084,9 +1085,13 @@ class DotPool:
                             code="model_unavailable",
                         )
                     candidates = ready
-                admit = (
-                    functools.partial(admit_member, conversation=digest(conv.scope, conv.key)) if admit_member else None
-                )
+
+                def admit(member):
+                    callback = admit_member
+                    if admit_incoming and not route.intent and member.account != route.account:
+                        callback = admit_incoming
+                    callback(member, conversation=digest(conv.scope, conv.key))
+
                 plan = None
                 new_waiter = (
                     waited and len(self.config.members) > 1 and not (route.account or route.intent or revision_changed)
@@ -1153,7 +1158,12 @@ class DotPool:
                     )
                 try:
                     place = self._reserve(
-                        candidates, deadline, resume=bool(route.intent), preference=preference, admit=admit, plan=plan
+                        candidates,
+                        deadline,
+                        resume=bool(route.intent),
+                        preference=preference,
+                        admit=admit if admit_member else None,
+                        plan=plan,
                     )
                     member = place.__enter__()
                 except ShareLimit as exc:

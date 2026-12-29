@@ -4706,10 +4706,10 @@ def create_http_server(
                 if codex:
                     claims.callback(end_run)
 
-                def admit_member(member, conversation):
+                def admit_member(member, conversation, *, require_open_account=False):
                     subjects = [("client", principal.client_name)] if principal.client_name else []
                     subjects.append(gateway_share.CODEX if codex else ("account", member.profile.name))
-                    shares.admit(subjects, conversation, run=run)
+                    shares.admit(subjects, conversation, run=run, require_open_account=require_open_account)
 
                 def leave(attempt, conversation):
                     ctx = attempt.member.profile
@@ -4764,6 +4764,7 @@ def create_http_server(
                 with router.dispatch(
                     req,
                     admit_member=admit_member,
+                    admit_incoming=partial(admit_member, require_open_account=True),
                     move_compatible=partial(compatible, cached_only=True),
                     waited=bool(self._limit and self._limit.all_accounts),
                     client_home=self._client_home,

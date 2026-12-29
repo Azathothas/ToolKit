@@ -297,15 +297,15 @@ class Shares:
         with self.transaction() as db:
             db.execute("DELETE FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
 
-    def admit(self, subjects, conversation, *, run=None, now=None):
+    def admit(self, subjects, conversation, *, run=None, now=None, require_open_account=False):
         """`run`: the turn that takes a place on Codex credits. It holds the place until `end`."""
         try:
-            self.admit_many(subjects, [conversation], run=run, now=now)
+            self.admit_many(subjects, [conversation], run=run, now=now, require_open_account=require_open_account)
         except ShareLimit as exc:
             exc.conversation = conversation
             raise
 
-    def admit_many(self, subjects, conversations, *, run=None, now=None):
+    def admit_many(self, subjects, conversations, *, run=None, now=None, require_open_account=False):
         if not self._available() and CODEX not in subjects:
             return
         holder = self._holder() if run else None
@@ -317,7 +317,7 @@ class Shares:
             # would renew the place of a dead gateway, or of a clock that went back.
             db.execute("SAVEPOINT places")
             try:
-                self._take(db, subjects, conversations, now)
+                self._take(db, subjects, conversations, now, require_open_account)
                 if run:
                     [conversation] = conversations
                     db.execute("INSERT OR REPLACE INTO running VALUES(?,?,?)", (run, conversation, holder))
@@ -330,7 +330,7 @@ class Shares:
         if refusal:
             raise refusal
 
-    def _take(self, db, subjects, conversations, now):
+    def _take(self, db, subjects, conversations, now, require_open_account):
         db.execute("DELETE FROM visits WHERE seen<=?", (now - RETURN,))
         conversations = tuple(dict.fromkeys(conversations))
         for subject in subjects:
@@ -347,6 +347,9 @@ class Shares:
                 "SELECT maximum,until FROM limits WHERE kind=? AND name=? AND (until IS NULL OR until>?)",
                 (*subject, now),
             ).fetchone()
+            if require_open_account and subject[0] == "account" and row and row[0] == 0:
+                # Only a worker continuing here may renew its visit after the operator closes this account.
+                raise ShareLimit(*subject, 0, row[1], row[1] or now, now)
             capped = tuple(subject) == CODEX
             if capped and not row:
                 row = (0, None)  # Closed until the operator names a number.
