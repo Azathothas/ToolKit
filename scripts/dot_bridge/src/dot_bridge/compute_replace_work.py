@@ -58,6 +58,15 @@ def remote(manager, item, handle, verb, *args):
             f"A mount or redirect on {handle} can hide workspace files. Both leases remain. Inspect the mounts before resuming.",
             code="replacement_unverified",
         )
+    if reply.get("exit_code") == 43:
+        from .compute_errors import printable
+
+        found = json.loads(reply["stdout"])
+        raise BridgeError(
+            f"{printable(found['path'])} on {handle} {printable(found['why'])}, which a copy cannot carry over. "
+            "Move it out of /workspace or remove it, then repeat the replacement.",
+            code="replacement_unverified",
+        )
     if reply.get("exit_code") != 0:
         raise BridgeError(
             f"The disk could not complete {verb}. Inspect the workspace on {handle} before resuming.",

@@ -32,12 +32,50 @@ def test_recover_dirty_tree_and_keep_competing_destination(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows allows links to administrators only.")
-def test_link_is_kept_for_inspection(tmp_path):
+def test_links_arrive_as_they_are(tmp_path):
+    """Seen live: a local git clone makes hard links, and npm and Python environments make symbolic ones."""
+    import os
     from dot_bridge import replace_files as files
 
-    (tmp_path / "link").symlink_to(tmp_path.parent)
-    with pytest.raises(ValueError):
+    src, dst = tmp_path / "source", tmp_path / "dest"
+    tree = src / "work"
+    (tree / "bin").mkdir(parents=True)
+    dst.mkdir()
+    (tree / "one").write_bytes(b"shared")
+    os.link(tree / "one", tree / "two")
+    texts = {"bin/python": "/usr/bin/python3", "up": "../../outside", "gone": "no such file", "folder": "bin"}
+    for name, target in texts.items():
+        (tree / name).symlink_to(target)
+    digest = files.inventory(src)["work"]
+    tar = tmp_path / "copy.tar"
+    files.pack(tree, tar, digest)
+    files.install(dst / "work", tar, digest)
+    assert files.inventory(dst) == {"work": digest}
+    assert {name: os.readlink(dst / "work" / name) for name in texts} == texts
+    assert (dst / "work/one").read_bytes() == (dst / "work/two").read_bytes() == b"shared"
+    assert (dst / "work/bin").stat().st_mtime == (tree / "bin").stat().st_mtime
+    (dst / "work/up").unlink()
+    (dst / "work/up").symlink_to("../../elsewhere")
+    assert files.inventory(dst) != {"work": digest}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Runs on a Linux lease.")
+def test_a_special_file_is_refused_by_its_name(tmp_path, capsys, monkeypatch):
+    import json
+    import os
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_work as work, replace_files as files
+    from dot_bridge.errors import BridgeError
+
+    os.mkfifo(tmp_path / "pipe")
+    with pytest.raises(files.Unmovable) as caught:
         files.inventory(tmp_path)
+    assert caught.value.path == str(tmp_path / "pipe")
+    said = json.dumps({"path": "/workspace/pipe", "why": caught.value.why})
+    monkeypatch.setattr(work, "recorded_disk", lambda *a: ({}, {"workspace": "d"}))
+    monkeypatch.setattr(work.compute_fleet_look, "on_machine", lambda *a: {"exit_code": 43, "stdout": said})
+    with pytest.raises(BridgeError, match="/workspace/pipe on old is a socket, a pipe"):
+        work.remote(SimpleNamespace(), {"id": "op"}, "old", "inventory")
 
 
 def test_cleanup_only_removes_the_verified_staging_file(tmp_path):

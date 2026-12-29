@@ -25,7 +25,17 @@ def unchanged(observed):
         raise ValueError("The source changed during inspection.")
 
 
+class Unmovable(ValueError):
+    """An entry that a copy cannot carry over. The person has to know which one."""
+
+    def __init__(self, path, why):
+        super().__init__(f"{path} {why}")
+        self.path, self.why = str(path), why
+
+
 def digest(root, observed=None, *, ignored=()):
+    """Content, mode and owner of a tree. A symbolic link counts by its text and is never followed. Names of one file
+    that are hard links count as files of their own, which is what the copy makes of them."""
     local = observed is None
     if local:
         observed = {}
@@ -34,13 +44,13 @@ def digest(root, observed=None, *, ignored=()):
     def visit(path):
         info = path.lstat()
         observed[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
-        directory = stat.S_ISDIR(info.st_mode)
-        if not (directory or stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
-            raise ValueError("A link or special file needs inspection.")
-        if info.st_mode & 0o7000 or os.listxattr(path):
-            raise ValueError("Special permissions need inspection.")
-        content = ""
-        if not directory:
+        directory, link = stat.S_ISDIR(info.st_mode), stat.S_ISLNK(info.st_mode)
+        if not (directory or link or stat.S_ISREG(info.st_mode)):
+            raise Unmovable(path, "is a socket, a pipe or a device")
+        if info.st_mode & 0o7000 or os.listxattr(path, follow_symlinks=False):
+            raise Unmovable(path, "has special permissions")
+        content = "link:" + os.fsencode(os.readlink(path)).hex() if link else ""
+        if not directory and not link:
             with path.open("rb") as stream:
                 content = hashlib.file_digest(stream, "sha256").hexdigest()
         entry = [str(path.relative_to(root)), info.st_mode, info.st_uid, info.st_gid, content]
@@ -68,12 +78,18 @@ def inventory(root, exclude=(), selected=(), *, additions=()):
     return entries
 
 
+class Archive(tarfile.TarFile):
+    def gettarinfo(self, *args, **kwargs):
+        self.inodes.clear()  # Else a second hard link has no content of its own in the archive.
+        return super().gettarinfo(*args, **kwargs)
+
+
 def pack(root, archive, expected):
     if digest(root) != expected:
         raise ValueError("The source changed before copy.")
     with tempfile.TemporaryDirectory(dir=archive.parent) as folder:
         staging = Path(folder) / "archive"
-        with tarfile.open(staging, mode="w") as tar:
+        with Archive.open(staging, mode="w") as tar:
             tar.add(root, arcname="tree")
         os.replace(staging, archive)
 
@@ -96,6 +112,7 @@ def install(target, archive, expected):
             raise ValueError("Destination conflict. Both trees were kept.")
         return
     with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+        links = []
         with tarfile.open(archive, mode="r:") as tar:
 
             def checked(member, destination):
@@ -104,14 +121,25 @@ def install(target, archive, expected):
                     not path.parts
                     or path.parts[0] != "tree"
                     or ".." in path.parts
-                    or not (member.isfile() or member.isdir())
+                    or not (member.isfile() or member.isdir() or member.issym())
                     or member.mode & 0o7000
                 ):
                     raise ValueError("Unsupported archive entry.")
+                if member.issym():
+                    links.append(member)
+                    return None
                 safe = tarfile.data_filter(member, destination)
                 return safe.replace(mode=member.mode & 0o777, uid=None, gid=None, uname=None, gname=None)
 
             tar.extractall(folder, filter=checked)
+        # After every file, so none is ever written through a link, wherever it points.
+        for member in links:
+            place = Path(folder) / member.name
+            times = place.parent.stat()
+            os.symlink(member.linkname, place)
+            os.utime(place, (member.mtime, member.mtime), follow_symlinks=False)
+            if place.parent != Path(folder):
+                os.utime(place.parent, ns=(times.st_atime_ns, times.st_mtime_ns))
         tree = Path(folder) / "tree"
         if digest(tree) != expected:
             raise ValueError("The copied content or permissions changed.")
@@ -314,5 +342,8 @@ if __name__ == "__main__":
         print(json.dumps(main(*sys.argv[1:])))
     except NestedMount:
         sys.exit(NESTED_MOUNT)
+    except Unmovable as exc:
+        print(json.dumps({"path": exc.path, "why": exc.why}))
+        sys.exit(43)
     except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError):
         sys.exit(1)
