@@ -155,3 +155,18 @@ def test_external_publication_reserves_source_retirement_for_the_journal(lease):
     with pytest.raises(BridgeError, match="replace work"):
         compute_lifecycle.request_retirement(m, HANDLE, False)
     assert m.record(HANDLE)["state"] == "running"
+
+
+def test_a_replacement_can_end_a_source_on_which_jobs_ran(lease):  # noqa: F811
+    from dot_bridge.errors import BridgeError
+
+    m = lease.m
+    row = m.record(HANDLE)
+    row["compute"].update(replacement_retire="c" * 24, job_generation=3)
+    m._store(HANDLE, row)
+    with pytest.raises(BridgeError) as refused:
+        compute_lifecycle.request_retirement(m, HANDLE, False, saved_source={"token": "d" * 32})
+    assert refused.value.code == "saved_job_changed" and m.record(HANDLE)["state"] == "running"
+    item = dict(id="c" * 24, handle=HANDLE, winner="new", candidates={"new": dict(handle="env-" + "f" * 32, disk="d")})
+    compute_lifecycle.request_retirement(m, HANDLE, False, saved_source={"replacement": item})
+    assert m.record(HANDLE)["state"] == "cleanup_pending"
