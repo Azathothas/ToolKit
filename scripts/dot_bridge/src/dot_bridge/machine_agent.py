@@ -871,9 +871,15 @@ def op_poll(request):
 def op_list(request):
     """Every worker on this machine with its turns, whoever started it. `watch` waits for the end of one of them."""
     root = root_of(request)
-    if generation := request.get("lead_generation"):
+    generation, child_turn = request.get("lead_generation"), request.get("child_turn")
+    if generation or child_turn:
         for folder, _ in workers_of(root):
-            if generation in line_of(root, folder.name):
+            if generation:
+                follows = generation in line_of(root, folder.name)
+            else:
+                crew = read_json(folder / "crew.json")
+                follows = any(isinstance(note, dict) and note.get("turn") == child_turn for note in crew.values())
+            if follows:
                 with locked(folder):
                     if runs(folder):
                         return dict(lead_active=True)
@@ -1335,7 +1341,7 @@ class Runner:
                     write(path / "state.json", json.dumps(state))
                 if tick >= next_check and (probe is None or not probe.is_alive()):
                     next_check = tick + LEAD_CHECK_S
-                    probe = threading.Thread(target=self.check_lead, args=(by, confirmed), daemon=True)
+                    probe = threading.Thread(target=self.check_lead, args=(by, confirmed, turn), daemon=True)
                     probe.start()
             if self.stopping:
                 ended = "stopped"
@@ -1354,7 +1360,7 @@ class Runner:
         state.update(state=ended or "finished", exit_code=child.returncode, terminal=None)
         state.update(conclusion(path))
 
-    def check_lead(self, by, confirmed):
+    def check_lead(self, by, confirmed, turn):
         # SSH can wait through a tunnel outage. Only a positive answer moves the
         # runner's monotonic deadline, and the runner never waits for this probe.
         tools = str(self.root / "tools")
@@ -1365,7 +1371,8 @@ class Runner:
         except ImportError:
             return
         try:
-            seen = machine_crew.ask(by["machine"], "list", names=[by["worker"]], lead_generation=by.get("generation"))
+            identity = dict(lead_generation=by["generation"]) if by.get("generation") else dict(child_turn=turn)
+            seen = machine_crew.ask(by["machine"], "list", names=[by["worker"]], **identity)
         except (machine_crew.Problem, OSError):
             return
         if "lead_active" in seen:

@@ -107,5 +107,31 @@ def test_handed_over_lead_can_keep_its_child(tmp_path, monkeypatch, inherits):
     runner.root = tmp_path
     confirmed = threading.Event()
     with agent.locked(folder, "runner.lock"):
-        runner.check_lead(dict(worker="lead", machine="m", generation=old), confirmed)
+        runner.check_lead(dict(worker="lead", machine="m", generation=old), confirmed, "5" * 32)
     assert confirmed.is_set() is inherits
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_old_sender_requires_the_leads_child_record(tmp_path, monkeypatch, recorded):
+    import threading
+
+    child_turn = "5" * 32
+    folder = tmp_path / "workers" / ("4" * 32)
+    turn = folder / "turns" / ("0001-" + "6" * 32)
+    turn.mkdir(parents=True)
+    (folder / "worker.json").write_text(json.dumps(dict(name="lead")))
+    (turn / "state.json").write_text(json.dumps(dict(state="running")))
+    (folder / "crew.json").write_text(json.dumps({"m/child": dict(turn=child_turn if recorded else "7" * 32)}))
+    monkeypatch.setattr(agent, "root_of", lambda request: tmp_path)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    def lookup(machine, op, **request):
+        return agent.op_list(request)
+
+    monkeypatch.setitem(sys.modules, "machine_crew", SimpleNamespace(ask=lookup, Problem=crew.Problem))
+    runner = object.__new__(agent.Runner)
+    runner.root = tmp_path
+    confirmed = threading.Event()
+    with agent.locked(folder, "runner.lock"):
+        runner.check_lead(dict(machine="m", worker="lead"), confirmed, child_turn)
+    assert confirmed.is_set() is recorded
