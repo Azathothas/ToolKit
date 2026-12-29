@@ -294,13 +294,19 @@ class ModelCatalog:
         return [list(rows) for _at, rows, _src in sorted(hits, key=lambda h: h[0], reverse=True)]
 
     def rows(
-        self, backend: Any, home: Path, client_version: str | None, on_refusal: Callable[[], None] | None = None
+        self,
+        backend: Any,
+        home: Path,
+        client_version: str | None,
+        on_refusal: Callable[[], None] | None = None,
+        fresh: bool = False,
     ) -> tuple[list[dict[str, Any]], str]:
         """(rows, source) where source is live, local_cache or none.
 
         Fresh rows are served from memory. Expired live rows (younger than stale_max_s) are served at
         once while one background refresh runs. Otherwise one caller fetches and concurrent callers
-        for the same key wait for that fetch instead of starting their own.
+        for the same key wait for that fetch instead of starting their own. Callers requiring fresh rows
+        join the refresh before selecting a model.
         """
         while True:
             key = (str(home), dot_limits.scope(home), client_version or "")
@@ -319,7 +325,9 @@ class ModelCatalog:
                 if waiter and now - self._started[key] >= CATALOG_FETCH_WAIT_S:
                     waiter.set()
                     waiter = None
-                stale_ok = hit is not None and hit[2] == "live" and age is not None and age < self.stale_max_s
+                stale_ok = (
+                    not fresh and hit is not None and hit[2] == "live" and age is not None and age < self.stale_max_s
+                )
                 if local:
                     owner = False
                 elif waiter is None:

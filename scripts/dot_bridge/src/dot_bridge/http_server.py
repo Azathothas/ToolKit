@@ -1647,7 +1647,7 @@ def create_http_server(
                 dict(event="ledger_error", req_id=request_id, error_code="ledger_" + type(exc).__name__)
             )
 
-    def catalog_rows(pctx, bundle, version, **fields):
+    def catalog_rows(pctx, bundle, version, *, fresh=False, **fields):
         def refused():
             record_turn(
                 pctx,
@@ -1659,7 +1659,7 @@ def create_http_server(
                 **fields,
             )
 
-        return state.catalog.rows(bundle.backend, pctx.codex_home, version, refused)
+        return state.catalog.rows(bundle.backend, pctx.codex_home, version, refused, fresh)
 
     class GatewayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -3492,6 +3492,7 @@ def create_http_server(
                         pctx,
                         bundle,
                         ver,
+                        fresh=live_only,
                         model=model,
                         surface=self._limit_request[0].wire,
                         client=analytics.current_client(),

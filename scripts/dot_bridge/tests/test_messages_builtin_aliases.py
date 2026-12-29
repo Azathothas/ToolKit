@@ -237,3 +237,18 @@ def test_account_change_during_catalog_fetch_discards_result(gateway):
         catalog.rows(backend, gateway.home, None)
     assert exc.value.code == "catalog_busy"
     assert not catalog.live_rows(gateway.home)
+
+
+def test_family_refreshes_after_catalog_expiry(gateway):
+    from test_runtime_hardening import FakeClock
+
+    clock = FakeClock()
+    catalog = gateway.server.state.catalog
+    catalog.clock = clock
+    body = dict(BODY, model="claude-sonnet-4")
+    assert gateway.post(COUNT, body, VERSION).status_code == 200
+    clock.t += catalog.ttl_s + 1
+    gateway.bundle.backend.get_wham_models.return_value = {"models": CATALOG[1:]}
+    reply = gateway.post(COUNT, body, VERSION)
+    assert reply.status_code == 200
+    assert reply.headers["x-dot-bridge-model-alias"].endswith("->" + CATALOG[1]["slug"])
