@@ -186,3 +186,17 @@ def test_finished_copy_can_return_while_the_timer_holds_state(lease, monkeypatch
             timer.enter_context(state(lease.m, HANDLE))
     compute_lifecycle.request_retirement(lease.m, HANDLE, False)
     assert lease.m.record(HANDLE)["state"] == "cleanup_pending"
+
+
+def test_writer_refusals_give_local_recovery(lease):  # noqa: F811
+    from dot_bridge.compute_writers import activity
+
+    with activity(lease.m, HANDLE, "copy"):
+        with pytest.raises(BridgeError) as busy:
+            compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+    assert "retirement" in busy.value.recovery
+    with activity(lease.m, HANDLE, "inspection"):
+        with pytest.raises(BridgeError) as closing:
+            with activity(lease.m, HANDLE, "copy"):
+                pass
+    assert "compute status" in closing.value.recovery

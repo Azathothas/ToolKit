@@ -1535,6 +1535,8 @@ FAILURES = {
     "file_store_full": Failure("other", "artifacts", "Delete unused files or wait for expiry."),
     "invalid_file_upload": Failure("other", "artifacts", "Check multipart fields and file size."),
     "lease_busy": Failure("other", "compute", "Check the reported holder or timer and retry when idle."),
+    "lease_writer_active": Failure("other", "compute", "Retry retirement after the local operation finishes."),
+    "lease_closing": Failure("other", "compute", "Check the lease with dot_bridge compute status HANDLE."),
     "job_runs": Failure("other", "compute", "Stop the job that runs, or start the new one under another name."),
     "no_such_job": Failure("other", "compute", "Look at the names with compute job list LEASE."),
     "another_run": Failure(
