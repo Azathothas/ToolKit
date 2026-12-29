@@ -274,3 +274,18 @@ def test_share_storage_error_explains_recovery(tmp_path, monkeypatch, fault, cau
                 db.execute("INSERT INTO queue VALUES('client','sample',zeroblob(100000),0,0)")
     message = str(caught.value).lower()
     assert cause in message and action in message
+
+
+def test_fractional_retry_timestamp_can_be_followed(tmp_path):
+    from datetime import datetime
+    from dot_bridge.gateway_share import Shares, ShareLimit
+
+    shares = Shares(tmp_path)
+    subject = ("client", "client")
+    shares.set(*subject, 1, None)
+    shares.admit([subject], "first", now=100.75)
+    with pytest.raises(ShareLimit) as refusal:
+        shares.admit([subject], "next", now=101.75)
+    retry = datetime.fromisoformat(refusal.value.fields["retry_at"]).timestamp()
+    shares.admit([subject], "next", now=retry)
+    assert retry == 101.75 + refusal.value.retry_after

@@ -30,7 +30,7 @@ CODEX = ("codex", "all")  # The conversations on Codex credits, over all account
 
 
 def timestamp(value):
-    return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(value, timezone.utc).isoformat()
 
 
 def expiry(value):
