@@ -2537,7 +2537,7 @@ class WorkerPool:
         self.forks = ForkLedger(self.root, clock, lock_budget=_journal_budget)
         self.owner = secrets.token_hex(16)
         self._lock = threading.RLock()
-        self._key_locks: dict[str, threading.Lock] = {}
+        self._key_locks: weakref.WeakValueDictionary[str, threading.Lock] = weakref.WeakValueDictionary()
         self._acquisition_gates = weakref.WeakValueDictionary()
         self._preparing: Counter[str] = Counter()
         self.pending_outputs: set[str] = set()

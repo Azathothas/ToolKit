@@ -24,6 +24,7 @@ from .model_aliases import project_aliases
 # Fallback only when a worker model has no advertised maximum.
 WORKER_CONTEXT_WINDOW = MAX_MODEL_CONTEXT_WINDOW
 EFFECTIVE_WINDOW_PERCENT = 95
+MAX_CACHED_CATALOGS = 128
 CATALOG_TTL_S = 300.0
 # Expired live rows are served for at most this long while one background refresh runs.
 CATALOG_STALE_MAX_S = 3600.0
@@ -62,7 +63,10 @@ def cached_models(home: Path) -> list[dict[str, Any]]:
     rows = [m for m in raw if isinstance(m, dict) and m.get("slug")] if isinstance(raw, list) else []
     _register(rows)
     with _cache_lock:
+        _cached_files.pop(key, None)
         _cached_files[key] = (stamp, rows)
+        if len(_cached_files) > MAX_CACHED_CATALOGS:
+            del _cached_files[next(iter(_cached_files))]
     return list(rows)
 
 
@@ -412,7 +416,10 @@ class ModelCatalog:
                 raise BridgeError("Catalog refresh superseded. Retry.", code="catalog_busy")
             # A fallback is cached briefly so a backend outage is retried soon.
             ttl_now = now if source == "live" else now - self.ttl_s + min(self.ttl_s, 30.0)
+            self._rows.pop(key, None)
             self._rows[key] = (ttl_now, list(rows), source)
+            if len(self._rows) > MAX_CACHED_CATALOGS:
+                del self._rows[next(iter(self._rows))]
         if source == "live":
             _register(rows)
             model_health.remember_catalog(home, account, (r["slug"] for r in base_rows(rows) if not model_hidden(r)))

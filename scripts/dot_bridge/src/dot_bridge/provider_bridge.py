@@ -36,6 +36,7 @@ from collections import OrderedDict, deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field, replace
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -1702,7 +1703,16 @@ class BindingStore:
             # link cannot pass the exact identifier check on a cold reader.
             for identifier in current - binding.linked:
                 _atomic_write_json(self._link(identifier), {"key": binding.key})
-            _atomic_write_json(self._path(binding.key), binding.to_record())
+            record = binding.to_record()
+            _atomic_write_json(self._path(binding.key), record)
+            if len(binding.emitted_calls) > MAX_EMITTED_CALLS:
+                # Use the same history fence as a cold reader. Keep open calls
+                # until the client returns their outputs.
+                recent = record["emitted_calls"]
+                binding.emitted_calls = {
+                    cid: entry for cid, entry in binding.emitted_calls.items() if cid in recent or cid in binding.calls
+                }
+                binding.incomplete_call_history = record["incomplete_call_history"]
             for identifier in binding.linked - current:
                 self._link(identifier).unlink(missing_ok=True)
             binding.linked = current
@@ -2635,21 +2645,27 @@ class WorkerBridge:
 
     def _janitor_loop(self) -> None:
         while not self._janitor_stop.wait(SWEEP_INTERVAL_S):
-            self.sweep_all()
+            # Drain a single snapshot in small batches. Sleeping a full interval
+            # after every eight releases let expired conversations accumulate.
+            attempts = self._sweep_idle()
+            while sum(islice(attempts, SWEEP_MAX_RELEASES)) == SWEEP_MAX_RELEASES:
+                if self._janitor_stop.wait(1.0):
+                    return
 
     def sweep_all(self, *, max_releases: int = SWEEP_MAX_RELEASES) -> int:
-        """One bounded janitor pass over every profile; returns the number of workers released."""
+        """Attempt at most max_releases idle worker releases across all profiles."""
+        return sum(islice(self._sweep_idle(), max(0, max_releases)))
+
+    def _sweep_idle(self):
         with self._lock:
             states = list(self._states.values())
-        released = 0
         for st in states:
-            if released >= max_releases or self._janitor_stop.is_set():
-                break
+            if self._janitor_stop.is_set():
+                return
             try:
-                released += self._sweep(st, max_releases=max_releases - released)
+                yield from self._sweep(st)
             except Exception as exc:  # noqa: BLE001 - the janitor must outlive one profile's failure
                 log.warning("idle sweep failed: %s", type(exc).__name__)
-        return released
 
     def hand_over(self) -> int:
         """Give each conversation that no request uses to the next gateway on this home, also in a tool pause."""
@@ -2688,27 +2704,25 @@ class WorkerBridge:
             except Exception as exc:  # noqa: BLE001 - shutdown must close every profile's pool
                 log.warning("worker pool close failed: %s", type(exc).__name__)
 
-    def _sweep(self, st: _ProfileState, *, max_releases: int = SWEEP_MAX_RELEASES) -> int:
+    def _sweep(self, st: _ProfileState) -> Iterator[int]:
         now = self.clock()
         st.last_sweep = now
-        released = 0
-        for binding in st.store.idle(now):
-            if released >= max_releases:
-                break
+        for binding in sorted(st.store.idle(now), key=lambda b: b.updated_at):
+            if self._janitor_stop.is_set():
+                return
             if not binding.lock.acquire(blocking=False):
                 continue
             try:
                 # Re-checked under the lock: a request may have revived the binding since idle() ran.
                 if binding.live_handle() is not None or now - binding.updated_at < st.store.retention_seconds(binding):
                     continue
-                released += 1
                 st.pool.release(binding.worker_key or binding.key, archive=True)
                 st.store.forget(binding)
             except BridgeError as exc:
                 log.warning("idle worker not released: %s", exc.code)
             finally:
                 binding.lock.release()
-        return released
+            yield 1
 
     def environment_for(self, req: ProviderRequest) -> EnvironmentSpec:
         """`<slug>@cloud` selects managed; else the header (none always, managed only with
