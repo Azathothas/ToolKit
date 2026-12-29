@@ -1841,7 +1841,8 @@ def create_http_server(
                 "code": err_code or err_type,
                 **(limit_fields or {}),
             }
-            if err_code in _SHOWN_LIMITS and self._responses_wire:
+            closed_credits = err_code == gateway_share.ShareLimit.code and is_terminal and "codex" in err_obj
+            if self._responses_wire and (err_code in _SHOWN_LIMITS or closed_credits):
                 # The coding client shows a 429 only with this type, and then it ends at the first request. With any
                 # other type it hides the text, and it sleeps for the whole Retry-After. It shows the header too.
                 err_obj["type"] = "usage_limit_reached"
