@@ -779,6 +779,8 @@ def test_failed_archive_of_a_credit_worker_finishes(clients, wire_client, quick)
 
 def test_stop_verified_by_the_janitor_frees_the_name(managed_client, managed, monkeypatch):
     d = managed_client
+    # This case exercises explicit close after pool GC. Drive the team cleaner separately.
+    monkeypatch.setattr(d.team, "_start_cleaner", lambda: None)
     stuck_container(d, managed)
     pool = d.team._pool
     managed.asb.stopped.update(managed.asb.container_of.values())
@@ -786,6 +788,7 @@ def test_stop_verified_by_the_janitor_frees_the_name(managed_client, managed, mo
     assert not pool.list_registry()
     closed = tool(d, "close", name="ci")["structuredContent"]
     assert (closed["status"], closed["container"]) == ("closed", "stopped")
+    assert not d.team._path("ci").exists()
 
 
 def test_close_reports_the_stop_when_cleanup_finishes_during_admission(managed_client, managed, monkeypatch):
