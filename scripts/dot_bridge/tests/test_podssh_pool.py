@@ -233,8 +233,8 @@ def test_check_codes(tmp_path, monkeypatch):
     status = 75
     assert pool.status(mux, "known", entry) == 75
     status = 77
-    assert pool.status(mux, "known", entry) == 75
-    entry["break"] -= 61
+    assert pool.status(mux, "known", entry) == 77
+    entry["break"] = time.time()  # An older bridge recorded a recent disconnect.
     assert pool.status(mux, "known", entry) == 77
     status = 69
     assert pool.status(mux, "known", entry) == 69
@@ -331,3 +331,31 @@ def test_login_consumes_command_budget(admitted, monkeypatch, fallback):  # noqa
         if login.run(manager, worker, row, "auto", args) is None:
             args.capture([sys.executable, "-c", "pass"], None)
     assert caught.value.code == "timeout"
+
+
+def test_refusal_after_transient_does_not_fall_back(admitted, monkeypatch, capsys):  # noqa: F811
+    from test_compute_routes import args_for
+
+    manager, worker, row = admitted
+    fake_pool(monkeypatch, [])
+    exe = manager.home / "test"
+    monkeypatch.setattr(login, "install", lambda _: exe)
+    identity = login.binding(manager.home, worker, row, "auto", False)
+    with login.connection(exe, manager.home, worker, "auto", False, identity):
+        pass
+    codes = iter([75, 77])
+
+    def control(self, verb, *args):
+        assert verb == "check"
+        raise login.Unavailable(next(codes), "fixture")
+
+    monkeypatch.setattr(login.Mux, "control", control)
+    args = args_for()
+    args.ssh_backend = "podssh"
+    assert login.run(manager, worker, row, "auto", args) is None
+    assert "Using OpenSSH" in capsys.readouterr().err
+    with pytest.raises(login.BridgeError, match="Nothing sent") as error:
+        login.run(manager, worker, row, "auto", args)
+    assert error.value.code == "environment_unverified"
+    assert f"compute status {worker}" in str(error.value)
+    assert "Using OpenSSH" not in capsys.readouterr().err

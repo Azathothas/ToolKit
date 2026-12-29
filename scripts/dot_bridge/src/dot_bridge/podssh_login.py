@@ -76,7 +76,6 @@ class Mux:
     def __init__(self, exe, home):
         self.home = home
         self.launched = False
-        self.lost = False
         self.argv = [str(exe), "mux", "--home", str(home)]
 
     def control(self, *args):
@@ -330,7 +329,6 @@ def run(manager, worker, row, route, args, *, container=False):
                 if status == "remote":
                     proc.remote_exit = True
                     return proc
-                mux.lost = status == "unknown"
                 if status == "unsent":
                     mux.launched = False
                     raise Unavailable(proc.returncode, "Command not sent")

@@ -120,13 +120,8 @@ def status(mux, name, entry):
     try:
         mux.control("check", "--wait", "1", name)
     except Unavailable as exc:
-        code = exc.errno
-        if code == 75:
-            entry.setdefault("break", time.time())
-        if code == 77 and 0 <= time.time() - entry.get("break", 0) < 60:
-            return 75
-        return code
-    entry.pop("break", None)
+        # A login interruption is 75. A later 77 is a refusal, even on reconnect.
+        return exc.errno
     return 0
 
 
@@ -217,9 +212,8 @@ class Pool:
                     write(self.path, data)
                     raise Unavailable(69, "Master ended")
             if warm:
-                recovering = "break" in entry
                 code = status(mux, name, entry)
-                if not code and not recovering and data.get("watched") == data["owners"]:
+                if not code and data.get("watched") == data["owners"]:
                     return
             else:
                 mux.start(name)
@@ -232,10 +226,6 @@ class Pool:
                     raise Unavailable("Lease retired")
                 current = data["machines"][name]
                 current["ready"] = True
-                if "break" in entry:
-                    current["break"] = entry["break"]
-                else:
-                    current.pop("break", None)
                 if code in (69, 78):
                     current["discard"] = True
                 data["owners"] = owned(mux) or data["owners"]
@@ -264,8 +254,6 @@ class Pool:
             if entry:
                 entry["clients"].pop(request, None)
                 entry["used"] = time.time()
-                if mux.lost:
-                    entry.setdefault("break", time.time())
                 if not entry.get("ready") or entry["expected"] != name:
                     entry["discard"] = True
                 if not entry["clients"] and entry.get("discard") and len(data["machines"]) == 1:
