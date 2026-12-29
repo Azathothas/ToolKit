@@ -166,7 +166,8 @@ class Shares:
 
     def _refresh(self, db, now):
         """A place lasts as long as its turn runs, whatever the clock does. All other times count from now at the latest."""
-        for run, rest in list(self._over.items()):
+        ended = self._over.copy()
+        for run, rest in ended.items():
             self._end(db, run, rest, now)
         db.execute(
             "UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation IN (SELECT conversation FROM running)",
@@ -177,6 +178,7 @@ class Shares:
                 # Nobody reads its turns now. Their clients have the usual time to come back.
                 db.execute("DELETE FROM running WHERE holder=?", (holder,))
         db.execute("UPDATE visits SET seen=? WHERE seen>?", (now, now))
+        return ended
 
     @staticmethod
     def _end(db, run, rest, now):
@@ -277,7 +279,7 @@ class Shares:
         refusal = None
         with self.transaction() as db:
             now = time.time() if now is None else now
-            self._refresh(db, now)
+            ended = self._refresh(db, now)
             # A refusal takes back every place of this batch. What `_refresh` found out stays: else each refused try
             # would renew the place of a dead gateway, or of a clock that went back.
             db.execute("SAVEPOINT places")
@@ -289,6 +291,9 @@ class Shares:
             except ShareLimit as exc:
                 db.execute("ROLLBACK TO places")
                 refusal = exc
+        # Forget deferred ends only after the transaction has committed.
+        for finished in ended:
+            self._over.pop(finished, None)
         if refusal:
             raise refusal
 

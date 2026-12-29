@@ -182,3 +182,35 @@ def test_oldest_waiter_keeps_rank_across_client_and_account_admission(tmp_path):
     shares.admit([client, account], "first")
     with shares.transaction() as db:
         assert db.execute("SELECT conversation FROM queue").fetchall() == [("second",)]
+
+
+def test_recovered_turn_end_is_written_only_once(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from dot_bridge.errors import BridgeError
+    from dot_bridge.gateway_share import CODEX, ShareLimit, Shares
+
+    shares = Shares(tmp_path)
+    shares.set(*CODEX, 1, None)
+    shares.admit([CODEX], "first", run="turn")
+
+    @contextmanager
+    def unavailable():
+        raise BridgeError("write failed")
+        yield
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shares, "transaction", unavailable)
+        shares.end("turn", True)
+
+    from unittest.mock import Mock
+
+    end = Mock(wraps=shares._end)
+    monkeypatch.setattr(shares, "_end", end)
+    for _ in range(2):
+        with pytest.raises(ShareLimit):
+            shares.admit([CODEX], "second")
+    assert end.call_count == 1
+    with shares.transaction() as db:
+        assert db.execute("SELECT run FROM running").fetchall() == []
+    shares.close()
