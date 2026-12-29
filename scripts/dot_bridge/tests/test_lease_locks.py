@@ -409,3 +409,23 @@ def test_foreign_lease_inventory_offers_no_local_retirement(live):
     entries = [r for r in rows if r["name"] == HANDLE]
     assert entries and all(r["action_argv"] is None for r in entries)
     assert all(r["compute"]["next_argv"] is None for r in entries if "compute" in r)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+@pytest.mark.parametrize("kind", ["registry", "work", "state"])
+def test_lease_lock_files_are_private(tmp_path, kind):
+    manager = env_access.Environments(tmp_path, None, None)
+    if kind == "registry":
+        lock, path = manager.lock, Path(manager.lock.lock_file)
+    elif kind == "work":
+        lock = manager._operation(HANDLE)
+        path = lock.path
+    else:
+        lock = manager._lease_lock(HANDLE, kind)
+        path = Path(lock.lock_file)
+    previous = os.umask(0o022)
+    try:
+        with lock:
+            assert path.stat().st_mode & 0o777 == 0o600
+    finally:
+        os.umask(previous)

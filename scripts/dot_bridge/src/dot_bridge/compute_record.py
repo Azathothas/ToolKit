@@ -263,7 +263,7 @@ class WorkLock:
         self.path = Path(path)
         self.timeout = 0
         self.action = None
-        self.lock = FileLock(str(path), timeout=0)
+        self.lock = FileLock(str(path), timeout=0, mode=0o600)
         self.outer = None
 
     @property
@@ -349,7 +349,7 @@ def holder(path):
         return None
     try:
         # Windows still knows an ended process while somebody has a handle to it. The lock itself is free then.
-        with FileLock(str(path), timeout=0):
+        with FileLock(str(path), timeout=0, mode=0o600):
             return None
     except (Timeout, RuntimeError, OSError):
         return found
