@@ -129,3 +129,27 @@ with lock(Path(sys.argv[1])):
     with compute_autostart.lock(tmp_path):
         path = tmp_path / ".dot_bridge/env/autostart.lock"
         assert [mode(p) for p in (path.parent.parent, path.parent, path)] == [0o700, 0o700, 0o600]
+
+
+def test_lock_fallback_on_mount_without_flock_or_chmod(tmp_path, monkeypatch):
+    import errno
+    import inspect
+    import warnings
+    from filelock import FileLock, Timeout
+
+    def no_lock(*args):
+        raise OSError(errno.ENOSYS, "flock unsupported")
+
+    def no_mode(*args):
+        raise OSError(errno.EOPNOTSUPP, "chmod unsupported")
+
+    native = inspect.getmodule(FileLock._needs_soft_acquire)
+    monkeypatch.setattr(native, "lock_fd_nonblocking", no_lock)
+    monkeypatch.setattr(os, "fchmod", no_mode)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="flock not supported on this filesystem")
+        with compute_autostart.lock(tmp_path):
+            with pytest.raises(Timeout):
+                compute_autostart.lock(tmp_path).acquire(timeout=0)
+        with compute_autostart.lock(tmp_path):
+            pass

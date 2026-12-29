@@ -3,9 +3,11 @@
 
 import errno
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from filelock import FileLock as NativeFileLock
+from filelock import SoftFileLock
 
 from .profile_paths import creation_mode, make_directory
 
@@ -18,13 +20,7 @@ if sys.platform.startswith("linux"):
             mode = creation_mode(Path(lock_file), mode)
             return super().__call__(lock_file, timeout, mode, *args, **kwargs)
 
-    class FileLock(NativeFileLock, metaclass=_ProfileLockMeta):
-        def acquire(self, *args, **kwargs):
-            parent = Path(self.lock_file).parent
-            if creation_mode(parent, None, directory=True) is not None and not parent.is_dir():
-                make_directory(parent, parents=True, exist_ok=True)
-            return super().acquire(*args, **kwargs)
-
+    class _CreationMode:
         def _apply_explicit_mode(self, fd):
             # filelock applies explicit modes to a newly created inode only.
             try:
@@ -32,5 +28,31 @@ if sys.platform.startswith("linux"):
             except OSError as exc:
                 if exc.errno not in (errno.ENOSYS, errno.EOPNOTSUPP):
                     raise
+
+    class _ProfileSoftLock(_CreationMode, SoftFileLock):
+        pass
+
+    class FileLock(_CreationMode, NativeFileLock, metaclass=_ProfileLockMeta):
+        def acquire(self, *args, **kwargs):
+            parent = Path(self.lock_file).parent
+            if creation_mode(parent, None, directory=True) is not None and not parent.is_dir():
+                make_directory(parent, parents=True, exist_ok=True)
+            return super().acquire(*args, **kwargs)
+
+        @contextmanager
+        def _soft_lock(self):
+            if creation_mode(Path(self.lock_file), None) is None:
+                with super()._soft_lock() as soft:
+                    yield soft
+                return
+            # As in filelock's Unix fallback, the temporary view borrows the native
+            # lock's context. Detach it before its finalizer can release our lock.
+            soft = object.__new__(_ProfileSoftLock)
+            soft.__dict__ = self.__dict__
+            try:
+                yield soft
+            finally:
+                soft.__dict__ = {}
+
 else:
     FileLock = NativeFileLock
