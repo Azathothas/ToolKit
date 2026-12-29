@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from dot_bridge import model_cli, runtime_env
+from dot_bridge import model_cli, post_install, runtime_env
 from dot_bridge.post_install import _shell_path, sign_in_step, windows_login
 
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows shells")
@@ -38,7 +38,7 @@ def test_the_printed_sign_in_runs_in_every_shell(tmp_path, monkeypatch, name):
     home.mkdir(parents=True)
     client.parent.mkdir()
     client.write_text("@python -c \"import os,sys; print(ascii([os.environ['CODEX_HOME'], *sys.argv[1:]]))\" %*\n")
-    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda **_: str(client))
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: str(client))
     monkeypatch.setattr(model_cli, "_windows_profile", lambda _: None)
     monkeypatch.setattr(model_cli, "_own_codex", lambda: str(client))
     lines = {sign_in_step(home).command, model_cli.login_command(home)}
@@ -67,18 +67,29 @@ def test_a_path_with_a_dollar_keeps_the_way_of_powershell(tmp_path):
     assert line.startswith("& { $oldHome") and "a$b'" in line and _shell_path(tmp_path / "a$b").startswith("'")
 
 
-def test_the_sign_in_step_does_not_ask_the_store_for_packages(tmp_path, monkeypatch):
-    """That starts a PowerShell for two seconds, at each command of a person who is not signed in yet."""
+@pytest.mark.parametrize(
+    ("packages", "readable", "asks"),
+    [
+        ([], True, False),
+        ([], False, True),
+        ([((1,), "1", None)], True, True),
+        ([((1,), "1", Path("here"))], True, False),
+    ],
+)
+def test_the_store_is_asked_only_when_the_registry_cannot_tell(monkeypatch, packages, readable, asks):
+    """That starts a PowerShell for two seconds. Every command of a person who is not signed in paid them."""
+    asked = []
+    monkeypatch.setattr(runtime_env, "_appx_install_locations", lambda: asked.append(1) or [Path("there")])
+    monkeypatch.setattr(runtime_env, "_scan_hkcu_codex_packages", lambda: packages)
+    monkeypatch.setattr(runtime_env, "_package_repository_readable", lambda: readable)
+    monkeypatch.setattr(runtime_env, "_VERSION_CACHE", {})
+    roots = runtime_env.codex_package_roots()
+    assert bool(asked) == asks and roots == ([Path("there")] if asks else [Path("here")] if packages else [])
 
-    def asked():
-        raise AssertionError("asked")
 
-    monkeypatch.setattr(runtime_env, "_appx_install_locations", asked)
-    monkeypatch.setattr(runtime_env, "_scan_hkcu_codex_packages", lambda: [])
-    monkeypatch.setitem(runtime_env._VERSION_CACHE, "appx", None)
-    monkeypatch.delitem(runtime_env._VERSION_CACHE, "appx")
-    monkeypatch.setenv("PATH", str(tmp_path))
-    assert "post-install" in sign_in_step(tmp_path).command
+@windows
+def test_the_registry_names_the_packages_of_this_user():
+    assert runtime_env._package_repository_readable()
 
 
 def test_no_message_has_typographic_signs():
@@ -91,3 +102,16 @@ def test_no_message_has_typographic_signs():
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 found += [f"{path.name}:{node.lineno}" for _ in re.findall("[\u2013-\u201d]", node.value)]
     assert not [place for place in found if not place.startswith("registry.py")], found
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_the_uninstall_names_the_large_file_that_stays(tmp_path, monkeypatch, capsys, own):
+    """Nearly 400 MB stayed in a hidden folder, and nothing said so."""
+    client, home = tmp_path / "codex.exe", tmp_path / "home"
+    home.mkdir()
+    if own:
+        client.write_bytes(b"x")
+    monkeypatch.setattr(post_install, "private_codex", lambda: client)
+    options = dict(yes=False, dry_run=False, uninstall=True)
+    assert post_install.post_install(home, **options) == 0
+    assert (f"stays for other profiles: {client}" in capsys.readouterr().out) == own

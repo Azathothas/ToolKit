@@ -273,7 +273,7 @@ def test_one_profile_step(tmp_path, capfd, monkeypatch, words, installed):
     home = tmp_path / "new profile"
     home.mkdir()
     client = tmp_path / "a client"
-    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda **_: str(client) if installed else None)
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: str(client) if installed else None)
     expected = (
         _login_command(home, client) if installed else f"dot_bridge --codex-home {_shell_path(home)} post-install"
     )
@@ -298,7 +298,7 @@ def test_partial_results_keep_local_data(tmp_path, monkeypatch, words, code, fie
 
     from dot_bridge import cli, runtime_env
 
-    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda **_: None)
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: None)
     home = tmp_path / ".codex"
     home.mkdir(exist_ok=True)
     argv = ["--codex-home", str(home), *words]
@@ -320,9 +320,7 @@ def test_compute_up_sign_in_before_enrollment(tmp_path, monkeypatch, capsys, ins
     from dot_bridge import cli, runtime_env
     from dot_bridge.post_install import sign_in_step
 
-    monkeypatch.setattr(
-        runtime_env, "find_codex_binary", lambda **_: str(tmp_path / "my client") if installed else None
-    )
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: str(tmp_path / "my client") if installed else None)
     step = sign_in_step(tmp_path)
     args = ["--codex-home", str(tmp_path), "compute", "up", "dev"]
     assert cli.main(args) == 1
@@ -525,7 +523,7 @@ def test_usage_returns_next_command_without_exposing_identifiers(tmp_path, monke
 
     from dot_bridge import cli, runtime_env
 
-    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda **_: None)
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: None)
     for label in ("ordinary", "hidden@example.invalid"):
         home = tmp_path / label
         home.mkdir()

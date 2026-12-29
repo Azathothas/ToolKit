@@ -341,6 +341,9 @@ def _render(plan: dict) -> None:
         _render_document(key, row)
     print("MCP detach" if plan["uninstall"] else "MCP setup", plan["mcp"]["status"])
     _render_entries(plan)
+    if plan["uninstall"] and (own := private_codex()).is_file():
+        size = own.stat().st_size // 1_000_000
+        print(f"The private Codex CLI stays for other profiles: {own} ({size} MB). Delete it if none uses it.")
 
 
 def post_install(
@@ -577,11 +580,10 @@ class SignInStep(NamedTuple):
 def sign_in_step(home: Path, binary=...) -> SignInStep:
     """Use the same profile and verified executable as doctor, including private installations."""
     if binary is ...:
-        from .runtime_env import find_codex_binary, registered_codex_packages
+        from .runtime_env import find_codex_binary
 
         try:
-            # Many commands print this step, so it must not cost seconds. Setup itself searches everywhere.
-            binary = find_codex_binary(package_roots=registered_codex_packages)
+            binary = find_codex_binary()
         except AuthError:
             binary = None
     if not binary:

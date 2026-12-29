@@ -274,6 +274,23 @@ def _refresh_cached(name: str, compute, owner) -> None:
                 _REFRESHING.pop(name, None)
 
 
+_PACKAGE_REPOSITORY = (
+    r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+)
+
+
+def _package_repository_readable() -> bool:
+    if os.name != "nt":
+        return True
+    import winreg  # type: ignore[import-not-found]
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _PACKAGE_REPOSITORY) as root:
+            return winreg.QueryInfoKey(root)[0] > 0
+    except OSError:
+        return False
+
+
 def _scan_hkcu_codex_packages() -> list[tuple[tuple[int, ...], str, Path | None]]:
     """Read HKCU AppModel Repository Packages for OpenAI.Codex_* (works without admin ACL on WindowsApps)."""
     if os.name != "nt":
@@ -282,10 +299,7 @@ def _scan_hkcu_codex_packages() -> list[tuple[tuple[int, ...], str, Path | None]
     try:
         import winreg  # type: ignore[import-not-found]
 
-        reg_path = (
-            r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
-        )
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path) as root:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _PACKAGE_REPOSITORY) as root:
             idx = 0
             while True:
                 try:
@@ -502,7 +516,6 @@ def resolve_codex(
     *,
     avoid_paths: set[Path] | None = None,
     reject_batch_shims: bool = False,
-    package_roots=None,
 ) -> CodexSelection:
     """Select the Codex CLI to run, and say why.
 
@@ -510,9 +523,7 @@ def resolve_codex(
     version among the discovered binaries wins; equal versions keep the `codex_candidates` order. Without any
     readable version, keep the first candidate for diagnostics. Setup refuses an unverified CLI.
     """
-    found = codex_candidates(
-        explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims, package_roots=package_roots
-    )
+    found = codex_candidates(explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims)
     return _select_codex(found)
 
 
@@ -583,12 +594,9 @@ def find_codex_binary(
     explicit: str | None = None,
     avoid_paths: set[Path] | None = None,
     reject_batch_shims: bool = False,
-    package_roots=None,
 ) -> str | None:
     """Return a verified command. Setup keeps an unverified path only for diagnostics."""
-    selection = resolve_codex(
-        explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims, package_roots=package_roots
-    )
+    selection = resolve_codex(explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims)
     return selection.path if selection.version else None
 
 
@@ -620,15 +628,14 @@ def _appx_install_locations() -> list[Path]:
     return [Path(line.strip()) for line in (res.stdout or "").splitlines() if line.strip()]
 
 
-def registered_codex_packages() -> list[Path]:
-    """The package roots that the registry names, without the Appx query. That starts a PowerShell for two seconds."""
-    return [root for _v, _s, root in reversed(_scan_hkcu_codex_packages()) if root is not None]
-
-
 def codex_package_roots() -> list[Path]:
-    """Newest-first OpenAI.Codex package roots: HKCU repository, then the Appx query (cached)."""
-    roots = registered_codex_packages()
-    if roots:
+    """Newest-first OpenAI.Codex package roots: HKCU repository, then the Appx query (cached).
+
+    The query starts a PowerShell and takes two seconds. The repository names every package of the user, so the query
+    is only for a package without its folder there, or for a repository that nobody can read."""
+    packages = _scan_hkcu_codex_packages()
+    roots = [root for _v, _s, root in reversed(packages) if root is not None]
+    if roots or (not packages and _package_repository_readable()):
         return roots
     cached = _ttl_cached("appx", lambda: {"roots": [str(p) for p in _appx_install_locations()]})
     return [Path(p) for p in cached["roots"]]
