@@ -225,3 +225,49 @@ def test_unproven_fit_uses_lower_projected_load(base, monkeypatch, capacity, mea
     turn = run(pool, request(), waited=True)
     assert turn.member == b
     assert turn.placement_reason == "lower projected use"
+
+
+def test_finish_commits_the_answer_forecast_and_health_together(base, monkeypatch):  # noqa: F811
+    from contextlib import contextmanager
+    from dot_bridge.pool import DotPool
+    from test_w3_f import ANSWER, request, dispatch
+
+    pool = DotPool(configure(base))
+    monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="served", count=0))
+    with dispatch(pool, request(), waited=True) as turn:
+        commits = []
+        transaction = pool._store.transaction
+
+        @contextmanager
+        def counted():
+            with transaction() as db:
+                yield db
+            commits.append(True)
+
+        monkeypatch.setattr(pool._store, "transaction", counted)
+        turn.finish(response_id="resp", output_items=(ANSWER,))
+        assert commits == [True]
+    assert pool._store.health(turn.member.account).success
+
+
+def test_failed_health_write_still_publishes_finished_route(base, monkeypatch):  # noqa: F811
+    import sqlite3
+    from dot_bridge.pool import PoolError
+    from dot_bridge.affinity import digest
+    from test_w3_f import ANSWER, dispatch
+
+    pool = DotPool(configure(base))
+    monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="served", count=0))
+
+    def unavailable(*args, **options):
+        raise sqlite3.OperationalError("unavailable health record")
+
+    with dispatch(pool, request(), waited=True) as turn:
+        monkeypatch.setattr(pool._store, "_note", unavailable)
+        with pytest.raises(PoolError):
+            turn.finish(response_id="saved", output_items=(ANSWER,))
+    with pool._store.transaction() as db:
+        assert db.execute("SELECT json_extract(data,'$.intent'), response FROM routes").fetchone() == (
+            None,
+            digest("saved"),
+        )

@@ -23,6 +23,10 @@ from . import replay
 from .errors import BridgeError
 
 
+class _HealthWriteFailed(Exception):
+    pass
+
+
 class PoolError(BridgeError):
     def __init__(
         self, code: str = "pool_unavailable", *, retry_after: float = 1, status_code: int = 503, message: str = ""
@@ -136,6 +140,15 @@ class Conversation:
             ).fetchone()
         return row[0] if row else 0
 
+    def finish(self, route, *, served, **fields):
+        try:
+            self.save(route, served=served, **fields)
+        except _HealthWriteFailed:
+            # The combined transaction rolled back before publication. Preserve the
+            # established recovery order if only the secondary health write failed.
+            self.save(route, **fields)
+            self.store.note(route.account, success=True)
+
     def save(
         self,
         route: Route,
@@ -147,6 +160,7 @@ class Conversation:
         completed: Intent | None = None,
         forecast: tuple[str, int] | None = None,
         finished_work: bool | None = None,
+        served: bool = False,
         resume_only: bool = False,
     ) -> None:
         """Compare-and-swap the owner and both indexes together, including across restarts."""
@@ -206,6 +220,11 @@ class Conversation:
                     )
                 else:
                     db.execute("DELETE FROM active_work WHERE scope=? AND conversation=?", (self.scope, self.key))
+            if served:
+                try:
+                    self.store._note(db, route.account, success=True)
+                except (sqlite3.Error, ValueError, TypeError) as exc:
+                    raise _HealthWriteFailed from exc
             if detach:
                 # A bare one-shot request has no stable conversation id. Its fingerprint
                 # coordinates ambiguous attempts only. Keep the completed response
@@ -339,28 +358,32 @@ class Affinity:
     ) -> None:
         """Only a completed canary may thaw repeated quota refusals. Auth needs an operator."""
         with self.transaction() as db:
-            row = db.execute("SELECT data FROM health WHERE account=?", (account,)).fetchone()
-            old = _load(Health, json.loads(row[0])) if row else Health()
-            now = time.time()
-            if code in ("auth_error", "reauth_required"):
-                new = replace(old, quarantined=True)
-            elif old.quarantined:
+            self._note(db, account, success=success, code=code, retry_after=retry_after, probe=probe)
+
+    @staticmethod
+    def _note(db, account, *, success=False, code=None, retry_after=0, probe=False):
+        row = db.execute("SELECT data FROM health WHERE account=?", (account,)).fetchone()
+        old = _load(Health, json.loads(row[0])) if row else Health()
+        now = time.time()
+        if code in ("auth_error", "reauth_required"):
+            new = replace(old, quarantined=True)
+        elif old.quarantined:
+            return
+        elif success:
+            if not probe and old.limits >= 2:
                 return
-            elif success:
-                if not probe and old.limits >= 2:
-                    return
-                new = Health(success=now)
-            else:
-                limits = old.limits + int(code == "dot_worker_limit")
-                base = 420 if limits >= 2 else 15
-                # 0-20% positive jitter, with server Retry-After as a hard floor.
-                exponent = max(0, old.failures - int(limits >= 2))
-                delay = min(3600, base * 2 ** min(exponent, 8)) * (1 + secrets.randbelow(201) / 1000)
-                until = max(old.until, now + max(delay, retry_after))
-                if code == "dot_worker_limit":
-                    until = min(until, now + 3600)
-                new = Health(old.success, until, limits, old.failures + 1)
-            db.execute("INSERT OR REPLACE INTO health VALUES (?,?)", (account, _dump(new)))
+            new = Health(success=now)
+        else:
+            limits = old.limits + int(code == "dot_worker_limit")
+            base = 420 if limits >= 2 else 15
+            # 0-20% positive jitter, with server Retry-After as a hard floor.
+            exponent = max(0, old.failures - int(limits >= 2))
+            delay = min(3600, base * 2 ** min(exponent, 8)) * (1 + secrets.randbelow(201) / 1000)
+            until = max(old.until, now + max(delay, retry_after))
+            if code == "dot_worker_limit":
+                until = min(until, now + 3600)
+            new = Health(old.success, until, limits, old.failures + 1)
+        db.execute("INSERT OR REPLACE INTO health VALUES (?,?)", (account, _dump(new)))
 
     def _resolve(
         self,

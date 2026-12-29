@@ -325,11 +325,12 @@ class Turn:
         # of the original turn when only its active receipt is available.
         retained = state in ("complete", "active", "refused") if receipt is not None else not error_code
         retained = retained and not repeatable
-        conv.save(
+        conv.finish(
             route,
             response=response,
             prefix=tips[-1] if tips else self._tip,
             detach=detach,
+            served=error_code is None,
             finished_work=(not error_code and not repeatable) if self._track_work else None,
             completed=conv.route.intent if self.attempt.keyed and retained else None,
             resume_only=state == "active",
@@ -339,8 +340,6 @@ class Turn:
             return
         if error_code in AUTH_FAILURES or error_code == "dot_worker_limit":
             conv.store.note(self.member.account, code=error_code, retry_after=retry_after or 0)
-        elif error_code is None:
-            conv.store.note(self.member.account, success=True)
 
 
 def _restart_once(dispatch):
