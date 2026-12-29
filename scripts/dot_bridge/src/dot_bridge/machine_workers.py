@@ -969,7 +969,7 @@ class MachineWorkers:
                     machines.ensure_supervisor(self.home)
                     self.no_supervisor = None
                 except Exception as exc:
-                    self.no_supervisor = str(exc) if isinstance(exc, BridgeError) else type(exc).__name__
+                    self.no_supervisor = said(exc) if isinstance(exc, BridgeError) else type(exc).__name__
 
             self.keeper = threading.Thread(target=work, daemon=True)
             self.keeper.start()
