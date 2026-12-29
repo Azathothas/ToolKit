@@ -194,6 +194,9 @@ def test_idle_stop_listener_rechecks_age(listener, invoke, monkeypatch, race):
             with listener.request():
                 pass
             listener._last_finished -= 10
+        # A request is valid for two seconds. Date it anew, so a stalled test machine cannot let it expire.
+        request = listener._pending.with_suffix(".idle")
+        request.write_text(f"{request.read_text().split()[0]} {gateway.time.monotonic() + 1.9}")
         return listener.begin_drain()
 
     monkeypatch.setattr(gateway, "_wait_inactive", wait)

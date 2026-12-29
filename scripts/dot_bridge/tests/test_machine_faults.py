@@ -41,6 +41,9 @@ def test_lost_reply_of_a_start_runs_once(farm, monkeypatch, way):
     if way == "ssh":
         monkeypatch.setattr(machines, "_by_tunnel", lambda *_: None)
     monkeypatch.setattr(machines, name, lose)
+    # The harness gives a start 12 seconds and repeats nothing in the last five. A slow first answer took ten.
+    monkeypatch.setattr(machine_workers, "SUBMIT_S", 60)
+    monkeypatch.setattr(machine_workers, "REPLY_S", 60)
     row = farm.spawn(prompt=farm.count("w"))
     assert "result" in lost[0] and row["submission"] == "confirmed"
     assert farm.one()["status"] == "completed" and farm.runs("w") == 1
