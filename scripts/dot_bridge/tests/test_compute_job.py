@@ -1411,3 +1411,38 @@ def test_unreadable_job_reply_has_distinct_inspection(lease, action, mcp):
         argv = [*prefix(lease.manager), *words]
         assert printed(argv) in message
         assert cli._build_parser().parse_args(argv[1:]).compute_action == words[0]
+
+
+@pytest.mark.parametrize(
+    "action,code", [("wait", "no_such_job"), ("log", "another_run"), ("stop", "still_runs"), ("log", "machine_error")]
+)
+def test_job_refusal_points_to_the_same_lease_in_mcp(lease, action, code):
+    reply = dict(
+        error="Unavailable." if code == "machine_error" else "Inspect with dot_bridge compute job list.", code=code
+    )
+    lease.answers = [[reply] if action == "wait" else reply, dict(jobs=[])]
+    with pytest.raises(BridgeError) as exc:
+        compute_job.tool(lease.manager, "dev", action, name="build")
+    assert exc.value.code == code and "dot_bridge" not in str(exc.value)
+    assert 'compute_job(lease="dev", action="list")' in str(exc.value)
+    assert compute_job.tool(lease.manager, "dev", "list") == ({"jobs": []}, 0)
+
+
+@pytest.mark.parametrize("mcp", [False, True])
+def test_used_start_request_points_to_the_same_lease(lease, mcp):
+    from dot_bridge.compute_admission import prefix
+
+    request = "a" * 32
+    text = "Start request was already received. Inspect the retained runs with dot_bridge compute job list --json."
+    lease.answers = [dict(error=text, code="request_used")]
+    with pytest.raises(BridgeError) as exc:
+        if mcp:
+            compute_job.tool(lease.manager, "dev", "start", argv=["true"], request_id=request)
+        else:
+            lease.job("start", "dev", "--request-id", request, "--", "true")
+    listing = (
+        'compute_job(lease="dev", action="list")'
+        if mcp
+        else printed([*prefix(lease.manager), "job", "list", "dev"]) + " --json"
+    )
+    assert exc.value.code == "request_used" and str(exc.value).endswith(f"with {listing}.")

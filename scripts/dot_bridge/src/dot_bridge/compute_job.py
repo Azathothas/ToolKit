@@ -77,7 +77,7 @@ def page_bytes(page):
     return data
 
 
-def refused(answer):
+def refused(answer, manager, lease, mcp):
     if not isinstance(answer, dict):
         raise BridgeError("The machine sent an invalid job reply.", code="job_failed")
     if "error" in answer:
@@ -86,6 +86,11 @@ def refused(answer):
             message += (
                 " Check permissions and free space in the lease job directory, then run dot_bridge compute job list."
             )
+        hinted = ("machine_error", "invalid_name", "no_such_job", "another_run", "still_runs", "request_used")
+        if answer.get("code") in hinted:
+            if mcp:
+                message = message.replace("compute job list --json", "compute job list")
+            message = message.replace("dot_bridge compute job list", _job_listing(manager, lease, mcp))
         raise BridgeError(message, code=printable(answer.get("code", "job_refused")))
     return answer
 
@@ -94,12 +99,13 @@ def _inspection(manager, lease, verb, mcp):
     if verb == "list":
         command = f"compute_status(lease={json.dumps(lease)})" if mcp else _compute_command(manager, "status", lease)
         return f"Check the lease with {command}."
-    command = (
-        f'compute_job(lease={json.dumps(lease)}, action="list")'
-        if mcp
-        else _compute_command(manager, "job", "list", lease)
-    )
-    return f"Check the recorded jobs with {command}."
+    return f"Check the recorded jobs with {_job_listing(manager, lease, mcp)}."
+
+
+def _job_listing(manager, lease, mcp):
+    if mcp:
+        return f'compute_job(lease={json.dumps(lease)}, action="list")'
+    return _compute_command(manager, "job", "list", lease)
 
 
 def ask(manager, lease, verb, *, mcp=False, **spec):
@@ -153,7 +159,7 @@ def ask(manager, lease, verb, *, mcp=False, **spec):
         raise BridgeError(
             f"The machine sent an invalid job reply. {_inspection(manager, lease, verb, mcp)}", code="job_failed"
         )
-    refused(answer)
+    refused(answer, manager, lease, mcp)
     if verb == "list":
         if not isinstance(answer.get("jobs"), list):
             invalid()
@@ -199,7 +205,7 @@ def note_seen(home, job_id, offset):
 # --- one connection that stays ----------------------------------------------------------------------------------------
 
 
-def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=None, on_identified=None):
+def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=None, on_identified=None, mcp=False):
     """Watch a job to its end: (state, 0), or (None, code) when time is over or the machine refused.
 
     A connection that breaks is made again, and it goes on at the byte where the last one stopped."""
@@ -253,7 +259,7 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
                 invalid()
             code_of(last["job"])
             return last["job"], 0
-        refused(last)
+        refused(last, manager, lease, mcp)
         if last.get("again"):
             failed_since, tries = None, 0
             continue
@@ -413,7 +419,9 @@ def tool(
         nonlocal id
         id = run
 
-    found, code = follow(manager, lease, name, job_id=id, until=time.monotonic() + timeout_s, on_identified=identified)
+    found, code = follow(
+        manager, lease, name, job_id=id, until=time.monotonic() + timeout_s, on_identified=identified, mcp=True
+    )
     if found is None:
         return {
             "job": {"name": name, "state": "unknown"},
@@ -543,7 +551,10 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         if not pruned:
             job, code = follow(manager, lease, "setup", on_output, job_id=job["id"])
             if code or job is None:
-                return {"state": "unknown", "detail": f"Look with: {_compute_command(manager, 'job', 'wait', lease, 'setup')}"}
+                return {
+                    "state": "unknown",
+                    "detail": f"Look with: {_compute_command(manager, 'job', 'wait', lease, 'setup')}",
+                }
         if job["state"] == "lost":
             return {**uncertain("job_lost", job["reason"]), "state": "lost", "id": job["id"]}
         result = {"state": job["state"], "exit_code": code_of(job)}

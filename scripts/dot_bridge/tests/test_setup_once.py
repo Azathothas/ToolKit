@@ -33,7 +33,7 @@ def setup_transport(cloud, machine, monkeypatch):
         if verb == "start":
             spec["argv"][-1] = str(staged)
         result = machine(verb, **spec)
-        compute_job.refused(result)
+        compute_job.refused(result, manager, handle, False)
         if verb == "start" and link.lose_ack:
             link.lose_ack = False
             machine.ended("setup")
