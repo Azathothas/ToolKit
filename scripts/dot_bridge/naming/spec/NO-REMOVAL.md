@@ -78,6 +78,8 @@ to drop the feature.
 | exec-recorder | exec proxy (recorder proxy after RN-1005) | cli_name | keep | yes | Spells the term exec recorder. |
 | -V, --version | version | cli_name | keep | yes |  |
 | serve --dots-only | --force-plane room | cli_name | rename | yes | Becomes serve --room-only (RN-0405). |
+| --tool-set agents, --mcp-tool-set agents | --tool-set workers, --mcp-tool-set workers | cli_name | keep | yes | 0.2.1: accepted, never shown. Saved client entries and services of 0.1.x have it (RN-0203). new_names.TOOL_SETS. |
+| the commands of 0.1.x: list, send, watch, environment, runtime, computer, cloudenv, workers, compute ls | their names after RN-1001 to RN-1006, RN-0601 and RN-0807 | cli_name | keep | yes | 0.2.1: accepted, never shown, because scripts of users have them. new_names.COMMANDS. |
 | gateway --mode dots-only | room | cli_name | merge | yes | Decision D08: verified true duplicate (R gateway.py:56 maps dots-only to room). RN-0406. |
 | cg_profile gateway.mode dots-only | room | config_key | merge | yes | Decision D08. The one-time migration writes room (RN-1606). |
 | serve --rate-limit | --rate-limit-per-minute | cli_name | keep | yes |  |

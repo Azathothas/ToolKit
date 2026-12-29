@@ -150,7 +150,7 @@ RENEW_SIGN_IN_TEXT = (
 
 
 def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.ArgumentParser:
-    from .new_names import command_hint
+    from .new_names import command_hint, current_words
 
     class ArgumentParser(argparse.ArgumentParser):
         issue = None
@@ -193,6 +193,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 self._input_error(action, value, {"choices": list(action.choices)})
                 raise
 
+        def _get_values(self, action, arg_strings):
+            options = None if isinstance(action, argparse._SubParsersAction) else action.option_strings
+            words, note = current_words(self.prog, options, arg_strings)
+            if note and note not in parser.old_names:
+                parser.old_names.append(note)
+            return super()._get_values(action, words)
+
         def _get_value(self, action, arg_string):
             try:
                 return super()._get_value(action, arg_string)
@@ -208,6 +215,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         def parse_known_args(self, args=None, namespace=None):
             self.issue = None
             self._tokens = list(sys.argv[1:] if args is None else args)
+            if self is parser:
+                parser.old_names = []
             if self.prog in (
                 "dot_bridge compute up",
                 "dot_bridge compute ssh",
@@ -360,6 +369,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "turns, env access without a model turn, or opt-in Codex workers.",
         parents=[root_globals],
     )
+    parser.old_names = []  # What the command line still calls by a name from 0.1.x.
 
     parser.add_argument("-V", "--version", action="store_true", help="Print dot_bridge version and exit.")
     sub = parser.add_subparsers(dest="command")
@@ -3255,6 +3265,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser(json_errors="--json" in raw_args)
     try:
         args = parser.parse_args(raw_args)
+        # The process that a supervised gateway starts gets the same words again.
+        if parser.old_names and (args.command != "serve" or _SUPERVISED.get()):
+            sys.stderr.write(f"dot_bridge: {'. '.join(parser.old_names)}. The old name still works.\n")
+            sys.stderr.flush()
     except ValidationError as exc:
         if getattr(parser, "compute_request", False):
             from .compute_lifecycle import input_failure
