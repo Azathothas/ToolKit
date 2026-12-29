@@ -23,6 +23,7 @@ The same order given again finds the first start as long as its caller has not r
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -727,9 +728,50 @@ def seconds(text):
     return float(found[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[found[2]]
 
 
+def claim_end(row, own, started, handles):
+    """Hold this end through the output flush. Kernel locks also separate MCP threads."""
+    key = f"{row['machine']}/{row['name']}"
+    folder = me()[1] or ROOT / "tools"
+    lock = folder / ("wait-" + hashlib.sha256(key.encode()).hexdigest() + ".lock")
+    handle = open(lock, "a+")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.seek(0)
+        pid = handle.read(32).strip()
+        handle.close()
+        who = f" (PID {pid})" if pid.isdecimal() else ""
+        return None, f"Another machine wait{who} has the end of worker/{key}. Call machine wait again."
+    handles.callback(handle.close)
+    receipt = lock.with_suffix(".json")
+    prior = agent.read_json(receipt)
+    turn = row.get("turn") or row.get("note")
+    if own:
+        with memory() as notes:
+            note = notes.get(key, {})
+            if note.get("told") or note.get("turn") != row.get("note"):
+                handle.close()
+                return None, f"The end of worker/{key} was already reported or superseded. Call machine wait again."
+    boot = agent.boot_id()
+    if prior.get("boot") == boot and prior.get("turn") == turn and prior.get("at", 0) >= started:
+        handle.close()
+        return None, f"Another machine wait already reported the end of worker/{key}. Call machine wait again."
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+
+    def reported():
+        read_end(key, row.get("note"))
+        agent.write(receipt, json.dumps(dict(turn=turn, boot=boot, at=time.monotonic_ns())))
+
+    return reported, None
+
+
 def wait(args):
     """The first end of one of several workers, on any machine. Without names: of those that this caller started. Such
     an end is told until somebody has read it, and then never again."""
+    started = time.monotonic_ns()
     end = time.monotonic() + (seconds(args.timeout) if args.timeout else WAIT_S)
     groups = {}
     if args.work:
@@ -764,6 +806,16 @@ def wait(args):
         if ended:
             until = min(until, time.monotonic() + 1)
     over.set()
+    handles = contextlib.ExitStack()
+    claims, busy, selected = [], [], []
+    for row in ended:
+        report, pending = claim_end(row, not args.work, started, handles)
+        if report:
+            claims.append(report)
+            selected.append(row)
+        if pending:
+            busy.append(pending)
+    ended = selected
     out = dict(ended=[with_covered({k: v for k, v in row.items() if k != "note"}) for row in ended])
     known = {f"{row['machine']}/{row['name']}" for row in ended}
     unsure = [
@@ -773,18 +825,25 @@ def wait(args):
         and key.partition("/")[2] in groups.get(key.partition("/")[0], ())
         and phase(note) == "unknown"
     ]
+    if ended:
+        problems.extend(busy)
     if problems or away or unsure:
         out["problems"] = [*problems, *(rules.away_since(name, *row) for name, row in away.items()), *unsure]
     if away:
         out["away"] = {name: dict(since=since, detail=detail) for name, (since, detail) in away.items()}
 
     def told():
-        for row in ended:
-            read_end(f"{row['machine']}/{row['name']}", row.get("note"))
+        with handles:
+            for report in claims:
+                report()
 
     if ended:
         code = rules.judged(ended)
         return dict(out, verdict=rules.VERDICTS[code]), code, told
+    handles.close()
+    if busy:
+        out.update(verdict=rules.VERDICTS[STILL_RUNS], detail=" ".join(busy))
+        return out, STILL_RUNS
     if done == len(groups):
         return out, int(bool(problems))
     out.update(verdict=rules.VERDICTS[STILL_RUNS], detail="Nothing has ended yet. Call wait again.")

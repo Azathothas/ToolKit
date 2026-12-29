@@ -2722,6 +2722,8 @@ Exit codes 0, 1 and 75 mean success, failure and no end yet.
 A reported worker outcome includes the corresponding `verdict` string in JSON.
 Without selectors, `dot_bridge machine wait` reports each newly ended worker once, including workers started by a lead.
 When all ends were reported and no worker runs, it returns exit code 0 and an empty `ended` list in JSON.
+On a lead machine, overlapping waits for the same end give it to one reader. If that reader dies before printing,
+the next wait can report the end. A later wait with an explicit selector can still read the outcome again.
 
 TOKENS shows the current request size. For a LONG conversation, use `dot_bridge machine send HOST NAME next.md --handover` after the worker ends.
 The new worker uses the same folder and receives the old answer path and Git state.
