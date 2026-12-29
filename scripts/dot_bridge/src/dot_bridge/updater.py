@@ -24,7 +24,16 @@ from .errors import BridgeError
 from .fileio import atomic_write_text, read_shared, read_shared_bytes
 from .profiles import resolve_profile
 from .registry import process as bridge_env
-from .release_layout import TAG, VERSIONS, install_root, public_launcher, reader, selected, protect_scheduled_checks
+from .release_layout import (
+    TAG,
+    VERSIONS,
+    install_root,
+    public_launcher,
+    publication_anchor,
+    reader,
+    selected,
+    protect_scheduled_checks,
+)
 from .runtime_env import private_codex
 from .status import gateway_lease_active, lease_active
 from .upgrade_install import EARLIER, NAMES, check_handles, process_users, remove_environment, retirement_due, store
@@ -260,6 +269,18 @@ def verify(launcher, tag):
 
 @contextmanager
 def writer(root, *, wait=False, diagnose=True):
+    anchor = publication_anchor(root) if os.name == "posix" else root
+    with _receipt_writer(anchor, wait, diagnose):
+        if root == anchor:
+            yield
+        else:
+            # Earlier released updaters lock the receipt of whichever environment starts them.
+            with _receipt_writer(root, wait, diagnose):
+                yield
+
+
+@contextmanager
+def _receipt_writer(root, wait, diagnose):
     # An OS lock on an existing file survives neither a crash nor normal process exit.
     with (root / "uv-receipt.toml").open("rb") as receipt:
         try:
@@ -286,6 +307,8 @@ def writer(root, *, wait=False, diagnose=True):
             from .lock_holder import refusal
 
             raise BlockingIOError(f"Another update of this installation runs. {refusal(receipt.name)}") from exc
+        if not os.path.samestat(os.fstat(receipt.fileno()), (root / "uv-receipt.toml").stat()):
+            raise ValueError("The installation changed while waiting for its writer lock. Retry the update.")
         yield
 
 

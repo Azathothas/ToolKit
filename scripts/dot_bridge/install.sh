@@ -60,6 +60,75 @@ if [ -n "$uv" ]; then
     version=${version%% *}
     case $version in ''|*[!0-9.]*) fail "Unknown uv version." ;; esac
 fi
+# Keep each flock in the invoking shell's open file description. This also works
+# on systems without the flock utility: the existing interpreter inherits the fd.
+lock_left=60
+locked_tools=
+try_lock() {
+    if command -v flock >/dev/null 2>&1; then flock -n "$1"
+    else
+        "$lock_python" -IB -c '
+import errno, fcntl, sys
+try:
+    fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError as exc:
+    sys.exit(1 if exc.errno in (errno.EACCES, errno.EAGAIN) else 5)
+' "$1"
+    fi
+}
+take_lock() {
+    while :; do
+        if try_lock "$1"; then break
+        else rc=$?; fi
+        [ "$rc" = 1 ] || fail "Cannot lock $2. Check its permissions and retry." 5
+        if [ "$lock_left" -eq 0 ]; then
+            who=$("$lock_python" -IB -c '
+import os, sys, psutil
+path = sys.argv[1]
+try:
+    from dot_bridge.lock_holder import holders
+    names = holders(path)
+except ImportError:
+    names = []
+if not names:
+    for proc in psutil.process_iter():
+        try:
+            if proc.pid not in (os.getpid(), os.getppid()) and any(f.path == path for f in proc.open_files()):
+                names.append(f"{proc.name()} (process {proc.pid})")
+        except (OSError, psutil.Error):
+            continue
+print(", ".join(names) or "holder unavailable")
+' "$2") || who="holder unavailable"
+            fail "Installation busy after 60 seconds ($who). Wait for the writer to finish and retry." 14
+        fi
+        sleep 1
+        lock_left=$((lock_left - 1))
+    done
+    "$lock_python" -IB -c '
+import os, sys
+sys.exit(0 if os.path.samestat(os.fstat(int(sys.argv[1])), os.stat(sys.argv[2])) else 1)
+' "$1" "$2" || fail "The installation changed while waiting. Retry the installer." 14
+}
+lock_existing() {
+    anchor=$1/dot-bridge
+    [ -f "$anchor/uv-receipt.toml" ] || return 0
+    [ ! -L "$anchor" ] && [ ! -L "$anchor/uv-receipt.toml" ] || fail "Refusing a linked installation receipt." 5
+    lock_python=$anchor/bin/python
+    exec 9<"$anchor/uv-receipt.toml"
+    take_lock 9 "$anchor/uv-receipt.toml"
+    locked_tools=$1
+    if [ -L "$anchor/.bridge-first/commands" ]; then
+        live=$(CDPATH='' cd -P "$anchor/.bridge-first/commands/.." && pwd -P) || fail "Cannot resolve published commands." 5
+        if [ "$live" != "$anchor" ]; then
+            case $live in "$anchor"/.bridge-first/release-*/tools/dot-bridge) ;; *) fail "Unexpected published tool directory." 5 ;; esac
+            exec 8<"$live/uv-receipt.toml"
+            take_lock 8 "$live/uv-receipt.toml"
+        fi
+    fi
+}
+hint=${UV_TOOL_DIR:-"${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools"}
+if [ -n "$uv" ]; then hint=$("$uv" tool dir) || fail "Cannot identify the uv tools directory." 5; fi
+lock_existing "$hint"
 # Same tested floor on both hosts. Compare components numerically.
 needs_uv() (
     [ -n "$version" ] || exit 0
@@ -104,6 +173,11 @@ elif needs_uv; then
 fi
 bin=$("$uv" tool dir --bin)
 tools=$("$uv" tool dir)
+if [ -n "$locked_tools" ]; then
+    [ "$locked_tools" = "$tools" ] || fail "The uv tool directory changed." 5
+else
+    lock_existing "$tools"
+fi
 bridge=$bin/dot_bridge
 verify_tool() {
     selected=$("$uv" tool dir)
@@ -145,6 +219,7 @@ elif [ "$remove" = yes ] || [ "$dry" = yes ]; then
     exit 0
 fi
 "$uv" tool install --python 3.13 "$@" "$source"
+if [ -z "$locked_tools" ]; then lock_existing "$tools"; fi
 verify_tool
 # uv can replace the base package in place, leaving an earlier update pin selected.
 if [ -d "$tools/dot-bridge/.bridge-versions" ]; then
@@ -152,17 +227,17 @@ if [ -d "$tools/dot-bridge/.bridge-versions" ]; then
 import sys
 from pathlib import Path
 from dot_bridge.release_layout import VERSIONS
-from dot_bridge.updater import point, writer
+from dot_bridge.updater import point
 root = Path(sys.prefix)
 versions = root / VERSIONS
-with writer(root):
-    if versions.is_symlink():
-        sys.exit("The package was installed, but its release directory is a link. Inspect the installation.")
-    if (versions / "previous").exists():
-        sys.exit("The package was installed, but an interrupted update is pending. Run dot_bridge update to recover it.")
-    point(versions, None)
+if versions.is_symlink():
+    sys.exit("The package was installed, but its release directory is a link. Inspect the installation.")
+if (versions / "previous").exists():
+    sys.exit("The package was installed, but an interrupted update is pending. Run dot_bridge update to recover it.")
+point(versions, None)
 '
 fi
+exec 8<&- 9<&-
 echo "Tool directory: $bin"
 set --
 if [ "$yes" = yes ]; then set -- --yes; fi

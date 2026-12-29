@@ -16,6 +16,13 @@ VERSIONS = ".bridge-versions"
 GENERATION = re.compile(r"(?:\.dot-bridge-install-)?[0-9a-f]{32}")
 
 
+def publication_anchor(root):
+    """The original receipt serializes installation even after publication moved the public scripts."""
+    while len(root.parents) >= 4 and root.parent.name == "tools" and root.parents[2].name == ".bridge-first":
+        root = root.parents[3]
+    return root
+
+
 def install_root(prefix=None):
     prefix = Path(prefix or sys.prefix)
     root = prefix.parents[3] if prefix.parent.name == "tools" and prefix.parents[2].name == VERSIONS else prefix
