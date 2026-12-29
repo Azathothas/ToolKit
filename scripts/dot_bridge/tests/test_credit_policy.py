@@ -377,3 +377,16 @@ def test_skill_and_readme_state_the_ruling():
     root = Path(__file__).resolve().parents[1]
     readme = (root / "README.md").read_text(encoding="utf-8")
     assert "--allow-codex-credits" in readme and "codex_credits_disabled" in readme
+
+
+def test_gateway_opt_in_keeps_the_requested_action():
+    original = ["gateway", "configure", "--port", "18426", "--mode", "subagent"]
+    with pytest.raises(CodexCreditsDisabledError) as refused:
+        gw.gateway_settings("subagent", 18426, environ={})
+    hint = refused.value.details["opt_in"]
+    assert "original gateway command with" in hint
+    words = [*original, hint.split()[-1]]
+    args = _build_parser().parse_args(words)
+    assert args.action == "configure"
+    settings, _ = gw.gateway_settings(args.mode, args.port, allow_codex_credits=args.allow_codex_credits, environ={})
+    assert settings.mode == "subagent" and settings.port == 18426 and settings.allow_codex_credits
