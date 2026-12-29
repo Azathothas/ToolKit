@@ -49,8 +49,10 @@ def seal(home, rows):
     if item is None:
         prepared.unlink()
         return False
-    state = (rows.get(item["handle"], {}).get("compute") or {}).get("event_state") or {}
-    if state.get("fitness_commit") != item["id"]:
+    state = rows.get(item["handle"])
+    for key in ("compute", "event_state", "fitness_commit"):
+        state = state.get(key) if isinstance(state, dict) else None
+    if state != item["id"]:
         prepared.unlink()
         return False
     # Producers are serialized by the map lock. The sender only removes the oldest ready item.

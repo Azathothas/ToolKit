@@ -121,6 +121,24 @@ def test_queued_transitions_survive_lease_removal_and_concurrent_replay(tmp_path
     assert not list(fitness_delivery.directory(tmp_path).glob("*.ready"))
 
 
+def test_an_intent_of_a_damaged_lease_does_not_stop_the_other_leases(tmp_path):
+    import json
+    from dot_bridge import fitness_delivery
+
+    create(tmp_path)
+    m = manager(tmp_path)
+    other = "env-" + "9" * 32
+    for damaged in ([], {"compute": []}, {"compute": {"event_state": "x"}}):
+        rows = json.loads(m.path.read_text())
+        rows[other] = damaged
+        m.path.write_text(json.dumps(rows))
+        fitness_delivery.prepare(tmp_path, other, {}, ("machine.unfit", "other", {"handle": other}), time.time())
+        m._store(HANDLE, dict(m._read_lease_map()[HANDLE], last_phase="checked"))
+        assert json.loads(m.path.read_text())[other] == damaged
+        assert not (fitness_delivery.directory(tmp_path) / "prepare.json").exists()
+    assert not kinds(tmp_path)
+
+
 def test_damaged_items_stop_neither_a_lease_write_nor_later_transitions(tmp_path):
     from dot_bridge import fitness_delivery
 

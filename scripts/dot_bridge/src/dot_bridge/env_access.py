@@ -1661,7 +1661,9 @@ class Environments:
 
         from .compute_network import has_custom_endpoint
 
-        if any(isinstance(row.get("compute"), dict) and has_custom_endpoint(row["compute"]) for row in rows.values()):
+        # A damaged row of another lease stays as it is and never stops this write.
+        members = [row.get("compute") for row in rows.values() if isinstance(row, dict)]
+        if any(isinstance(member, dict) and has_custom_endpoint(member) for member in members):
             _atomic_write_json(self.path, rows, require_private=True)
         else:
             _atomic_write_json(self.path, rows)
