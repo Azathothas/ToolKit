@@ -445,6 +445,11 @@ def test_a_machine_that_stays_away_ends_the_wait_and_says_how_to_go_on(lease):
     with pytest.raises(BridgeError, match="compute job wait dev build") as error:
         lease.job("wait", "dev", "build")
     assert error.value.code == "connection_lost"
+    from dot_bridge.compute_admission import prefix
+    from dot_bridge.owned_compute import _display_command
+
+    argv = [*prefix(lease.manager), "job", "wait", "dev", "build"]
+    assert _display_command(argv)["action"] in str(error.value)
 
 
 def test_a_time_limit_ends_the_wait_and_not_the_job(lease, capsys):

@@ -269,9 +269,14 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
         if last or failed_since is None:
             failed_since, tries = now, 0
         if now - failed_since > GIVE_UP_S:
+            step = (
+                f'compute_job(lease={json.dumps(lease)}, action="wait", name={json.dumps(name)})'
+                if mcp
+                else _compute_command(manager, "job", "wait", lease, name)
+            )
             raise BridgeError(
                 f"No connection to {lease} for {GIVE_UP_S // 60} minutes. The job does not depend on it. "
-                f"Look again with: dot_bridge compute job wait {lease} {name}",
+                f"Look again with: {step}",
                 code="connection_lost",
             )
         pause = RETRY_S[min(tries, len(RETRY_S) - 1)]
