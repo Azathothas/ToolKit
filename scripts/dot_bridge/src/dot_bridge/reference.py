@@ -1696,7 +1696,10 @@ Give each client a bearer of its own. Put it alone in a token file with its own 
 `dot_bridge serve --token-file client.token` names that bearer `client`. Repeat `--token-file` for more clients.
 
 The bearer of a managed gateway has the name `managed-token`.
-Raw tokens and files with several entries work as before. Entries for a profile do too. None of these has a name.
+Raw tokens and multi-entry files still work without a file-based client name.
+For per-client limits, use separate single-entry files with distinct stems and distinct bearers.
+A managed gateway's clients all present the same managed token. To distinguish friends on a pool,
+use the named standalone pool and token files in [Pool consent and cost](#pool-consent-and-cost).
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
@@ -1710,6 +1713,19 @@ Either name has 1 to 128 ASCII characters. Use letters, digits, underscores, per
 Choose a whole number from 0 to 9223372036854775807 for `--max`.
 By default the limit lasts until you change or remove it.
 Use a future ISO 8601 time with a UTC offset for `--until`.
+
+For four members with two Dot slots each, a maximum of four conversations caps one client at half the
+nominal slot count. It limits new admissions without reserving capacity. Member availability and active visits can reduce
+what the client can start. To give another client two and close a third to new conversations until tomorrow,
+replace MIDNIGHT with tomorrow's date and time including your UTC offset, then run in the gateway profile:
+
+```sh
+dot_bridge gateway share set --client a --max 4
+dot_bridge gateway share set --client b --max 2
+dot_bridge gateway share set --client c --max 0 --until MIDNIGHT
+```
+
+Expiry removes the client cap. To give that client a positive cap instead, set the desired maximum.
 
 See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
@@ -1733,6 +1749,26 @@ Later requests cannot jump the queue. Disconnecting normally removes the request
 
 After gateway loss, retry the same conversation soon. Within 10 seconds of its last queue update, it keeps priority.
 In `/mcp`, each session counts as one conversation of its client.
+
+### Connect a client to a shared listener
+
+Give each friend only their own bearer through a private channel. In the client's environment, load it
+from private storage. These examples use port 18426. Choose the port of the listener or its SSH forward.
+
+- For Codex, load the bearer into `FRIEND_TOKEN`. In the friend's client profile run
+  `dot_bridge install-provider --port 18426 --env-key FRIEND_TOKEN --set-default`. It connects to the Responses API.
+- For Claude Code or a Messages SDK, set `ANTHROPIC_BASE_URL=http://localhost:18426` and load the bearer
+  into `ANTHROPIC_API_KEY` in a clean client environment. Select a model offered by the pool.
+- With curl in a POSIX shell, read the raw token from the friend's single-line file and list the models:
+
+```sh
+sed 's/^/Authorization: Bearer /' c.token | curl -sS -i -H @- http://localhost:18426/v1/models
+```
+
+From a second computer with authorized SSH forwarding access to the gateway host, run
+`ssh -N -o ExitOnForwardFailure=yes -L localhost:18426:localhost:18426 GATEWAY_HOST` there.
+Keep that terminal open and use the same localhost URLs on the friend's computer. If its port is busy,
+change the first port in the forward and in the client URL. Close the forward with Ctrl-C.
 
 ### Two gateways or two releases on one profile
 
