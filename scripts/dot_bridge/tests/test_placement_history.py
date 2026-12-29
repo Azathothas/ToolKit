@@ -357,3 +357,76 @@ def test_credit_routers_share_parsed_rows_and_backfill_only_missing_prefix(base,
     assert len(set(positions)) == len(positions) == 1000
     assert capped.read(member, codex_limits, "model", None)[1][-1] == 999
     assert len(positions) == 1000
+
+
+def test_ctime_of_a_path_can_differ_from_that_of_the_open_file(base, monkeypatch):  # noqa: F811
+    """Windows gives the creation time for the path and the time of the last change for the open file."""
+    from pathlib import Path
+
+    member = configure(base).members[0]
+    ledger = analytics.AnalyticsLedger(member.profile.codex_home)
+    ledger.state_dir.mkdir(exist_ok=True)
+    now = time.time()
+    ledger.ledger_path.write_bytes(row(now - 20, 10))
+    look = Path.stat
+
+    class Created:
+        def __init__(self, info):
+            self.info = info
+
+        def __getattr__(self, name):
+            return 1 if name == "st_ctime_ns" else getattr(self.info, name)
+
+    monkeypatch.setattr(
+        Path, "stat", lambda self, **kw: Created(look(self, **kw)) if self == ledger.ledger_path else look(self, **kw)
+    )
+    reader = placement.Observations()
+    assert reader.read(member, dot_limits, "model", None)[1] == [10]
+    with ledger.ledger_path.open("ab") as out:
+        out.write(row(now - 10, 20))
+    assert reader.read(member, dot_limits, "model", None)[1] == [10, 20]
+
+
+def test_failed_reader_is_unknown_use_and_says_so_once(base, monkeypatch, caplog):  # noqa: F811
+    from dot_bridge import placement_history
+
+    member = configure(base).members[0]
+    ledger = analytics.AnalyticsLedger(member.profile.codex_home)
+    ledger.state_dir.mkdir(exist_ok=True)
+    ledger.ledger_path.write_bytes(row(time.time() - 20, 10))
+    reader = placement.Observations()
+    calls = []
+    refresh = placement_history.LedgerIndex.refresh
+
+    def fails(times):
+        calls.clear()
+
+        def attempt(self, capped):
+            calls.append(capped)
+            if len(calls) <= times:
+                raise OSError("rotated")
+            return refresh(self, capped)
+
+        monkeypatch.setattr(placement_history.LedgerIndex, "refresh", attempt)
+
+    fails(1)
+    assert reader.read(member, dot_limits, "model", None)[1] == [10] and not caplog.records
+    fails(9)
+    assert reader.read(member, dot_limits, "model", None) == (None, [])
+    assert reader.read(member, dot_limits, "model", None) == (None, [])
+    assert len([r for r in caplog.records if "usage history" in r.message]) == 1
+
+
+def test_account_with_an_unread_history_does_not_look_unused(base, monkeypatch):  # noqa: F811
+    from dot_bridge.pool import DotPool
+    from test_w3_f import request, run
+
+    pool = DotPool(configure(base))
+    a, b = pool.config.members
+    monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="served", count=0))
+    monkeypatch.setattr(
+        pool._observations,
+        "read",
+        lambda m, *_: (None if m == a else [placement.Window(2e9, 0.8, None)], [500]),
+    )
+    assert run(pool, request(), waited=True).member == b

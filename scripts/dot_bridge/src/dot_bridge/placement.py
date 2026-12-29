@@ -2,6 +2,7 @@
 """Local estimates for a new conversation released from an all-account wait."""
 
 import json
+import logging
 import math
 import os
 import statistics
@@ -17,6 +18,8 @@ from filelock import Timeout
 from . import analytics, dot_limits, quota_cache, replay
 from .affinity import digest
 from .placement_history import local_history
+
+log = logging.getLogger(__name__)
 
 # Idle conversations eventually stop competing with new ones.
 ACTIVE_SECONDS = 900
@@ -60,13 +63,22 @@ class Observations:
         self.histories = {}
         self.lock = threading.Lock()
         self.pid = os.getpid()
+        self.unread = set()
 
     def close(self):
         with self.lock:
             # An in-flight reader retains its own reference until it releases the index.
             self.histories.clear()
 
+    def _failed(self, home, exc):
+        # Not an empty list: that is an account without use, which would attract the new conversations.
+        if home not in self.unread:
+            self.unread.add(home)
+            log.warning("Cannot read the usage history of %s. Its use counts as unknown: %s", home, exc)
+        return None, []
+
     def read(self, member, limits, model, client_home):
+        """The windows and the latest turn sizes. The windows are None if the history cannot be read."""
         home = member.profile.codex_home
         capped = limits is not dot_limits
         if os.getpid() != self.pid:
@@ -77,16 +89,20 @@ class Observations:
                 history = self.histories.get((home, capped))
                 if history is None:
                     history = self.histories[home, capped] = local_history(home, capped)
-        except (sqlite3.Error, OSError):
-            return [], []
+        except (sqlite3.Error, OSError) as exc:
+            return self._failed(home, exc)
         with history.index.lock:
-            try:
-                return self._read(history, capped, model, client_home)
-            except (OSError, sqlite3.Error):
-                # A rotation or failed advisory read cannot authorize a transfer.
-                history.usage_key = history.sample_key = None
-                history.calibration.clear()
-                return [], []
+            for final in (False, True):
+                try:
+                    found = self._read(history, capped, model, client_home)
+                    self.unread.discard(home)
+                    return found
+                except (OSError, sqlite3.Error) as exc:
+                    # A failed advisory read cannot authorize a transfer. A rotation is over at the second look.
+                    history.usage_key = history.sample_key = None
+                    history.calibration.clear()
+                    if final:
+                        return self._failed(home, exc)
 
     def _read(self, history, capped, model, client_home):
         now = time.time()
@@ -330,6 +346,8 @@ class Placement:
                     active.get(account, 0) + self.work + (self.replay if self.owner and account != self.owner else 0)
                 )
                 windows = self.windows[account]
+                if windows is None:  # As good as full: behind each account whose use is known and below its budget.
+                    return (1, math.inf, 1.0, reserved)
                 projected = max((w.used + (reserved / w.capacity if w.capacity else 0) for w in windows), default=0)
                 # An earlier reset breaks ties only among measured fits. A fallback budget
                 # still contributes to projected use when none of the fits can be established.

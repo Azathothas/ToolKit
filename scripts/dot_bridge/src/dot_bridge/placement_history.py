@@ -22,7 +22,10 @@ def _stamp(value):
         return None
 
 
-def _metadata(stat):
+def _metadata(stream):
+    # Always ask the open file. For a path, Windows reports the time of creation as ctime, and for an open file
+    # the time of the last change. The two differ from the first append on.
+    stat = os.fstat(stream.fileno())
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
@@ -144,7 +147,7 @@ class LedgerIndex:
 
     def _read_file(self, path, meta, prior, skip):
         with path.open("rb") as stream:
-            if not _same_prefix(meta, _metadata(os.fstat(stream.fileno()))):
+            if not _same_prefix(meta, _metadata(stream)):
                 raise OSError("Analytics file changed while opening")
             append = prior and _same_prefix(prior.metadata, meta)
             if append and prior.last_size:
@@ -175,7 +178,7 @@ class LedgerIndex:
                 self.db.execute("DELETE FROM events WHERE file=?", (file,))
                 end, last_size, last_hash = self._start(stream, skip, meta[2]), 0, b""
             end, last_size, last_hash = self._scan(stream, file, meta[2], end, last_size, last_hash)
-            after = _metadata(os.fstat(stream.fileno()))
+            after = _metadata(stream)
             if after != meta:
                 # Appends beyond our original EOF belong to the next snapshot. A
                 # replacement, truncation or changed boundary invalidates this scan.
@@ -189,7 +192,11 @@ class LedgerIndex:
 
     def _manifest(self):
         _, paths = self.ledger._paths()
-        return [(path, _metadata(path.stat())) for path in paths]
+        manifest = []
+        for path in paths:
+            with path.open("rb") as stream:
+                manifest.append((path, _metadata(stream)))
+        return manifest
 
     def refresh(self, capped):
         self.full |= not capped
