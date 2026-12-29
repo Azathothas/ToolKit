@@ -17,7 +17,7 @@ def test_save_recovery_order():
     guide = command_text("compute save")
     assert "patches/REPOSITORY/.saved" in guide
     assert f"{UNREACHED_COUNT:,}" in guide and f"{UNREACHED_BYTES // 2**20} MiB" in guide
-    assert "before blobs" in guide and "git fsck --unreachable" in reference.COMPUTE
+    assert "before blobs" in guide and "git fsck --lost-found" in reference.COMPUTE
 
 
 def test_retirement_scan_scope():
@@ -61,8 +61,9 @@ def test_reader_deadline_and_repeat():
 
 def test_pool_window_recovery():
     guide = reference.CLIENTS
-    assert "saved context window" in guide and "catalog_busy" in guide
-    assert "larger window" in guide and "tool results" in guide
+    assert "keeps the context window that it began with" in guide
+    assert "x-dot-bridge-context-window-reduced" in guide
+    assert "whole history" in guide and "tool results" in guide
 
 
 def test_windows_publication_and_retirement():
