@@ -4,6 +4,7 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -58,43 +59,67 @@ def main():
         pid = run / "dockerd.pid"
         active = active_driver()
         current = run / "data-dir"
-        if active:
-            if active != driver or not current.exists() or current.read_text() != str(store):
-                sys.exit(22)
-        else:
-            if pid.exists() or (run / "docker.sock").exists():
-                sys.exit(24)
-            current.write_text(str(store))
-            with (run / "daemon.log").open("ab") as log:
-                proc = subprocess.Popen(
-                    [
-                        "dockerd-rootless.sh",
-                        "--config-file",
-                        str(settings),
-                        "--host",
-                        socket,
-                        "--exec-root",
-                        str(run / "exec"),
-                        "--pidfile",
-                        str(pid),
-                    ],
-                    env={**os.environ, "XDG_RUNTIME_DIR": str(run)},
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=log,
-                    start_new_session=True,
-                )
-            deadline = time.monotonic() + 20
-            while time.monotonic() < deadline and proc.poll() is None:
-                if active_driver() == driver:
-                    break
-                time.sleep(0.5)
+        proc = None
+        try:
+            if active:
+                if active != driver or not current.exists() or current.read_text() != str(store):
+                    sys.exit(22)
             else:
-                sys.exit(24)
-        if context.returncode and docker("context", "create", "dot-bridge", "--docker", "host=" + socket).returncode:
-            sys.exit(23)
+                if pid.exists() or (run / "docker.sock").exists():
+                    sys.exit(24)
+                current.write_text(str(store))
+                with (run / "daemon.log").open("ab") as log:
+                    proc = subprocess.Popen(
+                        [
+                            "dockerd-rootless.sh",
+                            "--config-file",
+                            str(settings),
+                            "--host",
+                            socket,
+                            "--exec-root",
+                            str(run / "exec"),
+                            "--pidfile",
+                            str(pid),
+                        ],
+                        env={**os.environ, "XDG_RUNTIME_DIR": str(run)},
+                        stdin=subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=log,
+                        start_new_session=True,
+                    )
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline and proc.poll() is None:
+                    if active_driver() == driver:
+                        break
+                    time.sleep(0.5)
+                else:
+                    sys.exit(24)
+            if (
+                context.returncode
+                and docker("context", "create", "dot-bridge", "--docker", "host=" + socket).returncode
+            ):
+                sys.exit(23)
+        except BaseException:
+            if proc is not None:
+                # Only the session created by this attempt belongs to us.
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+            raise
         print(driver)
 
 
 if __name__ == "__main__":
+
+    def stopped(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, stopped)
     main()

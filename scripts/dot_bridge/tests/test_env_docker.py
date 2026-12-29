@@ -148,3 +148,51 @@ esac
             while not (runtime / "dot-bridge-docker/finished").exists():
                 assert time.monotonic() < deadline, "Fake daemon did not exit"
                 time.sleep(0.02)
+
+
+@pytest.mark.parametrize("fault", ["context", "probe"])
+def test_failed_start_reaps_new_daemon(tmp_path, monkeypatch, fault):
+    import os
+    import signal
+    import subprocess
+    import sys
+
+    from dot_bridge import env_docker_guest as guest
+
+    if sys.platform != "linux":
+        pytest.skip("Rootless daemon runs on Linux")
+    runtime = tmp_path / "run"
+    runtime.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setattr(os, "getuid", lambda: 1000)
+    monkeypatch.setattr(guest.shutil, "which", lambda name: name)
+    monkeypatch.setattr(sys, "argv", ["guest", "overlay2", str(tmp_path), ""])
+    launched = []
+    popen = subprocess.Popen
+
+    def launch(argv, **kwargs):
+        proc = popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+        launched.append(proc)
+        return proc
+
+    def client(argv, **kwargs):
+        if argv[1] == "--host" and launched:
+            if fault == "probe":
+                raise subprocess.TimeoutExpired(argv, 5)
+            return subprocess.CompletedProcess(argv, 0, stdout="overlay2")
+        return subprocess.CompletedProcess(argv, 1, stdout="")
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(subprocess, "run", client)
+    mask = os.umask(0o077)
+    try:
+        with pytest.raises((SystemExit, subprocess.TimeoutExpired)):
+            guest.main()
+        assert len(launched) == 1
+        assert launched[0].poll() is not None, "failed start left its daemon running"
+    finally:
+        os.umask(mask)
+        for proc in launched:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
