@@ -125,3 +125,25 @@ def test_named_wait_for_replacement_preserves_old_workers_unread_end(tmp_path, m
     assert [row["id"] for row in read("worker/m/child")] == [new]
     assert [row["code"] for row in read()] == ["new_disk"]
     assert not read()
+
+
+def test_wait_after_rejoining_reports_the_actual_end(tmp_path, monkeypatch):
+    membership = []
+    note = dict(id="1" * 32, turn="2" * 32)
+    worker = dict(
+        name="child", id=note["id"], turns=[dict(id=note["turn"], state="finished", terminal="completed", exit_code=0)]
+    )
+    (tmp_path / "crew.json").write_text(json.dumps({"m/child": note}))
+    monkeypatch.setattr(crew, "me", lambda: ("lead", tmp_path))
+    monkeypatch.setattr(crew.agent, "group", lambda: ("lead", membership))
+    monkeypatch.setattr(crew, "ask", lambda *args, **kw: dict(workers=[worker], disk="disk", closed=[], clock=0))
+
+    def wait():
+        text, _, _, after, _ = crew.execute(["wait", "--json", "--timeout", "2s"], lambda: "")
+        after()
+        return json.loads(text)["ended"]
+
+    assert [row["code"] for row in wait()] == ["left_group"]
+    membership.append("m")
+    assert [row["state"] for row in wait()] == ["completed"]
+    assert not wait()

@@ -762,6 +762,8 @@ def claim_end(row, own, started, handles):
     handle.flush()
 
     def reported():
+        if row.get("code") == "left_group":
+            return  # This worker can still finish and be seen again after a join.
         read_end(key, row.get("note"))
         agent.write(receipt, json.dumps(dict(turn=turn, boot=boot, at=time.monotonic_ns())))
 
