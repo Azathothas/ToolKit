@@ -968,8 +968,10 @@ def test_a_container_that_never_started_is_cloud_env_busy_not_success(tmp_path, 
     monkeypatch.setattr("dot_bridge.container_lock.ContainerLock.note_refused", retries)
     monkeypatch.setattr("dot_bridge.container_lock.ContainerLock.cooldown_left", lambda self: 0)
     monkeypatch.setattr(pool, "managed_slot_busy", lambda *args: None)
+    from test_fix_f import wait_ready
+
     call(a, "spawn", name="cloud", prompt="build", backend="dots", environment="managed")
-    ready = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+    (ready,) = wait_ready(a, ["cloud"])
     assert (
         ready["status"] == "failed" and ready["error_code"] == "cloud_env_busy" and 30 <= ready["retry_after_s"] <= 600
     )
