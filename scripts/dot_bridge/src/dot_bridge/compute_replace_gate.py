@@ -41,7 +41,7 @@ def steps(name=None, profile=()):
             "Go on only when tar has reported no error, or when you do not need what it named. Copy the file",
             compute("copy", f"{name}.dbr:{file}", f"NEW.dbr:{file}"),
         ),
-        ("Unpack it", compute("ssh", "NEW", "--", "tar", "-C", "/workspace", "--no-overwrite-dir", "-xf", file)),
+        ("Unpack it", compute("ssh", "NEW", "--", "tar", "-C", "/workspace", "--no-overwrite-dir", "-xpf", file)),
         ("Look at the copy", compute("ssh", "NEW", "--", "ls", "-la", "/workspace")),
         (
             "Your home folder, installed packages and containers stay on the old machine. End it when you have all",

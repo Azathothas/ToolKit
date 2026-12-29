@@ -197,7 +197,8 @@ def test_the_steps_carry_links_and_programs_and_leave_the_mark_of_the_new_disk(t
     new.chmod(0o700)
     for words, root in ((commands()[1], old), (commands()[3], new)):
         argv = [w.replace("/tmp/dot-bridge-move-dev.tar", str(file)) for w in words[words.index("--") + 1 :]]
-        subprocess.run([str(root) if w == "/workspace" else w for w in argv], check=True)
+        # A machine can have a strict umask. A container with another user must read the files there as before.
+        subprocess.run([str(root) if w == "/workspace" else w for w in argv], check=True, umask=0o077)
     assert os.readlink(new / "app/link") == "run.sh" and (new / "app/run.sh").stat().st_mode & 0o777 == 0o755
     assert (new / ".env").read_text() == "hidden" and new.stat().st_mode & 0o777 == 0o700
     assert (new / ".dot-bridge-lease").read_text() == "new" and os.listdir(new / "compute-guest-in") == ["new"]

@@ -354,9 +354,11 @@ def test_malformed_ordinary_save_still_cancels_retirement(tmp_path):
     assert manager.record(worker)["state"] == "running"
 
 
-def test_copy_proxy_option_has_an_internal_description():
+def test_copy_proxy_option_has_an_internal_description(monkeypatch):
+    from dot_bridge import compute_replace_gate
     from dot_bridge.doc_spec import commands
 
+    monkeypatch.setattr(compute_replace_gate, "OFFERED", False)  # As the documents are made today.
     assert "--replacement-copy" in {row[0] for row in commands()["compute proxy"].options}
 
 

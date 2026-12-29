@@ -3017,7 +3017,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    dot_bridge compute up dev-2
    dot_bridge compute ssh dev -- tar -C /workspace --exclude=./.dot-bridge-lease --exclude=./.dot-bridge-setup --exclude=./.dot-bridge-setup.json --exclude=./compute-guest-in -cf /tmp/dot-bridge-move-dev.tar .
    dot_bridge compute copy dev.dbr:/tmp/dot-bridge-move-dev.tar dev-2.dbr:/tmp/dot-bridge-move-dev.tar
-   dot_bridge compute ssh dev-2 -- tar -C /workspace --no-overwrite-dir -xf /tmp/dot-bridge-move-dev.tar
+   dot_bridge compute ssh dev-2 -- tar -C /workspace --no-overwrite-dir -xpf /tmp/dot-bridge-move-dev.tar
    dot_bridge compute ssh dev-2 -- ls -la /workspace
    dot_bridge compute down dev
    ```

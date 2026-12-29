@@ -668,7 +668,8 @@ def test_documented_capacity_and_destructive_tools():
     assert f"defaults to `workers` and serves {len(agents.specs(lambda *args: args, None))} tools" in readme
     assert "Four agents may be active" not in readme
     gated = readme.split("require `--enable-destructive-tools`:", 1)[1].split("<!--", 1)[0]
-    assert all(name in gated for name in mcp_stdio.DESTRUCTIVE_GATED_TOOLS)
+    # compute_replace stays gated for the day it is offered. Until then no document names it.
+    assert {name for name in mcp_stdio.DESTRUCTIVE_GATED_TOOLS if name not in gated} == {"compute_replace"}
 
 
 def test_two_queued_assignments_can_resume_independently(tmp_path):

@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from dot_bridge import mcp_compute
 from test_mcp_profiles import multi
 
@@ -255,16 +257,31 @@ def test_duplicate_env_handles_adopt_and_stop_only_in_named_account(tmp_path, mo
     assert all(s.discards == ["owned"] for s in upstream.values())
 
 
-def test_single_home_compute_and_full_discovery_bytes(tmp_path):
+@pytest.mark.parametrize(
+    "offered, compute, full",
+    [
+        # compute_replace is not listed. With its gate open the lists are byte for byte those from before the gate.
+        (
+            False,
+            "b3b5ff2415463cfee5fe20a423d3dd22cd7720101345707f4c8de6865752d152",  # PinnedSha256
+            "1efb270d1c5ab71e8cab3b72c034f97586e881f75a4899b04c3df6f5869eab28",  # PinnedSha256
+        ),
+        (
+            True,
+            "a5385375cdd1653d99c104fe8fd01edd06e9d91f6691a24a9e5562b10de5b250",  # PinnedSha256
+            "f1a336e7bfe3c32c6e4813fc42ac646f28e034d3d573786b306c4d60a2906ed6",  # PinnedSha256
+        ),
+    ],
+)
+def test_single_home_compute_and_full_discovery_bytes(tmp_path, monkeypatch, offered, compute, full):
     import hashlib
+    from dot_bridge import compute_replace_gate
     from dot_bridge.mcp_stdio import McpDispatcher, _wire_json
     from dot_bridge.profiles import ProfileContext
 
-    # Measured over the wire. One home keeps its list byte for byte. The job tool got request_id since, env_info docker_context, dot_analytics the client group, compute_replace is new, and the env tools say the target in fewer words.
-    for tool_set, digest in (
-        ("compute", "a5385375cdd1653d99c104fe8fd01edd06e9d91f6691a24a9e5562b10de5b250"),  # PinnedSha256
-        ("full", "f1a336e7bfe3c32c6e4813fc42ac646f28e034d3d573786b306c4d60a2906ed6"),  # PinnedSha256
-    ):
+    # Measured over the wire. One home keeps its list byte for byte. The job tool got request_id since, env_info docker_context, dot_analytics the client group, and the env tools say the target in fewer words.
+    monkeypatch.setattr(compute_replace_gate, "OFFERED", offered)
+    for tool_set, digest in (("compute", compute), ("full", full)):
         server = McpDispatcher(ProfileContext("docs", tmp_path, "docs"), tool_set=tool_set)
         try:
             assert hashlib.sha256(_wire_json(server._handle_tools_list()).encode()).hexdigest() == digest
