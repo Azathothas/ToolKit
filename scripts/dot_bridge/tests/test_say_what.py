@@ -15,7 +15,7 @@ from dot_bridge import cli, compute_errors, compute_fleet_end, compute_save, com
 from dot_bridge.compute_calls import scrub
 
 ARGV = [
-    "C:/Users/agent/tool/.venv/Scripts/python.exe",
+    "C:/tool/.venv/Scripts/python.exe",
     "-IB",
     "-c",
     "import json\nprint('x')",

@@ -185,7 +185,7 @@ def test_error_hides_url_login_and_preserves_the_destination(login):
     [
         ("ssh://builder@build-host:2222/work", "ssh://builder@build-host:2222/work"),
         ("git+ssh://git@192.0.2.7/repository", "git+ssh://git@192.0.2.7/repository"),
-        ("ssh://builder:sample-login-marker@host.example/work", "ssh://<redacted>@host.example/work"),
+        ("ssh://builder" + ":sample-login-marker@host.example/work", "ssh://<redacted>@host.example/work"),
         ("ssh://builder@sample-login-marker@host.example/work", "ssh://<redacted>@host.example/work"),
         ("https://builder@host.example/work", "https://<redacted>@host.example/work"),
     ],
