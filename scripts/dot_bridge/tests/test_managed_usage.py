@@ -231,3 +231,68 @@ def test_refusal_survives_both_audit_tail_limits(manager, monkeypatch):
         ordinary = json.dumps(dict(v=1, verb="other", padding="." * 256)).encode()
         stream.write((ordinary + b"\n") * 4097)
     assert managed_usage.report(manager.home)["last_refusal"] == expected
+
+
+def test_lease_map_replacement_with_an_open_reader(tmp_path):
+    import os
+    from dot_bridge import managed_usage
+    from dot_bridge.env_access import Environments
+    from dot_bridge.fileio import open_shared
+
+    manager = Environments(tmp_path / "home with spaces", None, None)
+    worker = "env-" + "5" * 32
+    start = utc("2026-06-01").timestamp()
+    manager._store(worker, dict(mode="draft", state="running", managed_started_at=start, managed_ended_at=start + 60))
+    with os.fdopen(open_shared(manager.path), "rb") as reader:
+        manager._store(worker, None)
+        assert worker in json.load(reader)
+        assert worker not in manager.records()
+        assert managed_usage.report(manager.home)["total_s"] == 60
+
+
+def test_lease_lock_excludes_a_second_process_in_a_spaced_home(tmp_path):
+    import subprocess
+    import sys
+    from dot_bridge.env_access import Environments
+
+    home = tmp_path / "shared test home"
+    manager = Environments(home, None, None)
+    manager._store("env-" + "6" * 32, dict(mode="draft", state="starting"))
+    code = """
+import sys
+from pathlib import Path
+from filelock import Timeout
+from dot_bridge.env_access import Environments
+lock = Environments(Path(sys.argv[1]), None, None).lock
+try:
+    with lock.acquire(timeout=0):
+        print('available')
+except Timeout:
+    print('busy')
+"""
+
+    def probe():
+        return subprocess.check_output([sys.executable, "-c", code, str(home)], timeout=20, text=True).strip()
+
+    with manager.lock:
+        assert probe() == "busy"
+    assert probe() == "available"
+
+
+def test_archiving_keeps_existing_profile_directory_permissions(tmp_path):
+    import stat
+    import sys
+    from dot_bridge.env_access import Environments
+
+    manager = Environments(tmp_path / "private profile", None, None)
+    directory = manager.path.parent / "managed-usage"
+    directory.mkdir(mode=0o750, parents=True)
+    before = stat.S_IMODE(directory.stat().st_mode)
+    worker = "env-" + "7" * 32
+    manager._store(worker, dict(mode="draft", state="running", created=1000))
+    manager._store(worker, None)
+    assert stat.S_IMODE(directory.stat().st_mode) == before
+    (receipt,) = directory.iterdir()
+    assert json.loads(receipt.read_bytes())["started_at"] == 1000
+    if sys.platform.startswith("linux"):
+        assert receipt.stat().st_mode & 0o077 == 0
