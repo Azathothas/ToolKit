@@ -317,7 +317,7 @@ def test_compute_up_sign_in_before_enrollment(tmp_path, monkeypatch, capsys, ins
     step = sign_in_step(tmp_path)
     args = ["--codex-home", str(tmp_path), "compute", "up", "dev"]
     assert cli.main(args) == 1
-    text = capsys.readouterr().out
+    text = capsys.readouterr().err
     assert step.command in text.splitlines()[0] and "tailnet" not in text
     assert cli.main([*args, "--json"]) == 1
     result = json.loads(capsys.readouterr().out)

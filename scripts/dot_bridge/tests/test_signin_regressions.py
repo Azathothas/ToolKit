@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 import json
 
-
 from dot_bridge import cli, runtime_env
 
 
@@ -64,3 +63,46 @@ def test_copy_tries_each_configured_destination(tmp_path, monkeypatch, capsys):
     rows = json.loads(capsys.readouterr().out)["receivers"]
     assert [r["exit_code"] for r in rows] == [1, 0]
     assert "route failed" in rows[0]["reason"]
+
+
+def test_up_refuses_wrong_options_before_login(tmp_path, monkeypatch, capsys):
+    from dot_bridge import compute_configurations
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("forecast")
+
+    monkeypatch.setattr(compute_configurations, "forecast", unexpected)
+    for args, expected in [
+        (["work", "--over", "0"], "--over"),
+        (["work", "work"], "distinct"),
+        (["work", "--plain", "--size", "2v2g2d"], "--size"),
+        (["work", "--ttl", "0"], "TTL"),
+        (["work", "--size", "bad"], "size"),
+        (["work", "--setup", str(tmp_path / "missing")], "setup"),
+        (["work", "--count", "0"], "--count"),
+        (["work", "--count", "2", "--over", "1"], "--over"),
+    ]:
+        assert cli.main(["--codex-home", str(tmp_path), "compute", "up", *args, "--json"]) == 1
+        data = json.loads(capsys.readouterr().out)
+        assert expected in data["detail"], data
+        if "--count" in args:
+            assert data["machines"] == []
+
+
+def test_signed_out_batch_refuses_before_forecast_or_save(tmp_path, monkeypatch, capsys):
+    from dot_bridge import compute_configurations, compute_fleet
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("started planning")
+
+    monkeypatch.setattr(compute_configurations, "forecast", unexpected)
+    monkeypatch.setattr(compute_fleet, "places", unexpected)
+    for words in [["one", "two"], ["work", "--count", "2"]]:
+        assert cli.main(["--codex-home", str(tmp_path), "compute", "up", *words, "--json"]) == 1
+        data = json.loads(capsys.readouterr().out)
+        assert data["reason"] == "auth_error" and data["next_argv"]
+        if "--count" in words:
+            assert data["schema"] == "compute-fleet/1" and data["machines"] == [] and data["given_out"] == []
+            assert not compute_fleet.open_lists(tmp_path)
+        else:
+            assert [m["name"] for m in data["machines"]] == words

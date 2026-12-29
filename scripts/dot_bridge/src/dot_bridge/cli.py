@@ -5041,7 +5041,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.as_json and getattr(parser, "compute_request", False):
             from .compute_lifecycle import input_failure
 
-            _emit(input_failure(raw_args, exc), as_json=True)
+            failure = input_failure(raw_args, exc)
+            if args.compute_action == "up" and args.count is not None:
+                failure.update(schema="compute-fleet/1", wanted=args.count, machines=[], given_out=[])
+            _emit(failure, as_json=True)
             return NEW_DISK_EXIT if exc.code == "new_disk" else 1
         from .errors import classify_upstream
 

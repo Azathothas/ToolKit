@@ -2021,6 +2021,29 @@ def launch(manager, args):
     return out, code
 
 
+def validate_options(args, worker):
+    enrollment = getattr(args, "persistent_tailnet", None)
+    if getattr(args, "plain", True):
+        flags = [
+            "--" + k.replace("_", "-") for k in ("size", "net", "ram_percent") if getattr(args, k, None) is not None
+        ]
+        if enrollment is not None:
+            flags.append("--persistent-tailnet" if enrollment else "--ephemeral-tailnet")
+        if flags:
+            raise BridgeError(f"Guest options conflict with --plain: {', '.join(flags)}.", code="invalid_input")
+    adding = bool(getattr(args, "add_configuration", False))
+    if adding and (worker is not None or args.config_name is not None):
+        other = "--resume" if worker is not None else "--compute-configuration"
+        raise BridgeError(f"--add-configuration does not go with {other}.", code="invalid_input")
+    if worker is None and not getattr(args, "plain", True):
+        size = getattr(args, "size", None)
+        require(
+            size is None or re.fullmatch(r"[1-9][0-9]*v[1-9][0-9]*g[1-9][0-9]*d", size),
+            "Invalid guest size. Use a value such as 4v24g53d.",
+        )
+    return enrollment, adding
+
+
 def launched(manager, args):
     worker = args.resume
     if worker and not worker.removesuffix(compute_session.SUFFIX).startswith("env-"):
@@ -2048,19 +2071,7 @@ def launched(manager, args):
             group = asked_group(manager.home, group)
         if group and alias and worker is None:
             free_label(manager.home, group, alias)
-        enrollment = getattr(args, "persistent_tailnet", None)
-        if getattr(args, "plain", True):
-            flags = [
-                "--" + k.replace("_", "-") for k in ("size", "net", "ram_percent") if getattr(args, k, None) is not None
-            ]
-            if enrollment is not None:
-                flags.append("--persistent-tailnet" if enrollment else "--ephemeral-tailnet")
-            if flags:
-                raise BridgeError(f"Guest options conflict with --plain: {', '.join(flags)}.", code="invalid_input")
-        adding = bool(getattr(args, "add_configuration", False))
-        if adding and (worker is not None or args.config_name is not None):
-            other = "--resume" if worker is not None else "--compute-configuration"
-            raise BridgeError(f"--add-configuration does not go with {other}.", code="invalid_input")
+        enrollment, adding = validate_options(args, worker)
         if worker is None:
             from .compute_checkpoint import paths
 
@@ -2090,10 +2101,6 @@ def launched(manager, args):
                 if path:
                     request["tailscale_credential_file"] = str(path.resolve())
                 size = getattr(args, "size", None)
-                require(
-                    size is None or re.fullmatch(r"[1-9][0-9]*v[1-9][0-9]*g[1-9][0-9]*d", size),
-                    "Invalid guest size. Use a value such as 4v24g53d.",
-                )
                 request["guest_options"] = dict(
                     net=getattr(args, "net", None) or "podnet",
                     ram_percent=getattr(args, "ram_percent", None) or 80,
