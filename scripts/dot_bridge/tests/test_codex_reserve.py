@@ -468,6 +468,30 @@ def test_machine_stream_waits_in_order(reserve, monkeypatch):
     assert until(lambda: any(row.get("placement_reason") for row in reserve.h.log(3)))
 
 
+def test_a_wait_for_the_client_share_is_no_wait_for_all_accounts(reserve, monkeypatch, tmp_path):
+    from provider_harness import TOKEN
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+    from dot_bridge.http_server import load_token_file
+
+    token = tmp_path / "first.token"
+    token.write_text(TOKEN)
+    monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.25)
+    reserve.h.config["principals"] = load_token_file(token)
+    reserve.h.restart()
+    reserve.shares.set(*CODEX, 5, None)
+    reserve.shares.set("client", "first", 1, None)
+    assert reserve.ask("busy").status_code == 200
+    with clients(reserve.h) as pool:
+        reply = pool.submit(machine_stream, reserve, "next")
+        held(reserve.h, reply)
+        assert reserve.h.server.state.limit_waits.snapshot()["reasons"] == {"client_full": 1}
+        reserve.shares.remove("client", "first")
+        assert completed(reply.result(10))["output_text"] == "OK"
+    rows = until(lambda: len(found := [r for r in reserve.h.log(2) if r.get("status") == 200]) == 2 and found)
+    assert not any(row.get("placement_reason") for row in rows)
+
+
 @pytest.mark.parametrize("until", [None, 3600])
 def test_machine_stream_does_not_wait_for_closed_codex_places(reserve, until):
     """The end of a zero limit does not open Codex credits. Only the operator does."""
