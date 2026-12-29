@@ -2964,6 +2964,21 @@ $names = ($reply | ConvertFrom-Json).given_out
    The lease registry records a transition intent before publishing its new state. The next visit delivers any
    committed transition left by an interrupted writer. The fitness journal deduplicates delivery on restart.
 
+   **Replace a lease**
+
+   Run `dot_bridge compute replace NAME` to try four same-kind leases on existing free configurations.
+   Use `--unfit` to replace the machines marked unfit when the command starts.
+   A CPU replacement requires a clean candidate at least 20 percent faster by elapsed time.
+   A download replacement requires 25 percent more throughput, and a corroborated HTTPS fault requires clean probes.
+   The candidate runs the verified original setup and receives workspace files through resumable copies.
+   Supply `--trial PROGRAM` to run a workspace executable and `--expect FILE` to verify its output.
+   Repeat `--input NAME` to copy the trial and those top-level inputs before recovering the remaining folders.
+   An open inspection, active writer, running job, changed file or unverified repository keeps the original disk.
+   Active group doors, shares and enrolled tailnet names currently prevent replacement.
+   Repeat the original command after interruption, or use the reported wait command for a running job.
+   Add `--json` for handles, timings and outcomes, or call `compute_replace` through MCP.
+   To replace a successful replacement again, use its immutable handle.
+
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.
    Check the affected lease with `dot_bridge compute status LEASE` before measuring again.
@@ -3810,6 +3825,7 @@ TOOL_GROUPS = (
             "compute_push",
             "compute_pull",
             "compute_extend",
+            "compute_replace",
             "compute_down",
             "compute_checkpoint",
             "compute_reap",

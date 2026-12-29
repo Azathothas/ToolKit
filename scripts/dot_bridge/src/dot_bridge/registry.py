@@ -1184,6 +1184,12 @@ FILES = {
         "D/env/leases.json.lock", "Workers and cloud", "env_access", "Lease lock before container lock"
     ),
     "D/env/audit.lock": FileFamily("D/env/audit.lock", "Workers and cloud", "env_access", "Audit lock"),
+    "D/env/compute-replace.json[.lock]": FileFamily(
+        "D/env/compute-replace.json[.lock]",
+        "Workers and cloud",
+        "compute_replace_plan",
+        "One explicit replacement batch, its immutable lease handles, current step and verified copy receipts.",
+    ),
     "D/env/autostart.{off|lock}": FileFamily(
         "D/env/autostart.{off|lock}",
         "Workers and cloud",
@@ -1547,6 +1553,19 @@ FAILURES = {
     "file_store_full": Failure("other", "artifacts", "Delete unused files or wait for expiry."),
     "invalid_file_upload": Failure("other", "artifacts", "Check multipart fields and file size."),
     "lease_busy": Failure("other", "compute", "Check the reported holder or timer and retry when idle."),
+    "replacement_access_in_use": Failure("other", "compute", "Inspect the existing access with compute status LEASE."),
+    "replacement_pending": Failure("other", "compute", "Resume the replacement named in the receipt."),
+    "replacement_busy": Failure("other", "compute", "Wait for the current replacement to finish."),
+    "lease_inspection_active": Failure("other", "compute", "Wait for the open retirement inspection to finish."),
+    "replacement_unverified": Failure("other", "compute", "Inspect the reported source and candidate before resuming."),
+    "replacement_disk_changed": Failure("other", "compute", "Inspect both recorded lease handles."),
+    "replacement_copy_incomplete": Failure("other", "compute", "Repeat the replacement to resume its verified copy."),
+    "replacement_conflict": Failure("other", "compute", "Inspect the conflicting workspace entries on both disks."),
+    "replacement_expired": Failure("other", "compute", "Check the source renewal deadline with compute status LEASE."),
+    "setup_unverified": Failure("other", "compute", "Inspect the original setup receipt before resuming."),
+    "setup_failed": Failure("other", "compute", "Inspect the candidate with compute job log LEASE setup."),
+    "trial_unverified": Failure("other", "compute", "Inspect the recorded trial with compute job list LEASE."),
+    "trial_failed": Failure("other", "compute", "Inspect the candidate trial and its required outputs."),
     "lease_writer_active": Failure("other", "compute", "Retry retirement after the local operation finishes."),
     "ssh_command_active": Failure(
         "other", "compute", "Repeat retirement with --yes if the reported SSH command may end."
