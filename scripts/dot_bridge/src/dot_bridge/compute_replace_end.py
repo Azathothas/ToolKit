@@ -1,0 +1,204 @@
+# SPDX-License-Identifier: 0BSD
+"""Inspect the disks, commit the alias transfer, and retire only the verified original generation."""
+
+import math
+from contextlib import ExitStack, contextmanager
+from pathlib import PurePosixPath
+
+from . import compute_draft, compute_fleet_end, compute_job, compute_lifecycle, compute_replace_work as work
+from . import compute_session, compute_unsaved, compute_writers
+from .errors import BridgeError
+
+
+def refuse(reason, detail):
+    raise BridgeError(detail, code=reason)
+
+
+def eligible(member):
+    if member.get("group") or member.get("shares") or member.get("guest_node"):
+        refuse(
+            "replacement_access_in_use",
+            "This lease has a group door, share or enrolled tailnet name. Its access cannot be transferred atomically. Inspect it with dot_bridge compute status.",
+        )
+    if member.get("replaced") or member.get("restart"):
+        refuse(
+            "replacement_disk_changed",
+            "The lease has a changed disk or an unresolved restart. Inspect it with dot_bridge compute status.",
+        )
+
+
+def setup_digest(member):
+    requests = member.get("setup_requests", {})
+    if not requests:
+        return None
+    if len(requests) != 1 or any(req.get("result", {}).get("exit_code") != 0 for req in requests.values()):
+        refuse(
+            "setup_unverified",
+            "The original setup has no unique successful receipt. Inspect the setup job before replacing this lease.",
+        )
+    return next(iter(requests))
+
+
+def identity(row, handle, disk):
+    m = row.get("compute") or {}
+    if (
+        row.get("state") != "running"
+        or m.get("generation") != handle
+        or compute_job.disk_mark(m)[1] != disk
+        or not disk
+    ):
+        refuse(
+            "replacement_disk_changed",
+            "The recorded lease or disk changed. Inspect both leases with dot_bridge compute list.",
+        )
+    eligible(m)
+    return m
+
+
+def transfer(rows, item):
+    old, new = item["handle"], work.candidate(item)
+    slot = item["candidates"][item["winner"]]
+    source = identity(rows[old], old, item["disk"])
+    dest = identity(rows[new], new, slot["disk"])
+    if dest.get("replacement_receipt") == item["id"] and source.get("replacement_retire") == item["id"]:
+        return False
+    if (
+        compute_session.alias_of(source) != item["alias"]
+        or compute_session.alias_of(dest) != item["winner"]
+        or dest.get("fleet") != item["id"]
+        or dest.get("replacement_id") != item["id"]
+        or source.get("fleet")
+        or dest.get("fleet_ending")
+        or dest.get("assigned_to")
+        or dest.get("keep")
+        or setup_digest(source) != item.get("setup")
+    ):
+        refuse(
+            "conflict",
+            "The source or candidate changed ownership or setup. Inspect both leases with dot_bridge compute list.",
+        )
+    deadline = compute_lifecycle.allocation_time(rows[old]) + source["ttl_seconds"]
+    duration = math.floor(deadline - compute_lifecycle.allocation_time(rows[new]))
+    if duration < 1:
+        refuse(
+            "replacement_expired",
+            "The source renewal deadline precedes the candidate allocation. Inspect its lifetime with dot_bridge compute status.",
+        )
+    # Every write until this point was only to the journal. These two rows enter one atomic registry replacement.
+    for key in ("assigned_to", "quiet_until", "keep", "probe_urls", "download_url"):
+        if key in source:
+            dest[key] = source[key]
+            if key == "assigned_to":
+                source.pop(key)
+    source.update(alias=item["winner"], replacement_retire=item["id"])
+    dest.update(alias=item["alias"] or item["winner"], ttl_seconds=duration, replacement_receipt=item["id"])
+    if not item["alias"]:
+        source.pop("alias")
+    dest.pop("fleet")
+    return True
+
+
+def handover(manager, item):
+    handles = sorted([item["handle"], work.candidate(item)])
+    with ExitStack() as stack:
+        for handle in handles:
+            stack.enter_context(compute_draft.state(manager, handle))
+        with manager.lock:
+            rows = manager.records()
+            for handle in handles:
+                compute_draft.local(manager, handle, rows[handle])
+            if transfer(rows, item):
+                compute_session.guest_aliases(rows)
+                manager._save(rows)
+
+
+@contextmanager
+def exclusion(manager, item):
+    with ExitStack() as stack:
+        for worker in sorted([item["handle"], work.candidate(item)]):
+            stack.enter_context(compute_writers.activity(manager, worker, "inspection"))
+        yield
+
+
+def holdings(manager, row, files):
+    seen, why = compute_fleet_end.holdings(manager, row)
+    if why or seen is None or seen.get("missed"):
+        refuse(
+            "unsaved_unknown", "The holdings scan was incomplete. Inspect the source with dot_bridge compute unsaved."
+        )
+    jobs = [name for name, running in seen["jobs"] if running]
+    if jobs:
+        worker = row["compute"]["generation"]
+        raise BridgeError(
+            "These jobs still run: " + ", ".join(jobs) + f". Wait with dot_bridge compute job wait {worker} {jobs[0]}.",
+            code="job_runs",
+            details={"wait": ["job", "wait", worker, jobs[0]]},
+        )
+    extra = []
+    for path, _ in seen["files"]:
+        parts = PurePosixPath(path).parts
+        if len(parts) < 3 or parts[:2] != ("/", "workspace") or parts[2] not in files:
+            extra.append(path)
+    if extra or seen["large_files"] > len(seen["files"]) or seen["containers"] or seen["volumes"]:
+        refuse(
+            "unsaved_work",
+            "The source has holdings outside the verified copy. Inspect them with dot_bridge compute unsaved.",
+        )
+
+
+def inspect(manager, item):
+    old = item["handle"]
+    row = manager.record(old)
+    identity(row, old, item["disk"])
+    if setup_digest(row["compute"]) != item.get("setup"):
+        refuse("setup_unverified", "The source setup changed. Inspect the setup job before resuming.")
+    work.verify(manager, item)
+    holdings(manager, row, item["files"])
+    refused = compute_unsaved.guard(manager, old, verified_outputs=list(item["files"]))
+    if refused:
+        report, _ = refused
+        raise BridgeError(report["detail"], code=report["reason"])
+
+
+def saved_source(item):
+    # Only the portion needed by a later reap. Never store user commands, setup bytes or service credentials.
+    return {
+        "replacement": {key: item[key] for key in ("id", "handle", "disk", "winner", "candidates", "files", "setup")}
+    }
+
+
+def before_discard(manager, worker, row, item):
+    if worker != item["handle"] or row["compute"].get("replacement_retire") != item["id"]:
+        refuse("replacement_disk_changed", "The retired generation no longer matches its receipt.")
+    dest = manager.record(work.candidate(item)) or {}
+    if dest.get("state") != "running" or dest.get("compute", {}).get("replacement_receipt") != item["id"]:
+        refuse("replacement_disk_changed", "The candidate is no longer the recorded replacement.")
+    eligible(row["compute"])
+    if setup_digest(row["compute"]) != item.get("setup"):
+        refuse("setup_unverified", "The source setup changed during retirement.")
+    try:
+        found = compute_unsaved.look(manager, row, list(item["files"]))
+    except compute_unsaved.Undecided as exc:
+        raise BridgeError("The final source scan was inconclusive.", code="unsaved_unknown") from exc
+    if not found["complete"] or found["repositories"] or found["data"] or found.get("unfinished_jobs"):
+        refuse("unsaved_work", "The final scan found work outside the verified copy.")
+    holdings(manager, row, item["files"])
+    work.verify(manager, item)
+
+
+def retire(manager, item):
+    old = item["handle"]
+    row = manager.record(old)
+    if row is None:
+        return
+    if row["compute"].get("replacement_retire") != item["id"]:
+        refuse("conflict", "The source retirement receipt changed. Inspect both leases with dot_bridge compute list.")
+    with ExitStack() as stack:
+        if row["state"] == "running":
+            stack.enter_context(exclusion(manager, item))
+            inspect(manager, item)
+        report, code = compute_lifecycle.down(manager, old, lambda _: None, saved_source=saved_source(item))
+        if code:
+            raise BridgeError(
+                report.get("detail") or "Retirement is unconfirmed. Resume the replacement.", code=report["reason"]
+            )

@@ -433,7 +433,18 @@ def gone(manager, worker, row):
     return ended
 
 
-def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda text: None, seen=None, until_end=None):
+def guard(
+    manager,
+    lease,
+    *,
+    yes=False,
+    skip_copy=False,
+    ask=None,
+    say=lambda text: None,
+    seen=None,
+    until_end=None,
+    verified_outputs=(),
+):
     """Before a stop: None if it may go on, or the report and exit code of the refusal.
 
     `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse."""
@@ -486,6 +497,7 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
         return None
     say(f"Looking for unsaved work on {lease}, for at most {ANSWER_S} s. --yes skips this.")
     outputs = [] if skip_copy else member.get("outputs", ["outputs"])
+    outputs = [*outputs, *verified_outputs]
     try:
         if gone(manager, worker, row):
             say(f"{lease} is gone at the service, so there is nothing to look at.")

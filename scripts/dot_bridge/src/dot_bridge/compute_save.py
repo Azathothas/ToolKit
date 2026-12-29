@@ -966,6 +966,11 @@ def check_before_discard(manager, worker, row):
     path = None
     try:
         require(isinstance(source, dict), "Invalid saved source reference.")
+        if "replacement" in source:
+            from .compute_replace_end import before_discard
+
+            before_discard(manager, worker, row, source["replacement"])
+            return
         token, digest = source["token"], source["sha256"]
         require(re.fullmatch(r"[0-9a-f]{32}", token) and DIGEST.fullmatch(digest), "Invalid saved source reference.")
         path = "/tmp/dot-bridge-save-" + token + ".check/observed"
