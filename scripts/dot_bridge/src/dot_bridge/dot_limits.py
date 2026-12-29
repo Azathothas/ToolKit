@@ -1311,6 +1311,7 @@ class _Turnstile:
     def __init__(self):
         self.lock = threading.Lock()
         self.waiting = False
+        self.slow = False  # A thread makes the index, which takes long after its reading is done, too.
 
 
 _turnstiles = {}
@@ -1340,14 +1341,15 @@ def warn_after_turn(home, entry, quota_log=None):
         if turnstile.waiting:
             return  # The estimate that waits has not read yet: it counts this turn too.
         turnstile.waiting = True
-    if repeated and _much_unread(home):
+    if repeated and (turnstile.slow or _much_unread(home)):
+        turnstile.slow = True
         try:
             threading.Thread(
                 target=_warn_quietly, args=(home, turnstile, quota_log), name="quota-estimate", daemon=True
             ).start()
             return
         except RuntimeError:
-            pass  # No thread is left, or the process ends.
+            turnstile.slow = False  # No thread is left, or the process ends.
     _warn(home, turnstile, repeated, quota_log)
 
 
@@ -1356,6 +1358,8 @@ def _warn_quietly(home, turnstile, quota_log):
         _warn(home, turnstile, True, quota_log)
     except Exception:
         log.debug("Could not update Dot quota warnings", exc_info=True)
+    finally:
+        turnstile.slow = False
 
 
 def _warn(home, turnstile, repeated, quota_log):

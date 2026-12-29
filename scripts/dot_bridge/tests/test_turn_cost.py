@@ -164,6 +164,31 @@ def test_no_turn_waits_for_the_first_read_and_no_level_is_lost(ledger, parsed, m
     end(ledger, TURNS, quota_log=calls.append)
 
 
+def test_no_turn_waits_while_the_first_read_is_sorted(ledger, monkeypatch):
+    """All lines are read then, but the estimate still takes seconds."""
+    from dot_bridge import placement_history
+
+    monkeypatch.setattr(dot_limits, "BACKGROUND_BYTES", 2**20)
+    resolve, sorting, release, calls = placement_history.History.resolve, threading.Event(), threading.Event(), []
+
+    def held(self, *args):
+        sorting.set()
+        assert release.wait(20)
+        return resolve(self, *args)
+
+    monkeypatch.setattr(placement_history.History, "resolve", held)
+    end(ledger, 0, quota_log=calls.append)
+    assert sorting.wait(20) and not placement.unread_usage(ledger.codex_home)
+    turn = threading.Thread(target=end, args=(ledger, 1, 480_000_000), kwargs=dict(quota_log=calls.append))
+    turn.start()
+    turn.join(5)
+    waited = turn.is_alive()
+    release.set()
+    turn.join(20)
+    [t.join(20) for t in background()]
+    assert not waited and [row["estimated_threshold"] for row in calls] == [80, 95]
+
+
 def test_a_process_ends_without_waiting_and_the_next_one_warns(ledger, tmp_path):
     import os
     import subprocess
