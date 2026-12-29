@@ -553,4 +553,13 @@ class SettingsFile:
 
         self.check(original)
         mode = stat.S_IMODE(self.target.stat().st_mode) if original is not None else None
-        atomic_write_bytes(self.target, data, mode=mode, before_replace=lambda: self.check(original))
+        try:
+            atomic_write_bytes(self.target, data, mode=mode, before_replace=lambda: self.check(original))
+        except PermissionError as exc:
+            if in_use(exc):
+                raise
+            from .errors import ValidationError
+
+            raise ValidationError(
+                f"Permission denied writing {self.target}. Check write access to the file and its folder."
+            ) from exc

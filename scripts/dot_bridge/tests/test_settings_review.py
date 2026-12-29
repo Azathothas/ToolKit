@@ -63,3 +63,18 @@ def test_deep_settings_refusal(tmp_path, toml, depth):
         else:
             install_json(tmp_path)
     assert path.read_bytes() == raw
+
+
+def test_settings_denied_names_destination(tmp_path, monkeypatch):
+    from dot_bridge import fileio
+
+    path = tmp_path / "config.toml"
+    path.write_bytes(b"# original")
+
+    def denied(*args, **kwargs):
+        raise PermissionError(13, "Permission denied", "random.tmp")
+
+    monkeypatch.setattr(fileio.tempfile, "mkstemp", denied)
+    with pytest.raises(ValidationError, match=r"config.toml.*write access"):
+        fileio.SettingsFile(path).write(b"# changed", b"# original")
+    assert path.read_bytes() == b"# original"
