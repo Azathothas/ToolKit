@@ -83,6 +83,11 @@ def test_the_only_copy_of_the_workspace_is_never_ended(swapped, monkeypatch, los
     lines, only, copied, _ = finish.before_end(swapped.manager, "dev-old", said.append)
     assert only == bool(lost) and copied == ([] if lost else ["kept"])
     assert ("only on dev-old: kept" in "\n".join(said)) == bool(lost)
+    if lost in ("ended", "replaced"):  # The record tells it, before any look.
+        with pytest.raises(BridgeError, match="cannot be verified"):
+            swap.command(swapped.manager, "dev-old", yes=True, end_old=True)
+        assert OLD in swapped.rows
+        return
     report, code = swap.command(swapped.manager, "dev-old", yes=True, end_old=True)
     assert code == int(bool(lost)) and (OLD in swapped.rows) == bool(lost)
     if lost:
@@ -345,3 +350,38 @@ def test_failed_previous_scan_cannot_authorize_down(swapped, monkeypatch):
     monkeypatch.setattr(left, "look", lambda *a, **k: (_ for _ in ()).throw(OSError()))
     report, code = compute_calls.down(swapped.manager, "dev-old", swapped.order.append)
     assert code == 1 and OLD in swapped.rows and report["reason"] == "unsaved_unknown"
+
+
+@pytest.mark.parametrize("fault", ["hidden", "missing", "closing", "receipt", "restart", "ambiguous", "handle"])
+def test_only_a_matching_pair_can_retire(swapped, fault):
+    swapped.seen, swapped.files = CLEAN, {}
+    rows = swapped.rows
+    visible = None
+    if fault == "hidden":
+        visible = {OLD}
+    elif fault == "missing":
+        rows.pop(NEW)
+    elif fault == "closing":
+        rows[NEW]["state"] = "cleanup_pending"
+    elif fault == "receipt":
+        rows[NEW]["compute"]["replacement_receipt"] = "different"
+    elif fault == "restart":
+        rows[OLD]["compute"]["restart"] = {"pending": True}
+    elif fault == "ambiguous":
+        rows["env-" + "c" * 32] = dict(compute=dict(alias="dev-old"))
+    else:
+        rows[OLD]["compute"]["replacement_old"]["handle"] = NEW
+    with pytest.raises(BridgeError):
+        swap.command(swapped.manager, "dev-old", visible=visible, yes=True, end_old=True)
+    assert OLD in rows
+
+
+def test_second_swap_uses_the_direct_predecessor(swapped):
+    older = "env-" + "c" * 32
+    swapped.rows[older] = dict(compute=dict(alias="dev-old", replacement_old=dict(id="first", new=OLD)))
+    swapped.rows[OLD]["compute"].update(alias="dev-old-2", replacement_receipt="first")
+    swapped.rows[NEW]["compute"]["alias"] = "renamed"
+    swapped.seen, swapped.files = CLEAN, {}
+    report, code = swap.command(swapped.manager, "renamed", yes=True, end_old=True)
+    assert not code and report["machines"][0]["source_name"] == "dev-old-2"
+    assert set(swapped.rows) == {older, NEW}

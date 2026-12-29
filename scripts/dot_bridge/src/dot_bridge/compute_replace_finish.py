@@ -120,15 +120,19 @@ def previous(manager, target, visible=None):
     if visible is not None:
         rows = {handle: row for handle, row in rows.items() if handle in visible}
     name = target.removesuffix(compute_session.SUFFIX)
-    named = {compute_session.alias_of(row.get("compute")): handle for handle, row in rows.items()}
-    try:
-        worker = name if name in rows else named.get(name) or compute_session.guest_aliases(rows).get(name)
-    except BridgeError:
-        return None  # The replacement itself names a record that cannot be read.
+    matches = [h for h, row in rows.items() if name in compute_session.lease_names(row)]
+    if len(matches) > 1:
+        raise BridgeError("Ambiguous lease name. Check dot_bridge compute list.", code="conflict")
+    worker = name if name in rows else next(iter(matches), None)
     member = (rows.get(worker) or {}).get("compute") or {}
     if member.get("replacement_old"):
-        return member["replacement_old"].get("new"), worker
+        new = member["replacement_old"].get("new")
+        if visible is not None and new not in visible:
+            raise BridgeError("Replacement outside this session. Check dot_bridge compute list.", code="unknown_id")
+        return new, worker
     kept = [h for h, r in rows.items() if ((r.get("compute") or {}).get("replacement_old") or {}).get("new") == worker]
+    if worker and len(kept) > 1:
+        raise BridgeError("Ambiguous previous lease. Check dot_bridge compute list.", code="conflict")
     if worker and (kept or member.get("replacement_receipt")):
         return worker, next(iter(kept), None)
     return None
@@ -196,10 +200,29 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         return report(
             "complete", name=name, source=new, source_name=name, stage="complete", detail=text, reason=None
         ), 0
-    member = manager.record(old)["compute"]
+    original = manager.record(old) or {}
+    member = original.get("compute") or {}
+    note = member.get("replacement_old") or {}
+    dest = (row or {}).get("compute") or {}
+    if (
+        not note.get("id")
+        or note.get("handle") != old
+        or note.get("new") != new
+        or old == new
+        or member.get("generation") != old
+        or dest.get("generation") != new
+        or dest.get("replacement_receipt") != note["id"]
+        or row.get("state") != "running"
+        or original.get("state") not in ("running", "cleanup_pending")
+        or any(m.get("restart") or m.get("replaced") for m in (member, dest))
+    ):
+        raise BridgeError(
+            "The previous disk or its replacement cannot be verified. Check both leases with dot_bridge compute list.",
+            code="replacement_disk_changed",
+        )
     kept = compute_session.alias_of(member) or old
     fields = dict(name=name, source=old, source_name=kept, replacement=new)
-    begun = manager.record(old).get("state") != "running"  # An earlier end was interrupted. Only its rest is due.
+    begun = original.get("state") != "running"  # An earlier end was interrupted. Only its rest is due.
     if not begun and not replace.answers(manager, manager.record(old)):
         raise BridgeError(replace.silent(kept, member), code="replacement_unverified")
     buys = f"This buys 0 machines. It ends {kept}, the machine before the last replacement of {name}, and deletes its disk."
@@ -216,7 +239,6 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         extra = {"left_behind": public(seen)} if seen else {}
         return report("preview", **fields, **extra, stage="preview", detail=text, reason=reason), int(not dry_run)
     say(buys)
-    note = member["replacement_old"]
     extra = {}
     if begun:
         done, code = compute_lifecycle.down(manager, old, say)
