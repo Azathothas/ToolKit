@@ -112,16 +112,23 @@ def ranked(paths, home):
 def stopped(home):
     """(names, complete) of containers that do not run. What was written in them is on this disk only."""
     found, complete = [], True
-    states = [word for state in ("exited", "created", "dead", "paused") for word in ("--filter", "status=" + state)]
-    for tool in ("docker", "podman"):
-        # A program that nobody used has nothing, and asking podman would make its folder.
-        if not shutil.which(tool) or tool == "podman" and not (home / ".local/share/containers/storage").is_dir():
+    # Root and the login user have independent Podman stores. Query only existing stores.
+    stores = [("docker", None)]
+    if (home / ".local/share/containers/storage").is_dir():
+        stores.append(("podman", os.environ.get("SUDO_UID")))
+    if os.getuid() == 0 and Path("/var/lib/containers/storage").is_dir():
+        stores.append(("podman", None))
+    for tool, user in stores:
+        if not shutil.which(tool):
+            if tool == "podman" or any(Path("/var/lib/docker/containers").glob("*")):
+                complete = False
             continue
-        user = os.environ.get("SUDO_UID") if tool == "podman" else None
+        states = ("exited", "created", "paused", "dead" if tool == "docker" else "stopped")
+        filters = [word for state in states for word in ("--filter", "status=" + state)]
         argv = ["sudo", "-n", "-H", "-u", "#" + user, "--", tool] if user else [tool]
         try:
             done = subprocess.run(
-                [*argv, "ps", "-a", *states, "--format", "{{.Names}} ({{.Image}})"],
+                [*argv, "ps", "-a", *filters, "--format", "{{.Names}} ({{.Image}})"],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -131,8 +138,6 @@ def stopped(home):
             found += [line for line in done.stdout.splitlines() if line]
             used = tool == "podman" or any(Path("/var/lib/docker/containers").glob("*"))
             complete = complete and (done.returncode == 0 or not used)
-        except PermissionError:
-            pass  # Without sudo this user cannot look there, and so cannot have used it.
         except (OSError, subprocess.SubprocessError):
             complete = False
     return found[:50], complete

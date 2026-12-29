@@ -85,3 +85,23 @@ def test_plain_lease_cannot_declare_its_unreadable_folder_empty(tmp_path, monkey
 
     monkeypatch.setattr(os, "walk", denied)
     assert files.changed({tmp_path: ((), 0)}, 0, float("inf")) == ([], False)
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_root_container_store_is_checked_even_without_user_store(monkeypatch, installed):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from dot_bridge import replace_left as files
+
+    monkeypatch.setattr(files.shutil, "which", lambda tool: tool if installed and tool == "podman" else None)
+    monkeypatch.setattr(Path, "is_dir", lambda path: path.as_posix() == "/var/lib/containers/storage")
+    monkeypatch.setattr(files.os, "getuid", lambda: 0, raising=False)
+    monkeypatch.setenv("SUDO_UID", "1000")
+
+    def listing(argv, **kw):
+        assert argv[0] == "podman"
+        return SimpleNamespace(returncode=0, stdout="box (image)\n")
+
+    monkeypatch.setattr(files.subprocess, "run", listing)
+    names, complete = files.stopped(Path("/place"))
+    assert (names, complete) == ((["box (image)"], True) if installed else ([], False))
