@@ -27,12 +27,20 @@ OUTCOMES = {
 
 def snapshot(manager, target, visible=None):
     rows = manager.records()
-    named = compute_session.resolve_handle(manager, target) if target != "--unfit" else None
-    if named and visible is not None and named not in visible:
-        raise BridgeError("Unknown compute lease in this session.", code="unknown_id")
+    if visible is not None:
+        rows = {h: r for h, r in rows.items() if h in visible}
+    named = None
+    if target != "--unfit":
+        if visible is None:
+            named = compute_session.resolve_handle(manager, target)
+        else:
+            name = target.removesuffix(compute_session.SUFFIX)
+            named = name if name in rows else compute_session.guest_aliases(rows).get(name)
+            if not named:
+                raise BridgeError("Unknown compute lease in this session.", code="unknown_id")
     sources = []
     for handle, row in rows.items():
-        if visible is not None and handle not in visible or named and handle != named:
+        if named and handle != named:
             continue
         member = row.get("compute") or {}
         if row.get("state") != "running" or not member or other_build(row) or member.get("fleet"):

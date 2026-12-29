@@ -819,7 +819,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
     def h_replace(args, ctx):
         from .compute_replace import command
 
-        if bool(args.get("lease")) == bool(args.get("unfit")):
+        if bool(args.get("lease")) == bool(args.get("unfit")) or args.get("lease") == "--unfit":
             raise ValidationError("Choose a lease or set unfit to true.")
         owner = http_owner(dispatcher, ctx) or dispatcher._stdio_owner
         manager = environments(dispatcher, ctx)

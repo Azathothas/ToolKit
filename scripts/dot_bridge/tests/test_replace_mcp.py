@@ -31,3 +31,32 @@ def test_mcp_calls_same_command(tmp_path, monkeypatch):
         assert failed and len(received) == 1
     finally:
         d.close()
+
+
+def test_lease_string_cannot_select_an_unfit_batch(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace
+
+    calls = []
+    monkeypatch.setattr(compute_replace, "command", lambda *a, **kw: (calls.append(a) or {"machines": []}, 0))
+    d = server(tmp_path)
+    try:
+        report, failed = call(d, "compute_replace", lease="--unfit")
+        assert failed and not calls
+    finally:
+        d.close()
+
+
+def test_hidden_and_absent_names_have_the_same_scoped_refusal():
+    import pytest
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace
+    from dot_bridge.errors import BridgeError
+
+    rows = {"env-" + "f" * 32: {"compute": {"alias": "private"}, "state": "running"}}
+    manager = SimpleNamespace(records=lambda: rows)
+    failures = []
+    for name in ("private", "absent"):
+        with pytest.raises(BridgeError) as exc:
+            compute_replace.snapshot(manager, name, set())
+        failures.append((exc.value.code, str(exc.value)))
+    assert failures[0] == failures[1]
