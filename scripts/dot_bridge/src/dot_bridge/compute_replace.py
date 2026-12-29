@@ -549,14 +549,12 @@ def command(
                     if result["source_retained"]
                     else "The replacement holds the name and the source lease ended."
                 )
-                machines.append(
-                    dict(
-                        result,
-                        state="kept" if outcome else "replaced",
-                        reason=outcome,
-                        detail=item.get("detail") or OUTCOMES.get(outcome, success),
+                detail = item.get("detail") or OUTCOMES.get(outcome, success)
+                if lost := [c["handle"] for c in result["candidates"] if c.get("unconfirmed") and c.get("handle")]:
+                    detail += (
+                        f" No record confirms the end of {', '.join(lost)}. Look for it in dot_bridge compute list."
                     )
-                )
+                machines.append(dict(result, state="kept" if outcome else "replaced", reason=outcome, detail=detail))
             data["finished"] = all(s["stage"] == "complete" for s in data["sources"])
             plan.save(data)
     except Timeout as exc:

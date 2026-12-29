@@ -355,8 +355,13 @@ def settle_spare(manager, item, handle, slot):
         else:
             receipt = manager.released_status(handle) or {}
             if receipt.get("replacement_id") != item["id"] or receipt.get("status") != "released":
-                raise BridgeError(
-                    f"The spare {handle} has no matching release receipt. Check dot_bridge compute list before resuming.",
-                    code="cleanup_pending",
-                )
+                if manager.record(handle) is not None:
+                    raise BridgeError(
+                        f"The spare {handle} has no matching release receipt. Check dot_bridge compute list before resuming.",
+                        code="cleanup_pending",
+                    )
+                # Another program ended it, for example an older lease timer, which leaves no such receipt. None will
+                # ever come. Waiting for it would keep this and every other replacement of the profile shut for good.
+                slot["unconfirmed"] = True
+                return
             slot["ended"] = True

@@ -83,17 +83,24 @@ def test_confirmation_in_both_interfaces(tmp_path, monkeypatch):
     "receipt", [None, {"replacement_id": "other", "status": "released"}, {"replacement_id": "op", "status": "released"}]
 )
 def test_spare_release_needs_matching_receipt(receipt):
-    from dot_bridge.errors import BridgeError
-
+    """Seen live: the timer of an older version ended the spares and left no receipt. The command then waited for one
+    for ever, and no other lease of the profile could be replaced. The person is told instead."""
     manager = SimpleNamespace(record=lambda _: None, released_status=lambda _: receipt)
     item = dict(id="op", candidates={"unused": {"handle": "missing"}})
-    if receipt and receipt["replacement_id"] == "op":
-        swap.candidates.spares(manager, item, lambda: None)
-        assert item["candidates"]["unused"]["ended"]
-    else:
-        with pytest.raises(BridgeError, match="release"):
-            swap.candidates.spares(manager, item, lambda: None)
-        assert not item["candidates"]["unused"].get("ended")
+    swap.candidates.spares(manager, item, lambda: None)
+    confirmed = bool(receipt and receipt["replacement_id"] == "op")
+    assert bool(item["candidates"]["unused"].get("ended")) == confirmed
+    assert bool(item["candidates"]["unused"].get("unconfirmed")) != confirmed
+
+
+def test_a_spare_still_on_record_is_never_given_up(monkeypatch):
+    from dot_bridge.errors import BridgeError
+
+    row = dict(state="cleanup_pending", compute=dict(fleet="op", replacement_id="op"))
+    manager = SimpleNamespace(record=lambda _: row, released_status=lambda _: None)
+    monkeypatch.setattr(swap.candidates.compute_fleet, "end_one", lambda *a: None)
+    with pytest.raises(BridgeError, match="release"):
+        swap.candidates.spares(manager, dict(id="op", candidates={"unused": {"handle": "there"}}), lambda: None)
 
 
 def test_one_unsettled_spare_does_not_strand_the_rest(monkeypatch):
