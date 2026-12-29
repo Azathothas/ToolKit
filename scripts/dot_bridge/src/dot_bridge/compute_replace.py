@@ -202,6 +202,8 @@ WARNING = (
     "Links, sockets, special permissions or unreadable files can block the copy. Sparse files may expand. "
     "Stop services, scheduled writes and tmux jobs, save editor buffers and prevent new logins through retirement. "
     "Unmanaged work and late writes can be lost. "
+    "The new machine has a different SSH host key. Personal known_hosts files stay unchanged. "
+    "Clients with saved keys may refuse access. Verify the new key independently before updating them. "
     "After review repeat with --yes (yes=true in the tool) to authorize purchase and deletion."
 )
 
@@ -268,6 +270,9 @@ def preview(manager, sources, *, confirmation=False):
             if stage:
                 lines.append(f"The journal resumes at {stage}.")
         if "tailnet" in seconds:
+            lines.append(
+                "The name is released between renames, so another device could claim it. Avoid using it until ownership is confirmed."
+            )
             lines.append(f"Each tailnet rename waits up to {tailnet.NAME_WAIT_S} seconds for propagation checks.")
         if "group" in seconds:
             lines.append(f"Peer confirmation is checked for up to {end.GROUP_WAIT_S} seconds per command.")

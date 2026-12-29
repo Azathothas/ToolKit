@@ -419,3 +419,11 @@ def test_unfit_retry_skips_unchanged_sibling_of_capacity_refusal(tmp_path, monke
     report, code = swap.command(manager, "--unfit", yes=True)
     assert spent == ["busy"]
     assert [m["reason"] for m in report["machines"]] == ["no_better_machine", "no_capacity"]
+
+
+def test_preview_warns_of_name_gap_and_saved_host_keys():
+    member = dict(guest_node={"hostname": "work"})
+    manager = SimpleNamespace(record=lambda _: {"compute": member})
+    report, _ = swap.preview(manager, [dict(handle="old", alias="work", tailnet={"name": "work"})])
+    warning = swap.display(report)
+    assert "another device" in warning and "known_hosts" in warning and "host key" in warning
