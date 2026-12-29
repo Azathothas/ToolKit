@@ -47,9 +47,9 @@ class Rig:
         rig = self
 
         class Api(FakeApi):
-            def tagged_devices(self, tag):
+            def list_devices(self):
                 self.devices = rig.inventory()
-                return super().tagged_devices(tag)
+                return super().list_devices()
 
             def mint_key(self, tag, *, expiry_s, description, persistent):
                 assert persistent

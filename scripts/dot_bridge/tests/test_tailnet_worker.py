@@ -69,6 +69,9 @@ class FakeApi:
     def device_status(self, node_id):
         return 200 if node_id in self.devices else 404
 
+    def list_devices(self):
+        return list(self.devices.values())
+
     def tagged_devices(self, tag):
         return [d for d in self.devices.values() if tag in d["tags"]]
 

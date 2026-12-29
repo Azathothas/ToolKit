@@ -38,7 +38,7 @@ def binding(member):
 
 
 def observed(service, node):
-    devices = service.require_api().tagged_devices(node["tag"])
+    devices = service.require_api().list_devices()
     ours = [d for d in devices if tw._device_id(d) == node["device"]]
     if len(ours) != 1 or ours[0].get("tags") != [node["tag"]]:
         pending("The tailnet cannot confirm the recorded device ID and access tag.")

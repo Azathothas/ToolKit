@@ -71,3 +71,13 @@ def test_propagation_wait_only_rechecks_the_observation(monkeypatch):
 
     monkeypatch.setattr(cut.time, "sleep", propagate)
     cut.await_name(SimpleNamespace(require_api=lambda: api, pc=pc), node, "work")
+
+
+def test_another_tag_cannot_hide_a_competing_name():
+    api, pc = FakeApi(), FakePc()
+    for device, tag in (("ours", TAG), ("foreign", "tag:other")):
+        api.devices[device] = dict(nodeId=device, hostname="shared", name="shared.example.ts.net", tags=[tag])
+    pc.peers["ours"] = dict(ID="ours", DNSName="shared.example.ts.net.", Tags=[TAG], Online=True)
+    node = dict(device="ours", tag=TAG, suffix="example.ts.net")
+    with pytest.raises(BridgeError):
+        cut.confirm(SimpleNamespace(require_api=lambda: api, pc=pc), node, "shared")

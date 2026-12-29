@@ -579,7 +579,7 @@ class TailscaleApi:
     def device_status(self, node_id: str) -> int:
         return self._request("GET", "/device/" + urllib.parse.quote(node_id), "/device/{id}")[0]
 
-    def tagged_devices(self, tag: str) -> list[dict[str, Any]]:
+    def list_devices(self) -> list[dict[str, Any]]:
         status, data = self._request("GET", "/tailnet/-/devices?fields=all", "/tailnet/-/devices")
         if status != 200:
             raise self._failure(
@@ -596,7 +596,10 @@ class TailscaleApi:
             )
         ):
             raise self._failure("api_devices", "Tailscale returned an invalid device list.")
-        return [d for d in rows if tag in (d.get("tags") or [])]
+        return rows
+
+    def tagged_devices(self, tag: str) -> list[dict[str, Any]]:
+        return [d for d in self.list_devices() if tag in (d.get("tags") or [])]
 
     def setup(self, tag: str, *, yes: bool = False) -> dict[str, Any]:
         """Check policy access and tag definition without minting any keys."""
