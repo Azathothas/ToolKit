@@ -8005,16 +8005,19 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    ```powershell
    dot_bridge compute up dev-2
-   dot_bridge compute ssh dev -- tar -C /workspace --exclude=./.dot-bridge-lease --exclude=./.dot-bridge-setup --exclude=./.dot-bridge-setup.json --exclude=./compute-guest-in -cf /tmp/work.tar .
-   dot_bridge compute copy dev.dbr:/tmp/work.tar dev-2.dbr:/tmp/work.tar
-   dot_bridge compute ssh dev-2 -- tar -C /workspace --no-overwrite-dir -xf /tmp/work.tar
+   dot_bridge compute ssh dev -- tar -C /workspace --exclude=./.dot-bridge-lease --exclude=./.dot-bridge-setup --exclude=./.dot-bridge-setup.json --exclude=./compute-guest-in -cf /tmp/dot-bridge-move-dev.tar .
+   dot_bridge compute copy dev.dbr:/tmp/dot-bridge-move-dev.tar dev-2.dbr:/tmp/dot-bridge-move-dev.tar
+   dot_bridge compute ssh dev-2 -- tar -C /workspace --no-overwrite-dir -xf /tmp/dot-bridge-move-dev.tar
    dot_bridge compute ssh dev-2 -- ls -la /workspace
    dot_bridge compute down dev
    ```
 
    Stop what writes there first. The four entries that tar leaves out belong to the first machine.
-   A tar file keeps links and executable bits. The pack step names each file that it could not read, for example those
-   of a database in a container. Your home folder, installed packages and containers stay behind.
+   The tar file needs as much free room as the workspace. It keeps links and executable bits.
+
+   Go on after the pack step only when tar has reported no error, or when you do not need what it named.
+   It cannot read some files of containers, for example those of a database.
+   Your home folder, installed packages and containers stay behind.
    Look at the copy before the last command.
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.

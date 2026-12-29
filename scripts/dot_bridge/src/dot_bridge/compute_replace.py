@@ -697,7 +697,7 @@ def command(
     end_old=False,
     say=lambda text: None,
 ):
-    compute_replace_gate.refuse(target)
+    compute_replace_gate.refuse()
     if not target:
         raise ValidationError("Choose a lease name or --unfit.")
     if inputs and (not trial or any("/" in name for name in inputs)):

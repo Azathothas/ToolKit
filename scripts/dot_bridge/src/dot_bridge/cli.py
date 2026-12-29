@@ -175,7 +175,7 @@ def server_cause(issue: dict, message: str) -> str:
     return message if argument == "arguments" else f"{argument} {expected}"
 
 
-def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.ArgumentParser:
+def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False) -> argparse.ArgumentParser:
     from . import compute_replace_gate
     from .new_names import command_hint, current_words
 
@@ -205,7 +205,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 return super()._check_value(action, value)
             except argparse.ArgumentError:
                 if (self.prog, value) == ("dot_bridge compute", "replace"):
-                    compute_replace_gate.refuse_words(self._tokens)
+                    compute_replace_gate.refuse_line(parser._tokens, _build_parser(json_errors=True, closed_too=True))
                 if isinstance(action, argparse._SubParsersAction):
                     for token in self._tokens:
                         if token in (value, "--"):
@@ -835,7 +835,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this "
         "profile until compute autostart enable.",
     )
-    if compute_replace_gate.OFFERED:
+    if compute_replace_gate.OFFERED or closed_too:
         replace = compute_actions.add_parser(
             "replace",
             parents=[sub_globals],

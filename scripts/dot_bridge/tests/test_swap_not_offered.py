@@ -3,7 +3,6 @@
 
 import json
 import os
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -40,13 +39,17 @@ def untouched(tmp_path, monkeypatch):
     assert sorted(tmp_path.rglob("*")) == before
 
 
+def printed(name=None, profile=()):
+    return [compute_copy.command_text(words) for _, words in gate.steps(name, profile)]
+
+
 @pytest.mark.parametrize("words", FORMS, ids=" ".join)
 @pytest.mark.parametrize("as_json", [False, True])
 def test_every_form_is_refused_before_anything_is_read(untouched, capsys, words, as_json):
     argv = ["compute", "replace", *words] if not as_json else ["--json", "compute", "replace", *words]
     assert cli.main(argv) == 2
     out, err = capsys.readouterr()
-    commands = [command for _, command in gate.steps("dev" if "dev" in words else None)]
+    commands = printed("dev" if "dev" in words else None)
     if as_json:
         report = json.loads(out)
         assert report["code"] == gate.CODE == "not_in_this_version" and report["steps"] == commands
@@ -57,6 +60,7 @@ def test_every_form_is_refused_before_anything_is_read(untouched, capsys, words,
     # A person, or a program, takes each command as it stands: whole, on a line of its own, with the name filled in.
     assert [line for line in text.splitlines() if line.startswith("dot_bridge compute")] == commands
     assert "not in this version" in text and ("NAME" in text) == ("dev" not in words)
+    assert "only when tar has reported no error" in text and "as much free room as the workspace" in text
 
 
 @pytest.mark.parametrize("shell", [{}, {"MSYSTEM": "MINGW64"}], ids=["any shell", "Git Bash"])
@@ -66,23 +70,45 @@ def test_a_real_process_refuses_without_a_traceback(tmp_path, shell):
     argv = [sys.executable, "-m", "dot_bridge", "--codex-home", str(home), "compute", "replace", "dev", "--yes"]
     done = subprocess.run(argv, env={**os.environ, **shell}, capture_output=True, text=True, timeout=60)
     assert done.returncode == 2 and not done.stdout and "Traceback" not in done.stderr and not home.exists()
-    assert done.stderr.splitlines()[-1] == "dot_bridge compute down dev"
+    assert done.stderr.splitlines()[-1] == printed("dev", ["--codex-home", str(home)])[-1]
 
 
 @pytest.mark.parametrize(
-    "words, name",
+    "before, after, name, profile",
     [
-        (["--trial", "check.sh", "--input", "data", "box"], "box"),
-        (["box.dbr", "--yes"], "box"),
-        (["env-" + "a" * 32], "env-" + "a" * 32),
-        (["$(id)"], "NAME"),
-        (["--yes", "--trial"], "NAME"),
+        ([], ["--profile", "work", "dev"], "dev", ["--profile", "work"]),
+        (["--profile", "work"], ["dev", "--yes"], "dev", ["--profile", "work"]),
+        ([], ["--profile=work", "dev"], "dev", ["--profile", "work"]),
+        ([], ["--log-level", "debug", "my-dev"], "my-dev", []),
+        ([], ["--address-family", "4", "--trial", "check.sh", "--input", "data", "box.dbr"], "box", []),
+        (["--codex-home", "/homes/a b"], ["dev"], "dev", ["--codex-home", "/homes/a b"]),
+        (
+            [],
+            ["--config", "mine.json", "--profile", "work", "dev"],
+            "dev",
+            ["--config", "mine.json", "--profile", "work"],
+        ),
+        ([], ["env-" + "a" * 32], "env-" + "a" * 32, []),
+        # No name is certain in these. The profile still is.
+        ([], ["--unfit", "--profile", "work"], "NAME", ["--profile", "work"]),
+        ([], ["--profile", "work"], "NAME", ["--profile", "work"]),
+        ([], ["--input", "dev"], "NAME", []),
+        ([], ["dev", "other"], "NAME", []),
+        ([], ["--no-such-option", "work", "dev"], "NAME", []),
+        ([], ["$(id)"], "NAME", []),
     ],
 )
-def test_the_name_comes_from_the_command_line_and_nothing_else_does(words, name):
-    with pytest.raises(gate.NotOffered) as caught:
-        gate.refuse_words(["replace", *words])
-    assert caught.value.details["steps"][-1] == f"dot_bridge compute down {name}"
+def test_the_real_parser_says_which_word_is_the_name(untouched, capsys, before, after, name, profile):
+    """Seen by a reader: with --profile work dev the last step was compute down work."""
+    assert cli.main(["--json", *before, "compute", "replace", *after]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["steps"] == printed(name, profile)
+    parser = cli._build_parser()
+    for command in gate.steps(name, profile):
+        args = parser.parse_args(command[1][1:])  # Each command goes to the profile of the refused one.
+        for option, dest in (("--profile", "profile"), ("--codex-home", "codex_home"), ("--config", "cg_config")):
+            assert getattr(args, dest) == (profile[profile.index(option) + 1] if option in profile else None)
+    assert parser.parse_args(gate.steps(name, profile)[-1][1][1:]).handle == name
 
 
 @pytest.mark.parametrize("options", [{}, {"dry_run": True}, {"yes": True}, {"yes": True, "end_old": True}])
@@ -128,11 +154,11 @@ def test_an_unfit_machine_is_named_with_the_way_by_hand():
     guide = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf8")
     assert "The guide has every command under Move your work to another machine." in text
     assert "**Move your work to another machine**" in guide
-    assert all(command.replace("NEW", "dev-2") in guide for _, command in gate.steps("dev"))
+    assert all(" ".join(words) in guide for words in commands())
 
 
 def commands():
-    return [shlex.split(command.replace("NEW", "dev-2")) for _, command in gate.steps("dev")]
+    return [[word.replace("NEW", "dev-2") for word in words] for _, words in gate.steps("dev")]
 
 
 def test_the_steps_are_commands_of_today():
@@ -170,7 +196,7 @@ def test_the_steps_carry_links_and_programs_and_leave_the_mark_of_the_new_disk(t
     old.chmod(0o755)
     new.chmod(0o700)
     for words, root in ((commands()[1], old), (commands()[3], new)):
-        argv = [w.replace("/tmp/work.tar", str(file)) for w in words[words.index("--") + 1 :]]
+        argv = [w.replace("/tmp/dot-bridge-move-dev.tar", str(file)) for w in words[words.index("--") + 1 :]]
         subprocess.run([str(root) if w == "/workspace" else w for w in argv], check=True)
     assert os.readlink(new / "app/link") == "run.sh" and (new / "app/run.sh").stat().st_mode & 0o777 == 0o755
     assert (new / ".env").read_text() == "hidden" and new.stat().st_mode & 0o777 == 0o700

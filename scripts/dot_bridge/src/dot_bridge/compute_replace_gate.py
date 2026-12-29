@@ -11,57 +11,79 @@ from .errors import ValidationError
 
 OFFERED = False
 CODE = "not_in_this_version"
-# compute copy takes no links and drops executable bits, so the work goes as one tar file. What it leaves out belongs to
-# the old machine (save_rules.RUNTIME_WORK): with its disk mark the new one would count as another machine.
-STEPS = (
-    ("Start another machine, with the options of the first one", "dot_bridge compute up NEW"),
-    (
-        "Stop what writes in /workspace, then pack it",
-        "dot_bridge compute ssh NAME -- tar -C /workspace --exclude=./.dot-bridge-lease --exclude=./.dot-bridge-setup "
-        "--exclude=./.dot-bridge-setup.json --exclude=./compute-guest-in -cf /tmp/work.tar .",
-    ),
-    ("Copy the file", "dot_bridge compute copy NAME.dbr:/tmp/work.tar NEW.dbr:/tmp/work.tar"),
-    ("Unpack it", "dot_bridge compute ssh NEW -- tar -C /workspace --no-overwrite-dir -xf /tmp/work.tar"),
-    (
-        "Look at the copy",
-        "dot_bridge compute ssh NEW -- ls -la /workspace",
-    ),
-    (
-        "Files that step 2 could not read, for example those of a database in a container, are missing there: it named "
-        "them. Your home folder, installed packages and containers stay on the old machine too. End it when you have all",
-        "dot_bridge compute down NAME",
-    ),
-)
-VALUES = ("--trial", "--input", "--expect")  # Options of the command with a value of their own.
+PROFILE = (("cg_config", "--config"), ("profile", "--profile"), ("codex_home", "--codex-home"))
 
 
-def steps(name=None):
-    """[(what it does, the whole command)]. NEW is the only word to choose. Without a name NAME stands for it too."""
+def steps(name=None, profile=()):
+    """[(what it does, the words of the whole command)]. NEW is a word to choose, and so is NAME when no name is certain.
+    `profile`: the options that chose the profile. In another profile the same name can be another machine.
+
+    compute copy takes no links and drops executable bits, so the work goes as one tar file. What tar leaves out belongs
+    to the old machine (save_rules.RUNTIME_WORK): with its disk mark the new one would count as another machine."""
     name = (name or "").removesuffix(".dbr")
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", name):
         name = "NAME"
-    return [(text, command.replace("NAME", name)) for text, command in STEPS]
+    file = f"/tmp/dot-bridge-move-{name}.tar"
+    own = [f"--exclude=./{n}" for n in (".dot-bridge-lease", ".dot-bridge-setup", ".dot-bridge-setup.json")]
+
+    def compute(verb, *words):
+        return ["dot_bridge", "compute", verb, *profile, *words]
+
+    return [
+        ("Start another machine, with the options of the first one", compute("up", "NEW")),
+        (
+            "Stop what writes in /workspace, then pack it. The file needs as much free room as the workspace",
+            compute(
+                "ssh", name, "--", "tar", "-C", "/workspace", *own, "--exclude=./compute-guest-in", "-cf", file, "."
+            ),
+        ),
+        (
+            "Go on only when tar has reported no error, or when you do not need what it named. Copy the file",
+            compute("copy", f"{name}.dbr:{file}", f"NEW.dbr:{file}"),
+        ),
+        ("Unpack it", compute("ssh", "NEW", "--", "tar", "-C", "/workspace", "--no-overwrite-dir", "-xf", file)),
+        ("Look at the copy", compute("ssh", "NEW", "--", "ls", "-la", "/workspace")),
+        (
+            "Your home folder, installed packages and containers stay on the old machine. End it when you have all",
+            compute("down", name),
+        ),
+    ]
 
 
 class NotOffered(ValidationError):
-    def __init__(self, name=None):
-        rows = steps(name)
+    def __init__(self, name=None, profile=()):
+        from .compute_copy import command_text
+
+        rows = [(text, command_text(words)) for text, words in steps(name, profile)]
         way = "\n".join(f"{n}. {text}:\n{command}" for n, (text, command) in enumerate(rows, 1))
+        choose = "a name of your choice in place of NEW"
+        if rows[-1][1].endswith(" NAME"):
+            choose += " and the name of the old machine in place of NAME"
         super().__init__(
             "compute replace is not in this version. It comes with a later one. Nothing was read or changed.\n"
-            f"To move to another machine by hand, put a name of your choice in place of NEW:\n{way}",
+            f"To move to another machine by hand, put {choose}:\n{way}",
             code=CODE,
             details={"steps": [command for _, command in rows]},
         )
 
 
-def refuse(name=None):
+def refuse():
+    """For a caller without a command line. It gets no name, because it may mean another profile."""
     if not OFFERED:
-        raise NotOffered(name)
+        raise NotOffered()
 
 
-def refuse_words(words):
-    """The same for a command line that was not read further: `words` begin after `compute`."""
-    rest = iter(words[words.index("replace") + 1 :])
-    names = [w for w in rest if not (w in VALUES and next(rest, None)) and not w.startswith("-")]
-    refuse(names[0] if names else None)
+def refuse_line(words, parser):
+    """`words`: the whole command line. `parser`: one that knows the command, so it alone says which word is the name."""
+    import contextlib
+    import io
+
+    for tried in (words, [*words, "NAME"]):  # A line without a name is refused by it, and still has a profile.
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                args = parser.parse_args(tried)
+        except (SystemExit, ValidationError):
+            continue
+        chosen = [w for dest, option in PROFILE if (value := getattr(args, dest, None)) for w in (option, str(value))]
+        raise NotOffered(args.handle, chosen)
+    raise NotOffered()
