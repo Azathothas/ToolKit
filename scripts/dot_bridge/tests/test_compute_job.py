@@ -2,6 +2,7 @@
 """Long jobs on a leased machine. The first part runs the real program of the machine, the second the side of the PC."""
 
 import base64
+import io
 import json
 import os
 import signal
@@ -422,7 +423,7 @@ def test_job_connection_failure_says_to_check_before_restarting(lease):
         ({"exit_code": 1, "stdout": "[]"}, "job_failed"),
     ):
         lease.answers = [{"raw": raw}]
-        with pytest.raises(BridgeError, match="compute job list dev") as error:
+        with pytest.raises(BridgeError, match="compute status dev") as error:
             lease.job("list", "dev")
         assert error.value.code == reason
 
@@ -444,6 +445,11 @@ def test_a_machine_that_stays_away_ends_the_wait_and_says_how_to_go_on(lease):
     with pytest.raises(BridgeError, match="compute job wait dev build") as error:
         lease.job("wait", "dev", "build")
     assert error.value.code == "connection_lost"
+    from dot_bridge.compute_admission import prefix
+    from dot_bridge.owned_compute import _display_command
+
+    argv = [*prefix(lease.manager), "job", "wait", "dev", "build"]
+    assert _display_command(argv)["action"] in str(error.value)
 
 
 def test_a_time_limit_ends_the_wait_and_not_the_job(lease, capsys):
@@ -1358,3 +1364,110 @@ def test_uploaded_setup_script_is_owner_only(tmp_path, monkeypatch):
         os.umask(previous)
     assert destination.read_bytes() == script
     assert destination.stat().st_mode & 0o777 == 0o600
+
+
+def printed(argv):
+    """A command as this PC shows it: on Windows one line for all shells there."""
+    from dot_bridge.msys_paths import windows_line
+    from dot_bridge.owned_compute import _display_command
+
+    return windows_line(["dot_bridge", *argv[1:]]) if os.name == "nt" else _display_command(argv)["action"]
+
+
+@pytest.mark.parametrize("home", ["C:/Users/A Person/x", "C:/it's here"])
+def test_job_followup_on_windows_is_one_line_for_every_shell(lease, monkeypatch, home):
+    monkeypatch.setattr(compute_job, "os", SimpleNamespace(name="nt"))
+    launcher = "C:/Program Files/dot_bridge.exe"
+    monkeypatch.setattr(
+        "dot_bridge.compute_admission.prefix", lambda manager: [launcher, "--codex-home", home, "compute"]
+    )
+    lease.answers = [dict(JOB, state="running")]
+    monkeypatch.setattr(sys, "stdout", shown := io.StringIO())
+    lease.job("start", "dev", "--", "make")
+    assert f'dot_bridge --codex-home "{home}" compute job wait dev build\n' in shown.getvalue()
+    assert "&" not in shown.getvalue() and launcher not in shown.getvalue()
+
+
+@pytest.mark.parametrize("source", ["start", "timeout", "setup"])
+def test_job_followup_keeps_selected_home(lease, capsys, monkeypatch, source):
+    from dot_bridge.compute_admission import prefix
+
+    if source == "start":
+        lease.answers = [dict(JOB, state="running")]
+        lease.job("start", "dev", "--", "make")
+        text = capsys.readouterr().out
+        actions = ["log", "wait"]
+    elif source == "timeout":
+        monkeypatch.setattr(compute_job, "follow", lambda *a, **k: (None, 75))
+        result, code = lease.job("wait", "dev", "build", "--timeout", "1m", as_json=True)
+        assert code == 75
+        text = result["detail"]
+        actions = ["wait"]
+    else:
+        monkeypatch.setattr(compute_calls, "push", lambda *args: ({"sha256": "ok"}, 0))
+        monkeypatch.setattr(compute_job, "follow", lambda *a, **k: (None, 75))
+        lease.answers = [dict(JOB, name="setup", state="running")]
+        text = compute_job.setup(lease.manager, "dev", "setup.sh", b"true")["detail"]
+        actions = ["wait"]
+    for verb in actions:
+        argv = [*prefix(lease.manager), "job", verb, "dev", "setup" if source == "setup" else "build"]
+        assert printed(argv) in text
+        args = cli._build_parser().parse_args(argv[1:])
+        assert Path(args.codex_home) == lease.manager.home and args.job_action == verb
+
+
+@pytest.mark.parametrize("action", ["list", "log", "stop"])
+@pytest.mark.parametrize("mcp", [False, True])
+def test_unreadable_job_reply_has_distinct_inspection(lease, action, mcp):
+    from dot_bridge.compute_admission import prefix
+
+    lease.answers = [{"raw": {"exit_code": 1, "stdout": "invalid"}}]
+    with pytest.raises(BridgeError) as error:
+        if mcp:
+            compute_job.tool(lease.manager, "dev", action, name="build")
+        else:
+            lease.job(action, "dev", *([] if action == "list" else ["build"]))
+    message = str(error.value)
+    if mcp:
+        expected = 'compute_status(lease="dev")' if action == "list" else 'compute_job(lease="dev", action="list")'
+        assert expected in message and "dot_bridge" not in message
+    else:
+        words = ["status", "dev"] if action == "list" else ["job", "list", "dev"]
+        argv = [*prefix(lease.manager), *words]
+        assert printed(argv) in message
+        assert cli._build_parser().parse_args(argv[1:]).compute_action == words[0]
+
+
+@pytest.mark.parametrize(
+    "action,code", [("wait", "no_such_job"), ("log", "another_run"), ("stop", "still_runs"), ("log", "machine_error")]
+)
+def test_job_refusal_points_to_the_same_lease_in_mcp(lease, action, code):
+    reply = dict(
+        error="Unavailable." if code == "machine_error" else "Inspect with dot_bridge compute job list.", code=code
+    )
+    lease.answers = [[reply] if action == "wait" else reply, dict(jobs=[])]
+    with pytest.raises(BridgeError) as exc:
+        compute_job.tool(lease.manager, "dev", action, name="build")
+    assert exc.value.code == code and "dot_bridge" not in str(exc.value)
+    assert 'compute_job(lease="dev", action="list")' in str(exc.value)
+    assert compute_job.tool(lease.manager, "dev", "list") == ({"jobs": []}, 0)
+
+
+@pytest.mark.parametrize("mcp", [False, True])
+def test_used_start_request_points_to_the_same_lease(lease, mcp):
+    from dot_bridge.compute_admission import prefix
+
+    request = "a" * 32
+    text = "Start request was already received. Inspect the retained runs with dot_bridge compute job list --json."
+    lease.answers = [dict(error=text, code="request_used")]
+    with pytest.raises(BridgeError) as exc:
+        if mcp:
+            compute_job.tool(lease.manager, "dev", "start", argv=["true"], request_id=request)
+        else:
+            lease.job("start", "dev", "--request-id", request, "--", "true")
+    listing = (
+        'compute_job(lease="dev", action="list")'
+        if mcp
+        else printed([*prefix(lease.manager), "job", "list", "dev"]) + " --json"
+    )
+    assert exc.value.code == "request_used" and str(exc.value).endswith(f"with {listing}.")

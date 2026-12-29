@@ -211,11 +211,14 @@ def test_a_clock_that_goes_back_keeps_no_place_for_ever(reserve, monkeypatch, ba
 
 def test_the_end_of_a_closure_does_not_move_with_the_clock(tmp_path, monkeypatch):
     wall, shares = Clock(monkeypatch), Shares(tmp_path)
+    member = ("account", "a")
+    shares.set(*member, 0, time.time() + 100)
     shares.set(*CODEX, 0, time.time() + 100)
     wall.ahead = -86400
-    assert shares.closed(*CODEX).retry_after > 86400
+    assert shares.closed(*member).retry_after > 86400
+    assert shares.closed(*CODEX).retry_after is None  # Its end opens nothing, so there is no time to name.
     wall.ahead = 200
-    assert shares.closed(*CODEX) is None
+    assert shares.closed(*member) is None and shares.closed(*CODEX) is None
 
 
 @pytest.mark.parametrize("left", [False, True], ids=["clients stay", "clients leave"])
@@ -462,6 +465,19 @@ def test_machine_stream_waits_in_order(reserve, monkeypatch):
         wall.ahead += 70
         assert completed(third.result(8))["output_text"] == "OK"
     assert len(reserve.turns) == 3
+
+
+@pytest.mark.parametrize("until", [None, 3600])
+def test_machine_stream_does_not_wait_for_closed_codex_places(reserve, until):
+    """The end of a zero limit does not open Codex credits. Only the operator does."""
+    import time
+
+    reserve.shares.set(*CODEX, 0, until and time.time() + until)
+    reply = machine_stream(reserve, "one")
+    assert reply.status_code == 429 and not reserve.turns
+    error = reply.json()["error"]
+    assert error["code"] == "gateway_share_limit" and "operator" in error["message"]
+    assert not error.get("retry_at") and "retry-after" not in reply.headers
 
 
 def test_machine_stream_deadline_and_disconnect(reserve):

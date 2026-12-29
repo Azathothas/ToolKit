@@ -302,9 +302,11 @@ class MachineWorkers:
     def _check_spawn(self, args):
         _refuse(args, SPAWN_FIELDS, "worker_spawn")
         if not args.get("machine"):
-            known = ", ".join(sorted(machines.load(self.home))) or "none yet"
+            known = ", ".join(sorted(machines.load(self.home)))
+            if not known:
+                raise ValidationError("No machines are registered. Ask the operator to register one.")
             raise ValidationError(
-                f"environment=machine needs machine. Registered: {known}. Use dot_bridge machine add."
+                f"environment=machine needs machine. Registered: {known}. Set machine in worker_spawn."
             )
         if not args.get("name") or not args.get("prompt"):
             raise ValidationError("A machine worker needs its own name and prompt. Call worker_spawn once for each.")

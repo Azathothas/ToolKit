@@ -250,7 +250,7 @@ def left_out(rows):
     return ", ".join(texts)
 
 
-def go_on(manager, lease, directory, rows, retiring):
+def go_on(manager, lease, directory, rows, retiring, *, skip_copy=False, credentials=False):
     """One sentence about a partial save, and the command that goes on."""
     from .compute_admission import prefix
     from .owned_compute import _display_command
@@ -261,14 +261,17 @@ def go_on(manager, lease, directory, rows, retiring):
     lost = [row for row in rows if row["partial"]]
     files = [row for row in lost if row["path"].startswith("/")]
     credential = ("Git history: repository history contains excluded paths",)
-    if all(row["reason"].startswith("changed ") for row in lost):
+    changed = all(row["reason"].startswith("changed ") for row in lost)
+    if changed or all(row["reason"].startswith("credential") or row["reason"] in credential for row in lost):
         words = ["down", lease, "--save"] if retiring else ["save", lease]
         argv = [*prefix(manager), *words, *([str(directory)] if directory else [])]
-        step = f"stop what writes there and run {shown(argv)} again"
-    elif all(row["reason"].startswith("credential") or row["reason"] in credential for row in lost):
-        words = ["down", lease, "--save"] if retiring else ["save", lease]
-        argv = [*prefix(manager), *words, *([str(directory)] if directory else []), "--include-credentials"]
-        step = f"to save this too, run {shown(argv)}"
+        if skip_copy:
+            argv.append("--skip-copy" if retiring else "--include-outputs")
+        if credentials or not changed:
+            argv.append("--include-credentials")
+        step = (
+            f"stop what writes there and run {shown(argv)} again" if changed else f"to save this too, run {shown(argv)}"
+        )
     elif not files:
         argv = [*prefix(manager), "ssh", lease]
         step = f"put what you need below /workspace and repeat this, or look at it with {shown(argv)}"
@@ -863,7 +866,9 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
             count = sum(row.get("files", 1) for row in excluded if row["reason"] == reason)
             say(f"Not saved: {count:,} {printable(reason)}.")
         if partial:
-            more["detail"], more["next_argv"] = go_on(manager, lease, directory, excluded, for_retirement)
+            more["detail"], more["next_argv"] = go_on(
+                manager, lease, directory, excluded, for_retirement, skip_copy=skip_copy, credentials=credentials
+            )
             say(more["detail"])
         return dict(
             **retirement,

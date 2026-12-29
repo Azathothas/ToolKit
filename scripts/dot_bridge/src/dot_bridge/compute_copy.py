@@ -685,7 +685,7 @@ def command_text(words, *, powershell=None):
     return shlex.join(words)
 
 
-def retry_words(args, failed):
+def retry_words(args, failed, pairs):
     first, *more = [r["destination"] for r in failed]
     words = ["dot_bridge"]
     for flag, attr in (("--profile", "profile"), ("--config", "cg_config"), ("--codex-home", "codex_home")):
@@ -698,7 +698,8 @@ def retry_words(args, failed):
         words.extend(["--to", name])
     if args.streams:
         words.extend(["--streams", str(args.streams)])
-    if args.via:
+    pending = {r["destination"] for r in failed}
+    if args.via and any(name in pending and ends[1].kind != "local" for name, ends in pairs):
         words.extend(["--via", args.via])
     if args.as_json:
         words.append("--json")
@@ -795,7 +796,7 @@ def several(args, pairs, argv, forward):
             results = [future.result() for future in futures]
     failed = [r for r in results if r["exit_code"]]
     if failed:
-        words = retry_words(args, failed)
+        words = retry_words(args, failed, pairs)
         powershell = os.name == "nt"
         alike = powershell and windows_line(words)
         if not alike and any(not re.fullmatch(r"[A-Za-z0-9_./:=+-]+", word) for word in words):

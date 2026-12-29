@@ -30,7 +30,7 @@ CODEX = ("codex", "all")  # The conversations on Codex credits, over all account
 
 
 def timestamp(value):
-    return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(value, timezone.utc).isoformat()
 
 
 def expiry(value):
@@ -55,24 +55,31 @@ class ShareLimit(BridgeError):
     accounts = frozenset()
     conversation = ""
 
-    def __init__(self, kind, name, maximum, until, retry_at, now):
+    def __init__(self, kind, name, maximum, until, retry_at, now, *, oversized=False):
         self.kind = kind
-        self.retry_after = max(1, math.ceil(retry_at - now))
+        if oversized:
+            retry_at = until
+        closed = (maximum == 0 or oversized) and (until is None or kind == "codex")
+        self.retry_after = None if closed else max(1, math.ceil(retry_at - now))
         self.fields = {
             kind: name,
             "max": maximum,
             "until": timestamp(until) if until else None,
-            "retry_at": timestamp(now + self.retry_after),
+            "retry_at": timestamp(now + self.retry_after) if self.retry_after else None,
         }
         whose = "Codex credits have" if kind == "codex" else f"{kind.capitalize()} {name} has"
-        super().__init__(
-            f"{whose} a limit of {maximum} conversations "
-            f"until {self.fields['until'] or 'changed'}. Retry at {self.fields['retry_at']}."
-        )
+        message = f"{whose} a limit of {maximum} conversations until {self.fields['until'] or 'changed'}."
+        if oversized:
+            message += " Send a smaller batch."
+        elif closed:
+            message += " Ask the gateway operator to open new conversations."
+        if not closed:
+            message += f" Retry at {self.fields['retry_at']}."
+        super().__init__(message)
 
     def next_opening(self):
-        """Seconds before a place may open. An indefinite closure only has a suggested recheck time."""
-        return self.retry_after if self.fields["max"] or self.fields["until"] else math.inf
+        """Seconds before a place may open. An indefinite closure has no known opening."""
+        return self.retry_after or math.inf
 
 
 class Shares:
@@ -333,7 +340,7 @@ class Shares:
                 row = (0, None)  # Closed until the operator names a number.
             # A long command must not make room for one more here. The number protects small windows.
             held = RETURN if capped else ACTIVE
-            for conversation in new:
+            for index, conversation in enumerate(new):
                 if row:
                     maximum, until = row
                     active = db.execute(
@@ -343,14 +350,25 @@ class Shares:
                     # A free place belongs to those who have waited longer, also in another process.
                     ahead = self._ahead(db, subject, conversation) if len(active) < maximum else 0
                     if maximum == 0 or len(active) + ahead >= maximum:
-                        if len(active) >= maximum:
-                            retry = active[maximum - 1][0] + held if maximum else (until or now + 60)
+                        if maximum == 0 or len(conversations) > maximum:
+                            retry = until or now
+                        elif len(active) >= maximum:
+                            # Earlier members of the batch already count in active. All remaining ones must fit.
+                            remaining = len(new) - index
+                            retry = active[maximum - remaining][0] + held
                         else:
                             retry = now + SILENT
                         if capped:
                             # A place can be free long before its last possible moment. Clients wait as told.
                             retry = min(retry, now + REST)
-                        raise ShareLimit(*subject, maximum, until, min(retry, until) if until else retry, now)
+                        raise ShareLimit(
+                            *subject,
+                            maximum,
+                            until,
+                            min(retry, until) if until else retry,
+                            now,
+                            oversized=0 < maximum < len(conversations),
+                        )
                 db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
                 db.execute("DELETE FROM queue WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
         # Admission succeeded for every subject. Release reservations at alternative accounts too.

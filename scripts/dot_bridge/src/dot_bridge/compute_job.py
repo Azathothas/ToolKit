@@ -5,6 +5,7 @@ import base64
 import codecs
 import hashlib
 import json
+import os
 import re
 import secrets
 import sys
@@ -76,7 +77,7 @@ def page_bytes(page):
     return data
 
 
-def refused(answer):
+def refused(answer, manager, lease, mcp):
     if not isinstance(answer, dict):
         raise BridgeError("The machine sent an invalid job reply.", code="job_failed")
     if "error" in answer:
@@ -85,11 +86,29 @@ def refused(answer):
             message += (
                 " Check permissions and free space in the lease job directory, then run dot_bridge compute job list."
             )
+        hinted = ("machine_error", "invalid_name", "no_such_job", "another_run", "still_runs", "request_used")
+        if answer.get("code") in hinted:
+            if mcp:
+                message = message.replace("compute job list --json", "compute job list")
+            message = message.replace("dot_bridge compute job list", _job_listing(manager, lease, mcp))
         raise BridgeError(message, code=printable(answer.get("code", "job_refused")))
     return answer
 
 
-def ask(manager, lease, verb, **spec):
+def _inspection(manager, lease, verb, mcp):
+    if verb == "list":
+        command = f"compute_status(lease={json.dumps(lease)})" if mcp else _compute_command(manager, "status", lease)
+        return f"Check the lease with {command}."
+    return f"Check the recorded jobs with {_job_listing(manager, lease, mcp)}."
+
+
+def _job_listing(manager, lease, mcp):
+    if mcp:
+        return f'compute_job(lease={json.dumps(lease)}, action="list")'
+    return _compute_command(manager, "job", "list", lease)
+
+
+def ask(manager, lease, verb, *, mcp=False, **spec):
     """One short question. Returns (answer, 0), or the refusal report of the login and its exit code."""
     if verb == "list":
         from .compute_lifecycle import handle_name, quiet_notice
@@ -121,10 +140,9 @@ def ask(manager, lease, verb, **spec):
         return unconfirmed()
     if "exit_code" not in out:
         return out, code or 1
-    next_step = f"Check the recorded jobs with dot_bridge compute job list {lease}."
     if out.get("transport_failure"):
         raise BridgeError(
-            f"The connection to {lease} broke. {printable(compute_calls.scrub(out.get('stderr') or ''))} {next_step}".strip(),
+            f"The connection to {lease} broke. {printable(compute_calls.scrub(out.get('stderr') or ''))} {_inspection(manager, lease, verb, mcp)}".strip(),
             code="connection_lost",
         )
     try:
@@ -134,12 +152,14 @@ def ask(manager, lease, verb, **spec):
             return unconfirmed()
         said = compute_calls.scrub((out.get("stderr") or out["stdout"] or "no output")[-300:])
         raise BridgeError(
-            f"{lease} did not answer as expected (exit {out['exit_code']}): {printable(said)}. {next_step}",
+            f"{lease} did not answer as expected (exit {out['exit_code']}): {printable(said)}. {_inspection(manager, lease, verb, mcp)}",
             code="job_failed",
         )
     if not isinstance(answer, dict):
-        raise BridgeError(f"The machine sent an invalid job reply. {next_step}", code="job_failed")
-    refused(answer)
+        raise BridgeError(
+            f"The machine sent an invalid job reply. {_inspection(manager, lease, verb, mcp)}", code="job_failed"
+        )
+    refused(answer, manager, lease, mcp)
     if verb == "list":
         if not isinstance(answer.get("jobs"), list):
             invalid()
@@ -185,7 +205,7 @@ def note_seen(home, job_id, offset):
 # --- one connection that stays ----------------------------------------------------------------------------------------
 
 
-def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=None, on_identified=None):
+def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=None, on_identified=None, mcp=False):
     """Watch a job to its end: (state, 0), or (None, code) when time is over or the machine refused.
 
     A connection that breaks is made again, and it goes on at the byte where the last one stopped."""
@@ -239,7 +259,7 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
                 invalid()
             code_of(last["job"])
             return last["job"], 0
-        refused(last)
+        refused(last, manager, lease, mcp)
         if last.get("again"):
             failed_since, tries = None, 0
             continue
@@ -249,9 +269,14 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
         if last or failed_since is None:
             failed_since, tries = now, 0
         if now - failed_since > GIVE_UP_S:
+            step = (
+                f'compute_job(lease={json.dumps(lease)}, action="wait", name={json.dumps(name)})'
+                if mcp
+                else _compute_command(manager, "job", "wait", lease, name)
+            )
             raise BridgeError(
                 f"No connection to {lease} for {GIVE_UP_S // 60} minutes. The job does not depend on it. "
-                f"Look again with: dot_bridge compute job wait {lease} {name}",
+                f"Look again with: {step}",
                 code="connection_lost",
             )
         pause = RETRY_S[min(tries, len(RETRY_S) - 1)]
@@ -367,19 +392,21 @@ def tool(
         if not argv:
             raise ValidationError("compute_job start needs argv.")
         spec = {k: v for k, v in (("name", name), ("dir", directory), ("request_id", request_id)) if v is not None}
-        found, code = ask(manager, lease, "start", argv=argv, **spec)
+        found, code = ask(manager, lease, "start", mcp=True, argv=argv, **spec)
         if found.get("reason") == "start_unconfirmed":
             return {**found, "next": {"tool": "compute_job", "arguments": {"action": "list", "lease": lease}}}, code
         return ({**found, "next": then("wait", found["name"], id=found["id"])} if "started" in found else found), code
     if action == "list":
-        return ask(manager, lease, "list")
+        return ask(manager, lease, "list", mcp=True)
     if not name:
         raise ValidationError(f"compute_job {action} needs the name of the job. action=list shows the names.")
     if action == "stop":
-        return ask(manager, lease, "stop", name=name, **({"id": id} if id else {}))
+        return ask(manager, lease, "stop", mcp=True, name=name, **({"id": id} if id else {}))
     if action == "log":
         spec = {} if since is None else {"since": since}
-        found, code = ask(manager, lease, "log", name=name, limit=PAGE_BYTES, **({"id": id} if id else {}), **spec)
+        found, code = ask(
+            manager, lease, "log", mcp=True, name=name, limit=PAGE_BYTES, **({"id": id} if id else {}), **spec
+        )
         if "job" not in found:
             return found, code
         out = _page(found)
@@ -397,7 +424,9 @@ def tool(
         nonlocal id
         id = run
 
-    found, code = follow(manager, lease, name, job_id=id, until=time.monotonic() + timeout_s, on_identified=identified)
+    found, code = follow(
+        manager, lease, name, job_id=id, until=time.monotonic() + timeout_s, on_identified=identified, mcp=True
+    )
     if found is None:
         return {
             "job": {"name": name, "state": "unknown"},
@@ -426,6 +455,18 @@ def setup_script(path):
             f"For --setup, choose a nonblank script without NUL bytes, up to {SETUP_BYTES >> 20} MiB. Check {path}."
         )
     return data.replace(b"\r\n", b"\n")  # An editor on Windows wrote it, and sh reads the other half as a word.
+
+
+def _compute_command(manager, *words):
+    from .compute_admission import prefix
+    from .msys_paths import windows_line
+    from .owned_compute import _display_command
+
+    argv = [*prefix(manager), *words]
+    # The bare name of the program and a home in quotes: every shell on Windows reads this line. A quoted program
+    # would need the call operator of PowerShell.
+    line = windows_line(["dot_bridge", *argv[1:]]) if os.name == "nt" else None
+    return line or _display_command(argv)["action"]
 
 
 def setup(manager, lease, name, data, on_output=None, *, fleet=None):
@@ -515,7 +556,10 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         if not pruned:
             job, code = follow(manager, lease, "setup", on_output, job_id=job["id"])
             if code or job is None:
-                return {"state": "unknown", "detail": f"Look with: dot_bridge compute job wait {lease} setup"}
+                return {
+                    "state": "unknown",
+                    "detail": f"Look with: {_compute_command(manager, 'job', 'wait', lease, 'setup')}",
+                }
         if job["state"] == "lost":
             return {**uncertain("job_lost", job["reason"]), "state": "lost", "id": job["id"]}
         result = {"state": job["state"], "exit_code": code_of(job)}
@@ -697,7 +741,7 @@ def _wait(manager, args):
     until = None if limit is None else time.monotonic() + limit
     found, code = follow(manager, args.lease, args.name, until=until)
     if found is None:
-        detail = f"The wait for {args.name} expired after {args.timeout}. Check again with dot_bridge compute job wait {args.lease} {args.name}."
+        detail = f"The wait for {args.name} expired after {args.timeout}. Check again with {_compute_command(manager, 'job', 'wait', args.lease, args.name)}."
         if args.as_json:
             return {"state": "unknown", "reason": "wait_timeout", "name": args.name, "detail": detail}, STILL_RUNS
         sys.stderr.write(f"dot_bridge: {detail}\n")
@@ -740,8 +784,8 @@ def command(manager, args, *, after_json=None):
         status = f"runs on {args.lease} and goes on without this PC" if found["state"] == "running" else verdict(found)
         sys.stdout.write(
             f"{name} {status}.\n"
-            f"  Output:   dot_bridge compute job log {args.lease} {name}\n"
-            f"  The end:  dot_bridge compute job wait {args.lease} {name}\n"
+            f"  Output:   {_compute_command(manager, 'job', 'log', args.lease, name)}\n"
+            f"  The end:  {_compute_command(manager, 'job', 'wait', args.lease, name)}\n"
         )
         return None, 0
     if args.job_action == "list":

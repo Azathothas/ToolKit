@@ -29,7 +29,9 @@ def test_live_client_limit(tmp_path, capsys):
         assert cli.main(args + ["list"]) == 0
         assert json.loads(capsys.readouterr().out)["shares"][0]["max"] == 0
         response = post("fresh")
-        assert response.status_code == 429 and int(response.headers["retry-after"]) > 0
+        assert response.status_code == 429 and "retry-after" not in response.headers
+        assert response.headers["x-should-retry"] == "false"
+        assert "operator" in response.json()["error"]["message"] and not response.json()["error"].get("retry_at")
         assert response.json()["error"]["client"] == "client"
         mcp = h.post("/mcp", {"id": 1, "method": "tools/call", "params": {"name": "agent_spawn", "arguments": {}}})
         assert mcp.status_code == 429
@@ -274,3 +276,50 @@ def test_share_storage_error_explains_recovery(tmp_path, monkeypatch, fault, cau
                 db.execute("INSERT INTO queue VALUES('client','sample',zeroblob(100000),0,0)")
     message = str(caught.value).lower()
     assert cause in message and action in message
+
+
+def test_fractional_retry_timestamp_can_be_followed(tmp_path):
+    from datetime import datetime
+    from dot_bridge.gateway_share import Shares, ShareLimit
+
+    shares = Shares(tmp_path)
+    subject = ("client", "client")
+    shares.set(*subject, 1, None)
+    shares.admit([subject], "first", now=100.75)
+    with pytest.raises(ShareLimit) as refusal:
+        shares.admit([subject], "next", now=101.75)
+    retry = datetime.fromisoformat(refusal.value.fields["retry_at"]).timestamp()
+    shares.admit([subject], "next", now=retry)
+    assert retry == 101.75 + refusal.value.retry_after
+
+
+@pytest.mark.parametrize("until", [None, 500])
+def test_oversized_batch_cannot_fit_after_visit_timeout(tmp_path, until):
+    from dot_bridge.gateway_share import ShareLimit, Shares
+
+    shares = Shares(tmp_path)
+    subject = ("client", "sample")
+    shares.set(*subject, 1, until)
+    with pytest.raises(ShareLimit) as refusal:
+        shares.admit_many([subject], ["one", "two"], now=100)
+    assert "smaller" in str(refusal.value)
+    if until:
+        assert refusal.value.retry_after == 400
+        shares.admit_many([subject], ["one", "two"], now=100 + refusal.value.retry_after)
+    else:
+        assert refusal.value.retry_after is None and refusal.value.fields["retry_at"] is None
+        shares.admit([subject], "one", now=100)
+
+
+def test_retry_time_fits_the_whole_batch(tmp_path):
+    from dot_bridge.gateway_share import Shares, ShareLimit
+
+    shares = Shares(tmp_path)
+    subject = ("client", "sample")
+    shares.set(*subject, 2, None)
+    shares.admit([subject], "a", now=100)
+    shares.admit([subject], "b", now=140)
+    with pytest.raises(ShareLimit) as refusal:
+        shares.admit_many([subject], ["c", "d"], now=160)
+    shares.admit_many([subject], ["c", "d"], now=160 + refusal.value.retry_after)
+    assert refusal.value.retry_after == 160

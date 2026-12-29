@@ -200,6 +200,8 @@ def _foreign(name, row):
     if row.get("lease"):
         options = dict(lease=row["lease"], client=row.get("client"))
     options["ssh_program"] = row.get("ssh_program")
+    if base in ("", "~") and "/" in row.get("dir", ""):
+        base += "/"
     options["dir"] = base if base != DEFAULT_DIR else None
     given = [_quote(f"--{key.replace('_', '-')}={value}") for key, value in options.items() if value]
     return (
@@ -208,7 +210,15 @@ def _foreign(name, row):
     )
 
 
+def _check_name(name):
+    if not NAME.fullmatch(name):
+        raise ValidationError(
+            "Machine names must start with a letter or digit. Use 1 to 64 ASCII letters, digits, dots, underscores or hyphens."
+        )
+
+
 def machine(home, name):
+    _check_name(name)
     row = load(home).get(name)
     if row is None and (other := _read_list(home)["machines"].get(name)):
         raise BridgeError(_foreign(name, other), code="machine_unknown", details=dict(retryable=False))
@@ -611,8 +621,7 @@ def prepare(home, name, *, wait=20, catalog_wait=60):
 
 
 def add(home, name, *, host=None, ssh_config=None, ssh_program=None, lease=None, directory=None, client=None):
-    if not NAME.fullmatch(name):
-        raise ValidationError("Use 1 to 64 letters, digits, dots, underscores or hyphens for a machine name.")
+    _check_name(name)
     if lease and (host or ssh_config):
         raise ValidationError("--lease already names the host. Omit --host and --ssh-config.")
     root = folder(home)

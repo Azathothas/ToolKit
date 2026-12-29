@@ -448,3 +448,21 @@ def test_concurrent_discovery_records_a_lead_worker_once(farm, monkeypatch):
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(records.learn, ["m2", "m2"]))
     assert [row["name"] for row in records.rows()] == ["part"]
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_missing_machine_offers_a_worker_step(tmp_path, monkeypatch, known):
+    from types import SimpleNamespace
+    from dot_bridge import machines, machine_workers
+    from dot_bridge.errors import ValidationError
+
+    monkeypatch.setattr(machines, "load", lambda home: {"dev": {}} if known else {})
+    workers = SimpleNamespace(home=tmp_path)
+    args = dict(environment="machine", name="work", prompt="check")
+    with pytest.raises(ValidationError) as exc:
+        machine_workers.MachineWorkers._check_spawn(workers, args)
+    assert "dot_bridge" not in str(exc.value)
+    assert ("worker_spawn" if known else "operator") in str(exc.value)
+    if known:
+        assert "Registered: dev" in str(exc.value)
+        machine_workers.MachineWorkers._check_spawn(workers, dict(args, machine="dev"))

@@ -2826,3 +2826,37 @@ def test_save_shows_phases_and_checked_bytes_on_stderr(machine, live, capsys):  
     assert [captured.err.index(step) for step in steps] == sorted(captured.err.index(step) for step in steps)
     assert cli.main(argv) == 0
     assert "All payload bytes already verified" in capsys.readouterr().err
+
+
+def test_partial_save_retry_still_includes_outputs(machine, capsys):
+    outputs = machine.work / "outputs"
+    outputs.mkdir()
+    (outputs / "note").write_text("keep")
+    (machine.work / ".env").write_text("fixture")
+    code, report = machine.save("--include-outputs")
+    assert code == 2
+    assert cli.main(report["next_argv"][1:]) == 0
+    saved = json.loads(capsys.readouterr().out)
+    manifest = json.loads(Path(saved["manifest"]).read_bytes())
+    assert "workspace/outputs/note" in {item["path"] for item in manifest["files"]}
+
+
+def test_changed_save_retry_keeps_explicit_choices(machine, live, monkeypatch, capsys):  # noqa: F811
+    note = machine.work / "note"
+    note.write_text("before")
+    read = compute_save.read_part
+
+    def change(*args, **kwargs):
+        data = read(*args, **kwargs)
+        if not args[3].endswith("/manifest"):
+            note.write_text("after the look")
+        return data
+
+    monkeypatch.setattr(compute_save, "read_part", change)
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
+    args = ["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest)]
+    assert cli.main([*args, "--include-credentials", "--skip-copy"]) == 2
+    receipt = json.loads(capsys.readouterr().out)
+    retry = cli._build_parser().parse_args(receipt["next_argv"][1:])
+    assert retry.skip_copy and retry.include_credentials
+    assert retry.save == str(machine.dest) and retry.handle == "work"
