@@ -155,6 +155,38 @@ def test_guest_container_and_route(admitted):
         login.binding(manager.home, worker, row, "portal", False)
 
 
+@pytest.mark.parametrize(
+    "change, again", [(None, 0), ("old", 1), ("future", 1), ("failed", 1), ("replaced", 1), ("restart", 1)]
+)
+def test_container_proof_is_made_once(admitted, monkeypatch, change, again):
+    """The whole proof of a container takes 20 s. The command has just made it, so its login does not repeat it."""
+    from dot_bridge import compute_admission, compute_keys
+
+    manager, worker, row = admitted
+    member = row["compute"]
+    key = compute_keys.identity(manager.home, worker[:-1] + "d")
+    compute_keys.pin(manager.home, worker, worker + "-host", key)
+    age = {"old": compute_admission.STANDING_PROOF_S + 5, "future": -60}.get(change, 1)
+    member.update(host_ssh={"host_key": key}, host_route={"ok": change != "failed", "at": time.time() - age})
+    if change in ("replaced", "restart"):
+        member[change] = {"at": time.time()}
+    manager._store(worker, row)
+    proofs = []
+
+    def whole(manager, host, *, purpose):
+        proofs.append(purpose)
+        return worker, manager.record(worker)
+
+    monkeypatch.setattr(compute_admission, "authorize", whole)
+    name = login.binding(manager.home, worker, row, "portal", True)[0]
+    login.authorize(manager, worker, "portal", True, name)
+    assert proofs == ["host-proxy"] * again
+    row["state"] = "cleanup_pending"
+    manager._store(worker, row)
+    with pytest.raises(login.BridgeError, match="ended"):
+        login.authorize(manager, worker, "portal", True, name)
+
+
 @pytest.mark.parametrize("case", ["remote", "lost", "unsent", "absent", "damaged"])
 def test_dispatch_once(admitted, monkeypatch, case, capsys):
     from test_compute_routes import args_for

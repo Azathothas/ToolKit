@@ -152,11 +152,27 @@ def binding(home, worker, row, route, container):
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:32], client, key
 
 
+def container_proof(manager, worker):
+    """The record, if the container was proven in the last minutes: `connect_host` has just made the whole proof for
+    this command, and OpenSSH passes it on with a ticket. A refusal since then changes the binding of the login."""
+    from .compute_admission import STANDING_PROOF_S
+
+    row = manager.record(worker)
+    require(row and row.get("state") == "running", "The lease has ended and is being retired.", "lease_ended")
+    member = local(manager, worker, row)
+    proven = member.get("host_route") or {}
+    stands = proven.get("ok") and 0 <= time.time() - proven.get("at", 0) <= STANDING_PROOF_S
+    return row if stands and not member.get("replaced") and not member.get("restart") else None
+
+
 def authorize(manager, worker, route, container, expected):
     from .compute_admission import authorize as check
 
     compute_switch.refuse(manager.home)
-    resolved, row = check(manager, worker + ".dbr", purpose="host-proxy" if container else "proxy")
+    if container and (row := container_proof(manager, worker)):
+        resolved = worker
+    else:
+        resolved, row = check(manager, worker + ".dbr", purpose="host-proxy" if container else "proxy")
     require(
         resolved == worker and binding(manager.home, worker, row, route, container)[0] == expected,
         "Lease login changed.",
