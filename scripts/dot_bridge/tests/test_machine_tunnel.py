@@ -907,6 +907,40 @@ def test_departure_after_upload_closes_the_gateway_connection():
     asyncio.run(leave())
 
 
+@pytest.mark.parametrize(
+    "body, code", [(b'{"error": {"code": "dot_worker_limit"}}', "dot_worker_limit"), (b"plain text", "http_400")]
+)
+def test_reason_of_a_refusal_is_kept_when_the_client_leaves_at_the_status(body, code):
+    async def run():
+        far = asyncio.StreamReader()
+        far.feed_data(b"HTTP/1.1 400 Bad Request\r\ncontent-length: %d\r\n\r\n" % len(body))
+        order = []
+
+        class Client:
+            def write(self, data):
+                order.append(data)
+                if not far.at_eof():
+                    far.feed_eof()  # The client left, so the way to the gateway is closed.
+
+            async def drain(self):
+                pass
+
+        server = object.__new__(machine_supervisor.Supervisor)
+        server.waiting = {}
+        server.note = lambda name, turn, status, reason, *_: order.append(reason)
+
+        def answer():
+            if not far.at_eof() and not order:
+                far.feed_data(body)
+                far.feed_eof()
+
+        asyncio.get_running_loop().call_later(0.05, answer)
+        await asyncio.wait_for(server.download(far, Client(), "a", "f" * 32), 5)
+        assert order[0] == code and b"".join(order[1:]).endswith(body)
+
+    asyncio.run(run())
+
+
 def test_machine_capacity_advice_respects_gateway_limit():
     from dot_bridge.gateway import WORKER_MAX_LIMITS, gateway_settings
 

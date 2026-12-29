@@ -611,14 +611,27 @@ class Supervisor:
         headers = dict(pairs)
         status = int(start.split(b" ")[1])
         lines = [f"{key}: {value}" for key, value in pairs if key not in ("connection", "keep-alive")]
-        writer.write(start + b"\r\n" + "\r\n".join([*lines, "connection: close"]).encode("latin-1") + b"\r\n\r\n")
+        head = start + b"\r\n" + "\r\n".join([*lines, "connection: close"]).encode("latin-1") + b"\r\n\r\n"
         failure, line = None, b""
+        if status >= 400:
+            # A client can leave at the status, which closes this side too. Read the reason before it sees anything.
+            while len(line) < 1 << 18 and (data := await far.read(1 << 16)):
+                line += data
+                if failure := self.failure(line, whole=True):
+                    break
+            self.admitted(writer)
+            code, message, retry_at = failure or (f"http_{status}", None, None)
+            self.note(name, turn, status, code, headers.get("retry-after"), message, retry_at)
+            writer.write(head + line)
+            await writer.drain()
+            while data := await far.read(1 << 16):
+                writer.write(data)
+                await writer.drain()
+            return
+        writer.write(head)
         stream = "event-stream" in headers.get("content-type", "")
         while data := await far.read(1 << 16):
-            if status >= 400:
-                line = (line + data)[: 1 << 18]
-                failure = self.failure(line, whole=True)
-            elif stream:
+            if stream:
                 # Only a typed terminal event can refuse a turn.
                 *full, line = (line + data).split(b"\n")
                 line = line if len(line) < 1 << 18 else b""
@@ -639,7 +652,7 @@ class Supervisor:
             writer.write(data)
             await writer.drain()
         if not failure:
-            self.note(name, turn, status, f"http_{status}" if status >= 400 else None, headers.get("retry-after"))
+            self.note(name, turn, status, None, headers.get("retry-after"))
 
     @staticmethod
     def failure(raw, whole=False):

@@ -32,6 +32,7 @@
 ## Workers on machines
 
 - A worker whose lead died ends after one hour without a sign of that lead, and its status shows the deadline.
+- A worker on a machine names the Dot limit and its reset time also when its client leaves before it read the whole answer.
 - Two `dot_bridge machine wait` calls at once on a lead machine no longer report the same end twice.
 
 ## Gateway and models
