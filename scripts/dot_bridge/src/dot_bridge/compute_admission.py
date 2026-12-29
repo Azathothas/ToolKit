@@ -2065,6 +2065,22 @@ def launched(manager, args):
         from .compute_group import asked as asked_group
         from .direct_tailnet import asked
 
+        # A named setup retry refers to the lease that recorded these script contents.
+        if worker is None and (digest := getattr(args, "setup_digest", None)):
+            given = [v for v in (args.lease_name, args.name) if v is not None]
+            if given:
+                alias = compute_session.lease_name(*given)
+                rows = manager.records(errors={})
+                handle = compute_session.guest_aliases(rows).get(alias)
+                row = rows.get(handle, {})
+                member = row.get("compute", {})
+                if (
+                    row.get("state") == "running"
+                    and not member.get("fleet")
+                    and digest in member.get("setup_requests", {})
+                ):
+                    args.resume = worker = handle
+                    args.add_configuration = False
         alias = new_name(manager, args)
         group = getattr(args, "group", None)
         if worker is None or group:
@@ -2110,6 +2126,8 @@ def launched(manager, args):
                 )
             if alias is not None:
                 request["alias"] = alias
+                if getattr(args, "setup_digest", None):
+                    request["setup_digest"] = args.setup_digest
             if kept is not None:
                 request["keep"] = kept
             if group is not None:

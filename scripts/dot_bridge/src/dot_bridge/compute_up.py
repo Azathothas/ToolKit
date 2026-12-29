@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Bring up one or several leases through the same admission and setup steps."""
 
+import hashlib
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
@@ -19,9 +20,10 @@ def start(manager, args, script):
     args.on_lease = lambda: register(
         manager.home, getattr(args, "announce", None) or args.progress, off=args.no_autostart
     )
+    args.setup_digest = hashlib.sha256(script).hexdigest() if script else None
     report, code = launch(manager, args)
     if script and report.get("state") == "ready":
-        args.progress(f"ready, now {args.setup_file.name} runs as the job setup")
+        args.progress(f"ready, checking setup for {args.setup_file.name}")
 
         show = None if args.as_json or args.more_names else compute_job._printer(sys.stderr.buffer)
 
@@ -44,6 +46,20 @@ def start(manager, args, script):
             }
         if show:
             show(b"", 0)
+        from .compute_session import command_text
+
+        if done.get("reason") == "start_unconfirmed" or done.get("exit_code", 0) != 0:
+            retry = ["dot_bridge", "compute", "up", "--resume", report["handle"], "--setup", str(args.setup_file)]
+            if done.get("reason") == "start_unconfirmed":
+                done = {
+                    **done,
+                    "next_argv": retry,
+                    "detail": f"Start was unconfirmed. Recover this setup with {command_text(retry)}.",
+                }
+            action = "recover this setup" if done.get("reason") == "start_unconfirmed" else "run setup again"
+            args.progress(f"To {action}, run {command_text(retry)}")
+        if done.get("exit_code") == 0 and done.get("detail"):
+            args.progress(printable(done["detail"]))
         report["setup"] = done
         if done.get("exit_code") != 0:
             code = code or 1

@@ -430,10 +430,93 @@ def setup_script(path):
 
 def setup(manager, lease, name, data, on_output=None):
     """Run it as the job `setup` and stay to its end: what the report of `compute up` says of it."""
+    from .compute_fleet_look import change
+
+    digest = hashlib.sha256(data).hexdigest()
+
+    def prepare(member):
+        attempts = member.setdefault("setup_requests", {})
+        prior = attempts.get(digest)
+        if prior is None or prior.get("failed"):
+            attempts[digest] = {"request_id": secrets.token_hex(16), "phase": "prepared"}
+
+    def update(edit):
+        return change(manager, lease, edit)["compute"]["setup_requests"][digest]
+
+    attempt = update(prepare)
+    request = attempt["request_id"]
+    if attempt["phase"] == "prepared":
+        sent = upload_setup(manager, lease, name, data, digest)
+        if isinstance(sent, dict):
+            return sent
+
+        def claim(member):
+            nonlocal starting
+            current = member["setup_requests"][digest]
+            starting = current["request_id"] == request and current["phase"] == "prepared"
+            if starting:
+                current["phase"] = "sent"
+
+        starting = False
+        update(claim)
+    else:
+        starting = False
+
+    def remember(member):
+        current = member["setup_requests"][digest]
+        if current["request_id"] == request:
+            current.update(result=result, failed=result.get("exit_code", 0) != 0 or result["state"] == "not_started")
+
+    try:
+        if starting:
+            job, code = ask(manager, lease, "start", argv=sent, name="setup", request_id=request)
+        else:
+            job, code = ask(manager, lease, "setup_request", request_id=request)
+            if not code and job.get("request_id") != request:
+                invalid()
+        if code or "started" not in job:
+            if job.get("reason") == "start_unconfirmed":
+                return job
+            return {
+                "state": "not_started" if starting else "unknown",
+                "reason": job.get("reason", "start_failed"),
+                "detail": job.get("detail") or job.get("reason"),
+            }
+        pruned = job.get("output_pruned")
+        if not pruned:
+            job, code = follow(manager, lease, "setup", on_output, job_id=job["id"])
+            if code or job is None:
+                return {"state": "unknown", "detail": f"Look with: dot_bridge compute job wait {lease} setup"}
+        if job["state"] == "lost":
+            return {"state": "lost", "id": job["id"], "reason": "job_lost", "detail": job["reason"]}
+        result = {"state": job["state"], "exit_code": code_of(job)}
+        if "signal" in job:
+            result["signal"] = job["signal"]
+        if pruned:
+            result["detail"] = "The machine pruned the output of this setup."
+    except BridgeError as exc:
+        if starting and exc.code in ("not_started", "job_runs"):
+            result = {"state": "not_started"}
+            update(remember)
+            raise
+        if exc.code not in ("setup_result_missing", "setup_request_missing", "no_such_job", "another_run"):
+            raise
+        prior = attempt.get("result", {})
+        return {
+            "state": "unknown",
+            **prior,
+            "reason": exc.code,
+            "detail": f"{exc} To inspect the lease, run dot_bridge compute job list {lease} --json.",
+        }
+    update(remember)
+    return result
+
+
+def upload_setup(manager, lease, name, data, digest):
     with tempfile.TemporaryDirectory() as folder:
         local = Path(folder) / "setup"
         local.write_bytes(data)
-        remote = f"/workspace/.dot-bridge-setup/{hashlib.sha256(data).hexdigest()}/{name}"
+        remote = f"/workspace/.dot-bridge-setup/{digest}/{name}"
         sent, code = compute_calls.push(manager, lease, str(local), remote)
         if "sha256" not in sent:
             return {
@@ -441,22 +524,7 @@ def setup(manager, lease, name, data, on_output=None):
                 "reason": sent.get("reason", "upload_failed"),
                 "detail": sent.get("detail") or sent.get("reason"),
             }
-    run = ["sh", "-c", 'chmod u+x "$1" && exec "$1"', "_", remote] if data[:2] == b"#!" else ["sh", remote]
-    job, code = ask(manager, lease, "start", argv=run, name="setup")
-    if job.get("reason") == "start_unconfirmed":
-        return job
-    if "started" not in job:
-        return {
-            "state": "not_started",
-            "reason": job.get("reason", "start_failed"),
-            "detail": job.get("detail") or job.get("reason"),
-        }
-    job, code = follow(manager, lease, "setup", on_output, job_id=job["id"])
-    if code or job is None:
-        return {"state": "unknown", "detail": f"Look with: dot_bridge compute job wait {lease} setup"}
-    if job["state"] == "lost":
-        return {"state": "lost", "id": job["id"], "reason": "job_lost", "detail": job["reason"]}
-    return {"state": job["state"], "exit_code": code_of(job), **({"signal": job["signal"]} if "signal" in job else {})}
+    return ["sh", "-c", 'chmod u+x "$1" && exec "$1"', "_", remote] if data[:2] == b"#!" else ["sh", remote]
 
 
 # --- the verbs --------------------------------------------------------------------------------------------------------
