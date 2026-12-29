@@ -26,7 +26,7 @@ from typing import Any
 
 from filelock import Timeout
 
-from .fileio import read_shared
+from .fileio import SettingsFile, read_shared
 from . import __version__, dot_limits, lock_holder, wire
 from . import network as transport
 from .acp import AcpAdapter, run_acp_stdio
@@ -2724,9 +2724,9 @@ def _doctor_report(args, pctx, cli_info, binary):
         "default_provider": None,
     }
     prov_entry = None
-    if config_toml.is_file():
+    if config_toml.is_file() or config_toml.is_symlink():
         try:
-            parsed = tomllib.loads(read_shared(config_toml, encoding="utf-8-sig"))
+            parsed = tomllib.loads(read_shared(SettingsFile(config_toml).target, encoding="utf-8-sig"))
             entry = (parsed.get("mcp_servers") or {}).get(MCP_SERVER_NAME)
             if isinstance(entry, dict):
                 mcp_status["configured"] = True
@@ -2762,7 +2762,7 @@ def _doctor_report(args, pctx, cli_info, binary):
                 provider_status["wire_api"] = prov_entry.get("wire_api")
                 provider_status["has_env_key"] = bool(prov_entry.get("env_key"))
                 provider_status["has_bearer_token"] = bool(prov_entry.get("experimental_bearer_token"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+        except (OSError, ValidationError, tomllib.TOMLDecodeError) as exc:
             mcp_status["error"] = str(exc)
             issues.append(f"Invalid config.toml: {exc}")
     from .install_mcp import provider_name_advice

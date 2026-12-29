@@ -14,7 +14,7 @@ from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from .fileio import read_shared_bytes
+from .fileio import SettingsFile, read_shared_bytes
 from .errors import ValidationError
 
 BARE = ("dot_bridge", "dot_bridge.cmd", "dot_bridge.exe")
@@ -139,13 +139,11 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
     """The rows of one Claude file. `managed` includes the entry that install-mcp writes."""
     from filelock import FileLock
 
-    from .fileio import atomic_write_text
     from .hosts import _config
     from .settings_text import json_text
     from .install_mcp import _backup_file
 
-    if path.is_symlink():
-        raise ValidationError(f"Configuration is a link. Review {path} before repairing it.")
+    settings = SettingsFile(path)
     if not path.is_file():
         return []
     rows, changes = _plan(_groups(_config(path)), launcher, managed)
@@ -160,13 +158,9 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
         for servers, name, new in changes:
             servers[name] = new
 
-        def check_original():
-            if path.is_symlink() or read_shared_bytes(path) != raw:
-                raise ValidationError(f"Claude configuration changed during repair: {path}")
-
-        check_original()
+        settings.check(raw)
         _backup_file(path)
-        atomic_write_text(path, json_text(raw, doc), before_replace=check_original)
+        settings.write(json_text(raw, doc).encode(), raw)
         if _config(path) != doc:
             raise ValidationError(f"The repair of {path} could not be verified. Its backup is beside it.")
         return _done(rows, apply)
@@ -186,6 +180,7 @@ def repair_codex_file(home, launcher, *, apply, managed=True):
 
     home = Path(home).expanduser().resolve()
     path = home / "config.toml"
+    settings = SettingsFile(path)
     if not path.is_file():
         return []
 
@@ -200,8 +195,8 @@ def repair_codex_file(home, launcher, *, apply, managed=True):
     text, bom, data, rows, changes = read()
     if not changes:
         return rows
-    if path.is_symlink() or CREDENTIALS.search(text):
-        reason = "is a link" if path.is_symlink() else "can hold inline credentials, and a backup would copy them"
+    if CREDENTIALS.search(text):
+        reason = "can hold inline credentials, and a backup would copy them"
         for row in rows:
             if row["action"] == "repair":
                 row.update(action="none", problem=f"{row.pop('change')} {path} {reason}. Remove --tool-set by hand.")
@@ -219,7 +214,7 @@ def repair_codex_file(home, launcher, *, apply, managed=True):
             candidate = _verified_splice(candidate, data, text, rewritten)
             backup = _tracked_backup(home, path)
             _warn_rewrite(rewritten, backup)
-            _write_config_text(path, candidate, bom=bom, original=text)
+            _write_config_text(settings, candidate, bom=bom, original=text)
         return _done(rows, apply)
 
 

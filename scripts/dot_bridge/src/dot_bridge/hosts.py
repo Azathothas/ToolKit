@@ -12,14 +12,13 @@ from pathlib import Path
 
 from filelock import FileLock
 
-from .fileio import read_shared, read_shared_bytes
+from .fileio import SettingsFile, read_shared, read_shared_bytes
 from .agent_spec import SKILL_PATH as SKILL
 from .distribution import CHECKOUT
 from .errors import ValidationError
 from .settings_text import json_text, same
 from .install_mcp import (
     MCP_SERVER_NAME,
-    _atomic_write_bytes,
     _atomic_write_text,
     _backup_file,
     _configured_tool_set,
@@ -112,7 +111,8 @@ def _config(path, raw=None):
 
     try:
         doc = json.loads(
-            (read_shared_bytes(path) if raw is None else raw).decode("utf-8-sig"), object_pairs_hook=unique
+            (read_shared_bytes(SettingsFile(path).target) if raw is None else raw).decode("utf-8-sig"),
+            object_pairs_hook=unique,
         )
         if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers", {}), dict):
             raise ValueError
@@ -153,7 +153,7 @@ def _load_original(backup):
         return None
 
 
-def _finish_uninstall(path, record, legacy_original):
+def _finish_uninstall(path, record, legacy_original, settings):
     """Return the document to its pre-install shape once the bridge entry is gone."""
     if not path.is_file():
         return
@@ -174,15 +174,19 @@ def _finish_uninstall(path, record, legacy_original):
     if popped:
         doc.pop("mcpServers")
     if original is not None and original[1] == doc:
-        _atomic_write_bytes(path, original[0])
+        settings.write(original[0], raw)
         return
-    if created_file and doc == {}:
+    if created_file and doc == {} and settings.target == path:
         path.unlink()
         return
     if popped:
-        _atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + ("\n" if newline else ""))
-    elif raw.endswith(b"\n") != newline:
-        _atomic_write_bytes(path, raw + b"\n" if newline else raw.rstrip(b"\r\n"))
+        data = json_text(raw, doc).encode()
+    else:
+        data = raw
+    if data.endswith(b"\n") != newline:
+        data = data + b"\n" if newline else data.rstrip(b"\r\n")
+    if data != raw:
+        settings.write(data, raw)
 
 
 def claude_entry(
@@ -327,8 +331,7 @@ def install_claude(
         return servers
 
     def update():
-        if path.is_symlink():
-            raise ValidationError(f"Configuration is a link. Review {path} before installing.")
+        settings = SettingsFile(path)
         existed = path.is_file()
         raw = read_shared_bytes(path) if existed else b""
         doc = _config(path, raw) if existed else {}
@@ -427,7 +430,8 @@ def install_claude(
         else:
             servers.pop(MCP_SERVER_NAME, None)
         rendered = json_text(raw, doc)
-        if cli and (not current or uninstall):
+        if cli and settings.target == path and (not current or uninstall):
+            settings.check(raw if existed else None)
             cli_command = [cli["path"], "mcp", "remove" if uninstall else "add-json", "--scope", scope, MCP_SERVER_NAME]
             if not uninstall:
                 cli_command.append(json.dumps(entry))
@@ -450,20 +454,14 @@ def install_claude(
             if not same(_config(path, raw), doc):
                 raise ValidationError("Claude entry verification failed. Review the configuration before retrying.")
 
-        from .fileio import atomic_write_text
-
-        def check_original():
-            if path.is_symlink() or path.is_file() != existed or (existed and read_shared_bytes(path) != raw):
-                raise ValidationError(f"Claude configuration changed during repair: {path}")
-
-        atomic_write_text(path, rendered, before_replace=check_original)
+        settings.write(rendered.encode(), raw if existed else None)
         applied = read_servers(_config(path))
         if MCP_SERVER_NAME in applied if uninstall else applied.get(MCP_SERVER_NAME) != entry:
             raise ValidationError(
                 "Claude entry verification failed. Check the project and config directory before retrying."
             )
         if uninstall and scope != "local":
-            _finish_uninstall(path, record, legacy_original)
+            _finish_uninstall(path, record, legacy_original, settings)
             _record_path(path).unlink(missing_ok=True)
         if new_record is not None:
             _atomic_write_text(_record_path(path), json.dumps(new_record, indent=2) + "\n")

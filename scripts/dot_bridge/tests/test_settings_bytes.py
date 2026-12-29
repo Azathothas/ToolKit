@@ -125,3 +125,73 @@ def test_update_json_launcher(tmp_path):
     assert path.read_bytes() == raw.replace(
         json.dumps(old).encode(), json.dumps(str(tmp_path / "dot_bridge.exe")).encode()
     ).replace(b',"--tool-set=agents"', b"")
+
+
+def link(path, target):
+    try:
+        path.symlink_to(target)
+    except OSError:
+        pytest.skip("creating symlinks requires platform support")
+
+
+@pytest.mark.parametrize("json_file", [False, True])
+def test_link_repair_preview_and_apply(tmp_path, json_file):
+    import tomli_w
+    from dot_bridge.errors import ValidationError
+
+    path = tmp_path / (".claude.json" if json_file else "config.toml")
+    target = tmp_path / "other" / "settings"
+    target.parent.mkdir()
+    link(path, target)
+    launcher = str(tmp_path / "dot_bridge.exe")
+
+    def repair(apply):
+        if json_file:
+            return client_entries.repair_claude_file(path, launcher, apply=apply)
+        return client_entries.repair_codex_file(tmp_path, launcher, apply=apply)
+
+    with pytest.raises(ValidationError, match="link"):
+        repair(False)
+    servers = {"work": {"command": launcher, "args": ["--codex-home", str(tmp_path), "mcp", "--tool-set=agents"]}}
+    raw = BOM + (json.dumps({"mcpServers": servers}) if json_file else tomli_w.dumps({"mcp_servers": servers})).encode()
+    target.write_bytes(raw)
+    target.chmod(0o640)
+    mode = target.stat().st_mode
+    assert repair(False)[0]["action"] == "repair"
+    assert target.read_bytes() == raw
+    assert repair(True)[0]["action"] == "repaired"
+    assert path.is_symlink() and target.stat().st_mode == mode and b"agents" not in target.read_bytes()
+
+
+def test_retarget_during_backup(tmp_path, monkeypatch):
+    from dot_bridge.errors import ValidationError
+
+    path = tmp_path / "config.toml"
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.touch()
+    second.touch()
+    link(path, first)
+    backup = install_mcp._tracked_backup
+
+    def swap(*args):
+        result = backup(*args)
+        path.unlink()
+        path.symlink_to(second)
+        return result
+
+    monkeypatch.setattr(install_mcp, "_tracked_backup", swap)
+    with pytest.raises(ValidationError, match="changed"):
+        install_mcp.update_codex_config(tmp_path)
+    assert path.is_symlink() and first.read_bytes() == second.read_bytes() == b""
+
+
+def test_foreign_link(tmp_path, monkeypatch):
+    from dot_bridge.errors import ValidationError
+
+    target = tmp_path / "target"
+    target.write_bytes(b"# keep")
+    link(tmp_path / "config.toml", target)
+    monkeypatch.setattr("dot_bridge.owner_only.owned_by_user", lambda path: False)
+    with pytest.raises(ValidationError, match="owned by you"):
+        install_mcp.update_codex_config(tmp_path)
+    assert target.read_bytes() == b"# keep"
