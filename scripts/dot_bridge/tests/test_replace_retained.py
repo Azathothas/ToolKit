@@ -370,24 +370,6 @@ def test_the_preview_names_the_files_or_says_that_nobody_knows(monkeypatch, tmp_
             assert "could not be read now" in text
 
 
-def test_the_programs_of_the_group_do_not_stop_an_immediate_end(monkeypatch):
-    """Seen live: each grouped lease has 55 MB of the bridge's own there, so --end-old refused every one."""
-    row = {"compute": {"generation": "old"}}
-    seen = dict(jobs=[], containers=[], volumes=[], large_files=2, missed=[])
-    own = "/home/user/.local/state/dot-bridge-group/podnet"
-    monkeypatch.setattr(
-        end.compute_fleet_end, "holdings", lambda *a: (dict(seen, files=[[own, 55], ["/workspace/work", 9]]), None)
-    )
-    end.holdings(None, row, {"work": "a"})
-    monkeypatch.setattr(
-        end.compute_fleet_end,
-        "holdings",
-        lambda *a: (dict(seen, files=[[own, 55], ["/home/user/model.bin", 9]]), None),
-    )
-    with pytest.raises(BridgeError):
-        end.holdings(None, row, {"work": "a"})
-
-
 @pytest.mark.parametrize("end_old", [False, True])
 def test_a_stopped_container_is_named_before_and_after(monkeypatch, tmp_path, end_old):
     """docker ps shows only what runs. The layer of a stopped container stays on the previous disk and ends with it."""

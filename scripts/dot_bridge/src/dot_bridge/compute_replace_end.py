@@ -206,10 +206,6 @@ def exclusion(manager, item):
         yield
 
 
-# The bridge puts these into the home folder of each grouped or enrolled lease. The other machine has its own.
-OWN_PROGRAMS = ("/.local/state/dot-bridge-group/", "/.dtn/")
-
-
 def holdings(manager, row, files, *, kept=False):
     seen, why = compute_fleet_end.holdings(manager, row)
     if why or seen is None or seen.get("missed"):
@@ -233,8 +229,6 @@ def holdings(manager, row, files, *, kept=False):
     extra = []
     for path, _ in seen["files"]:
         parts = PurePosixPath(path).parts
-        if any(own in path for own in OWN_PROGRAMS):
-            continue
         if len(parts) < 3 or parts[:2] != ("/", "workspace") or parts[2] not in files:
             extra.append(path)
     # The previous disk stays, and with it every file outside the copy. inspect() names those.

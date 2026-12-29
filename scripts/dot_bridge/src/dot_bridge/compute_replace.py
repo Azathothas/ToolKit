@@ -352,6 +352,16 @@ WARNING = (
 )
 
 
+def buys(item, blocked):
+    """The first words of each preview."""
+    stage, slots = item.get("stage"), item.get("candidates") or {}
+    more = 0
+    if not blocked and stage in (None, "reserve", "admit") and not item.get("outcome"):
+        more = 4 - sum(bool(slot.get("handle")) for slot in slots.values())
+    already = " The others of this batch are leased already." if 0 < more < 4 else ""
+    return f"This buys {more} machine{'' if more == 1 else 's'}.{already}"
+
+
 def preview(manager, sources, *, confirmation=False):
     machines = []
     rows = manager.records() if hasattr(manager, "records") else {}
@@ -486,7 +496,7 @@ def preview(manager, sources, *, confirmation=False):
                 notifications=notices,
                 blockers=blocked,
                 gap_seconds=seconds,
-                detail=" ".join(lines),
+                detail=" ".join([buys(item, blocked), *lines]),
             )
         )
     return dict(schema="compute-replace/1", machines=machines), int(any(m["reason"] for m in machines))
@@ -577,6 +587,12 @@ def command(
                     target == item["handle"] or compute_session.resolve_handle(manager, target) == new
                 )
 
+            if end_old and target != "--unfit":
+                from .compute_replace_finish import command as finish
+
+                options = dict(visible=visible, preview_only=preview_only, dry_run=dry_run, say=say)
+                if (ended := finish(manager, plan, target, **options)) is not None:
+                    return ended
             data = plan.open(target, select, scope=scope, completed=completed, read_only=preview_only)
             if preview_only:
                 return preview(manager, data["sources"], confirmation=not dry_run)

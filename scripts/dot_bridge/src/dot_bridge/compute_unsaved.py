@@ -18,7 +18,7 @@ from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, lo
 from .compute_errors import Outcome, printable
 from .compute_record import clock_text
 from .errors import BridgeError
-from .guest_kit.save_rules import search_source
+from .guest_kit.save_rules import OWN_HOME, search_source
 
 LOOK_S = 30  # The program stops looking after this time and says what it did not reach.
 ANSWER_S = LOOK_S + 15
@@ -234,7 +234,7 @@ if not saving:
     unfinished.extend(job_misses)
     unfinished_jobs=[name for name,runs in jobs if runs][:50]
 walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
-if home!=work: walk(home,lambda name: (not saving and name==".local") or name in (".config",".git",".sudo_as_admin_successful"))
+if home!=work: walk(home,lambda name: (not saving and name==".local") or name in (".config",".git",".sudo_as_admin_successful",*OWN_HOME))
 # The platform and podman keep files of their own there, on a machine that nobody has used, too.
 locks=("libpod_lock","libpod_rootless_lock_%d"%getattr(os,"getuid",int)())
 if shm not in (work,home): walk(shm,lambda name: name in locks or name=="codex-orbit-desktop" and (shm/name).is_dir())
@@ -250,7 +250,9 @@ found=dict(looked_in=list(map(str,roots)),complete=not unfinished,unfinished=unf
 if unfinished_jobs: found["unfinished_jobs"]=unfinished_jobs
 # A file name need not be UTF-8, but the report is.
 if not saving: print(json.dumps(json.loads(json.dumps(found,ensure_ascii=False).encode("utf-8","replace"))))
-""".replace("# Shared search rules", search_source()).replace("# Inspect the job receipts", JOB_INVENTORY)
+""".replace("# Shared search rules", f"OWN_HOME={OWN_HOME!r}\n" + search_source()).replace(
+    "# Inspect the job receipts", JOB_INVENTORY
+)
 
 
 class NoAnswer(Exception):
@@ -450,7 +452,10 @@ def guard(
     `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse."""
     from .compute_session import is_surely_empty, resolve_handle
 
+    from .compute_replace_finish import before_end
+
     if yes:
+        before_end(manager, lease, say, quick=True)
         if until_end is not None:
             from .compute_writers import end_sessions
 
@@ -496,8 +501,9 @@ def guard(
         say(f"{lease} has a new, empty disk, so there is nothing to look at.")
         return None
     say(f"Looking for unsaved work on {lease}, for at most {ANSWER_S} s. --yes skips this.")
+    previous = before_end(manager, worker, say)
     outputs = [] if skip_copy else member.get("outputs", ["outputs"])
-    outputs = [*outputs, *verified_outputs]
+    outputs = [*outputs, *verified_outputs, *(previous[2] if previous else ())]  # The new machine has those.
     try:
         if gone(manager, worker, row):
             say(f"{lease} is gone at the service, so there is nothing to look at.")
@@ -523,6 +529,12 @@ def guard(
         if doubt.found:
             fields["unsaved"] = doubt.found
         return refusal(manager, row, worker, UNKNOWN, detail, "status", **fields)
+    if empty and previous and previous[1]:
+        if ask is not None and ask(f"Stop {lease} and lose this?"):
+            return None
+        detail = f"Nothing was stopped, because some things exist only on {lease}: they are named above. Bring them over, or stop it anyway with --yes."
+        fields = dict(unsaved=found, only_there=previous[0])
+        return refusal(manager, row, worker, "not_confirmed" if ask else UNSAVED, detail, "status", **fields)
     if empty:
         say(f"No unsaved work in {' and '.join(found['looked_in'])}.")
         return None

@@ -11,12 +11,13 @@ from pathlib import Path, PurePosixPath
 from . import compute_fleet_look, replace_left
 from .compute_errors import printable
 from .errors import BridgeError
+from .guest_kit.save_rules import OWN_HOME
 
 CHUNK = 90_000  # Bytes of names in one command. Linux takes 128 KiB for one argument.
 SHOWN = 12
 
 
-def ask(manager, handle, verb, *args):
+def ask(manager, handle, verb, *args, limit=60):
     row = manager.record(handle)
     if not row:
         raise BridgeError("The other machine is gone.", code="replacement_unverified")
@@ -24,7 +25,7 @@ def ask(manager, handle, verb, *args):
     argv = ["/usr/bin/python3", "-IB", "-c", script, verb, *args]
     if "guest_options" in row["compute"]:  # A plain lease has no sudo.
         argv = ["sudo", "-n", "--", *argv]
-    reply = compute_fleet_look.on_machine(manager, row, argv, 60)
+    reply = compute_fleet_look.on_machine(manager, row, argv, limit)
     if reply.get("exit_code") != 0:
         raise BridgeError("The files outside /workspace could not be read.", code="replacement_unverified")
     return json.loads(reply["stdout"])
@@ -42,14 +43,15 @@ def chunks(names):
         yield part
 
 
-def look(manager, old, new=None):
+def look(manager, old, new=None, *, limit=60):
     """{"paths", "more", "complete", "home"}. Without `new` nothing is compared: every changed file is named."""
-    seen = ask(manager, old, "list", old)
+    options = {} if limit == 60 else {"limit": limit}
+    seen = ask(manager, old, "list", old, json.dumps(OWN_HOME), **options)
     files = seen["files"]
     other = {}
     if new:
         for part in chunks(files):
-            other.update(ask(manager, new, "digests", json.dumps(part)))
+            other.update(ask(manager, new, "digests", json.dumps(part), **options))
     paths = [
         name
         for name, value in files.items()

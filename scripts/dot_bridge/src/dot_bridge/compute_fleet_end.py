@@ -14,6 +14,7 @@ from . import compute_unsaved as unsaved
 from .compute_errors import NO_ACTIVE_RECORD, printable
 from .compute_unsaved import Undecided, plural, size_text
 from .errors import BridgeError, ValidationError
+from .guest_kit.save_rules import OWN_HOME
 
 AT_ONCE = 16
 ENDS_AT_ONCE = 8
@@ -72,6 +73,7 @@ for tool in ("docker","podman"):
         except (OSError,TimeoutError,subprocess.TimeoutExpired): pass
     else: missed.append(tool)
 skip={".cache",".cargo",".rustup",".npm",".venv","node_modules","__pycache__"}
+own=tuple(os.path.join(home,name) for name in OWN_HOME)
 seen=set()
 for root in dict.fromkeys([home,"/workspace","/srv","/opt","/mnt","/tmp"]):
     try: device=os.stat(root).st_dev
@@ -79,7 +81,7 @@ for root in dict.fromkeys([home,"/workspace","/srv","/opt","/mnt","/tmp"]):
     for folder,inner,names in os.walk(root):
         if time.monotonic()>until: missed.append(root); break
         if {"HEAD","objects","refs"}<=set(inner+names): inner[:]=[]; continue  # A bare repository. The other look asks Git.
-        inner[:]=[n for n in inner if n not in skip and n!=".git" and os.path.join(folder,n) not in ("/workspace",home)]
+        inner[:]=[n for n in inner if n not in skip and n!=".git" and os.path.join(folder,n) not in ("/workspace",home,*own)]
         for name in names:
             path=os.path.join(folder,name)
             try: info=os.lstat(path)
@@ -102,7 +104,7 @@ for top,names in repos.items():
 files=sorted((f for f in files if f[0] not in tracked),key=lambda f:-f[1])
 out=dict(jobs=jobs,containers=containers[:50],volumes=volumes[:50],files=files[:20],large_files=len(files),missed=missed)
 print(json.dumps(json.loads(json.dumps(out,ensure_ascii=False).encode("utf-8","replace"))))
-""".replace("# Job inventory", unsaved.JOB_INVENTORY)
+""".replace("# Job inventory", f"OWN_HOME={OWN_HOME!r}\n" + unsaved.JOB_INVENTORY)
 
 
 def holdings(manager, row, limit_s=None):
@@ -410,7 +412,10 @@ def _down_several(manager, args, named, leases, blocked, ask, say):
     handles = {name: handle for name, (handle, _) in leases.items()}
     machines = look_at(manager, handles, skip_copy=args.skip_copy, quick=args.yes)
     say(table(machines))
-    doubtful = [name for name, seen in machines.items() if everything(seen) or unknown(seen)]
+    from .compute_replace_finish import before_end
+
+    only = {name for name, h in handles.items() if (told := before_end(manager, h, say, quick=args.yes)) and told[1]}
+    doubtful = [name for name, seen in machines.items() if everything(seen) or unknown(seen) or name in only]
     rows = [{"name": name, **(machines.get(name) or {"state": "gone", "handle": None})} for name in named]
     if (
         doubtful

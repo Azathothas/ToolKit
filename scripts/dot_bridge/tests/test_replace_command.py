@@ -317,7 +317,7 @@ def test_a_name_can_be_replaced_a_second_time(tmp_path, monkeypatch, change):
         member["speed"] = {"at": 9}
     started = []
     monkeypatch.setattr(r, "reserve", lambda m, i: started.append(1) or i.update(outcome="no_free_configuration"))
-    r.command(manager, "dev", yes=True, end_old=True)
+    r.command(manager, "dev", yes=True)
     assert bool(started) == bool(change)
 
 

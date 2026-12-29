@@ -19,8 +19,10 @@ def test_an_installed_program_never_hides_a_note():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Runs on a Linux lease")
 def test_content_decides_and_the_archive_has_every_named_file(tmp_path, monkeypatch):
+    import json
     import pwd
     from dot_bridge import replace_left as files
+    from dot_bridge.guest_kit.save_rules import OWN_HOME
 
     home = tmp_path / "home"
     (home / ".config").mkdir(parents=True)
@@ -36,7 +38,7 @@ def test_content_decides_and_the_archive_has_every_named_file(tmp_path, monkeypa
     monkeypatch.setattr(pwd, "getpwuid", lambda uid: fake)
     monkeypatch.setattr(files, "OTHERS", ())
     monkeypatch.setattr(files, "began", lambda home, lease: 0)
-    seen = files.main("list", "env")
+    seen = files.main("list", "env", json.dumps(OWN_HOME))
     names = {n.removeprefix(str(home) + "/") for n in seen["files"] if n.startswith(str(home))}
     assert names == {"platform", ".config/mine", "umlaut \u00fc"} and seen["home"] == str(home)
     import json

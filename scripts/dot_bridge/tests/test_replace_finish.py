@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: 0BSD
+"""`--end-old` after a finished replacement, and the words before `compute down NAME-old`."""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+import pytest
+
+from dot_bridge import compute_fleet_end, compute_lifecycle, compute_replace as swap, compute_replace_finish as finish
+from dot_bridge import compute_replace_left as left, compute_unsaved
+from dot_bridge.errors import BridgeError
+from dot_bridge.guest_kit.save_rules import OWN_HOME
+
+OLD, NEW = ("env-" + c * 32 for c in "ab")
+SEEN = dict(paths=["/home/agent/notes.txt"], more=0, complete=True, home="/home/agent", stopped=["box (alpine:3)"])
+
+
+@pytest.fixture
+def swapped(tmp_path, monkeypatch):
+    """dev was replaced: NEW has the name and OLD lives on as dev-old."""
+    note = dict(id="op", handle=OLD, disk="d", files={"kept": "1", "edited": "1"}, new=NEW)
+    rows = {
+        NEW: dict(state="running", compute=dict(schema=2, alias="dev", generation=NEW, replacement_receipt="op")),
+        OLD: dict(state="running", compute=dict(schema=2, alias="dev-old", generation=OLD, replacement_old=note)),
+    }
+    s = SimpleNamespace(rows=rows, seen=dict(SEEN), order=[], code=0)
+    s.manager = SimpleNamespace(
+        home=tmp_path, path=tmp_path / "leases.json", records=lambda **k: rows, record=lambda h, **k: rows.get(h)
+    )
+
+    def end(manager, worker, say, **options):
+        worker = OLD if worker == "dev-old" else worker
+        s.order.append("ended " + worker)
+        if s.code:
+            return dict(reason="cleanup_pending", detail="Not confirmed."), 1
+        rows.pop(worker)
+        return dict(reason="lease_reconciled"), 0
+
+    monkeypatch.setattr(compute_lifecycle, "down", end)
+    monkeypatch.setattr(left, "look", lambda m, old, new, **k: s.seen if (old, new) == (OLD, NEW) else pytest.fail(new))
+    monkeypatch.setattr(swap.work, "inventory", lambda *a: {"kept": "1", "edited": "2", "late": "1"})
+    monkeypatch.setattr(swap.work, "workspace_idle", lambda *a, **k: None)
+    monkeypatch.setattr(swap, "answers", lambda *a: True)
+    monkeypatch.setattr(swap.end, "holdings", lambda *a, **k: None)
+    monkeypatch.setattr(swap.end.compute_writers, "activity", lambda *a, **k: nullcontext())
+    for buying in ("reserve", "snapshot"):
+        monkeypatch.setattr(swap, buying, lambda *a, **k: pytest.fail("went on to buy a batch"))
+    return s
+
+
+@pytest.mark.parametrize("target", ["dev", "dev.dbr", "dev-old", OLD])
+def test_it_looks_says_what_is_lost_ends_and_buys_nothing(swapped, target):
+    report, code = swap.command(swapped.manager, target, yes=True, end_old=True, say=swapped.order.append)
+    machine = report["machines"][0]
+    assert code == 0 and machine["state"] == "replaced" and not machine["candidates"]
+    assert machine["source"] == OLD and OLD not in swapped.rows and NEW in swapped.rows
+    assert swapped.order[0].startswith("This buys 0 machines.") and swapped.order[-1] == "ended " + OLD
+    said = "\n".join(swapped.order[:-1])
+    for part in ("~/notes.txt", "stopped container box", "on dev-old: edited, late"):
+        assert part in said
+    assert "dev-old ended. dev stays, and nothing was bought." in swap.display(report)
+
+
+def test_the_preview_ends_nothing(swapped):
+    for dry_run in (False, True):
+        report, code = swap.command(swapped.manager, "dev", end_old=True, dry_run=dry_run)
+        machine = report["machines"][0]
+        assert code == int(not dry_run) and machine["detail"].startswith("This buys 0 machines. It ends dev-old")
+        assert "~/notes.txt" in machine["detail"] and not swapped.order
+        assert ("repeat with --yes" in machine["detail"]) == (not dry_run)
+
+
+def test_without_a_previous_machine_one_sentence_and_exit_0(swapped):
+    swapped.rows.pop(OLD)
+    for yes in (False, True):
+        report, code = swap.command(swapped.manager, "dev", yes=yes, end_old=True)
+        machine = report["machines"][0]
+        assert code == 0 and machine["reason"] is None and not machine["candidates"] and not swapped.order
+        assert "No previous machine of dev is left" in machine["detail"]
+
+
+def test_a_machine_that_was_never_replaced_still_asks_for_a_batch(swapped):
+    swapped.rows.pop(OLD)
+    swapped.rows[NEW]["compute"].pop("replacement_receipt")
+    assert finish.previous(swapped.manager, "dev") is None
+
+
+def test_an_unfinished_replacement_goes_on_as_before(swapped):
+    plan = swap.Plan(swapped.manager.path.parent)
+    source = dict(handle=OLD, candidates={"slot": {"handle": NEW}})
+    for data, expected in (
+        (dict(target="dev", sources=[source]), True),
+        (dict(target="dev", sources=[source], finished=True), False),
+        (dict(target="other", sources=[dict(handle="else", candidates={})]), False),
+    ):
+        plan.path.write_text(json.dumps(data))
+        assert finish.unfinished(plan, "dev", {OLD, NEW}) == expected
+
+
+@pytest.mark.parametrize("problem", ["job", "incomplete", "silent"])
+def test_running_work_or_an_incomplete_look_keeps_it(swapped, monkeypatch, problem):
+    def busy(*a, **k):
+        raise BridgeError("These jobs still run: build.", code="job_runs")
+
+    if problem == "job":
+        monkeypatch.setattr(swap.end, "holdings", busy)
+    elif problem == "incomplete":
+        swapped.seen["complete"] = False
+    else:
+        monkeypatch.setattr(swap, "answers", lambda *a: False)
+    with pytest.raises(BridgeError):
+        swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    assert OLD in swapped.rows and not any(text.startswith("ended") for text in swapped.order)
+
+
+def test_an_interrupted_end_is_taken_up_again(swapped):
+    swapped.code = 1
+    report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    assert code == 1 and report["machines"][0]["next_argv"][-3:] == ["replace", "dev", "--end-old"]
+    swapped.rows[OLD]["state"], swapped.code = "cleanup_pending", 0
+    report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    assert code == 0 and OLD not in swapped.rows
+
+
+@pytest.mark.parametrize("yes", [False, True])
+def test_down_says_the_same_words_first(swapped, monkeypatch, yes):
+    from dot_bridge import compute_calls, compute_draft, compute_session
+
+    monkeypatch.setattr(compute_unsaved, "local", lambda *a: None)
+    monkeypatch.setattr(compute_unsaved, "gone", lambda *a: False)
+    monkeypatch.setattr(compute_session, "is_surely_empty", lambda member: False)
+    monkeypatch.setattr(compute_draft, "other_build", lambda row: False)
+    asked = []
+
+    def look(manager, row, outputs, **k):
+        asked.append(outputs)
+        return dict(complete=True, data=[], repositories=[], looked_in=["/workspace"])
+
+    monkeypatch.setattr(compute_unsaved, "look", look)
+    monkeypatch.setattr(
+        compute_unsaved, "refusal", lambda m, r, w, reason, detail, step, **f: (dict(reason=reason, detail=detail), 1)
+    )
+    monkeypatch.setattr(compute_calls.compute_lifecycle, "down", compute_lifecycle.down)
+    report, code = compute_calls.down(swapped.manager, "dev-old", swapped.order.append, yes=yes)
+    said = "\n".join(text for text in swapped.order if not text.startswith("ended"))
+    assert "~/notes.txt" in said and "stopped container box" in said and "edited, late" in said
+    assert (OLD in swapped.rows) == (not yes) and code == int(not yes)
+    if not yes:  # The new machine has the unchanged entry, so it is not called lost.
+        assert report["reason"] == "unsaved_work" and "kept" in asked[0] and "edited" not in asked[0]
+
+
+def test_an_ordinary_lease_gets_no_such_words(swapped):
+    assert finish.before_end(swapped.manager, "dev", pytest.fail) is None
+    assert finish.before_end(swapped.manager, "nobody", pytest.fail) is None
+
+
+@pytest.mark.parametrize(
+    "stage,handles,words", [(None, 0, "4 machines"), ("admit", 3, "1 machine."), ("copy", 4, "0 machines")]
+)
+def test_each_preview_begins_with_what_it_buys(stage, handles, words):
+    slots = {str(n): {"handle": str(n)} for n in range(handles)}
+    assert swap.buys(dict(stage=stage, candidates=slots), []).startswith("This buys " + words)
+    assert swap.buys(dict(stage=stage, candidates=slots), ["blocked"]).startswith("This buys 0 machines")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Runs on a Linux lease")
+def test_the_bridge_s_own_files_are_no_work_but_a_file_beside_them_is(tmp_path):
+    """Each enrolled guest has 215 MB of them, so every end of one was refused."""
+    from dot_bridge import replace_left
+
+    home, work, shm = (tmp_path / name for name in ("home", "work", "shm"))
+    for folder in (work, shm):
+        folder.mkdir()
+    big = b"x" * 21_000_000
+    host = home / ".local/state/dot-bridge-cloud-worker/leases/none/host"  # The lease began a minute ago.
+    host.parent.mkdir(parents=True)
+    host.write_text("key")
+    os.utime(host, (time.time() - 60,) * 2)
+    own = [name for name in OWN_HOME if name not in (".codex/auth.json", ".dtn-tailbridge")]
+    beside = [".dtn-notes/mine.bin", ".local/state/dot-bridge-groups/mine.bin", "notes.txt"]
+    for name in [*(f"{name}/part.bin" for name in own), *beside]:
+        path = home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(big)
+    env = dict(os.environ, HOME=str(home))
+
+    def run(program, *args):
+        done = subprocess.run([sys.executable, "-IB", "-c", program, *args], env=env, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)
+
+    found = run(compute_unsaved.LOOK, "[]", "30", "none", str(work), str(shm))
+    assert {os.path.basename(entry["path"]) for entry in found["data"]} == {".dtn-notes", "notes.txt"}
+    held = {name for name, _ in run(compute_fleet_end.HOLDINGS, "none", "30")["files"] if name.startswith(str(home))}
+    assert held == {str(home / name) for name in beside}
+    paths, complete = replace_left.changed({home: (replace_left.HOME | set(OWN_HOME), 0)}, 0, float("inf"))
+    assert set(map(str, paths)) == held and complete
+
+
+def test_the_lost_answer_of_an_immediate_end_comes_again(swapped):
+    swapped.rows.pop(OLD)
+    item = dict(id="op", handle=OLD, alias="dev", names=["slot"], stage="complete", winner="slot", end_old=True)
+    item["candidates"] = {"slot": {"handle": NEW}}
+    swap.Plan(swapped.manager.path.parent).path.write_text(
+        json.dumps(dict(target="dev", finished=True, sources=[item]))
+    )
+    report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    machine = report["machines"][0]
+    assert code == 0 and (machine["source"], machine["replacement"]) == (OLD, NEW) and not swapped.order
+    assert machine["detail"].startswith("This buys 0 machines")
+
+
+def test_the_recheck_before_discard_uses_the_same_list(monkeypatch):
+    """The tailnet identity of an enrolled guest changes all the time. It is no late work, a file beside it is."""
+    from dot_bridge import compute_replace_end as end, compute_replace_tailnet
+
+    files = {"/home/agent/.dtn/state": "1", "/home/agent/notes.txt": "1"}
+
+    def ask(manager, handle, verb, *args, **options):
+        if verb == "digests":
+            return {}
+        own = json.loads(args[1])
+        mine = {n: d for n, d in files.items() if not any(n.startswith(f"/home/agent/{o}/") for o in own)}
+        return dict(files=mine, more=0, complete=True, home="/home/agent", stopped=[])
+
+    monkeypatch.setattr(left, "ask", ask)
+    for name in ("require_fit", "eligible", "confirm_group", "holdings", "setup_digest"):
+        monkeypatch.setattr(end, name, lambda *a, **k: None)
+    monkeypatch.setattr(compute_replace_tailnet, "verify", lambda *a: None)
+    for name in ("workspace_idle", "verify"):
+        monkeypatch.setattr(end.work, name, lambda *a, **k: None)
+    monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[]))
+    row = dict(state="running", compute=dict(replacement_retire="op", replacement_receipt="op"))
+    manager = SimpleNamespace(record=lambda handle: row)
+    item = dict(id="op", handle=OLD, files={}, end_old=True, stage="handover", winner="slot")
+    item["candidates"] = {"slot": {"handle": NEW}}
+    end.left_behind(manager, row, item)
+    files["/home/agent/.dtn/state"] = "2"
+    end.before_discard(manager, OLD, row, item)
+    files["/home/agent/notes.txt"] = "2"
+    with pytest.raises(BridgeError) as caught:
+        end.before_discard(manager, OLD, row, item)
+    assert caught.value.code == "saved_source_changed"

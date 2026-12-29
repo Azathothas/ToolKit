@@ -21,6 +21,9 @@ import time
 # Exact paths that the bridge or the platform keeps for this one machine. Some hold its keys, and they change all the time.
 RUNTIME = (".dtn", ".dtn-k", ".dtn-tailbridge", ".local/state/browser", ".codex/auth.json", ".codex/tmp")
 RUNTIME += (".local/state/dot-bridge-cloud-worker", ".local/share/dot-bridge-cloud-worker")
+# What the bridge itself makes in the home folder of each machine. It is no work of a user, and another machine has its
+# own. The one list for every look that decides or tells what an end would lose.
+OWN_HOME = (*RUNTIME, ".local/state/dot-bridge-group", ".ssh/dot-bridge-group.conf")
 RUNTIME_WORK = (".dot-bridge-lease", ".dot-bridge-setup.json", ".dot-bridge-setup", "compute-guest-in")
 # The installation of a machine puts files here. What nobody changed since came with the machine. Elsewhere, and in doubt,
 # a file is the user's.

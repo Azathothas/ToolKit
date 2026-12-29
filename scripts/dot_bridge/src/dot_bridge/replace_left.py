@@ -17,15 +17,9 @@ MOST = 2000
 BIG = 256 * 10**6  # A larger file is reported even when size and time match. Its content is not read.
 ARCHIVE = 2 * 10**9
 # State of the bridge, of one machine or of a cache. Everything else counts, and content decides on the other side.
-HOME = {".cache", ".dtn", ".dtn-k", ".dtn-tailbridge", ".codex/auth.json", ".codex/tmp"}
-HOME |= {".npm/_cacache", ".npm/_logs", ".cargo/registry", ".cargo/git"}
-HOME |= {".local/state/dot-bridge", ".local/state/dot-bridge-group", ".local/state/dot-bridge-cloud-worker"}
-HOME |= {
-    ".local/share/dot-bridge-cloud-worker",
-    ".local/share/containers",
-    ".ssh/authorized_keys",
-    ".ssh/dot-bridge-group.conf",
-}
+# The PC adds the one list of what the bridge makes there (guest_kit/save_rules.py, OWN_HOME).
+HOME = {".cache", ".npm/_cacache", ".npm/_logs", ".cargo/registry", ".cargo/git"}
+HOME |= {".local/state/dot-bridge", ".local/share/containers", ".ssh/authorized_keys"}
 ETC = {"machine-id", "hostname", "hosts", "resolv.conf", "mtab", "ld.so.cache", "adjtime", ".pwd.lock"}
 OTHERS = ("/srv", "/opt", "/mnt", "/usr/local", "/root", "/var/spool/cron", "/var/www")
 OTHERS += ("/var/lib/postgresql", "/var/lib/mysql", "/var/lib/redis")
@@ -151,7 +145,11 @@ def main(verb, *args):
     if verb == "stopped":
         return stopped(home)
     if verb == "list":
-        roots = {home: (HOME, 0), Path("/etc"): (ETC, 0), Path("/tmp"): ((), 20 * 10**6)}
+        roots = {
+            home: (HOME | set(json.loads(args[1]) if args[1:] else ()), 0),
+            Path("/etc"): (ETC, 0),
+            Path("/tmp"): ((), 20 * 10**6),
+        }
         roots.update({Path(name): ((), 0) for name in OTHERS})
         paths, complete = changed(roots, began(home, args[0]), time.monotonic() + 25)
         chosen = ranked(paths, home)[:MOST]
