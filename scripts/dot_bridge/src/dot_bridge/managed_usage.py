@@ -83,7 +83,7 @@ def report(home, *, since=None, until=None, now=None):
     if begin and begin >= end:
         raise ValidationError("Choose --since earlier than --until.")
     end = min(end, now)
-    days = defaultdict(int)
+    days = defaultdict(dt.timedelta)
     leases = []
     try:
         for key, item in sorted(read_intervals(home).items()):
@@ -93,14 +93,13 @@ def report(home, *, since=None, until=None, now=None):
             right = min(stop or now, end)
             if cursor >= right:
                 continue
-            seconds = 0
+            duration = dt.timedelta()
             while cursor < right:
                 midnight = dt.datetime.combine(cursor.date() + dt.timedelta(days=1), dt.time.min, dt.UTC)
                 boundary = min(right, midnight)
-                # Count elapsed milliseconds before converting report values to seconds.
-                elapsed = int(boundary.timestamp() * 1000) - int(cursor.timestamp() * 1000)
+                elapsed = boundary - cursor
                 days[cursor.date().isoformat()] += elapsed
-                seconds += elapsed
+                duration += elapsed
                 cursor = boundary
             leases.append(
                 dict(
@@ -110,7 +109,7 @@ def report(home, *, since=None, until=None, now=None):
                     size=item["size"],
                     started_at=utc(start),
                     ended_at=utc(stop) if stop else None,
-                    duration_s=seconds / 1000,
+                    duration_s=duration.total_seconds(),
                 )
             )
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
@@ -121,8 +120,8 @@ def report(home, *, since=None, until=None, now=None):
         scope="standalone managed leases recorded in this profile",
         since=utc(begin) if begin else None,
         until=utc(end),
-        total_s=sum(days.values()) / 1000,
-        days_utc={k: v / 1000 for k, v in sorted(days.items())},
+        total_s=sum(days.values(), dt.timedelta()).total_seconds(),
+        days_utc={k: v.total_seconds() for k, v in sorted(days.items())},
         leases=leases,
         limit_s=None,
         remaining_s=None,

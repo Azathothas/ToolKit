@@ -103,3 +103,16 @@ def test_stop_retry_preserves_observed_end(manager, monkeypatch):
     assert managed_usage.report(manager.home, now=now)["days_utc"] == {"2026-06-01": 3600}
     manager.stop(handle)
     assert managed_usage.report(manager.home, now=now)["total_s"] == 3600
+
+
+def test_overlapping_leases_keep_fractional_time_at_midnight(manager):
+    from dot_bridge import managed_usage
+
+    start = utc("2026-06-01T23:59:59.999800").timestamp()
+    end = utc("2026-06-02T00:00:00.000200").timestamp()
+    for digit, mode in (("1", "draft"), ("2", "fork")):
+        manager._store("env-" + digit * 32, dict(mode=mode, managed_started_at=start, managed_ended_at=end))
+    report = managed_usage.report(manager.home, now=utc("2026-06-03"))
+    assert report["days_utc"] == {"2026-06-01": 0.0004, "2026-06-02": 0.0004}
+    assert [lease["duration_s"] for lease in report["leases"]] == [0.0004, 0.0004]
+    assert report["total_s"] == 0.0008
