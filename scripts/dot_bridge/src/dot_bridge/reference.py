@@ -59,7 +59,9 @@ On a configured gateway, run `claude -p "Say OK"` with its normal family name.
 Messages and token counting use catalog-backed family aliases by default, after profile aliases.
 Inspect `alias_patterns` with `dot_bridge models --json`, `GET /v1/models` or `bridge_capabilities`.
 Set `{"builtin": false}` in the profile's `model-aliases.json` to disable the built-in rules.
-Use `dot_bridge use claude --claude-aliases recommended` to pin the preset in client settings, or add the flag to `serve` for other gateway routes.
+Use `dot_bridge use claude --claude-aliases recommended` to pin the preset in client settings.
+With `serve --claude-aliases recommended`, Messages, Responses and Chat Completions use the selected preset.
+For worker token counts, `x-dot-bridge-effective-model` names the model that passed validation. The answer names the model reported by the worker when available.
 
 Sonnet uses the selected profile default when available. Opus requests high effort if supported.
 Haiku uses a distinct low-effort model when available. Explicit profile aliases win.

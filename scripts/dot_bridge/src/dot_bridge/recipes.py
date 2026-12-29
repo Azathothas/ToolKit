@@ -669,7 +669,7 @@ If the CLI rejects the directory, try a trusted repository. Use `--skip-git-repo
 For Claude Code on Dot credits, preview `dot_bridge claude --dry-run`. Start with `dot_bridge claude`.
 For a manual SDK client, set ANTHROPIC_BASE_URL to the origin. Supply ANTHROPIC_API_KEY privately.
 
-Messages accepts family aliases by default. Use `--claude-aliases recommended` on `serve` to extend the preset to other routes. Check `alias_patterns` in `/v1/models`.
+Messages accepts family aliases by default. Use `--claude-aliases recommended` on `serve` to select the preset for Messages, Responses and Chat Completions. Check `alias_patterns` in `/v1/models`.
 Send `Idempotency-Key` from the first call. Without a retry identity, identical requests can run twice.
 
 During a quiet continuation after a tool call, the gateway keeps the started turn attached.

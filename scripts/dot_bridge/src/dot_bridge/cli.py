@@ -2074,12 +2074,14 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by "
         "default). Stop it with Ctrl-C or Ctrl-Break. Idle workers stay for the next server of this profile.",
     )
-    for alias_parser in (p_use, p_serve):
-        alias_parser.add_argument(
-            "--claude-aliases",
-            choices=["recommended"],
-            help="Select the catalog-backed family preset for client settings or all gateway routes. Messages has built-in family aliases by default.",
-        )
+    for alias_parser, help_text in (
+        (p_use, "Pin the catalog-backed family preset in client settings for use claude."),
+        (
+            p_serve,
+            "Use the family preset for Messages, Responses and Chat Completions. Messages has built-in family aliases by default.",
+        ),
+    ):
+        alias_parser.add_argument("--claude-aliases", choices=["recommended"], help=help_text)
     p_serve.add_argument(
         "--log-model-name",
         action="append",

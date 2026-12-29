@@ -275,3 +275,14 @@ def test_native_model_keeps_its_picker_suffix(gateway):
     reply = gateway.post(MESSAGES, body, VERSION)
     assert reply.status_code == 200
     assert gateway.asb.added[-1]["model"] == name and gateway.asb.added[-1]["effort"] == "max"
+
+
+def test_preset_help_names_client_settings_and_http_apis():
+    from dot_bridge import doc_spec, reference
+
+    commands = doc_spec.commands()
+    use = commands["use"].parser._option_string_actions["--claude-aliases"].help
+    serve = commands["serve"].parser._option_string_actions["--claude-aliases"].help
+    assert "client settings" in use and "gateway routes" not in use
+    assert all(api in serve for api in ("Messages", "Responses", "Chat Completions"))
+    assert "x-dot-bridge-effective-model" in reference.CLAUDE_GUIDE
