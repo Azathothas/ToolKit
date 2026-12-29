@@ -44,6 +44,34 @@ def selected(versions):
     return tag
 
 
+def protect_scheduled_checks(root):
+    """0.1.14–0.1.17 intercept autostart even when the caller is an already registered task.
+
+    Use their ordinary forwarding path for these calls. The released dispatcher reads the pointer under
+    its reader lease, binds the public launcher, and runs the selected interpreter. A change of selection
+    needs no rewrite of a task or receipt. With no selection the first installation handles its own command.
+    """
+    from .fileio import atomic_write_text
+
+    pattern = "Lib/site-packages" if os.name == "nt" else "lib/python*/site-packages"
+    (module,) = root.glob(f"{pattern}/dot_bridge/release_layout.py")
+    site = module.parents[1]
+    if site.resolve() != site.absolute():
+        raise ValueError("Cannot install the scheduled check in a linked package directory.")
+    hook = site / "_dot_bridge_scheduled_selection.pth"
+    # Both bridge spellings use run(); only the underscore spelling enters the released autostart special case.
+    text = (
+        "import sys; 'autostart' in sys.argv[1:] and "
+        "(m := __import__('dot_bridge.release_layout', fromlist=['forward'])) and "
+        "setattr(m, 'forward', lambda entry, forward=m.forward: "
+        "forward('dot-bridge' if entry == 'dot_bridge' else entry))\n"
+    )
+    if hook.is_symlink():
+        raise ValueError("Cannot replace a linked scheduled check.")
+    if not hook.exists() or hook.read_text(encoding="utf-8") != text:
+        atomic_write_text(hook, text)
+
+
 def has_module(versions, name):
     """The selected release can predate a command."""
     tag = selected(versions)

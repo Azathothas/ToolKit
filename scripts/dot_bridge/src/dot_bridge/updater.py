@@ -21,7 +21,7 @@ from .errors import BridgeError
 from .fileio import atomic_write_text, read_shared, read_shared_bytes
 from .profiles import resolve_profile
 from .registry import process as bridge_env
-from .release_layout import TAG, VERSIONS, install_root, public_launcher, selected
+from .release_layout import TAG, VERSIONS, install_root, public_launcher, selected, protect_scheduled_checks
 from .runtime_env import private_codex
 from .status import gateway_lease_active, lease_active
 from .upgrade_install import EARLIER, NAMES, check_handles, process_users, remove_environment, retirement_due, store
@@ -818,6 +818,8 @@ def update_release(args, *, ask=None):
                     install_version(preview, command)
                     verify(preview / "bin" / launcher.name, tag)
                     candidate_python = python_for(preview / "tools/dot-bridge")
+                if target and (0, 1, 14) <= number(base_tag) <= (0, 1, 17):
+                    protect_scheduled_checks(root)
                 gateways = preflight(candidate_python)
                 if keep_gateways:
                     report_older(gateways, candidate_python)
@@ -855,6 +857,8 @@ def update_release(args, *, ask=None):
                     install_version(folder, command)
                 if target:
                     verify(folder / "bin" / launcher.name, tag)
+                if target and (0, 1, 14) <= number(base_tag) <= (0, 1, 17):
+                    protect_scheduled_checks(root)
                 gateways = preflight(candidate_python)
                 atomic_write_text(journal, json.dumps(record))
                 point(versions, target)

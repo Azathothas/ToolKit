@@ -42,3 +42,42 @@ def test_gateway_advice_matches_released_dispatch(tmp_path, monkeypatch, version
         assert "configuration update" in advice["problem"]
     else:
         assert advice is None
+
+
+def test_existing_scheduler_helper_reaches_selection_after_update(tmp_path, monkeypatch):
+    from types import ModuleType
+    from dot_bridge import release_layout
+    import dot_bridge
+
+    ref = "dot-bridge-v0.1.15"
+    path = "src/dot_bridge/release_layout.py"
+    history.unpack(tmp_path, ref, path)
+    source = tmp_path / path
+    released = ModuleType("dot_bridge.release_layout")
+    released.__file__ = str(source)
+    exec(compile(source.read_bytes(), str(source), "exec"), released.__dict__)
+    monkeypatch.setitem(sys.modules, released.__name__, released)
+    monkeypatch.setattr(dot_bridge, "release_layout", released)
+    site = tmp_path / ("Lib/site-packages" if os.name == "nt" else "lib/python3.13/site-packages")
+    module = site / "dot_bridge/release_layout.py"
+    module.parent.mkdir(parents=True)
+    module.write_bytes(source.read_bytes())
+    tag = "dot-bridge-v0.2.2"
+    folder = tmp_path / ".bridge-versions" / tag
+    folder.mkdir(parents=True)
+    (folder / "lease").touch()
+    (folder.parent / "current").write_text(tag)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(released, "reconcile_releases", lambda _: None)
+    monkeypatch.setattr(released, "public_launcher", lambda _: tmp_path / "dot_bridge")
+    argv = ["dot_bridge", "--codex-home", str(tmp_path), "gateway", "autostart", "check", "--json"]
+    monkeypatch.setattr(sys, "argv", argv)
+    release_layout.protect_scheduled_checks(tmp_path)
+    for hook in site.glob("*.pth"):
+        exec(hook.read_text(), {})
+    calls = []
+    monkeypatch.setattr(subprocess, "call", lambda cmd: calls.append(cmd) or 0)
+    with pytest.raises(SystemExit):
+        released.forward("dot_bridge")
+    assert calls[0][-len(argv[1:]) :] == argv[1:]
+    assert calls[0][0].is_relative_to(folder)
