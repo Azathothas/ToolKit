@@ -23,7 +23,7 @@ def lease_changes(worker, old, new, now):
     if unfit := verdict(new, time.time()):
         if not state.get("unfit"):
             state["unfit"] = True
-            add("machine.unfit", unfit["causes"].get("download"))
+            add("machine.unfit", unfit["causes"])
     else:
         state.pop("unfit", None)
 

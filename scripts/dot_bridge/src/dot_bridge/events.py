@@ -86,13 +86,26 @@ def _line(stream):
     return line if line.endswith(b"\n") else b""
 
 
-def _download_evidence(data):
-    if not isinstance(data, dict):
-        return None
-    numeric = ("mb_s", "median_mb_s", "at", "since", "machines", "looks")
-    if not all(type(data.get(k)) in (int, float) and 0 <= data[k] < 1e16 and math.isfinite(data[k]) for k in numeric):
-        return None
-    return {k: data[k] for k in numeric}
+def _fitness_evidence(causes):
+    fields = {
+        "slow": ("at", "since", "seconds", "ratio"),
+        "network": ("since", "window_s", "asked", "failed", "slow"),
+        "download": ("at", "since", "mb_s", "median_mb_s", "machines", "looks"),
+    }
+    evidence = {}
+    for cause, numeric in fields.items():
+        data = causes.get(cause)
+        if not isinstance(data, dict) or not all(
+            type(data.get(k)) in (int, float) and 0 <= data[k] < 1e16 and math.isfinite(data[k]) for k in numeric
+        ):
+            continue
+        if data["since"] > 253402300799:
+            continue
+        evidence[cause] = {k: data[k] for k in numeric}
+        if cause == "download":
+            scope = data.get("scope")
+            evidence[cause]["scope"] = scope if scope in ("call", "together", "day") else "matched peers"
+    return evidence
 
 
 def _decode(line):
@@ -118,8 +131,8 @@ def _decode(line):
         raise ValidationError("Invalid event journal record.")
     row["subject"] = _label(row["subject"])
     result = {key: row[key] for key in ("seq", "at", "kind", "subject", "value") if key in row}
-    if row["kind"] == "machine.unfit" and (speed := _download_evidence(row.get("download"))):
-        result["download"] = speed
+    if row["kind"] == "machine.unfit":
+        result.update(_fitness_evidence(row))
     return result
 
 
@@ -203,8 +216,7 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
             if since is not None:
                 row["period_through"] = max(start.timestamp(), row["at"])
             if kind == "machine.unfit" and isinstance(value, dict):
-                if speed := _download_evidence(value):
-                    row["download"] = speed
+                row.update(_fitness_evidence(value))
             elif value is not None:
                 row["value"] = value
             if once is not None:
@@ -482,8 +494,10 @@ def _run(args):
                     print(json.dumps(dict(row, profile=profile, cursor=cursor)), flush=True)
                 else:
                     message = MESSAGES[row["kind"]].format(row.get("value"))
-                    if speed := row.get("download"):
-                        message += f" (download {speed['mb_s']:.2f} MB/s, median {speed['median_mb_s']:.2f} MB/s)"
+                    if row["kind"] == "machine.unfit" and (causes := _fitness_evidence(row)):
+                        from .compute_fitness import description
+
+                        message = description({"since": min(v["since"] for v in causes.values()), "causes": causes})
                     if "next_argv" in row:
                         from .compute_copy import command_text
 

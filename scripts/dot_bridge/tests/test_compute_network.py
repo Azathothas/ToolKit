@@ -233,6 +233,7 @@ def test_status_list_top_check_doctor_and_event_share_the_verdict(cloud, monkeyp
     assert cli.main(args) == 0
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     [alarm] = [r for r in rows if r["kind"] == "machine.unfit"]
+    assert alarm["slow"] == {"since": now, "at": now, "ratio": 2.0, "seconds": 4.5}
     assert alarm["next_argv"][-2:] == ["check", "box"]
     cli._build_parser().parse_args(alarm["next_argv"][1:])
     assert "machine.unfit" not in [r["kind"] for r in events.read(cloud.home, None)]  # Legacy journal
@@ -317,3 +318,9 @@ def test_measure_table_explains_the_network_verdict_and_next_command(cloud, monk
     table, code = look.measure_command(cloud.manager, args)
     assert code == 0 and "Unfit since" in table
     assert "healthy controls" in table and "compute check subject" in table
+    from dot_bridge import events
+
+    [alarm] = [row for row in events.read(cloud.home, None, fitness=True) if row["kind"] == "machine.unfit"]
+    assert alarm["network"]["failed"] == alarm["network"]["asked"] == 6
+    assert alarm["network"]["since"] < alarm["at"]
+    assert "boot" not in alarm["network"]
