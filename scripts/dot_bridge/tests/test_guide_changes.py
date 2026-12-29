@@ -115,3 +115,36 @@ def test_scheduled_and_released_records():
 def test_indefinite_share_wait_needs_an_operator():
     for guide in (reference.GATEWAY_RUN, reference.CLIENTS, command_text("serve")):
         assert "no Retry-After" in guide and "gateway operator" in guide
+
+
+def test_save_step_recovery_in_command_guide():
+    guide = command_text("compute save")
+    for code in ("save_step_timeout", "save_step_failed"):
+        assert f"`{code}`" in guide
+    assert "next_argv" in guide
+
+
+def test_setup_recovery_with_an_older_fleet_list():
+    guide = reference.COMPUTE.split("When the lease is ready, the bridge runs the script", 1)[1].split("**HTTPS", 1)[0]
+    assert "older fleet list" in guide and "exit code" in guide and "--continue LIST" in guide
+
+
+def test_copy_receipt_with_an_unreadable_directory():
+    guide = reference.COMPUTE.split("### Copy a file or directory", 1)[1]
+    assert "extra_files_error" in guide
+
+
+def test_access_log_permissions_and_interrupted_stream():
+    guide = reference.GATEWAY_RUN
+    assert "0600" in guide and "existing" in guide
+    assert "listener_exited" in guide and "prior turn result" in guide
+
+
+def test_settings_repair_after_permissions_change():
+    guide = command_text("update")
+    assert "permissions change" in guide and "retry" in guide
+
+
+def test_pool_history_without_assistant_replies():
+    guide = reference.CLIENTS.split("## Pool consent and cost", 1)[1]
+    assert "omits the assistant replies" in guide and "previous_response_id" in guide

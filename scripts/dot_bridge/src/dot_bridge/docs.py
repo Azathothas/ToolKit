@@ -428,6 +428,9 @@ def cli_text(spec, owner=None):
             )
         if key == "compute save":
             out.append(
+                "On `save_step_timeout` or `save_step_failed`, the report names the step and the time spent. "
+                "Check how many bytes reached this computer. Repeat the command in `next_argv` to reuse them. "
+                "On `no_active_record`, check the lease name with `dot_bridge compute list --offline`.\n\n"
                 "After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. "
                 "Restore leaves those hooks inactive.\n\n"
                 "Save screens unreachable Git objects. It skips unnamed blobs. It masks sensitive Git setting values. "
@@ -491,7 +494,7 @@ def cli_text(spec, owner=None):
             out.append(
                 "Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. "
                 "Setup, update and uninstall edit their own entries. A settings link must point to a regular file. "
-                "That file must be owned by you. "
+                "That file must be owned by you. If its permissions change during the edit, review the file and retry. "
                 "A TOML section can need reformatting. "
                 "Then check the warning for the backup path.\n\n"
                 "The updater also checks saved MCP entries with custom names. It reads the known client files. "

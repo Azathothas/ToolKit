@@ -342,11 +342,7 @@ Use `dot_bridge usage --view activity` for the calendar, peak day, longest strea
 
 Run `dot_bridge usage --source bridge --view health` for errors, trends, throttling, hedging and slow models.
 Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
-The default access log rotates at 32 MiB and keeps one previous file. Reports read both files.
-For a different retention policy, set `serve --log-file` to a different path and manage its rotation.
-
-After a listener exits mid-stream, the next listener records `stream_lost` for unfinished requests.
-Check the prior turn result before submitting again.
+See [gateway checks](#your-first-gateway) for log retention and interrupted streams.
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
 
 For both payers by member and model, run the first command. The next two select
@@ -1649,6 +1645,14 @@ Check the route with `dot_bridge doctor --network`. If the local port is busy, s
 For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
 supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
 
+On POSIX, Ctrl-C or SIGTERM stops the foreground supervisor and its listener.
+The default access log rotates at 32 MiB and keeps one previous file. Log review reads both files.
+Choose a different filename with `serve --log-file` to manage rotation yourself.
+On POSIX the bridge creates access logs with mode 0600. Check permissions on existing logs separately.
+
+If a listener exits during a stream, a listener using the same log can record `stream_lost` with reason `listener_exited`.
+Check the prior turn result before submitting again.
+
 ### Restart a gateway without a pause
 
 A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
@@ -2054,7 +2058,9 @@ header `x-dot-bridge-context-window-reduced` then names both sizes, for example 
 If no member can hold the whole history, a new worker can start without the oldest entries.
 The response header `x-dot-bridge-history-entries-omitted` gives their count. The access log calls it `history_entries_omitted`.
 
-A move to another account or model requires the whole history, including attachments and tool results.
+If a client resends its user messages but omits the assistant replies, the conversation stays on its account even when that account is full.
+To allow a move, send both sides of the conversation, including attachments and tool results. With the Responses API, use `previous_response_id` to continue on the original account.
+If the client replaces earlier messages with a summary, another member can use it when the original worker would also start fresh.
 For `pool_replay_required`, send portable history without `previous_response_id`.
 
 The gateway skips members with a recorded worker block when work can move.
@@ -2671,7 +2677,7 @@ On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds 
 the last 200 logs read. Concurrent readers update offsets under `job-cursors.lock`. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
 If another program holds the file, the log is still printed and stderr says that the offset was not saved.
 
-For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
+For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
@@ -2831,7 +2837,8 @@ A file goes to the named path, or into an existing directory under its source na
 the named directory. Copy handles regular files and directories and refuses source symlinks and special files.
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
 older files.
-Copy keeps files found only at the destination and reports their count when copying a tree into an existing directory.
+Copy keeps files found only at the destination. When you copy a tree into an existing directory, the receipt reports any extra files.
+If the bridge cannot count them, the copy can still succeed. Check `extra_files_error` in the receipt.
 
 A file that a program writes at the moment can arrive in a mixed state, for example a database. Stop the program first.
 
@@ -2952,6 +2959,7 @@ Repeat `dot_bridge compute up --resume LEASE --setup FILE` or `dot_bridge comput
 
 If the PC stopped before the script started, the same command starts it now. The machine starts each request only once.
 If the result is unknown, the report says what happened and names one command that goes on.
+An older fleet list may have neither a setup request ID nor an exit code. The bridge leaves that setup alone.
 
 **HTTPS in containers of a guest.** The network around a guest ends HTTPS and makes certificates of its own. The guest
 trusts them, and a container in it does not: `pip`, `npm` or `curl` there say `self-signed certificate in certificate
