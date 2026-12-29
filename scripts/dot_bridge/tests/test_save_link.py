@@ -101,7 +101,10 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
         return count() * LOGIN + count("trips") * RTT + wire_time
 
     if os.getenv("SAVE_LINK_REAL") != "1":
-        clock = SimpleNamespace(monotonic=lambda: start + elapsed(), time=time.time)
+        # Charge a 12-second link budget against each ordinary save deadline. The collector subprocess
+        # still gets its normal wall-clock timeout while it hashes and stages the test files.
+        scale = compute_save.SECONDS / 12 if not interrupt and not os.getenv("SAVE_LINK_BASELINE_LIMIT") else 1
+        clock = SimpleNamespace(monotonic=lambda: start + elapsed() * scale, time=time.time)
         monkeypatch.setattr(compute_save, "time", clock)
         monkeypatch.setattr(compute_checkpoint, "time", clock)
 
@@ -124,7 +127,7 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
 
     monkeypatch.setattr(os, "fsync", sync)
     start = time.monotonic()
-    if not interrupt and not os.getenv("SAVE_LINK_BASELINE_LIMIT"):
+    if os.getenv("SAVE_LINK_REAL") == "1" and not interrupt and not os.getenv("SAVE_LINK_BASELINE_LIMIT"):
         monkeypatch.setattr(compute_save, "SECONDS", 12)  # Each phase fits, the whole transfer does not.
     if fault:
         from dot_bridge import compute_copy, save_stream
