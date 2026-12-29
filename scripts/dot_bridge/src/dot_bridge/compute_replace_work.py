@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: 0BSD
+"""Recover the original setup, copy verified workspace entries, and recover a trial by its job request."""
+
+import hashlib
+import json
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+from . import compute_calls, compute_copy, compute_fleet_look, compute_job, replace_files
+from .errors import BridgeError
+
+
+def candidate(item):
+    return item["candidates"][item["winner"]]["handle"]
+
+
+def remote(manager, item, handle, verb, *args):
+    row = manager.record(handle)
+    kind, mark = compute_job.disk_mark(row["compute"])
+    expected = item["disk"] if handle == item["handle"] else item["candidates"][item["winner"]]["disk"]
+    if mark != expected or not mark or row["compute"].get("replaced"):
+        raise BridgeError(
+            "The recorded disk changed. Inspect both leases with dot_bridge compute list.",
+            code="replacement_disk_changed",
+        )
+    script = Path(replace_files.__file__).read_text(encoding="utf-8")
+    argv = ["python3", "-IB", "-c", script, verb, item["id"], kind, mark, *args]
+    reply = compute_fleet_look.on_machine(manager, row, argv, 300)
+    if reply.get("exit_code") != 0:
+        raise BridgeError(
+            f"The disk could not complete {verb}. Inspect the workspace on {handle} before resuming.",
+            code="replacement_unverified",
+        )
+    return json.loads(reply["stdout"])
+
+
+def setup(manager, item):
+    digest = item.get("setup")
+    if not digest:
+        return
+    target = candidate(item)
+    prior = manager.record(target)["compute"].get("setup_requests", {}).get(digest, {})
+    if prior.get("failed"):
+        raise BridgeError(
+            f"The original setup failed on this disk. Inspect it with dot_bridge compute job log {target} setup.",
+            code="setup_failed",
+        )
+    original = remote(manager, item, item["handle"], "setup", digest)
+    name = original.rpartition("/")[2]
+    if not name or original != f"/workspace/.dot-bridge-setup/{digest}/{name}" or name in (".", ".."):
+        raise BridgeError(
+            "The original setup could not be identified. Inspect the source lease.", code="replacement_unverified"
+        )
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "setup"
+        _, code = compute_calls.pull(manager, item["handle"], original, str(path))
+        if code:
+            raise BridgeError("The original setup could not be read. Resume the replacement.", code="setup_unverified")
+        data = compute_job.setup_script(path)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise BridgeError(
+            "The original setup contents changed. Restore the original script before resuming.", code="setup_unverified"
+        )
+    done = compute_job.setup(manager, target, name, data)
+    if done.get("exit_code") != 0:
+        raise BridgeError(
+            f"Setup has no successful exit. Inspect it with dot_bridge compute job log {target} setup.",
+            code="setup_unverified",
+        )
+
+
+def copy(manager, item, save):
+    old, new = item["handle"], candidate(item)
+    current = remote(manager, item, old, "inventory")
+    dest = remote(manager, item, new, "inventory")
+    if any(dest[name] != value for name, value in current.items() if name in dest):
+        raise BridgeError(
+            "Workspace conflict. Both disks were kept. Inspect the differing files before resuming.",
+            code="replacement_conflict",
+        )
+    if current != item.setdefault("files", current):
+        raise BridgeError(
+            "Source files changed during replacement. Inspect both disks before resuming.", code="saved_source_changed"
+        )
+    save()
+    started = time.monotonic()
+    for name, value in current.items():
+        if name not in dest:
+            left = remote(manager, item, old, "pack", name, value)
+            right = remote(manager, item, new, "stage", name, value)
+            suffix = f"/.cache/dot-bridge/replace-{item['id']}/{value}.tar"
+            if not all(
+                isinstance(p, str) and p.startswith("/") and p.endswith(suffix) and ".." not in p.split("/")
+                for p in (left, right)
+            ):
+                raise BridgeError(
+                    "Invalid copy staging path. Inspect the leases before resuming.", code="replacement_unverified"
+                )
+            _, code = compute_copy.command(
+                manager,
+                SimpleNamespace(
+                    source=f"{old}.dbr:{left}", destination=f"{new}.dbr:{right}", streams=None, via=None, as_json=True
+                ),
+            )
+            if code:
+                raise BridgeError(
+                    "The transfer did not finish. Resume the replacement to continue the copy.",
+                    code="replacement_copy_incomplete",
+                )
+            remote(manager, item, new, "install", name, value)
+        item.setdefault("copied", {})[name] = value
+        save()
+    item["copy_seconds"] = round(time.monotonic() - started, 2)
+
+
+def verify(manager, item):
+    old, new = item["handle"], candidate(item)
+    before = item["files"]
+    actual = remote(manager, item, old, "inventory")
+    other = remote(manager, item, new, "inventory")
+    if actual != before or any(other.get(n) != d for n, d in before.items()):
+        raise BridgeError(
+            "Files changed after the copy. Both disks were kept. Inspect both workspaces before resuming.",
+            code="saved_source_changed",
+        )
+
+
+def trial(manager, item):
+    target = candidate(item)
+    program = item.get("trial")
+    if program:
+        request = item["trial_id"]
+        jobs, code = compute_job.ask(manager, target, "list")
+        if code:
+            raise BridgeError("Trial receipts could not be read. Resume the replacement.", code="trial_unverified")
+        job = next((j for j in jobs["jobs"] if j.get("request_id") == request), None)
+        if job is None:
+            key, mark = compute_job.disk_mark(manager.record(target)["compute"])
+            name = "trial-" + request[:12]
+            job, code = compute_job.ask(
+                manager,
+                target,
+                "start",
+                name=name,
+                argv=["/workspace/" + program],
+                request_id=request,
+                expected_disk={key: mark},
+            )
+            if code or job.get("request_id") != request:
+                raise BridgeError(
+                    f"Trial start is unconfirmed. Inspect it with dot_bridge compute job list {target}.",
+                    code="trial_unverified",
+                )
+        done, code = compute_job.follow(manager, target, job["name"], job_id=job["id"])
+        if code or not done or compute_job.code_of(done):
+            raise BridgeError(
+                f"The trial has no successful exit. Inspect it with dot_bridge compute job log {target} {job['name']}.",
+                code="trial_failed",
+            )
+        item["trial_receipt"] = {"id": job["id"], "exit_code": 0}
+    elif not compute_fleet_look.check(manager, target, [])["ok"]:
+        raise BridgeError(
+            f"The candidate failed its login and tools check. Inspect it with dot_bridge compute check {target}.",
+            code="trial_failed",
+        )
+    for path in item.get("expect", []):
+        remote(manager, item, target, "expect", path)

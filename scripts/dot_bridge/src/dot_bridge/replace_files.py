@@ -101,6 +101,11 @@ def main(verb, ident, disk_kind, disk, *args):
         raise ValueError("Disk identity changed.")
     if verb == "inventory":
         return inventory(root, exclude=(".dot-bridge-lease",) if disk_kind == "workspace" else ())
+    if verb == "expect":
+        path = root / args[0]
+        if root not in path.resolve().parents or not path.is_file():
+            raise ValueError("Expected trial output is missing.")
+        return digest(path)
     if verb == "setup":
         directory = root / ".dot-bridge-setup" / args[0]
         if not re.fullmatch("[a-f0-9]{64}", args[0]) or directory.is_symlink() or directory.parent.is_symlink():
