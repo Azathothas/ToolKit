@@ -207,3 +207,20 @@ def test_a_lost_candidate_stops_the_batch_before_the_other_starts(monkeypatch):
     item = dict(handle="old", id="op", names=["a", "b"], candidates={"b": {"handle": "ended"}}, deadline=10**10)
     candidates.admit(m, item, lambda: None)
     assert item["outcome"] == "candidate_unconfirmed" and item["candidates"]["b"]["unconfirmed"]
+
+
+def test_an_address_that_refuses_everybody_rules_out_no_candidate():
+    """Seen live: the standard address answered each machine with 403, so no candidate was ever clean and every
+    replacement ended with "no better machine"."""
+    from dot_bridge.compute_replace_candidates import select
+
+    def refused(cpu, code="403"):
+        found = sample(cpu, 1)
+        found["download"].update(state="unavailable", code=code, mb_s=None)
+        return found
+
+    assert select(refused(4), {"good": refused(1)}, {"slow": {}}) == "good"
+    assert select(refused(4), {"good": refused(1)}, {}) == "good"
+    assert select(refused(4), {"good": refused(1)}, {"download": {}}) is None
+    assert select(sample(4, 10), {"bad": refused(1)}, {"slow": {}}) is None
+    assert select(refused(4, "transport"), {"bad": refused(1, "transport")}, {"slow": {}}) is None

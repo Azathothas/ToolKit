@@ -26,7 +26,15 @@ def owned(rows, name, ident):
     return None
 
 
-def clean(speed, expected):
+def turned_away(source, speed):
+    """The address refuses the source and this candidate with the same answer. That says nothing about a machine."""
+    seen = [(one.get("download") or {}) for one in (source, speed)]
+    codes = {str(one.get("code")) for one in seen}
+    refused = all(one.get("state") == "unavailable" for one in seen)
+    return refused and len(codes) == 1 and codes.pop() in ("401", "403", "404", "410", "429", "451")
+
+
+def clean(speed, expected, source=None):
     net = speed.get("network") or {}
     download = speed.get("download") or {}
     return bool(
@@ -34,8 +42,10 @@ def clean(speed, expected):
         and expected > 0
         and net.get("asked") == expected
         and net.get("failed") == net.get("slow") == 0
-        and download.get("state") == "complete"
-        and (download.get("mb_s") or 0) > 0
+        and (
+            (download.get("state") == "complete" and (download.get("mb_s") or 0) > 0)
+            or (source is not None and turned_away(source, speed))
+        )
     )
 
 
@@ -75,17 +85,18 @@ def select(source, speeds, causes, *, expected=None):
     choices = []
     baseline = source.get("download") or {}
     for name, speed in speeds.items():
-        if not clean(speed, expected):
+        if not clean(speed, expected, source):
             continue
         download = speed["download"]
+        rate = download.get("mb_s") or 0
         if download["target"] != baseline.get("target"):
             continue
         cpu = speed["seconds"]
         if ("slow" in causes or not network) and cpu > 0.8 * source["seconds"]:
             continue
-        if "download" in causes and (not baseline.get("mb_s") or download["mb_s"] < 1.25 * baseline["mb_s"]):
+        if "download" in causes and (not baseline.get("mb_s") or rate < 1.25 * baseline["mb_s"]):
             continue
-        choices.append(((-download["mb_s"], cpu) if network else (cpu, -download["mb_s"]), name))
+        choices.append(((-rate, cpu) if network else (cpu, -rate), name))
     return min(choices)[1] if choices else None
 
 
@@ -281,7 +292,7 @@ def measure(manager, item):
         speed = observations[handle]
         if isinstance(speed, Exception):
             raise speed
-        if not clean(speed, expected):
+        if not clean(speed, expected, source):
             incomplete.append(handle)
     if incomplete:
         observations.update(look.side_by_side(probe, incomplete, len(incomplete)))
@@ -302,7 +313,7 @@ def measure(manager, item):
         evidence[name] = dict(
             cpu_s=speed["seconds"],
             mb_s=(speed.get("download") or {}).get("mb_s"),
-            clean=clean(speed, expected),
+            clean=clean(speed, expected, source),
             same_kind=fits,
             faults=faults,
         )
