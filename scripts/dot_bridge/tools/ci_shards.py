@@ -10,6 +10,7 @@ ci_seconds_windows.txt; a file without a line counts 3 s. Each run writes times.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -79,14 +80,16 @@ def end_tree(process: subprocess.Popen) -> None:
     if WINDOWS:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
     else:
-        os.killpg(process.pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):  # An interrupted pytest has ended by itself, with its group.
+            os.killpg(process.pid, signal.SIGKILL)
     process.wait()
 
 
 def stop(process: subprocess.Popen) -> None:
     """A pass over its limit. On Linux pytest is interrupted first, so that it still writes its report."""
     if not WINDOWS:
-        os.killpg(process.pid, signal.SIGINT)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGINT)
         try:
             process.wait(timeout=INTERRUPT_S)
         except subprocess.TimeoutExpired:
