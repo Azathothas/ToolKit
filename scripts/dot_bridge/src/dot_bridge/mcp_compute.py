@@ -39,6 +39,7 @@ INSTRUCTIONS = (
 DESTRUCTIVE = frozenset(
     {
         "compute_up",
+        "compute_replace",
         "compute_exec",
         "compute_job",
         "compute_push",
@@ -53,6 +54,7 @@ DESTRUCTIVE = frozenset(
 )
 TOOLS = (
     "compute_up",
+    "compute_replace",
     "compute_list",
     "compute_status",
     "compute_exec",
@@ -333,6 +335,11 @@ def next_call(argv):
         verb, rest = argv[at + 1] if len(argv) > at + 1 else "", argv[at + 2 :]
         remote = rest[rest.index("--") + 1 :] if "--" in rest else []
         rest = rest[: rest.index("--")] if "--" in rest else rest
+        if verb == "replace" and len(rest) == 1:
+            return {
+                "tool": "compute_replace",
+                "arguments": {"unfit": True} if rest == ["--unfit"] else {"lease": rest[0]},
+            }
         if verb == "up" and "--resume" in rest[:-1]:
             return {"tool": "compute_up", "arguments": {"resume": rest[rest.index("--resume") + 1]}}
         if verb == "job" and rest[:1] in (["list"], ["wait"]):
@@ -808,6 +815,35 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         report, code = compute_calls.reap(m, lease, dry_run=bool(args.get("dry_run")), visible=owned)
         return finish("compute_reap", args, ctx, report, code, lease)
 
+    def h_replace(args, ctx):
+        from .compute_replace import command
+
+        if bool(args.get("lease")) == bool(args.get("unfit")):
+            raise ValidationError("Choose a lease or set unfit to true.")
+        owner = http_owner(dispatcher, ctx) or dispatcher._stdio_owner
+        manager = environments(dispatcher, ctx)
+        visible = visible_leases(dispatcher, ctx)
+        report, code = command(
+            manager,
+            args.get("lease") or "--unfit",
+            trial=args.get("trial"),
+            expect=args.get("expect", []),
+            visible=visible,
+            scope=hashlib.sha256(owner.encode()).hexdigest(),
+        )
+        for machine in report["machines"]:
+            for candidate in machine["candidates"]:
+                if candidate.get("handle") and not candidate.get("ended"):
+                    _remember(dispatcher, ctx, {"handle": candidate["handle"]})
+            if machine["state"] == "replaced":
+                _remember(dispatcher, ctx, {"state": "released", "handle": machine["source"]})
+            if argv := machine.pop("next_argv", None):
+                machine["next"] = next_call(argv)
+        if code:
+            reason = next(m for m in report["machines"] if m["state"] != "replaced")
+            report.update(error=reason["detail"], code=reason["reason"], exit_code=code)
+        return report
+
     def h_down(args, ctx):
         m, lease = target(args, ctx)
         steps = [0]
@@ -845,6 +881,19 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             (),
             destructive,
             draft_hint(h_up, "env_status"),
+        ),
+        tool_spec(
+            "compute_replace",
+            "Replace one lease or the current unfit leases after verification. Repeat to resume.",
+            {
+                "lease": LEASE,
+                "unfit": {"type": "boolean"},
+                "trial": {"type": "string"},
+                "expect": {"type": "array", "items": {"type": "string"}},
+            },
+            (),
+            destructive,
+            h_replace,
         ),
         tool_spec(
             "compute_list",
