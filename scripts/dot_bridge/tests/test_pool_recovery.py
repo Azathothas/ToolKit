@@ -2414,3 +2414,34 @@ def test_full_disk_during_publication_keeps_the_call_recoverable(h, monkeypatch,
     assert replayed and client.take(replayed), (client.failures, client.message)
     assert client.work() == "finished after 1"
     assert len(client.ran) == len(h.asb.added) == len(h.service.taken) == 1
+
+
+@pytest.mark.parametrize("outcome", ["no reply", "still running"])
+def test_failed_interrupt_keeps_original_turn_open(h, monkeypatch, outcome):
+    client = lost(h, Client(h, stream=False).say(), silent=True)
+    old = h.service.running()[0]["row"]["id"]
+    (intent,) = intents(h).values()
+    home = h.members[0].profile.codex_home
+    receipt = home / ".dot_bridge" / "replay" / (intent["receipt_key"] + ".json")
+    h.service.unlisted = h.service.silent = False
+    h.service.steps = 0
+    attempted = []
+
+    def disconnected(thread, turn_id=None):
+        attempted.append(turn_id)
+        if outcome == "no reply":
+            raise OSError("interrupt transport unavailable")
+        return {}
+
+    clock = Mock(wraps=time)
+    clock.time.return_value = time.time()
+    monkeypatch.setattr(pool, "time", clock)
+    monkeypatch.setattr(replay, "PRIOR_WAIT_S", 0)
+    monkeypatch.setattr(h.asb, "interrupt_turn", disconnected)
+    client.say()
+    assert client.post() is None
+    clock.time.return_value += 2
+    reply = client.post()
+    assert attempted == [old] and h.service.running()[0]["row"]["id"] == old
+    assert len(h.asb.added) == 1 and reply is None
+    assert replay.Receipt(receipt).data["state"] in ("submitting", "active")

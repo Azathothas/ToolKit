@@ -2948,10 +2948,31 @@ class WorkerBridge:
             if error.reason != "recovery_wait_expired":
                 error.reason = "prior_request_open"
             raise error
-        if effects and binding.handle:
-            binding.handle._driver.detach()
         turn = {"turn_id": result.turn_id or prior.data.get("turn_id")}
-        self._drop_turn(st, binding, over=effects, prior=turn, thread=thread)
+        stopped = False
+        if not effects and result.status == "in_progress":
+            # This turn is known to be running. A best-effort stop cannot authorize its replacement.
+            from .upstream import request_deadline
+
+            thread = thread or (binding.handle and binding.handle.session.thread_id)
+            if thread and turn["turn_id"]:
+                try:
+                    with request_deadline(time.monotonic() + 2):
+                        st.pool.asb.interrupt_turn(thread, turn_id=turn["turn_id"])
+                        checked = replay.lookup(st.pool.asb, thread, prior.data | turn)
+                    stopped = checked.turn_id == turn["turn_id"] and checked.status in replay.TERMINAL_STATUSES
+                except PolicyRefusal:
+                    raise
+                except (BridgeError, OSError):
+                    pass
+            if not stopped:
+                error = prior.prior_error("could not be confirmed stopped", waited=waited)
+                if error.reason != "recovery_wait_expired":
+                    error.reason = "prior_request_open"
+                raise error
+        if (effects or stopped) and binding.handle:
+            binding.handle._driver.detach()
+        self._drop_turn(st, binding, over=effects or stopped, prior=turn, thread=thread)
         binding.orphan = None
         if effects:
             raise _environment_effects(open_turn=True)
