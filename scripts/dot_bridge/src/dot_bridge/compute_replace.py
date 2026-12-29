@@ -380,6 +380,26 @@ def without_the_new_one(manager, item):
     item.update(outcome="conflict", detail=detail, stage="complete")
 
 
+def leave_the_new_one(manager, item):
+    """The source is lost before the name moved. The paid machine can hold the only copy, so it becomes an ordinary one."""
+    from .compute_fleet_look import change
+    from .compute_fleet_mark import spare, unmark
+
+    def edit(member):
+        if spare(member):
+            unmark(member, "its source is gone")
+
+    name = item["winner"]
+    change(manager, work.candidate(item), edit)
+    item["candidates"][name]["kept"] = True
+    text = (
+        f"The machine to replace ended or lost its disk before its name moved. {name} is kept as an ordinary lease and "
+        f"still costs. It has what was copied until then: dot_bridge compute ssh {name}. End it with dot_bridge compute "
+        f"down {name}."
+    )
+    item.update(outcome="source_gone", detail=text, stage="complete")
+
+
 def machine(item, rows, manager=None):
     source = rows.get(item["handle"], {}).get("compute", {})
     candidates = []
@@ -739,6 +759,13 @@ def command(
                         else:
                             candidates.mark_gone(manager, item, item["candidates"][item["winner"]])
                             item.update(outcome="candidate_unconfirmed" if source else "source_gone", stage="complete")
+                        plan.save(data)
+                    elif (
+                        item["stage"] in ("setup", "copy", "trial", "inspect", "handover")
+                        and manager.record(work.candidate(item))["compute"].get("replacement_receipt") != item["id"]
+                        and work.source_lost(manager, item)
+                    ):
+                        leave_the_new_one(manager, item)
                         plan.save(data)
                     proceed(manager, plan, data, item, say)
                 except KeyboardInterrupt:

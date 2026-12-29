@@ -49,6 +49,10 @@ def open_replacement(manager, member):
         item = next((s for s in data["sources"] if s.get("id") == ident), None)
         if data.get("finished") or item is None or item.get("stage") == "complete":
             return None
+        from .compute_replace_work import source_lost
+
+        if source_lost(manager, item):
+            return None  # Nothing can go on with it, and what was copied can be the only copy.
         return item.get("alias") or item["handle"]
     except (FileNotFoundError, AttributeError):
         return None

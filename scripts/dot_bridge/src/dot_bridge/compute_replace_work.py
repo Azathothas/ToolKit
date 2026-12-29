@@ -50,6 +50,18 @@ def recorded_disk(manager, item, handle):
     return row, {kind: expected}
 
 
+def source_lost(manager, item):
+    """The machine to replace ended or lost its disk. What was copied can be the only copy then, so it goes to its user."""
+    row = manager.record(item["handle"]) or {}
+    member = row.get("compute") or {}
+    return bool(
+        row.get("state") != "running"
+        or member.get("replaced")
+        or item.get("disk")
+        and compute_job.disk_mark(member)[1] != item["disk"]
+    )
+
+
 def source_name(item):
     return item.get("alias") or item["handle"]
 

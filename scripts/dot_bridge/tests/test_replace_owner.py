@@ -362,8 +362,9 @@ def test_no_use_by_name_takes_a_paid_machine_out_of_an_open_replacement(tmp_path
     new = "env-" + "b" * 32
     member = dict(alias="swap-1", generation=new, fleet="op", replacement_id="op")
     row = dict(state="running", compute=member)
+    rows = {new: row, "old": dict(state="running", compute=dict(alias="dev", workspace_id="d"))}
     manager = SimpleNamespace(
-        home=tmp_path, path=tmp_path / "leases.json", records=lambda **k: {new: row}, record=lambda h, **k: row
+        home=tmp_path, path=tmp_path / "leases.json", records=lambda **k: rows, record=lambda h, **k: rows.get(h)
     )
     monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(member))
     monkeypatch.setattr(compute_session, "resolve_handle", lambda *a, **k: new)
@@ -375,7 +376,7 @@ def test_no_use_by_name_takes_a_paid_machine_out_of_an_open_replacement(tmp_path
     assert used and not cli._used_leases(
         SimpleNamespace(compute_action="job", job_action="log", lease="swap-1"), manager
     )
-    journal = dict(sources=[dict(id="op", alias="dev", handle="old", stage="copy")])
+    journal = dict(sources=[dict(id="op", alias="dev", handle="old", disk="d", stage="copy")])
     (tmp_path / "compute-replace.json").write_text(json.dumps(journal))
     with pytest.raises(BridgeError) as caught:
         mark.take(manager, used)
@@ -598,3 +599,37 @@ def test_a_replacement_without_its_machine_lets_the_next_command_in(tmp_path, mo
     )
     swap.command(s.manager, "another", yes=True)
     assert started == ["another"]
+
+
+@pytest.mark.parametrize("lost", ["ended", "ending", "new disk", "other disk"])
+def test_a_paid_machine_is_free_when_its_source_is_lost(tmp_path, monkeypatch, lost):
+    """After a crash of the PC the source can end first. The paid machine then has the only copy of the workspace."""
+    from dot_bridge import compute_fleet_look, compute_fleet_mark as mark
+
+    old, new = ("env-" + c * 32 for c in "ab")
+    rows = {
+        old: dict(state="running", compute=dict(alias="dev", generation=old, workspace_id="d")),
+        new: dict(state="running", compute=dict(alias="swap-1", generation=new, fleet="op", replacement_id="op")),
+    }
+    manager = SimpleNamespace(
+        home=tmp_path, path=tmp_path / "leases.json", records=lambda **k: rows, record=lambda h, **k: rows.get(h)
+    )
+    monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(rows[h]["compute"]))
+    item = dict(id="op", alias="dev", handle=old, disk="d", stage="copy", winner="swap-1", names=["swap-1"] * 4)
+    item["candidates"] = {"swap-1": {"handle": new}}
+    plan = swap.Plan(tmp_path)
+    plan.save(dict(schema="compute-replace/1", target="dev", sources=[item]))
+    with pytest.raises(BridgeError):
+        mark.refuse_open_replacement(manager, rows[new]["compute"], "swap-1")
+    if lost == "ended":
+        rows.pop(old)
+    elif lost == "ending":
+        rows[old]["state"] = "cleanup_pending"
+    else:
+        rows[old]["compute"].update({"replaced": {"reason": "x"}} if lost == "new disk" else {"workspace_id": "e"})
+    mark.refuse_open_replacement(manager, rows[new]["compute"], "swap-1")
+    report, code = swap.command(manager, "dev", yes=True)
+    machine = report["machines"][0]
+    assert code == 1 and (machine["state"], machine["reason"]) == ("kept", "source_gone")
+    assert "compute ssh swap-1" in machine["detail"] and "fleet" not in rows[new]["compute"]
+    assert json.loads(plan.path.read_text())["finished"]  # Nothing holds back the next replacement.

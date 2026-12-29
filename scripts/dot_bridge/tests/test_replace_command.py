@@ -279,7 +279,7 @@ def test_a_login_to_the_candidate_ends_the_attempt_and_frees_the_journal(tmp_pat
     from dot_bridge import compute_replace as r
 
     member = dict(alias="slot", generation="new", workspace_id="d", replacement_id="x", fleet_was={"list": "x"})
-    rows = {"new": dict(state="running", compute=member)}
+    rows = {"new": dict(state="running", compute=member), "old": dict(state="running", compute=dict(workspace_id="o"))}
     manager = SimpleNamespace(home=tmp_path, path=tmp_path / "l.json", records=lambda: rows, record=rows.get)
     monkeypatch.setattr(r, "snapshot", lambda m, target, v: [dict(handle="old", alias=target, generation="old")])
     plan = r.Plan(tmp_path)
