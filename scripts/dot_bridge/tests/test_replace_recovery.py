@@ -113,6 +113,8 @@ def _emulate(folder, stop):
 
     def remote(m, row, argv, timeout):
         worker = row["compute"]["generation"]
+        if argv[-1] == "stopped":
+            return {"exit_code": 0, "stdout": json.dumps([[], True])}
         if argv == ["true"]:
             return {"exit_code": 0, "stdout": ""}
         if len(argv) == 4 or argv[4:] == ["sessions"]:

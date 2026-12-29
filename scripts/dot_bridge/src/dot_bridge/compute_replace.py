@@ -117,6 +117,8 @@ def reserve(manager, item):
         if not answers(manager, row):
             raise BridgeError(silent(item.get("alias") or item["handle"], member), code="replacement_unverified")
         end.holdings(manager, row, None)
+        if item.get("end_old"):
+            end.check_stopped(manager, item["handle"])
         # What would stop the copy or the handover is told before anything is paid.
         work.workspace_idle(manager, item)
         work.inventory(manager, item, item["handle"])

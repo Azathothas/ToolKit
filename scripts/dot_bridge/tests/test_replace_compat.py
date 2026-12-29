@@ -133,6 +133,7 @@ def test_final_scan_rechecks_writers_that_open_during_hashing(monkeypatch):
     source = {"compute": {"replacement_retire": "op"}}
     monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: dict(repositories=[], data=[], complete=True))
     monkeypatch.setattr(end, "holdings", lambda *a: None)
+    monkeypatch.setattr(end, "check_stopped", lambda *a: None)
     opened = []
     monkeypatch.setattr(end.work, "verify", lambda *a: opened.append("writer"))
 
@@ -170,3 +171,21 @@ def test_a_replacement_can_end_a_source_on_which_jobs_ran(lease):  # noqa: F811
     item = dict(id="c" * 24, handle=HANDLE, winner="new", candidates={"new": dict(handle="env-" + "f" * 32, disk="d")})
     compute_lifecycle.request_retirement(m, HANDLE, False, saved_source={"replacement": item})
     assert m.record(HANDLE)["state"] == "cleanup_pending"
+
+
+@pytest.mark.parametrize("answer", [(["box"], True), ([], False)])
+def test_stopped_container_or_unknown_scan_blocks_later_discard(monkeypatch, answer):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_end as end, compute_replace_left as left
+    from dot_bridge.errors import BridgeError
+
+    item = dict(id="op", handle="old", winner="spare", candidates={"spare": {"handle": "new"}}, files={})
+    manager = SimpleNamespace(record=lambda _: {"state": "running", "compute": {"replacement_receipt": "op"}})
+    source = {"compute": {"replacement_retire": "op"}}
+    monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: dict(repositories=[], data=[], complete=True))
+    monkeypatch.setattr(end, "holdings", lambda *a: None)
+    monkeypatch.setattr(end.work, "workspace_idle", lambda *a: None)
+    monkeypatch.setattr(end.work, "verify", lambda *a: None)
+    monkeypatch.setattr(left, "ask", lambda *a: answer)
+    with pytest.raises(BridgeError, match="container"):
+        end.before_discard(manager, "old", source, item)

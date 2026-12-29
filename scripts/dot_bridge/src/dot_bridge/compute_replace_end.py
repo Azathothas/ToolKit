@@ -391,6 +391,23 @@ def saved_source(item):
     return {"replacement": source}
 
 
+def check_stopped(manager, worker):
+    from .compute_replace_left import ask
+    from .compute_errors import printable
+
+    stopped, complete = ask(manager, worker, "stopped")
+    if stopped:
+        refuse(
+            "unsaved_work",
+            f"The stopped container {printable(stopped[0])} would be deleted. Save its work and remove it before retrying.",
+        )
+    if complete is not True:
+        refuse(
+            "unsaved_unknown",
+            "The stopped container check was incomplete. Inspect the container service before retrying.",
+        )
+
+
 def before_discard(manager, worker, row, item):
     if worker != item["handle"] or row["compute"].get("replacement_retire") != item["id"]:
         refuse("replacement_disk_changed", "The retired generation no longer matches its receipt.")
@@ -419,6 +436,7 @@ def before_discard(manager, worker, row, item):
     holdings(manager, row, item["files"])
     work.workspace_idle(manager, item)
     work.verify(manager, item)
+    check_stopped(manager, worker)
     # Hashing a large tree can outlast a process starting on the guest.
     work.workspace_idle(manager, item)
 

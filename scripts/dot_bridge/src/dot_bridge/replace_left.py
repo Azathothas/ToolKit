@@ -135,6 +135,8 @@ def main(verb, *args):
 
     owner = pwd.getpwuid(int(os.environ.get("SUDO_UID", os.getuid())))
     home = Path(owner.pw_dir)
+    if verb == "stopped":
+        return stopped(home)
     if verb == "list":
         roots = {home: (HOME, 0), Path("/etc"): (ETC, 0), Path("/tmp"): ((), 20 * 10**6)}
         roots.update({Path(name): ((), 0) for name in OTHERS})
