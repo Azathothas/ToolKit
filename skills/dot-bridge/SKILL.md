@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=5070ac87624884d874d23e7a7af37183eed1d13c35ce260688e4740739b78503 -->
+<!-- bridge-sha256: PinnedSha256=7a6c82689b89c5ffa18e1a2cfdd708b6631acccd75dc85ed305b21235da188b1 -->
 
 # dot-bridge
 
@@ -1007,7 +1007,7 @@ Set `request_key` on a new lease. With that key, another entry can recover its o
 
 For `submission_unresolved`, the original start has no confirmed receipt. Inspect the named profile before starting again.
 
-For `compute_name_taken`, the requested lease name belongs to another profile. Select its owning profile. For `missing_home`, check that the configured profile directory exists before repeating the read.
+For `compute_name_taken`, the requested lease name belongs to another profile. Select its owning profile. For `missing_home`, check that the configured profile directory exists. Then repeat the read.
 
 A lease stays in that account for its lifetime. Use its name or handle for later calls. That includes resume and adoption. If two profiles have the same name or handle, supply `profile`.
 

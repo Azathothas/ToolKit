@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=764099b5c57496d227604f255fdeecf6b6cd9036eb24641977b729d20f9c7927 -->
+<!-- bridge-sha256: PinnedSha256=7c2b8d2e926f992fef6a5171eb4e2fc7a3e6a39d120fd4e5e86de15e9248c061 -->
 
 # dot-bridge-operator
 
@@ -390,8 +390,9 @@ These intervals overlap. Missing timings remain unknown.
 
 ### Your first gateway
 
-After sign-in, create a private UTF-8 file named `client.token` outside the checkout.
-Put one long random bearer token from a password manager on its own line. Allow only your user to read it.
+Sign in first. Then create a private UTF-8 file named `client.token`. Put it outside the checkout.
+
+Put one long random bearer token on its own line. Take it from a password manager. Allow only your user to read it.
 Keep the file out of chat and version control. Use the same directory and profile in both terminals.
 
 1. Start the gateway in the first terminal. Leave it running.
@@ -407,7 +408,8 @@ dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file client.token
 ```
 
 The default listener is local to this computer. If port 18426 is busy, add `--port 18436` to
-`serve` and change the port in the probe URL to match. Choose a free port if both are busy.
+`serve`. Then change the port in the probe URL. Choose a free port if both are busy.
+
 For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
 supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
 
@@ -417,7 +419,7 @@ A running gateway can load new code, tokens or files. Run `dot_bridge gateway re
 It works for a managed gateway and for `serve`. Use another terminal and the same profile.
 
 With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
-The successor uses the existing listening socket and its pending connection queue.
+The successor takes the existing listening socket. It also takes the pending connection queue.
 It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
 The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
@@ -445,7 +447,8 @@ Raw tokens and files with several entries work as before. Entries for a profile 
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
-Use 1 to 128 ASCII letters, digits, underscores, periods or hyphens for either name.
+Either name has 1 to 128 ASCII characters. Use letters, digits, underscores, periods or hyphens.
+
 Choose a whole number from 0 to 9223372036854775807 for `--max`.
 By default the limit lasts until you change or remove it.
 Use a future ISO 8601 time with a UTC offset for `--until`.
@@ -459,10 +462,14 @@ It can return within fifteen minutes. That also holds if the limit is zero by th
 
 A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
 Take an open end and a maximum of zero. That time is then one minute.
-In a pool, a streaming request waits for a place on an account, as long as `--limit-wait` allows.
-The one that has waited longest goes first, also after a restart of the gateway. A request that does not stream never
-waits: it gets HTTP 429 at once, also when a place is free and others wait for it. Send it again after `Retry-After`.
-A member with a maximum of zero gets no request and no test turn before its `--until` time.
+
+In a pool, a streaming request waits for an account place. The `--limit-wait` setting limits that wait.
+The longest waiting request goes first, also after a restart.
+
+A request that does not stream never waits. It gets HTTP 429 at once.
+That also holds with a free place and waiting requests. Send it again after `Retry-After`.
+
+A member with a maximum of zero waits for `--until`. Before that time it gets no request and no test turn.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -762,7 +769,7 @@ dot_bridge machine run HOST NAME prompt.md
 | `--lead` | `optional` | `Let this worker start and follow workers on the other machines of its group (compute group). Its order gets the commands and the advice to wait in a loop.` |
 | `--light` | `optional` | `It only reads, writes text or makes small edits. Without MACHINE, a machine gets one heavy worker or three light ones for each 4 processors before another one is full.` |
 
-Use up to 64 ASCII characters for a machine or worker name. Start with a letter or digit. Later characters may also include periods, underscores and hyphens.
+A machine or worker name has at most 64 ASCII characters. Start with a letter or digit. Later characters may also include periods, underscores and hyphens.
 
 Save a nonempty UTF-8 prompt file on this computer. Use an absolute remote path or a path starting with `~/` for `--dir`. Omit `--model` to use the selected worker model. Omit `--effort` to use the configured worker effort.
 
@@ -992,7 +999,7 @@ dot_bridge events --all-profiles --follow
 | `--follow` | `optional` | `Wait for new changes until interrupted.` |
 | `--until KIND[=SUBJECT]` | `optional` | `Follow through the first matching change.` |
 
-For `--since`, use a cursor from the same profiles or one to ten digits followed by `s`, `m`, `h` or `d`. If the requested period begins before retained history, the command can still succeed. After rotation it reports the oldest retained event on standard error. Without `--since`, both `--follow` and `--until` start with new events.
+For `--since`, use a cursor from the same profiles. One to ten digits with `s`, `m`, `h` or `d` also work. The requested period can begin before the retained history. The command can still succeed then. After rotation it reports the oldest retained event on standard error. Without `--since`, both `--follow` and `--until` start with new events.
 
 ### profiles
 
@@ -2795,7 +2802,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_LOG_LEVEL` | `rpc_log` | `Diagnostic level: error, warning (default), info, debug, trace` | `False` |
 | `DOT_BRIDGE_MANAGED_INSTANCE` | `gateway, http_server` | `Internal child identity` | `False` |
 | `DOT_BRIDGE_MAX_CONCURRENT` | `delegate` | `Active delegation cap, 8, clamp 1..32` | `False` |
-| `DOT_BRIDGE_MEDIA_DECODERS` | `documents` | `Concurrent attachment decoders. The default is one per processor, bounded to 2–8. Positive integers above 32 use 32. A zero or invalid value uses the default.` | `False` |
+| `DOT_BRIDGE_MEDIA_DECODERS` | `documents` | `Concurrent attachment decoders. The default is one per processor, bounded to 2 to 8. Positive integers above 32 use 32. A zero or invalid value uses the default.` | `False` |
 | `DOT_BRIDGE_MODEL` | `analytics, asb, supervise, gateway` | `Model override for these routes` | `False` |
 | `DOT_BRIDGE_MSYS_ARGS` | `msys_paths, dot_bridge, events` | `Launcher marker for Windows path conversion` | `False` |
 | `DOT_BRIDGE_OAI_CLIENT_VERSION` | `backend, gateway` | `Catalog client version override` | `False` |

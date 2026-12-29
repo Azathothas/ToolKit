@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=9ea500e7bf26ac518c57bf1f3742ff2d4eb3d8922d792212d3954f29c4ff99eb -->
+<!-- bridge-sha256: PinnedSha256=63fd287ef44686304898c576afbae8bef892cb2c1823b5eb4c0c2c9edaf41d51 -->
 
 # dot-bridge-remote
 
@@ -202,9 +202,9 @@ dot_bridge update --dry-run
 | `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 
-Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. The updater checks saved MCP entries with custom names in known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
+Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 
-Offline upgrade checks read worker, lease and checkpoint records from saved 0.1.20 and 0.2.0 homes. To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.0`.
+Offline upgrade checks read old homes. These are 0.1.20 and 0.2.0 homes. The checks cover worker, lease and checkpoint records. To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.0`.
 
 ### post-install
 

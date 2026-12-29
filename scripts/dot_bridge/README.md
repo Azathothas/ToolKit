@@ -10,6 +10,7 @@ use the credits of your Dot, not your Codex credits.
 Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
 **New here?** Start with [First success in five steps](#first-success-in-five-steps). The table lists separate tasks.
+
 A profile keeps one sign-in and its settings. A gateway lets other programs connect to the bridge.
 A lease is a temporary cloud computer. Before copying from a lease, check its name with
 `dot_bridge compute list --offline`. Use the `.dbr` suffix to require a lease. Without it, an unknown name can select an SSH host.
@@ -257,6 +258,7 @@ Post-install reuses a compatible Codex CLI or provisions the private copy descri
 
 After sign-in, `post-install` checks for a recognized cloud worker upgrade. The dry run checks local setup only.
 Use `--yes` for local changes only. To accept a cloud upgrade, run `dot_bridge post-install` interactively and confirm the offer. Exit 11 means a decision needs confirmation.
+
 For a manual review, check `dot_bridge configuration verify --json` and inspect any custom changes.
 Use `dot_bridge configuration update --if-release REVISION` with the reported `upgrade_revision` to guard the update.
 
@@ -1879,7 +1881,7 @@ Explicit flags override saved settings. The tables name environment and profile 
 ### Exit codes
 
 Read the code with the command. `env exec` and `compute job wait` can pass through the
-program's own code (0–255). SSH, client wrappers and installers can also pass through child exits.
+program's own code (0 to 255). SSH, client wrappers and installers can also pass through child exits.
 A timeout or a disconnected terminal does not prove that remote work stopped.
 
 | Exit | Meaning and next step |
@@ -2101,7 +2103,7 @@ dot_bridge machine run HOST NAME prompt.md
 | `--lead` | `optional` | `Let this worker start and follow workers on the other machines of its group (compute group). Its order gets the commands and the advice to wait in a loop.` |
 | `--light` | `optional` | `It only reads, writes text or makes small edits. Without MACHINE, a machine gets one heavy worker or three light ones for each 4 processors before another one is full.` |
 
-Use up to 64 ASCII characters for a machine or worker name. Start with a letter or digit. Later characters may also include periods, underscores and hyphens.
+A machine or worker name has at most 64 ASCII characters. Start with a letter or digit. Later characters may also include periods, underscores and hyphens.
 
 Save a nonempty UTF-8 prompt file on this computer. Use an absolute remote path or a path starting with `~/` for `--dir`. Omit `--model` to use the selected worker model. Omit `--effort` to use the configured worker effort.
 
@@ -2331,9 +2333,9 @@ dot_bridge update --dry-run
 | `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 
-Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. The updater checks saved MCP entries with custom names in known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
+Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 
-Offline upgrade checks read worker, lease and checkpoint records from saved 0.1.20 and 0.2.0 homes. To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.0`.
+Offline upgrade checks read old homes. These are 0.1.20 and 0.2.0 homes. The checks cover worker, lease and checkpoint records. To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.0`.
 
 ### post-install
 
@@ -2367,7 +2369,7 @@ dot_bridge events --all-profiles --follow
 | `--follow` | `optional` | `Wait for new changes until interrupted.` |
 | `--until KIND[=SUBJECT]` | `optional` | `Follow through the first matching change.` |
 
-For `--since`, use a cursor from the same profiles or one to ten digits followed by `s`, `m`, `h` or `d`. If the requested period begins before retained history, the command can still succeed. After rotation it reports the oldest retained event on standard error. Without `--since`, both `--follow` and `--until` start with new events.
+For `--since`, use a cursor from the same profiles. One to ten digits with `s`, `m`, `h` or `d` also work. The requested period can begin before the retained history. The command can still succeed then. After rotation it reports the oldest retained event on standard error. Without `--since`, both `--follow` and `--until` start with new events.
 
 ### profiles
 
@@ -4436,7 +4438,7 @@ Set `request_key` on a new lease. With that key, another entry can recover its o
 
 For `submission_unresolved`, the original start has no confirmed receipt. Inspect the named profile before starting again.
 
-For `compute_name_taken`, the requested lease name belongs to another profile. Select its owning profile. For `missing_home`, check that the configured profile directory exists before repeating the read.
+For `compute_name_taken`, the requested lease name belongs to another profile. Select its owning profile. For `missing_home`, check that the configured profile directory exists. Then repeat the read.
 
 A lease stays in that account for its lifetime. Use its name or handle for later calls. That includes resume and adoption. If two profiles have the same name or handle, supply `profile`.
 
@@ -6791,6 +6793,7 @@ Add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve` for the po
 Open it with `dot_bridge gateway share set --codex --max 3`. Close it with `--max 0`. Both work at once, without a restart.
 
 Every other model uses Dot credits. No request changes from one kind of credits to the other.
+
 A conversation holds its place as long as its turn runs or waits for a command, and for one minute after its answer.
 If the gateway loses the turn, for example at a restart, the conversation has 15 minutes to come back.
 One more gets HTTP 429 `gateway_share_limit`.
@@ -6943,8 +6946,9 @@ rotations.
 
 ### Your first gateway
 
-After sign-in, create a private UTF-8 file named `client.token` outside the checkout.
-Put one long random bearer token from a password manager on its own line. Allow only your user to read it.
+Sign in first. Then create a private UTF-8 file named `client.token`. Put it outside the checkout.
+
+Put one long random bearer token on its own line. Take it from a password manager. Allow only your user to read it.
 Keep the file out of chat and version control. Use the same directory and profile in both terminals.
 
 1. Start the gateway in the first terminal. Leave it running.
@@ -6960,7 +6964,8 @@ dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file client.token
 ```
 
 The default listener is local to this computer. If port 18426 is busy, add `--port 18436` to
-`serve` and change the port in the probe URL to match. Choose a free port if both are busy.
+`serve`. Then change the port in the probe URL. Choose a free port if both are busy.
+
 For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
 supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
 
@@ -6970,7 +6975,7 @@ A running gateway can load new code, tokens or files. Run `dot_bridge gateway re
 It works for a managed gateway and for `serve`. Use another terminal and the same profile.
 
 With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
-The successor uses the existing listening socket and its pending connection queue.
+The successor takes the existing listening socket. It also takes the pending connection queue.
 It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
 The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
@@ -6998,7 +7003,8 @@ Raw tokens and files with several entries work as before. Entries for a profile 
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
-Use 1 to 128 ASCII letters, digits, underscores, periods or hyphens for either name.
+Either name has 1 to 128 ASCII characters. Use letters, digits, underscores, periods or hyphens.
+
 Choose a whole number from 0 to 9223372036854775807 for `--max`.
 By default the limit lasts until you change or remove it.
 Use a future ISO 8601 time with a UTC offset for `--until`.
@@ -7012,10 +7018,14 @@ It can return within fifteen minutes. That also holds if the limit is zero by th
 
 A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
 Take an open end and a maximum of zero. That time is then one minute.
-In a pool, a streaming request waits for a place on an account, as long as `--limit-wait` allows.
-The one that has waited longest goes first, also after a restart of the gateway. A request that does not stream never
-waits: it gets HTTP 429 at once, also when a place is free and others wait for it. Send it again after `Retry-After`.
-A member with a maximum of zero gets no request and no test turn before its `--until` time.
+
+In a pool, a streaming request waits for an account place. The `--limit-wait` setting limits that wait.
+The longest waiting request goes first, also after a restart.
+
+A request that does not stream never waits. It gets HTTP 429 at once.
+That also holds with a free place and waiting requests. Send it again after `Retry-After`.
+
+A member with a maximum of zero waits for `--until`. Before that time it gets no request and no test turn.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -7342,7 +7352,9 @@ in a plain container ended, the timer or `compute up --resume` starts it again o
 After each return the bridge compares two marks on the disk: the name of its workspace and the SSH host key. If both are
 gone, the state is `new_disk` and the event is `machine.new_disk`. A compute command that names such a machine, or that
 is about all machines, exits with 79, also if it did its part, such as `extend` and `keep`. `compute list` and
-`compute top` show it and keep their exit code. `compute proxy` ends with 77. The text begins
+`compute top` show it and keep their exit code. `compute proxy` ends with 77.
+
+The text begins
 with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself. The timer keeps the
 grant, so you decide: `compute down NAME`, then `compute up NAME`. Seen once in 50 restarts. Keep what matters elsewhere,
 for example with `compute save`. `compute repair`, `copy`, `grow`, `guest`, `measure`, `quiet` and `unsaved` refuse there.
@@ -7377,10 +7389,10 @@ dot_bridge configuration create --count 6
 Use positive integers for `--count` and `--at-once`. With `--count`, the command chooses free names and waits for completion.
 Omit `--compute-configuration` and `--no-wait` in this mode. The default concurrency is eight images. One image usually takes 6 to 10 minutes.
 
-A temporary capacity refusal allows at most 5 attempts per image, including the first.
+A temporary capacity refusal allows at most 5 tries per image, including the first.
 After two consecutive build failures, queued builds stay unstarted. Active builds finish.
 For a partial batch, use the command in `next_call` to request the missing count.
-Read `tries` for the attempt count, `waited_seconds` for retry delays and `stages` for time spent building.
+Read `tries` for the count of tries, `waited_seconds` for retry delays and `stages` for time spent building.
 
 `dot_bridge compute up a b c --add-configuration` makes the missing configurations in the same way. Before anything
 starts it says how many configurations are free. A start with a guest takes 5 to 9 minutes
@@ -7417,6 +7429,7 @@ dot_bridge compute job wait dev check
 
 `compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the timeout expires
 without a final status. An unconfirmed wait reports `unknown` in JSON. Repeat the wait to check. It reconnects after a broken connection.
+
 Without a timeout, the CLI sets no time limit. For `--timeout`, use 1 to 9,999,999 without leading zeros.
 Bare numbers mean seconds. The optional suffixes are `s`, `m`, `h` and `d`.
 
@@ -7515,7 +7528,7 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    Choose 1 to 200 machines with `--count N`. The default target rounds 1.6 times N up to a whole machine.
    Set `--over M` to choose a target from N through 400. The example targets 32 machines.
-   With 25 free configurations, it plans 25 machines. If counting fails, it attempts the target.
+   With 25 free configurations, it plans 25 machines. If counting fails, it tries the target.
 
    Below 20 free configurations, this example stops before leasing.
    Add `--add-configuration` to create configurations for the missing requested machines. Spares use existing free configurations.
@@ -7526,11 +7539,14 @@ $names = ($reply | ConvertFrom-Json).given_out
 2. **Stopped with Ctrl-C, or some are missing?** You get the list as it is and two commands.
    `dot_bridge compute up --continue LIST` goes on with the machines that are there, and
    `dot_bridge compute up --cancel LIST` ends those that were not given out. Neither one touches a machine that was
-   given out, or one from before. Until then list and top call a machine `spare, will be ended`, and a job without a
+   given out, or one from before.
+
+   Until then list and top call a machine `spare, will be ended`, and a job without a
    named machine never goes there. Use one by its name, with ssh, a job, a copy or `compute keep`, and it is an ordinary
    lease that stays. The same holds for one with a file, a job, a container or a volume on it, also a file that your
    setup script left before the check failed. The command names it, and `compute down` ends it. One that does not
    answer is not ended either.
+
    The service ends every machine with its grant, after at most 6 hours, also with a shorter `--ttl`: that only says how long
    the grant is renewed. The table says when the first one ends.
 3. **Look again later.** `dot_bridge compute check` has one line for each machine: login, programs, free disk and
@@ -7655,7 +7671,7 @@ The `--via pc` route caps an explicit request at 2 streams.
 
 Stderr shows verified bytes, total bytes and the payload rate. With several destinations, the terminal shows their progress together on one line.
 Narrow terminals show the combined byte count and number finished. After an interruption the copy reconnects by itself and stops after three interruptions without progress.
-If a machine cannot be reached then, the copy tries for two minutes. A new attempt ends what the one before left running there.
+If a machine cannot be reached then, the copy tries for two minutes. A new try ends what the one before left running there.
 
 Repeat the same command to resume
 from the private partial file beside the destination. The receiver checks the SHA-256 of each reused piece, reads
@@ -8062,6 +8078,7 @@ Create an empty directory and run the receipt's `restore_argv` with that directo
 It selects the saved snapshot even after a later save. For Windows path conversion and a WSL restore, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
 
 Names containing a colon or backslash need a POSIX filesystem on restore. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
+
 The receipt lists what was left out. More than 10 entries for one reason are summed by folder. `manifest.json` in the save
 directory names each one. A partial save exits with 2 and keeps the lease running, including with `--yes`. Its `detail`
 says what is missing and gives the command that goes on. A failed save exits with 1.
@@ -8070,6 +8087,7 @@ Your new and changed files are saved, also those that Git ignores, settings such
 `build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save is partial only
 because of files that look like credentials, a size limit, an unfinished Git operation, files that changed after they were read,
 and things that cannot be read or lie outside the saved folders. A file that a program writes on is saved as it was and named.
+
 A growing log can allow retirement when the final check verifies that its saved bytes still form the start of the same file.
 A running bridge job may continue writing its output on the same file. The job ends with the machine, and later output can be lost.
 For credentials, the name of a link counts and the whole path that it leads to.
@@ -8084,7 +8102,7 @@ caches of npm, Cargo and Go. A Git repository inside them is saved if it has a c
 In a bare clone with worktrees beside it, only what Git itself made there is left to Git. Your own files are saved, also below names
 such as `logs` and `info`.
 
-Hooks, additional local settings and your own files in a working repository's `.git` directory, for example an edited
+Hooks, more local settings and your own files in a working repository's `.git` directory, for example an edited
 `info/exclude` or a changed sample hook, are kept to be read below `patches/REPOSITORY/.saved`. The restore never puts them into
 force. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
 
@@ -8648,7 +8666,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_LOG_LEVEL` | `rpc_log` | `Diagnostic level: error, warning (default), info, debug, trace` | `False` |
 | `DOT_BRIDGE_MANAGED_INSTANCE` | `gateway, http_server` | `Internal child identity` | `False` |
 | `DOT_BRIDGE_MAX_CONCURRENT` | `delegate` | `Active delegation cap, 8, clamp 1..32` | `False` |
-| `DOT_BRIDGE_MEDIA_DECODERS` | `documents` | `Concurrent attachment decoders. The default is one per processor, bounded to 2–8. Positive integers above 32 use 32. A zero or invalid value uses the default.` | `False` |
+| `DOT_BRIDGE_MEDIA_DECODERS` | `documents` | `Concurrent attachment decoders. The default is one per processor, bounded to 2 to 8. Positive integers above 32 use 32. A zero or invalid value uses the default.` | `False` |
 | `DOT_BRIDGE_MODEL` | `analytics, asb, supervise, gateway` | `Model override for these routes` | `False` |
 | `DOT_BRIDGE_MSYS_ARGS` | `msys_paths, dot_bridge, events` | `Launcher marker for Windows path conversion` | `False` |
 | `DOT_BRIDGE_OAI_CLIENT_VERSION` | `backend, gateway` | `Catalog client version override` | `False` |
