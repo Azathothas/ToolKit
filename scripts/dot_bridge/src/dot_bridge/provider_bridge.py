@@ -3158,11 +3158,12 @@ class WorkerBridge:
             binding, kind = self._resolve_binding(st, req, owner, hashes)
         if req.admit_binding:
             req.admit_binding(binding.key)
-        binding = self._lock_binding(st, binding, whole_history=whole_history)
+        resolved, binding = binding, None
         rebuild = False
         # A failed turn is reported once. A repeat of its request then starts a new turn.
         reported = saved.get("state") == "active"
         try:
+            binding = self._lock_binding(st, resolved, whole_history=whole_history)
             if binding.refused_input == _sha(compact(hashes)):
                 raise PolicyRefusal(replayed=True)
             if not saved and not pool_admission and req.items and req.items[-1].get("role") == "user":
@@ -3333,6 +3334,8 @@ class WorkerBridge:
             binding.owner = exchange
             return exchange
         except BaseException as exc:
+            if binding is None:
+                raise  # Acquisition failed before it transferred ownership.
             binding.owner = None
             if isinstance(exc, PolicyRefusal):
                 try:

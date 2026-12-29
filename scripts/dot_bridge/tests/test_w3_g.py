@@ -845,7 +845,8 @@ def test_hedge_cleanup_thread_failure_closes_winner(setup, monkeypatch):
     assert ex.handle.interrupted.is_set()
 
 
-def test_interrupted_admission_return_clears_owner(tmp_path):
+@pytest.mark.parametrize("where", ["after lock", "before return"])
+def test_interrupted_admission_return_clears_owner(tmp_path, where):
     import sys
     from dot_bridge import replay
 
@@ -865,9 +866,9 @@ def test_interrupted_admission_return_clears_owner(tmp_path):
         if frame.f_code is not provider.WorkerBridge.open.__code__:
             return None
         if event == "line":
-            ex = frame.f_locals.get("exchange")
-            if ex is not None and ex.binding.owner is ex:
-                seen.append(ex.binding)
+            binding = frame.f_locals.get("binding")
+            if binding is not None and binding.lock.locked() and (where == "after lock" or binding.owner is not None):
+                seen.append(binding)
                 raise KeyboardInterrupt()
         return interrupt
 
@@ -882,7 +883,10 @@ def test_interrupted_admission_return_clears_owner(tmp_path):
                 sys.settrace(previous)
             (binding,) = seen
             assert not binding.lock.locked() and binding.owner is None
-            assert req.receipt.data["turn_id"] and len(asb.added) == 1
+            if where == "before return":
+                assert req.receipt.data["turn_id"] and len(asb.added) == 1
+            else:
+                assert not req.receipt.data and not asb.added
     finally:
         bridge.close()
 
