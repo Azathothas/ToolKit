@@ -1394,3 +1394,21 @@ def test_failed_project_stream_counts_measured_usage(tmp_path):
         assert (row["requests"], row["measured_requests"], row["total_tokens"]) == (1, 1, 11)
     finally:
         h.stop()
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"input_tokens": 7},
+        {"completion_tokens": 3},
+        {"input_tokens": None, "prompt_tokens": 5, "completion_tokens": 2},
+    ],
+)
+def test_access_counters_match_partial_ledger_evidence(tmp_path, usage):
+    from dot_bridge.usage_sources import gateway_token_counts
+
+    ledger = AnalyticsLedger(tmp_path)
+    record = ledger.record_turn(profile="fixture", plane="subagent", status="completed", usage=usage)
+    counts = gateway_token_counts(usage)
+    assert bool(counts) == record["usage_known"]
+    assert counts.get("total_tokens") == record["total_tokens"]
