@@ -74,6 +74,8 @@ def test_a_request_waits_for_a_place(h, clock, monkeypatch, tmp_path):  # noqa: 
             )
         )
         assert row["reason"] == "account_full"
+        status = h.get("/healthz").json()["limit_wait"]
+        assert status["next_try"] and status["reasons"] == {"account_full": 1}
         assert datetime.fromisoformat(row["retry_at"]).timestamp() > time.time()
         time.sleep(0.5)
         assert not reply.done() and len(served) == 2

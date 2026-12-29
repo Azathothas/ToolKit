@@ -3626,6 +3626,7 @@ def create_http_server(
                     ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
                 )
                 self._limit = wait
+            wait.reason = f"{exc.kind}_{'full' if exc.fields['max'] else 'closed'}" if full else "limit"
             if full:
                 # Every place is taken. Ask again soon, for places end at any time.
                 self._limit.not_before = time.monotonic() + min(exc.retry_after, SHARE_WAIT_S)
@@ -3656,7 +3657,7 @@ def create_http_server(
             wait = self._limit
             entry = {"event": "limit_wait", "conv": self._limit_request[2].get("conv"), "error_code": exc.code}
             if isinstance(exc, gateway_share.ShareLimit):
-                entry["reason"] = f"{exc.kind}_{'full' if exc.fields['max'] else 'closed'}"
+                entry["reason"] = wait.reason
                 names = exc.accounts or {exc.fields.get("account")}
                 if members := state.dot_pool and state.dot_pool.config.members:
                     entry["waits_for"] = [i for i, m in enumerate(members) if m.profile.name in names]

@@ -748,7 +748,9 @@ def test_status_shows_who_waits(h, clock):
     with clients(h, 1) as pool:
         reply = pool.submit(h.post, PATH, SIMPLE)
         until(lambda: waits(h).get("next_try"))
-        assert waits(h) == dict(waiting=1, since="2026-12-25T12:00:00+00:00", next_try="2026-12-25T12:10:00+00:00")
+        assert waits(h) == dict(
+            waiting=1, since="2026-12-25T12:00:00+00:00", next_try="2026-12-25T12:10:00+00:00", reasons={"limit": 1}
+        )
         h.service.limited = False
         clock.return_value = START + 601
         reply.result(15)
