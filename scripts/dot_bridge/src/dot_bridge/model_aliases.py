@@ -221,7 +221,7 @@ def is_builtin_family(name):
 def builtin_families(rows, default=None, *, home=None):
     """Use supported effort levels to rank models when the catalog has no performance ranking."""
     from .agent_spec import DEFAULT_MODEL
-
+    from .catalog import supported_efforts
     from .model_health import refused_models
 
     offered = _family_targets(rows, "slug")
@@ -231,11 +231,12 @@ def builtin_families(rows, default=None, *, home=None):
     if not offered:
         return {}
     fast_model = "gpt-6.2-sol"
+    efforts = {name: supported_efforts(row) for name, row in offered.items()}
     ranked = sorted(
         offered,
         key=lambda name: (
-            not alias_eligible(offered[name], "xhigh"),
-            not alias_eligible(offered[name], "high"),
+            "xhigh" not in efforts[name],
+            "high" not in efforts[name],
             name == fast_model,
             name != DEFAULT_MODEL,
             name,
@@ -243,10 +244,10 @@ def builtin_families(rows, default=None, *, home=None):
     )
     main = next((name for name in (default, DEFAULT_MODEL) if name in offered), ranked[0])
     result = {"claude-sonnet*": ModelAlias(main)}
-    if opus := next((name for name in ranked if alias_eligible(offered[name], "high")), None):
+    if opus := next((name for name in ranked if "high" in efforts[name]), None):
         result["claude-opus*"] = ModelAlias(opus, "high")
     if fast := next(
-        (name for name in (fast_model, *reversed(ranked)) if name != main and alias_eligible(offered.get(name), "low")),
+        (name for name in (fast_model, *reversed(ranked)) if name != main and "low" in efforts.get(name, ())),
         None,
     ):
         result["claude-haiku*"] = ModelAlias(fast, "low")

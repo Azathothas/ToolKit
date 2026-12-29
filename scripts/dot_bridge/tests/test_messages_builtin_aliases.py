@@ -158,3 +158,16 @@ def test_builtin_skips_a_recorded_refusal(gateway, path):
         assert reply.status_code == 200 and reply.headers["x-dot-bridge-model-alias"].endswith("->" + alternate)
         if path == MESSAGES:
             assert gateway.asb.added[-1]["model"] == alternate
+
+
+@pytest.mark.parametrize("family", ["opus", "haiku"])
+def test_pinned_family_effort_requires_catalog_evidence(gateway, family):
+    catalog = [{**row, "supported_reasoning_levels": []} for row in CATALOG]
+    gateway.bundle.backend.get_wham_models.return_value = {"models": catalog}
+    patterns = gateway.get("/v1/models").json()["alias_patterns"]
+    assert "claude-sonnet*" in patterns
+    assert f"claude-{family}*" not in patterns
+    for path in (COUNT, MESSAGES):
+        reply = gateway.post(path, dict(BODY, model=f"claude-{family}-4"), VERSION)
+        assert reply.status_code == 400
+    assert not gateway.asb.added
