@@ -85,8 +85,13 @@ def publish(tree, target):
         raise OSError(error, os.strerror(error))
 
 
+def empty_outputs(path):
+    return path.name == "outputs" and not path.is_symlink() and path.is_dir() and not any(path.iterdir())
+
+
 def install(target, archive, expected):
-    if os.path.lexists(target):
+    placeholder = empty_outputs(target)
+    if not placeholder and os.path.lexists(target):
         if digest(target) != expected:
             raise ValueError("Destination conflict. Both trees were kept.")
         return
@@ -110,7 +115,18 @@ def install(target, archive, expected):
         tree = Path(folder) / "tree"
         if digest(tree) != expected:
             raise ValueError("The copied content or permissions changed.")
-        publish(tree, target)
+        if placeholder:
+            # Admission creates this directory. Linux rename of a directory refuses
+            # any nonempty destination, even a file created after our last check.
+            if (
+                not tree.is_dir()
+                or not empty_outputs(target)
+                or digest(target) != digest(tree, ignored=set(tree.iterdir()))
+            ):
+                raise ValueError("Destination conflict. Both trees were kept.")
+            os.rename(tree, target)
+        else:
+            publish(tree, target)
 
 
 def batch_folder(ident):
@@ -233,6 +249,8 @@ def main(verb, ident, disk_kind, disk, *args):
     marker = Path("/etc/machine-id") if disk_kind == "machine_id" else root / ".dot-bridge-lease"
     if marker.is_symlink() or marker.read_text().strip() != disk or not disk:
         raise ValueError("Disk identity changed.")
+    if verb == "empty_outputs":
+        return empty_outputs(root / "outputs")
     if verb == "repos":
         return git_receipt(root)
     if verb == "inventory":

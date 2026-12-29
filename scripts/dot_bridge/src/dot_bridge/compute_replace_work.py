@@ -131,6 +131,9 @@ def copy(manager, item, save, *, remaining=False):
         raise BridgeError(
             "A trial input is missing on the source. Restore it before resuming.", code="trial_unverified"
         )
+    if "outputs" in current and "outputs" in dest and dest["outputs"] != current["outputs"]:
+        if remote(manager, item, new, "empty_outputs") is True:
+            del dest["outputs"]
     if any(dest[name] != value for name, value in current.items() if name in dest):
         raise BridgeError(
             "Workspace conflict. Both disks were kept. Inspect the differing files before resuming.",

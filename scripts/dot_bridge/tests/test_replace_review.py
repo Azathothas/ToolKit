@@ -226,3 +226,46 @@ def test_internal_copy_proxy_preserves_candidate_but_ordinary_login_takes_it(tmp
     assert member.get("fleet") == ident
     compute_session.proxy(manager, new + ".dbr")
     assert "fleet" not in member
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux lease archive")
+@pytest.mark.parametrize("compete", [False, True])
+def test_admission_creates_empty_outputs_before_copy(tmp_path, monkeypatch, compete):
+    from dot_bridge import replace_files as files
+    from pathlib import Path
+    import shutil
+
+    src, dst = tmp_path / "old", tmp_path / "new"
+    for root in (src, dst):
+        (root / "outputs").mkdir(parents=True)
+    (src / "outputs" / "result").write_text("source")
+    ident = "1" * 24
+    item = dict(id=ident, handle="old", winner="spare", candidates={"spare": dict(handle="new")})
+
+    def remote(m, i, h, verb, *args):
+        root = tmp_path / h
+        monkeypatch.setattr(files, "Path", lambda p: root if p == "/workspace" else Path(p))
+        monkeypatch.setattr(files, "batch_folder", lambda op: stage(h))
+        (root / ".dot-bridge-lease").write_text(h)
+        if verb == "install" and compete:
+            (root / "outputs" / "late").write_text("other")
+        return files.main(verb, ident, "workspace", h, *args)
+
+    def stage(h):
+        p = tmp_path / h / "stage" / ".cache" / "dot-bridge" / ("replace-" + ident)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def transfer(m, a):
+        shutil.copyfile(a.source.split(":", 1)[1], a.destination.split(":", 1)[1])
+        return {}, 0
+
+    monkeypatch.setattr(swap.work, "remote", remote)
+    monkeypatch.setattr(swap.work.compute_copy, "command", transfer)
+    if compete:
+        with pytest.raises((ValueError, OSError)):
+            swap.work.copy(None, item, lambda: None)
+        assert (dst / "outputs" / "late").read_text() == "other"
+    else:
+        swap.work.copy(None, item, lambda: None)
+        assert (dst / "outputs" / "result").read_text() == "source"
