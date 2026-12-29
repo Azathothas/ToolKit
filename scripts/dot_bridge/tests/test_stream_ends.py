@@ -76,6 +76,7 @@ class Reader(threading.Thread):
 def heal(h):
     """The service answers again, and the turn has ended in the meantime."""
     [turn] = h.asb.added
+    h.asb.stopped_turns.clear()  # The stop at the deadline came too late: the turn had ended well.
     h.asb.listed_turns[turn["thread"]] = [{"id": turn["turn"], "status": "completed"}]
     item = {"agentMessage": {"id": "m", "text": ANSWER, "phase": FINAL}}
     h.asb.list_items = lambda *_, **__: {"data": {"values": [item]}}
