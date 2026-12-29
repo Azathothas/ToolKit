@@ -161,3 +161,27 @@ def test_text_report_identifies_legacy_estimates_and_scope(manager):
     text = managed_usage.render(report)
     assert report["scope"] in text
     assert "creation estimate" in text
+
+
+def test_interrupted_slot_settlement_does_not_extend_lease(manager, monkeypatch):
+    from dot_bridge import managed_usage
+
+    now = utc("2026-06-01T22:00")
+    monkeypatch.setattr(managed_usage, "clock", lambda: now.timestamp())
+    handle = manager.start()["worker"]
+    row = manager.record(handle)
+    store = manager._store
+
+    def fail_final_write(worker, record):
+        if record.get("reservation_released"):
+            raise OSError("cannot finish the release receipt")
+        store(worker, record)
+
+    now = utc("2026-06-01T23:00")
+    with monkeypatch.context() as disk:
+        disk.setattr(manager, "_store", fail_final_write)
+        with pytest.raises(OSError):
+            manager._settle_stopped(handle, row)
+    now = utc("2026-06-02T01:00")
+    manager._settle_stopped(handle, manager.record(handle))
+    assert managed_usage.report(manager.home, now=now)["days_utc"] == {"2026-06-01": 3600}

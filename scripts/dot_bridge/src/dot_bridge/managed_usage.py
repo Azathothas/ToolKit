@@ -50,7 +50,7 @@ def save_interval(directory, worker, old, new):
     else:
         new["managed_started_at"] = item["started_at"]
         new["managed_start_source"] = item["start_source"]
-        if item["ended_at"] is not None or new.get("reservation_released"):
+        if item["ended_at"] is not None or new.get("release_pending") or new.get("reservation_released"):
             new["managed_ended_at"] = item["ended_at"] if item["ended_at"] is not None else clock()
 
 
