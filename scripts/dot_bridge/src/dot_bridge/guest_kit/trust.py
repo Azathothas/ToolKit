@@ -236,7 +236,8 @@ def main():
         # A dead session gives its forwarded port back. With 10 s in place of 15, idle connections of some clients end.
         b"ClientAliveInterval 15\nClientAliveCountMax 2\n"
         # Many logins at the same moment. One that waits takes about 1.2 MB of the guest until it has logged in.
-        b"MaxStartups 200\nMaxSessions 100\n",
+        # The first number is where OpenSSH begins to drop logins. From 10.1 on a single number leaves it at 10.
+        b"MaxStartups 200:30:200\nMaxSessions 100\n",
     )
     if changed or first:
         subprocess.run(["/usr/sbin/sshd", "-t"], check=first)
