@@ -423,24 +423,28 @@ def cli_text(spec, owner=None):
                 "They wait in arrival order up to `--limit-wait`. "
                 "Other requests receive HTTP 429 `gateway_share_limit`. "
                 "Follow `Retry-After` when present (at most 60 seconds). "
-                "A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions. "
+                "\n\nA closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions. "
                 "Local refusals before dispatch report `x-dot-bridge-billing: none`."
             )
         if key == "pool create":
             out.append(
-                "To move a conversation to another account, send both sides of the history and each tool call and result. "
-                "If the client resends user messages without assistant replies, it stays on the original account. "
+                "A conversation can move to another account. "
+                "Send both sides of the history. Send each tool call and result too. "
+                "A client may resend user messages without assistant replies. "
+                "That conversation stays on the original account. "
                 "Responses clients can continue there with `previous_response_id`."
             )
         if key == "compute up":
             out.append(
-                "After an interrupted setup, repeat the command with `--resume LEASE --setup FILE` "
-                "or use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. "
-                "If the outcome is unknown, inspect the lease before changing the script for a new run."
+                "A setup can be interrupted. Then repeat the command with `--resume LEASE --setup FILE`. "
+                "Use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. "
+                "\n\nThe outcome can be unknown. "
+                "Inspect the lease then. Do this before you change the script for a new run."
             )
         if key == "compute copy":
             out.append(
-                "When copying into an existing directory, the bridge keeps files found only at the destination. "
+                "You can copy into an existing directory. "
+                "The bridge keeps files found only at the destination. "
                 "A tree copy reports their count when it finds any. If the count fails, "
                 "check `extra_files_error` in the JSON receipt."
             )
@@ -515,7 +519,8 @@ def cli_text(spec, owner=None):
             out.append(
                 "Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. "
                 "Setup, update and uninstall edit their own entries. A settings link must point to a regular file. "
-                "That file must be owned by you. If its permissions change during the edit, review the file and retry. "
+                "That file must be owned by you. \n\nA permissions change can happen during the edit. "
+                "Then review the file and retry. "
                 "A TOML section can need reformatting. "
                 "Then check the warning for the backup path.\n\n"
                 "The updater also checks saved MCP entries with custom names. It reads the known client files. "

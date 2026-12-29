@@ -7,7 +7,7 @@ from .reference import (
     CLOUD_CLEANUP,
     COMPUTE_ONLY,
     GATEWAY_GUIDE,
-    GATEWAY_RUN,
+    GATEWAY_POINTER,
     MANAGED_PACKAGES,
     MUTATION_POLICY,
     USAGE_GUIDE,
@@ -788,7 +788,7 @@ The other tools of the set only read.
 
 GUIDES["dot-bridge-compute"] += "\n\n" + CLOUD_CLEANUP + "\n\n" + MANAGED_PACKAGES + "\n"
 
-GUIDES["dot-bridge-operator"] += "\n\n" + GATEWAY_GUIDE + "\n\n" + GATEWAY_RUN + "\n\n" + USAGE_GUIDE + "\n"
+GUIDES["dot-bridge-operator"] += "\n\n" + GATEWAY_GUIDE + "\n\n" + GATEWAY_POINTER + "\n\n" + USAGE_GUIDE + "\n"
 GUIDES["dot-bridge-remote"] += "\n\n" + CLAUDE_GUIDE + "\n"
 GUIDES["dot-bridge-remote"] += """
 ## Manual Messages clients

@@ -347,7 +347,7 @@ Use `dot_bridge usage --view activity` for the calendar, peak day, longest strea
 
 Run `dot_bridge usage --source bridge --view health` for errors, trends, throttling, hedging and slow models.
 Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
-See [gateway checks](#your-first-gateway) for log retention and interrupted streams.
+See [gateway checks](https://github.com/Azathothas/ToolKit/blob/main/scripts/dot_bridge/README.md#your-first-gateway) for log retention and interrupted streams.
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
 
 For both payers by member and model, run the first command. The next two select
@@ -1624,7 +1624,18 @@ FEATURES = [
 ]
 
 
-# In the manual and in the operator skill.
+# The operator skill names the commands and links to the manual, which is the one home of the steps.
+GATEWAY_POINTER = """### Run a shared gateway
+
+The manual has the steps: [Run a gateway](https://github.com/Azathothas/ToolKit/blob/main/scripts/dot_bridge/README.md#run-a-gateway).
+It covers a first gateway, client tokens, limits and shared listeners.
+
+- `dot_bridge gateway restart --graceful` loads new files without a pause.
+- `dot_bridge gateway share set` caps a client or a member.
+- `dot_bridge gateway share list` shows each cap.
+- `dot_bridge gateway share remove` ends a cap."""
+
+# In the manual.
 GATEWAY_RUN = """### Your first gateway
 
 You can check the local connection while signed out. Sign in before starting a worker.
@@ -1706,7 +1717,7 @@ The bearer of a managed gateway has the name `managed-token`.
 Raw tokens and multi-entry files still work without a file-based client name.
 For per-client limits, use separate single-entry files with distinct stems and distinct bearers.
 A managed gateway's clients all present the same managed token. To distinguish friends on a pool,
-use the named standalone pool and token files in the bridge manual’s “Pool consent and cost” section.
+use the named standalone pool and token files in the bridge manual's 'Pool consent and cost' section.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
@@ -1744,6 +1755,7 @@ A zero account limit also suppresses Dot test turns. Codex places use separate t
 
 A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.
 Other requests receive the same 429.
+
 Check `max`, `until` and `retry_at`. Follow `Retry-After` when present. An indefinite closure has no Retry-After.
 Ask the gateway operator to reopen admissions.
 
@@ -1757,6 +1769,7 @@ Later requests cannot jump the queue. Disconnecting normally removes the request
 For a standalone listener on the gateway computer, run `curl -sS http://localhost:18426/healthz`
 using the listener's port. While streams wait on a limit, `limit_wait` gives the count, earliest wait,
 reasons and next check. A managed gateway reports this in `dot_bridge gateway status`.
+
 The counts do not identify friends by name. Look for `event=limit_wait` in the access log for individual
 waits. For an account share, `reason=account_full` and `waits_for` can identify the member indexes.
 A waiting client can leave the stream open. The next check is an estimate of when the gateway can try again.
@@ -2041,6 +2054,7 @@ Keep provider dot_bridge. Pooling is off by default. For distinct users of one B
 or aliases from CG_PROFILES_CONFIG or ~/.cg_profiles.json. Each must resolve to one distinct signed-in home.
 Check the resolved names, homes and auth_exists with `dot_bridge profiles --json`. In a custom registry,
 `profiles` is an object keyed by name. Each entry can set `codexHomeDir` to its home.
+
 On failover dot_bridge sends conversation history to the other account as that user's private thread.
 The bridge does not publish a shared thread to the workspace.
 
@@ -2090,6 +2104,7 @@ print(json.dumps(ids))
 Start it with `dot_bridge serve --dot-pool dev --pool-slots 2 --token-file a.token --token-file b.token --token-file c.token`.
 The pool grant uses the token IDs. Share limits use the filename stems. When rotating a raw bearer, replace
 its ID in the grant and its private token file before the graceful restart. Give the client the new bearer privately.
+
 Use a distinct signed-in home for each member.
 If some members share a workspace and others do not, set `member_key` to `user`. `--pool-profiles` chooses the key by itself.
 
@@ -2112,7 +2127,9 @@ A turn keeps its place while running or waiting for tools and for one minute aft
 After failure or detection of gateway loss, the return period is fifteen minutes.
 
 At a full cap, machine worker streams wait in arrival order up to `--limit-wait`. A waiting stream can move to a
-member with room. If all credit windows are full, it can wait for one to open. Other requests receive HTTP 429
+member with room. If all credit windows are full, it can wait for one to open.
+
+Other requests receive HTTP 429
 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds).
 A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions.
 
@@ -2928,6 +2945,7 @@ A file goes to the named path, or into an existing directory under its source na
 the named directory. Copy handles regular files and directories and refuses source symlinks and special files.
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
 older files.
+
 Copy keeps files found only at the destination. When you copy a tree into an existing directory, the receipt reports any extra files.
 If the bridge cannot count them, the copy can still succeed. Check `extra_files_error` in the receipt.
 
