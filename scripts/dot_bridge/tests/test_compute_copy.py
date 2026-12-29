@@ -1324,3 +1324,13 @@ def test_tree_receipt_reports_unreadable_destination_subtree(folders):
     finally:
         hidden.chmod(0o700)
     assert (hidden / "kept").read_bytes() == b"kept"
+
+
+@pytest.mark.parametrize("via", ["pc", "rendezvous"])
+def test_retry_only_local_receivers_omits_remote_route(many, via):
+    many.fate = {"./local": "full"}
+    _, code, err = many.run("dev:/data", "./local", "--to", "other:/remote", "--via", via)
+    assert code == 1
+    assert err.rstrip().endswith(copy.command_text(["dot_bridge", "compute", "copy", "dev:/data", "./local"]))
+    many.fate.clear()
+    assert many.run("dev:/data", "./local")[1] == 0
