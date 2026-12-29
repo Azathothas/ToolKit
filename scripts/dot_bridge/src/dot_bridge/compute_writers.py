@@ -47,7 +47,7 @@ def active(manager, worker, group):
     for path in manager.path.parent.iterdir():
         if not path.name.startswith(prefix):
             continue
-        marker = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)-([1-9][0-9]*)-[0-9a-f]{32}\.lock", path.name[len(prefix) :])
+        marker = re.fullmatch(r"(.+)-([1-9][0-9]*)-[0-9a-f]{32}\.lock", path.name[len(prefix) :], flags=re.DOTALL)
         if marker is None:
             continue
         kind = path.stem.removeprefix(worker + ".")

@@ -231,3 +231,12 @@ def test_retirement_preserves_an_unrelated_lock_with_the_same_prefix(lease):  # 
     compute_lifecycle.request_retirement(lease.m, HANDLE, False)
     assert lease.m.record(HANDLE)["state"] == "cleanup_pending"
     assert path.read_bytes() == b"old record"
+
+
+def test_writer_label_is_independent_of_marker_identity(lease):  # noqa: F811
+    from dot_bridge.compute_writers import activity
+
+    with activity(lease.m, HANDLE, "file upload"):
+        with pytest.raises(BridgeError, match="file upload") as blocked:
+            compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+    assert blocked.value.code == "lease_writer_active"
