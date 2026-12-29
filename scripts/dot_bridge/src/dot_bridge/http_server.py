@@ -127,8 +127,10 @@ from .media import DEFAULT_HISTORY_BYTES, MediaError
 from .model_aliases import (
     alias_eligible,
     choices,
+    builtin_families,
     family_aliases,
     managed_families,
+    profile_alias_config,
     profile_aliases,
     project_aliases,
     recommended_aliases,
@@ -3042,7 +3044,10 @@ def create_http_server(
                 now_ts = int(time.time())
                 include_hidden = self._query_bool(query, "include_hidden")
                 models_out: list[dict[str, Any]] = []
-                unified = discover_unified_models(bundle.backend, bundle.asb, include_hidden=include_hidden)
+                worker_rows = []
+                unified = discover_unified_models(
+                    bundle.backend, bundle.asb, include_hidden=include_hidden, worker_rows=worker_rows
+                )
                 for item in unified.get("models") or []:
                     mid = item.get("id")
                     if mid:
@@ -3108,6 +3113,7 @@ def create_http_server(
                     pctx.codex_home,
                     models_out,
                     key="id",
+                    builtin_rows=worker_rows,
                     preset=state.config.claude_aliases,
                     default=state.config.default_model,
                 )
@@ -3512,7 +3518,8 @@ def create_http_server(
             slugs = {r["slug"] for r in merged_rows(real)} - hidden
             if (aliases or slugs or hidden) and req.model not in slugs:
                 raise ValidationError(
-                    f"Unknown model {req.model!r}. {choices(slugs, aliases, home)}", code="model_not_found"
+                    f"Unknown model {req.model!r}. {choices(slugs, aliases, home)} Check /v1/models for available targets.",
+                    code="model_not_found",
                 )
             if req.model in slugs:
                 self._known_models.add(req.model)
@@ -3903,13 +3910,22 @@ def create_http_server(
                     and self._plane_for(req) == "worker"
                 ):
                     dot_limits.admit(pctx.codex_home)
-                aliases = profile_aliases(pctx.codex_home) if req.model and not req.model.startswith("dot:") else {}
+                aliases, builtin = (
+                    profile_alias_config(pctx.codex_home)
+                    if req.model and not req.model.startswith("dot:")
+                    else ({}, False)
+                )
                 row_sets = None
                 if req.model.startswith("claude-"):
                     families = managed_families(pctx.codex_home)
-                    if not families and state.config.claude_aliases == "recommended":
+                    preset = state.config.claude_aliases == "recommended"
+                    if not families and (preset or (wire == "messages" and builtin)):
                         row_sets = self._catalog_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
-                        families = recommended_aliases(merged_rows(row_sets), default=state.config.default_model)
+                        catalog = merged_rows(row_sets)
+                        if preset:
+                            families = recommended_aliases(catalog, default=state.config.default_model)
+                        elif not any(row["slug"] == req.model.split("@", 1)[0] for row in catalog):
+                            families = builtin_families(catalog, default=state.config.default_model)
                     aliases = family_aliases(aliases, families)
                 if (
                     row_sets is None

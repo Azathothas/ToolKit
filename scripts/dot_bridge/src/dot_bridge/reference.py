@@ -55,7 +55,11 @@ Check user, project and local overrides together. After an interrupted write, re
 
 Use `--model` for a visible Dot model or configured alias.
 Use `--haiku-model` for a separate model that supports low effort. Omit the effort suffix.
-Opt in with `dot_bridge use claude --claude-aliases recommended` or add the same flag to `serve`.
+On a configured gateway, run `claude -p "Say OK"` with its normal family name.
+Messages and token counting use catalog-backed family aliases by default, after profile aliases.
+Inspect `alias_patterns` with `dot_bridge models --json`, `GET /v1/models` or `bridge_capabilities`.
+Set `{"builtin": false}` in the profile's `model-aliases.json` to disable the built-in rules.
+Use `dot_bridge use claude --claude-aliases recommended` to pin the preset in client settings, or add the flag to `serve` for other gateway routes.
 
 Sonnet uses the selected profile default when available. Opus requests high effort if supported.
 Haiku uses a distinct low-effort model when available. Explicit profile aliases win.

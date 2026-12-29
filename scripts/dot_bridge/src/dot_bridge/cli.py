@@ -1226,7 +1226,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     span.add_argument("--until", metavar="TIME", help="Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.")
     span.add_argument("--off", action="store_true", help="Stop renewing. The lease ends with its service grant.")
     p_models = _add(
-        "models", "List the models advertised in the ASB API and model catalog, with their context windows."
+        "models",
+        "List the models advertised in the ASB API and model catalog, their context windows and Messages family aliases.",
     )
     p_models.add_argument(
         "--workers",
@@ -2075,7 +2076,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     for alias_parser in (p_use, p_serve):
         alias_parser.add_argument(
-            "--claude-aliases", choices=["recommended"], help="Opt in to catalog-backed Claude family aliases."
+            "--claude-aliases",
+            choices=["recommended"],
+            help="Select the catalog-backed family preset for client settings or all gateway routes. Messages has built-in family aliases by default.",
         )
     p_serve.add_argument(
         "--log-model-name",
@@ -4895,7 +4898,10 @@ def main(argv: list[str] | None = None) -> int:
                 from .post_install import sign_in_step
                 from .model_health import refused_last
 
-                worker_rows = [] if args.workers else None
+                from .model_aliases import project_aliases
+                from .desktop import backend_state
+
+                worker_rows = []
                 view = discover_unified_models(
                     backend,
                     asb,
@@ -4908,6 +4914,14 @@ def main(argv: list[str] | None = None) -> int:
                     if os.name == "nt":
                         view["next_command_sh"] = step.sh
                 view["models"] = refused_last(pctx.codex_home, view["models"], lambda row: row["id"])
+                _, patterns = project_aliases(
+                    pctx.codex_home,
+                    worker_rows,
+                    builtin_rows=worker_rows,
+                    default=backend_state(pctx.codex_home)["model"],
+                )
+                if patterns:
+                    view["alias_patterns"] = patterns
                 if args.workers:
                     view = worker_view(pctx.codex_home, view, worker_rows)
                 _emit(view if args.as_json else render_models(view, guidance=sys.stderr), as_json=args.as_json)

@@ -654,7 +654,7 @@ def test_profile_families_match_discovery_and_dispatch(profile, monkeypatch):
         cache.write_text(json.dumps(dict(models=CATALOG)))
         opts = ["--model", scope, "--claude-aliases", "recommended"]
         preview = use(*opts, "--dry-run")
-        assert "alias_patterns" not in h.get("/v1/models").json()
+        assert {p["source"] for p in h.get("/v1/models").json()["alias_patterns"].values()} == {"builtin"}
         plan = use(*opts)
         cache.write_text(json.dumps(dict(models=CATALOG[::-1])))
         for result in (preview, plan, use("--status")):

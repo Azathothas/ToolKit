@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: 0BSD
+import json
+
+import pytest
+from provider_harness import CATALOG, Harness
+from test_fix34_h3b import invoke, services as services
+from test_fix_f import server, tool
+from test_qa_blind_fixes import make_bundle, write_catalog
+from test_worker_plane import FakeAsb
+from test_fix22_g4 import BODY, COUNT, MESSAGES, VERSION
+
+from dot_bridge.model_health import worker_catalog
+
+
+@pytest.fixture
+def gateway(tmp_path):
+    server = Harness(tmp_path, default_model=CATALOG[0]["slug"])
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
+def configure(server, data):
+    path = server.home / ".dot_bridge" / "model-aliases.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8-sig")
+
+
+@pytest.mark.parametrize("family,index,effort", [("haiku", 1, "low"), ("opus", 0, "high"), ("sonnet", 0, None)])
+def test_fresh_messages(gateway, family, index, effort):
+    name = f"claude-{family}-4-5"
+    response = gateway.post(MESSAGES, dict(BODY, model=name), VERSION)
+    assert response.status_code == 200, response.text
+    target = CATALOG[index]["slug"]
+    assert response.headers["x-dot-bridge-model-alias"] == f"{name}->{target}"
+    assert gateway.asb.added[-1]["model"] == target
+    if effort:
+        assert gateway.asb.added[-1]["effort"] == effort
+    assert gateway.post("/v1/responses", dict(model=name, input="hello")).status_code == 400
+
+
+def test_discovery_and_disable(gateway):
+    pattern = "claude-haiku*"
+    model = CATALOG[1]["slug"]
+    for patterns in (
+        gateway.get("/v1/models").json().get("alias_patterns", {}),
+        worker_catalog(gateway.home, CATALOG, default=CATALOG[0]["slug"])[1],
+    ):
+        rule = patterns[pattern]
+        assert rule["source"] == "builtin" and rule["dot_bridge_alias"]
+        assert rule["model"] == rule["alias_of"] == model
+        assert rule["effort"] == "low" and rule["wire"] == "messages"
+    configure(gateway, {"builtin": False, "custom": model})
+    assert pattern not in gateway.get("/v1/models").json().get("alias_patterns", {})
+    assert gateway.post(COUNT, dict(BODY, model="claude-haiku-4-5"), VERSION).status_code == 400
+    assert gateway.post(COUNT, dict(BODY, model="custom"), VERSION).status_code == 200
+
+
+def test_user_alias_precedence(gateway):
+    main = CATALOG[0]["slug"]
+    configure(gateway, {"claude-*": main})
+    response = gateway.post(COUNT, dict(BODY, model="claude-haiku-4-5"), VERSION)
+    assert response.headers["x-dot-bridge-model-alias"].endswith("->" + main)
+    configure(gateway, {"claude-haiku": main})
+    assert (
+        gateway.post(COUNT, dict(BODY, model="claude-haiku"), VERSION)
+        .headers["x-dot-bridge-model-alias"]
+        .endswith("->" + main)
+    )
+    assert (
+        gateway.post(COUNT, dict(BODY, model="claude-haiku-4-5"), VERSION)
+        .headers["x-dot-bridge-model-alias"]
+        .endswith("->" + CATALOG[1]["slug"])
+    )
+
+
+def test_no_distinct_fast_model(gateway):
+    gateway.bundle.backend.get_wham_models.return_value = {"models": CATALOG[:1]}
+    patterns = gateway.get("/v1/models").json().get("alias_patterns", {})
+    assert "claude-opus*" in patterns and "claude-haiku*" not in patterns
+    assert gateway.post(COUNT, dict(BODY, model="claude-haiku-4-5"), VERSION).status_code == 400
+
+
+def test_cli_and_mcp_discovery(tmp_path, services, capsys):
+    services[0].get_wham_models.return_value = {"models": CATALOG}
+    services[1].list_models.return_value = {}
+    code, view = invoke(tmp_path, capsys, "models")
+    assert code == 0
+    rules = view["alias_patterns"]
+    assert rules["claude-haiku*"]["model"] == CATALOG[1]["slug"]
+    write_catalog(tmp_path / "home", CATALOG)
+    capabilities = tool(server(tmp_path, make_bundle(FakeAsb())), "capabilities")["structuredContent"]
+    assert capabilities["alias_patterns"] == rules
+
+
+def test_version_first_and_malformed_config(gateway):
+    name = "claude-3-5-haiku-20241022"
+    response = gateway.post(COUNT, dict(BODY, model=name), VERSION)
+    assert response.status_code == 200 and response.headers["x-dot-bridge-model-alias"].endswith(
+        "->" + CATALOG[1]["slug"]
+    )
+    configure(gateway, {"builtin": False, "broken": 1})
+    assert gateway.post(COUNT, dict(BODY, model=name), VERSION).status_code == 400
+    assert gateway.post(COUNT, BODY, VERSION).status_code == 200
+
+
+def test_native_model_keeps_its_name(gateway):
+    name = "claude-sonnet-native"
+    gateway.bundle.backend.get_wham_models.return_value = {"models": [*CATALOG, dict(CATALOG[0], slug=name)]}
+    response = gateway.post(COUNT, dict(BODY, model=name), VERSION)
+    assert response.status_code == 200 and "x-dot-bridge-model-alias" not in response.headers

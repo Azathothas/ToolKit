@@ -350,6 +350,10 @@ def render_models(view, *, guidance=None):
                 f"  Observed on {sample['route']} ({sample['environment']}), {sample['samples']} samples: "
                 f"input {inp[0]}-{inp[1]}, output {out[0]}-{out[1]} tokens."
             )
+    for name, rule in view.get("alias_patterns", {}).items():
+        lines.append(
+            f"{name} -> {rule['model']} ({rule.get('source', 'configured')}, effort {rule['effort'] or 'from request'})"
+        )
     cost = view["cost"]
     sample = cost["first_turn_input_tokens"]
     lines.append(

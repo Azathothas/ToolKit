@@ -812,7 +812,7 @@ ALIAS_RULE = (
     f'`{{"{FORMER_DEFAULT_MODEL}":"{DEFAULT_MODEL}"}}`. '
     "Results give `requested_model` and `effective_model`. The gateway sends `x-dot-bridge-model-alias`. "
     "An alias also applies to Codex workers. An `effort` in the alias replaces the effort of the caller. "
-    "Without such a file, no name changes."
+    "Messages also has built-in family aliases."
 )
 
 

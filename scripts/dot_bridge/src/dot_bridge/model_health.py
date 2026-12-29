@@ -537,7 +537,8 @@ def worker_catalog(home, rows, *, default=None):
     recent = _recent(_row(home, dot_limits.scope(home)), time.time(), DEFAULT_REPROBE_S)
     taken = {m for m, v in recent.items() if "since" not in v} | set(returned_models(home))
     rows = base_rows(rows)
-    rows, patterns = project_aliases(home, [r for r in rows if not model_hidden(r)])
+    rows = [r for r in rows if not model_hidden(r)]
+    rows, patterns = project_aliases(home, rows, builtin_rows=rows, default=default)
     models = [
         {
             "model": r["slug"],

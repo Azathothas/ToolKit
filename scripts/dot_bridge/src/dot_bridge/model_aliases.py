@@ -34,12 +34,12 @@ def _unique(pairs):
 
 
 def load_aliases(home: Path | None) -> dict[str, ModelAlias]:
-    return _load_aliases(home, warn=False)
+    return _load_aliases(home, warn=False)[0]
 
 
 def _load_aliases(home, *, warn):
     if home is None:
-        return {}
+        return {}, True
     path = registered_path(home, "D/model-aliases.json")
     revision = None
     try:
@@ -47,9 +47,12 @@ def _load_aliases(home, *, warn):
             stat = os.fstat(stream.fileno())
             revision = (stat.st_mtime_ns, stat.st_size)
             data = json.load(stream, object_pairs_hook=_unique)
-        return _parse_aliases(data)
+        builtin = True
+        if isinstance(data, dict) and isinstance(data.get("builtin"), bool):
+            builtin = data.pop("builtin")
+        return _parse_aliases(data), builtin
     except FileNotFoundError:
-        return {}
+        return {}, True
     except (OSError, ValueError) as exc:
         if not warn:
             raise ValidationError("Cannot read model-aliases.json. Check JSON syntax and duplicate keys.") from exc
@@ -62,7 +65,7 @@ def _load_aliases(home, *, warn):
                 "Invalid model-aliases.json. Check the profile's alias names and JSON syntax. Using base models."
             )
             _warned[path] = revision
-    return {}
+    return {}, False
 
 
 def _parse_aliases(data):
@@ -91,6 +94,10 @@ _warning_lock = threading.Lock()
 
 def profile_aliases(home: Path | None) -> dict[str, ModelAlias]:
     """Invalid optional configuration must never make the real catalog unavailable."""
+    return profile_alias_config(home)[0]
+
+
+def profile_alias_config(home):
     return _load_aliases(home, warn=True)
 
 
@@ -130,10 +137,10 @@ def alias_eligible(target: dict[str, Any] | None, effort=None, window=None) -> b
     )
 
 
-def recommended_aliases(rows, key="slug", default=None):
-    from .agent_spec import DEFAULT_MODEL, DOTS_CONTEXT_WINDOW_MIN
+def _family_targets(rows, key):
+    from .agent_spec import DOTS_CONTEXT_WINDOW_MIN
 
-    offered = {
+    return {
         row[key]: row
         for row in rows
         if row.get(key)
@@ -141,6 +148,12 @@ def recommended_aliases(rows, key="slug", default=None):
         and "@" not in row[key]
         and alias_eligible(row, window=DOTS_CONTEXT_WINDOW_MIN)
     }
+
+
+def recommended_aliases(rows, key="slug", default=None):
+    from .agent_spec import DEFAULT_MODEL
+
+    offered = _family_targets(rows, key)
     candidates = sorted(offered, key=lambda name: (not alias_eligible(offered[name], "high"), name))
     main = next((name for name in (default, DEFAULT_MODEL, *candidates) if name in offered), None)
     if not main:
@@ -190,18 +203,63 @@ def claude_preset(home, preset=None):
 
 
 def family_aliases(aliases, families):
-    return {**{k: v for k, v in families.items() if not resolve_model(aliases, k[:-1], None, None)[3]}, **aliases}
+    prefixes = tuple(name[:-1] for name in aliases if name.endswith("*"))
+    return {**{name: target for name, target in families.items() if not name.startswith(prefixes)}, **aliases}
+
+
+def builtin_families(rows, default=None):
+    """Use supported effort levels to rank models when the catalog has no performance ranking."""
+    from .agent_spec import DEFAULT_MODEL
+
+    offered = _family_targets(rows, "slug")
+    if not offered:
+        return {}
+    fast_model = "gpt-6.2-sol"
+    ranked = sorted(
+        offered,
+        key=lambda name: (
+            not alias_eligible(offered[name], "xhigh"),
+            not alias_eligible(offered[name], "high"),
+            name == fast_model,
+            name != DEFAULT_MODEL,
+            name,
+        ),
+    )
+    main = next((name for name in (default, DEFAULT_MODEL) if name in offered), ranked[0])
+    result = {"claude-sonnet*": ModelAlias(main)}
+    if opus := next((name for name in ranked if alias_eligible(offered[name], "high")), None):
+        result["claude-opus*"] = ModelAlias(opus, "high")
+    if fast := next(
+        (name for name in (fast_model, *reversed(ranked)) if name != main and alias_eligible(offered.get(name), "low")),
+        None,
+    ):
+        result["claude-haiku*"] = ModelAlias(fast, "low")
+    for family, versions in (("sonnet", ("3", "3-5", "3-7")), ("haiku", ("3", "3-5")), ("opus", ("3",))):
+        if target := result.get(f"claude-{family}*"):
+            for version in versions:
+                result[f"claude-{version}-{family}*"] = target
+    return result
 
 
 def project_aliases(
-    home: Path | None, rows: list[dict[str, Any]], *, key="slug", normalized=None, preset=None, default=None
+    home: Path | None,
+    rows: list[dict[str, Any]],
+    *,
+    key="slug",
+    normalized=None,
+    preset=None,
+    default=None,
+    builtin_rows=None,
 ):
     """Keep upstream rows intact. Patterns are discovery metadata, never picker choices."""
-    aliases = profile_aliases(home)
+    aliases, builtin = profile_alias_config(home)
     configured = set(aliases)
     families = managed_families(home)
     if not families and preset == "recommended":
         families = recommended_aliases(rows, key, default)
+    use_builtin = builtin and builtin_rows is not None and not families and preset != "recommended"
+    if use_builtin:
+        families = builtin_families(builtin_rows, default)
     aliases = family_aliases(aliases, families)
     offered = rows if normalized is None else normalized
     if not aliases:
@@ -239,7 +297,12 @@ def project_aliases(
         if name.endswith("*"):
             patterns[name] = {
                 **(
-                    {"source": "recommended", "dot_bridge_alias": True, "alias_of": alias.model}
+                    {
+                        "source": "builtin" if use_builtin else "recommended",
+                        "dot_bridge_alias": True,
+                        "alias_of": alias.model,
+                        **({"wire": "messages"} if use_builtin else {}),
+                    }
                     if name not in configured
                     else {}
                 ),
