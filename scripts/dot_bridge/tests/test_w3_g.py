@@ -793,3 +793,38 @@ def test_retired_refusal_suppresses_buffered_winner_text(setup):
     finally:
         release.set()
         race.close()
+
+
+@pytest.mark.parametrize("fault", [KeyboardInterrupt, MemoryError])
+def test_detached_handoff_failure_unlocks_binding(tmp_path, monkeypatch, fault):
+    from dot_bridge import replay
+
+    asb = FakeAsb()
+    asb.script = lambda *_: []
+    pool = make_pool(tmp_path, FakeBackend(), asb)
+    bridge = provider.WorkerBridge(lambda *_: pool, janitor=False)
+    profile = resolve_profile(codex_home=tmp_path)
+    req = provider.parse_request(
+        {"model": "gpt-6.3-astra", "input": "offline fixture"},
+        {"thread-id": "conversation"},
+        wire="responses",
+        defaults=provider.RequestDefaults(),
+    )
+    try:
+        with replay.claim(tmp_path, "a" * 64) as req.receipt:
+            ex = bridge.open(profile, None, req, principal_id="local", plane="worker")
+            ex.abandon()
+
+            def fail(keys):
+                assert ex.binding.lock.locked()
+                raise fault()
+
+            monkeypatch.setattr(pool, "hand_over", fail)
+            with pytest.raises(fault):
+                ex.close()
+            assert not ex.binding.lock.locked()
+            assert ex.binding.owner is None
+            assert req.receipt.detached()
+    finally:
+        monkeypatch.undo()
+        bridge.close()

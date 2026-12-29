@@ -2609,13 +2609,15 @@ class Exchange:
             if not self._committed:
                 self.commit(required=False)
         finally:
-            if self._left:
-                # Nobody reads this turn here. The client can come back at any gateway of this home.
-                with suppress(BridgeError, Timeout, OSError):
-                    self.state.pool.hand_over([self.binding.worker_key or self.binding.key])
-            with self.binding.owner_guard:
-                self.binding.owner = None
-                self.binding.lock.release()
+            try:
+                if self._left:
+                    # Nobody reads this turn here. The client can come back at any gateway of this home.
+                    with suppress(BridgeError, Timeout, OSError):
+                        self.state.pool.hand_over([self.binding.worker_key or self.binding.key])
+            finally:
+                with self.binding.owner_guard:
+                    self.binding.owner = None
+                    self.binding.lock.release()
 
 
 @dataclass
