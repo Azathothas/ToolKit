@@ -702,16 +702,24 @@ def test_a_source_that_lost_its_files_empties_nothing(monkeypatch):
     assert item["files"] == dest
 
 
-@pytest.mark.parametrize("case", ["lost", "alive", "nothing copied", "given out"])
+@pytest.mark.parametrize("case", ["lost", "silent", "emptied", "forced", "alive", "nothing copied", "given out"])
 def test_the_only_copy_is_never_ended_without_a_word(tmp_path, monkeypatch, case):
     from dot_bridge import compute_lifecycle as life, compute_session, compute_unsaved
 
     s = broken_swap(tmp_path, monkeypatch)
     data = json.loads(s.plan.path.read_text())
-    data["sources"][0].update({} if case == "nothing copied" else {"copied": {"app": "a" * 64}})
+    data["sources"][0].update({} if case == "nothing copied" else {"copied": {"app": "a" * 64, "a-link": "b" * 64}})
     s.plan.save(data)
-    if case != "alive":
+    if case in ("lost", "nothing copied", "given out"):
         s.rows.pop("old")
+    monkeypatch.setattr(swap, "answers", lambda m, row: case not in ("silent", "forced"))
+
+    def remote(m, i, h, verb, name):
+        if name == "a-link":
+            raise BridgeError("A link.", code="replacement_unverified")
+        return name if case == "emptied" else None
+
+    monkeypatch.setattr(work, "remote", remote)
     if case == "given out":
         s.rows["n1"]["compute"].pop("fleet")
     monkeypatch.setattr(compute_session, "resolve_handle", lambda m, name, **k: "n1")
@@ -721,10 +729,12 @@ def test_the_only_copy_is_never_ended_without_a_word(tmp_path, monkeypatch, case
     ended = []
     monkeypatch.setattr(life, "command", lambda *a, **k: ended.append(1) or (dict(handle="n1"), 0))
     monkeypatch.setattr(swap, "after_end", lambda *a: None)
-    report, code = life.down(s.manager, "slot", lambda text: None)
-    assert bool(ended) == (case != "lost") and code == int(case == "lost")
-    if case == "lost":
-        assert "only copy" in report["detail"] and "compute ssh slot" in report["detail"]
+    report, code = life.down(s.manager, "slot", lambda text: None, skip_copy=case == "forced")
+    kept = case in ("lost", "silent", "emptied")
+    assert bool(ended) != kept and code == int(kept)
+    if kept:
+        way = "compute ssh slot" if case == "lost" else "compute down slot --yes --skip-copy"
+        assert "only copy" in report["detail"] and way in report["detail"]
 
 
 def test_another_command_leaves_the_only_copy_to_its_user(tmp_path, monkeypatch):

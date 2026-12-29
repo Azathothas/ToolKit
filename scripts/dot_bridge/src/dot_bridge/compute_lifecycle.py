@@ -1959,7 +1959,7 @@ def down(manager, worker, progress, *, skip_copy=False, saved_source=None):
     """Wait only for confirmed deletion to propagate. Revalidate ownership on every poll."""
     from .compute_replace import only_copy
 
-    if saved_source is None and (text := only_copy(manager, worker)):
+    if saved_source is None and not skip_copy and (text := only_copy(manager, worker)):
         from .compute_unsaved import UNSAVED, refusal
 
         return refusal(manager, None, worker, UNSAVED, text, "list")

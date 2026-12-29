@@ -2,7 +2,7 @@
 """Explicit, journalled replacement of a named lease or a snapshot of the unfit leases."""
 
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 
 from filelock import Timeout
 
@@ -152,6 +152,23 @@ STEPS = {
 }
 
 
+def has_files(manager, item):
+    """Whether the source answers now and still has something of what was copied. Its record can be hours old."""
+    from .compute_admission import FAILURES
+
+    try:
+        row = manager.record(item["handle"])
+        if not answers(manager, row):
+            return False
+        for name in sorted({**item.get("files", {}), **item.get("copied", {})})[:20]:
+            with suppress(BridgeError):  # This look refuses a link. Another entry can answer.
+                if work.remote(manager, item, item["handle"], "missing", name) is None:
+                    return True
+        return False
+    except (*FAILURES, ValueError, KeyError, TypeError):
+        return False
+
+
 def only_copy(manager, worker):
     """Words against the end of a new machine that can have the only copy of a workspace, or None."""
     import json
@@ -168,14 +185,22 @@ def only_copy(manager, worker):
         won = item["candidates"].get(item.get("winner")) or {}
         if data.get("finished") or won.get("handle") != worker or not item.get("copied") and not item.get("files"):
             return None
-        if not work.source_lost(manager, item):
+        lost = work.source_lost(manager, item)
+        if not lost and has_files(manager, item):
             return None
     except (BridgeError, OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
         return None
     name, new = item.get("alias") or item["handle"], item["winner"]
+    if not lost:
+        return (
+            f"Nothing was ended. {name} does not answer now or has lost its files, and {new} can have the only copy of its "
+            f"workspace. A machine can come back after an hour, and then sometimes with an empty disk. Repeat this when {name} "
+            f"answers. To end {new} all the same: dot_bridge compute down {new} --yes --skip-copy"
+        )
     return (
         f"Nothing was ended. {name} is gone, and {new} can have the only copy of its workspace. Look at it first: "
-        f"dot_bridge compute ssh {new}. That makes it an ordinary lease, and then dot_bridge compute down {new} ends it."
+        f"dot_bridge compute ssh {new}.{work.also_there(item)} That makes it an ordinary lease, and then dot_bridge compute "
+        f"down {new} ends it."
     )
 
 
