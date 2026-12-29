@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=b72328dc772431d5f27c62ac7b79dd515e9803ef22fab32feab9574041fb822d -->
+<!-- bridge-sha256: PinnedSha256=b7ec1b747a997c0af0d2016ee4ce745be9691f8eba4f0420c26e7e876250c50b -->
 
 # dot-bridge-operator
 
@@ -13,11 +13,13 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. For a Windows user folder with non-ASCII letters, use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
-On Windows, `install.ps1` prepares the new version alongside the old one. It leaves open programs running. Restart clients to load the new version. Cleanup waits at least 24 hours and can leave files in use. Run the installer again after closing the listed programs to retry cleanup.
+On Windows, `install.ps1` prepares the new version alongside the old one. It leaves open programs running. Restart clients to load the new version. 
+
+Cleanup waits at least 24 hours. It can leave files in use. Close the listed programs. Then run the installer again to retry cleanup.
 
 On `publication_deferred`, a program blocked launcher replacement. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
 
@@ -424,10 +426,11 @@ With several listeners, choose one with `--port PORT`. The new process starts wi
 The successor takes the existing listening socket. It also takes the pending connection queue.
 It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
-By default the old process gives accepted requests four hours to finish.
+By default accepted requests get four hours to finish.
 Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. Zero cuts outstanding requests immediately.
-The supervisor allows another 10 seconds for cleanup before forcing the old process to exit.
-If the old gateway did not confirm draining, the replacement can already be serving.
+
+The supervisor allows another 10 seconds for cleanup. Then it forces the old process to exit.
+The old gateway may not confirm draining. The replacement can already be serving then.
 Run `dot_bridge gateway status` before trying another restart.
 
 It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
@@ -452,11 +455,13 @@ Raw tokens and files with several entries work as before. Entries for a profile 
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
+
 For all capped models together, use `dot_bridge gateway share set --codex --max 3`.
-Start the pool with `--allow-codex-credits --codex-model MODEL`. Repeat `--codex-model` for each additional model.
+Start the pool with `--allow-codex-credits --codex-model MODEL`. Repeat `--codex-model` for each further model.
 Removal or expiry closes admission for new Codex conversations. Running turns keep their places.
 
-Use 1 to 128 ASCII letters, digits, underscores, periods or hyphens for either name.
+Either name has 1 to 128 ASCII characters. Use letters, digits, underscores, periods or hyphens.
+
 Choose a whole number from 0 to 9223372036854775807 for `--max`.
 By default the limit lasts until you change or remove it.
 Use a future ISO 8601 time with a UTC offset for `--until`.
@@ -465,20 +470,21 @@ See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
-A client or Dot account visit counts for three minutes from its last admission.
-The same conversation can renew its visit within fifteen minutes, even after the maximum falls to zero.
+A client or Dot account visit counts for three minutes. The time starts at its last admission.
+The same conversation can renew its visit within fifteen minutes. That holds even after the maximum falls to zero.
 A zero account limit also suppresses Dot test turns. Codex places use separate timers.
 
-A full client or Codex share returns HTTP 429 `gateway_share_limit` without waiting for a share.
+A full client or Codex share returns HTTP 429 `gateway_share_limit`. It does not wait.
 Check `max`, `until` and `retry_at`. Retry after `Retry-After`. An indefinite closure suggests another check in one minute.
 
 For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
 Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.
-Nonstreaming requests and indefinite closures without alternatives get an immediate share refusal.
+Some requests get an immediate share refusal. These are nonstreaming requests and indefinite closures without alternatives.
 
-The oldest waiting conversation gets the next available place on that account across gateways in the same profile.
+The oldest waiting conversation gets that account's next place. This holds across gateways in the same profile.
 Later requests cannot jump the queue. Disconnecting normally removes the request.
-After gateway loss, retry the same conversation within 10 seconds of its last queue update to retain priority.
+
+After gateway loss, retry the same conversation soon. Within 10 seconds of its last queue update, it keeps priority.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -759,7 +765,7 @@ dot_bridge machine check build1
 | `NAME` | `required` | `name` |
 | `--install-client` | `optional` | `Install client 0.177.4 from its official release into the machine's worker folder, checked by digest.` |
 
-The bridge asks the gateway for `GET /v1/codex/models`. If the machine answers but the gateway has no model list within 8 seconds, run `dot_bridge doctor --network`. On `gateway_busy`, check `dot_bridge gateway status`. If the pool home lacks a sign-in and a listener, repeat the original `dot_bridge serve` command.
+The bridge asks the gateway for `GET /v1/codex/models`. The machine can answer while the gateway has no model list. If that lasts 8 seconds, run `dot_bridge doctor --network`. On `gateway_busy`, check `dot_bridge gateway status`. A pool home can lack a sign-in and a listener. Then repeat the original `dot_bridge serve` command.
 
 ### machine run
 
@@ -958,7 +964,9 @@ dot_bridge recovery reconcile REF
 dot_bridge replay status
 ```
 
-After a cut stream, repeat the identical keyed request to recover the original worker turn. The gateway tries to stop an unfinished turn after 5 minutes without a reader, even across restarts. A new message in that conversation stops the disconnected turn sooner. An answer completed before cleanup remains available on retry.
+A stream can be cut. Then repeat the identical keyed request. That recovers the original worker turn. 
+
+An unfinished turn can have no reader for 5 minutes. The gateway then tries to stop it. This also holds across restarts. A new message in that conversation stops the disconnected turn sooner. An answer completed before cleanup remains available on retry.
 
 HTTP 410 `reader_timeout` means the gateway stopped the turn. Send a new message in the same conversation.
 
@@ -1014,7 +1022,7 @@ dot_bridge events --all-profiles --follow
 | `--follow` | `optional` | `Wait for new changes until interrupted.` |
 | `--until KIND[=SUBJECT]` | `optional` | `Follow through the first matching change.` |
 
-For `--since`, use a cursor from the same profiles. One to ten digits with `s`, `m`, `h` or `d` also work. The requested period can begin before the retained history. The command can still succeed then. After rotation it reports the oldest retained event on standard error. Without `--since`, both `--follow` and `--until` start with new events.
+For `--since`, use a cursor from the same profiles. It can also be one to ten digits with `s`, `m`, `h` or `d`. The requested period can begin before the retained history. The command can still succeed then. After rotation it reports the oldest retained event on standard error. Without `--since`, both `--follow` and `--until` start with new events.
 
 ### profiles
 
@@ -3234,13 +3242,13 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 
 The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals and recheck times. `codex_limit.json.lock` serializes writes. Pool routing files for these models live under `D/pools/*/codex/`.
 
-On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. If another installer holds it, wait for that run to finish before retrying.
+On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. Another installer can hold it. Then wait for that run to finish. Retry after that.
 
 ## Failure reference
 
-HTTP 410 `reader_timeout` means the gateway stopped a turn after five minutes without a reader. Send a new message in the same conversation. Do not retry that request.
+HTTP 410 `reader_timeout` means the gateway stopped a turn. That turn had no reader for five minutes. Send a new message in the same conversation. Do not retry that request.
 
-For a keyed gateway request with `stream_lost`, repeat the original request with its identity and full history. For `invalid_binding`, check the original result and `dot_bridge replay status` before sending more.
+A keyed gateway request can end with `stream_lost`. Then repeat the original request. Keep its identity and full history. For `invalid_binding`, check the original result and `dot_bridge replay status` before sending more.
 
 Follow the turn-specific `next_call` before generic advice. Check admission before repeating an upload.
 

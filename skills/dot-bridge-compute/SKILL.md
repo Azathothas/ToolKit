@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=d802be2b880da6af565e94b8cfdabcce873e19ab44224a2625732b70ac3123f0 -->
+<!-- bridge-sha256: PinnedSha256=cc5ec7b1048c65e841bb096ffd8293a6a343e887f133f7f8e5af039f5e19cf74 -->
 
 # dot-bridge-compute
 
@@ -13,11 +13,13 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. For a Windows user folder with non-ASCII letters, use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
-On Windows, `install.ps1` prepares the new version alongside the old one. It leaves open programs running. Restart clients to load the new version. Cleanup waits at least 24 hours and can leave files in use. Run the installer again after closing the listed programs to retry cleanup.
+On Windows, `install.ps1` prepares the new version alongside the old one. It leaves open programs running. Restart clients to load the new version. 
+
+Cleanup waits at least 24 hours. It can leave files in use. Close the listed programs. Then run the installer again to retry cleanup.
 
 On `publication_deferred`, a program blocked launcher replacement. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
 
@@ -518,7 +520,9 @@ dot_bridge --help
 dot_bridge replay status
 ```
 
-After a cut stream, repeat the identical keyed request to recover the original worker turn. The gateway tries to stop an unfinished turn after 5 minutes without a reader, even across restarts. A new message in that conversation stops the disconnected turn sooner. An answer completed before cleanup remains available on retry.
+A stream can be cut. Then repeat the identical keyed request. That recovers the original worker turn. 
+
+An unfinished turn can have no reader for 5 minutes. The gateway then tries to stop it. This also holds across restarts. A new message in that conversation stops the disconnected turn sooner. An answer completed before cleanup remains available on retry.
 
 HTTP 410 `reader_timeout` means the gateway stopped the turn. Send a new message in the same conversation.
 
@@ -793,7 +797,7 @@ dot_bridge compute list --json
 | --- | --- | --- |
 | `--offline` | `optional` | `Only inspect local records.` |
 
-A `busy` lease list can mean another command is storing the first lease. The bridge waits up to 15 seconds for that first write. Wait for the reported holder to finish, then repeat `dot_bridge compute list`.
+A lease list can answer `busy`. Another command may be storing the first lease then. The bridge waits up to 15 seconds for that first write. Wait for the reported holder to finish, then repeat `dot_bridge compute list`.
 
 This profile inventory reads local journals and checks live bindings. Offline coverage skips configurations and live checks. Expect partial status even when local reads succeed.
 
@@ -1014,7 +1018,7 @@ dot_bridge compute save dev
 
 After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. Restore leaves those hooks inactive.
 
-Save also tries to recover unreachable Git objects, up to 20,000 objects and 16 MiB uncompressed per store. It takes commits, trees and tags before blobs, smallest first within each group. Check the receipt before retirement. Excess objects alone leave the save complete.
+Save also tries to recover unreachable Git objects. Each store allows 20,000 objects and 16 MiB uncompressed. It takes commits, trees and tags before blobs. Each group goes smallest first. Check the receipt before retirement. Excess objects alone leave the save complete.
 
 ### compute checkpoint
 
@@ -1046,9 +1050,9 @@ dot_bridge compute down dev --save
 | `--yes` | `optional` | `Stop without a question. One look of at most 15 seconds, for all named leases together, still says at the end what was not saved.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
-The single-lease scan allows 30 seconds for searching and 45 seconds for a reply. It checks unmarked disks and searches dependency folders for nested repositories. A confirmed empty replacement disk needs no scan.
+The single-lease scan allows 30 seconds for searching. It allows 45 seconds for a reply. It checks unmarked disks and searches dependency folders for nested repositories. A confirmed empty replacement disk needs no scan.
 
-A clean scan can miss ignored files, private `.git` files and unreachable objects. Stop writers and use `--save` for one lease at a time. Without `--save`, `--yes` allows 15 seconds for a report across all named leases and proceeds without confirmation.
+A clean scan can miss ignored and private `.git` files. It can miss unreachable objects too. Stop writers and use `--save` for one lease at a time. Without `--save`, `--yes` allows 15 seconds for one report. The report covers all named leases. It proceeds without confirmation.
 
 ### compute share
 

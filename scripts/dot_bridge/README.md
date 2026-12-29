@@ -201,11 +201,13 @@ The server cannot disable its own collaboration tools. The worker thread runs wi
 <!-- bridge-docs:begin requirements -->
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. For a Windows user folder with non-ASCII letters, use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
-On Windows, `install.ps1` prepares the new version alongside the old one. It leaves open programs running. Restart clients to load the new version. Cleanup waits at least 24 hours and can leave files in use. Run the installer again after closing the listed programs to retry cleanup.
+On Windows, `install.ps1` prepares the new version alongside the old one. It leaves open programs running. Restart clients to load the new version. 
+
+Cleanup waits at least 24 hours. It can leave files in use. Close the listed programs. Then run the installer again to retry cleanup.
 
 On `publication_deferred`, a program blocked launcher replacement. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
 
@@ -2086,7 +2088,7 @@ dot_bridge machine check build1
 | `NAME` | `required` | `name` |
 | `--install-client` | `optional` | `Install client 0.177.4 from its official release into the machine's worker folder, checked by digest.` |
 
-The bridge asks the gateway for `GET /v1/codex/models`. If the machine answers but the gateway has no model list within 8 seconds, run `dot_bridge doctor --network`. On `gateway_busy`, check `dot_bridge gateway status`. If the pool home lacks a sign-in and a listener, repeat the original `dot_bridge serve` command.
+The bridge asks the gateway for `GET /v1/codex/models`. The machine can answer while the gateway has no model list. If that lasts 8 seconds, run `dot_bridge doctor --network`. On `gateway_busy`, check `dot_bridge gateway status`. A pool home can lack a sign-in and a listener. Then repeat the original `dot_bridge serve` command.
 
 ### machine run
 
@@ -2285,7 +2287,9 @@ dot_bridge recovery reconcile REF
 dot_bridge replay status
 ```
 
-After a cut stream, repeat the identical keyed request to recover the original worker turn. The gateway tries to stop an unfinished turn after 5 minutes without a reader, even across restarts. A new message in that conversation stops the disconnected turn sooner. An answer completed before cleanup remains available on retry.
+A stream can be cut. Then repeat the identical keyed request. That recovers the original worker turn. 
+
+An unfinished turn can have no reader for 5 minutes. The gateway then tries to stop it. This also holds across restarts. A new message in that conversation stops the disconnected turn sooner. An answer completed before cleanup remains available on retry.
 
 HTTP 410 `reader_timeout` means the gateway stopped the turn. Send a new message in the same conversation.
 
@@ -2377,7 +2381,7 @@ dot_bridge events --all-profiles --follow
 | `--follow` | `optional` | `Wait for new changes until interrupted.` |
 | `--until KIND[=SUBJECT]` | `optional` | `Follow through the first matching change.` |
 
-For `--since`, use a cursor from the same profiles. One to ten digits with `s`, `m`, `h` or `d` also work. The requested period can begin before the retained history. The command can still succeed then. After rotation it reports the oldest retained event on standard error. Without `--since`, both `--follow` and `--until` start with new events.
+For `--since`, use a cursor from the same profiles. It can also be one to ten digits with `s`, `m`, `h` or `d`. The requested period can begin before the retained history. The command can still succeed then. After rotation it reports the oldest retained event on standard error. Without `--since`, both `--follow` and `--until` start with new events.
 
 ### profiles
 
@@ -3039,7 +3043,7 @@ dot_bridge compute list --json
 | --- | --- | --- |
 | `--offline` | `optional` | `Only inspect local records.` |
 
-A `busy` lease list can mean another command is storing the first lease. The bridge waits up to 15 seconds for that first write. Wait for the reported holder to finish, then repeat `dot_bridge compute list`.
+A lease list can answer `busy`. Another command may be storing the first lease then. The bridge waits up to 15 seconds for that first write. Wait for the reported holder to finish, then repeat `dot_bridge compute list`.
 
 This profile inventory reads local journals and checks live bindings. Offline coverage skips configurations and live checks. Expect partial status even when local reads succeed.
 
@@ -3260,7 +3264,7 @@ dot_bridge compute save dev
 
 After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. Restore leaves those hooks inactive.
 
-Save also tries to recover unreachable Git objects, up to 20,000 objects and 16 MiB uncompressed per store. It takes commits, trees and tags before blobs, smallest first within each group. Check the receipt before retirement. Excess objects alone leave the save complete.
+Save also tries to recover unreachable Git objects. Each store allows 20,000 objects and 16 MiB uncompressed. It takes commits, trees and tags before blobs. Each group goes smallest first. Check the receipt before retirement. Excess objects alone leave the save complete.
 
 ### compute checkpoint
 
@@ -3292,9 +3296,9 @@ dot_bridge compute down dev --save
 | `--yes` | `optional` | `Stop without a question. One look of at most 15 seconds, for all named leases together, still says at the end what was not saved.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
-The single-lease scan allows 30 seconds for searching and 45 seconds for a reply. It checks unmarked disks and searches dependency folders for nested repositories. A confirmed empty replacement disk needs no scan.
+The single-lease scan allows 30 seconds for searching. It allows 45 seconds for a reply. It checks unmarked disks and searches dependency folders for nested repositories. A confirmed empty replacement disk needs no scan.
 
-A clean scan can miss ignored files, private `.git` files and unreachable objects. Stop writers and use `--save` for one lease at a time. Without `--save`, `--yes` allows 15 seconds for a report across all named leases and proceeds without confirmation.
+A clean scan can miss ignored and private `.git` files. It can miss unreachable objects too. Stop writers and use `--save` for one lease at a time. Without `--save`, `--yes` allows 15 seconds for one report. The report covers all named leases. It proceeds without confirmation.
 
 ### compute share
 
@@ -4565,7 +4569,7 @@ dot_bridge serve --token-file FILE
 
 Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `--codex-model MODEL`. Only those models spend the selected member's Codex credits. There is no automatic switch.
 
-Open places across those models with `dot_bridge gateway share set --codex --max 3`. Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new admissions. Running turns keep their places through tool calls and for one minute after completion.
+Open places across those models with `dot_bridge gateway share set --codex --max 3`. Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new admissions. Running turns keep their places through tool calls. A place also stays one minute after completion.
 
 A full cap returns HTTP 429 `gateway_share_limit` even for streams. Retry after `Retry-After` (at most 60 seconds). Local refusals before dispatch report `x-dot-bridge-billing: none`.
 
@@ -6708,6 +6712,7 @@ Without a retry identity, repeated requests normally run independently.
 After a stream breaks, repeat the identical keyed request promptly to resume the original worker turn.
 Sending a new user message in that conversation instead stops the disconnected turn before the new one starts.
 After five minutes without a reader, the gateway checks the turn and tries to stop it if still running.
+
 This deadline survives a gateway restart. Completed answers remain available for replay.
 If the gateway stopped the turn, repeats receive HTTP 410 `reader_timeout`. Send a new message in the same conversation.
 
@@ -6817,21 +6822,25 @@ Replace local with the exact unbound principal ID. Use a distinct signed-in home
 If some members share a workspace and others do not, set `member_key` to `user`. `--pool-profiles` chooses the key by itself.
 
 Consent shares instructions, history, tools, results and portable media.
+
 Pools reject caller routing overrides, projects, rooms and fallback.
 
 By default a pool spends only its members' Dot credits. Managed pools keep that rule.
 For a standalone pool, add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve`.
 Repeat `--codex-model` for more models. The gateway matches the resolved model name.
+
 Those models spend the selected member's Codex credits. All others spend Dot credits.
 Changing models can change who pays. A refusal never switches credit types.
 
 Codex places start closed. Run `dot_bridge gateway share set --codex --max 3` in the gateway profile.
 All named models and accounts share that cap. Changes take effect without restarting.
+
 Zero, removal or expiry closes new admissions. Existing conversations can continue while holding a place.
 A turn keeps its place while running or waiting for tools and for one minute after completion.
 After failure or detection of gateway loss, the return period is fifteen minutes.
 
 A full cap returns HTTP 429 `gateway_share_limit`, even for streams. Follow `Retry-After` (at most 60 seconds).
+
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
 The pool skips that account until reset, for at least one minute or fifteen minutes without a known reset.
 The next real request tests it. The gateway sends no Codex test turn.
@@ -7027,10 +7036,11 @@ With several listeners, choose one with `--port PORT`. The new process starts wi
 The successor takes the existing listening socket. It also takes the pending connection queue.
 It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
-By default the old process gives accepted requests four hours to finish.
+By default accepted requests get four hours to finish.
 Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. Zero cuts outstanding requests immediately.
-The supervisor allows another 10 seconds for cleanup before forcing the old process to exit.
-If the old gateway did not confirm draining, the replacement can already be serving.
+
+The supervisor allows another 10 seconds for cleanup. Then it forces the old process to exit.
+The old gateway may not confirm draining. The replacement can already be serving then.
 Run `dot_bridge gateway status` before trying another restart.
 
 It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
@@ -7055,11 +7065,13 @@ Raw tokens and files with several entries work as before. Entries for a profile 
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
+
 For all capped models together, use `dot_bridge gateway share set --codex --max 3`.
-Start the pool with `--allow-codex-credits --codex-model MODEL`. Repeat `--codex-model` for each additional model.
+Start the pool with `--allow-codex-credits --codex-model MODEL`. Repeat `--codex-model` for each further model.
 Removal or expiry closes admission for new Codex conversations. Running turns keep their places.
 
-Use 1 to 128 ASCII letters, digits, underscores, periods or hyphens for either name.
+Either name has 1 to 128 ASCII characters. Use letters, digits, underscores, periods or hyphens.
+
 Choose a whole number from 0 to 9223372036854775807 for `--max`.
 By default the limit lasts until you change or remove it.
 Use a future ISO 8601 time with a UTC offset for `--until`.
@@ -7068,20 +7080,21 @@ See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
-A client or Dot account visit counts for three minutes from its last admission.
-The same conversation can renew its visit within fifteen minutes, even after the maximum falls to zero.
+A client or Dot account visit counts for three minutes. The time starts at its last admission.
+The same conversation can renew its visit within fifteen minutes. That holds even after the maximum falls to zero.
 A zero account limit also suppresses Dot test turns. Codex places use separate timers.
 
-A full client or Codex share returns HTTP 429 `gateway_share_limit` without waiting for a share.
+A full client or Codex share returns HTTP 429 `gateway_share_limit`. It does not wait.
 Check `max`, `until` and `retry_at`. Retry after `Retry-After`. An indefinite closure suggests another check in one minute.
 
 For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
 Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.
-Nonstreaming requests and indefinite closures without alternatives get an immediate share refusal.
+Some requests get an immediate share refusal. These are nonstreaming requests and indefinite closures without alternatives.
 
-The oldest waiting conversation gets the next available place on that account across gateways in the same profile.
+The oldest waiting conversation gets that account's next place. This holds across gateways in the same profile.
 Later requests cannot jump the queue. Disconnecting normally removes the request.
-After gateway loss, retry the same conversation within 10 seconds of its last queue update to retain priority.
+
+After gateway loss, retry the same conversation soon. Within 10 seconds of its last queue update, it keeps priority.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -8135,6 +8148,7 @@ Save unfinished work with `dot_bridge compute save dev`, or save and end the lea
 
 Save prints its current step, transferred bytes, total bytes to fetch and transfer rate on stderr. The JSON receipt goes to stdout.
 After an interruption, repeat the command with the same directory to reuse verified blocks.
+
 Run the receipt's `restore_argv` with an empty directory in place of EMPTY_DIRECTORY. The program makes it if it is not there.
 It selects the saved snapshot even after a later save. For Windows path conversion and a WSL restore, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
 
@@ -8147,6 +8161,7 @@ says what is missing and gives the command that goes on. A failed save exits wit
 Your new and changed files are saved, also those that Git ignores, settings such as `.vscode` and `~/.config`, and folders such as
 `build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save can be partial if files look like credentials, exceed limits, change during the save or cannot be read.
 Unfinished Git operations and work outside the saved folders can also make it partial.
+
 A growing log can allow retirement when the final check verifies that its saved bytes still form the start of the same file.
 A running bridge job may continue writing its output on the same file. The job ends with the machine, and later output can be lost.
 For credentials, the name of a link counts and the whole path that it leads to.
@@ -8161,7 +8176,7 @@ caches of npm, Cargo and Go. A Git repository inside them is saved if it has a c
 In a bare clone with worktrees beside it, only what Git itself made there is left to Git. Your own files are saved, also below names
 such as `logs` and `info`.
 
-Hooks, additional local settings and your own files in a working repository's `.git` directory, for example an edited
+Hooks, more local settings and your own files in a working repository's `.git` directory, for example an edited
 `info/exclude`, a changed sample hook or the message of a commit that a hook refused, are kept to be read below
 `patches/REPOSITORY/.saved`. The restore never puts them into force. A password or token in a setting is replaced by `(taken out)`
 there, and makes the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
@@ -8186,6 +8201,7 @@ counts stopped containers. Changes in `/etc` and installed system packages are n
 Bridge limit (fixed): 256 MiB for one save and 128 MiB for one file. A second copy of the same content does not count.
 /workspace and Git repositories go first, then the home directory, then files that Git ignores, then tools, then temporary files, and in each of
 them the small files first. Exceeding these general limits makes the save partial.
+
 Restore applies selected Git settings for identity, branches, remotes, fetch, pull and push.
 SSH usernames are allowed. By default, save excludes HTTP URLs with login details or query strings and remote URLs containing passwords.
 Excluded settings make the save partial. Use `--include-credentials` only if the destination can hold secrets.
@@ -9149,13 +9165,13 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 
 The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals and recheck times. `codex_limit.json.lock` serializes writes. Pool routing files for these models live under `D/pools/*/codex/`.
 
-On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. If another installer holds it, wait for that run to finish before retrying.
+On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. Another installer can hold it. Then wait for that run to finish. Retry after that.
 
 ## Failure reference
 
-HTTP 410 `reader_timeout` means the gateway stopped a turn after five minutes without a reader. Send a new message in the same conversation. Do not retry that request.
+HTTP 410 `reader_timeout` means the gateway stopped a turn. That turn had no reader for five minutes. Send a new message in the same conversation. Do not retry that request.
 
-For a keyed gateway request with `stream_lost`, repeat the original request with its identity and full history. For `invalid_binding`, check the original result and `dot_bridge replay status` before sending more.
+A keyed gateway request can end with `stream_lost`. Then repeat the original request. Keep its identity and full history. For `invalid_binding`, check the original result and `dot_bridge replay status` before sending more.
 
 Follow the turn-specific `next_call` before generic advice. Check admission before repeating an upload.
 
