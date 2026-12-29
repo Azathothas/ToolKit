@@ -183,8 +183,8 @@ def test_error_hides_url_login_and_preserves_the_destination(login):
 @pytest.mark.parametrize(
     "address,shown",
     [
-        ("ssh://builder@host.test:2222/work", "ssh://builder@host.test:2222/work"),
-        ("git+ssh://git@host.test/repository", "git+ssh://git@host.test/repository"),
+        ("ssh://builder@build-host:2222/work", "ssh://builder@build-host:2222/work"),
+        ("git+ssh://git@192.0.2.7/repository", "git+ssh://git@192.0.2.7/repository"),
         ("ssh://builder:sample-login-marker@host.test/work", "ssh://<redacted>@host.test/work"),
         ("ssh://builder@sample-login-marker@host.test/work", "ssh://<redacted>@host.test/work"),
         ("https://builder@host.test/work", "https://<redacted>@host.test/work"),
