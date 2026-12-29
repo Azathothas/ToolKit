@@ -296,3 +296,14 @@ def test_archiving_keeps_existing_profile_directory_permissions(tmp_path):
     assert json.loads(receipt.read_bytes())["started_at"] == 1000
     if sys.platform.startswith("linux"):
         assert receipt.stat().st_mode & 0o077 == 0
+
+
+def test_complete_last_refusal_without_line_ending(tmp_path):
+    from dot_bridge.env_access import AuditLog
+    from dot_bridge.managed_usage import last_refusal
+
+    audit = AuditLog(tmp_path)
+    audit.record(dict(verb="managed_start_refused", error_code="cloud_env_busy", retry_after_s=17))
+    audit.path.write_bytes(audit.path.read_bytes().rstrip(b"\r\n"))
+    assert audit.tail(1)[0]["retry_after_s"] == 17
+    assert last_refusal(tmp_path)["retry_after_s"] == 17

@@ -4,7 +4,6 @@
 import datetime as dt
 import hashlib
 import json
-import mmap
 import os
 import re
 from collections import defaultdict
@@ -13,7 +12,7 @@ from time import time as clock
 from filelock import Timeout
 
 from .errors import BridgeError, ValidationError
-from .fileio import read_shared
+from .fileio import open_shared, read_shared
 from .sessions import _atomic_write_json
 from .usage_windows import utc
 
@@ -168,37 +167,44 @@ def record_capacity(home, mode, slot, exc):
     return delay
 
 
+def _newest_lines(stream):
+    end = stream.seek(0, os.SEEK_END)
+    fragments = []
+    while end:
+        start = max(0, end - 65536)
+        stream.seek(start)
+        lines = stream.read(end - start).split(b"\n")
+        fragments.append(lines.pop())
+        if lines:
+            yield b"".join(reversed(fragments))
+            yield from reversed(lines[1:])
+            fragments = [lines[0]]
+        end = start
+    yield b"".join(reversed(fragments))
+
+
 def last_refusal(home):
     from .env_access import AUDIT_SCHEMA_VERSION, AuditLog
 
-    # Search the append-only log backwards without loading or decoding unrelated events.
-    needle = b'"managed_start_refused"'
     try:
-        with AuditLog(home).path.open("rb") as stream:
-            if not os.fstat(stream.fileno()).st_size:
-                return None
-            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                end = len(data)
-                while (hit := data.rfind(needle, 0, end)) >= 0:
-                    start = data.rfind(b"\n", 0, hit) + 1
-                    stop = data.find(b"\n", hit, end)
-                    end = start
-                    if stop < 0:
-                        continue
-                    try:
-                        item = json.loads(data[start:stop])
-                    except (UnicodeError, ValueError):
-                        continue
-                    if (
-                        isinstance(item, dict)
-                        and item.get("v") == AUDIT_SCHEMA_VERSION
-                        and item.get("verb") == "managed_start_refused"
-                        and item.get("error_code") == "cloud_env_busy"
-                    ):
-                        return {
-                            key: item.get(key)
-                            for key in ("ts", "mode", "error_code", "source", "http_status", "retry_after_s")
-                        }
+        with os.fdopen(open_shared(AuditLog(home).path), "rb") as stream:
+            for line in _newest_lines(stream):
+                if b'"managed_start_refused"' not in line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except (UnicodeError, ValueError):
+                    continue
+                if (
+                    isinstance(item, dict)
+                    and item.get("v") == AUDIT_SCHEMA_VERSION
+                    and item.get("verb") == "managed_start_refused"
+                    and item.get("error_code") == "cloud_env_busy"
+                ):
+                    return {
+                        key: item.get(key)
+                        for key in ("ts", "mode", "error_code", "source", "http_status", "retry_after_s")
+                    }
     except OSError:
         pass
     return None
