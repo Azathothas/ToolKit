@@ -189,3 +189,59 @@ def test_stopped_container_or_unknown_scan_blocks_later_discard(monkeypatch, ans
     monkeypatch.setattr(left, "ask", lambda *a: answer)
     with pytest.raises(BridgeError, match="container"):
         end.before_discard(manager, "old", source, item)
+
+
+@pytest.mark.parametrize("change", ["new", "edited", "incomplete", "truncated", "unchanged"])
+def test_later_discard_checks_outside_files_again(monkeypatch, change):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_end as end, compute_replace_left as left
+    from dot_bridge.errors import BridgeError
+
+    item = dict(
+        id="op",
+        handle="old",
+        winner="spare",
+        candidates={"spare": dict(handle="new", disk="n")},
+        disk="o",
+        setup=None,
+        stage="handover",
+        end_old=True,
+        files={},
+    )
+    manager = SimpleNamespace(record=lambda _: {"state": "running", "compute": {"replacement_receipt": "op"}})
+    source = {"compute": {"replacement_retire": "op"}}
+    monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: dict(repositories=[], data=[], complete=True))
+    monkeypatch.setattr(end, "holdings", lambda *a: None)
+    monkeypatch.setattr(end.work, "workspace_idle", lambda *a: None)
+    monkeypatch.setattr(end.work, "verify", lambda *a: None)
+    seen = dict(home="/data", files={"/data/note": "one"}, complete=True, more=0)
+
+    def ask(manager, worker, verb, *args):
+        return {"list": seen, "digests": {}, "stopped": ([], True)}[verb]
+
+    monkeypatch.setattr(left, "ask", ask)
+    item["left_behind"] = end.left_behind(manager, source, item)
+    saved = end.saved_source(item)["replacement"]
+    if change == "unchanged":
+        end.before_discard(manager, "old", source, saved)
+        return
+    if change == "new":
+        seen["files"]["/data/late"] = "new"
+    if change == "edited":
+        seen["files"]["/data/note"] = "two"
+    seen.update(complete=change != "incomplete", more=int(change == "truncated"))
+    with pytest.raises(BridgeError, match="outside"):
+        end.before_discard(manager, "old", source, saved)
+
+
+@pytest.mark.parametrize("problem", [dict(complete=False), dict(more=1), dict(stopped=["box"])])
+def test_unverifiable_outside_work_blocks_immediate_handover(monkeypatch, problem):
+    from dot_bridge import compute_replace_end as end, compute_replace_left as left
+    from dot_bridge.errors import BridgeError
+
+    item = dict(handle="old", winner="spare", candidates={"spare": dict(handle="new")}, stage="handover", end_old=True)
+    seen = dict(home="/data", files={}, complete=True, more=0)
+    seen.update(problem)
+    monkeypatch.setattr(left, "ask", lambda *a: seen)
+    with pytest.raises(BridgeError, match="outside|container"):
+        end.left_behind(None, {}, item)

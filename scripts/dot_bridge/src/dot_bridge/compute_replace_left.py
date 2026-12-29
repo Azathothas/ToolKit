@@ -4,6 +4,7 @@
 The other machine is asked for the same paths. Equal content is no loss, so what the setup made on both sides does not
 count. A setup file with other content, for example a time in it, cannot be told from the user's own: it is named."""
 
+import hashlib
 import json
 from pathlib import Path, PurePosixPath
 
@@ -55,7 +56,13 @@ def look(manager, old, new=None):
         if not value or value in ("unreadable", "special") or value.startswith("size:") or other.get(name) != value
     ]
     return dict(
-        paths=paths, more=seen["more"], complete=seen["complete"], home=seen["home"], stopped=seen.get("stopped", [])
+        # Keep paths and their contents out of the retirement record.
+        fingerprints=[hashlib.sha256(json.dumps([name, files[name]]).encode()).hexdigest() for name in paths],
+        paths=paths,
+        more=seen["more"],
+        complete=seen["complete"],
+        home=seen["home"],
+        stopped=seen.get("stopped", []),
     )
 
 

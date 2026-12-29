@@ -246,11 +246,24 @@ def holdings(manager, row, files, *, kept=False):
         )
 
 
+def require_outside_scan(outside):
+    if outside.get("stopped"):
+        refuse("unsaved_work", "A stopped container remains. Save its work and remove it before retrying.")
+    if not outside["complete"] or outside["more"]:
+        refuse(
+            "unsaved_unknown", "The scan outside /workspace was incomplete. Inspect the previous disk before retrying."
+        )
+
+
 def left_behind(manager, row, item):
-    """What stays only on the previous disk, for the report. Its loss is not at stake here, so it refuses nothing."""
+    """Record what stays on the previous disk before the name moves."""
     from . import compute_replace_left as left
 
     found = left.look(manager, item["handle"], work.candidate(item))
+    if item.get("end_old") and item.get("stage") == "handover":
+        # Only the comparison reported before publishing the aliases can authorize retirement.
+        require_outside_scan(found)
+        item["outside_at_handover"] = found["fingerprints"]
     path = None if item.get("end_old") or not found["paths"] else left.pack(manager, item, found)
     return dict(
         paths=left.short(found),
@@ -388,6 +401,8 @@ def saved_source(item):
         candidates={winner: {k: item["candidates"][winner][k] for k in ("handle", "disk")}},
     )
     source.update({k: item[k] for k in ("tailnet", "candidate_node") if item.get(k)})
+    if "outside_at_handover" in item:
+        source["outside_at_handover"] = item["outside_at_handover"]
     return {"replacement": source}
 
 
@@ -436,7 +451,18 @@ def before_discard(manager, worker, row, item):
     holdings(manager, row, item["files"])
     work.workspace_idle(manager, item)
     work.verify(manager, item)
-    check_stopped(manager, worker)
+    if "outside_at_handover" in item:
+        from . import compute_replace_left as left
+
+        outside = left.look(manager, worker, work.candidate(item))
+        require_outside_scan(outside)
+        if set(outside["fingerprints"]) - set(item["outside_at_handover"]):
+            refuse(
+                "saved_source_changed",
+                "Files outside /workspace changed after handover. Recover them from the previous disk before retrying.",
+            )
+    else:
+        check_stopped(manager, worker)
     # Hashing a large tree can outlast a process starting on the guest.
     work.workspace_idle(manager, item)
 

@@ -269,7 +269,7 @@ def _emulate(folder, stop):
         mp.setattr(replace.end.compute_lifecycle, "down", down)
         mp.setattr(replace.end.compute_fleet_end, "holdings", lambda *a: (empty, None))
         mp.setattr(replace.end.compute_fleet_end, "remains", lambda *a, **kw: {"state": "empty", "holdings": empty})
-        outside = dict(paths=[], more=0, complete=True, home="/home/user")
+        outside = dict(paths=[], fingerprints=[], more=0, complete=True, home="/home/user")
         mp.setattr(compute_replace_left, "look", lambda *a: outside)
         mp.setattr(compute_unsaved, "local", lambda *a: None)
         mp.setattr(compute_unsaved, "gone", lambda *a: False)
