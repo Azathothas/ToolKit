@@ -113,6 +113,7 @@ def update(tmp_path, monkeypatch):
     monkeypatch.setattr(updater, "clients", lambda *a, **kw: {})
     monkeypatch.setattr(updater, "install_version", lambda folder, _: folder.mkdir())
     monkeypatch.setattr(updater, "verify", lambda *_: None)
+    monkeypatch.setattr(updater, "replace_first", lambda *_: None)
     return args, root, home, launcher
 
 
@@ -175,6 +176,7 @@ def test_installer_embeds_current_standalone_helper():
 @pytest.mark.skipif(os.name != "nt", reason="Windows sharing semantics")
 def test_public_update_refuses_locked_package_before_install(update, monkeypatch):
     args, root, _, _ = update
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.2", None))  # Ordinary side-by-side update.
     held = root / "Lib/site-packages/held"
     held.parent.mkdir(parents=True)
     held.write_text("original")
@@ -618,3 +620,183 @@ def test_keep_gateways_preserves_an_interrupted_restart(update):
     result = updater.update_release(args)
     assert "--keep-gateways" in result["error"]
     assert journal.read_text() == original
+
+
+def test_publish_verified_base_after_a_launcher_is_released(layout, monkeypatch):
+    root, bins = layout
+    held = {"dot_bridge.exe"}
+    publish = upgrade_install.publish
+
+    def swap(source, target, timeout=30):
+        if target.name in held:
+            raise PermissionError("held")
+        publish(source, target)
+
+    def install(candidate, private):
+        candidate.mkdir(parents=True)
+        private.mkdir()
+        for name in upgrade_install.NAMES:
+            (private / name).write_text("new")
+
+    monkeypatch.setattr(upgrade_install, "publish", swap)
+    monkeypatch.setattr(upgrade_install, "holders", lambda _: [])
+    retries = []
+    monkeypatch.setattr(upgrade_install, "start_publication_retry", lambda *args: retries.append(args))
+    with pytest.raises(upgrade_install.PublicationDeferred):
+        upgrade_install.replace(root, bins, install, lambda *_: None, finish=True)
+    assert (bins / "dot_bridge.exe").read_text() == "dot_bridge.exe"
+    assert len(retries) == 1
+    held.clear()
+    upgrade_install.recover(root, bins, immediate=True)
+    assert all((bins / name).read_text() == "new" for name in upgrade_install.NAMES)
+    assert (root / "Lib/held").read_text() == "working"
+    assert upgrade_install.current(root)[0]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="uv symlink launchers")
+def test_posix_first_installation_switches_all_names_at_once(tmp_path, monkeypatch):
+    root = tmp_path / "tools/dot-bridge"
+    scripts = root / "bin"
+    scripts.mkdir(parents=True)
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    names = sorted(n.removesuffix(".exe") for n in upgrade_install.NAMES)
+    for name in names:
+        (scripts / name).write_text("old")
+        (bins / name).symlink_to(scripts / name)
+    (root / "uv-receipt.toml").write_text(
+        "\n".join("[[tool.entrypoints]]\ninstall-path = " + json.dumps(str(bins / name)) for name in names)
+    )
+
+    def install(candidate, private):
+        (candidate / "bin").mkdir(parents=True)
+        for name in names:
+            (candidate / "bin" / name).write_text("new")
+
+    held = True
+    publish = upgrade_install.publish
+
+    def interrupt(source, target, *args, **kwargs):
+        if held and target == bins / names[1]:
+            raise OSError("interrupted")
+        publish(source, target, *args, **kwargs)
+        assert len({(bins / name).read_text() for name in names}) == 1
+
+    monkeypatch.setattr(upgrade_install, "publish", interrupt)
+    with pytest.raises(OSError, match="interrupted"):
+        upgrade_install.replace_posix(root, bins, install, lambda *_: None)
+    assert all((bins / name).read_text() == "old" for name in names)
+    held = False
+    upgrade_install.replace_posix(root, bins, install, lambda *_: None)
+    assert all((bins / name).read_text() == "new" for name in names)
+    assert all((scripts / name).read_text() == "old" for name in names)
+
+
+@pytest.mark.parametrize("base", ["0.1.20", "0.2.0", "0.2.1"])
+def test_update_publishes_older_first_installation_once(update, monkeypatch, base):
+    args, root, _, launcher = update
+    monkeypatch.setattr(updater, "base_version", lambda *_: (base, None))
+    calls = []
+    monkeypatch.setattr(updater, "replace_first", lambda *args: calls.append(args))
+    result = updater.update_release(args)
+    assert calls and calls[0][:2] == (root, launcher)
+    assert selected(root / VERSIONS) == args.to and result["first_installation"]["status"] == "replaced"
+
+
+def test_replacement_first_installation_keeps_update_reachable_after_pin(update, monkeypatch):
+    import sys
+    from dot_bridge import release_layout
+
+    monkeypatch.setattr("dot_bridge.__version__", "0.2.2")
+    _, root, _, launcher = update
+    tag = "dot-bridge-v0.2.1"
+    versions = root / VERSIONS
+    (versions / tag).mkdir(parents=True)
+    (versions / tag / "lease").touch()
+    updater.point(versions, tag)
+    monkeypatch.setattr(sys, "prefix", str(root))
+    monkeypatch.setattr(sys, "argv", [str(launcher), "update", "--keep-gateways", "--dry-run"])
+    monkeypatch.setattr(release_layout, "has_module", lambda *_: True)
+    monkeypatch.setattr(release_layout, "public_launcher", lambda _: launcher)
+    monkeypatch.setattr(release_layout.subprocess, "call", lambda *_: pytest.fail("preview reached earlier updater"))
+    release_layout.forward("dot_bridge")
+
+
+def test_keep_gateways_checks_recovery_before_probing_path_wrapper(update, monkeypatch):
+    args, root, home, launcher = update
+    args.keep_gateways = True
+    versions = root / VERSIONS
+    versions.mkdir()
+    (versions / "previous").write_text(json.dumps({"selection": None, "stops": {str(home): "old"}}))
+    wrapper = launcher.with_name("wrapper")
+    wrapper.touch()
+    monkeypatch.setattr(updater, "path_launcher", lambda: wrapper)
+    monkeypatch.setattr(updater, "launcher_info", lambda *_: pytest.fail("wrapper can trigger gateway recovery"))
+    assert "--keep-gateways" in updater.update_release(args)["error"]
+
+
+def test_preview_of_old_first_installation_preserves_its_dispatcher(update, monkeypatch):
+    args, _, _, _ = update
+    args.dry_run = True
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.1.15", None))
+    monkeypatch.setattr(updater, "protect_scheduled_checks", lambda *_: pytest.fail("dry run wrote a startup hook"))
+    assert updater.update_release(args)["first_installation"]["status"] == "planned"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows image publication and detached retry")
+def test_held_windows_launcher_finishes_without_another_command(layout, monkeypatch):
+    import subprocess
+
+    root, bins = layout
+
+    def install(candidate, private):
+        site = candidate / "Lib/site-packages"
+        site.mkdir(parents=True)
+        shutil.copy2(upgrade_install.__file__, site / "_dot_bridge_publication.py")
+        private.mkdir()
+        for name in upgrade_install.NAMES:
+            (private / name).write_text("verified")
+
+    workers = []
+    popen = subprocess.Popen
+
+    def launch(argv, *args, **kwargs):
+        proc = popen(argv, *args, **kwargs)
+        if "--finish" in argv:
+            workers.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(upgrade_install, "holders", lambda _: [])
+    try:
+        with (bins / "dot_bridge.exe").open("rb") as held:
+            with pytest.raises(upgrade_install.PublicationDeferred):
+                with upgrade_install.install_lock(root):
+                    upgrade_install.replace(root, bins, install, lambda *_: None, finish=True)
+            assert held.read() == b"dot_bridge.exe" and len(workers) == 1
+        assert workers[0].wait(timeout=90) == 0
+        assert upgrade_install.current(root)[0]
+        assert all((bins / name).read_text() == "verified" for name in upgrade_install.NAMES)
+    finally:
+        for proc in workers:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=20)
+
+
+def test_publication_helper_outlives_the_launcher_job(monkeypatch):
+    monkeypatch.setattr(upgrade_install, "os", SimpleNamespace(name="nt"))
+    for name, value in (("CREATE_NO_WINDOW", 1), ("CREATE_NEW_PROCESS_GROUP", 2), ("CREATE_BREAKAWAY_FROM_JOB", 4)):
+        monkeypatch.setattr(upgrade_install.subprocess, name, value, raising=False)
+    calls = []
+
+    def launch(argv, **options):
+        calls.append(options["creationflags"])
+        if len(calls) == 1:
+            denied = PermissionError("job forbids breakaway")
+            denied.winerror = 5
+            raise denied
+
+    monkeypatch.setattr(upgrade_install.subprocess, "Popen", launch)
+    upgrade_install.start_detached(["python", "finish"], ".")
+    assert calls == [7, 3]

@@ -81,3 +81,63 @@ def test_existing_scheduler_helper_reaches_selection_after_update(tmp_path, monk
         released.forward("dot_bridge")
     assert calls[0][-len(argv[1:]) :] == argv[1:]
     assert calls[0][0].is_relative_to(folder)
+
+
+@pytest.mark.parametrize("outcome", ["commit", "rollback", "unfinished"])
+def test_first_update_from_released_updater(tmp_path, monkeypatch, outcome):
+    import json
+    from dot_bridge import distribution
+
+    root = tmp_path / "tools/dot-bridge"
+    versions = root / ".bridge-versions"
+    tag = "dot-bridge-v" + distribution.__version__
+    candidate = versions / tag / "tools/dot-bridge"
+    candidate.mkdir(parents=True)
+    launcher = tmp_path / "bin" / ("dot_bridge.exe" if os.name == "nt" else "dot_bridge")
+    monkeypatch.setattr(sys, "prefix", str(candidate))
+    site = root / ("Lib/site-packages" if os.name == "nt" else "lib/python3.13/site-packages")
+    (site / "dot_bridge-0.1.15.dist-info").mkdir(parents=True)
+    (site / "dot_bridge").mkdir()
+    (site / "dot_bridge/release_layout.py").touch()
+    (root / "uv-receipt.toml").write_text("[[tool.entrypoints]]\ninstall-path = " + json.dumps(str(launcher)))
+    (versions / "current").write_text(tag)
+    monkeypatch.setattr(updater, "public_launcher", lambda _: launcher)
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.1.15", None))
+    workers = []
+    monkeypatch.setattr(updater, "start_first_publication", lambda: workers.append(tag))
+    monkeypatch.setattr(updater, "replace_first", lambda *args: workers.append(args[:2]))
+    distribution.version_info()
+    assert not workers
+    journal = versions / "previous"
+    journal.write_text(json.dumps({"selection": None, "stops": {}}))
+    with updater.writer(root):
+        distribution.version_info()
+        assert workers == [tag]
+    if outcome != "unfinished":
+        journal.unlink()
+    if outcome == "rollback":
+        (versions / "current").unlink()
+    updater.finish_first_update()
+    assert ((root, launcher) in workers) == (outcome == "commit")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX launcher publication")
+def test_live_selected_process_sees_the_new_first_installation(tmp_path):
+    from dot_bridge import release_layout
+
+    root = tmp_path / "tools/dot-bridge"
+    selected = root / ".bridge-versions/dot-bridge-v0.2.2/tools/dot-bridge"
+    replacement = root / ".bridge-first/release-example/tools/dot-bridge"
+    scripts = replacement / "bin"
+    scripts.mkdir(parents=True)
+    (scripts / "dot_bridge").touch()
+    pivot = root / ".bridge-first/commands"
+    pivot.symlink_to(scripts)
+    public = tmp_path / "dot_bridge"
+    public.symlink_to(pivot / "dot_bridge")
+    import json
+
+    receipt = "[[tool.entrypoints]]\ninstall-path = " + json.dumps(str(public))
+    for prefix in (root, replacement):
+        (prefix / "uv-receipt.toml").write_text(receipt)
+    assert release_layout.install_root(selected) == replacement

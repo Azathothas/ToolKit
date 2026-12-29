@@ -18,9 +18,19 @@ GENERATION = re.compile(r"(?:\.dot-bridge-install-)?[0-9a-f]{32}")
 
 def install_root(prefix=None):
     prefix = Path(prefix or sys.prefix)
-    if prefix.parent.name == "tools" and prefix.parents[2].name == VERSIONS:
-        return prefix.parents[3]
-    return prefix
+    root = prefix.parents[3] if prefix.parent.name == "tools" and prefix.parents[2].name == VERSIONS else prefix
+    if os.name == "posix":
+        store = root / ".bridge-first"
+        pivot = store / "commands"
+        if pivot.is_symlink():
+            scripts = pivot.resolve()
+            if scripts.parent.is_relative_to(store) and (scripts.parent / "uv-receipt.toml").is_file():
+                public = public_launcher(root)
+                if public.samefile(scripts / public.name):
+                    return scripts.parent
+    elif os.name == "nt" and (root.parent / ".dot-bridge-active").exists():
+        return newest_build(root)
+    return root
 
 
 def public_launcher(prefix):
@@ -54,14 +64,16 @@ def protect_scheduled_checks(root):
     from .fileio import atomic_write_text
 
     pattern = "Lib/site-packages" if os.name == "nt" else "lib/python*/site-packages"
-    (module,) = root.glob(f"{pattern}/dot_bridge/release_layout.py")
-    site = module.parents[1]
+    modules = list(root.glob(f"{pattern}/dot_bridge/release_layout.py"))
+    if len(modules) != 1:
+        raise ValueError("Cannot identify the first installation's scheduled check dispatcher.")
+    site = modules[0].parents[1]
     if site.resolve() != site.absolute():
         raise ValueError("Cannot install the scheduled check in a linked package directory.")
     hook = site / "_dot_bridge_scheduled_selection.pth"
     # Both bridge spellings use run(); only the underscore spelling enters the released autostart special case.
     text = (
-        "import sys; 'autostart' in sys.argv[1:] and "
+        "import sys; 'autostart' in sys.argv[1:] and 'check' in sys.argv[1:] and "
         "(m := __import__('dot_bridge.release_layout', fromlist=['forward'])) and "
         "setattr(m, 'forward', lambda entry, forward=m.forward: "
         "forward('dot-bridge' if entry == 'dot_bridge' else entry))\n"
@@ -192,6 +204,11 @@ def forward(name):
                 return
             from . import __version__
             from .distribution import build_commit
+            from .updater import number
+
+            active = selected(versions)
+            if active and number(active) < (0, 2, 2):
+                return  # Earlier updaters cannot preview with the target or preserve running gateways.
 
             # An older updater treats the base version number as proof it is the published tag.
             # Keep the base updater for that pin, including a repeat after it selected the real release.

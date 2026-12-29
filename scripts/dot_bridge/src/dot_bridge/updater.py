@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Install a release beside the active uv tool and publish it through the stable entry points."""
 
+import errno
 import json
 import os
 import re
@@ -12,7 +13,8 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
+from functools import partial
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 
 from . import __version__
@@ -256,7 +258,7 @@ def verify(launcher, tag):
 
 
 @contextmanager
-def writer(root):
+def writer(root, *, wait=False, diagnose=True):
     # An OS lock on an existing file survives neither a crash nor normal process exit.
     with (root / "uv-receipt.toml").open("rb") as receipt:
         try:
@@ -264,12 +266,22 @@ def writer(root):
                 import msvcrt
 
                 receipt.seek(0x40000000)
-                msvcrt.locking(receipt.fileno(), msvcrt.LK_NBLCK, 1)
+                while True:
+                    try:
+                        msvcrt.locking(receipt.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as exc:
+                        if not wait or exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                            raise
             else:
                 import fcntl
 
-                fcntl.flock(receipt, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(receipt, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
+            if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                raise
+            if not diagnose:
+                raise BlockingIOError from exc
             from .lock_holder import refusal
 
             raise BlockingIOError(f"Another update of this installation runs. {refusal(receipt.name)}") from exc
@@ -529,6 +541,27 @@ def number(tag):
     return tuple(map(int, TAG.fullmatch(tag)[1].split(".")))
 
 
+def needs_first_publication(base_tag, tag):
+    base, target = number(base_tag), number(tag)
+    # 0.2.0 fixed configuration forwarding. 0.2.2 keeps the new updater reachable across a rollback.
+    return any(base < boundary <= target for boundary in (FORWARDS_SINCE, (0, 2, 2)))
+
+
+def replacement_command(tag):
+    if os.name == "nt":
+        url = f"https://raw.githubusercontent.com/Azathothas/ToolKit/{tag}/scripts/dot_bridge/install.ps1"
+        return (
+            f"irm {url} -OutFile dot-bridge-install.ps1; "
+            f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./dot-bridge-install.ps1 -Ref {tag}"
+        )
+    return command_line(
+        [
+            *(find_uv() or "uv", "tool", "install", "--reinstall", "--python", "3.13"),
+            f"git+{REPO}@{tag}#subdirectory=scripts/dot_bridge",
+        ]
+    )
+
+
 def old_base(base_tag, tag):
     """What an installation from before 0.2.0 refuses below a newer release, and the one command that replaces it."""
     base, target = number(base_tag), number(tag)
@@ -541,19 +574,6 @@ def old_base(base_tag, tag):
         )
     if not problems:
         return None
-    if os.name == "nt":
-        url = f"https://raw.githubusercontent.com/Azathothas/ToolKit/{tag}/scripts/dot_bridge/install.ps1"
-        command = (
-            f"irm {url} -OutFile dot-bridge-install.ps1; "
-            f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./dot-bridge-install.ps1 -Ref {tag}"
-        )
-    else:
-        command = command_line(
-            [
-                *(find_uv() or "uv", "tool", "install", "--reinstall", "--python", "3.13"),
-                f"git+{REPO}@{tag}#subdirectory=scripts/dot_bridge",
-            ]
-        )
     return {
         "version": TAG.fullmatch(base_tag)[1],
         "problem": (
@@ -561,21 +581,159 @@ def old_base(base_tag, tag):
             + " ".join(problems)
             + " To replace it manually, close its clients and run this command."
         ),
-        "command": command,
+        "command": replacement_command(tag),
     }
 
 
-def old_base_advice():
-    """For doctor, which runs in the selected release. None when that release is the installation itself."""
-    root = install_root()
-    if root == Path(sys.prefix):
-        return None
+def replace_first(root, launcher, uv, tag):
+    from . import upgrade_install
+    from .release_layout import GENERATION
+
+    if not uv:
+        raise ValueError("The verified release is selected but uv could not be located.")
+    bins = launcher.parent
+    source = f"git+{REPO}@{tag}#subdirectory=scripts/dot_bridge"
+    if os.name == "nt":
+        anchor = root
+        if len(root.parents) > 2 and GENERATION.fullmatch(root.parts[-3]):
+            tools = Path(subprocess.check_output([uv, "tool", "dir"], text=True).strip())
+            anchor = tools.resolve() / "dot-bridge"
+        data = bridge_env.get("LOCALAPPDATA")
+        if not data or anchor.name != "dot-bridge" or upgrade_install.current(anchor)[1] != root:
+            raise ValueError("The selected tool directory does not identify the first installation.")
+        with redirect_stdout(sys.stderr):
+            upgrade_install.main(uv, anchor.parent, bins, source, data, expected=root, environment=bridge_env.copy())
+    else:
+        upgrade_install.replace_posix(
+            root,
+            bins,
+            partial(upgrade_install.install_candidate, uv, source, environment=bridge_env.copy()),
+            lambda candidate, private: upgrade_install.bind_candidate(candidate, private, bins, source),
+        )
+
+
+def installed_base_tag(root):
     pattern = "Lib/site-packages" if os.name == "nt" else "lib/python*/site-packages"
-    for path in root.glob(f"{pattern}/dot_bridge-*.dist-info"):
-        base = "dot-bridge-v" + path.name.removeprefix("dot_bridge-").removesuffix(".dist-info")
-        if TAG.fullmatch(base) and (row := old_base(base, f"dot-bridge-v{__version__}")):
+    paths = list(root.glob(f"{pattern}/dot_bridge-*.dist-info"))
+    if len(paths) == 1:
+        tag = "dot-bridge-v" + paths[0].name.removeprefix("dot_bridge-").removesuffix(".dist-info")
+        if TAG.fullmatch(tag):
+            return tag
+    return None
+
+
+def old_base_advice():
+    root = install_root()
+    if root != Path(sys.prefix) and (base := installed_base_tag(root)):
+        try:
+            state = json.loads(read_shared(root / VERSIONS / "first-publication.json"))
+        except FileNotFoundError:
+            state = {}
+        if state.get("tag") == "dot-bridge-v" + __version__:
+            if state.get("status") == "manual":
+                return state["message"]
+            if state.get("status") == "pending":
+                return f"Replacement of the first installation ({TAG.fullmatch(base)[1]}) is pending."
+        if row := old_base(base, f"dot-bridge-v{__version__}"):
             return f"{row['problem']} {row['command']}"
     return None
+
+
+def start_first_publication():
+    from .upgrade_install import start_detached
+
+    start_detached(
+        [sys.executable, "-IB", "-c", "from dot_bridge.updater import finish_first_update; finish_first_update()"],
+        install_root().parent,
+    )
+
+
+def released_update_probe(root):
+    """Released updaters verify the public version while holding the switch journal and writer lock.
+    Queue the replacement then; the helper can only commit after that updater commits and releases its lock.
+    """
+    versions = root / VERSIONS
+    intent = versions / "first-publication.json"
+    tag = "dot-bridge-v" + __version__
+    if Path(sys.prefix) != versions / tag / "tools/dot-bridge" or selected(versions) != tag:
+        return None
+    try:
+        state = json.loads(read_shared(intent))
+    except FileNotFoundError:
+        pass
+    else:
+        if state.get("tag") == tag:
+            if state["status"] == "pending":
+                start_first_publication()
+            return state
+    journal = versions / "previous"
+    try:
+        record = read_shared(journal)
+    except FileNotFoundError:
+        return None
+    if not record.startswith("{") or json.loads(record).get("publishes_first"):
+        return None
+    base = installed_base_tag(root)
+    if not base or not needs_first_publication(base, tag):
+        return None
+    try:
+        with writer(root, diagnose=False):
+            return None  # An abandoned journal belongs to rollback.
+    except BlockingIOError:
+        pass
+    version, _ = base_version(root, public_launcher(root))
+    if base != "dot-bridge-v" + version:
+        raise ValueError("The first installation changed during verification. Retry dot_bridge update.")
+    if (0, 1, 14) <= number(base) <= (0, 1, 17):
+        protect_scheduled_checks(root)
+    state = {"tag": tag, "status": "pending"}
+    atomic_write_text(intent, json.dumps(state))
+    start_first_publication()
+    return state
+
+
+def finish_first_update():
+    from filelock import FileLock, Timeout
+    from .upgrade_install import PublicationDeferred
+
+    root = install_root()
+    versions = root / VERSIONS
+    intent = versions / "first-publication.json"
+    tag = "dot-bridge-v" + __version__
+    if Path(sys.prefix) != versions / tag / "tools/dot-bridge":
+        return
+    try:
+        with FileLock(str(root / ".bridge-first-publication.lock"), timeout=0), writer(root, wait=True):
+            if not intent.is_file():
+                return
+            state = json.loads(read_shared(intent))
+            if state.get("tag") != tag or state.get("status") != "pending":
+                return
+            if (versions / "previous").exists() or selected(versions) != tag:
+                intent.unlink()
+                return
+            launcher = public_launcher(root)
+            base = installed_base_tag(root)
+            if not base or not needs_first_publication(base, tag):
+                intent.unlink()
+                return
+            try:
+                version, _ = base_version(root, launcher)
+                if base != "dot-bridge-v" + version:
+                    raise ValueError("The first installation changed.")
+                replace_first(root, launcher, find_uv(), tag)
+            except PublicationDeferred:
+                pass  # The installer's own durable transaction now owns completion.
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                state.update(
+                    status="manual",
+                    message=f"The release is selected. Replacement failed ({exc}). When this installation is idle, run {replacement_command(tag)}",
+                )
+                atomic_write_text(intent, json.dumps(state))
+                return
+            intent.unlink()
+    except Timeout:
+        return  # Another helper is already waiting for this switch.
 
 
 def client_homes(ctx):
@@ -686,6 +844,15 @@ def update_release(args, *, ask=None):
         report["retry"] += " --keep-gateways"
     if args.dry_run:
         report["retry"] += " --dry-run"
+
+    def check_recovery(versions):
+        if keep_gateways and (versions / "previous").exists():
+            previous = read_shared(versions / "previous")
+            if previous.startswith("{") and json.loads(previous).get("stops"):
+                raise ValueError(
+                    "An interrupted gateway restart needs recovery. Run dot_bridge update without --keep-gateways."
+                )
+
     try:
         try:
             tag = release(args.to)
@@ -694,6 +861,7 @@ def update_release(args, *, ask=None):
                 report, error=f"Could not check the release. No changes made. Check access to the release site. ({exc})"
             )
         root = install_root()
+        check_recovery(root / VERSIONS)
         launcher = public_launcher(root)
         version, base_commit = base_version(root, launcher)
         base_tag = "dot-bridge-v" + version
@@ -739,6 +907,13 @@ def update_release(args, *, ask=None):
         )
         if target and (row := old_base(base_tag, tag)):
             report["old_base"] = row
+        if target and needs_first_publication(base_tag, tag):
+            report["first_installation"] = {
+                "status": "planned",
+                "version": version,
+                "target": tag,
+                "message": "The update will replace the first installation while its open programs keep running.",
+            }
         if machines := left_behind(tag, homes, launcher):
             report["leased_machines"] = machines
             names = ", ".join(row["name"] for row in machines)
@@ -806,10 +981,15 @@ def update_release(args, *, ask=None):
 
         def report_older(gateways, python):
             report["gateways_on_previous_versions"] = {
-                name: row.get("running_version") or "unknown"
+                name: row["running_version"]
                 for name, row in gateways.items()
-                if row["running"] and not gateway_matches(row.get("running_version"), TAG.fullmatch(tag)[1], python)
+                if row["running"]
+                and row.get("running_version")
+                and not gateway_matches(row["running_version"], TAG.fullmatch(tag)[1], python)
             }
+            unknown = [name for name, row in gateways.items() if row["running"] and not row.get("running_version")]
+            if unknown:
+                report["gateways_version_unknown"] = unknown
 
         if args.dry_run:
             with tempfile.TemporaryDirectory() as tmp:
@@ -818,8 +998,6 @@ def update_release(args, *, ask=None):
                     install_version(preview, command)
                     verify(preview / "bin" / launcher.name, tag)
                     candidate_python = python_for(preview / "tools/dot-bridge")
-                if target and (0, 1, 14) <= number(base_tag) <= (0, 1, 17):
-                    protect_scheduled_checks(root)
                 gateways = preflight(candidate_python)
                 if keep_gateways:
                     report_older(gateways, candidate_python)
@@ -828,12 +1006,9 @@ def update_release(args, *, ask=None):
             return report
         preflight(python_for(versions / active / "tools/dot-bridge" if active else root))
         with writer(root):
-            if keep_gateways and (versions / "previous").exists():
-                previous = read_shared(versions / "previous")
-                if previous.startswith("{") and json.loads(previous).get("stops"):
-                    raise ValueError(
-                        "An interrupted gateway restart needs recovery. Run dot_bridge update without --keep-gateways."
-                    )
+            if install_root() != root:
+                raise ValueError("Another update replaced the first installation. Retry dot_bridge update.")
+            check_recovery(versions)
             versions.mkdir(exist_ok=True)
             candidate_python = python_for(folder / "tools/dot-bridge" if target else root)
             pending = recover(versions, retry=(TAG.fullmatch(tag)[1], candidate_python))
@@ -847,18 +1022,26 @@ def update_release(args, *, ask=None):
                 else {"selection": active, "stops": {}, "version": TAG.fullmatch(active or base_tag)[1]}
             )
 
+            record["publishes_first"] = True
+
             def stopped(home, instance):
                 record["stops"][str(home)] = instance
                 atomic_write_text(journal, json.dumps(record))
 
             try:
                 if target and target != active and not folder.exists():
-                    check_windows_locks(versions / active / "tools/dot-bridge" if active else root)
+                    if "first_installation" not in report:
+                        check_windows_locks(versions / active / "tools/dot-bridge" if active else root)
                     install_version(folder, command)
                 if target:
                     verify(folder / "bin" / launcher.name, tag)
-                if target and (0, 1, 14) <= number(base_tag) <= (0, 1, 17):
-                    protect_scheduled_checks(root)
+                if "old_base" in report and (0, 1, 14) <= number(base_tag) <= (0, 1, 17):
+                    try:
+                        protect_scheduled_checks(root)
+                    except (ValueError, OSError) as exc:
+                        raise ValueError(
+                            f"The scheduled check could not be redirected ({exc}). Run {report['old_base']['command']}"
+                        ) from exc
                 gateways = preflight(candidate_python)
                 atomic_write_text(journal, json.dumps(record))
                 point(versions, target)
@@ -885,6 +1068,33 @@ def update_release(args, *, ask=None):
                     report["restart_pending"] = pending
                 if not any(versions.iterdir()):
                     versions.rmdir()
+            if "first_installation" in report:
+                from .upgrade_install import PublicationDeferred
+
+                try:
+                    replace_first(root, launcher, uv, tag)
+                except PublicationDeferred as exc:
+                    report.pop("old_base", None)
+                    report["status"] = "publication_deferred"
+                    report["first_installation"].update(
+                        status="publication_deferred",
+                        blocked=sorted(exc.blocked),
+                        message="A launcher is in use. Publication will resume automatically.",
+                    )
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    report["first_installation"].update(
+                        status="manual", message="The first installation still owns the public launchers."
+                    )
+                    report.pop("old_base", None)
+                    report["retry"] = replacement_command(tag)
+                    raise ValueError(
+                        f"The release is selected. First installation replacement failed ({exc}). When this installation is idle, run {report['retry']}"
+                    ) from exc
+                else:
+                    report.pop("old_base", None)
+                    report["first_installation"].update(
+                        status="replaced", message="The public launchers now start the replacement installation."
+                    )
         summarize_profiles()
         return report
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, BridgeError) as exc:

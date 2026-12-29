@@ -1361,7 +1361,7 @@ def release_install(known):
         "It leaves open programs running. Restart clients to load the new version. "
         "\n\nCleanup waits at least 24 hours. It can leave files in use. "
         "Close the listed programs. Then run the installer again to retry cleanup.\n\n"
-        "On `publication_deferred`, a program blocked launcher replacement. "
+        "When install.ps1 reports `publication_deferred`, a launcher is in use. "
         "Close the programs listed and rerun the installer or `dot_bridge update`. "
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
         "For running Windows leases, prefer `dot_bridge update` or `install.ps1`. "
@@ -1626,9 +1626,13 @@ def requirements_text(known):
     return "\n\n".join(
         [
             release_install(known),
-            "Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. "
+            "Upgrading from 0.1.15? If its updater missed a profile, run `dot_bridge update` for that profile. "
             "Register older custom Claude profiles again with `install-mcp`. "
             "An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`. "
+            "Updating to this release replaces the older first installation and leaves its open programs running. "
+            "If a Windows program holds a launcher, publication resumes after the program releases it. "
+            "On POSIX, `dot_bridge version` shows the public version while `uv tool list` can still show the retained installation. "
+            "An earlier updater can report “no change” for client entries it repairs. "
             "From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version. "
             "Preview client repairs and automatic gateway restarts with `dot_bridge update --dry-run`. "
             "Use `dot_bridge update --keep-gateways` to leave gateways running and list profiles still using earlier versions.",

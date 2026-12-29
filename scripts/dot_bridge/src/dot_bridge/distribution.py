@@ -138,7 +138,7 @@ def build_commit() -> str | None:
         return None
 
 
-def version_info() -> dict[str, str]:
+def version_info() -> dict:
     direct = json.loads(DIST.read_text("direct_url.json") or "{}")
     vcs = direct.get("vcs_info", {})
     url = urlsplit(direct.get("url", ""))
@@ -146,10 +146,21 @@ def version_info() -> dict[str, str]:
     if not source:
         source = url2pathname(url.path) if url.scheme == "file" else str(DIST.locate_file(""))
     commit = build_commit()
-    return {
+    report = {
         "version": __version__,
         **({"commit": commit} if commit else {}),
         "source": source,
         "install": "checkout" if CHECKOUT else "tool",
         "launcher": str(installed_command().resolve()),
     }
+    from .release_layout import VERSIONS, install_root
+
+    root = install_root()
+    if root != Path(sys.prefix) and any(
+        (root / VERSIONS / name).is_file() for name in ("previous", "first-publication.json")
+    ):
+        from .updater import released_update_probe
+
+        if state := released_update_probe(root):
+            report["first_installation"] = state
+    return report

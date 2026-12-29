@@ -212,6 +212,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tarfile
 import time
 import tomllib
@@ -770,9 +771,54 @@ def holders(target):
 
 
 class PublicationDeferred(OSError):
-    def __init__(self, blocked):
+    def __init__(self, blocked, *, automatic=False):
         self.blocked = blocked
-        super().__init__(json.dumps(dict(status="publication_deferred", message=RETRY_MESSAGE, blocked=blocked)))
+        message = "An open launcher is in use. Publication will resume automatically." if automatic else RETRY_MESSAGE
+        super().__init__(json.dumps(dict(status="publication_deferred", message=message, blocked=blocked)))
+
+
+def resume_publication(root, bins, name):
+    """Retry outside the public launcher: on Windows that launcher may itself hold the last image."""
+    folder = generation(root, name)
+    try:
+        with install_lock(folder / "retry"):
+            delay = 1
+            while True:
+                try:
+                    with install_lock(root):
+                        stage = store(root) / ".dot-bridge-rollback"
+                        try:
+                            plan = json.loads((stage / "plan.json").read_bytes())
+                        except FileNotFoundError:
+                            return
+                        if plan["new"] != name or not plan.get("finish") or not (stage / "publishing").exists():
+                            return
+                        recover(root, bins, immediate=True)
+                        return
+                except (BlockingIOError, PublicationDeferred):
+                    time.sleep(delay)
+                    delay = min(30, delay * 2)
+    except BlockingIOError:
+        return  # Another copy already watches this generation.
+
+
+def start_detached(argv, cwd):
+    options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=cwd)
+    if os.name != "nt":
+        return subprocess.Popen(argv, start_new_session=True, **options)
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        return subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 5:
+            raise
+        return subprocess.Popen(argv, creationflags=flags, **options)
+
+
+def start_publication_retry(root, bins, name):
+    if os.name == "nt":
+        helper = generation(root, name) / "tools/dot-bridge/Lib/site-packages/_dot_bridge_publication.py"
+        start_detached([sys._base_executable, "-IB", helper, "--finish", root, bins, name], root.parent)
 
 
 def publication_guard(anchor, bins):
@@ -784,6 +830,7 @@ def publication_guard(anchor, bins):
         stage = store(anchor) / ".dot-bridge-rollback"
         exe = Path(sys.argv[0]).with_suffix(".exe").name
         args = sys.argv[1:]
+        plan = {}
         try:
             plan = json.loads((stage / "plan.json").read_bytes())
             pending = (stage / "pending.json").exists()
@@ -791,6 +838,9 @@ def publication_guard(anchor, bins):
                 try:
                     with install_lock(anchor):
                         recover(anchor, bins, immediate=True)
+                except PublicationDeferred:
+                    if plan.get("finish"):
+                        start_publication_retry(anchor, bins, plan["new"])
                 except OSError:
                     pass
             aside = aside_dir(bins, plan["new"])
@@ -805,7 +855,29 @@ def publication_guard(anchor, bins):
         except FileNotFoundError:
             mixed = pending = False
         selected = current(anchor)[1]
+        if stage.is_dir() and plan.get("finish") and (stage / "publishing").exists():
+            # Every public name uses the same verified candidate while any images are held.
+            selected = generation(anchor, plan["new"]) / "tools/dot-bridge"
+            command = [selected / "Scripts" / exe, *args]
+            if args[:1] == ["version"] and "--json" in args:
+                result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8")
+                if not result.returncode:
+                    print(json.dumps(dict(json.loads(result.stdout), publication_state="publication_deferred")))
+                return result.returncode
+            if args[:1] == ["update"] and pending:
+                print(
+                    json.dumps(
+                        {
+                            "status": "publication_deferred",
+                            "message": "Launcher replacement is pending and will resume automatically. Retry this update after it finishes.",
+                        }
+                    )
+                )
+                return 1
+            return subprocess.call(command)
         command = [selected / "Scripts" / exe, *args]
+        if plan.get("finish"):
+            return subprocess.call(command)  # Recovery finished while this public launcher was starting.
         if pending or mixed:
             state = "mixed" if mixed else "publication_deferred"
             print(f"dot_bridge: {state}: {RETRY_MESSAGE}", file=sys.stderr)
@@ -854,6 +926,29 @@ def install_guard(prefix, anchor, bins):
     atomic_text(site / "_dot_bridge_publication.pth", hook)
 
 
+def finish_publication(root, bins, stage, plan):
+    aside = aside_dir(bins, plan["new"])
+    try:
+        previous = json.loads((stage / "pending.json").read_bytes())["blocked"]
+    except FileNotFoundError:
+        previous = {}
+    blocked = {}
+    for name in sorted(NAMES):
+        source = aside / ("new-" + name)
+        if source.exists():  # A successful atomic rename consumes the staged file.
+            try:
+                publish(source, bins / name, timeout=0)
+            except PermissionError:
+                blocked[name] = previous[name] if name in previous else holders(bins / name)
+    if blocked:
+        error = PublicationDeferred(blocked, automatic=True)
+        if blocked != previous:
+            atomic_text(stage / "pending.json", str(error))
+        raise error
+    atomic_text(root.parent / ".dot-bridge-active", plan["new"])
+    (stage / "committed").touch()
+
+
 def recover(root, bins, immediate=False):
     stage = store(root) / ".dot-bridge-rollback"
     if not stage.exists() or not (stage / "plan.json").exists():
@@ -865,7 +960,9 @@ def recover(root, bins, immediate=False):
     if plan["old"]:
         generation(root, plan["old"])
     aside = aside_dir(bins, plan["new"])
-    if current(root)[0] == plan["new"]:
+    if plan.get("finish") and (stage / "publishing").exists():
+        finish_publication(root, bins, stage, plan)
+    elif current(root)[0] == plan["new"]:
         (stage / "committed").touch()
     else:
         pending_file = stage / "pending.json"
@@ -899,7 +996,7 @@ def recover(root, bins, immediate=False):
     rename(stage, stage.with_name(".dot-bridge-retire-" + plan["new"]))
 
 
-def replace(root, bins, install, verify):
+def replace(root, bins, install, verify, *, finish=False):
     recover(root, bins)
     retire(root, bins)
     old, active = current(root)
@@ -909,7 +1006,8 @@ def replace(root, bins, install, verify):
     paths = [Path(row["install-path"]) for row in receipt["tool"]["entrypoints"]]
     if not paths or any(p.parent != bins or p.name not in NAMES for p in paths):
         raise ValueError("Cannot verify the uv receipt's launcher paths.")
-    check_handles(active / "Lib", packages_only=True)
+    if not finish:
+        check_handles(active / "Lib", packages_only=True)
     name = uuid.uuid4().hex
     folder = generation(root, name)
     candidate = folder / "tools/dot-bridge"
@@ -919,7 +1017,7 @@ def replace(root, bins, install, verify):
     stage.mkdir()
     atomic_text(stage / "owner.json", json.dumps([str(root), str(bins)]))
     try:
-        atomic_text(stage / "plan.json", json.dumps({"old": old, "new": name}))
+        atomic_text(stage / "plan.json", json.dumps({"old": old, "new": name, **({"finish": True} if finish else {})}))
         folder.mkdir()
         install(candidate, private_bin)
         verify(candidate, private_bin)
@@ -934,6 +1032,8 @@ def replace(root, bins, install, verify):
                 (aside / ("absent-" + entry)).touch()
             shutil.copy2(private_bin / entry, aside / ("new-" + entry))
         (stage / "publishing").touch()
+        if finish:
+            return  # The finally block publishes this generation and records any outstanding launchers.
         for entry in sorted(NAMES):
             try:
                 publish(aside / ("new-" + entry), bins / entry)
@@ -943,38 +1043,39 @@ def replace(root, bins, install, verify):
                 raise error from exc
         atomic_text(root.parent / ".dot-bridge-active", name)
     finally:
-        recover(root, bins)
+        try:
+            recover(root, bins)
+        except PublicationDeferred:
+            if finish:
+                start_publication_retry(root, bins, name)
+            raise
 
 
-def main(uv, tools, bin_dir, source, data):
-    root, bins = Path(tools).resolve() / "dot-bridge", Path(bin_dir).resolve()
-    with install_lock(root):
-        open_store(root, bins, data)
-        recover(root, bins)
-        adopt(root, bins)
-        if source == "--recover":
-            for reason, users, file in retire(root, bins):
-                found = programs(users or (holders(file) if file else []))
-                print(reason + (f" Close {found}." if found else ""))
-            return
+def install_candidate(uv, source, candidate, private_bin, *, environment=None):
+    destinations = {"UV_TOOL_DIR": str(candidate.parent), "UV_TOOL_BIN_DIR": str(private_bin)}
+    if environment is None:
+        # The published installer runs this module alone under a dedicated system interpreter.
+        for key, value in destinations.items():
+            os.putenv(key, value)
+    else:
+        environment = {**environment, **destinations}
+    subprocess.run(
+        [uv, "tool", "install", "--python", "3.13", source],
+        env=environment,
+        stdout=sys.stderr,
+        check=True,
+    )
 
-        def install(candidate, private_bin):
-            # main runs in a dedicated external interpreter. Its child inherits all
-            # operator settings, with only the two uv destinations overridden.
-            os.putenv("UV_TOOL_DIR", str(candidate.parent))
-            os.putenv("UV_TOOL_BIN_DIR", str(private_bin))
-            subprocess.run([uv, "tool", "install", "--python", "3.13", source], check=True)
 
-        def verify(candidate, private_bin):
-            # The program writes UTF-8 with the letters of its folder.
-            version_json = [private_bin / "dot_bridge.exe", "version", "--json"]
-            result = subprocess.check_output(version_json, encoding="utf-8")
-            version = json.loads(result)["version"]
-            if "@dot-bridge-v" in source and version != source.split("@dot-bridge-v")[1].split("#")[0]:
-                raise ValueError("Installed version differs from the requested tag.")
-            # uv's receipt is also the public identity used by older package versions.
-            # Verify the original private receipt before assigning the final public names.
-            code = """import sys
+def bind_candidate(candidate, private_bin, bins, source):
+    version_json = [private_bin / ("dot_bridge.exe" if os.name == "nt" else "dot_bridge"), "version", "--json"]
+    result = subprocess.check_output(version_json, encoding="utf-8")
+    version = json.loads(result)["version"]
+    if "@dot-bridge-v" in source and version != source.split("@dot-bridge-v")[1].split("#")[0]:
+        raise ValueError("Installed version differs from the requested tag.")
+    # uv's receipt is also the public identity used by older package versions.
+    # Verify the original private receipt before assigning the final public names.
+    code = """import sys
 import tomllib
 import tomli_w
 from pathlib import Path
@@ -991,14 +1092,90 @@ for entry in entries:
     entry["install-path"] = str(public / Path(entry["install-path"]).name)
 receipt.write_bytes(tomli_w.dumps(data).encode())
 """
-            subprocess.run(
-                [candidate / "Scripts/python.exe", "-IB", "-c", code, candidate, private_bin, bins], check=True
-            )
+    subprocess.run(
+        [
+            candidate / ("Scripts/python.exe" if os.name == "nt" else "bin/python"),
+            "-IB",
+            "-c",
+            code,
+            candidate,
+            private_bin,
+            bins,
+        ],
+        check=True,
+    )
 
+
+def replace_posix(root, bins, install, verify):
+    """Retarget receipt-owned symlinks through a common directory before publishing one atomic pointer."""
+    store = root / ".bridge-first"
+    store.mkdir(mode=0o700, exist_ok=True)
+    if store.resolve() != store.absolute():
+        raise ValueError("Cannot verify the first installation's publication directory.")
+    pivot = store / "commands"
+    scripts = root / "bin"
+    receipt = tomllib.loads((root / "uv-receipt.toml").read_text(encoding="utf-8"))
+    names = {n.removesuffix(".exe") for n in NAMES}
+    paths = {Path(row["install-path"]) for row in receipt["tool"]["entrypoints"]}
+    if paths != {bins / name for name in names} or not all(
+        path.is_symlink() and path.samefile(scripts / path.name) for path in paths
+    ):
+        raise ValueError("Cannot verify all public launcher links against the first installation's receipt.")
+    original = {path: path.lstat() for path in paths}
+    if not pivot.exists():
+        pivot.symlink_to(scripts, target_is_directory=True)
+    if not pivot.is_symlink() or not pivot.samefile(scripts):
+        raise ValueError("The first installation's public command directory changed.")
+    folder = Path(tempfile.mkdtemp(prefix="release-", dir=store))
+    candidate = folder / "tools/dot-bridge"
+    try:
+        install(candidate, folder / "bin")
+        verify(candidate, folder / "bin")
+        # Until the last rename, every public name still resolves to the original script.
+        for path in sorted(paths):
+            if not os.path.samestat(path.lstat(), original[path]) or not path.samefile(scripts / path.name):
+                raise ValueError("A public launcher changed while preparing the first installation.")
+            tmp = bins / (".dot-bridge-" + uuid.uuid4().hex)
+            tmp.symlink_to(pivot / path.name)
+            try:
+                publish(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+        if not all(path.is_symlink() and path.readlink() == pivot / path.name for path in paths):
+            raise ValueError("A public launcher changed before publication.")
+        link = folder / "publish"
+        link.symlink_to(candidate / "bin", target_is_directory=True)
+        publish(link, pivot)
+    except BaseException:
+        if pivot.resolve() != candidate / "bin":
+            shutil.rmtree(folder)
+        raise
+
+
+def main(uv, tools, bin_dir, source, data, *, expected=None, environment=None):
+    root, bins = Path(tools).resolve() / "dot-bridge", Path(bin_dir).resolve()
+    with install_lock(root):
+        open_store(root, bins, data)
+        recover(root, bins)
+        adopt(root, bins)
+        if source == "--recover":
+            for reason, users, file in retire(root, bins):
+                found = programs(users or (holders(file) if file else []))
+                print(reason + (f" Close {found}." if found else ""))
+            return
+
+        def install(candidate, private_bin):
+            install_candidate(uv, source, candidate, private_bin, environment=environment)
+
+        def verify(candidate, private_bin):
+            # The program writes UTF-8 with the letters of its folder.
+            bind_candidate(candidate, private_bin, bins, source)
             for prefix in (current(root)[1], candidate):
                 install_guard(prefix, root, bins)
 
-        replace(root, bins, install, verify)
+        if expected is not None and current(root)[1] != expected:
+            raise ValueError("The first installation changed during the update.")
+        replace(root, bins, install, verify, finish=expected is not None)
         retire(root, bins)
         if any(root.parent.glob(EARLIER + "*")):
             print(
@@ -1009,7 +1186,10 @@ receipt.write_bytes(tomli_w.dumps(data).encode())
 
 if __name__ == "__main__":
     try:
-        main(*sys.argv[1:])
+        if sys.argv[1:2] == ["--finish"]:
+            resume_publication(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
+        else:
+            main(*sys.argv[1:])
     except (PublicationDeferred, BlockingIOError) as exc:
         raise SystemExit(str(exc)) from None
 '@ | & $externalPython -IB -c 'import sys; STANDALONE_SOURCE=sys.stdin.buffer.read().decode(''utf-8-sig''); exec(STANDALONE_SOURCE)' $uv $toolDir $bin $InstallSource $env:LOCALAPPDATA
