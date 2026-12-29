@@ -569,3 +569,13 @@ def test_no_late_start(silent, how):
         assert results() == [False] * 5
     time.sleep(1.5)
     assert not (folder / "started").exists()
+
+
+def test_silent_line_takes_no_command(silent):
+    *_, gate, _, start, results = silent
+    gate.touch()
+    for number in range(4):
+        start(number)
+    time.sleep(1)
+    finish(*silent[:3], "down")
+    assert results() == [False] * 4  # Nothing is on its way, so nobody has to say that a command may have run.

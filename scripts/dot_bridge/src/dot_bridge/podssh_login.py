@@ -115,6 +115,10 @@ class Mux:
             name,
             "--host-key",
             key,
+            # A command for a session opened ahead leaves at once, also into a silent line, and nobody can call it
+            # back. Without one it waits in the mux for the machine's answer, for one more round trip.
+            "--ahead",
+            "0",
             "--",
             "-F",
             "none",
