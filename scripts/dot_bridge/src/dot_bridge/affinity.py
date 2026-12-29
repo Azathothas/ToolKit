@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import secrets
 import sqlite3
 import threading
@@ -207,6 +208,22 @@ def open_intents(root: Path) -> list[tuple[str, str, float]]:
     return [(r["intent"]["account"], r["intent"]["receipt_key"], r.get("open_since", 0)) for r in rows if r["intent"]]
 
 
+def known_member(root: Path, home: Path) -> tuple[str, str | None] | None:
+    """Account and workspace that this home had when the pool last started. Reads only."""
+    path = root / "affinity.sqlite3"
+    if not path.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            return db.execute("SELECT account,workspace FROM members WHERE home=?", (_home(home),)).fetchone()
+    except sqlite3.Error:
+        return None  # A database of 0.2.0 has no such table.
+
+
+def _home(path: Path) -> str:
+    return os.path.normcase(str(path))
+
+
 @dataclass(frozen=True)
 class Health:
     success: float = 0
@@ -247,6 +264,7 @@ class Affinity:
                     PRIMARY KEY(scope,fingerprint));
                 CREATE INDEX IF NOT EXISTS completed_expiry ON completed(expires);
                 CREATE TABLE IF NOT EXISTS health(account TEXT PRIMARY KEY, data TEXT);
+                CREATE TABLE IF NOT EXISTS members(home TEXT PRIMARY KEY, account TEXT, workspace TEXT);
                 CREATE TABLE IF NOT EXISTS windows(
                     scope TEXT, conversation TEXT, tokens INTEGER, seen REAL, PRIMARY KEY(scope, conversation));
             """)
@@ -266,6 +284,12 @@ class Affinity:
             raise PoolError() from None
         finally:
             self._writer.release()
+
+    def remember_members(self, members) -> None:
+        """A later start needs the account of each home, also if somebody signs it out in between."""
+        rows = [(_home(m.profile.codex_home), m.account, m.workspace) for m in members]
+        with self.transaction() as db:
+            db.executemany("INSERT OR REPLACE INTO members VALUES (?,?,?)", rows)
 
     def health(self, account: str) -> Health:
         with self.transaction() as db:

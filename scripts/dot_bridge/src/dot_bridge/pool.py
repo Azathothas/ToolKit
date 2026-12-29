@@ -394,6 +394,7 @@ class DotPool:
         # Who pays decides which refusals of an account count: dot_limits, or codex_limits for named models.
         self._limits = limits
         self._store = Affinity(config.root)
+        self._store.remember_members(config.members)
         self._probe = probe if config.probe else None
         self.prefer_expiring_windows = prefer_expiring_windows
         self._capacity = capacity
@@ -849,7 +850,9 @@ class DotPool:
                 try:
                     first = windows.first(_attempt(held, req, seed, old)) or 0
                 except AuthError:
-                    raise self._owner_signed_out(held) from None
+                    # An idle conversation with its whole history does not need this account.
+                    if not can_move or not _portable(req):
+                        raise self._owner_signed_out(held) from None
                 if first:
                     conv.keep_window(first)
 

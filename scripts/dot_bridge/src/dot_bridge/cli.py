@@ -17,7 +17,7 @@ import os
 import re
 import sys
 import tomllib
-from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, suppress
 from contextvars import ContextVar
 from io import StringIO
 from pathlib import Path
@@ -2816,6 +2816,15 @@ def _doctor_report(args, pctx, cli_info, binary):
 
     checks["serve_gateways"] = gateway_lines.check(homes)
     advisories.extend(gateway_lines.advice(checks["serve_gateways"]))
+    from .post_install import sign_in_step
+    from .profiles import signed_out_pool_members
+
+    with suppress(BridgeError, OSError):
+        for name, home in signed_out_pool_members(pctx).items():
+            advisories.append(
+                f"Pool member {name} is signed out. The other members serve. "
+                f"Run `{sign_in_step(home, binary).command}` to bring it back."
+            )
     checks["mcp_config"] = mcp_status
     checks["model_provider_config"] = provider_status
     from .claude import inspect_providers
