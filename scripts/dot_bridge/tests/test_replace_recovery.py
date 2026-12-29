@@ -21,15 +21,6 @@ from dot_bridge.compute_replace_plan import Plan, STAGES
 from dot_bridge.env_access import Environments
 
 
-def guest_path(path):
-    """A path as the Linux guest reports it. A drive of Windows is its first folder."""
-    return "/" + path.as_posix().lstrip("/")
-
-
-def pc_path(path):
-    return path.removeprefix("/") if os.name == "nt" else path
-
-
 def emulate(folder, stop):
     with linux_files():
         _emulate(folder, stop)
@@ -145,14 +136,16 @@ def _emulate(folder, stop):
                 replace_files.remember_archive(stage)
                 replace_files.install(root / name, stage, digest)
                 die("installed-" + name)
-            result = guest_path(stage)
+            result = "/" + stage.as_posix().lstrip("/")  # A lease answers with a Linux path, also to a PC with Windows.
         return dict(exit_code=0, stdout=json.dumps(result))
 
     def copy(m, args):
         left, right = (v.split(":", 1)[1] for v in (args.source, args.destination))
+        if os.name == "nt":
+            left, right = left[1:], right[1:]
         if stop == "interrupt-copy":
             return None, 130
-        shutil.copyfile(pc_path(left), pc_path(right))
+        shutil.copyfile(left, right)
         die("copy-ack")
         return {"published": True}, 0
 
