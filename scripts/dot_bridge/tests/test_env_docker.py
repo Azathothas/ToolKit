@@ -187,12 +187,25 @@ def test_failed_start_reaps_new_daemon(tmp_path, monkeypatch, fault):
 
     monkeypatch.setattr(subprocess, "Popen", launch)
     monkeypatch.setattr(subprocess, "run", client)
+    signal_ownership = []
+    killpg = os.killpg
+
+    def signal_group(pgid, sig):
+        try:
+            os.waitid(os.P_PID, pgid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            signal_ownership.append(True)
+        except ChildProcessError:
+            signal_ownership.append(False)
+        killpg(pgid, sig)
+
+    monkeypatch.setattr(os, "killpg", signal_group)
     mask = os.umask(0o077)
     try:
         with pytest.raises((SystemExit, subprocess.TimeoutExpired)):
             guest.main()
         assert len(launched) == 1
         assert launched[0].poll() is not None, "failed start left its daemon running"
+        assert all(signal_ownership), "group signalled after releasing its leader PID"
     finally:
         os.umask(mask)
         for proc in launched:

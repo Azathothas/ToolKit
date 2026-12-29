@@ -13,6 +13,11 @@ import time
 from pathlib import Path
 
 
+def daemon_exited(proc):
+    # Keep the leader waitable until our final group signal so its PID cannot be reused.
+    return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
 def main():
     import fcntl
 
@@ -100,7 +105,7 @@ def main():
                         start_new_session=True,
                     )
                 deadline = time.monotonic() + 20
-                while time.monotonic() < deadline and proc.poll() is None:
+                while time.monotonic() < deadline and not daemon_exited(proc):
                     if active_driver() == driver:
                         break
                     time.sleep(0.5)
@@ -116,10 +121,9 @@ def main():
                 # Only the session created by this attempt belongs to us.
                 try:
                     os.killpg(proc.pid, signal.SIGTERM)
-                    try:
-                        proc.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        pass
+                    deadline = time.monotonic() + 3
+                    while not daemon_exited(proc) and time.monotonic() < deadline:
+                        time.sleep(0.05)
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
@@ -133,5 +137,6 @@ if __name__ == "__main__":
     def stopped(signum, frame):
         raise SystemExit(128 + signum)
 
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     signal.signal(signal.SIGTERM, stopped)
     main()
