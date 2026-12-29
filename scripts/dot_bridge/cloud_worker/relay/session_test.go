@@ -11,7 +11,9 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"io"
 	"net"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -414,32 +416,101 @@ func TestSessionLostAndBadFin(t *testing.T) {
 	}
 }
 
-// Coalescing: the pieces that a target writes within the window leave as one frame, and without a window each piece
-// leaves at once. Every burst waits until the relay has its bytes, and the window is much longer than a burst. So the
-// counts do not depend on how long this system sleeps: a sleep of 0.5 ms can take 1 ms or more on Windows.
-func TestCoalesce(t *testing.T) {
-	const pieces = 64
-	frames := func(window time.Duration, burst int) int64 {
-		h := start(t, 1<<20, window)
-		p := random(4096)
-		for sent := 0; sent < pieces; sent += burst {
-			for i := 0; i < burst; i++ {
-				h.tgt.Write(p)
-				time.Sleep(500 * time.Microsecond)
-			}
-			h.leg.readData(burst * len(p))
+// burstTarget is a target whose pieces and whose clock belong to the test. It hands out the pieces of a burst one by
+// one. After the last one a read with a deadline ends as if that had passed, and a read without one waits for the next
+// burst. It notes the deadlines, so the length of the window is checked without waiting for it.
+type burstTarget struct {
+	deadTarget
+	bursts    chan [][]byte
+	rest      [][]byte
+	deadline  time.Time
+	deadlines []time.Time
+}
+
+func (b *burstTarget) SetReadDeadline(at time.Time) error {
+	if b.deadline = at; !at.IsZero() {
+		b.deadlines = append(b.deadlines, at)
+	}
+	return nil
+}
+
+func (b *burstTarget) Read(p []byte) (int, error) {
+	if len(b.rest) == 0 {
+		if !b.deadline.IsZero() {
+			return 0, os.ErrDeadlineExceeded
 		}
-		return h.s.framesOut.Load()
+		next, more := <-b.bursts
+		if !more {
+			return 0, io.EOF
+		}
+		b.rest = next
 	}
-	off, on := frames(0, 1), frames(250*time.Millisecond, 16)
-	t.Logf("frames for %d pieces of 4 KiB: no window %d, bursts of 16 in a window %d", pieces, off, on)
-	if off < pieces {
-		t.Fatalf("a piece waited without a window: %d frames", off)
+	n := copy(p, b.rest[0])
+	b.rest = b.rest[1:]
+	return n, nil
+}
+
+// Coalescing: the pieces that a target writes within the window leave as one frame, and without a window each piece
+// leaves at once. The relay side counts the frames, and no clock has a part in it.
+func TestCoalesce(t *testing.T) {
+	const pieces, window = 64, 250 * time.Millisecond
+	frames := func(window time.Duration, burst int) (int, []time.Time) {
+		w, leg := newLeg(t)
+		defer leg.c.Close()
+		target := &burstTarget{bursts: make(chan [][]byte)}
+		s := newSess(testSID, 1<<20, target, sessCfg{park: time.Second, coalesce: window})
+		s.cur = w
+		go s.sender()
+		ended := make(chan struct{})
+		go func() { s.targetReader(); close(ended) }()
+		count := 0
+		for sent := 0; sent < pieces; sent += burst {
+			want := random(burst * 4096)
+			var parts [][]byte
+			for i := 0; i < burst; i++ {
+				parts = append(parts, want[i*4096:(i+1)*4096])
+			}
+			target.bursts <- parts
+			var got []byte
+			for len(got) < len(want) { // the next burst waits until this one is here
+				op, p := leg.next(20 * time.Second)
+				if op != 0x2 {
+					t.Fatalf("want data, got op %d %q", op, trunc(p))
+				}
+				got = append(got, p...)
+				count++
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatal("stream bytes differ")
+			}
+		}
+		close(target.bursts)
+		<-ended
+		s.mu.Lock()
+		s.stopped = true
+		s.cond.Broadcast()
+		s.mu.Unlock()
+		return count, target.deadlines
 	}
-	if on > 2*pieces/16 { // One frame for each burst, and one more if this system stood still for a whole window.
-		t.Fatalf("the window did not join the pieces of a burst: %d frames", on)
+	if off, deadlines := frames(0, 1); off != pieces || len(deadlines) != 0 {
+		t.Fatalf("without a window: %d frames for %d pieces, %d deadlines", off, pieces, len(deadlines))
+	}
+	from := time.Now()
+	on, deadlines := frames(window, 16)
+	to := time.Now()
+	if on != pieces/16 {
+		t.Fatalf("the window did not join the pieces of a burst: %d frames for %d bursts", on, pieces/16)
+	}
+	for _, at := range deadlines { // the window is as long as it was asked for
+		if at.Before(from.Add(window)) || at.After(to.Add(window)) {
+			t.Fatalf("a window ended at %v, not %v after its first piece", at.Sub(from), window)
+		}
+	}
+	if len(deadlines) == 0 {
+		t.Fatal("no window was set")
 	}
 }
+
 func ioReadFull(c net.Conn, b []byte) (int, error) {
 	n := 0
 	for n < len(b) {
