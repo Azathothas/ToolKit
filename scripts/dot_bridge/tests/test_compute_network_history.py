@@ -134,3 +134,20 @@ def test_guide_accounts_for_automatic_traffic_on_metered_connections():
     heads = visits * network.TIMER_REQUESTS
     assert f"{heads:,} HEAD requests" in reference.COMPUTE
     assert "4 MB of measured download bodies" in reference.COMPUTE and "metered" in reference.COMPUTE
+
+
+def test_controller_collects_all_sixty_timer_answers(monkeypatch):
+    from types import SimpleNamespace
+    import json
+    from dot_bridge import compute_machine, compute_maintenance
+    from test_machine_report import SEEN
+
+    raw = [[240 - 6 * i, [["200", 40], ["503", 5000]]] for i in range(30)]
+
+    def execute(*args, **kwargs):
+        return {"exit_code": 0, "stdout": json.dumps(dict(SEEN, probes=raw, probe_ids=list(range(30))))}
+
+    monkeypatch.setattr(compute_maintenance, "_in_timer", True)
+    manager = SimpleNamespace(service=SimpleNamespace(execute=execute))
+    facts = compute_machine.look(manager, {"compute": {}, "environment_id": "test"})
+    assert network.summary(facts["network_rounds"])["asked"] == 60

@@ -189,7 +189,13 @@ def look(manager, row, *, read_only=False):
             seen.get("download"), download_url, received, timing_error_s=error
         )
         facts["network_rounds"] = compute_network.observations(
-            seen.get("probes", []), urls, received, max_age=86400, timing_error_s=error, probe_ids=seen.get("probe_ids")
+            seen.get("probes", []),
+            urls,
+            received,
+            max_age=86400,
+            timing_error_s=error,
+            probe_ids=seen.get("probe_ids"),
+            max_rounds=compute_network.TIMER_REQUESTS // len(urls),
         )
     if not guest or not facts["process_limit"]:
         facts["process_limit"] = PROCESS_LIMIT
