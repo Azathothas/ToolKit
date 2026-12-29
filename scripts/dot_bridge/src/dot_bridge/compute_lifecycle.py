@@ -355,6 +355,23 @@ def renew_if_due(manager, worker, row, grant, now, ahead=0):
                     member["timer"] = {**(timer if isinstance(timer, dict) else {}), "expired_grant_checked_at": now}
                 manager._store(worker, row)
         return observed
+    # A timed-out request can still be in progress even when a read
+    # returns the old grant. Keep the failure visible to the visit and
+    # leave time for urgent retries if the request never arrived.
+    if unconfirmed_grant(member, grant) and "verified_grant" not in member["renewal"]:
+        from .compute_maintenance import RENEW_BUDGET_S
+
+        sent = member["renewal"].get("attempt_at", 0)
+        if 0 <= now - sent < min(RENEW_BUDGET_S, (grant - service_time(sent)) / 3):
+            with authority_check(manager, worker, row):
+                local(manager, worker, row)
+                observed = grant_deadline(manager, row)
+            if observed > grant:
+                return observed
+            if observed == grant:
+                raise TimeoutError(
+                    f"The earlier renewal is still unconfirmed. Check dot_bridge compute status {worker}."
+                )
     return resume_grant(manager, worker, row, grant, now, automatic_ahead=ahead)
 
 
@@ -478,7 +495,7 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
                     member["grant"] = min(member.get("grant", grant), grant)
         if before_dispatch is not None:
             before_dispatch()
-        attempt["dispatched"] = True
+        attempt.update(dispatched=True, attempt_at=now + (time.time() - wall))
         member["renewal"] = attempt
         try:
             store_attempt()

@@ -220,3 +220,29 @@ def test_clock_step_on_wake_preserves_requested_renewal(monkeypatch, setting):
     wall += elapsed + 3 * 3600
     assert lifecycle.service_time(wall) == grant - 1200
     assert lifecycle.timer_renewal_due(row, wall, 5400)
+
+
+def test_a_timed_out_dispatch_can_take_ninety_seconds_to_become_visible(lease):  # noqa: F811
+    from test_compute_lifecycle import spec
+    from test_compute_routes import admitted_row
+
+    now = 1800000000
+    grant = now + 1200
+    row = admitted_row(lease, clock=now - 3600, grant=grant, ttl_seconds=43200)
+    sent = []
+
+    def rpc(method, request, **options):
+        if method.endswith("/ReadEnvironmentSpec"):
+            return spec(row, grant + 21600 if elapsed >= 90 else grant)
+        assert method.endswith("/ResumeManagedEnvironment")
+        sent.append(elapsed)
+        raise TimeoutError
+
+    lease.m.asb.unary.side_effect = rpc
+    for elapsed in (0, 30, 70, 95):
+        try:
+            lifecycle.renew(lease.m, HANDLE, now + elapsed, ahead=5400)
+        except TimeoutError:
+            pass
+    assert sent == [0]
+    assert lease.m.record(HANDLE)["compute"]["grant"] == grant + 21600
