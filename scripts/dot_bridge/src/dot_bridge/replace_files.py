@@ -222,7 +222,7 @@ def git_receipt(root):
         refs = subprocess.check_output(
             [*git, "for-each-ref", "--format=%(refname) %(objectname)"], env=env, stderr=subprocess.DEVNULL, timeout=30
         )
-        results[str(place.relative_to(root))] = hashlib.sha256(refs).hexdigest()
+        results[place.relative_to(root).as_posix()] = hashlib.sha256(refs).hexdigest()
     return results
 
 
@@ -236,7 +236,7 @@ def first_missing(root, relative):
         try:
             info = path.lstat()
         except FileNotFoundError:
-            return str(path.relative_to(root))
+            return path.relative_to(root).as_posix()
         if stat.S_ISLNK(info.st_mode):
             raise ValueError("Trial output has a linked source path.")
     return None
