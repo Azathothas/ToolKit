@@ -4487,7 +4487,7 @@ def main(argv: list[str] | None = None) -> int:
 
                     report["next_command"] = sign_in_step(pctx.codex_home).command
                     if not args.as_json:
-                        print(f"No sign-in for {pctx.name}. Run `{report['next_command']}`.")
+                        print(f"No sign-in for {pctx.name}. Run `{report['next_command']}`.", file=sys.stderr)
                 _emit(report, as_json=args.as_json)
                 return 0 if report["ok"] else 1
             if args.command == "env":

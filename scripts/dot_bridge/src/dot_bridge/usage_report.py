@@ -2370,9 +2370,9 @@ def run_usage(
             parts.append(json.dumps(redact_mapping(redact_server_payload(payload)), ensure_ascii=False, indent=2))
 
     text = "\n\n".join(parts)
-    if next_command:
-        text = f"Partial result: no sign-in for {profile}\nRun `{next_command}`.\n{text}"
     assert_no_identifiers(text, forbidden)
+    if next_command:
+        print(f"Partial result: no sign-in for {profile}\nRun `{next_command}`.", file=sys.stderr)
     stream.write(text + "\n")
     return 0
 

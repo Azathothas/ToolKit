@@ -575,7 +575,10 @@ def partial_sign_in(profile, home, report, *, as_json, stream=None):
     if as_json:
         report["next_command"] = step.command
     else:
-        print(f"Partial result: no sign-in for {profile}\nRun `{step.command}`.", file=stream)
+        print(
+            f"Partial result: no sign-in for {profile}\nRun `{step.command}`.",
+            file=sys.stderr if stream is None else stream,
+        )
 
 
 def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:

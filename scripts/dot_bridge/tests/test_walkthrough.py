@@ -278,7 +278,10 @@ def test_partial_results_keep_local_data(tmp_path, monkeypatch, words, code, fie
     home.mkdir(exist_ok=True)
     argv = ["--codex-home", str(home), *words]
     assert cli.main(argv) == code
-    text = capsys.readouterr().out
+    out, text = capsys.readouterr()
+    assert "Partial result: no sign-in" not in out
+    if words[0] in ("configuration", "dot-worker"):
+        assert field in json.loads(out)
     assert text.splitlines()[0] == "Partial result: no sign-in for default"
     assert "post-install" in text.splitlines()[1]
     assert cli.main(["--json", *argv]) == code

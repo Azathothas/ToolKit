@@ -33,3 +33,11 @@ def test_local_scope_does_not_probe_for_login(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runtime_env, "find_codex_binary", unexpected)
     assert dot_limits.scope(tmp_path) is None
+
+
+def test_contract_stdout_is_a_report(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: None)
+    assert cli.main(["--codex-home", str(tmp_path), "contract"]) == 1
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert report["next_command"] in err
