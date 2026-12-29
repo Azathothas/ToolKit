@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Kill a replacement with an on-disk service double. A second interpreter recovers through the same entry point."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -45,7 +46,12 @@ def emulate(folder, stop):
         manager._store(worker, dict(mode="draft", state="running", compute=member))
 
     if not manager.path.exists():
-        record(old, "work")
+        script = b"echo prepared\n"
+        digest = hashlib.sha256(script).hexdigest()
+        record(old, "work", setup_requests={digest: {"result": {"state": "ended", "exit_code": 0}}})
+        script_dir = disk(old) / ".dot-bridge-setup" / digest
+        script_dir.mkdir(parents=True)
+        (script_dir / "init.sh").write_bytes(script)
         for name in ("first", "second"):
             tree = disk(old) / name
             tree.mkdir()
@@ -72,7 +78,11 @@ def emulate(folder, stop):
         verb, ident, kind, mark, *args = argv[4:]
         assert mark == worker[4:] and kind == "workspace"
         root = disk(worker)
-        if verb == "repos":
+        if verb == "setup":
+            result = "/workspace/.dot-bridge-setup/" + args[0] + "/init.sh"
+        elif verb == "expect":
+            result = replace_files.digest(root / args[0])
+        elif verb == "repos":
             result = replace_files.git_receipt(root)
         elif verb == "inventory":
             result = replace_files.inventory(root)
@@ -107,7 +117,35 @@ def emulate(folder, stop):
         return {}, 0
 
     def jobs(m, handle, action, **options):
-        return {"jobs": []}, 0
+        receipts = disk(handle).parent / "jobs"
+        receipts.mkdir(exist_ok=True)
+        if action == "list":
+            return {"jobs": [json.loads(p.read_bytes()) for p in receipts.iterdir()]}, 0
+        path = receipts / options["request_id"]
+        if action == "setup_request":
+            return json.loads(path.read_bytes()), 0
+        assert action == "start" and options["expected_disk"] == {"workspace": handle[4:]} and options["require_disk"]
+        assert not path.exists(), "a job was submitted twice"
+        job = dict(name=options["name"], request_id=path.name, id=path.name[:8], started=1, state="ended", exit_code=0)
+        if job["name"] != "setup":
+            (disk(handle) / "result").write_text("pass")
+        path.write_text(json.dumps(job))
+        die("setup-ack" if job["name"] == "setup" else "trial-ack")
+        return job, 0
+
+    def follow(m, handle, name, *args, **opts):
+        path = next(p for p in (disk(handle).parent / "jobs").iterdir() if p.name[:8] == opts["job_id"])
+        return json.loads(path.read_bytes()), 0
+
+    def upload(m, handle, name, data, digest):
+        where = disk(handle) / ".dot-bridge-setup" / digest / name
+        where.parent.mkdir(parents=True, exist_ok=True)
+        where.write_bytes(data)
+        return ["sh", str(where)]
+
+    def pull(m, handle, source, target):
+        shutil.copyfile(disk(handle) / source.removeprefix("/workspace/"), target)
+        return {}, 0
 
     def advance(p, data, item):
         die("before-" + item["stage"])
@@ -135,18 +173,24 @@ def emulate(folder, stop):
         mp.setattr(replace.candidates.look, "on_machine", remote)
         mp.setattr(replace.work.compute_copy, "command", copy)
         mp.setattr(replace.compute_job, "ask", jobs)
+        mp.setattr(replace.compute_job, "follow", follow)
+        mp.setattr(replace.compute_job, "upload_setup", upload)
+        mp.setattr(replace.work.compute_calls, "pull", pull)
         mp.setattr(replace.end.compute_lifecycle, "down", down)
         mp.setattr(replace.end.compute_fleet_end, "holdings", lambda *a: (empty, None))
         mp.setattr(replace.end.compute_fleet_end, "remains", lambda *a, **kw: {"state": "empty", "holdings": empty})
         mp.setattr(compute_unsaved, "local", lambda *a: None)
         mp.setattr(compute_unsaved, "gone", lambda *a: False)
         mp.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[], looked_in=[]))
-        report, code = replace.command(manager, "work")
+        report, code = replace.command(manager, "work", trial="first/untracked", expect=["result"], inputs=["first"])
     assert code == 0, report
     machine = report["machines"][0]
     assert machine["source"] == old
     assert len(manager.records()) == 1 and machine["replacement"] in manager.records()
-    assert replace_files.inventory(disk(old)) == replace_files.inventory(disk(machine["replacement"]))
+    dest = disk(machine["replacement"])
+    assert replace_files.inventory(disk(old)) == replace_files.inventory(dest, exclude=["result"])
+    assert (dest / "result").read_text() == "pass"
+    assert len(list((dest.parent / "jobs").iterdir())) == 2
 
 
 @pytest.mark.parametrize(
@@ -157,6 +201,8 @@ def emulate(folder, stop):
         "claim",
         "copy-ack",
         "installed-second",
+        "setup-ack",
+        "trial-ack",
         "spare-release",
         "discard",
         "final-reply",

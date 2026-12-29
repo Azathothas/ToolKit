@@ -1776,7 +1776,12 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             return out, 1
         if out["reason"] in ("saved_source_changed", "saved_source_unverified"):
             out.update(state="refused", changed_paths=exc.details["changed_paths"])
-            out["next_argv"] = out["next_argv"][:-2] + ["save", worker]
+            step = (
+                ["replace", exc.details["replacement_target"]]
+                if exc.details.get("replacement_target")
+                else ["save", worker]
+            )
+            out["next_argv"] = out["next_argv"][:-2] + step
             return out, 1
         if out["reason"] == "lease_restarted":
             out["next_argv"] = out["next_argv"][:-2] + ["up", "--resume", worker]

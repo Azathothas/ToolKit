@@ -162,7 +162,7 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
 
             def select():
                 return [
-                    dict(s, trial=trial, expect=list(expect), inputs=list(inputs))
+                    dict(s, target=target, trial=trial, expect=list(expect), inputs=list(inputs))
                     for s in snapshot(manager, target, visible)
                 ]
 

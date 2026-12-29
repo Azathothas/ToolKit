@@ -182,12 +182,14 @@ def inspect(manager, item):
 
 def saved_source(item):
     # Only the portion needed by a later reap. Never store user commands, setup bytes or service credentials.
-    return {
-        "replacement": {
-            **{"trial_outputs": item.get("trial_outputs", {})},
-            **{key: item[key] for key in ("id", "handle", "disk", "winner", "candidates", "files", "setup")},
-        }
-    }
+    winner = item["winner"]
+    source = {key: item[key] for key in ("id", "handle", "disk", "winner", "files", "setup")}
+    source.update(
+        target=item.get("target", item["handle"]),
+        trial_outputs=item.get("trial_outputs", {}),
+        candidates={winner: {k: item["candidates"][winner][k] for k in ("handle", "disk")}},
+    )
+    return {"replacement": source}
 
 
 def before_discard(manager, worker, row, item):

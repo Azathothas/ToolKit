@@ -1024,6 +1024,19 @@ def check_before_discard(manager, worker, row):
 
             member["schema"] = SCHEMA
         manager._store(worker, row, cancel_saved_retirement=source)
+        if isinstance(source, dict) and "replacement" in source:
+            target = source["replacement"].get("target") or worker
+            changed = isinstance(exc, BridgeError) and exc.code == "saved_source_changed"
+            detail = (
+                "Files changed after the verified replacement copy."
+                if changed
+                else "The replacement copy or shutdown checks could not be verified."
+            )
+            raise BridgeError(
+                f"{detail} Retirement was cancelled. Inspect both leases before resuming dot_bridge compute replace {target}.",
+                code="saved_source_changed" if changed else "saved_source_unverified",
+                details={"changed_paths": paths, "replacement_target": target},
+            ) from exc
         if path is not None:
             with suppress(Exception):
                 run_in_target(manager, row, ["rm", "-rf", "--", path.rsplit("/", 1)[0]], timeout_ms=5000)

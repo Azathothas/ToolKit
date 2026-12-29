@@ -44,3 +44,39 @@ m._store(sys.argv[4],dict(mode="draft",state="starting",created=1))
 """
     subprocess.run([sys.executable, "-IB", "-c", script, str(folder / "src"), str(m.home), HANDLE, other], check=True)
     assert m.record(HANDLE) == before and m.record(other)["state"] == "starting"
+
+
+def test_changed_source_at_final_discard_cancels_the_durable_retirement(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_save, compute_replace_end as end
+    from dot_bridge.errors import BridgeError
+
+    m = lease.m
+    token = "b" * 24
+    target = "env-" + "f" * 32
+    row = m.record(HANDLE)
+    row["compute"].update(workspace_id="s", replacement_retire=token)
+    m._store(HANDLE, row)
+    member = dict(row["compute"], generation=target, workspace_id="d", replacement_id=token, replacement_receipt=token)
+    m._store(target, dict(mode="draft", state="running", compute=member))
+    source = {
+        "replacement": dict(
+            id=token,
+            handle=HANDLE,
+            target="--unfit",
+            disk="s",
+            winner="spare",
+            candidates={"spare": {"handle": target, "disk": "d"}},
+            files={"work": "a" * 64},
+        )
+    }
+    compute_lifecycle.request_retirement(m, HANDLE, False, saved_source=source)
+    monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: dict(complete=True, repositories=[], data=[]))
+    monkeypatch.setattr(end, "holdings", lambda *a: None)
+    monkeypatch.setattr(end.work, "inventory", lambda m, i, w: {"work": ("a" if w == target else "b") * 64})
+    with pytest.raises(BridgeError) as exc:
+        compute_save.check_before_discard(m, HANDLE, m.record(HANDLE))
+    assert exc.value.code == "saved_source_changed" and exc.value.details["replacement_target"] == "--unfit"
+    row = m.record(HANDLE)
+    assert row["state"] == "running" and row["compute"]["schema"] == compute_draft.SCHEMA
+    assert "saved_source" not in row["compute"] and "discard_revision" not in row
+    assert m.record(target)["state"] == "running"
