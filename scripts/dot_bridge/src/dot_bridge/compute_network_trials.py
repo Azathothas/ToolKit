@@ -309,7 +309,7 @@ class Evidence:
         if self.last is None or look.times[0] - self.last > STALE_S:
             self.score = 0
         if self.score == 0:
-            self.since = look.times[0]
+            self.since = min(times_of_fault, default=None)
             self.asked = self.failed = self.slow = self.bad = 0
             self.targets.clear()
             self.sampled_targets.clear()

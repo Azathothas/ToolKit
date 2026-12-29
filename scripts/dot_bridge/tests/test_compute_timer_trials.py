@@ -97,3 +97,30 @@ def test_default_timer_detection_targets(machines, scenario):
 def test_burst_split_across_two_timer_collections():
     # Independent controller phases put the burst across two guest batches.
     assert first_alert(random.Random(825264), 4, "burst") is not None
+
+
+def test_peer_baseline_starts_with_first_corroborated_failure():
+    # An intermittent fleet-wide fault started after a long clean interval.
+    # Most successes in the peer baselines precede the first corroborated failure.
+    def sample(start, first=(), second=()):
+        masks = {}
+        for key, slots in (("a", first), ("b", second)):
+            bad = sum(1 << slot for slot in slots)
+            masks[key] = trials.Masks(ALL, bad, bad)
+        return trials.Look([start + round(i * 224 / (ROUNDS - 1)) for i in range(ROUNDS)], 0.55, masks)
+
+    subject = trials.Series(None, None, 0)
+    for batch in (
+        sample(-673),
+        sample(-433, second=(23,)),
+        sample(-193, second=(29,)),
+        sample(47, (11, 25, 29), (11,)),
+    ):
+        subject.add(batch)
+    peers = []
+    for phase in (-523, -639):
+        peer = trials.Series(None, None, 0)
+        for start in range(phase, 91, 240):
+            peer.add(sample(start))
+        peers.append(peer)
+    assert trials.evaluate(subject, peers, 330) is None
