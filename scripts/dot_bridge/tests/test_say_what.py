@@ -215,7 +215,40 @@ def test_child_failure_does_not_publish_a_home_directory(prefix, separator):
     assert "private directory" not in result
     # The reason stays, also where no file follows the folder. An address on the web is no folder.
     for path in (prefix + "somebody", (prefix + "somebody").replace("\\", "\\\\")):
-        fault = subprocess.CalledProcessError(1, ARGV, stderr=f"cannot open '{path}': No such file, see https://x/home/y")
+        fault = subprocess.CalledProcessError(
+            1, ARGV, stderr=f"cannot open '{path}': No such file, see https://x/home/y"
+        )
         assert compute_errors.said(fault).endswith("cannot open '<home>': No such file, see https://x/home/y.")
     # Our own words go through the same function, and a command to repeat names the profile.
-    assert compute_errors.stderr_detail(f"Run dot_bridge --codex-home {prefix}me list") == f"Run dot_bridge --codex-home {prefix}me list"
+    assert (
+        compute_errors.stderr_detail(f"Run dot_bridge --codex-home {prefix}me list")
+        == f"Run dot_bridge --codex-home {prefix}me list"
+    )
+
+
+@pytest.mark.parametrize(
+    "nested,kept",
+    [
+        (str(subprocess.CalledProcessError(7, "internal-tool --private")), "status 7"),
+        ("Command ['internal-tool', '--private'] returned non-zero exit status 7.", "status 7"),
+        (str(subprocess.CalledProcessError(-9, "internal-tool --private")), "ended by the system"),
+        ("first line\nCommand 'internal-tool\n--private' returned non-zero exit status 7.", "status 7"),
+    ],
+)
+def test_child_stderr_hides_nested_command(nested, kept):
+    fault = subprocess.CalledProcessError(1, ["outer-tool"], stderr=nested)
+    for message in (compute_errors.said(fault), compute_errors.stderr_detail(nested), compute_errors.said(nested)):
+        assert kept in message and "internal-tool" not in message and "private" not in message
+
+
+def test_a_long_log_with_commands_costs_one_pass():
+    import time
+
+    for text in (
+        "Command 'a' failed\n" * 40_000,
+        "x' returned non-zero exit status 1\n" * 30_000,
+        "Command '" * 80_000,
+    ):
+        began = time.thread_time()
+        assert compute_errors._without_commands(text, compute_errors._ended) == text
+        assert time.thread_time() - began < 1
