@@ -144,7 +144,7 @@ def on_machine(manager, row, argv, timeout=90, *, given="", what="its shares"):
     if reply.get("exit_code") is None:
         raise BridgeError("The lease is busy and did not answer in time.", code="cloud_env_busy")
     if reply["exit_code"] != 0:
-        why = stderr_detail(reply.get("stderr"))
+        why = stderr_detail(reply.get("stderr"), child=True)
         raise BridgeError(
             f"The lease could not bring {what} in line. " + (why or "It needs python3 and an OpenSSH server."),
             code="environment_unverified",

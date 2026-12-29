@@ -111,7 +111,7 @@ def can_take(manager, row, name, size, at_restart):
             "changed. With --at-restart the disk gets longer now, and the guest takes it at its next start. That "
             f"start ends its programs and keeps its files. {way_out}",
         )
-    require(code == 0, "The guest did not tell the size of its disk. " + stderr_detail(reply.get("stderr")))
+    require(code == 0, "The guest did not tell the size of its disk. " + stderr_detail(reply.get("stderr"), child=True))
     blocks, unit = reply["stdout"].split()
     return number(int(blocks) * int(unit))
 

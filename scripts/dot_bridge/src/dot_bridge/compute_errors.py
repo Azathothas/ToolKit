@@ -84,12 +84,12 @@ def said(exc):
     if isinstance(exc, subprocess.TimeoutExpired):
         return _ended(seconds=exc.timeout) + "."
     if isinstance(exc, subprocess.CalledProcessError):
-        why = _HOME.sub("<home>", stderr_detail(exc.stderr))
+        why = stderr_detail(exc.stderr, child=True)
         return _ended(status=exc.returncode) + (f": {why.rstrip('.')}." if why else ".")
     return redact_text(_without_commands(str(exc), _ended))
 
 
-def stderr_detail(raw, *, bake=False, limit=400):
+def stderr_detail(raw, *, bake=False, limit=400, child=False):
     """Return one diagnostic line without PEM, SSH identities or embedded command payloads."""
     if bake:
         from .guest_kit.release_cache import failure_detail
@@ -108,6 +108,8 @@ def stderr_detail(raw, *, bake=False, limit=400):
     if not lines:
         return ""
     line = redact_addresses(lines[-1])
+    if child:
+        line = _HOME.sub("<home>", line)
     # A raw subprocess traceback line embeds argv; a kit line that only names the type is kept (CMP-17).
     if re.match(r"(?:subprocess\.)?CalledProcessError:", line) or "Command '[" in line:
         match = re.search(r"(?:returned non-zero exit|exited with) status (-?\d+)", line)

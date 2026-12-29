@@ -148,7 +148,7 @@ def execute(manager, row, argv, timeout, **kwargs):
         # A guest busy with heavy disk or CPU work answers late; that is no evidence about the lease. Report it
         # as transient so the last proof is kept and the next timer tick checks again (CMP-40). A missing exit
         # status means the service ended the command at its timeout: the outcome is unknown, not a refusal.
-        detail = stderr_detail(reply.get("stderr"), limit=400)
+        detail = stderr_detail(reply.get("stderr"), child=True, limit=400)
         raise BridgeError(
             "The UML guest is busy and did not answer in time. The lease keeps its admission and is checked "
             "again shortly. " + (detail or "The guest kit command did not finish within its time limit."),
@@ -158,7 +158,7 @@ def execute(manager, row, argv, timeout, **kwargs):
     if status != 0:
         # The kit reports its stage, program, exit status and a scrubbed stderr tail (CMP-17). The timer starts a guest
         # that does not run or answer, and asks again after any other failure.
-        detail = stderr_detail(reply.get("stderr"), limit=800)
+        detail = stderr_detail(reply.get("stderr"), child=True, limit=800)
         require(
             False,
             "Guest kit operation failed. " + (detail or "Check the private installer log."),
@@ -616,7 +616,11 @@ def guest_end(end):
     if not isinstance(end, dict) or not isinstance(end.get("cause"), str):
         return None
     lived = end.get("lived_s")
-    told = {k: stderr_detail(end[k])[:300] for k in ("cause", "console", "evidence") if isinstance(end.get(k), str)}
+    told = {
+        k: stderr_detail(end[k], child=True)[:300]
+        for k in ("cause", "console", "evidence")
+        if isinstance(end.get(k), str)
+    }
     if isinstance(end.get("at"), str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", end["at"]):
         told["at"] = end["at"]  # A kit of before 0.2.1 cuts the time to "2026-12-27T05[redact". That says nothing.
     if not told.get("evidence"):

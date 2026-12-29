@@ -90,7 +90,7 @@ def transport_detail(raw):
     """OpenSSH's own diagnostics (exit 255 and transfer failures): one redacted line, never the raw stream."""
     from .compute_errors import stderr_detail
 
-    return scrub(stderr_detail(raw))
+    return scrub(stderr_detail(raw, child=True))
 
 
 def _check_windows_command(argv):

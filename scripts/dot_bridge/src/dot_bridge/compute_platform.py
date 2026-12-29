@@ -240,7 +240,7 @@ class Stream:
             return unreachable(f"HTTP {status}: the platform's tunnel does not reach the machine now.")
         if self.late:
             return unreachable(f"No answer over the platform's tunnel in {limit:.0f} s.")
-        detail = stderr_detail(self.said)[:200]
+        detail = stderr_detail(self.said, child=True)[:200]
         fault = unreachable("The platform's tunnel did not open." + (f" {detail}" if detail else ""))
         fault.dropped = True  # As far as we can see: no answer of the service, and no silence.
         return fault

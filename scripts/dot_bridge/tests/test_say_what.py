@@ -263,3 +263,21 @@ def test_save_lock_timeout_keeps_profile_and_flags(pc, monkeypatch):  # noqa: F8
     assert code == 1 and report["reason"] == "save_step_timeout"
     assert report["step"] == compute_save.WAIT and report["saved"] == {"bytes": 0, "of": None}
     assert report["next_argv"][-4:] == ["work", "--save", str(pc.dest), "--include-credentials"]
+
+
+@pytest.mark.parametrize("diagnostic", ["transfer", "admission"])
+def test_transport_diagnostic_masks_the_remote_home(monkeypatch, diagnostic):
+    from dot_bridge import compute_admission, compute_calls, compute_session
+
+    location = "/home/" + "private directory/cache"
+    detail = ("cannot read " + location).encode()
+    if diagnostic == "transfer":
+        message = compute_calls.transport_detail(detail)
+    else:
+        reply = subprocess.CompletedProcess([], 1, b"", detail)
+        monkeypatch.setattr(compute_session, "ssh", lambda *args, **kwargs: reply)
+        with pytest.raises(compute_admission.BridgeError) as caught:
+            compute_admission.remote(None, None, {}, None, ["true"])
+        message = str(caught.value)
+    assert "cannot read <home>/cache" in message
+    assert "private directory" not in message

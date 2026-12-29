@@ -160,13 +160,13 @@ def remote(manager, worker, row, route, argv, check=True, **kwargs):
             manager, worker, row, route, argv, capture_output=True, timeout=kwargs.pop("timeout", 100), **kwargs
         )
     except subprocess.TimeoutExpired as exc:
-        detail = stderr_detail(exc.stderr)
+        detail = stderr_detail(exc.stderr, child=True)
         raise BridgeError(
             "SSH command timed out." + (" " + detail if detail else ""), code="upstream_unavailable"
         ) from exc
     if check and result.returncode:
         raise BridgeError(
-            f"SSH command failed (exit {result.returncode}). " + stderr_detail(result.stderr),
+            f"SSH command failed (exit {result.returncode}). " + stderr_detail(result.stderr, child=True),
             code="upstream_unavailable" if result.returncode == 255 else "environment_unverified",
         )
     return result.stdout.decode().strip()
