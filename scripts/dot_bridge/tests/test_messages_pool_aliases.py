@@ -40,3 +40,16 @@ def test_count_names_only_eligible_substitute(h, monkeypatch, tmp_path):
     reply = h.post(MESSAGES, body, VERSION)
     assert reply.status_code == 200
     assert count.headers.get("x-dot-bridge-effective-model") == reply.json()["model"] == other
+
+
+@pytest.mark.parametrize("path", [COUNT, MESSAGES])
+def test_family_uses_member_catalog_without_gateway_offer(h, monkeypatch, tmp_path, path):
+    _, served = pooled(h, monkeypatch, tmp_path)
+    for member in h.server.state.dot_pool.config.members:
+        clients = h.dispatcher._get_clients(member.profile)
+        clients.backend.get_wham_models = Mock(return_value={"models": CATALOG})
+    h.bundle.backend.get_wham_models.return_value = {"models": []}
+    reply = h.post(path, dict(BODY, model="claude-haiku-4"), VERSION)
+    assert reply.status_code == 200, reply.text
+    assert reply.headers["x-dot-bridge-model-alias"].endswith("->" + CATALOG[1]["slug"])
+    assert bool(served) == (path == MESSAGES)

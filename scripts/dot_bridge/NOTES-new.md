@@ -22,7 +22,7 @@
 
 - Messages requests accept family names such as `claude-sonnet` or `claude-haiku` without setup, and the answer names the model that worked.
 - Set `{"builtin": false}` in `model-aliases.json` to turn these family names off.
-- A pool whose gateway profile has no model list of its own still needs the full model name.
+- When the gateway profile has no model list, Messages resolves built-in family names from the pool members’ live offers.
 - A pool accepts a tool result that names only `previous_response_id` for a week, also after a restart.
 - A tool result is no longer lost when the disk is full at the moment of a timeout during a graceful restart.
 

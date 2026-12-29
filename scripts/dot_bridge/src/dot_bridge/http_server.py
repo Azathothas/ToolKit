@@ -3939,6 +3939,10 @@ def create_http_server(
                     if not families and (preset or (automatic and not resolve_model(aliases, base, None, None)[3])):
                         read_rows = partial(self._catalog_rows, live_only=True) if automatic else self._catalog_rows
                         row_sets = read_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
+                        if automatic and state.dot_pool and not any(row_sets):
+                            for member in state.dot_pool.config.members:
+                                own = state.dispatcher._get_clients(member.profile)
+                                row_sets.extend(read_rows(principal, member.profile, own, req.model))
                         catalog = merged_rows(row_sets)
                         if preset:
                             families = recommended_aliases(catalog, default=state.config.default_model)
