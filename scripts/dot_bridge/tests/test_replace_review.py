@@ -320,3 +320,9 @@ def test_malformed_ordinary_save_still_cancels_retirement(tmp_path):
         compute_save.check_before_discard(manager, worker, manager.record(worker))
     assert caught.value.code == "saved_source_unverified"
     assert manager.record(worker)["state"] == "running"
+
+
+def test_copy_proxy_option_has_an_internal_description():
+    from dot_bridge.doc_spec import commands
+
+    assert "--replacement-copy" in {row[0] for row in commands()["compute proxy"].options}

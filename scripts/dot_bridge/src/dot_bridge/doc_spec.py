@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 PROFILE = ROOT / "scripts/cg_profile/cg_profile.ps1"
 PRIVATE = {
+    "--replacement-copy": "Internal destination handle and batch ID for a reserved replacement copy.",
     "--key-helper": "Internal Claude Code key helper for the managed gateway origin.",
     "--background": "Internal profile setup in the background.",
     "--setup-plan": "Internal profile migration plan in JSON.",
