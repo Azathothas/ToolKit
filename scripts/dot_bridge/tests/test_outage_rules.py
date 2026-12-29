@@ -879,6 +879,21 @@ def test_list_and_top_show_the_processor_and_the_idle_choice_takes_it(live, monk
         work_placement.choose(m, False, cpu="8573C")
 
 
+def test_a_computer_with_a_slow_clock_gives_work_again_when_the_quiet_time_is_over(live, monkeypatch):  # noqa: F811
+    """The end of a quiet time is a time of the service."""
+    from dot_bridge import compute_draft, compute_job, machines
+
+    row = live.m.record(HANDLE)
+    row["compute"].update(quiet_until=time.time() + 3600, grant=time.time() + 21600)
+    live.m._store(HANDLE, row)
+    monkeypatch.setattr(machines, "load", lambda home: {})
+    monkeypatch.setattr(compute_job, "ask", lambda *a: ({"jobs": []}, 0))
+    with pytest.raises(BridgeError, match="No available machine"):
+        work_placement.choose(live.m, False)
+    monkeypatch.setattr(compute_draft, "server_clock_offset", lambda: 10800)
+    assert work_placement.choose(live.m, False)["machine"] == HANDLE
+
+
 @pytest.mark.parametrize(
     "jobs, workers, shown",
     [

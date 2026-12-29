@@ -7,7 +7,7 @@ from contextlib import contextmanager
 
 from .profile_locks import FileLock
 from . import compute_job, compute_machine, machine_rules, machines
-from .compute_draft import other_build
+from .compute_draft import other_build, service_time
 from .compute_fleet_mark import spare
 from .compute_record import quiet_deadline
 from .compute_session import SUFFIX
@@ -70,7 +70,7 @@ def choose(manager, worker, *, light=False, cpu=None):
                     not row
                     or other_build(row)
                     or compute_machine.condition(row) != "running"
-                    or quiet_deadline(row["compute"]) > time()
+                    or quiet_deadline(row["compute"]) > service_time()
                     or spare(row["compute"])  # It ends soon.
                     or not has_cpu((row["compute"].get("machine") or {}).get("cpu_model"), cpu)
                 ):
