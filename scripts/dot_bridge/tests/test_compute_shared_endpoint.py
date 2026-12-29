@@ -64,3 +64,15 @@ def test_shared_latency_report_and_fitness_use_the_same_outage_threshold():
     assert len(incident) == 1 and incident[0]["machines"] == 3
     rows = [v["network"]["rounds"] for v in speeds.values()]
     assert fitness.compare_history({"machine": {"boot": "b"}}, rows[0], rows[1:], 120)[0] is None
+
+
+def test_earlier_successes_cannot_identify_a_machine_during_a_new_outage():
+    from dot_bridge import compute_fitness as fitness
+
+    def row(at, code, ms):
+        return {"at": at, "boot": "b", "targets": {"a": [code, ms]}}
+
+    # The last peer requests finished before the endpoint stopped responding.
+    peers = [[row(98, "200", 50)], [row(99, "200", 80)]]
+    rows = [row(at, "503", 5000) for at in (100, 107, 114)]
+    assert fitness.compare_history({"machine": {"boot": "b"}}, rows, peers, 120)[0] is None

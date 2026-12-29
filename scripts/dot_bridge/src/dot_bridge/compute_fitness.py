@@ -39,10 +39,18 @@ def bad(answer):
 
 def controls(target, row, peers):
     # Each other machine casts one vote, from its nearest observation of this exact endpoint.
+    start = row["at"]
+    end = start + row["targets"][target][1] / 1000
     votes = []
     for samples in peers:
         closest = min(
-            (s for s in samples if target in s["targets"]), key=lambda s: abs(s["at"] - row["at"]), default=None
+            (
+                s
+                for s in samples
+                if target in s["targets"] and s["at"] <= end and s["at"] + s["targets"][target][1] / 1000 >= start
+            ),
+            key=lambda s: abs(s["at"] - start),
+            default=None,
         )
         if closest and abs(closest["at"] - row["at"]) <= TOGETHER:
             votes.append(closest["targets"][target])
