@@ -82,3 +82,23 @@ def test_report_names_both_disks_after_the_name_moves():
     found = r.machine(item, rows)
     assert found["source_name"] == "spare"
     assert found["candidates"] == [{"name": "work", "reserved_name": "spare", "handle": "new"}]
+
+
+def test_unfit_retry_after_a_lost_no_better_receipt_never_buys_again(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace as r
+
+    old = {"compute": {"alias": "work", "speed": {"at": 42}}}
+    manager = SimpleNamespace(
+        path=tmp_path / "leases.json", home=tmp_path, records=lambda: {"old": old}, record=lambda h: old
+    )
+    snapshot = dict(handle="old", alias="work", generation="old", disk="disk", since=11)
+    plan = r.Plan(tmp_path)
+    data = plan.open("--unfit", lambda: [snapshot])
+    item = data["sources"][0]
+    item.update(outcome="no_better_machine", stage="complete", source_probe_at=42)
+    data["finished"] = True
+    plan.save(data)
+    monkeypatch.setattr(r, "snapshot", lambda *a: [snapshot])
+    monkeypatch.setattr(r, "reserve", lambda *a: pytest.fail("authorized the same batch a second time"))
+    report, code = r.command(manager, "--unfit")
+    assert code == 1 and report["machines"][0]["reason"] == "no_better_machine"

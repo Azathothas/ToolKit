@@ -21,7 +21,7 @@ OUTCOMES = {
     "candidate_unconfirmed": "A candidate start or release could not be confirmed. The source kept its name. Inspect the reported leases with dot_bridge compute list.",
     "no_capacity": "The service has no capacity for the batch. The source stays in place.",
     "replacement_access_in_use": "Existing external access cannot be transferred atomically. The source kept its names and no candidate was leased.",
-    "no_better_machine": "No clean candidate measured clearly better. The source stays in place.",
+    "no_better_machine": "No clean candidate measured clearly better. The source stays in place. Measure it again before requesting a fresh batch.",
 }
 
 
@@ -55,6 +55,7 @@ def snapshot(manager, target, visible=None):
                 generation=member.get("generation"),
                 disk=compute_job.disk_mark(member)[1],
                 causes=list((fault or {}).get("causes", {})),
+                since=(fault or {}).get("since"),
                 deadline=renewal_target(row),
             )
         )
@@ -178,7 +179,30 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                 ]
 
             def completed(previous):
-                if target == "--unfit" or len(previous["sources"]) != 1:
+                if not previous["sources"]:
+                    return False
+                earlier = {s["handle"]: s for s in previous["sources"]}
+                if (
+                    target == "--unfit"
+                    or len(earlier) == 1
+                    and next(iter(earlier.values())).get("outcome") == "no_better_machine"
+                ):
+                    current = select()
+                    if not current:
+                        return target == "--unfit" and all(not s.get("outcome") for s in earlier.values())
+                    for s in current:
+                        before = earlier.get(s["handle"], {})
+                        observed = (manager.record(s["handle"]) or {}).get("compute", {}).get("speed") or {}
+                        if (
+                            before.get("outcome") != "no_better_machine"
+                            or before.get("source_probe_at") is None
+                            or observed.get("at") != before["source_probe_at"]
+                            or before.get("disk") != s["disk"]
+                            or before.get("since") != s.get("since")
+                        ):
+                            return False
+                    return True
+                if len(earlier) != 1:
                     return False
                 item = previous["sources"][0]
                 if item.get("outcome") or not item.get("winner"):

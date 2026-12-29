@@ -207,6 +207,7 @@ def measure(manager, item):
             raise sample
     verdicts = compute_fitness.assess(manager, manager.records(), measured=observations)
     causes = set(item["causes"]) | set((verdicts.get(old) or {}).get("causes", {}))
+    item["source_probe_at"] = source.get("at")
     speeds = {name: observations[h] for name, h in handles.items() if not verdicts.get(h)}
     item["winner"] = select(source, speeds, causes, expected=expected)
     item["measurements"] = {
