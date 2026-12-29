@@ -410,7 +410,9 @@ def test_winner_gone_before_journal_ack(tmp_path, monkeypatch, stage, committed)
     if committed:
         member.update(alias=slot, replacement_retire=item["id"], replacement_access="work")
     rows = {"old": dict(state="running", compute=member)}
-    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases", records=lambda: rows, record=rows.get)
+    manager = SimpleNamespace(
+        released_status=lambda h: None, home=tmp_path, path=tmp_path / "leases", records=lambda: rows, record=rows.get
+    )
     monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(member) or rows[h])
     monkeypatch.setattr(swap.compute_session, "write_ssh_names", lambda *a: None)
 

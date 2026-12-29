@@ -149,6 +149,13 @@ def taken(member, ident):
     )
 
 
+def mark_gone(manager, item, slot):
+    """This machine has no record any more. Its release receipt says whether the service confirmed the end."""
+    receipt = manager.released_status(slot["handle"]) or {}
+    confirmed = receipt.get("status") == "released" and receipt.get("replacement_id") in (None, item.get("id"))
+    slot["ended" if confirmed else "unconfirmed"] = True
+
+
 def unavailable(manager, item):
     """A lost or claimed handle cannot participate again. Send its siblings to guarded cleanup."""
     for slot in item["candidates"].values():
@@ -157,7 +164,7 @@ def unavailable(manager, item):
         row = manager.record(handle)
         if row is None:
             item["outcome"] = "candidate_unconfirmed"
-            slot["unconfirmed"] = True
+            mark_gone(manager, item, slot)
             return True
         if item.get("id") and taken(row.get("compute") or {}, item["id"]):
             slot["kept"] = True

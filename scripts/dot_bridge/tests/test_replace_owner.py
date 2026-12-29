@@ -458,3 +458,102 @@ def test_a_rename_keeps_what_was_set_aside_and_waits_for_no_program(tmp_path):
             assert not files.aside(tmp_path / "app", tmp_path) and (tmp_path / "app").is_dir()
         finally:
             child.kill()
+
+
+def broken_swap(tmp_path, monkeypatch, stage="copy", winner="slot"):
+    """The journal of dev stands open, with a paid new machine, and the registry has all of them."""
+    names = ["slot", "b", "c", "e"]
+    rows = {
+        h: dict(state="running", compute=dict(alias=h, fleet="op", replacement_id="op"))
+        for h in ("n1", "n2", "n3", "n4")
+    }
+    rows["old"] = dict(state="running", compute=dict(alias="dev"))
+    receipts, ended = {}, []
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases.json", records=lambda: rows, record=rows.get)
+    manager.released_status = receipts.get
+
+    def end(manager, fleet, handle):
+        rows.pop(handle)
+        receipts[handle] = dict(status="released", replacement_id="op")
+        ended.append(handle)
+
+    monkeypatch.setattr(swap.candidates.compute_fleet, "end_one", end)
+    slots = {n: {"handle": f"n{i + 1}"} for i, n in enumerate(names)}
+    if winner:
+        for name in names[1:]:
+            slots[name]["ended"] = bool(rows.pop(slots[name]["handle"]))
+    item = dict(
+        id="op", handle="old", alias="dev", generation="old", stage=stage, names=names, candidates=slots, trial_id="0"
+    )
+    item.update({"winner": winner} if winner else {})
+    plan = swap.Plan(tmp_path)
+    plan.save(dict(schema="compute-replace/1", target="dev", scope=None, sources=[item]))
+    return SimpleNamespace(manager=manager, rows=rows, receipts=receipts, ended=ended, plan=plan)
+
+
+@pytest.mark.parametrize("winner,confirmed", [("slot", True), ("slot", False), (None, True)])
+def test_the_end_of_the_new_machine_gives_the_replacement_up(tmp_path, monkeypatch, winner, confirmed):
+    """Seen live: it took three commands, the second said that no record confirms an end that the service had confirmed."""
+    s = broken_swap(tmp_path, monkeypatch, "copy" if winner else "measure", winner)
+    s.rows.pop("n1")
+    if confirmed:
+        s.receipts["n1"] = dict(status="released", replacement_id="op")
+    said = []
+    swap.after_end(s.manager, "n1", said.append)
+    data = json.loads(s.plan.path.read_text())
+    first = data["sources"][0]["candidates"]["slot"]
+    assert data["finished"] and "given up" in said[0] and "dev stays as it is" in said[0]
+    assert bool(first.get("ended")) == confirmed and bool(first.get("unconfirmed")) != confirmed
+    assert s.ended == ([] if winner else ["n2", "n3", "n4"]) and set(s.rows) == {"old"}
+    assert s.plan.open("another", lambda: [])["sources"] == []
+
+
+@pytest.mark.parametrize("case", ["spare", "after", "running"])
+def test_nothing_else_gives_a_replacement_up(tmp_path, monkeypatch, case):
+    s = broken_swap(tmp_path, monkeypatch, "publish" if case == "after" else "copy")
+    if case != "spare":
+        s.rows.pop("n1")
+    before = s.plan.path.read_text()
+    if case == "running":
+        with swap.Plan(tmp_path).lock:
+            swap.after_end(s.manager, "n1", pytest.fail)
+    else:
+        swap.after_end(s.manager, "n2", pytest.fail)
+    assert s.plan.path.read_text() == before
+
+
+def test_compute_down_reaches_it(monkeypatch):
+    from dot_bridge import compute_lifecycle as life
+
+    seen = []
+    monkeypatch.setattr(life, "command", lambda *a, **k: (dict(handle="n1"), 0))
+    monkeypatch.setattr(swap, "after_end", lambda m, handle, say: seen.append(handle))
+    life.down(None, "slot", lambda text: None)
+    assert seen == ["n1"]
+
+
+@pytest.mark.parametrize("stage,way", [("copy", True), ("doors", False)])
+def test_another_machine_gets_both_ways_word_for_word(tmp_path, monkeypatch, stage, way):
+    s = broken_swap(tmp_path, monkeypatch, stage)
+    with pytest.raises(BridgeError) as caught:
+        s.plan.open("another", lambda: [])
+    text = str(caught.value)
+    assert caught.value.code == "replacement_pending" and "dot_bridge compute replace dev --yes" in text
+    assert ("dot_bridge compute down slot --yes" in text and "dev stays as it is" in text) == way
+
+
+@pytest.mark.parametrize("unspent", [False, True])
+def test_a_replacement_without_its_machine_lets_the_next_command_in(tmp_path, monkeypatch, unspent):
+    s = broken_swap(tmp_path, monkeypatch)
+    s.rows.pop("n1")
+    if unspent:  # Killed before anything was bought.
+        data = json.loads(s.plan.path.read_text())
+        data["sources"][0].update(stage="reserve", candidates={})
+        s.plan.save(data)
+    started = []
+    monkeypatch.setattr(swap, "snapshot", lambda m, target, v: [dict(handle="old", alias=target, generation="old")])
+    monkeypatch.setattr(
+        swap, "reserve", lambda m, item: started.append(item["alias"]) or item.update(outcome="no_free_configuration")
+    )
+    swap.command(s.manager, "another", yes=True)
+    assert started == ["another"]

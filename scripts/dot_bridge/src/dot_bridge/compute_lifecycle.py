@@ -1975,4 +1975,8 @@ def down(manager, worker, progress, *, skip_copy=False, saved_source=None):
         from .compute_maintenance import ensure_for_leases
 
         ensure_for_leases(manager)  # It completes a retirement that could not end now.
+    elif saved_source is None:
+        from .compute_replace import after_end
+
+        after_end(manager, report.get("handle") or worker, progress)
     return report, code

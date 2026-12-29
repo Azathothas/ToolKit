@@ -32,6 +32,24 @@ STAGES = (
 )
 
 
+def open_words(data):
+    """One profile has one open replacement. Both ways on, word for word."""
+    target = data["target"]
+    item = next((s for s in data["sources"] if s["stage"] != "complete"), data["sources"][0] if data["sources"] else {})
+    text = f"The replacement of {target} is still open, and only one can be. To go on with it: dot_bridge compute replace {target} --yes"
+    slots = item.get("candidates") or {}
+    alive = [
+        name for name, slot in slots.items() if slot.get("handle") and not slot.get("ended") and not slot.get("kept")
+    ]
+    early = item.get("stage") in STAGES[: STAGES.index("handover")]
+    if early and (name := item.get("winner") or next(iter(alive), None)):
+        text += (
+            f". To give it up: dot_bridge compute down {name} --yes. That ends its new machines, and "
+            f"{item.get('alias') or item['handle']} stays as it is."
+        )
+    return text
+
+
 class Plan:
     def __init__(self, directory):
         self.path = directory / "compute-replace.json"
@@ -72,10 +90,7 @@ class Plan:
                     "Another replacement owns the profile journal. Retry after it completes.", code="replacement_busy"
                 )
             if target != current["target"]:
-                raise BridgeError(
-                    f"Replacement is already in progress. Resume with dot_bridge compute replace {current['target']}.",
-                    code="replacement_pending",
-                )
+                raise BridgeError(open_words(current), code="replacement_pending")
             return current
         if (
             current

@@ -152,6 +152,70 @@ STEPS = {
 }
 
 
+def give_up(manager, plan, *, beside=None):
+    """Close what cannot go on because its new machine has ended. Its other machines end, and the source stays as it is.
+
+    Under the lock of the journal, so no replacement runs. After the handover of the name nothing is given up. `beside`:
+    a command for this name asks. Its own journal is left to it: it tells first and buys no other batch unasked."""
+    import json
+
+    from .fileio import read_shared
+
+    try:
+        data = json.loads(read_shared(plan.path))
+        open_items = (
+            []
+            if data.get("finished") or data["target"] == beside
+            else [s for s in data["sources"] if s["stage"] != "complete"]
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []  # Plan.open tells about an unreadable journal.
+    given = []
+    for item in open_items:
+        source = manager.record(item["handle"]) or {}
+        slots = item["candidates"]
+        if stage_after_handover(item) or source.get("compute", {}).get("replacement_retire") == item["id"]:
+            continue
+        needed = [slots[item["winner"]]] if item.get("winner") in slots else list(slots.values())
+        gone = [s for s in needed if s.get("handle") and not s.get("ended") and manager.record(s["handle"]) is None]
+        unspent = item["stage"] == "reserve" and not any(s.get("handle") for s in slots.values())  # It was killed then.
+        if not gone and not unspent:
+            continue
+        for slot in gone:
+            candidates.mark_gone(manager, item, slot)
+        item.pop("winner", None)  # Now every machine that is left is a spare one.
+        name = item.get("alias") or item["handle"]
+        item.update(
+            outcome="candidate_unconfirmed", detail=f"The replacement of {name} was given up. {name} stays as it is."
+        )
+        item["stage"] = "spares"
+        plan.save(data)  # A repeat ends the others if this breaks off.
+        candidates.spares(manager, item, lambda: plan.save(data))
+        item["stage"] = "complete"
+        given.append(name)
+    if given:
+        data["finished"] = all(s["stage"] == "complete" for s in data["sources"])
+        plan.save(data)
+    return given
+
+
+def after_end(manager, handle, say):
+    """`compute down` of the new machine gives its replacement up. Never fails the end of that machine."""
+    try:
+        plan = Plan(manager.path.parent)
+        if not plan.path.exists():
+            return
+        with plan.lock:
+            for name in give_up(manager, plan):
+                say(f"The replacement of {name} was given up, and its other machines ended. {name} stays as it is.")
+    except Timeout:
+        pass  # A replacement runs and ends its own machines.
+    except (BridgeError, OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+        say(
+            f"The replacement that {handle} belonged to is not closed yet: {scrub(str(exc))} Repeat it or end its other machines."
+        )
+
+
 AGAIN = 2  # How often one command begins the copy anew by itself.
 
 
@@ -631,6 +695,10 @@ def command(
                 options = dict(visible=visible, preview_only=preview_only, dry_run=dry_run, say=say)
                 if (ended := finish(manager, plan, target, **options)) is not None:
                     return ended
+            if not preview_only:
+                give_up(
+                    manager, plan, beside=target
+                )  # Also after an end by itself, by another program or by the service.
             data = plan.open(target, select, scope=scope, completed=completed, read_only=preview_only)
             if preview_only:
                 return preview(manager, data["sources"], confirmation=not dry_run)
@@ -669,7 +737,7 @@ def command(
                         ):
                             without_the_new_one(manager, item)
                         else:
-                            item["candidates"][item["winner"]]["unconfirmed"] = True
+                            candidates.mark_gone(manager, item, item["candidates"][item["winner"]])
                             item.update(outcome="candidate_unconfirmed" if source else "source_gone", stage="complete")
                         plan.save(data)
                     proceed(manager, plan, data, item, say)
