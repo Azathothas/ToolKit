@@ -117,7 +117,7 @@ def test_one_unsettled_spare_does_not_strand_the_rest(monkeypatch):
     assert all(item["candidates"][s]["ended"] for s in ended)
 
 
-def test_shared_outage_overrules_stale_fault_even_if_a_candidate_is_fast(monkeypatch):
+def test_shared_outage_overrules_stale_fault_even_if_a_candidate_is_fast(monkeypatch, tmp_path):
     fitness = swap.compute_fitness
     now = 10000
     monkeypatch.setattr(fitness.time, "time", lambda: now)
@@ -134,7 +134,7 @@ def test_shared_outage_overrules_stale_fault_even_if_a_candidate_is_fast(monkeyp
     candidates = {f"slot{i}": {"handle": f"new{i}"} for i in range(4)}
     for slot in candidates.values():
         rows[slot["handle"]] = dict(state="running", compute=dict(speed=dict(boot="new")))
-    manager = SimpleNamespace(records=lambda: rows, record=rows.get)
+    manager = SimpleNamespace(home=tmp_path, records=lambda: rows, record=rows.get)
 
     def change(m, k, edit, **opts):
         edit(rows[k]["compute"])

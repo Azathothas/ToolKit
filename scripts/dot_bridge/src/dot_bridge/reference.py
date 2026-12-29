@@ -2967,10 +2967,10 @@ $names = ($reply | ConvertFrom-Json).given_out
    **Replace a lease**
 
    Preview names, peer updates and expected gaps with `dot_bridge compute replace NAME --dry-run`.
-   Choose NAME or `--unfit`, back up other files, close shares and stop writers. An idle SSH session can stay open. Then `--yes` authorizes four paid candidates per source.
+   Choose NAME or `--unfit`, back up other files, close shares and stop writers before `--yes` authorizes four paid candidates per source.
 
    A clean candidate must improve every diagnosed fault, including 20 percent less CPU time or 25 percent more download throughput when applicable.
-   The winner runs the verified setup and receives workspace files through resumable copies.
+   The winner runs the verified setup and receives workspace files through resumable copies. An idle SSH session can stay open.
    Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
 
    The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
