@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: 0BSD
 import hashlib
+import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 
 from dot_bridge import podssh_package as package
 
@@ -53,3 +55,26 @@ def test_upgrade_and_rollback(tmp_path, monkeypatch):
     assert package.install(tmp_path) == first
     first.write_bytes(b"changed")
     assert package.install(tmp_path) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows file sharing")
+def test_windows_scanner_holds_executable(tmp_path, monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+
+    home = tmp_path / "ü space"
+    release(monkeypatch)
+    exe = package.install(home)
+    assert exe is not None
+    monkeypatch.setattr(package, "download", lambda url: pytest.fail("unexpected second download"))
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    held = kernel.CreateFileW(str(exe), wintypes.DWORD(0x80000000), 0, None, 3, 0, None)
+    if held == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        assert package.install(home) is None
+    finally:
+        kernel.CloseHandle(held)
+    assert package.install(home) == exe

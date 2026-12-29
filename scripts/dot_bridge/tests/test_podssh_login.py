@@ -403,3 +403,54 @@ update_missing_notice(home, home / "installed")
     subprocess.run([sys.executable, "-I", "-c", code, str(tmp_path)], timeout=15, check=True)
     assert login.update_missing_notice(tmp_path, None)
     assert login.update_missing_notice(tmp_path / "other", None)
+
+
+def test_hidden_capture_pipes_and_arguments(tmp_path):
+    from contextlib import nullcontext
+    from dot_bridge.compute_calls import Capture
+
+    folder = tmp_path / "ü space"
+    folder.mkdir()
+    helper = folder / "child.py"
+    helper.write_text(
+        """
+import os, sys
+if os.name == 'nt':
+    import ctypes
+    assert not ctypes.windll.kernel32.GetConsoleWindow()
+assert sys.stdin.buffer.read() == b''
+assert sys.argv[1:] == ['ü space', '', 'a"b']
+for _ in range(1024):
+    sys.stdout.buffer.write(bytes(range(256)))
+    sys.stderr.buffer.write(bytes(reversed(range(256))))
+""",
+        encoding="utf-8",
+    )
+    mux = login.Mux(sys.executable, folder)
+    argv = [sys.executable, "-I", str(helper), "ü space", "", 'a"b']
+    proc = login.execute(mux, argv, Capture(15, stdout_cap=256, stderr_cap=256), nullcontext())
+    assert proc.returncode == 0
+    assert proc.stdout == bytes(range(256)) and proc.stderr == proc.stdout[::-1]
+    assert proc.stdout_bytes == proc.stderr_bytes == 256 * 1024
+
+
+def test_inherited_binary_pipes(tmp_path):
+    """Exercise the CLI launch with real redirected standard handles on both platforms."""
+    script = tmp_path / "ü space.py"
+    script.write_text(
+        """
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+from dot_bridge.podssh_login import Mux, execute
+
+child = 'import sys, shutil; shutil.copyfileobj(sys.stdin.buffer, sys.stdout.buffer); sys.stderr.buffer.write(bytes(range(256)))'
+mux = Mux(sys.executable, Path(__file__).parent)
+sys.exit(execute(mux, [sys.executable, '-I', '-c', child], None, nullcontext()).returncode)
+""",
+        encoding="utf-8",
+    )
+    payload = bytes(range(256)) * 262144
+    proc = subprocess.run([sys.executable, "-I", str(script)], input=payload, capture_output=True, timeout=60)
+    assert proc.returncode == 0
+    assert proc.stdout == payload and proc.stderr == bytes(range(256))
