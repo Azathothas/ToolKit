@@ -398,3 +398,25 @@ def test_a_compaction_during_the_wait_for_an_account(pooled):
     until(lambda: answers, 40)
     told = "".join(row["text"] for row in gateway.asb.added[asked:] if not row["test"])
     assert answers == ["finished after 1"] and told.count("Last summary.") == 1 and "old words" not in told
+
+
+@pytest.mark.parametrize("call", [False, True], ids=["after an answer", "with an open call"])
+def test_the_compaction_itself_at_a_full_account(pooled, call):
+    """The account is full when the client asks for the summary. The new history then stays where the summary came from."""
+    gateway = pooled(a=LARGE, b=LARGE)
+    limit(gateway, "b")
+    client = Client(gateway).say("old words")
+    client.patience = 30
+    assert client.take(client.send()) if call else client.work(60) == "finished after 1"
+    limit(gateway, "b", False)
+    limit(gateway, "a")
+    history = client.body["input"]
+    client.body["input"] = [*history, user("Write a summary of this conversation.")]
+    assert client.work(30).startswith("finished")
+    assert workers(gateway)[-1][0] == "b"
+    client.turn += 1
+    client.turn_id(f"turn-{client.turn}")
+    compact(client, "Last summary.")
+    assert client.work(30) == "finished after 1" and client.say().work(30) == "finished after 1"
+    assert [name for name, _ in workers(gateway)][:2] == ["a", "b"] and "a" not in dict(workers(gateway)[1:])
+    assert len(client.ran) == len(set(client.ran))
