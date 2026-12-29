@@ -328,9 +328,11 @@ def install_claude(
         doc = _config(path, raw) if existed else {}
         servers = read_servers(doc)
         current = servers.get(MCP_SERVER_NAME)
-        if existing_only and current is None:
+        if existing_only and MCP_SERVER_NAME not in servers:
             raise ValidationError("The managed Claude entry was removed. Retry the update.")
         if MCP_SERVER_NAME in servers:
+            if current is None:
+                raise ValidationError(f"The dot_bridge launcher entry is null. Review {path} before retrying.")
             args = current.get("args") if isinstance(current, dict) else None
             if not isinstance(args, list) or not all(isinstance(a, str) for a in args) or "mcp" not in args:
                 raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")

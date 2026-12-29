@@ -132,3 +132,11 @@ def test_refuse_lossy_cli_numbers(tmp_path, monkeypatch, number):
             command=str(tmp_path / "dot_bridge.exe"),
         )
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("existing_only", [False, True])
+def test_null_diagnostic(tmp_path, existing_only):
+    path = tmp_path / "claude_desktop_config.json"
+    path.write_bytes(b'{"mcpServers":{"dot_bridge":null}}')
+    with pytest.raises(ValidationError, match="null.*Review"):
+        install_json(tmp_path, existing_only=existing_only)
