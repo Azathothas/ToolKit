@@ -182,7 +182,7 @@ ENVIRONMENT = {
     "DOT_BRIDGE_MAX_CONCURRENT": Environment("delegate", "Active delegation cap, 8, clamp 1..32", False),
     "DOT_BRIDGE_MEDIA_DECODERS": Environment(
         "documents",
-        "Concurrent attachment decoders. The default is one per processor, bounded to 2–8. Positive integers above 32 use 32. A zero or invalid value uses the default.",
+        "Concurrent attachment decoders. The default is one per processor, bounded to 2 to 8. Positive integers above 32 use 32. A zero or invalid value uses the default.",
         False,
     ),
     "DOT_BRIDGE_MODEL": Environment("analytics, asb, supervise, gateway", "Model override for these routes", False),

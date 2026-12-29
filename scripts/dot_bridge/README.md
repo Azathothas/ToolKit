@@ -92,8 +92,8 @@ For terminal commands, substitute your own names and create a file named next.md
 | What you started | Look | Message | Stop | Who pays |
 | --- | --- | --- | --- | --- |
 | First worker in your client | `worker_list`, then `worker_result` | `worker_send` | `worker_close` also archives the thread | Dot credits by default |
-| Fleet session | `dot_bridge fleet watch review --once` | `dot_bridge fleet send review --message next.md` | `dot_bridge fleet stop review` | Gateway account’s Dot credits |
-| Worker on a Linux machine | `dot_bridge machine status HOST` | `dot_bridge machine send HOST review next.md` | `dot_bridge machine kill HOST review` stops the turn | Gateway profile’s Dot credits by default |
+| Fleet session | `dot_bridge fleet watch review --once` | `dot_bridge fleet send review --message next.md` | `dot_bridge fleet stop review` | Gateway account's Dot credits |
+| Worker on a Linux machine | `dot_bridge machine status HOST` | `dot_bridge machine send HOST review next.md` | `dot_bridge machine kill HOST review` stops the turn | Gateway profile's Dot credits by default |
 | Shell job on a lease | `dot_bridge compute job log dev check` | No chat | `dot_bridge compute job stop dev check` leaves the lease running | No model turn for the job itself |
 
 Check `dot_bridge quota` for available credit information. The list-price estimates in
@@ -1879,7 +1879,7 @@ Explicit flags override saved settings. The tables name environment and profile 
 ### Exit codes
 
 Read the code with the command. `env exec` and `compute job wait` can pass through the
-program’s own code (0–255). SSH, client wrappers and installers can also pass through child exits.
+program's own code (0–255). SSH, client wrappers and installers can also pass through child exits.
 A timeout or a disconnected terminal does not prove that remote work stopped.
 
 | Exit | Meaning and next step |

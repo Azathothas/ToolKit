@@ -854,7 +854,7 @@ def guest_aliases(rows):
 
 
 def missing_lease_text(name):
-    return f"No lease named {name} in this profile — check `dot_bridge compute list --offline`."
+    return f"No lease named {name} in this profile. Check `dot_bridge compute list --offline`."
 
 
 def missing_lease(name, *, for_login=False):
