@@ -278,16 +278,22 @@ def container_cpu(manager, row):
 def compare(speeds):
     """{name: how many times slower than the middle of its kind}, for names with a speed. None without a middle: two
     processors differ by half although both machines are good, and of two or three machines nobody knows the slow one."""
+    idle = {name: speed for name, speed in speeds.items() if speed and not busy(speed)}
     kinds = {}
-    for speed in speeds.values():
-        if speed:
-            kinds.setdefault(speed.get("cpu"), []).append(speed["seconds"])
+    for speed in idle.values():
+        kinds.setdefault(speed.get("cpu"), []).append(speed["seconds"])
     middle = {cpu: statistics.median(all_) for cpu, all_ in kinds.items() if cpu and len(all_) >= SLOW_FROM}
     return {
-        name: round(speed["seconds"] / middle[speed["cpu"]], 2) if middle.get(speed.get("cpu")) else None
+        name: round(speed["seconds"] / middle[speed["cpu"]], 2)
+        if name in idle and middle.get(speed.get("cpu"))
+        else None
         for name, speed in speeds.items()
         if speed
     }
+
+
+def busy(speed):
+    return speed.get("cpus", 0) > 0 and speed.get("load", 0) > speed["cpus"] / 2
 
 
 def is_slow(ratio):
@@ -390,7 +396,7 @@ def measure_table(report):
             notes.append(f"{one['name']}: {network_text(net)}")
         if "reason" in one:
             notes.append(f"{one['name']}: not measured: {one['reason']}: {one['detail']}")
-        elif one["load"] > one["cpus"] / 2:
+        elif busy(one):
             notes.append(f"{one['name']}: it was busy (load {one['load']:.1f}), so its speed can be too low.")
         elif max(one["rounds"]) > SLOW * min(one["rounds"]):
             notes.append(f"{one['name']}: uneven, {' and '.join(f'{value:.2f} s' for value in one['rounds'])}.")
