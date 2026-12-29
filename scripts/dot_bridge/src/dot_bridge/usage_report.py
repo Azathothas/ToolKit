@@ -1701,7 +1701,7 @@ def filter_window(
 
 @dataclass
 class ServerData:
-    missing_login: bool = False
+    next_command: str | None = None
     quota_raw: dict[str, Any] | None = None
     network_failure: dict = field(default_factory=dict)
     workspace_refused: bool = False
@@ -1723,8 +1723,8 @@ def _fetch_server(backend: Any, args: argparse.Namespace) -> ServerData:
     sd = ServerData()
     try:
         require_sign_in(backend, getattr(getattr(backend, "auth", None), "codex_home", None))
-    except SignInMissing:
-        sd.missing_login = True
+    except SignInMissing as exc:
+        sd.next_command = exc.next_command
         sd.errors.append("Nobody is signed in to this profile.")
         return sd
 
@@ -2068,12 +2068,9 @@ def run_usage(
         for payload in (server.quota_raw, server.daily, *server.attachments.values()):
             _collect_identifiers(payload, forbidden)
 
-    next_command = None
-    if server.missing_login:
-        from .post_install import sign_in_step
-
+    next_command = server.next_command
+    if next_command:
         profile = pctx.name
-        next_command = sign_in_step(pctx.codex_home).command
         try:
             assert_no_identifiers(f"{profile} {next_command}", forbidden)
         except BridgeError:

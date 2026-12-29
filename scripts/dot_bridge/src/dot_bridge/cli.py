@@ -36,7 +36,7 @@ from .backend import DotsBackendClient, dot_display_label
 from .credits import describe as describe_codex_credits
 from .credits import refuse_codex_fallback, require_codex_credits
 from .delegate import DelegationManager
-from .errors import BridgeError, ValidationError, redact_text, require_sign_in
+from .errors import BridgeError, SignInMissing, ValidationError, redact_text, require_sign_in
 from .exec_proxy import ExecWsProxy
 from .exec_recorder import ExecPolicyGuard, default_exec_log_dir
 from .exec_store import (
@@ -2419,6 +2419,7 @@ def _profile_quotas(pctx, args):
     profiles[pctx.name] = pctx.codex_home
     rows = []
     for name, home in profiles.items():
+        next_command = None
         auth = AuthManager(home, allow_direct_refresh=args.allow_direct_refresh)
         try:
             with (
@@ -2430,13 +2431,15 @@ def _profile_quotas(pctx, args):
                     include_history=args.history, include_breakdown=args.breakdown, include_flags=args.flags
                 )
         except (BridgeError, OSError) as exc:
+            if isinstance(exc, SignInMissing):
+                next_command = exc.next_command
             report = {"dot": dot_limits.snapshot(home), "codex_error": getattr(exc, "code", "unavailable")}
         usage = report["dot"]["worker_usage"]
         usage["new_warnings"] = dot_limits.new_warnings(home, usage, "quota")
         if report.get("codex_error") == "auth_error":
             from .post_install import partial_sign_in
 
-            partial_sign_in(name, home, report, as_json=args.as_json)
+            partial_sign_in(name, home, report, as_json=args.as_json, command=next_command)
         rows.append({"profile": name, **report})
         if not args.as_json:
             dot = report["dot"]

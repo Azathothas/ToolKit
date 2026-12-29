@@ -113,3 +113,25 @@ def test_malformed_count_keeps_fleet_shape(tmp_path, capsys):
         assert cli.main(["--codex-home", str(tmp_path), "compute", "up", "work", *flags, "--json"]) == 2
         report = json.loads(capsys.readouterr().out)
         assert report["machines"] == [] and "--count" in report["detail"]
+
+
+def test_usage_uses_one_login_step(tmp_path, monkeypatch, capsys):
+    probes = []
+
+    def select():
+        probes.append(1)
+        return str(tmp_path / "selected client") if len(probes) == 1 else None
+
+    monkeypatch.setattr(runtime_env, "find_codex_binary", select)
+    assert cli.main(["--codex-home", str(tmp_path), "usage", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert "selected client" in report["next_command"]
+    assert len(probes) == 1
+
+
+def test_quota_uses_one_step_per_missing_profile(tmp_path, monkeypatch, capsys):
+    probes = []
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: probes.append(1) or None)
+    assert cli.main(["--codex-home", str(tmp_path), "quota", "--all-profiles", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["profiles"]
+    assert len(probes) == sum("next_command" in row for row in rows)

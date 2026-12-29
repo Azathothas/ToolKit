@@ -569,14 +569,14 @@ def sign_in_step(home: Path, binary=...) -> SignInStep:
     return SignInStep(command, argv, sh)
 
 
-def partial_sign_in(profile, home, report, *, as_json, stream=None):
+def partial_sign_in(profile, home, report, *, as_json, stream=None, command=None):
     """Keep local evidence and tell the person which profile needs attention."""
-    step = sign_in_step(home)
+    command = command or sign_in_step(home).command
     if as_json:
-        report["next_command"] = step.command
+        report["next_command"] = command
     else:
         print(
-            f"Partial result: no sign-in for {profile}\nRun `{step.command}`.",
+            f"Partial result: no sign-in for {profile}\nRun `{command}`.",
             file=sys.stderr if stream is None else stream,
         )
 
