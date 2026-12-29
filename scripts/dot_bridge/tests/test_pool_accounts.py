@@ -5,6 +5,7 @@ import json
 import sqlite3
 import time
 from contextlib import closing
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -115,7 +116,9 @@ def test_a_tool_result_for_a_limited_account_goes_on_elsewhere(h, clock, monkeyp
     dot_limits._record(a, dot_limits.WORKER, dot_limits.scope(a), now, source="worker")
     b = tmp_path / "b"
     if others == "limited until later":
-        dot_limits._record(b, dot_limits.WORKER, dot_limits.scope(b), now + 610, source="worker")
+        hint = datetime.fromtimestamp(now + 1200).strftime("Try again at %H:%M")
+        dot_limits._record(b, dot_limits.WORKER, dot_limits.scope(b), now, source="worker", hint=hint)
+        assert dot_limits.blocked(dot_limits.member_evidence(b))
         limited["b"] = True
     if closed:
         shares.set("account", "a", 0, now + 9000 if closed == "for some hours" else None)
