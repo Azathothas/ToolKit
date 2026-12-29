@@ -961,6 +961,7 @@ def test_continue_reports_failure_until_a_remaining_spare_is_ended(cloud, monkey
     with monkeypatch.context() as patch:
         patch.setattr(compute_lifecycle, "down", begun_end)
         out, code = cloud.up("--continue", out["id"])
-    assert code == 0 and out["machines"][-1]["state"] == "ending"  # The lease timer completes it.
+    states = {one["name"]: one["state"] for one in out["machines"]}
+    assert code == 0 and [states[name] for name in out["not_given_out"]] == ["ending"]  # The lease timer completes it.
     out, code = cloud.up(*out["continue_argv"][-2:])
     assert code == 0 and "continue_argv" not in out and len(cloud.names()) == 3
