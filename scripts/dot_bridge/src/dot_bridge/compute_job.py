@@ -754,7 +754,12 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
             and prior.get("result", {}).get("state") != "not_started"
             and fleet.data["setup_done"].get(lease) is None
         )
-        if prior is None or (prior.get("failed") and not pending):
+        if prior is None:
+            # Profiles copied before setup have no shared local receipt. Give
+            # the keeper the same first request for this lease and script.
+            first = hashlib.sha256(f"setup:{lease}:{digest}".encode()).hexdigest()[:32]
+            attempts[digest] = {"request_id": first, "phase": "prepared"}
+        elif prior.get("failed") and not pending:
             attempts[digest] = {"request_id": secrets.token_hex(16), "phase": "prepared"}
 
     def update(edit):

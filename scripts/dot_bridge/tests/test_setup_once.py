@@ -783,3 +783,19 @@ def test_released_client_cannot_replay_an_unconfirmed_setup_after_history_moves(
     answer = namespace["setup"](cloud.manager, handle, "script", script)
     assert (machine.home / "count").read_text() == "once\n"
     assert answer["state"] == "unknown" and answer["reason"] == "setup_request_missing"
+
+
+@LINUX
+def test_two_profiles_with_the_same_lease_before_setup_run_it_once(cloud, machine, setup_transport, tmp_path):
+    from dot_bridge.env_access import Environments
+
+    handle = cloud.lease("box")
+    other = Environments(tmp_path / "second", None, None)
+    other.path.parent.mkdir(parents=True)
+    other._store(handle, dict(cloud.manager.record(handle)))
+    data = b"echo run >> count"
+    setup_transport.lose_ack = True
+    assert setup(cloud.manager, handle, "script", data)["reason"] == "start_unconfirmed"
+    assert setup(other, handle, "renamed", data)["exit_code"] == 0
+    assert setup(cloud.manager, handle, "script", data)["exit_code"] == 0
+    assert (machine.home / "count").read_text() == "run\n"
