@@ -2,7 +2,6 @@
 import os
 import sys
 import tarfile
-from types import SimpleNamespace
 
 import pytest
 
@@ -33,7 +32,7 @@ def test_content_decides_and_the_archive_has_every_named_file(tmp_path, monkeypa
     host.write_text("key")
     os.utime(home / "platform", (1, 1))
     owner = pwd.getpwuid(os.getuid())
-    fake = SimpleNamespace(pw_dir=str(home), pw_uid=owner.pw_uid, pw_gid=owner.pw_gid)
+    fake = pwd.struct_passwd((*owner[:5], str(home), owner.pw_shell))
     monkeypatch.setattr(pwd, "getpwuid", lambda uid: fake)
     monkeypatch.setattr(files, "OTHERS", ())
     monkeypatch.setattr(files, "began", lambda home, lease: 0)
