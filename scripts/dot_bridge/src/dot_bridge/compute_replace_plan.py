@@ -47,6 +47,7 @@ class Plan:
                 or not isinstance(current.get("sources"), list)
                 or not all(
                     isinstance(s, dict)
+                    and type(s.get("end_old", False)) is bool
                     and s.get("stage") in STAGES
                     and s.get("handle")
                     and s.get("id")

@@ -430,6 +430,7 @@ def command(
                 return preview(manager, data["sources"], confirmation=not dry_run)
             if any(s["stage"] != "complete" and bool(s.get("end_old")) != end_old for s in data["sources"]):
                 raise ValidationError("The saved --end-old decision differs. Resume with the original options.")
+            resume = ["replace", target, *(["--end-old"] if end_old else [])]
             pause_admission = False
             for index, item in enumerate(data["sources"]):
                 if pause_admission and item["stage"] in ("reserve", "admit"):
@@ -461,7 +462,7 @@ def command(
                             state="pending",
                             reason="interrupted",
                             detail="Replacement was interrupted. Repeat the command to recover its recorded step.",
-                            next_argv=[*prefix(manager), "replace", target],
+                            next_argv=[*prefix(manager), *resume],
                         )
                     )
                     machines.extend(
@@ -484,7 +485,7 @@ def command(
                     details = getattr(exc, "details", {})
                     next_argv = details.get("next_argv") or [
                         *prefix(manager),
-                        *(details.get("wait") or ["replace", target]),
+                        *(details.get("wait") or resume),
                     ]
                     machines.append(
                         dict(

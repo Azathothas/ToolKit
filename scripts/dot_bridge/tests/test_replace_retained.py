@@ -156,3 +156,35 @@ def test_retained_lease_stays_in_tool_scope(tmp_path, monkeypatch):
             assert not failed and owners["new"] == me and ("old" in owners) == (not immediate)
     finally:
         d.close()
+
+
+@pytest.mark.parametrize("mode", [1, "false", None])
+def test_malformed_end_decision_is_never_consent(tmp_path, mode):
+    from dot_bridge.compute_replace_plan import Plan
+
+    plan = Plan(tmp_path)
+    data = plan.open("dev", lambda: [dict(handle="old", alias="dev", end_old=mode)])
+    with pytest.raises(BridgeError) as caught:
+        plan.open("dev", lambda: [])
+    assert caught.value.code == "invalid_registry"
+    assert data["sources"][0]["stage"] == "reserve"
+
+
+@pytest.mark.parametrize("target", ["dev", "--unfit"])
+def test_interrupted_end_preserves_choice_without_automatic_consent(tmp_path, monkeypatch, target):
+    from dot_bridge import compute_replace as swap, mcp_compute
+
+    m = SimpleNamespace(path=tmp_path / "leases", home=tmp_path, records=lambda: {})
+    swap.Plan(tmp_path).open(target, lambda: [dict(handle="old", alias="dev", end_old=True)])
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(swap, "proceed", interrupt)
+    report, code = swap.command(m, target, yes=True, end_old=True)
+    assert code == 130
+    argv = report["machines"][0]["next_argv"]
+    assert argv[-3:] == ["replace", target, "--end-old"]
+    assert mcp_compute.next_call(argv)["arguments"] == dict(
+        {"unfit": True} if target == "--unfit" else {"lease": "dev"}, end_old=True
+    )

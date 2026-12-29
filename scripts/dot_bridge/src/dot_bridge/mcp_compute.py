@@ -335,11 +335,11 @@ def next_call(argv):
         verb, rest = argv[at + 1] if len(argv) > at + 1 else "", argv[at + 2 :]
         remote = rest[rest.index("--") + 1 :] if "--" in rest else []
         rest = rest[: rest.index("--")] if "--" in rest else rest
-        if verb == "replace" and len(rest) == 1:
-            return {
-                "tool": "compute_replace",
-                "arguments": {"unfit": True} if rest == ["--unfit"] else {"lease": rest[0]},
-            }
+        if verb == "replace" and rest and rest[1:] in ([], ["--end-old"]):
+            options = {"unfit": True} if rest[0] == "--unfit" else {"lease": rest[0]}
+            if rest[1:]:
+                options["end_old"] = True
+            return {"tool": "compute_replace", "arguments": options}
         if verb == "up" and "--resume" in rest[:-1]:
             return {"tool": "compute_up", "arguments": {"resume": rest[rest.index("--resume") + 1]}}
         if verb == "job" and rest[:1] in (["list"], ["wait"], ["log"]):
