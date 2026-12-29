@@ -6,7 +6,7 @@ import time
 from types import SimpleNamespace
 
 from . import compute_admission, compute_fitness, compute_fleet, compute_fleet_look as look
-from .compute_network import targets
+from .compute_network import MEASURE_REQUESTS, targets
 from .compute_draft import create_unconfirmed, service_time
 from .compute_job import disk_mark
 from .compute_session import alias_of
@@ -40,8 +40,9 @@ def clean(speed, expected, source=None):
     return bool(
         speed.get("boot")
         and expected > 0
-        and net.get("asked") == expected
-        and net.get("failed") == net.get("slow") == 0
+        and (net.get("asked") or 0) >= expected
+        # One lost answer among hundreds happens on a good machine too.
+        and 100 * (net.get("failed", expected) + net.get("slow", expected)) <= net["asked"]
         and (
             (download.get("state") == "complete" and (download.get("mb_s") or 0) > 0)
             or (source is not None and turned_away(source, speed))
@@ -281,7 +282,7 @@ def measure(manager, item):
     def probe(handle):
         return look.measure(manager, handle, urls, download)[1]
 
-    expected = 3 * len(targets(urls))
+    expected = MEASURE_REQUESTS // len(targets(urls)) * len(targets(urls))
     handles = {name: slot["handle"] for name, slot in item["candidates"].items()}
     observations = look.side_by_side(probe, [old, *handles.values()], len(handles) + 1)
     source = observations[old]

@@ -224,3 +224,28 @@ def test_an_address_that_refuses_everybody_rules_out_no_candidate():
     assert select(refused(4), {"good": refused(1)}, {"download": {}}) is None
     assert select(sample(4, 10), {"bad": refused(1)}, {"slow": {}}) is None
     assert select(refused(4, "transport"), {"bad": refused(1, "transport")}, {"slow": {}}) is None
+
+
+def test_the_comparison_expects_what_the_measurement_asks(monkeypatch):
+    """Seen live on the joined branch: a measurement asks 216 times, the comparison wanted exactly 6 answers. So no
+    candidate was ever clean, and each replacement ended with no better machine."""
+    from types import SimpleNamespace
+    from dot_bridge import compute_network, compute_replace_candidates as candidates
+
+    asked = compute_network.MEASURE_REQUESTS
+    member = dict(alias="dev")
+    manager = SimpleNamespace(record=lambda h: {"compute": member}, records=lambda: {})
+
+    def measure(manager, handle, *a):
+        speed = sample(4 if handle == "old" else 1, 10)
+        speed["network"] = dict(asked=asked, failed=int(handle == "new"), slow=0)
+        return handle, speed
+
+    monkeypatch.setattr(candidates.look, "measure", measure)
+    monkeypatch.setattr(candidates.compute_fitness, "assess", lambda *a, **k: {})
+    monkeypatch.setattr(candidates, "same_kind", lambda *a: True)
+    item = dict(handle="old", candidates={"slot": {"handle": "new"}})
+    candidates.measure(manager, item)
+    assert item["winner"] == "slot"
+    assert not candidates.clean(dict(sample(1, 10), network=dict(asked=asked, failed=9, slow=0)), asked)
+    assert not candidates.clean(dict(sample(1, 10), network=dict(asked=6, failed=0, slow=0)), asked)
