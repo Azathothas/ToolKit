@@ -670,6 +670,8 @@ def told_end(result):
 
 
 def command_text(words, *, powershell=None):
+    if powershell is None and os.name == "nt" and (line := windows_line(words)):
+        return line
     if os.name == "nt" if powershell is None else powershell:
         from .remote_mcp import _ps_quote
 
@@ -789,12 +791,11 @@ def several(args, pairs, argv, forward):
     if failed:
         words = retry_words(args, failed)
         powershell = os.name == "nt"
-        line = windows_line(words) if powershell else None
-        if not line and any(not re.fullmatch(r"[A-Za-z0-9_./:=+-]+", word) for word in words):
+        alike = powershell and windows_line(words)
+        if not alike and any(not re.fullmatch(r"[A-Za-z0-9_./:=+-]+", word) for word in words):
             other = "sh" if powershell else "PowerShell"
             tell(f"For {other}: {command_text(words, powershell=not powershell)}")
-        line = line or command_text(words, powershell=powershell)
-        tell(f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {line}")
+        tell(f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {command_text(words)}")
     codes = {r["exit_code"] for r in failed}
     code = 0 if not failed else codes.pop() if len(codes) == 1 else 1
     return ({"source": args.source, "receivers": results} if args.as_json else None), 130 if stop.is_set() else code
