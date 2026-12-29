@@ -173,7 +173,11 @@ def inspect(manager, item):
     refused = compute_unsaved.guard(manager, old, verified_outputs=list(item["files"]))
     if refused:
         report, _ = refused
-        raise BridgeError(report["detail"], code=report["reason"])
+        raise BridgeError(
+            f"The shutdown guard kept {old}. Inspect the work outside the verified copy.",
+            code=report["reason"],
+            details={"next_argv": report["next_argv"]},
+        )
 
 
 def saved_source(item):

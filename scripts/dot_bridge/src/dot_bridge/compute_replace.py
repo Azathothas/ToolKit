@@ -7,7 +7,7 @@ from filelock import Timeout
 
 from . import compute_configurations, compute_fitness, compute_job, compute_replace_candidates as candidates
 from . import compute_replace_end as end, compute_replace_work as work, compute_session
-from .compute_admission import was_admitted
+from .compute_admission import prefix, was_admitted
 from .compute_calls import scrub
 from .compute_draft import local, other_build
 from .compute_lifecycle import allocation_time
@@ -119,16 +119,30 @@ def proceed(manager, plan, data, item):
             plan.advance(data, item)
 
 
-def machine(item):
+def machine(item, rows):
+    source = rows.get(item["handle"], {}).get("compute", {})
+    candidates = []
+    claims = {
+        compute_session.alias_of(member): handle
+        for handle, row in rows.items()
+        if (member := row.get("compute") or {}).get("replacement_id") == item["id"]
+    }
+    for reserved in item["names"]:
+        slot = item["candidates"].get(reserved, {})
+        handle = slot.get("handle") or claims.get(reserved)
+        member = rows.get(handle, {}).get("compute", {})
+        record = {"name": compute_session.alias_of(member) or reserved, "reserved_name": reserved}
+        if handle:
+            record["handle"] = handle
+        record.update({k: slot[k] for k in ("ended", "kept") if k in slot})
+        candidates.append(record)
     return dict(
         name=item["alias"] or item["handle"],
         source=item["handle"],
+        source_name=compute_session.alias_of(source) or item["handle"],
         stage=item["stage"],
         replacement=work.candidate(item) if item.get("winner") else None,
-        candidates=[
-            dict(name=name, **{k: v for k, v in item["candidates"].get(name, {}).items() if k in ("handle", "ended")})
-            for name in item["names"]
-        ],
+        candidates=candidates,
         **{k: item[k] for k in ("copy_seconds", "trial_seconds", "measurements", "trial_receipt") if k in item},
     )
 
@@ -181,21 +195,25 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                     proceed(manager, plan, data, item)
                 except (BridgeError, OSError, ValueError) as exc:
                     why = getattr(exc, "code", "replacement_unverified")
-                    wait = getattr(exc, "details", {}).get("wait")
+                    details = getattr(exc, "details", {})
+                    next_argv = details.get("next_argv") or [
+                        *prefix(manager),
+                        *(details.get("wait") or ["replace", target]),
+                    ]
                     machines.append(
                         dict(
-                            machine(item),
+                            machine(item, manager.records()),
                             state="pending",
                             reason=why,
                             detail=scrub(str(exc)),
-                            next_argv=["dot_bridge", "compute", *(wait or ["replace", target])],
+                            next_argv=next_argv,
                         )
                     )
                     continue
                 outcome = item.get("outcome")
                 machines.append(
                     dict(
-                        machine(item),
+                        machine(item, manager.records()),
                         state="kept" if outcome else "replaced",
                         reason=outcome,
                         detail=item.get("detail")
@@ -217,7 +235,7 @@ def display(report):
         return "No running lease in this selection is unfit."
     lines = []
     for m in report["machines"]:
-        lines.append(f"{m['name']} ({m['source']}), {m['stage']}: {m['detail']}")
+        lines.append(f"{m['source_name']} ({m['source']}), {m['stage']}: {m['detail']}")
         for c in m["candidates"]:
             lines.append(f"  {c['name']}  {c.get('handle', 'not allocated')}" + ("  ended" if c.get("ended") else ""))
         if m.get("next_argv"):

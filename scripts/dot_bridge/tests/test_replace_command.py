@@ -18,7 +18,7 @@ def test_cli_replace_requires_explicit_target(words):
 def test_no_capacity_calls_no_admission(monkeypatch, tmp_path):
     from dot_bridge import compute_replace as replace
 
-    manager = SimpleNamespace(path=tmp_path / "leases.json")
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases.json", records=lambda: {})
     monkeypatch.setattr(replace, "snapshot", lambda *a, **kw: [dict(handle="old", alias="dev", generation="old")])
     monkeypatch.setattr(replace, "reserve", lambda m, item: item.update(outcome="no_free_configuration"))
     monkeypatch.setattr(replace.candidates, "admit", lambda *a: pytest.fail("allocated"))
@@ -50,7 +50,7 @@ def test_unsupported_bindings_leave_other_replacements_available(monkeypatch, tm
     from dot_bridge import compute_replace as r
     from dot_bridge.errors import BridgeError
 
-    manager = SimpleNamespace(path=tmp_path / "leases.json")
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases.json", records=lambda: {})
     monkeypatch.setattr(r, "snapshot", lambda m, target, v: [dict(handle="old", alias=target, generation="old")])
 
     def unsupported(m, item):
@@ -61,3 +61,24 @@ def test_unsupported_bindings_leave_other_replacements_available(monkeypatch, tm
     assert code == 1 and report["machines"][0]["state"] == "kept"
     report, code = r.command(manager, "second")
     assert report["machines"][0]["name"] == "second"
+
+
+def test_report_names_both_disks_after_the_name_moves():
+    from dot_bridge import compute_replace as r
+
+    item = dict(
+        id="op",
+        alias="work",
+        handle="old",
+        names=["spare"],
+        candidates={"spare": {"handle": "new"}},
+        stage="retire",
+        winner="spare",
+    )
+    rows = {
+        "old": {"compute": {"alias": "spare", "replacement_retire": "op"}},
+        "new": {"compute": {"alias": "work", "replacement_receipt": "op"}},
+    }
+    found = r.machine(item, rows)
+    assert found["source_name"] == "spare"
+    assert found["candidates"] == [{"name": "work", "reserved_name": "spare", "handle": "new"}]
