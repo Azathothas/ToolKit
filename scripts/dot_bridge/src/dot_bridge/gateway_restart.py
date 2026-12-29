@@ -72,6 +72,16 @@ def _worker(handle):
     return main(args)
 
 
+def previous_generations():
+    """Living workers started by our supervisor before this replacement was ready."""
+    if _listener is None:
+        return []
+    # A Windows venv launcher can sit between the worker and the supervisor.
+    current = psutil.Process()
+    own_branch = {current, *current.parents()}
+    return [child for child in psutil.Process(_controller_pid).children() if child not in own_branch]
+
+
 def adopt_socket(server):
     if _listener is None:
         return False

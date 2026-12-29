@@ -720,6 +720,9 @@ class GatewayActivity:
                 raise BridgeError("Gateway ownership changed during startup.", code="gateway_record_invalid")
             self.code_version = record.get("code_version") or _code_version()
             self._pending = root / f"gateway-update-{instance}"
+        from .gateway_restart import previous_generations
+
+        self._previous = previous_generations()
         self._lock = threading.Lock()
         self._in_flight = 0
         self._background = 0
@@ -755,15 +758,24 @@ class GatewayActivity:
             if delta < 0:
                 self._last_finished = time.monotonic()
 
+    def _previous_still_serving(self):
+        # Under the activity lock. Start the idle clock when retirement is observed.
+        if self._previous:
+            self._previous = [proc for proc in self._previous if proc.is_running()]
+            if not self._previous:
+                self._last_finished = time.monotonic()
+        return bool(self._previous)
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
+            retiring = self._previous_still_serving()
             return dict(
                 code_version=self.code_version,
                 crash_count=_crashes,
-                in_flight=self._in_flight,
+                in_flight=None if retiring else self._in_flight,
                 background=self._background,
                 background_age_s=0 if self._background_since is None else time.monotonic() - self._background_since,
-                idle_seconds=0.0 if self._in_flight else time.monotonic() - self._last_finished,
+                idle_seconds=0.0 if retiring or self._in_flight else time.monotonic() - self._last_finished,
             )
 
     def _idle_stop(self, request: Path) -> bool:
@@ -777,7 +789,8 @@ class GatewayActivity:
             with self._lock:
                 now = time.monotonic()
                 if (
-                    self._in_flight
+                    self._previous_still_serving()
+                    or self._in_flight
                     or not 0 <= threshold <= now - self._last_finished
                     or not 0 <= float(deadline) - now <= 2
                 ):
@@ -798,7 +811,11 @@ class GatewayActivity:
         if not pending.exists():
             return False
         with self._lock:
-            if self._in_flight or time.monotonic() - self._last_finished < UPDATE_IDLE_SECONDS:
+            if (
+                self._previous_still_serving()
+                or self._in_flight
+                or time.monotonic() - self._last_finished < UPDATE_IDLE_SECONDS
+            ):
                 return False
             # A token caller can withdraw a pending request until this atomic claim.
             try:
