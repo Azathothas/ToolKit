@@ -3,6 +3,8 @@
 
 import base64
 import math
+import json
+import zlib
 from bisect import bisect_left, bisect_right
 from typing import NamedTuple
 
@@ -37,6 +39,26 @@ class Look(NamedTuple):
     masks: dict
 
 
+def read_hour(bucket):
+    """Decode a bounded private hour; earlier review builds stored its list directly."""
+    if isinstance(bucket, str):
+        if len(bucket) > 32768:
+            return []
+        try:
+            unpack = zlib.decompressobj()
+            raw = unpack.decompress(base64.b64decode(bucket, validate=True), 16385)
+            if not unpack.eof or unpack.unused_data or len(raw) > 16384:
+                return []
+            bucket = json.loads(raw)
+        except (ValueError, zlib.error, RecursionError):
+            return []
+    return bucket if isinstance(bucket, list) and len(bucket) <= 16 else []
+
+
+def hour_number(key):
+    return int(key) if isinstance(key, str) and key.isascii() and key.isdigit() and len(key) <= 12 else -1
+
+
 def remember(member, rows, boot, now):
     """One guest batch per visit. Keep hour buckets and at most six hours of comparisons."""
     rows = sorted(
@@ -68,13 +90,26 @@ def remember(member, rows, boot, now):
                 m[2] |= bit
     prior = member.get("network_trials") or {}
     hours = {}
-    if prior.get("boot") == boot and prior.get("targets") == targets:
-        hours = {h: looks for h, looks in prior["hours"].items() if int(h) >= (now - HORIZON) // 3600}
+    if (
+        isinstance(prior, dict)
+        and prior.get("boot") == boot
+        and prior.get("targets") == targets
+        and isinstance(prior.get("hours"), dict)
+    ):
+        hours = {
+            h: looks for h, looks in prior["hours"].items() if (now - HORIZON) // 3600 <= hour_number(h) <= now // 3600
+        }
     key = str(int(start // 3600))
     offsets = base64.b64encode(bytes(round(r["at"] - start) for r in rows)).decode("ascii")
     error = max(r.get("timing_error_s", 0) for r in rows)
     entry = [start, offsets, round(error, 3), list(masks.values())]
-    hours[key] = sorted([*hours.get(key, []), entry], key=lambda v: v[0])[-16:]
+    retained = [
+        v
+        for v in read_hour(hours.get(key))
+        if isinstance(v, list) and len(v) == 4 and type(v[0]) in (int, float) and v[0] < start
+    ]
+    packed = json.dumps([*retained[-15:], entry], separators=(",", ":")).encode()
+    hours[key] = base64.b64encode(zlib.compress(packed, 1)).decode("ascii")
     member["network_trials"] = dict(boot=boot, targets=targets, hours=hours)
 
 
@@ -112,17 +147,43 @@ class Series:
         self.looks = []
         self.witnesses = {}
         self.centers = []
-        if not book or not boot or book.get("boot") != boot:
+        if not isinstance(book, dict) or not boot or book.get("boot") != boot:
             return
-        for hour in sorted(book["hours"], key=int):
-            for start, encoded, error, values in book["hours"][hour]:
-                times = [start + n for n in base64.b64decode(encoded)]
-                if times and now - HORIZON < times[-1] <= now + 0.5:
-                    masks = {k: Masks(*v) for k, v in zip(book["targets"], values, strict=True)}
-                    if len(times) <= network.TIMER_REQUESTS and all(
-                        type(bits) is int and 0 <= bits < 1 << len(times) for m in masks.values() for bits in m
+        targets, hours = book.get("targets"), book.get("hours")
+        if (
+            not isinstance(targets, list)
+            or not 1 <= len(targets) <= 4
+            or not all(isinstance(k, str) for k in targets)
+            or not isinstance(hours, dict)
+        ):
+            return
+        for hour in sorted(hours, key=hour_number):
+            if not (now - HORIZON - 240) // 3600 <= hour_number(hour) <= now // 3600:
+                continue
+            for item in read_hour(hours[hour]):
+                try:
+                    start, encoded, error, values = item
+                    offsets = base64.b64decode(encoded, validate=True)
+                    if (
+                        not 1 <= len(offsets) <= network.TIMER_REQUESTS
+                        or list(offsets) != sorted(offsets)
+                        or not 0 <= error <= BRACKET_S
                     ):
+                        continue
+                    times = [start + n for n in offsets]
+                    if (
+                        not now - HORIZON < times[-1] <= now + 0.5
+                        or self.looks
+                        and times[0] <= self.looks[-1].times[-1]
+                    ):
+                        continue
+                    masks = {k: Masks(*v) for k, v in zip(targets, values, strict=True)}
+                    if all(
+                        type(bits) is int and 0 <= bits < 1 << len(times) for m in masks.values() for bits in m
+                    ) and all(m.bad & ~m.asked == 0 for m in masks.values()):
                         self.add(Look(times, error + 0.5, masks))
+                except (ValueError, TypeError, OverflowError):
+                    continue  # A damaged optional batch cannot withhold maintenance from other leases.
 
     def add(self, look):
         self.looks.append(look)

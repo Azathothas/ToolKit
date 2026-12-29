@@ -59,3 +59,33 @@ def test_outage_start_after_the_peers_last_request_is_inconclusive(cloud):  # no
     # Both peers finished before the endpoint went down.
     record_look(cloud.manager, keys[0], start, {("a", i) for i in range(19, 30)})
     assert not fitness.assess(cloud.manager, cloud.manager.records(), now=start + 240)[keys[0]]
+
+
+def test_six_hours_of_timer_comparisons_stay_compact_and_readable():
+    import json
+    from dot_bridge import compute_network_trials as trials
+
+    member = {}
+    for i in range(90):
+        start = 100000 + i * 240
+        rows = [
+            dict(at=start + round(j * 224 / 29), targets={"a": ["503" if j == i % 30 else "200", 50], "b": ["200", 50]})
+            for j in range(30)
+        ]
+        net.remember(member, rows, "boot", start + 240, timer=True)
+    stats = member["network_trials"]
+    assert len(json.dumps(stats)) < 5000
+    found = trials.Series(stats, "boot", start + 240)
+    assert len(found.looks) == 90 and sum(r.masks["a"].failed.bit_count() for r in found.looks) == 90
+
+
+def test_damaged_optional_trial_hour_does_not_block_a_healthy_neighbor(cloud):  # noqa: F811
+    keys = [cloud.lease(n) for n in ("one", "two")]
+    look.change(
+        cloud.manager,
+        keys[0],
+        lambda m: m.update(
+            machine={"boot": "boot"}, network_trials={"boot": "boot", "targets": ["a"], "hours": {"27": "incomplete"}}
+        ),
+    )
+    assert fitness.assess(cloud.manager, cloud.manager.records(), now=100000) == dict.fromkeys(keys)
