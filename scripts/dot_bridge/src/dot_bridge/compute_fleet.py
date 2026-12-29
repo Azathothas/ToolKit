@@ -492,6 +492,7 @@ def keep_for_user(manager, fleet, handle, why):
 class Call:
     def __init__(self, manager, args, fleet, script, say):
         self.manager, self.args, self.fleet, self.script, self.say = manager, args, fleet, script, say
+        self.unfit = {}
         self.steps, self.why, self.speeds, self.checks, self.no_use = {}, {}, {}, {}, []
         self.stop, self.began = threading.Event(), time.monotonic()
 
@@ -583,6 +584,11 @@ class Call:
             failed.update(self.measure(retry, rows))
         for name, exc in failed.items():
             self.why[name] = "not measured: " + ": ".join(look.failure(exc).values())
+        from .compute_fitness import assess
+
+        measured = {rows[name][0]: self.speeds[name] for name in ready if self.speeds.get(name)}
+        decisions = assess(self.manager, self.manager.records(), measured=measured)
+        self.unfit = {name: decisions[handle] for name, (handle, _) in rows.items() if decisions.get(handle)}
         wanted = [text.casefold() for text in self.fleet.data["cpu"]]
         fits = []
         for name in ready:

@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: 0BSD
+from test_compute_fleet import cloud  # noqa: F401
+
+from dot_bridge import compute_fleet_look as look, compute_network as network
+
+
+def test_scattered_failures_accumulate_only_with_contemporaneous_controls(cloud):  # noqa: F811
+    import time
+    from dot_bridge import compute_fitness as fitness
+
+    keys = [cloud.lease(name) for name in ("bad", "peer", "shared")]
+    start = int(time.time()) - 8 * 3600
+    for hour in range(8):
+        at = start + hour * 3600
+        for key in keys:
+
+            def save(member, key=key):
+                member["machine"] = {"boot": "boot"}
+                rounds = [
+                    {
+                        "at": at - 7 * i,
+                        "targets": {
+                            "a": ["503" if i == 0 and key == keys[0] else "204", 80],
+                            "b": ["503" if i == 0 else "204", 80],
+                        },
+                    }
+                    for i in range(30)
+                ]
+                network.remember(member, rounds, "boot", at)
+
+            look.change(cloud.manager, key, save)
+        found = fitness.assess(cloud.manager, cloud.manager.records(), now=at)
+        assert not found[keys[1]] and not found[keys[2]]
+    fault = found[keys[0]]["causes"]["network"]
+    assert fault["since"] == start and fault["failed"] == 8 and fault["asked"] == 480
+    assert not fitness.assess(cloud.manager, cloud.manager.records(), now=at + 86401)[keys[0]]

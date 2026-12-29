@@ -65,6 +65,10 @@ def targets(urls):
     raise ValidationError("Choose up to four HTTPS probe URLs without credentials, queries or fragments.")
 
 
+def target_id(url):
+    return hashlib.sha256(url.encode()).hexdigest()[:24]
+
+
 def observations(rows, urls, now, *, max_age=300):
     """Validate the remote answer and use the PC clock across machines. Keep a digest instead of a URL."""
     if not isinstance(rows, list) or len(rows) > 3:
@@ -82,7 +86,7 @@ def observations(rows, urls, now, *, max_age=300):
             ):
                 raise ValueError("invalid probe observation")
             if code != "unavailable":
-                samples[hashlib.sha256(url.encode()).hexdigest()[:24]] = [code, ms]
+                samples[target_id(url)] = [code, ms]
         if samples:
             result.append({"at": now - age, "targets": samples})
     return result
@@ -120,10 +124,9 @@ def timer_probe(urls):
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         prior = []
         try:
-            saved_boot, saved_urls, stamp, results = json.loads(os.read(fd, 4096))
-            age = time.monotonic() - stamp
-            if saved_boot == boot and saved_urls == urls and 0 <= age < 86400:
-                prior = [[age, results]]
+            saved_boot, saved_urls, samples = json.loads(os.read(fd, 4096))
+            if saved_boot == boot and saved_urls == urls:
+                prior = [row for row in probe_ages(samples) if 0 <= row[0] < 86400]
         except (ValueError, TypeError):
             pass
         os.ftruncate(fd, 0)
@@ -136,8 +139,8 @@ def timer_probe(urls):
                 with open(os.devnull, "r+b") as sink:
                     for dest in range(3): os.dup2(sink.fileno(), dest)
                 os.nice(10)
-                stamp, results = probe_rounds(urls, 1)[0]
-                os.write(3, json.dumps([boot, urls, stamp, results]).encode())
+                samples = probe_rounds(urls, 2)
+                os.write(3, json.dumps([boot, urls, samples]).encode())
             finally:
                 os._exit(0)
         return prior
@@ -200,3 +203,39 @@ def day_report(member, now):
     """The oldest included hour may straddle the day boundary. Report the actual time span."""
     periods = [p for p in member.get("network_hours", {}).values() if now - 86400 < p["at"] <= now]
     return combined(periods) if periods else None
+
+
+def shared_endpoints(speeds, urls=None):
+    """An endpoint that failed or was slow for every participant in an overlapping measurement."""
+    targets = {}
+    for name, speed in speeds.items():
+        for row in ((speed or {}).get("network") or {}).get("rounds", []):
+            for target, (code, ms) in row["targets"].items():
+                targets.setdefault(target, []).append((name, row["at"], failed(code), ms >= SLOW_MS))
+    result = []
+    numbers = {target_id(url): i for i, url in enumerate(urls or DEFAULT, 1)}
+    for target, samples in targets.items():
+        machines = len({name for name, *_ in samples})
+        times = [at for _, at, *_ in samples]
+        if machines >= 2 and max(times) - min(times) <= 30 and all(failed_ or slow for _, _, failed_, slow in samples):
+            result.append(
+                dict(
+                    target=target,
+                    **({"probe": numbers[target]} if target in numbers else {}),
+                    since=min(times),
+                    at=max(times),
+                    machines=machines,
+                    asked=len(samples),
+                    failed=sum(s[2] for s in samples),
+                    slow=sum(s[3] for s in samples),
+                )
+            )
+    return result
+
+
+def shared_text(incident):
+    endpoint = incident.get("probe", incident["target"])
+    return (
+        f"Shared HTTPS problem on probe {endpoint}: all {incident['machines']} machines were affected, "
+        f"{incident['failed']} failed and {incident['slow']} slow of {incident['asked']} requests. Check the endpoint."
+    )

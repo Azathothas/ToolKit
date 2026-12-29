@@ -295,6 +295,7 @@ class Visits:
         self.home = None  # Known since the first look at the leases.
         self.looked = {}
         self.asked = set()  # Leases whose connection ended just now (look_soon).
+        self.next_comparison = 0.0
         self.outage = None  # Since when the service restarts machines of this home, one after the other.
         self.signed_out = {}  # Leases that wait for a new sign-in: the auth.json that the service refused.
 
@@ -386,6 +387,11 @@ class Visits:
         self.tell_outage(leases, now)
         # Renewals come before the work slots, also those of leases under repair.
         self.begin_renewals(leases, now)
+        if elapsed >= self.next_comparison:
+            from .compute_fitness import assess
+
+            assess(self.manager(), leases, now=now)
+            self.next_comparison = elapsed + 30
         available = MAX_VISITS - sum(thread.is_alive() for thread in self.threads.values())
         for worker in sorted(leases, key=lambda key: self.started.get(key, float("-inf"))):
             row = leases[worker]

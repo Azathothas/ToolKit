@@ -87,7 +87,9 @@ def test_remote_visit_collects_last_probe_without_waiting_for_the_next(tmp_path)
     curl = tmp_path / "curl"
     curl.write_text('#!/bin/sh\nwhile [ ! -f "$HOME/allow" ]; do sleep 0.05; done\nprintf "000 503"\n')
     curl.chmod(0o755)
-    source = network.PROBE + network.TIMER_PROBE + "\nprint(json.dumps(previous_probes))"
+    source = (
+        network.PROBE.replace("index * 7", "index * 0.1") + network.TIMER_PROBE + "\nprint(json.dumps(previous_probes))"
+    )
 
     def visit():
         return json.loads(
@@ -103,7 +105,99 @@ def test_remote_visit_collects_last_probe_without_waiting_for_the_next(tmp_path)
         assert visit() == []  # Probes still running; a second visitor does not launch more.
     finally:
         (tmp_path / "allow").touch()
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + 12
     while not (answer := visit()) and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert [code for code, _ in answer[0][1]] == ["503", "503"]
+    import fcntl
+
+    with (tmp_path / ".cache/dot-bridge/network-probe").open() as pending:
+        fcntl.flock(pending, fcntl.LOCK_EX)  # Let the final visitor finish its own two requests.
+    assert len(answer) == 2
+    assert all([code for code, _ in results] == ["503", "503"] for _, results in answer)
+
+
+def member(samples, boot="a"):
+    return {
+        "machine": {"boot": boot},
+        "network_history": [
+            {"at": at, "boot": "a", "targets": {str(i): [str(code), 10] for i, code in enumerate(codes)}}
+            for at, codes in samples
+        ],
+    }
+
+
+def test_verdict_requires_separate_times_and_contemporaneous_controls():
+    from dot_bridge import compute_fitness as fitness
+
+    def decide(subject, peers, at):
+        return fitness.compare_history(
+            subject, fitness.recent(subject, at), [fitness.recent(p, at) for p in peers], at
+        )[0]
+
+    rows = [(100, [503, 503]), (107, [503, 200]), (114, [503, 200])]
+    bad = member(rows)
+    good = member([(at, [200, 200]) for at, _ in rows])
+    assert decide(bad, [good], 120)["since"] == 100
+    assert decide(member(rows[:1]), [good], 120) is None
+    assert decide(bad, [bad], 120) is None  # global failures on target 0
+    assert decide(bad, [good], 1200) is None
+    assert decide(member(rows, boot="b"), [good], 120) is None
+    assert decide(member([(100, [503, 200]), (107, [200, 503]), (114, [503, 200])]), [], 120)
+
+
+def test_verdict_combines_cpu_comparison_with_network_and_expires_evidence():
+    from dot_bridge import compute_fitness as fitness
+
+    m = member([])
+    m["speed"] = {"seconds": 5, "ratio": 2.1, "boot": "a", "at": 80}
+    m["network_fault"] = {"since": 100, "until": 130, "failed": 3, "asked": 6, "boot": "a"}
+    assert set(fitness.verdict(m, 120)["causes"]) == {"slow", "network"}
+    assert set(fitness.verdict(m, 140)["causes"]) == {"slow"}
+    m["machine"] = {"boot": "b", "at": 180}
+    assert fitness.verdict(m, 200) is None
+
+
+def test_detection_simulation():
+    """Each visit launches two rounds seven seconds apart; their result arrives on the next four-minute visit."""
+    import random
+    from dot_bridge.compute_fitness import compare_history, WINDOW
+    from dot_bridge.compute_network import remember
+
+    rng = random.Random(2215)
+    good, bad = ["200", 90], ["503", 5100]
+
+    def visit(stamp, p, rows, witnesses, lease):
+        for at in (stamp, stamp + 7):
+            rows.append(
+                {"at": at, "boot": "a", "targets": {key: bad if rng.random() < p else good for key in ("a", "b")}}
+            )
+            witnesses.append({"at": at, "boot": "b", "targets": {"a": good, "b": good}})
+        now = stamp + 240
+        rows[:] = [row for row in rows if now - row["at"] < WINDOW]
+        witnesses[:] = [row for row in witnesses if now - row["at"] < WINDOW]
+        remember(lease, rows[-2:], "a", now)
+        fault, evidence = compare_history(lease, rows, [witnesses], now)
+        lease["network_evidence"] = evidence
+        return fault
+
+    alarms = 0
+    months = 36
+    rows, witnesses, active = [], [], False
+    lease = {"machine": {"boot": "a"}}
+    for tick in range(months * 30 * 24 * 15):
+        fault = bool(visit(tick * 240, 1 - 0.05 ** (1 / 2700), rows, witnesses, lease))
+        alarms += fault and not active
+        active = fault
+    detected = []
+    for _ in range(2000):
+        phase = rng.randrange(240)
+        rows, witnesses, lease = [], [], {"machine": {"boot": "a"}}
+        for stamp in range(phase, 900 - 239, 240):
+            if visit(stamp, 2 / 3 if stamp < 600 else 1 / 60, rows, witnesses, lease):
+                detected.append(stamp + 240)
+                break
+    print(
+        "2000 incidents:", len(detected), "detected within 15 min; median seconds", sorted(detected)[len(detected) // 2]
+    )
+    print(months, "healthy machine-months:", alarms, "false alarm transitions")
+    assert len(detected) >= 1950 and alarms < months

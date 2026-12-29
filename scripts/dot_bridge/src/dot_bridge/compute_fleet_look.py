@@ -178,13 +178,13 @@ def running(manager, lease):
     return worker, row
 
 
-def change(manager, worker, edit):
+def change(manager, worker, edit, *, wait=30.0):
     """Store `edit(compute part of the record)` against parallel writers, such as the lease timer."""
     from .compute_draft import LeaseRowChanged, local, state
 
     for attempt in range(5):
         try:
-            with state(manager, worker):
+            with state(manager, worker, wait=wait):
                 row = manager.record(worker)
                 if row is None or row.get("state") != "running":
                     raise BridgeError("The lease has ended.", code=NO_ACTIVE_RECORD)
@@ -334,6 +334,13 @@ def measure_command(manager, args):
     urls = network.targets(getattr(args, "probe_url", None))
     done = side_by_side(lambda name: measure(manager, name, urls), names, 64)
     speeds = {name: None if isinstance(done[name], Exception) else done[name][1] for name in names}
+    from .compute_fitness import assess
+
+    verdicts = assess(
+        manager,
+        manager.records(),
+        measured={value[0]: value[1] for value in done.values() if not isinstance(value, Exception)},
+    )
     ratio, rows = compare(speeds), []
     for name in names:
         if (speed := speeds[name]) is None:
@@ -341,7 +348,12 @@ def measure_command(manager, args):
         else:
             rows.append({"name": name, "handle": done[name][0], **speed, "ratio": ratio[name]})
             rows[-1]["slow"] = is_slow(ratio[name])
-    report = {"schema": "compute-measure/1", "machines": rows}
+            rows[-1]["unfit"] = verdicts.get(done[name][0])
+    report = {
+        "schema": "compute-measure/1",
+        "machines": rows,
+        "shared_endpoints": network.shared_endpoints(speeds, urls),
+    }
     code = int(any("reason" in row for row in rows))
     return (report if args.as_json else measure_table(report)), code
 
@@ -361,6 +373,7 @@ def measure_table(report):
             notes.append(f"{one['name']}: it was busy (load {one['load']:.1f}), so its speed can be too low.")
         elif max(one["rounds"]) > SLOW * min(one["rounds"]):
             notes.append(f"{one['name']}: uneven, {' and '.join(f'{value:.2f} s' for value in one['rounds'])}.")
+    notes.extend(map(network.shared_text, report.get("shared_endpoints", [])))
     return "\n".join([*aligned(rows), *notes])
 
 

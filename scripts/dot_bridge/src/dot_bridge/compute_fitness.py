@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: 0BSD
+"""Compare observations of the same targets at the same time, using only local lease records."""
+
+import time
+from bisect import bisect_left
+
+from filelock import Timeout
+
+from .errors import BridgeError
+from . import compute_network
+from .compute_fleet_look import change, compare, is_slow
+from .compute_record import quiet_deadline
+
+WINDOW = 15 * 60
+TOGETHER = 30
+
+
+def boot_of(member):
+    machine, speed = member.get("machine") or {}, member.get("speed") or {}
+    if speed.get("at", 0) > machine.get("at", 0) and speed.get("boot"):
+        return speed["boot"]
+    return machine.get("boot") or speed.get("boot")
+
+
+def recent(member, now):
+    boot = boot_of(member)
+    rows = member.get("network_history") or []
+    start = bisect_left(rows, now - WINDOW, key=lambda row: row["at"])
+    return [row for row in rows[start:] if now - WINDOW < row["at"] <= now and row["boot"] == boot]
+
+
+def bad(answer):
+    return compute_network.failed(answer[0]) or answer[1] >= compute_network.SLOW_MS
+
+
+def controls(target, row, peers):
+    # Each other machine casts one vote, from its nearest observation of this exact endpoint.
+    votes = []
+    for samples in peers:
+        closest = min(
+            (s for s in samples if target in s["targets"]), key=lambda s: abs(s["at"] - row["at"]), default=None
+        )
+        if closest and abs(closest["at"] - row["at"]) <= TOGETHER:
+            votes.append(not bad(closest["targets"][target]))
+    if votes:
+        return 2 * sum(votes) > len(votes), True
+    return any(not bad(value) for value in row["targets"].values()), False
+
+
+def corroborated(rows, peers):
+    hits = []
+    for row in rows:
+        for target, (code, ms) in row["targets"].items():
+            if bad((code, ms)):
+                confirmed, peer = controls(target, row, peers)
+                if confirmed:
+                    hits.append(dict(at=row["at"], target=target, code=code, ms=ms, peer=peer))
+    return hits
+
+
+def incident(hits, asked, window, boot):
+    if not any(hit["peer"] for hit in hits) and len({hit["target"] for hit in hits}) < 2:
+        return None
+    return dict(
+        since=hits[0]["at"],
+        until=hits[0]["at"] + window,
+        window_s=window,
+        boot=boot,
+        asked=asked,
+        failed=sum(compute_network.failed(hit["code"]) for hit in hits),
+        slow=sum(hit["ms"] >= compute_network.SLOW_MS for hit in hits),
+        affected=len(hits),
+    )
+
+
+def burst(rows, hits):
+    if len(hits) >= 3 and hits[-1]["at"] - hits[0]["at"] >= 5:
+        return incident(hits, sum(len(row["targets"]) for row in rows), WINDOW, rows[-1]["boot"])
+    return None
+
+
+def compare_history(member, rows, peers, now):
+    """Reconsider nearby witnesses as they arrive. Keep only corroborated exceptions after that window."""
+    boot = boot_of(member)
+    if not boot:
+        return None, None
+    previous = member.get("network_evidence") or {}
+    older = [
+        hit
+        for hit in previous.get("hits", [])
+        if previous.get("boot") == boot and now - 86400 < hit["at"] <= now - WINDOW
+    ]
+    hits = corroborated(rows, peers)
+    history = (older + hits)[-256:]
+    evidence = {"boot": boot, "hits": history} if history else None
+    fault = burst(rows, hits)
+    if not fault and len(history) >= 6 and len({int(hit["at"] // 240) for hit in history}) >= 6:
+        day = compute_network.day_report(member, now)
+        if day and len(history) * 100 >= day["asked"]:
+            fault = incident(history, day["asked"], 86400, boot)
+    return fault, evidence
+
+
+def verdict(member, now):
+    boot, speed = boot_of(member), member.get("speed") or {}
+    causes = {}
+    compared = member.get("slow_cpu") or speed
+    if boot and compared.get("boot") == boot and is_slow(compared.get("ratio")):
+        causes["slow"] = {k: compared[k] for k in ("seconds", "ratio", "at")}
+        causes["slow"]["since"] = compared.get("since", compared["at"])
+    fault = member.get("network_fault")
+    if fault and fault["boot"] == boot and fault["since"] <= now < fault["until"]:
+        causes["network"] = fault
+    if causes:
+        return {"since": min(value.get("since", value.get("at")) for value in causes.values()), "causes": causes}
+    return None
+
+
+def assess(manager, records, *, measured=None, now=None):
+    """One snapshot for the comparison. Ignore a decision superseded by a newer measurement."""
+    now = time.time() if now is None else now
+    members = {
+        key: row["compute"]
+        for key, row in records.items()
+        if row.get("state") == "running" and isinstance(row.get("compute"), dict)
+    }
+    samples = {key: recent(member, now) for key, member in members.items()}
+    ratios = compare(measured) if measured is not None else {}
+    found = {}
+    for key in members if measured is None else measured:
+        member = members.get(key)
+        if member is None or measured is None and quiet_deadline(member) > now:
+            continue
+        rows = samples[key]
+        fault, evidence = compare_history(member, rows, [s for k, s in samples.items() if k != key], now)
+        previous = member.get("network_fault")
+        if fault and previous and previous["boot"] == fault["boot"] and previous["until"] >= fault["since"]:
+            fault["since"] = min(fault["since"], previous["since"])
+        speed = member.get("speed") or {}
+        ratio = ratios.get(key)
+        update_speed = ratio is not None and measured[key]["at"] == speed.get("at") and ratio != speed.get("ratio")
+        if previous != fault or member.get("network_evidence") != evidence or update_speed:
+
+            def save(current):
+                if all(
+                    current.get(field) == member.get(field)
+                    for field in ("network_history", "network_evidence", "network_fault")
+                ) and boot_of(current) == boot_of(member):
+                    for field, result in (("network_evidence", evidence), ("network_fault", fault)):
+                        if result:
+                            current[field] = result
+                        else:
+                            current.pop(field, None)
+                if update_speed and current.get("speed") == speed:
+                    current["speed"] = {**speed, "ratio": ratio}
+                    if is_slow(ratio):
+                        prior = current.get("slow_cpu") or {}
+                        since = prior.get("since") if prior.get("boot") == speed["boot"] else None
+                        current["slow_cpu"] = {k: speed[k] for k in ("at", "boot", "seconds")}
+                        current["slow_cpu"].update(ratio=ratio, since=since or speed["at"])
+                    else:
+                        current.pop("slow_cpu", None)
+
+            try:
+                member = change(manager, key, save, wait=0 if measured is None else 30)["compute"]
+            except (Timeout, BridgeError):
+                if measured is not None:
+                    raise
+                continue  # Changed or busy; compare the next timer snapshot.
+        found[key] = verdict(member, now)
+    return found
