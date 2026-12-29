@@ -154,7 +154,7 @@ class Conversation:
         prefix = self.prefix if prefix is None else prefix
         ttl = ENVIRONMENT_IDLE_TTL_S if route.environment != "none" else IDLE_TTL_S
         values = (_dump(route), response, prefix, time.time() + ttl, self.scope, self.key)
-        key = self.key
+        key = secrets.token_hex(32) if detach else self.key
         with self.store.transaction() as db:
             if not self.generation:
                 db.execute("INSERT INTO routes VALUES (?,?,?,?,?,?,1)", values)
@@ -198,18 +198,17 @@ class Conversation:
                                expires=excluded.expires, cohort=excluded.cohort, replay=0, tentative=1""",
                         (self.scope, key, route.account, work, expiry, cohort, bool(route.placed_at)),
                     )
-                elif finished_work and not detach:
+                elif finished_work:
                     db.execute(
-                        "UPDATE active_work SET account=?, expires=?, replay=0, tentative=0 WHERE scope=? AND conversation=?",
-                        (route.account, expiry, self.scope, key),
+                        "UPDATE active_work SET conversation=?, account=?, expires=?, replay=0, tentative=0 WHERE scope=? AND conversation=?",
+                        (key, route.account, expiry, self.scope, self.key),
                     )
                 else:
-                    db.execute("DELETE FROM active_work WHERE scope=? AND conversation=?", (self.scope, key))
+                    db.execute("DELETE FROM active_work WHERE scope=? AND conversation=?", (self.scope, self.key))
             if detach:
                 # A bare one-shot request has no stable conversation id. Its fingerprint
                 # coordinates ambiguous attempts only. Keep the completed response
                 # addressable without treating a later identical prompt as a follow-up.
-                key = secrets.token_hex(32)
                 db.execute(
                     "UPDATE routes SET conversation=? WHERE scope=? AND conversation=?", (key, self.scope, self.key)
                 )

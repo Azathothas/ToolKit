@@ -221,3 +221,12 @@ def test_reduction_must_exceed_replay_by_a_positive_amount(scenario, cost, move)
     req.tools[0]["description"] = "x" * (4 * (cost - placement.input_tokens(req)))
     assert placement.input_tokens(req) == cost
     assert run(pool, req, windows=window).member == (b if move else a)
+
+
+def test_waited_transcript_without_thread_id_can_move(scenario):
+    pool, a, b, state, start, window = scenario
+    req = start(None)
+    state.update(open=True)
+    moved = run(pool, req, windows=window)
+    assert moved.member == b
+    assert moved.attempt.request.items == req.items
