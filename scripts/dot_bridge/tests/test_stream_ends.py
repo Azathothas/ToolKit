@@ -437,3 +437,37 @@ def test_large_frame_keeps_flowing_while_client_reads(h, monkeypatch):
     assert b"event: response.completed" in data, len(data)
     assert sse_events(data.decode())[-1]["response"]["output_text"] == text
     assert not h.asb.interrupts
+
+
+def test_a_steady_slow_reader_gets_two_large_events(h, monkeypatch):
+    """Each event needs several times the write timeout, and the client takes a little all the time."""
+    monkeypatch.setattr("dot_bridge.replay.STREAM_WRITE_S", 1.0)
+    original = h.server.RequestHandlerClass._start_sse
+
+    def small_buffer(handler, *args, **kwargs):
+        handler.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
+        return original(handler, *args, **kwargs)
+
+    monkeypatch.setattr(h.server.RequestHandlerClass, "_start_sse", small_buffer)
+    text = "x" * 1_000_000
+    h.asb.script = lambda t, u, _: [
+        notif("itemAgentMessageDelta", threadId=t, turnId=u, delta=text, itemId="m"),
+        done(t, u),
+    ]
+    raw = json.dumps(request(PATHS[0], True)).encode()
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": f"Bearer {TOKEN}"}.items())
+    with socket.socket() as client:
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
+        client.connect(h.server.server_address[:2])
+        client.settimeout(10)
+        client.sendall(
+            f"POST {PATHS[0]} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n{head}"
+            f"Content-Length: {len(raw)}\r\n\r\n".encode()
+        )
+        client.sendall(raw)
+        got = bytearray()
+        while part := client.recv(16384):
+            got += part
+            time.sleep(0.02 if len(got) < 3 * len(text) else 0)
+    assert b"event: response.completed" in got and got.endswith(b"}}\n\n"), (len(got), bytes(got[-200:]))
+    assert not h.asb.interrupts

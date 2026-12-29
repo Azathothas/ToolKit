@@ -2130,7 +2130,9 @@ def create_http_server(
                     if getattr(self, "_stream_started", False) and (self._live or hasattr(self, "_joined_status")):
                         pending = memoryview(raw)
                         while pending:
-                            sent = self.connection.send(pending)
+                            # Windows takes a whole large frame at once and then says nothing until all of it
+                            # has left. A small piece shows the progress of a slow reader there too.
+                            sent = self.connection.send(pending[: 1 << 16])
                             if not sent:
                                 raise ConnectionAbortedError
                             pending = pending[sent:]
