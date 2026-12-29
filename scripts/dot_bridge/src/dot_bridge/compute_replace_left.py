@@ -77,7 +77,7 @@ def short(found):
         lines += names if len(names) <= 3 else [f"{top}/ ({len(names)} files)"]
     lines = ["~" + line[len(home) :] if line.startswith(home + "/") else line for line in lines]
     rest = found["more"] + sum(1 for _ in lines[SHOWN:])
-    return lines[:SHOWN] + ([f"and {rest} more"] if rest else [])
+    return [printable(line) for line in lines[:SHOWN]] + ([f"and {rest} more"] if rest else [])
 
 
 def named(found):

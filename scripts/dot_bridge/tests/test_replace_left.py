@@ -46,3 +46,13 @@ def test_content_decides_and_the_archive_has_every_named_file(tmp_path, monkeypa
     assert files.main("archive", "a" * 24, json.dumps(chosen[1:]), "more") == path
     assert ["/" + n for n in tarfile.open(path).getnames()] == chosen and os.stat(path).st_mode & 0o777 == 0o600
     assert files.main("digests", json.dumps([str(home / "gone"), chosen[0]]))[str(home / "gone")] is None
+
+
+def test_report_paths_can_be_saved_and_printed():
+    import json
+    from dot_bridge import compute_replace_left as left
+
+    names = ["/data/x\udcff", "/data/y\nnext"]
+    lines = left.short(dict(paths=names, more=0, home="/home/user"))
+    assert all(line.isprintable() for line in lines)
+    json.dumps(lines, ensure_ascii=False).encode("utf8")
