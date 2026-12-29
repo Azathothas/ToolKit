@@ -110,3 +110,8 @@ def test_scheduled_and_released_records():
 
     assert "failures.json" in FILES["~/.local/state/dot_bridge/autostart/"].purpose
     assert "released/" in FILES["D/env/leases.json"].purpose
+
+
+def test_indefinite_share_wait_needs_an_operator():
+    for guide in (reference.GATEWAY_RUN, reference.CLIENTS, command_text("serve")):
+        assert "no Retry-After" in guide and "gateway operator" in guide

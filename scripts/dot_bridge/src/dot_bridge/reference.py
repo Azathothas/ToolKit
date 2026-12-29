@@ -1708,7 +1708,8 @@ A zero account limit also suppresses Dot test turns. Codex places use separate t
 
 A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.
 Other requests receive the same 429.
-Check `max`, `until` and `retry_at`. Retry after `Retry-After`. An indefinite closure suggests another check in one minute.
+Check `max`, `until` and `retry_at`. Follow `Retry-After` when present. An indefinite closure has no Retry-After.
+Ask the gateway operator to reopen admissions.
 
 For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
 Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.
@@ -2026,7 +2027,8 @@ After failure or detection of gateway loss, the return period is fifteen minutes
 
 At a full cap, machine worker streams wait in arrival order up to `--limit-wait`. A waiting stream can move to a
 member with room. If all credit windows are full, it can wait for one to open. Other requests receive HTTP 429
-`gateway_share_limit`. Follow `Retry-After` (at most 60 seconds).
+`gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds).
+A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions.
 
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
 The pool skips that account until reset, for at least one minute or fifteen minutes without a known reset.

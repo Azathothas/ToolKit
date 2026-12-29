@@ -422,7 +422,9 @@ def cli_text(spec, owner=None):
                 "At a full cap, machine worker streams can queue. "
                 "They wait in arrival order up to `--limit-wait`. "
                 "Other requests receive HTTP 429 `gateway_share_limit`. "
-                "Retry after `Retry-After` (at most 60 seconds). Local refusals before dispatch report `x-dot-bridge-billing: none`."
+                "Follow `Retry-After` when present (at most 60 seconds). "
+                "A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions. "
+                "Local refusals before dispatch report `x-dot-bridge-billing: none`."
             )
         if key == "compute save":
             out.append(
