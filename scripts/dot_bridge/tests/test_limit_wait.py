@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
@@ -18,7 +19,7 @@ from test_fix29_m4b import typed
 from test_provider_bridge import EXEC_INPUT, completed, fixture, follow_up
 from test_worker_plane import done, notif, tool_req
 
-from dot_bridge import dot_limits, gateway
+from dot_bridge import dot_limits, gateway, limit_wait
 from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
 from dot_bridge.errors import ThreadNotFoundError, UsageLimitExceededError
 
@@ -1122,3 +1123,20 @@ def test_pending_probe_cannot_release_a_held_request(tmp_path, monkeypatch):
         assert waits.test(context, 5)
     assert waits._step(request.homes)
     assert request.go.is_set()
+
+
+def test_an_account_that_opens_between_two_looks_is_untried(monkeypatch, tmp_path):
+    """The request had tried it before. The account then reached its limit and opened again, and nobody saw the limit."""
+    home = tmp_path / "a"
+    state = dict(state="served", retry_after=None)
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda _: dict(state))
+    waits = limit_wait.LimitWaits(100, lambda ctx: state.update(state="served", probe_due=False, retry_after=None))
+    context = SimpleNamespace(codex_home=home)
+    wait = limit_wait.Wait([context], 100)
+    monkeypatch.setattr(waits, "_run", lambda: None)
+    waits.join(wait)
+    assert waits._step(wait.homes) and wait.go.is_set()
+    waits.join(wait)
+    assert not waits._step(wait.homes)  # It serves, but it refused this request. Not again at once.
+    state.update(state="refused", probe_due=True, retry_after="2026-12-29T03:00:00+00:00")
+    assert waits._step(wait.homes) and wait.go.is_set()

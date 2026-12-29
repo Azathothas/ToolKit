@@ -44,6 +44,7 @@ class Wait:
         self.go = threading.Event()
         self.response_id = None
         self.tried = set()
+        self.tests = {}  # The last test turn of each account when this request went on. A newer one makes it untried.
         self.released = 0.0
         self.attempts = 0
         self.not_before = 0.0
@@ -213,9 +214,11 @@ class LimitWaits:
                 if now < wait.not_before:
                     continue
                 able = ready.intersection(wait.homes)
-                wait.tried &= able
+                # The account can open between two looks, so that nobody sees it limited. Its test turn is the proof.
+                wait.tried = {h for h in wait.tried & able if wait.tests.get(h) == self._tested.get(h)}
                 if not wait.homes or able - wait.tried or able and now - wait.released >= AGAIN_S:
                     wait.tried, wait.released = able, now
+                    wait.tests = {home: self._tested.get(home) for home in able}
                     self._waiting.remove(wait)
                     wait.go.set()
                     return True
