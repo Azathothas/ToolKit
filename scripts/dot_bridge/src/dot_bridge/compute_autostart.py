@@ -230,7 +230,7 @@ def timer_health(home):
         if unfit := [
             notice(alias_of(row["compute"]) or worker, fault)
             for worker, row in rows.items()
-            if (fault := verdict(row["compute"], now))
+            if not row["compute"].get("replacement_old") and (fault := verdict(row["compute"], now))
         ]:
             found["unfit"] = unfit
         if warnings := [

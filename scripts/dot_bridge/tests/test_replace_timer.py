@@ -414,3 +414,18 @@ def test_timer_thread_handles_unreachable_guest_while_work_lock_is_busy(previous
         e["subject"] for e in events.read(m.home, None, fitness=True) if e["kind"] == "machine.replaced_has_changes"
     ] == ["dev-old"]
     assert not visits.renewal_wanted(HANDLE, m.record(HANDLE), s.grant - 1800)
+
+
+def test_previous_machine_does_not_suggest_another_batch(previous, monkeypatch):
+    from dot_bridge import event_sources
+
+    s = previous()
+    member = s.manager.record(HANDLE)["compute"]
+    member["speed"] = dict(at=s.now, boot="b", ratio=99, seconds=8)
+    changes = event_sources.lease_changes(HANDLE, {}, member, s.now)
+    assert not any(e[0] == "machine.unfit" for e in changes)
+    from dot_bridge import compute_autostart
+
+    monkeypatch.setattr(compute_autostart, "leases", lambda home: {HANDLE: {"compute": member, "state": "running"}})
+    health = compute_autostart.timer_health(s.manager.home)
+    assert health["leases"] == 1 and "unfit" not in health

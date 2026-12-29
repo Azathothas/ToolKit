@@ -20,7 +20,7 @@ def lease_changes(worker, old, new, now):
     from .compute_fitness import verdict
     import time
 
-    if unfit := verdict(new, time.time()):
+    if not new.get("replacement_old") and (unfit := verdict(new, time.time())):
         if not state.get("unfit"):
             state["unfit"] = True
             add("machine.unfit", dict(unfit["causes"], handle=worker))
