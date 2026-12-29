@@ -59,7 +59,7 @@ def remote(manager, item, handle, verb, *args):
             f"A mount or redirect on {handle} can hide workspace files. Both leases remain. Inspect the mounts before resuming.",
             code="replacement_unverified",
         )
-    if reply.get("exit_code") == 43:
+    if reply.get("exit_code") == replace_files.CANNOT_MOVE:
         from .compute_errors import printable
 
         found = json.loads(reply["stdout"])

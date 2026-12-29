@@ -271,6 +271,7 @@ def first_missing(root, relative):
 
 
 NESTED_MOUNT = 42  # Only the PC reads it, never a user.
+CANNOT_MOVE = 43  # The same. The path and the reason stand in the output.
 
 # The bridge keeps these for one machine (guest_kit/save_rules.py, RUNTIME_WORK). Two machines never have the same.
 OWN = (".dot-bridge-lease", ".dot-bridge-setup.json", ".dot-bridge-setup", "compute-guest-in")
@@ -347,6 +348,6 @@ if __name__ == "__main__":
         sys.exit(NESTED_MOUNT)
     except Unmovable as exc:
         print(json.dumps({"path": exc.path, "why": exc.why}))
-        sys.exit(43)
+        sys.exit(CANNOT_MOVE)
     except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError):
         sys.exit(1)
