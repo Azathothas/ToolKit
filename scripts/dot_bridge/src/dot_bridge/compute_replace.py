@@ -198,6 +198,10 @@ def proceed(manager, plan, data, item, say=lambda text: None):
                 if stage == "handover":
                     if not item.get("end_old"):
                         compute_replace_old.refresh_grant(manager, item)
+                    # Recovery after the registry commit skips inspection. Persist the last comparison first.
+                    save()
+                    for text in left_text(dict(item, source_name=item.get("alias") or item["handle"])):
+                        say(text)
                     end.handover(manager, item)
         elif stage == "publish":
             compute_session.write_ssh_names(manager.home, manager.records)

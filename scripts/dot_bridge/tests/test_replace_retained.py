@@ -404,3 +404,30 @@ def test_a_stopped_container_is_named_before_and_after(monkeypatch, tmp_path, en
     found = end.left_behind(SimpleNamespace(record=rows.get), rows["old"], item)
     said = swap.left_text(dict(left_behind=found, source_name="dev-old", end_old=end_old))
     assert any("stopped container box" in line for line in said) and ("ends now" in said[0]) == end_old
+
+
+def test_final_findings_survive_lost_handover_ack(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from dot_bridge import compute_replace as swap
+
+    rows, item = records(), receipt()
+    plan = swap.Plan(tmp_path)
+    item.update(stage="handover", names=["spare", "b", "c", "d"])
+    data = dict(schema="compute-replace/1", target="dev", sources=[item])
+    plan.save(data)
+    manager = SimpleNamespace(record=rows.get)
+    found = dict(count=1, paths=["~/late"], complete=True, home="/home/user", archive=None)
+    monkeypatch.setattr(end, "exclusion", lambda *a: nullcontext())
+    monkeypatch.setattr(end, "inspect", lambda m, i: i.update(left_behind=found))
+    monkeypatch.setattr(swap.compute_replace_old, "refresh_grant", lambda *a: None)
+    said = []
+
+    def commit(m, i):
+        end.transfer(rows, i)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(end, "handover", commit)
+    with pytest.raises(KeyboardInterrupt):
+        swap.proceed(manager, plan, data, item, said.append)
+    saved = plan.open("dev", lambda: [])["sources"][0]
+    assert saved.get("left_behind") == found and "  ~/late" in said
