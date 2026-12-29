@@ -39,7 +39,7 @@ from .catalog import (
 )
 from .distribution import CHECKOUT, installed_command
 from .errors import ValidationError
-from .settings_text import REWRITE_NOTICE, Toml, same
+from .settings_text import REWRITE_NOTICE, Toml, parse_toml, same
 from .fileio import SettingsFile, atomic_write_bytes, read_shared, read_shared_bytes
 from .new_names import TOOL_SETS
 from .profiles import cg_profiles_config_path, discover_profiles, resolve_profile, selected_profiles
@@ -635,7 +635,7 @@ def _splice_toml_section(
     original_text: str, *, entry: dict[str, Any] | None, name: str = MCP_SERVER_NAME, rewritten=None
 ) -> str:
     """Insert, replace, or remove [mcp_servers.<name>] while preserving comments & formatting."""
-    data = tomllib.loads(original_text)
+    data = parse_toml(original_text)
     servers = data.get("mcp_servers", {})
     nl = _dominant_newline(original_text)
     try:
@@ -857,7 +857,7 @@ def update_codex_config(
     if existed:
         try:
             original_text, bom = _read_config_text(config_path)
-            data = tomllib.loads(original_text)
+            data = parse_toml(original_text)
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise ValidationError(f"Could not parse {config_path}: {exc}") from exc
 
@@ -1742,7 +1742,7 @@ def update_codex_provider_config(
     if existed:
         try:
             original_text, bom = _read_config_text(config_path)
-            data = tomllib.loads(original_text)
+            data = parse_toml(original_text)
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise ValidationError(f"Could not parse {config_path}: {exc}") from exc
 
@@ -1969,7 +1969,7 @@ def _write_profile_defaults(codex_home, *, model, effort, clearing, dry_run):
     existed = path.is_file()
     original, bom = _read_config_text(path) if existed else ("", False)
     try:
-        expected = tomllib.loads(original)
+        expected = parse_toml(original)
     except tomllib.TOMLDecodeError as exc:
         raise ValidationError("Cannot read profile config.toml.") from exc
     rendered = original
@@ -2034,7 +2034,7 @@ def switch_default_provider(
     existed = config_path.is_file()
     original_text, bom = _read_config_text(config_path) if existed else ("", False)
     try:
-        data = tomllib.loads(original_text)
+        data = parse_toml(original_text)
     except tomllib.TOMLDecodeError as exc:
         raise ValidationError(f"Could not parse {config_path}: {exc}") from exc
     rendered = original_text

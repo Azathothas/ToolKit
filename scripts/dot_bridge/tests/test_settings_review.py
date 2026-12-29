@@ -48,3 +48,18 @@ def test_dotted_policy_retains_layout(tmp_path, inline):
     result = path.read_bytes()
     assert result.startswith(b"# keep\r\n") and result.endswith(b" # policy")
     assert field in result
+
+
+@pytest.mark.parametrize("toml", [True, False])
+@pytest.mark.parametrize("depth", [700, 1500])
+def test_deep_settings_refusal(tmp_path, toml, depth):
+    path = tmp_path / ("config.toml" if toml else "claude_desktop_config.json")
+    nested = b"[" * depth + b"]" * depth
+    raw = b"x=" + nested if toml else b'{"x":' + nested + b"}"
+    path.write_bytes(raw)
+    with pytest.raises(ValidationError, match="nesting"):
+        if toml:
+            install_mcp.update_codex_config(tmp_path, command="dot_bridge")
+        else:
+            install_json(tmp_path)
+    assert path.read_bytes() == raw

@@ -11,14 +11,32 @@ import tomli_w
 REWRITE_NOTICE = "Rewriting the format of this TOML"
 
 
+def check_nesting(operation, *args, **kwargs):
+    # Verification can exhaust the stack even if the decoder succeeded.
+    try:
+        return operation(*args, **kwargs)
+    except RecursionError as exc:
+        from .errors import ValidationError
+
+        raise ValidationError("Settings exceed the supported nesting depth. Reduce nesting before retrying.") from exc
+
+
+def parse_toml(text):
+    return check_nesting(tomllib.loads, text)
+
+
 def same(a, b):
+    return check_nesting(_same, a, b)
+
+
+def _same(a, b):
     """Equality with distinct booleans, integers and floats, including TOML NaNs."""
     if type(a) is not type(b):
         return False
     if isinstance(a, dict):
-        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
     if isinstance(a, list):
-        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
     if isinstance(a, float):
         return a.hex() == b.hex()
     return a == b

@@ -16,7 +16,7 @@ from .fileio import SettingsFile, read_shared, read_shared_bytes
 from .agent_spec import SKILL_PATH as SKILL
 from .distribution import CHECKOUT
 from .errors import ValidationError
-from .settings_text import json_text, same
+from .settings_text import check_nesting, json_text, same
 from .install_mcp import (
     BARE_LAUNCHERS,
     MCP_SERVER_NAME,
@@ -111,7 +111,8 @@ def _config(path, raw=None):
         return result
 
     try:
-        doc = json.loads(
+        doc = check_nesting(
+            json.loads,
             (read_shared_bytes(SettingsFile(path).target) if raw is None else raw).decode("utf-8-sig"),
             object_pairs_hook=unique,
         )

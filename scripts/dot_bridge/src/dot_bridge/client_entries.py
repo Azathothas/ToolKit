@@ -167,6 +167,7 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
 
 def repair_codex_file(home, launcher, *, apply, managed=True):
     """The rows of one config.toml. The rest of the file keeps its text."""
+    from .settings_text import parse_toml
     from .install_mcp import (
         _read_config_text,
         _splice_toml_section,
@@ -186,7 +187,7 @@ def repair_codex_file(home, launcher, *, apply, managed=True):
     def read():
         try:
             text, bom = _read_config_text(path)
-            data = tomllib.loads(text)
+            data = parse_toml(text)
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise ValidationError(f"Could not parse {path}: {exc}") from exc
         return text, bom, data, *_plan([("", data.get("mcp_servers"))], launcher, managed)
