@@ -54,3 +54,24 @@ def test_allocation_survives_a_clock_correction_in_the_same_process(lease, monke
     wall[0] = grant - 90
     row["compute"].update(grant=grant, ttl_seconds=8 * hour)
     assert lifecycle.timer_renewal_due(row, wall[0], 1)
+
+
+def test_partial_clock_correction_does_not_skip_renewal(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import runtime_env
+
+    allocated = 1800000000
+    hour = 3600
+    grant = allocated + 6 * hour
+    wall = [allocated - 8 * hour]
+    elapsed = [0]
+    monkeypatch.setattr(runtime_env, "time", SimpleNamespace(time=lambda: wall[0], monotonic=lambda: elapsed[0]))
+    runtime_env.note_clock_offset(8 * hour, "date_header")
+    elapsed[0] = 6 * hour - 90
+    wall[0] = grant - 90 - hour
+    row = dict(
+        state="running",
+        create_at=allocated - 8 * hour,
+        compute=dict(ttl_seconds=8 * hour, grant=grant, service_allocated_at=allocated),
+    )
+    assert lifecycle.timer_renewal_due(row, wall[0], 1)
