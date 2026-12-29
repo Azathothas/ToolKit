@@ -162,3 +162,25 @@ def test_unfit_cleared_during_copy_cannot_move_alias():
     with pytest.raises(BridgeError, match="unfit"):
         swap.end.transfer(rows, dict(receipt(), target="--unfit", causes=["network"]))
     assert rows == records()
+
+
+@pytest.mark.parametrize("stage", ["handover", "discard"])
+def test_new_fault_on_winner_keeps_source(stage, monkeypatch):
+    from test_replace_handover import records, receipt
+    from dot_bridge.errors import BridgeError
+
+    rows, item = records(), receipt()
+    item.update(files={})
+    if stage == "discard":
+        swap.end.transfer(rows, item)
+    rows["new"]["compute"].update(speed=dict(boot="b", seconds=10, at=1, ratio=99))
+    manager = SimpleNamespace(record=rows.get)
+    monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, repositories=[], data=[]))
+    monkeypatch.setattr(swap.end, "holdings", lambda *a: None)
+    monkeypatch.setattr(swap.work, "workspace_idle", lambda *a: None)
+    monkeypatch.setattr(swap.work, "verify", lambda *a: None)
+    with pytest.raises(BridgeError, match="unfit"):
+        if stage == "handover":
+            swap.end.transfer(rows, item)
+        else:
+            swap.end.before_discard(manager, "old", rows["old"], item)

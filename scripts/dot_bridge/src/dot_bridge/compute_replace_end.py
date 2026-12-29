@@ -7,7 +7,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import PurePosixPath
 
 from . import compute_draft, compute_fleet_end, compute_job, compute_lifecycle, compute_replace_work as work
-from . import compute_group, compute_session, compute_unsaved, compute_writers
+from . import compute_fitness, compute_group, compute_session, compute_unsaved, compute_writers
 from .errors import BridgeError
 
 
@@ -74,9 +74,16 @@ def identity(row, handle, disk, *, source=True):
     return m
 
 
+def require_fit(member):
+    if compute_fitness.verdict(member, time.time()):
+        refuse(
+            "conflict",
+            "The selected replacement is now unfit. Both leases remain. Inspect them with dot_bridge compute list.",
+        )
+
+
 def transfer(rows, item):
     old, new = item["handle"], work.candidate(item)
-    from . import compute_fitness
     from .compute_replace_candidates import same_kind
 
     slot = item["candidates"][item["winner"]]
@@ -84,6 +91,7 @@ def transfer(rows, item):
     dest = identity(rows[new], new, slot["disk"], source=False)
     if dest.get("replacement_receipt") == item["id"] and source.get("replacement_retire") == item["id"]:
         return False
+    require_fit(dest)
     if item.get("target") == "--unfit":
         fault = compute_fitness.verdict(source, time.time())
         if not fault or sorted(fault["causes"]) != item.get("measured_causes", sorted(item.get("causes", []))):
@@ -338,6 +346,7 @@ def before_discard(manager, worker, row, item):
         refuse("replacement_disk_changed", "The candidate is no longer the recorded replacement.")
     from . import compute_replace_tailnet
 
+    require_fit(dest["compute"])
     compute_replace_tailnet.verify(manager, item)
     if (row["compute"].get("guest_node") or {}).get("device_ref") != (item.get("tailnet") or {}).get("device"):
         refuse("conflict", "The source enrollment changed. Inspect the device before retirement.")
