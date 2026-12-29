@@ -69,7 +69,7 @@ def selected(versions):
 
 
 def protect_scheduled_checks(root):
-    """0.1.14–0.1.17 intercept autostart even when the caller is an already registered task.
+    """0.1.14 to 0.1.17 intercept autostart even when the caller is an already registered task.
 
     Use their ordinary forwarding path for these calls. The released dispatcher reads the pointer under
     its reader lease, binds the public launcher, and runs the selected interpreter. A change of selection

@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=9ced94d8dfe660ef6ca51f613a9baa5978c7838fce5e8c1ab1845b09c333c069 -->
+<!-- bridge-sha256: PinnedSha256=ac7ddf73988c9593fb96278b789a081f730c64c78edbb1d7771a703221ca4f48 -->
 
 # dot-bridge-remote
 
@@ -21,7 +21,7 @@ On Windows, `install.ps1` prepares the new version alongside the old one. It lea
 
 Cleanup waits at least 24 hours. It can leave files in use. Close the listed programs. Then run the installer again to retry cleanup.
 
-On `publication_deferred`, a program blocked launcher replacement. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
+When install.ps1 reports `publication_deferred`, a launcher is in use. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
 
 For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients and stop gateways. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 
@@ -60,7 +60,8 @@ Preview removal with `dot_bridge post-install --uninstall --dry-run`.
 Run `dot_bridge post-install --uninstall` for each home.
 
 Exit 6 means document removal is incomplete. Resolve the reported conflict and repeat the preview.
-Detach the homes before `uv tool uninstall dot-bridge`.
+Detach the homes, then remove the tool with `install.ps1 -Uninstall` on Windows or `install.sh --uninstall` elsewhere.
+On Windows uv does not know the tool any more 24 hours after an update.
 
 For Claude Code select the profile and user configuration folder. Project scope writes the project MCP file.
 The installer maps `--claude-config-dir ~/.claude` to `~/.claude.json` and preserves the existing tool set
@@ -212,6 +213,7 @@ dot_bridge update --dry-run
 | --- | --- | --- |
 | `--to TAG` | `optional` | `Pin a stable dot-bridge-vX.Y.Z release.` |
 | `--dry-run` | `optional` | `Show the install and repair plan.` |
+| `--keep-gateways` | `optional` | `Leave gateways running and list profiles still using an older version.` |
 | `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 

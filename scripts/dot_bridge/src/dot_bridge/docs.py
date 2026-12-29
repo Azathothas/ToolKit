@@ -349,6 +349,7 @@ def exit_codes_text():
         10: "Local setup succeeded. Run the sign-in command it printed.",
         post_install.NEEDS_CONFIRMATION: "A decision is pending. Review the plan interactively.",
         12: "The installer found a process using the installation. Close the listed programs and retry.",
+        13: "The release is installed and doctor or a client profile has something left. Read the last lines and follow them.",
         14: "The POSIX installer timed out waiting for another writer. Wait for the named operation to finish and retry.",
         compute_job.LOST: "The job was lost. Check its last recorded output.",
         compute_job.STILL_RUNS: "A wait has no final result, a connection is temporarily unavailable or copy retries ran out. Check state before resuming.",
@@ -1629,13 +1630,13 @@ def requirements_text(known):
             release_install(known),
             "Upgrading from 0.1.15? If its updater missed a profile, run `dot_bridge update` for that profile. "
             "Register older custom Claude profiles again with `install-mcp`. "
-            "An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`. "
+            "An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`.",
             "Updating to this release replaces the older first installation and leaves its open programs running. "
             "If a Windows program holds a launcher, publication resumes after the program releases it. "
             "On POSIX, `dot_bridge version` shows the public version while `uv tool list` can still show the retained installation. "
-            "The POSIX installer checks the published commands and uses the original uv receipt for uninstall. "
+            "The POSIX installer checks the published commands and uses the original uv receipt for uninstall.",
             "If an installation was interrupted, update and doctor list unowned staging directories with a removal command. "
-            "An earlier updater can report “no change” for client entries it repairs. "
+            "An earlier updater can report no change for client entries it repairs. "
             "From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version. "
             "Preview client repairs and automatic gateway restarts with `dot_bridge update --dry-run`. "
             "Use `dot_bridge update --keep-gateways` to leave gateways running and list profiles still using earlier versions. "

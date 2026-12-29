@@ -532,7 +532,8 @@ Preview removal with `dot_bridge post-install --uninstall --dry-run`.
 Run `dot_bridge post-install --uninstall` for each home.
 
 Exit 6 means document removal is incomplete. Resolve the reported conflict and repeat the preview.
-Detach the homes before `uv tool uninstall dot-bridge`.
+Detach the homes, then remove the tool with `install.ps1 -Uninstall` on Windows or `install.sh --uninstall` elsewhere.
+On Windows uv does not know the tool any more 24 hours after an update.
 
 For Claude Code select the profile and user configuration folder. Project scope writes the project MCP file.
 The installer maps `--claude-config-dir ~/.claude` to `~/.claude.json` and preserves the existing tool set

@@ -209,7 +209,7 @@ On Windows, `install.ps1` prepares the new version alongside the old one. It lea
 
 Cleanup waits at least 24 hours. It can leave files in use. Close the listed programs. Then run the installer again to retry cleanup.
 
-On `publication_deferred`, a program blocked launcher replacement. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
+When install.ps1 reports `publication_deferred`, a launcher is in use. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
 
 For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients and stop gateways. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 
@@ -219,7 +219,11 @@ Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process I
 
 Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.1#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
-Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`. An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`. `dot_bridge update --dry-run` and `dot_bridge doctor` then name the one command that replaces it.
+Upgrading from 0.1.15? If its updater missed a profile, run `dot_bridge update` for that profile. Register older custom Claude profiles again with `install-mcp`. An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`.
+
+Updating to this release replaces the older first installation and leaves its open programs running. If a Windows program holds a launcher, publication resumes after the program releases it. On POSIX, `dot_bridge version` shows the public version while `uv tool list` can still show the retained installation. The POSIX installer checks the published commands and uses the original uv receipt for uninstall.
+
+If an installation was interrupted, update and doctor list unowned staging directories with a removal command. An earlier updater can report no change for client entries it repairs. From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version. Preview client repairs and automatic gateway restarts with `dot_bridge update --dry-run`. Use `dot_bridge update --keep-gateways` to leave gateways running and list profiles still using earlier versions. Run `dot_bridge gateway autostart enable` to re-enable a task disabled in Task Scheduler.
 
 For the bootstrap scripts below, use `--ref dot-bridge-v0.2.1` on Unix or `-Ref dot-bridge-v0.2.1` on Windows.
 
@@ -257,6 +261,7 @@ Pass the release tag with `--ref` on Unix or `-Ref` on Windows. Preview with `--
 On Windows, finish open work before upgrading or removing the tool. Run `dot_bridge gateway stop` and quit Codex and Claude Code.
 If `install.ps1` detects a process in the installed tool directory, it exits with code 12.
 Close the listed processes before you retry.
+Exit code 13 means that the release is installed and only a check has something left. Exit code 14 on Linux and macOS means that another installer or update is at work.
 
 Post-install reuses a compatible Codex CLI or provisions the private copy described above. It registers stdio MCP in `CODEX_HOME` or `~/.codex`, defaults to `workers`, preserves existing tool choices and runs local doctor. Exit 10 means setup succeeded and sign-in remains. Sign in on that host. Repeat `dot_bridge post-install`.
 
@@ -273,7 +278,9 @@ The installer remembers this choice. Resolve conflicts in edited guidance separa
 
 For removal, preview each CLI home with `dot_bridge post-install --uninstall --dry-run`. Run `dot_bridge post-install --uninstall` in each home. Exit 6 means detach is incomplete. Resolve document conflicts and repeat the preview before removing the tool.
 
-Stop `serve` with Ctrl-C and close every client before `uv tool uninstall dot-bridge`. On Windows a running program leaves half of the tool behind. The uninstall preview names the clients that still need it. Check shortcuts too.
+Stop `serve` with Ctrl-C and close every client before you remove the tool. On Windows a running program leaves half of the tool behind. The uninstall preview names the clients that still need it. Check shortcuts too.
+
+On Windows run `install.ps1 -Uninstall`, because uv does not know the tool any more 24 hours after an update. On Linux and macOS run `install.sh --uninstall`. Without a bootstrap installation or an update, `uv tool uninstall dot-bridge` is enough.
 
 The bootstrap's `--uninstall` or `-Uninstall` combines the last home's detach and tool removal. It verifies the selected receipt and bin directory before detach and removal. Shared prerequisites stay installed.
 
@@ -1920,7 +1927,9 @@ A timeout or a disconnected terminal does not prove that remote work stopped.
 | `6` | Detach is incomplete. Resolve conflicts before removing the tool. |
 | `10` | Local setup succeeded. Run the sign-in command it printed. |
 | `11` | A decision is pending. Review the plan interactively. |
-| `12` | The Windows installer found a process using the installation. Close the listed programs. |
+| `12` | The installer found a process using the installation. Close the listed programs and retry. |
+| `13` | The release is installed and doctor or a client profile has something left. Read the last lines and follow them. |
+| `14` | The POSIX installer timed out waiting for another writer. Wait for the named operation to finish and retry. |
 | `70` | The job was lost. Check its last recorded output. |
 | `75` | A wait has no final result, a connection is temporarily unavailable or copy retries ran out. Check state before resuming. |
 | `77` | The lease refused the connection. Check its status. |
@@ -2368,6 +2377,7 @@ dot_bridge update --dry-run
 | --- | --- | --- |
 | `--to TAG` | `optional` | `Pin a stable dot-bridge-vX.Y.Z release.` |
 | `--dry-run` | `optional` | `Show the install and repair plan.` |
+| `--keep-gateways` | `optional` | `Leave gateways running and list profiles still using an older version.` |
 | `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 

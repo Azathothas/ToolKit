@@ -60,6 +60,10 @@
 
 - Preview with `dot_bridge update --dry-run` and then run `dot_bridge update`.
 - Exit code 13 from an installer or `dot_bridge update` means that the release is installed and a check still has something to say.
+- `dot_bridge update` also replaces an older first installation, so a scheduled check starts the selected release and no older one.
+- `dot_bridge update --dry-run` names each gateway that will restart, and `--keep-gateways` leaves them running.
+- On Windows remove the tool with `install.ps1 -Uninstall`, because uv does not know it any more 24 hours after an update.
+- `install.sh` waits for a running update and ends with exit code 14 if that takes too long.
 - Stop an older gateway before this one uses the same profile, because the old one can remove a newer conversation record.
 - Let copies and commands that an older version started finish before you end their lease, because only this version sees its own.
 - An older lease timer can repeat or miss a renewal that this version began, so update every installation that shares a profile.
