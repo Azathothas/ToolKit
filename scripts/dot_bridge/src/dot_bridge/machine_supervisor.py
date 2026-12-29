@@ -33,8 +33,9 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from .errors import BridgeError, PolicyRefusal, redact_text
 from .fileio import atomic_write_text, read_shared
 from .machine_link import (

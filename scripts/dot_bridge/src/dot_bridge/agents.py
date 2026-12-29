@@ -22,8 +22,9 @@ from pathlib import Path
 from statistics import median
 from types import SimpleNamespace
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from . import advice as decisions
 from . import agent_spec as spec_mod
 from . import delivery_files, delivery_ledger, dot_limits, model_health, rescue, retained_inputs

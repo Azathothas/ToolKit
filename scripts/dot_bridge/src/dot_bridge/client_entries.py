@@ -136,7 +136,7 @@ def _done(rows, apply):
 
 def repair_claude_file(path, launcher, *, apply, managed=True, locked=False, settings=None):
     """The rows of one Claude file. `managed` includes the entry that install-mcp writes."""
-    from filelock import FileLock
+    from .profile_locks import FileLock
 
     from .hosts import _config
     from .settings_text import json_text

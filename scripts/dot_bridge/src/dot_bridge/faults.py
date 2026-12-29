@@ -20,6 +20,7 @@ from pathlib import Path
 
 import httpx
 
+from .profile_paths import make_directory
 from .fileio import atomic_write_text, restrict_to_owner, retry_sharing_violation
 
 MAX_SECONDS = 1800
@@ -108,7 +109,7 @@ class Switch:
 def enabled(home, port):
     global _current
     parent = home / ".dot_bridge"
-    parent.mkdir(parents=True, exist_ok=True)
+    make_directory(parent, parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix=f"test-faults-{os.getpid()}-", dir=parent))
     if not restrict_to_owner(root):
         raise OSError("Test faults require an owner-only directory")

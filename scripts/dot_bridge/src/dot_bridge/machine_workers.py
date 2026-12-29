@@ -19,8 +19,9 @@ from contextlib import contextmanager, suppress
 from contextvars import copy_context
 from datetime import UTC, datetime
 
-from filelock import FileLock
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .compute_errors import said
 from . import agent_spec, dot_limits, machine_rules, machines
 from .analytics import _ensure_private_dir
@@ -253,7 +254,7 @@ class MachineWorkers:
     def edit(self, name, generation=None):
         """The current record under its file lock. Saved at the end unless it was deleted."""
         machines.folder(self.home)
-        self.root.mkdir(mode=0o700, exist_ok=True)
+        make_directory(self.root, mode=0o700, exist_ok=True)
         path = self._path(name)
         with FileLock(str(path) + ".lock", timeout=15):
             box = {"row": _read(path, strict=True)}
@@ -642,7 +643,7 @@ class MachineWorkers:
         The machine holds the truth, and this PC keeps a record of it. From then on every command here knows them.
         """
         machines.folder(self.home)
-        self.root.mkdir(mode=0o700, exist_ok=True)
+        make_directory(self.root, mode=0o700, exist_ok=True)
         listed = machines.call(self.home, machine, "list", timeout=LEARN_S)["workers"]
         # Two PC commands can learn the same worker under different local aliases. Choose and
         # reserve those aliases together, after SSH has returned and before merging turn data.

@@ -29,8 +29,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import tomli_w
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .catalog import (
     ModelCatalog,
     cached_models,
@@ -1469,7 +1471,7 @@ def install_launchers(
     installed: list[str] = []
     creates_folder = not target_dir.is_dir()
     if not dry_run:
-        target_dir.mkdir(parents=True, exist_ok=True)
+        make_directory(target_dir, parents=True, exist_ok=True)
 
     changed = False
 

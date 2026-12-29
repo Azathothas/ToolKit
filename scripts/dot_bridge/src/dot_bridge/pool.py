@@ -17,8 +17,9 @@ from contextvars import copy_context
 from dataclasses import dataclass, replace
 from typing import Any
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from . import dot_limits, model_health, replay
 from .gateway_share import ShareLimit
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest

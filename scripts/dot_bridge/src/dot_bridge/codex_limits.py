@@ -10,8 +10,9 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from .dot_limits import _ensure_store, scope
 from .errors import BridgeError
 from .fileio import atomic_write_text, read_shared

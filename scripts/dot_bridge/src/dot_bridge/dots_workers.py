@@ -16,8 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-from filelock import FileLock
 
+from .profile_locks import FileLock
 from . import agent_spec as spec
 from . import dot_limits
 from .activity import preview

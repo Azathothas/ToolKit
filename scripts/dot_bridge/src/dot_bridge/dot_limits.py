@@ -15,8 +15,9 @@ from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from .agent_spec import ERROR_CODES
 from .errors import redact_text
 from .fileio import atomic_write_text, read_shared

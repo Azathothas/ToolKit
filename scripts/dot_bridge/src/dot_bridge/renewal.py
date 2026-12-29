@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .profile_paths import make_directory
 from .fileio import retry_sharing_violation
 from .registry import process as bridge_env
 
@@ -131,7 +132,7 @@ def _note_start(*, runs: bool) -> None:
         if runs:  # A scanner can have the new file open for a moment, and one left behind stops all starts for a day.
             retry_sharing_violation(lambda: note.unlink(missing_ok=True))
         else:
-            note.parent.mkdir(parents=True, exist_ok=True)
+            make_directory(note.parent, parents=True, exist_ok=True)
             note.touch()
     except OSError:
         pass  # Then the next one asks Windows again.

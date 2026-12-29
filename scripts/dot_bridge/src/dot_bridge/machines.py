@@ -16,8 +16,9 @@ import threading
 import time
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
 from .fileio import atomic_write_text, read_shared

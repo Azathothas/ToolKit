@@ -13,9 +13,9 @@ import time
 import warnings
 from contextlib import contextmanager, suppress
 
-from filelock import FileLock
 from websockets.exceptions import InvalidProxy
 
+from .profile_locks import FileLock
 from . import compute_ask, compute_keys, compute_platform, compute_transport
 from .compute_draft import access, field, local, require
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal

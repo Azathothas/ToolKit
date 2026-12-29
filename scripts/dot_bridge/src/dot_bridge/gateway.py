@@ -42,8 +42,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from filelock import FileLock
 
+from .profile_locks import FileLock
 from . import __version__
 from .analytics import _ensure_private_dir
 from .asb import DEFAULT_TURN_TIMEOUT_S, MIN_MODEL_CONTEXT_WINDOW, known_efforts

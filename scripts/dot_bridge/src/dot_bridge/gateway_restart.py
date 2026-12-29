@@ -14,8 +14,8 @@ from multiprocessing import connection, reduction
 from pathlib import Path
 
 import psutil
-from filelock import FileLock
 
+from .profile_locks import FileLock
 from .errors import BridgeError, ValidationError
 from .fileio import atomic_write_text, read_shared
 from .release_layout import VERSIONS, install_root, newest_build, reader, selected

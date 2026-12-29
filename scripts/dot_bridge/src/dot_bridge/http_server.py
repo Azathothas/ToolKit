@@ -52,6 +52,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from .profile_paths import make_directory
 from . import gateway_share
 from .affinity import PENDING_TTL_S
 from . import (
@@ -1213,7 +1214,7 @@ class _ServerState:
             if self.config.log_file is not None:
                 try:
                     log_path = Path(self.config.log_file).expanduser()
-                    log_path.parent.mkdir(parents=True, exist_ok=True)
+                    make_directory(log_path.parent, parents=True, exist_ok=True)
                     # The process that retires after a restart, or another gateway, can write at the same moment.
                     append_access(log_path, line.encode("utf-8"))
                 except OSError:

@@ -17,8 +17,10 @@ import urllib.request
 from pathlib import Path
 from typing import NamedTuple
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .errors import AuthError, ValidationError
 from .fileio import atomic_replace
 from .install_mcp import config_lock, update_codex_config
@@ -63,7 +65,7 @@ class _CodexPlan(dict):
 def _provision_codex(target: Path, plan: _CodexPlan) -> None:
     spec = _download()
     asset, name = spec["asset"], spec["name"]
-    target.parent.mkdir(parents=True, exist_ok=True)
+    make_directory(target.parent, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as stage:
         archive = Path(stage) / asset
         try:
@@ -433,7 +435,7 @@ def post_install(
             if codex_plan["action"] != "install_private"
             else f"Installed Codex CLI {CODEX} at {codex}."
         )
-    home.mkdir(parents=True, exist_ok=True)
+    make_directory(home, parents=True, exist_ok=True)
     from .documentation import refresh
 
     with config_lock(home):

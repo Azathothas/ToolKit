@@ -19,8 +19,10 @@ import time
 import tomllib
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .activity import preview
 from .agent_spec import DEFAULT_MODEL
 from .analytics import _ensure_private_dir
@@ -856,7 +858,7 @@ def submit(folder, args, home):
             if min(args.idle_seconds, args.command_seconds) < 1 or not 0 <= args.retries <= 10:
                 raise ValidationError("Use positive watchdog limits and 0 to 10 retries.")
             out = (args.out or Path.cwd()).resolve()
-            out.mkdir(parents=True, exist_ok=True)
+            make_directory(out, parents=True, exist_ok=True)
             row = dict(
                 name=folder.name,
                 account=str(home),

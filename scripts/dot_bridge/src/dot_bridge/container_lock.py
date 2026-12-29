@@ -19,8 +19,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from .errors import BridgeError, CloudEnvBusyError
 from .fileio import _ensure_private_dir, read_shared, retry_sharing_violation
 

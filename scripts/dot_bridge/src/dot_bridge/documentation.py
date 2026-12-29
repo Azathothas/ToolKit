@@ -4,6 +4,7 @@
 import hashlib
 from pathlib import Path
 
+from .profile_paths import creation_mode, make_directory
 from .capabilities import CAPABILITIES, INDEX
 from .distribution import resource
 from .errors import ValidationError
@@ -94,7 +95,7 @@ def reconcile(
         return path.read_bytes()
 
     def atomic(path, data, *, previous=...):
-        path.parent.mkdir(parents=True, exist_ok=True)
+        make_directory(path.parent, parents=True, exist_ok=True)
         staged = None
         try:
             with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
@@ -308,8 +309,11 @@ def reconcile(
         if not preview and not inspect_only:
             if remove and not state.exists() and not any((home / key).exists() for key in documents):
                 return reconcile(home, documents, legacy, old_hint, preview=True, remove=True)
-            state.mkdir(parents=True, exist_ok=True)
-            handle = stack.enter_context(lock.open("a+b"))
+            make_directory(state, parents=True, exist_ok=True)
+            fd = os.open(
+                lock, os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), creation_mode(lock, 0o666)
+            )
+            handle = stack.enter_context(os.fdopen(fd, "a+b"))
             if os.name == "posix":
                 import fcntl
 

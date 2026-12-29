@@ -15,8 +15,10 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .fileio import atomic_replace
 from .workspace_path import checked_path
 
@@ -149,7 +151,7 @@ def checkpoint(home: Path, root: Path, args: dict) -> Iterator[tuple[dict, Calla
     if run:
         identity = _identity(args, root, store)
         if not store.exists() and not store.is_symlink():
-            store.mkdir(mode=0o700, parents=True, exist_ok=True)
+            make_directory(store, mode=0o700, parents=True, exist_ok=True)
     if not run and not store.exists():
         raise ValueError("Unknown job")
     _directory(store, ".")

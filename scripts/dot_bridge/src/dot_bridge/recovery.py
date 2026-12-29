@@ -14,8 +14,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from . import dot_limits, gateway, install_mcp, sessions
 from .errors import BridgeError
 from .fileio import atomic_write_text, read_shared

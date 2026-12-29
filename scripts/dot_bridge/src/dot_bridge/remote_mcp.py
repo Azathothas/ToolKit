@@ -15,8 +15,8 @@ import tempfile
 from pathlib import Path
 
 import tomli_w
-from filelock import FileLock
 
+from .profile_locks import FileLock
 from .agent_spec import DEFAULT_MODEL, SKILL_PATH, skill_stamp
 from .analytics import _ensure_private_dir
 from .documentation import LEGACY, LEGACY_HINT, bundle, reconcile
@@ -706,7 +706,11 @@ def plan(
         )
     payload, bundle_hash, legacy, old_hint = documentation_payload()
     args = (remote, stage, port, config, skill_hash, stamp, payload, bundle_hash, legacy, old_hint)
-    program = f"""{inspect.getsource(reconcile)}
+    from .profile_paths import creation_mode, make_directory
+
+    program = f"""{inspect.getsource(creation_mode)}
+{inspect.getsource(make_directory)}
+{inspect.getsource(reconcile)}
 {inspect.getsource(_install_remote)}
 _install_remote({", ".join(map(repr, args))}, model={model!r}, effort={effort!r})
 """

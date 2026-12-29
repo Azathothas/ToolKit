@@ -3002,7 +3002,9 @@ def _doctor_report(args, pctx, cli_info, binary):
     issues.extend(desktop_issues)
     advisories.extend(desktop_advice)
 
-    from .doctor import source_discovery, unconfigured_gateway
+    from .doctor import profile_permissions, source_discovery, unconfigured_gateway
+
+    advisories.extend(profile_permissions(pctx.codex_home))
 
     try:
         stale = unconfigured_gateway(pctx)

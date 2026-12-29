@@ -15,8 +15,10 @@ import time
 from dataclasses import replace
 
 import httpx
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from . import __version__
 from .cloud_worker_env import (
     COMPUTE_CONFIG_NAME,
@@ -245,7 +247,7 @@ def update(
 def _update_one(asb, home, service, ident, name, row, timeout_s, not_in_use=False):
     spec = replace(build_spec(), name=name)
     pending = _snapshot_pending(home, name)
-    pending.parent.mkdir(parents=True, exist_ok=True)
+    make_directory(pending.parent, parents=True, exist_ok=True)
     with (
         publication_lock(pending.parent / "cloud-config.lock", LINE_WAIT_S, name),
         request_deadline(time.monotonic() + timeout_s),

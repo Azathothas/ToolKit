@@ -6,6 +6,7 @@ import math
 import time
 from pathlib import Path
 
+from .profile_paths import make_directory
 from .fileio import read_shared
 from .sessions import _atomic_write_json
 
@@ -25,7 +26,7 @@ def add_drift(root: Path, delta: dict[str, int]) -> None:
     """Merge category counts across room and worker processes under the same lock."""
     from .worker_plane import REGISTRY_SCHEMA_VERSION, WorkerRegistry
 
-    root.mkdir(parents=True, exist_ok=True)
+    make_directory(root, parents=True, exist_ok=True)
     with WorkerRegistry(root).lock.acquire(timeout=0.05, poll_interval=0.01):
         from . import __version__
 

@@ -11,8 +11,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .registry import process as bridge_env
 
 AT_ONCE = 8
@@ -59,7 +61,7 @@ def upload_slot(wait_s=WAIT_S):
         return
     until, lock = time.monotonic() + wait_s, None
     try:
-        folder().mkdir(mode=0o700, parents=True, exist_ok=True)
+        make_directory(folder(), mode=0o700, parents=True, exist_ok=True)
         while (lock := _take(at_once())) is None and time.monotonic() < until:
             time.sleep(random.uniform(0.05, 0.25))
     except OSError:

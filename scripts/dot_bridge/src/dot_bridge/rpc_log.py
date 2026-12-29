@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 
+from .profile_paths import make_directory
 from . import network
 from .diagnostic_state import log_path as log_path
 
@@ -61,7 +62,7 @@ class SharedRotatingHandler(logging.handlers.RotatingFileHandler):
     def __init__(self, path):
         import threading
 
-        from filelock import FileLock
+        from .profile_locks import FileLock
 
         super().__init__(path, maxBytes=5 << 20, backupCount=4, encoding="utf-8", delay=True)
         self.file_lock = FileLock(str(path) + ".lock")
@@ -73,7 +74,7 @@ class SharedRotatingHandler(logging.handlers.RotatingFileHandler):
             return
         self.writing.active = True
         try:
-            Path(self.baseFilename).parent.mkdir(parents=True, exist_ok=True)
+            make_directory(Path(self.baseFilename).parent, parents=True, exist_ok=True)
             with self.file_lock.acquire(timeout=2):
                 try:
                     super().emit(record)

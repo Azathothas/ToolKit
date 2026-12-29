@@ -18,9 +18,11 @@ import tempfile
 import time
 import zlib
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 from httpx import TimeoutException, TransportError
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .owner_only import shared
 from .guest_kit import save_collect, save_rules
 from .save_restore import by_folder, prepare_restore, sync_directory
@@ -685,7 +687,7 @@ def save(
     try:
         worker = resolve_handle(manager, lease)
         dest = Path(directory or manager.home / ".dot_bridge" / "saves" / worker).expanduser().absolute()
-        dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+        make_directory(dest, mode=0o700, parents=True, exist_ok=True)
         require(not dest.is_symlink(), "Choose a private save directory.")
         progress.dest = dest
         say("Waiting for the save directory and lease.")
@@ -705,7 +707,7 @@ def save(
             elif not identity_dir.is_dir():
                 require(all(p.name == ".save.lock" for p in dest.iterdir()), "Choose an empty save directory.")
                 require(restrict_to_owner(dest), "Cannot protect save directory.")
-                identity_dir.mkdir(mode=0o700)
+                make_directory(identity_dir, mode=0o700)
             private_history = dest / ".includes-credentials"
             require(
                 credentials or not (private_history.exists() or marker.exists()),
@@ -725,7 +727,7 @@ def save(
             check_machine(manager, worker, row)
             done("lease check")
             objects = dest / "objects"
-            objects.mkdir(mode=0o700, exist_ok=True)
+            make_directory(objects, mode=0o700, exist_ok=True)
             require(not objects.is_symlink(), "Invalid object directory.")
             token = secrets.token_hex(16)
             remote = "/tmp/dot-bridge-save-" + token

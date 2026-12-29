@@ -48,8 +48,10 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .distribution import resource
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, PolicyRefusal, ValidationError, redact_text
 from .fileio import JOURNAL_ATTEMPTS, atomic_write_text, read_shared, retry_sharing_violation
@@ -1343,7 +1345,7 @@ def read_selection(home: Path) -> str | None:
 def write_selection(home: Path, value: str | None) -> Path:
     """Persist the choice (None clears it). Atomic: a temp file in the same directory, then rename."""
     path = _selection_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_directory(path.parent, parents=True, exist_ok=True)
     if value is None:
         path.unlink(missing_ok=True)
         return path
@@ -1792,7 +1794,7 @@ def readiness_history(asb, home, observations=None):
     if observations is None and not path.exists():
         return {}
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        make_directory(path.parent, parents=True, exist_ok=True)
         with FileLock(str(path) + ".lock", timeout=5):
             return _readiness_history(asb, home, observations)
     except (Timeout, OSError):
@@ -1877,7 +1879,7 @@ def _create_here(service: ConfigService, home: Path, spec: ConfigSpec) -> dict[s
     cfg = service.create(spec)
     try:
         record = made_here(service.asb, home, str(cfg["id"]))
-        record.parent.mkdir(parents=True, exist_ok=True)
+        make_directory(record.parent, parents=True, exist_ok=True)
         record.touch()
     except (BridgeError, OSError):
         pass  # It then counts as made elsewhere, and nothing here changes it.
@@ -1899,7 +1901,7 @@ def ensure_config(
     service = ConfigService(asb)
     name = OFFLINE_CONFIG_NAME if offline else CONFIG_NAME
     pending = _snapshot_pending(home)
-    pending.parent.mkdir(parents=True, exist_ok=True)
+    make_directory(pending.parent, parents=True, exist_ok=True)
     try:
         with (
             _setup_lock(pending.parent / "cloud-config.lock", line_s or timeout_s, image=wait and not offline),
@@ -2810,7 +2812,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
     if not wait:
         raise ValidationError("Creating the compute configuration requires waiting for its publication.")
     pending = _snapshot_pending(home, spec.name)
-    pending.parent.mkdir(parents=True, exist_ok=True)
+    make_directory(pending.parent, parents=True, exist_ok=True)
     with (
         publication_lock(_publication_lock_path(home, spec.name), LINE_WAIT_S, spec.name),
         _build_limit(home, spec.name, timeout_s),
@@ -3183,7 +3185,7 @@ def _cloudenv_command(
     if verb in ("update", "build"):
         pending = _snapshot_pending(home)
         try:
-            pending.parent.mkdir(parents=True, exist_ok=True)
+            make_directory(pending.parent, parents=True, exist_ok=True)
             if verb == "build" and not wait:
                 raise ValidationError("Build requires waiting. Run dot_bridge configuration build without --no-wait.")
             with (

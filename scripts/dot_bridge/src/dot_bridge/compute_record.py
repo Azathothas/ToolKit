@@ -21,8 +21,9 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from .fileio import read_shared
 
 # A change of one of these means another lease, another allocation or another certified listener. An operation that

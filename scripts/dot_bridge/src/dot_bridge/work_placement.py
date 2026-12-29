@@ -4,8 +4,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
-from filelock import FileLock
 
+from .profile_locks import FileLock
 from . import compute_job, compute_machine, machine_rules, machines
 from .compute_draft import other_build
 from .compute_fleet_mark import spare

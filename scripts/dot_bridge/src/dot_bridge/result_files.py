@@ -449,7 +449,9 @@ def pinned_parent(root: Path, directories: list[str], root_info: os.stat_result,
                 if windows:
                     path.mkdir()
                 else:
-                    os.mkdir(path.name, dir_fd=fd)
+                    from .profile_paths import creation_mode
+
+                    os.mkdir(path.name, creation_mode(path, 0o777, directory=True), dir_fd=fd)
                 expected = path.lstat()
             if _is_link(expected):
                 raise ResultFileError("Links are refused in directory components.")

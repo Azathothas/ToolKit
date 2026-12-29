@@ -139,3 +139,42 @@ def readiness(home: Path, *, catalog_age: int | None, dot_limited: bool, codex_c
         "dot_limited": dot_limited,
         "codex_credits": "enabled" if codex_credits else "disabled",
     }
+
+
+def profile_permissions(home):
+    """Report legacy profile modes without following links or opening lock files."""
+    import os
+    import shlex
+    import stat
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return []
+    root = home / ".dot_bridge"
+    issues = []
+
+    def inspect(path, wanted):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            issues.append(f"Could not inspect {path}: {exc.strerror}")
+            return
+        if not (stat.S_ISDIR(info.st_mode) if wanted == 0o700 else stat.S_ISREG(info.st_mode)):
+            return
+        actual = stat.S_IMODE(info.st_mode)
+        if actual != wanted:
+            fix = shlex.join(["chmod", format(wanted, "o"), "--", str(path)])
+            issues.append(f"{path} has mode {actual:04o}. Run {fix}")
+
+    if root.is_symlink():
+        return []
+    inspect(root, 0o700)
+    for folder, directories, files in os.walk(root):
+        for name in directories:
+            inspect(Path(folder) / name, 0o700)
+        for name in files:
+            if name.endswith((".lock", ".mutex", ".owner", ".ticket")) or name == "compute-spare.start":
+                inspect(Path(folder) / name, 0o600)
+    return sorted(issues)

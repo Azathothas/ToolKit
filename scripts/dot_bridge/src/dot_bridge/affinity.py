@@ -18,6 +18,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from .profile_paths import make_directory
 from . import replay
 from .errors import BridgeError
 
@@ -247,7 +248,7 @@ class Affinity:
         # BEGIN IMMEDIATE admits one writer. Queue local threads before they
         # open competing connections, leaving SQLite to coordinate processes.
         self._writer = threading.Lock()
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        make_directory(root, mode=0o700, parents=True, exist_ok=True)
         if root.resolve() != root or self.path.resolve() != self.path:
             raise PoolError()
         with self.transaction() as db:

@@ -17,8 +17,10 @@ from dataclasses import replace
 from itertools import pairwise
 from types import SimpleNamespace
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .cloud_worker_env import (
     COMPUTE_CONFIG_NAME,
     COMPUTE_IMAGE_MINUTES,
@@ -269,7 +271,7 @@ def claim(manager, count, reservations):
     Each is reserved in `reservations`, and its intent is on disk, so that an interrupted addition is found and
     finished. Only this choice is made one after the other. The images are made side by side."""
     folder = manager.home / ".dot_bridge" / "env"
-    folder.mkdir(parents=True, exist_ok=True)
+    make_directory(folder, parents=True, exist_ok=True)
     try:
         alone = take(folder / "compute-configuration.lock", ADD_WAIT_S, quiet_s=2)
     except Timeout as exc:  # Only of this lock. The image and the start have locks of their own.

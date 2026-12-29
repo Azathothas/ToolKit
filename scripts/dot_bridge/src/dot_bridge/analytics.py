@@ -27,8 +27,9 @@ from contextvars import ContextVar, copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from . import __version__, network
 from .agent_spec import ERROR_CODES
 from .credits import workspace_credits, workspace_exhausted, workspace_text

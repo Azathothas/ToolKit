@@ -11,8 +11,10 @@ import os
 import subprocess
 import sys
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .fileio import read_shared_bytes
 from . import autostart
 from . import user_scheduler as scheduler
@@ -38,7 +40,7 @@ def mark(home):
 def lock(home):
     """One change of the registration at a time. The lease map is read again under it, so a new lease and the end of
     the last one cannot cross."""
-    folder(home).mkdir(parents=True, exist_ok=True)
+    make_directory(folder(home), parents=True, exist_ok=True)
     return FileLock(str(folder(home) / "autostart.lock"), timeout=LOCK_WAIT_S)
 
 

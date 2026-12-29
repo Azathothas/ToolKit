@@ -28,8 +28,9 @@ import time
 from contextlib import nullcontext, suppress
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from . import (
     compute_ask,
     compute_keys,

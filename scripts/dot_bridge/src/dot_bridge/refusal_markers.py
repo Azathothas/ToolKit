@@ -5,8 +5,8 @@ import logging
 import re
 import time
 
-from filelock import FileLock
 
+from .profile_locks import FileLock
 from .errors import BridgeError, PolicyRefusal
 from .fileio import _ensure_private_dir, atomic_write_bytes
 

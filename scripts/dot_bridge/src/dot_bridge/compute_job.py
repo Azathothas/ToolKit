@@ -16,8 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 
-from filelock import FileLock
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from . import compute_calls
 from .compute_errors import printable
 from .errors import BridgeError, ValidationError
@@ -225,7 +226,7 @@ def _write_over(path, data):
 
 def note_seen(home, job_id, offset, *, invalid_offset=None, wait_s=1):
     directory = home / ".dot_bridge"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    make_directory(directory, mode=0o700, parents=True, exist_ok=True)
     with FileLock(directory / "job-cursors.lock", timeout=wait_s):
         path, found = _cursors(home)
         found = found or {}

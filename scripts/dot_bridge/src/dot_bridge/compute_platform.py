@@ -29,6 +29,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from filelock import Timeout
 from websockets.exceptions import ConnectionClosedError
 
+from .profile_paths import make_directory
 from . import compute_keys, compute_transport
 from .auth import EXPIRY_SKEW_SECONDS
 from .compute_draft import local, require, state
@@ -135,7 +136,7 @@ def program_argv(home):
     """The first client program of this PC that is new enough, or None. One that was asked before is not asked again."""
     try:
         found = codex_candidates(reject_batch_shims=True)
-        tunnel_folder(home).mkdir(parents=True, exist_ok=True)
+        make_directory(tunnel_folder(home), parents=True, exist_ok=True)
     except (AuthError, OSError):
         return None  # The program that the user selected is not there, or its folder cannot be made.
     known = tunnel_folder(home) / "program.json"

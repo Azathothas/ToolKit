@@ -13,8 +13,10 @@ from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from . import compute_keys
 from .errors import BridgeError
 from .fileio import atomic_write_bytes, restrict_to_owner
@@ -56,7 +58,7 @@ def day(seconds):
 def opened(folder):
     """One writer at a time, also from several profiles."""
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        make_directory(folder, parents=True, exist_ok=True)
         lock = FileLock(str(folder / ".lock"), timeout=30)
         with lock:
             yield

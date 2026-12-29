@@ -12,8 +12,10 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .compute_errors import InventoryReadError, Outcome, classify_failure
 from .compute_record import holder, waiting
 from .errors import CloudEnvBusyError
@@ -155,7 +157,7 @@ class _Place:
             return len(ahead) + 1
 
     def register(self):
-        self.line.mkdir(parents=True, exist_ok=True)
+        make_directory(self.line, parents=True, exist_ok=True)
         return FileLock(str(self.line / "register.lock")).acquire(poll_interval=0.01)
 
     def leave(self):

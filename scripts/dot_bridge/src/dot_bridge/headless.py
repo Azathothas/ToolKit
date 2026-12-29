@@ -19,8 +19,9 @@ from threading import Event, Thread
 from time import monotonic, sleep
 from uuid import UUID, uuid4
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from .auth import AuthManager
 from .backend import DotsBackendClient
 from .errors import AuthError, BridgeError, ValidationError

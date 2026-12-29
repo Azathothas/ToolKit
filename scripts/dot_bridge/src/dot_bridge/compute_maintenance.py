@@ -17,8 +17,9 @@ import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from . import compute_record
 from .auth import AuthManager
 from .compute_record import HandedOver, clock_text, describe, holder, leaving, noted

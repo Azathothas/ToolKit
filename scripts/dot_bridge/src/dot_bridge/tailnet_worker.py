@@ -46,8 +46,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from .analytics import _ensure_private_dir
 from .cloud_env import EnvService
 from .errors import BridgeError, ValidationError, redact_text

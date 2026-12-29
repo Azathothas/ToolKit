@@ -12,8 +12,10 @@ from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timezone
 from time import monotonic
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .errors import BridgeError, ValidationError
 
 log = logging.getLogger("dot_bridge.gateway_share")
@@ -98,7 +100,7 @@ class Shares:
         """False when this home has no limits and cannot store any. A turn needs no limit file."""
         if not self.path.exists():
             try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
+                make_directory(self.path.parent, parents=True, exist_ok=True)
                 self.path.touch(mode=0o600)
             except OSError:
                 return False
@@ -112,7 +114,7 @@ class Shares:
                 "Another request on this gateway holds the conversation share lock. Retry after it finishes."
             )
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            make_directory(self.path.parent, parents=True, exist_ok=True)
             with closing(sqlite3.connect(self.path, timeout=LOCK_S)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute(
@@ -153,7 +155,7 @@ class Shares:
         """The name of this process in the table. Its file stays locked until the process ends, in any way."""
         with self._guard:
             if self._lease is None:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
+                make_directory(self.path.parent, parents=True, exist_ok=True)
                 name = "gateway-run-" + secrets.token_hex(8)
                 lease = FileLock(str(self.path.parent / (name + ".lock")), thread_local=False)
                 try:

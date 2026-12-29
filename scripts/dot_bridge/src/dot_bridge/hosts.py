@@ -10,8 +10,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from filelock import FileLock
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .fileio import SettingsFile, read_shared, read_shared_bytes
 from .agent_spec import SKILL_PATH as SKILL
 from .distribution import CHECKOUT
@@ -521,7 +522,7 @@ def install_claude(
 
     if dry_run:
         return others(update())
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_directory(path.parent, parents=True, exist_ok=True)
     with FileLock(str(path) + ".bridge.lock", timeout=10), settings.writer():
         result = others(update())
         if target == "claude-code" and scope == "user" and not existing_only:

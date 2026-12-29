@@ -376,7 +376,7 @@ def _repair_claude(root, home, config, shared, launcher, apply, force, unattende
 
 
 def _legacy_entry(config, home, launcher, preview):
-    from filelock import FileLock
+    from .profile_locks import FileLock
 
     from dot_bridge.fileio import atomic_write_text
     from dot_bridge.hosts import _backup_file, _config

@@ -11,8 +11,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import psutil
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from .errors import redact_text
 from .fileio import _ensure_private_dir, access_lines, append_access, atomic_write_text
 

@@ -11,8 +11,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from .fileio import read_shared_bytes
 from .artifacts import MAX_FILES, MAX_STORE_BYTES, TTL_SECONDS
 from .errors import BridgeError

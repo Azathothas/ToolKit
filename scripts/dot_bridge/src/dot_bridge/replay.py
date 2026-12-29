@@ -20,8 +20,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 import httpx
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from .errors import BridgeError, PolicyRefusal
 from .fileio import atomic_write_text, read_shared
 

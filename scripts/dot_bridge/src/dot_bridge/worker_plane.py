@@ -37,9 +37,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 from websockets.exceptions import WebSocketException
 
+from .profile_locks import FileLock
 from . import dot_limits, network
 from .analytics import _ensure_private_dir, estimate_tokens
 from .artifacts import FileScope

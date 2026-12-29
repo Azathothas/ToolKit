@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .profile_paths import make_directory
 from . import wire
 from .asb import RPC_METHODS, TURN_STATUSES, AsbInvalidArgumentError, turn_status_class
 from .backend import BACKEND_PATHS, ROOM_PATHS
@@ -618,7 +619,7 @@ def _judge_values(response: Any, error: BridgeError | None, entry: Any) -> tuple
 
 def _private_dir(home: Path) -> Path:
     folder = home / ".dot_bridge"
-    folder.mkdir(parents=True, exist_ok=True)
+    make_directory(folder, parents=True, exist_ok=True)
     return folder
 
 

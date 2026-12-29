@@ -7,6 +7,7 @@ The lease timer goes on: it renews, checks and copies as before."""
 import threading
 import time
 
+from .profile_paths import make_directory
 from .errors import BridgeError
 from .fileio import atomic_write_text
 
@@ -30,7 +31,7 @@ def refuse(home):
 def command(home, action):
     path = mark(home)
     if action == "off":
-        path.parent.mkdir(parents=True, exist_ok=True)
+        make_directory(path.parent, parents=True, exist_ok=True)
         if not path.exists():
             atomic_write_text(path, str(time.time()))
     elif action == "on":

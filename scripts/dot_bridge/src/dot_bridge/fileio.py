@@ -26,6 +26,8 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import TypeVar
 
+from .profile_paths import creation_mode, make_directory
+
 log = logging.getLogger("dot_bridge.fileio")
 
 # About 3 s. State files are written under locks such as team.lock, where other sessions wait at most 5 s.
@@ -286,7 +288,8 @@ def _access_archive(path: Path) -> Path | None:
 
 
 def append_access(path: Path, data: bytes) -> None:
-    from filelock import FileLock, Timeout
+    from filelock import Timeout
+    from .profile_locks import FileLock
 
     archive = _access_archive(path)
     if archive:
@@ -370,7 +373,7 @@ def atomic_write_bytes(
     that restriction before writing any bytes and aborts on failure. `mode` is a POSIX mode for
     the temp file, so an executable shim is never visible without its x bit.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_directory(path.parent, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     restricted: bool | None = None
@@ -417,6 +420,8 @@ def restrict_to_owner(path: Path) -> bool:
     not support it (FAT, some network shares); the caller reports that, never ignores it.
     """
     directory = path.is_dir()
+    if directory and creation_mode(path, None, directory=True) is not None:
+        return (path.stat().st_mode & 0o777) == 0o700
     if os.name != "nt":
         try:
             os.chmod(path, 0o700 if directory else 0o600)
@@ -454,7 +459,9 @@ def _chmod_private(path: Path) -> None:
 
 def _ensure_private_dir(path: Path) -> None:
     """Create `path` and make it owner-only once per process; files created in it inherit that on Windows."""
-    path.mkdir(parents=True, exist_ok=True)
+    make_directory(path, parents=True, exist_ok=True)
+    if creation_mode(path, None, directory=True) is not None:
+        return
     key = str(path.resolve())
     with _private_lock:
         if key in _private_dirs:

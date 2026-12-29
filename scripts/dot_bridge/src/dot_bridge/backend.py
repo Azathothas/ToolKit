@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from .profile_paths import make_directory
 from . import faults, upstream, wire
 from .auth import AccountPin, AuthManager, error_code, recover_unauthorized
 from .credits import workspace_exhausted
@@ -1445,7 +1446,7 @@ class DotsBackendClient:
         file_q = urllib.parse.quote(file_id, safe="")
         url = f"{self.base_url}/messaging/rooms/{room_q}/files/{file_q}"
 
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        make_directory(dest.parent, parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
         os.close(fd)
         tmp_path = Path(tmp_name)

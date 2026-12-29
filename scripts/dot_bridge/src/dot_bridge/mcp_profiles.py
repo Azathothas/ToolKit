@@ -13,8 +13,9 @@ from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
 from . import agent_spec, dot_limits, lock_holder, machine_workers
 from .agents import ACTIVE, MEMBER_DONE, AgentTeam, AdmissionLimit, batch_name, wait_delivery
 from .auth import load_auth_file, revoked_sign_in

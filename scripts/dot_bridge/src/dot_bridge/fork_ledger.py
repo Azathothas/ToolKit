@@ -17,8 +17,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock
 
+from .profile_locks import FileLock
 from .fileio import read_shared
 from .sessions import _atomic_write_json
 

@@ -385,7 +385,7 @@ def inspect_providers(home, directories, all_profiles):
 def setup(home, args):
     from contextlib import nullcontext
 
-    from filelock import FileLock
+    from .profile_locks import FileLock
 
     path = settings_path(args.claude_config_dir, args.scope)
     if args.signed_in or args.port is not None or args.no_max_models:

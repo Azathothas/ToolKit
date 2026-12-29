@@ -607,7 +607,7 @@ def foreground_pool(base, members, principal):
     """Save the standalone grant so a restart and replay status find the same routes."""
     from hashlib import sha256
 
-    from filelock import FileLock
+    from .profile_locks import FileLock
     from .analytics import _ensure_private_dir
     from .fileio import atomic_write_text
 
@@ -640,7 +640,7 @@ def foreground_pool(base, members, principal):
 
 
 def create_pool(base: ProfileContext, name: str, members: list[str], *, same_workspace: bool, share_history: bool):
-    from filelock import FileLock
+    from .profile_locks import FileLock
 
     from .analytics import _ensure_private_dir
     from .fileio import atomic_write_text
@@ -692,7 +692,7 @@ def list_pools(base):
 
 def remove_pool(base, name):
     """Remove only the named local pool definition."""
-    from filelock import FileLock
+    from .profile_locks import FileLock
 
     from .fileio import atomic_write_text
     from .gateway import _saved_settings

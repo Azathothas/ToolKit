@@ -25,8 +25,10 @@ from copy import copy
 from pathlib import Path
 from uuid import uuid4
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from . import compute_fleet_look as look
 from .compute_errors import Outcome, printable
 from .compute_fleet_mark import USED, unmark
@@ -67,7 +69,7 @@ class Fleet:
     @classmethod
     def new(cls, home, prefix, data):
         fleet = cls(home, f"{prefix[:40]}-{uuid4().hex}", data)
-        fleet.path.parent.mkdir(parents=True, exist_ok=True)
+        make_directory(fleet.path.parent, parents=True, exist_ok=True)
         lists = []
         for path in fleet.path.parent.glob("*.json"):
             with suppress(OSError):

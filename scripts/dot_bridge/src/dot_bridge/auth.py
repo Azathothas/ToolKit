@@ -31,9 +31,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
+from .profile_locks import FileLock
 from . import __version__
 from .diagnostic_state import (
     OPEN_RENEWAL_NAME,

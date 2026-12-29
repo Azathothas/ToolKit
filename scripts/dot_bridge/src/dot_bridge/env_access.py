@@ -37,8 +37,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .cloud_env import PHASE_STOPPED, EnvService, computer_environment, managed_cwd
 from .compute_record import LeaseFileLock, LeaseRow, WorkLock, clock_text, holder, quiet_deadline, reconcile
 from .compute_repeat import momentary, steady
@@ -958,7 +960,7 @@ def _write_local(dest: Path, data: bytes, *, force: bool) -> None:
     """Write `data` to a fresh, uniquely named sibling (O_EXCL: an existing file or symlink there is never
     opened), then publish it. Without `force` the publish is a hard link, which fails if the destination
     appeared meanwhile; with it, an atomic replace."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    make_directory(dest.parent, parents=True, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     for _ in range(16):
         tmp = dest.with_name(f".{dest.name}.{secrets.token_hex(6)}{PARTIAL_SUFFIX}")
@@ -3146,7 +3148,7 @@ class Environments:
             from .sessions import _atomic_write_json
 
             directory = self.path.parent / "released"
-            directory.mkdir(exist_ok=True)
+            make_directory(directory, exist_ok=True)
             _atomic_write_json(
                 directory / worker,
                 {

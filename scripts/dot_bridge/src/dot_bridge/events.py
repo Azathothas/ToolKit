@@ -17,8 +17,9 @@ from functools import lru_cache
 from ipaddress import ip_address
 from pathlib import Path
 
-from filelock import FileLock
 
+from .profile_locks import FileLock
+from .profile_paths import make_directory
 from .errors import BridgeError, ValidationError, redact_text
 from .fileio import atomic_replace, retry_sharing_violation
 
@@ -151,7 +152,7 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
     path = journal(home)
     previous = path.with_suffix(".1")
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        make_directory(path.parent, mode=0o700, parents=True, exist_ok=True)
         with FileLock(str(path) + ".lock", timeout=5):
             if once is not None or since is not None:
                 # Sign-in warnings can come from several processes reading the same credential.
