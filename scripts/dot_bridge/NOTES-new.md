@@ -50,7 +50,7 @@ Preview with `dot_bridge update --dry-run`. Inspect `serve_gateways` in `dot_bri
 
 Before you first restart a 0.2.0 gateway, let open tool calls finish. It cannot record a timeout already on its way.
 
-Update every gateway before relying on `gateway share` limits. Older listeners ignore them. On Windows, use the 0.2.1 installer for non-ASCII paths. On `publication_deferred`, close the listed programs and retry. Before a forced uv reinstall, stop clients, gateways and lease timers. Then run `dot_bridge post-install` and check each timer.
+Update every gateway before relying on `gateway share` limits. Older listeners ignore them. On Windows, use the 0.2.1 installer for non-ASCII paths. On `publication_deferred`, close the listed programs and retry. Before you install over an old version with `install.sh` or a forced uv reinstall, stop clients, gateways and lease timers. Then run `dot_bridge post-install` and check each timer.
 
 Roll back with `dot_bridge update --to dot-bridge-v0.2.0`. Restart gateways and check `dot_bridge version --json`. On `older_release`, add `--allow-older-release` to gateway startup only for deliberate rollback. Version 0.2.0 lacks job commands and the gateway version check.
 
