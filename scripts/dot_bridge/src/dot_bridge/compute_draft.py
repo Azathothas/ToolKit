@@ -423,6 +423,15 @@ def retire_ended(manager, worker, row):
     from .compute_session import alias_of
     from .events import publish
 
+    member = row["compute"]
+    if member.get("replacement_access") and member.get("replacement_retire"):
+        # The service confirmed the end. The relay process cannot survive it.
+        # Ordinary release erases the local pair along with this handle's keys.
+        member.pop("replacement_access")
+        if "replacement_door" in member:
+            member["replacement_door"].update(withdrawn=True, ended=True)
+        if member.get("schema") == REPLACEMENT_SOURCE:
+            member["schema"] = SCHEMA
     row["state"] = "cleanup_pending"
     manager._store(worker, row)
     publish(manager.home, "lease.ended", alias_of(row["compute"]) or worker)

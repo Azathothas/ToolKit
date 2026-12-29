@@ -3214,7 +3214,7 @@ class Environments:
         member = (row or {}).get("compute") or {}
         # A draft that the service still shows after its end, and until when a machine can run that nobody finds.
         left = {key: member[key] for key in ("draft_listed", "unseen_until") if member.get(key)}
-        if receipt := member.get("replacement_retire"):
+        if receipt := member.get("replacement_retire") or (member.get("replacement_old") or {}).get("id"):
             left["replacement_retire"] = receipt
         if member.get("replacement_id") and member.get("fleet") == member["replacement_id"]:
             left["replacement_id"] = member["replacement_id"]

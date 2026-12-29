@@ -343,3 +343,34 @@ def test_preview_prices_sequential_batches_and_warns_about_end_old(monkeypatch):
         assert phrase in text
     report, _ = swap.preview(manager, [dict(sources[0], end_old=True)])
     assert "a file that is saved in the last seconds can be lost" in swap.display(report).lower()
+
+
+def test_confirmed_natural_end_does_not_wait_for_an_absent_peer(previous, monkeypatch):
+    from dot_bridge import compute_draft
+
+    s = previous()
+    m = s.manager
+    row = m.record(HANDLE)
+    row["compute"].update(replacement_access="dev", replacement_door=dict(others=["away"], expires=s.grant + 600))
+    m._store(HANDLE, row)
+    with pytest.raises(life.BridgeError, match="handover"):
+        compute_draft.stop(m, HANDLE, m.record(HANDLE))
+    compute_draft.retire_ended(m, HANDLE, m.record(HANDLE))
+    ended = m.record(HANDLE)
+    assert ended["compute"]["replacement_door"]["withdrawn"]
+    assert "replacement_access" not in ended["compute"]
+    reached = []
+    monkeypatch.setattr(compute_draft, "_stop", lambda *args: reached.append(True))
+    compute_draft.stop(m, HANDLE, ended)
+    assert reached == [True]
+
+
+def test_withdraw_after_expiry_requires_matching_receipt(monkeypatch):
+    manager = SimpleNamespace(
+        record=lambda h: None, released_status=lambda h: dict(status="released", replacement_retire="other")
+    )
+    item = receipt()
+    with pytest.raises(life.BridgeError):
+        end.withdraw(manager, item)
+    manager.released_status = lambda h: dict(status="released", replacement_retire=item["id"])
+    end.withdraw(manager, item)

@@ -277,7 +277,8 @@ def confirm_group(manager, item, *, publish=False):
     notes = {(place, h): r.get("compute", {}).get("group") or {} for place, h, r in rows}
     own = crew.get(note.get("replacement_label") or item.get("alias") or item["winner"]) or {}
     wanted = compute_group.digest(crew)
-    door = ((manager.record(item["handle"]) or {}).get("compute") or {}).get("replacement_door", {})
+    source = manager.record(item["handle"])
+    door = ((source or {}).get("compute") or {}).get("replacement_door", {})
     if any(door.get(k) and door[k] == note.get(k) for k in ("client", "host", "pair")):
         refuse(
             "replacement_unverified",
@@ -297,6 +298,8 @@ def confirm_group(manager, item, *, publish=False):
         and not note.get("failed")
         and (
             expired
+            or source is None
+            and released(manager, item)
             or set(door.get("others", [])) <= set(crew)
             and all(
                 (n := notes.get((one["place"], one["worker"]), {})).get("told") == wanted
@@ -313,9 +316,16 @@ def confirm_group(manager, item, *, publish=False):
         )
 
 
+def released(manager, item):
+    receipt = manager.released_status(item["handle"]) or {}
+    return receipt.get("replacement_retire") == item["id"] and receipt.get("status") == "released"
+
+
 def withdraw(manager, item):
     old = item["handle"]
     row = manager.record(old)
+    if row is None and released(manager, item):
+        return
     member = identity(row, old, item["disk"])
     if member.get("replacement_retire") != item["id"] or member.get("group"):
         refuse("conflict", "The source membership changed. Inspect its group before resuming.")
@@ -402,8 +412,7 @@ def finish_target(manager, item):
     if manager.record(item["handle"]) is not None:
         refuse("cleanup_pending", "The source still has a lease record. Resume the replacement to confirm retirement.")
 
-    receipt = manager.released_status(item["handle"])
-    if not receipt or receipt.get("replacement_retire") != item["id"] or receipt.get("status") != "released":
+    if not released(manager, item):
         refuse(
             "cleanup_pending",
             "The source record is gone but this replacement has no confirmed release receipt. Inspect both lease handles with dot_bridge compute list.",

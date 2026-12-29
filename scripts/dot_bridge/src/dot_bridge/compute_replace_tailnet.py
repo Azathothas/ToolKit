@@ -186,6 +186,12 @@ os.execv(cli, [cli, "set", "--hostname=" + after])
 def move(manager, item, *, park):
     if not (old := item.get("tailnet")):
         return
+    from .compute_replace_end import released
+
+    if manager.record(item["handle"]) is None and released(manager, item):
+        if not park:
+            rename(manager, item, source=False, ended=True)
+        return
     if park:
         return rename(manager, item, source=True)
     # A previous failed claim may have restored the public label, even if
@@ -209,7 +215,7 @@ class NameTaken(AccessPending):
     pass
 
 
-def rename(manager, item, *, source, restore=False):
+def rename(manager, item, *, source, restore=False, ended=False):
     old, new = item["tailnet"], item["candidate_node"]
     handle = item["handle"] if source else candidate(item)
     row = manager.record(handle) or {}
@@ -224,7 +230,7 @@ def rename(manager, item, *, source, restore=False):
     if binding(member)["device"] != node["device"]:
         pending("The selected guest device changed.")
     service = guest.workers(manager, member)
-    if not source:
+    if not source and not ended:
         confirm(service, old, old["parked"])
     current, devices = observed(service, node)
     fqdn = target + "." + node["suffix"]
