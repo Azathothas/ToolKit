@@ -178,3 +178,18 @@ def test_error_hides_url_login_and_preserves_the_destination(login):
 
     message = str(BridgeError(f"Failed to reach https://{login}@localhost/repository"))
     assert message == "Failed to reach https://<redacted>@localhost/repository"
+
+@pytest.mark.parametrize(
+    "address,shown",
+    [
+        ("ssh://builder@host.test:2222/work", "ssh://builder@host.test:2222/work"),
+        ("git+ssh://git@host.test/repository", "git+ssh://git@host.test/repository"),
+        ("ssh://builder:sample-login-marker@host.test/work", "ssh://<redacted>@host.test/work"),
+        ("ssh://builder@sample-login-marker@host.test/work", "ssh://<redacted>@host.test/work"),
+        ("https://builder@host.test/work", "https://<redacted>@host.test/work"),
+    ],
+)
+def test_a_name_for_ssh_stays_and_every_other_login_goes(address, shown):
+    from dot_bridge.errors import BridgeError
+
+    assert str(BridgeError(f"Repeat with {address} please")) == f"Repeat with {shown} please"

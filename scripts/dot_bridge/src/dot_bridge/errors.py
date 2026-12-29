@@ -309,8 +309,14 @@ _BEARER_PROSE = (
 )
 _URL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # A login can be a token alone or a user/password pair of any length. Stop at
-    # the end of the authority so an @ in the path or query leaves the host intact.
-    (re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{1,15}://)[^/\s?#<>]+@"), r"\1<redacted>@"),
+    # the end of the authority so an @ in the path or query leaves the host intact. An SSH user
+    # name alone is no secret, and a command to repeat needs it.
+    (
+        re.compile(
+            r"(?i)(\b(?!(?:git\+)?ssh://[^/\s:@]+@[^/\s@]*(?:[/\s]|$))[a-z][a-z0-9+.-]{1,15}://)[^/\s?#<>]+@"
+        ),
+        r"\1<redacted>@",
+    ),
     (re.compile(r"(?i)([?&](?:" + _URL_SECRET_PARAMS + r")=)(?!<redacted)[^&\s#\"'<>]+"), r"\1<redacted>"),
 )
 _TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
