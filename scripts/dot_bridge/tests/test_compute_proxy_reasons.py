@@ -26,7 +26,7 @@ WHERE = {
     "cloud_worker_env.py": "guest_manifest",
     "compute_admission.py": "_authorize authorize lease_busy replaced_error live_proof commit_read apply enough_time "
     "current_observation for_session",
-    "compute_draft.py": "context check_row local check_dispatch identities check_binding field proof "
+    "compute_draft.py": "context compute_receipt check_row local check_dispatch identities check_binding field proof "
     "environment_status start_publication lease_manifest",
     "compute_guest.py": "execute control seen direct",
     "compute_keys.py": "directory read_pins fingerprint",
@@ -120,7 +120,7 @@ NEEDS_SOMEBODY = {
         Conflicting compute account.
         Compute lease principal, generation or reservation changed.
         Compute reservation changed.
-        Invalid compute lease.
+        This environment has no compute receipt. Run dot_bridge compute list to see its management command.
         Invalid compute create request.
         Incomplete or threaded compute create response.
         Create response differs from lease identities.

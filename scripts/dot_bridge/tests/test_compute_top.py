@@ -668,3 +668,17 @@ def test_machine_warning_command_selects_the_affected_lease(reason):
         assert args.compute_action == "up" and args.resume == "dev"
     else:
         assert args.compute_action == "checkpoint" and args.handle == "dev"
+
+
+def test_assignment_keeps_a_foreign_fleet_member(lease):  # noqa: F811
+    from dot_bridge import compute_top
+    from dot_bridge.errors import ValidationError
+
+    row = lease.m.record(HANDLE)
+    row["compute"]["context"]["profile"] = str(lease.m.home / "other")
+    row["compute"]["fleet"] = "standby"
+    lease.m._store(HANDLE, row)
+    before = lease.m.path.read_bytes()
+    with pytest.raises(ValidationError):
+        compute_top.assign(lease.m.home, HANDLE, "batch")
+    assert lease.m.path.read_bytes() == before

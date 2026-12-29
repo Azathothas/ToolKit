@@ -324,6 +324,7 @@ def control(manager, worker, row, action, *options, **environment):
 
 
 def command(manager, args):
+    from .compute_draft import compute_receipt
     from .compute_lifecycle import warn_during_command
     from .compute_session import require_same_disk, resolve_handle
 
@@ -332,7 +333,7 @@ def command(manager, args):
     with warn_during_command(manager, worker), work:
         row = manager.record(worker)
         require(row and row.get("state") == "running", "Compute lease is unavailable.")
-        member = row["compute"]
+        member = compute_receipt(row)
         require_compute_config((member.get("publication") or {}).get("name"))
         require(
             "guest_options" in member,

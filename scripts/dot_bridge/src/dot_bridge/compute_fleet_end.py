@@ -23,7 +23,7 @@ QUICK_S = 15  # For `--yes`: a machine that does not answer delays its end no lo
 # Arguments: the handle, the seconds to look. A file counts if it is newer than the first start of the lease, as in
 # compute_unsaved.LOOK. Docker can need root, and a rootless podman is asked as the user.
 HOLDINGS = r"""
-import glob,json,os,shutil,socket,subprocess,sys,time
+import json,os,shutil,socket,subprocess,sys,time
 until=time.monotonic()+float(sys.argv[2]); home=os.path.realpath(os.path.expanduser("~"))
 since=0.0
 for key in (os.path.join(home,".local/state/dot-bridge-cloud-worker/leases",sys.argv[1],"host"),"/etc/ssh/ssh_host_ed25519_key"):
@@ -46,6 +46,10 @@ def docker_runs():
     except OSError: pass
     return True
 containers,volumes,files,missed=[],[],[],[]
+# Job inventory
+jobs,job_misses=job_inventory(home,until)
+missed.extend(job_misses)
+jobs=sorted(sorted(jobs,key=lambda j:(not j[1],j[0]))[:50])
 for tool in ("docker","podman"):
     if not shutil.which(tool): continue
     # A program that nobody used yet has nothing. Asking podman would make its folder, and docker answers only if it runs.
@@ -96,14 +100,9 @@ for top,names in repos.items():
         except (OSError,TimeoutError,subprocess.TimeoutExpired): continue  # Then they count.
         tracked.update(os.path.join(top,name) for name in "\n".join(known).split("\0") if name)
 files=sorted((f for f in files if f[0] not in tracked),key=lambda f:-f[1])
-jobs=[]
-for path in glob.glob(home+"/.local/state/dot-bridge/jobs/*/job.json"):
-    try: over=os.stat(os.path.join(os.path.dirname(path),"end.json")).st_size>0
-    except OSError: over=False
-    jobs.append([os.path.basename(os.path.dirname(path))[:64],not over])
-out=dict(jobs=sorted(jobs)[:50],containers=containers[:50],volumes=volumes[:50],files=files[:20],large_files=len(files),missed=missed)
+out=dict(jobs=jobs,containers=containers[:50],volumes=volumes[:50],files=files[:20],large_files=len(files),missed=missed)
 print(json.dumps(json.loads(json.dumps(out,ensure_ascii=False).encode("utf-8","replace"))))
-"""
+""".replace("# Job inventory", unsaved.JOB_INVENTORY)
 
 
 def holdings(manager, row, limit_s=None):
@@ -131,7 +130,7 @@ def holdings(manager, row, limit_s=None):
 
 def remains(manager, lease, *, skip_copy=False, quick=False):
     """What only exists on one machine: {"state": found, empty, unknown or gone, "unsaved": the look, ...}."""
-    from .compute_draft import other_build
+    from .compute_draft import compute_receipt, local, other_build
 
     worker, row, began = None, None, time.monotonic()
     try:
@@ -139,9 +138,18 @@ def remains(manager, lease, *, skip_copy=False, quick=False):
 
         worker = resolve_handle(manager, lease)
         row = manager.record(worker)
-        member = (row or {}).get("compute")
-        if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":
-            return {"state": "gone", "handle": worker}  # Ended, or its end was decided before.
+        if not row:
+            return {"state": "gone", "handle": worker}
+        member = compute_receipt(row)
+        if other_build(row):
+            return {
+                "state": "unknown",
+                "handle": worker,
+                "why": "Use the build that created this lease to inspect its work.",
+            }
+        if row.get("state") != "running":
+            return {"state": "gone", "handle": worker}  # Its end was decided before, or nobody could use it yet.
+        local(manager, worker, row)
         if is_surely_empty(member):
             return {"state": "gone", "handle": worker}  # Its disk is new and empty.
         outputs = [] if skip_copy else member.get("outputs", ["outputs"])
@@ -215,6 +223,8 @@ def everything(seen, *, jobs="running"):
     texts = data_text(found) + [unsaved.repository_line(repo) for repo in found["repositories"]]
     if not texts and (found["data"] or found["repositories"]):
         texts = ["some empty files"]
+    if not seen.get("holdings"):  # Else those name the jobs.
+        texts += [f"running job {name}" for name in found.get("unfinished_jobs", [])]
     return texts + held(seen, jobs=jobs)
 
 

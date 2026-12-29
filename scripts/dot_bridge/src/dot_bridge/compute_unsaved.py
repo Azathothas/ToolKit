@@ -14,7 +14,7 @@ import json
 import subprocess
 import time
 
-from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, other_build, require
+from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, local, other_build, require
 from .compute_errors import Outcome, printable
 from .compute_record import clock_text
 from .errors import BridgeError
@@ -24,6 +24,43 @@ LOOK_S = 30  # The program stops looking after this time and says what it did no
 ANSWER_S = LOOK_S + 15
 RETRY_S = 3
 UNSAVED, UNKNOWN = "unsaved_work", "unsaved_unknown"
+# Part of the two programs that look at a machine. The keeper of a job reserves end.json before the job starts, so only a
+# readable receipt in it says that the job ended. Without one the job runs as long as its keeper or its first process
+# does (job_remote.state). A job that a restart of the machine ended has nothing left to wait for. A record that nobody
+# can read counts as a job that runs.
+JOB_INVENTORY = r"""
+def job_inventory(home,until):
+    import stat
+    root=os.path.join(home,".local/state/dot-bridge/jobs")
+    jobs,misses=[],[]
+    def load(folder,name):
+        fd=os.open(os.path.join(folder,name),os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+        try: return json.loads(os.read(fd,1<<22)) if stat.S_ISREG(os.fstat(fd).st_mode) else None
+        finally: os.close(fd)
+    def lives(job):
+        with open("/proc/sys/kernel/random/boot_id") as stream: boot=stream.read().strip()
+        if job["boot"]!=boot: return False
+        for pid,born in ((job["keeper"],job["keeper_birth"]),(job["pid"],job["pid_birth"])):
+            try:
+                with open("/proc/%d/stat"%pid) as stream: fields=stream.read().rpartition(")")[2].split()
+            except (FileNotFoundError,ProcessLookupError): continue
+            if fields[0]!="Z" and fields[19]==born: return True
+        return False
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if time.monotonic()>until: misses.append("job inventory timed out"); break
+                if not entry.is_dir(follow_symlinks=False) or not os.path.lexists(os.path.join(entry.path,"job.json")): continue
+                try: runs=type(load(entry.path,"end.json")["exit_code"]) is not int
+                except (OSError,ValueError,KeyError,TypeError,RecursionError): runs=True
+                if runs:
+                    try: runs=lives(load(entry.path,"job.json"))
+                    except (OSError,ValueError,KeyError,IndexError,TypeError,RecursionError): pass
+                jobs.append([entry.name[:64],runs])
+    except FileNotFoundError: pass
+    except OSError: misses.append("job directory")
+    return jobs,misses
+"""
 # Arguments: the declared outputs, the seconds to look, the handle. What came with the machine is older than the host
 # key that its first start made, by the machine's own clock. Without that key every file counts.
 LOOK = r"""
@@ -135,6 +172,7 @@ def check(path,bare=False):
             queue.extend((Path(line),False) for line in found)
     except subprocess.TimeoutExpired: row["problem"]="no time left"; missed(path,"no time left")
     except (OSError,ValueError) as exc: row["problem"]=str(exc)[:200]
+unfinished_jobs=[]
 def walk(root,omit):
     if saving: return  # guest_kit/save_collect.py has a walk of its own.
     try: device=root.stat().st_dev
@@ -187,6 +225,11 @@ def walk(root,omit):
             top=str(root/path.relative_to(root).parts[0])
             item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
 # Shared search rules
+# Inspect the job receipts
+if not saving:
+    jobs,job_misses=job_inventory(home,until)
+    unfinished.extend(job_misses)
+    unfinished_jobs=[name for name,runs in jobs if runs][:50]
 walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
 if home!=work: walk(home,lambda name: (not saving and name==".local") or name in (".config",".git",".sudo_as_admin_successful"))
 # The platform and podman keep files of their own there, on a machine that nobody has used, too.
@@ -201,9 +244,10 @@ lost=repos if saving else [r for r in repos if own_work(r)]
 rows=[dict(path=p,files=n,bytes=b) for p,(n,b) in sorted(data.items(),key=lambda i:(-i[1][1],i[0]))]
 found=dict(looked_in=list(map(str,roots)),complete=not unfinished,unfinished=unfinished[:10],
     repositories=lost[:50],repositories_checked=len(repos),data=rows[:50],data_entries=len(rows))
+if unfinished_jobs: found["unfinished_jobs"]=unfinished_jobs
 # A file name need not be UTF-8, but the report is.
 if not saving: print(json.dumps(json.loads(json.dumps(found,ensure_ascii=False).encode("utf-8","replace"))))
-""".replace("# Shared search rules", search_source())
+""".replace("# Shared search rules", search_source()).replace("# Inspect the job receipts", JOB_INVENTORY)
 
 
 class NoAnswer(Exception):
@@ -265,6 +309,8 @@ def look(manager, row, outputs, limit=None):
         found = sane(json.loads(reply["stdout"]))
         require(isinstance(found["repositories"], list) and isinstance(found["data"], list), "Invalid answer.")
         require(found["complete"] in (True, False), "Invalid answer.")
+        jobs = found.get("unfinished_jobs", [])
+        require(isinstance(jobs, list) and all(isinstance(name, str) for name in jobs), "Invalid job inventory.")
         lines(found, ""), summary(found, False)  # What cannot be told is no answer.
     except Exception as exc:  # noqa: BLE001
         raise Undecided("search_failed", "its list of files could not be read") from exc
@@ -319,6 +365,7 @@ def lines(found, kept):
     hidden = found.get("data_entries", 0) - len(found["data"])
     if hidden > 0:
         out.append(f"{hidden} more entries, {kept}")
+    out += [f"job {name}, which still runs" for name in found.get("unfinished_jobs", [])]
     if not found["complete"]:
         out.append("Not looked at: " + (", ".join(found.get("unfinished") or ()) or "the rest"))
     return out
@@ -331,6 +378,7 @@ def summary(found, skip_copy):
         plural(sum(r.get("stashes") or 0 for r in found["repositories"]), "stash").replace("stashs", "stashes"),
         plural(sum(item["files"] for item in found["data"]), "file")
         + (" that --skip-copy leaves behind" if skip_copy else " outside the outputs"),
+        plural(len(found.get("unfinished_jobs", [])), "running job"),
     ]
     named = [text for text in counts if not text.startswith("0 ")]
     if not found["complete"] or any(r.get("problem") for r in found["repositories"]):
@@ -405,6 +453,11 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
     member = (row or {}).get("compute")
     if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":
         return None  # No compute lease, refused by the stop itself, or its end was decided before.
+    try:
+        local(manager, worker, row)
+    except BridgeError as exc:
+        detail = f"Nothing was stopped. The lease could not be verified: {exc} Check it with dot_bridge compute status {worker}."
+        return refusal(manager, None, worker, exc.code, detail, "status", cause=exc.code)
     if "guest_options" in member and not (member.get("admitted_at") or member.get("admission") == "admitted"):
         return None  # Nobody can log in to a guest before its first admission.
     if is_surely_empty(member):
@@ -417,7 +470,8 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
             say(f"{lease} is gone at the service, so there is nothing to look at.")
             return None
         found = look(manager, row, outputs)
-        empty = not found["repositories"] and not found["data"]
+        jobs = found.get("unfinished_jobs", [])
+        empty = not found["repositories"] and not found["data"] and not jobs
         if empty and not found["complete"]:
             missed = ", ".join(found.get("unfinished") or ()) or "a part of it"
             raise Undecided("search_incomplete", f"these parts could not be looked at: {missed}", found)
@@ -440,6 +494,8 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
         say(f"No unsaved work in {' and '.join(found['looked_in'])}.")
         return None
     seen.update(state="found", unsaved=found)
+    if jobs and found["complete"] and not found["repositories"] and not found["data"]:
+        return only_jobs(manager, lease, worker, row, found, ask, say)
     kept = "not copied because of --skip-copy" if skip_copy else f"outside the outputs ({', '.join(outputs)})"
     listed = "\n".join("  " + text for text in lines(found, kept))
     extra = ["--include-outputs"] if skip_copy else []
@@ -458,6 +514,29 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
         )
     report["next_argv"].extend(extra)
     return report, code
+
+
+def only_jobs(manager, lease, worker, row, found, ask, say):
+    """Nothing is lost but jobs that still run. No save keeps those, so the way on is to wait for them."""
+    jobs = found["unfinished_jobs"]
+    running, wait = job_text(jobs), ["wait", lease, jobs[0]] if len(jobs) == 1 else ["list", lease]
+    hint = " ".join(["dot_bridge", "compute", "job", *wait])
+    way = f"Wait for {'it' if len(jobs) == 1 else 'them'} with {hint}"
+    say(f"Still running on {lease}, and would end with it: {running}\n{way}")
+    if ask is not None and ask(f"Stop {lease} and end {'this job' if len(jobs) == 1 else 'these jobs'}?"):
+        return None
+    fields = dict(unsaved=found, error_class="local_precondition")
+    detail = f"Nothing was stopped, because this still runs on {lease}: {running}. {way}, or stop it anyway with --yes."
+    if ask is not None:
+        fields, detail = dict(unsaved=found), f"Nothing was stopped. {way}"
+    report, code = refusal(manager, row, worker, "not_confirmed" if ask else UNSAVED, detail, "job", **fields)
+    report["next_argv"][-1:] = wait
+    return report, code
+
+
+def job_text(jobs):
+    more = f" and {len(jobs) - 5} more" if len(jobs) > 5 else ""
+    return f"{'job' if len(jobs) == 1 else 'jobs'} {', '.join(jobs[:5])}{more}"
 
 
 def terminal_question():

@@ -146,3 +146,35 @@ def test_combined_stdio_starts_on_previous_homes(tmp_path, release):
         actual = {r["name"] for r in resources if r["kind"] == "lease" and r["profile"] == name}
         assert actual == visible
     assert [path.read_bytes() for path in registries] == original
+
+
+def test_resume_on_older_standalone_draft_points_to_inventory(tmp_path, monkeypatch):
+    from test_mcp_compute import call, server
+
+    from dot_bridge import mcp_compute
+    from dot_bridge.env_access import Environments
+
+    old = restore_home(tmp_path, "0.1.20")
+    handle = next(iter(old))
+    assert "compute" not in old[handle]
+    manager = Environments(tmp_path, None, None)
+    monkeypatch.setattr(mcp_compute, "environments", lambda *args: manager)
+    before = manager.path.read_bytes()
+    dispatcher = server(tmp_path)
+    try:
+        out, failed = call(dispatcher, "compute_up", resume=handle)
+        assert failed and out["next"]["tool"] == "compute_list"
+        assert manager.path.read_bytes() == before
+    finally:
+        dispatcher.close()
+
+
+@pytest.mark.parametrize("words", [["guest", "status"], ["repair"], ["unsaved"]])
+def test_named_noncompute_lease_gives_a_management_step(tmp_path, capsys, monkeypatch, words):
+    from dot_bridge import cli, compute_maintenance
+
+    monkeypatch.setattr(compute_maintenance, "ensure_for_leases", lambda _: None)
+    handle = next(iter(restore_home(tmp_path, "0.1.20")))
+    code = cli.main(["--codex-home", str(tmp_path), "--json", "compute", *words, handle])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 1 and "compute list" in json.dumps(report)

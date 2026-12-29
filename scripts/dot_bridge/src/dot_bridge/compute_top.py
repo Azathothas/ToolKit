@@ -47,6 +47,11 @@ def assign(home, lease, who):
         row = manager.record(worker)
         if not row or (row.get("compute") or {}).get("class") != "dot_draft" or other_build(row):
             raise ValidationError("Choose a compute lease managed by this build.")
+        context = row["compute"].get("context")
+        if context is not None and (not isinstance(context, dict) or context.get("profile") != str(home.resolve())):
+            raise ValidationError(
+                "This lease was created in another profile or its profile receipt is invalid. Run compute assign in the profile that created it."
+            )
         if who is None:
             row["compute"].pop("assigned_to", None)
         else:

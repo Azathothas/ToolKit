@@ -4349,6 +4349,7 @@ def main(argv: list[str] | None = None) -> int:
                             args.save,
                             credentials=args.include_credentials,
                             for_retirement=True,
+                            **({"allow_job_loss": True} if args.yes else {}),
                             **options,
                         )
                         if not code:
