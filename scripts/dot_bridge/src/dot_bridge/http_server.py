@@ -3591,7 +3591,8 @@ def create_http_server(
             ):
                 self._retrying_pool = True
                 raise _RetryPoolMember
-            crossed = exc.code in ("pool_unavailable", "pool_limited")
+            # A lost sign-in does not come back by waiting. Its answer says who has to act.
+            crossed = exc.code in ("pool_unavailable", "pool_limited") and exc.reason != "owner_signed_out"
             if crossed:
                 # A member can reach its limit, or start its test turn, between its choice and its reservation.
                 exc = limit_wait.member_limit(contexts) or exc
@@ -4567,6 +4568,13 @@ def create_http_server(
                     attempt.request.account_scope = _account_id(bundle, attempt.member)
                     return state.bridge.starts_anew(ctx, bundle, attempt.request, attempt.principal_id)
 
+                def signed_out(member):
+                    try:
+                        _account_id(dispatcher._get_clients(member.profile), member)
+                    except AuthError:
+                        return True
+                    return False
+
                 def largest_window(member, candidate):
                     key = member.account, candidate.model
                     if key not in largest:
@@ -4590,6 +4598,7 @@ def create_http_server(
                     leave=leave,
                     windows=pool.Windows(first_window, largest_window, fits),
                     starts_anew=starts_anew,
+                    signed_out=signed_out,
                     refusal_history=self._refusals,
                     principal_id=principal.principal_id,
                     submit=attempt_once,

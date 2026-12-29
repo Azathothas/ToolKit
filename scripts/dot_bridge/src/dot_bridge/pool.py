@@ -23,7 +23,14 @@ from . import dot_limits, model_health, replay
 from .gateway_share import ShareLimit
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
-from .errors import BridgeError, PolicyRefusal, ProfileIsolationError, ValidationError, refusal_reason
+from .errors import (
+    MEMBER_SIGN_IN,
+    BridgeError,
+    PolicyRefusal,
+    ProfileIsolationError,
+    ValidationError,
+    refusal_reason,
+)
 from .profiles import Member, PoolConfig
 from .provider_bridge import (
     CALL_TYPES,
@@ -661,6 +668,7 @@ class DotPool:
         admit_member=None,
         leave: Callable[[Attempt, str], None] | None = None,
         starts_anew: Callable[[Attempt], bool] | None = None,
+        signed_out: Callable[[Member], bool] | None = None,
         windows: Windows | None = None,
     ) -> Iterator[Turn]:
         self._validate(req, principal_id, pinned_profile, environment)
@@ -984,6 +992,12 @@ class DotPool:
                             skipped.add(owner)
                             failover = True
                             continue
+                    if not ready and owner and owner not in skipped and signed_out:
+                        if signed_out(next(m for m in self.config.members if m.account == owner)):
+                            # A person has to act. "Retry shortly" would only let the client use up its tries.
+                            error = PoolError(message=MEMBER_SIGN_IN, retry_after=60)
+                            error.reason = "owner_signed_out"
+                            raise error
                     if self._test_limit and due:
                         spare = any(m not in due and self._signed_in(m) for m in ready)
                         for m in due:

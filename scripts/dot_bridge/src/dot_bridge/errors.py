@@ -491,6 +491,10 @@ class AuthError(BridgeError):
 # For a client that can be another person: the state and whom to ask, never a path or a command of this PC.
 GATEWAY_SIGN_IN = "The sign-in of this gateway was revoked. Ask the person who runs it to sign in again."
 GATEWAY_SIGN_IN_FAILED = "This gateway cannot use its sign-in. Ask the person who runs it to check the sign-in."
+MEMBER_SIGN_IN = (
+    "The account of this conversation has lost its sign-in, and the conversation cannot leave it now. Ask the person who "
+    "runs this gateway to sign in again. Then send the same request again. A new conversation can use another account."
+)
 GATEWAY_SIGN_IN_TEXT = {
     "reauth_required": GATEWAY_SIGN_IN,
     **dict.fromkeys(("auth_error", "refresh_failed", "refresh_unavailable"), GATEWAY_SIGN_IN_FAILED),

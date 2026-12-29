@@ -22,14 +22,19 @@ from .errors import BridgeError
 
 
 class PoolError(BridgeError):
-    def __init__(self, code: str = "pool_unavailable", *, retry_after: float = 1, status_code: int = 503):
-        message = {
-            "pool_limited": "Dot pool members have reached their usage limit.",
-            "pool_unavailable": "No compatible Dot worker is available. Retry shortly.",
-            "pool_replay_required": "Resend complete client history and portable media without previous_response_id.",
-            "pool_uncertain": "Submission unresolved. Retry the same request to reattach on its original member. "
-            f"After {replay.MAX_OUTAGE_S // 60} minutes without evidence the gateway starts anew from the history.",
-        }[code]
+    def __init__(
+        self, code: str = "pool_unavailable", *, retry_after: float = 1, status_code: int = 503, message: str = ""
+    ):
+        message = (
+            message
+            or {
+                "pool_limited": "Dot pool members have reached their usage limit.",
+                "pool_unavailable": "No compatible Dot worker is available. Retry shortly.",
+                "pool_replay_required": "Resend complete client history and portable media without previous_response_id.",
+                "pool_uncertain": "Submission unresolved. Retry the same request to reattach on its original member. "
+                f"After {replay.MAX_OUTAGE_S // 60} minutes without evidence the gateway starts anew from the history.",
+            }[code]
+        )
         super().__init__(message, code=code)
         self.status_code = status_code
         self.retry_after = max(1, math.ceil(retry_after))

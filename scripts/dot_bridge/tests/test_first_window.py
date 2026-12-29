@@ -484,20 +484,40 @@ def test_a_move_never_loses_what_the_own_account_would_keep(pooled, path, sends)
             assert all(item["content"] in text for item in items) and "The secret word" not in text
 
 
-@pytest.mark.parametrize("sends", ["the whole history", "a new beginning"])
-def test_an_account_without_a_sign_in_gives_the_same_answer_to_each_history(pooled, sends):
-    """The question to the own account ended the request with a final 401. The whole history got a 503 to repeat."""
+@pytest.mark.parametrize("sends", ["the result of an open call", "a new beginning", "the whole history"])
+def test_an_account_without_a_sign_in_is_named(pooled, sends):
+    """The client got "no compatible worker, retry shortly" until its tries were over, and nobody knew the reason."""
     gateway = pooled(a=LARGE, b=LARGE)
     limit(gateway, "b")
     client = Client(gateway).say()
     client.patience = 30
-    assert client.work(30) == "finished after 1"
+    if "result" in sends:
+        assert client.take(client.send())
+    else:
+        assert client.work(30) == "finished after 1"
+        if "whole" in sends:
+            client.say()
+        else:
+            client.turn += 1
+            client.turn_id(f"turn-{client.turn}")
+            compact(client)
     limit(gateway, "b", False)
     member = next(m for m in gateway.members if m.profile.name == "a")
-    (member.profile.codex_home / "auth.json").unlink()
-    gateway.dispatcher._get_clients(member.profile).backend.auth.read.side_effect = AuthError("signed out")
-    client.say() if sends == "the whole history" else compact(client)
-    client.turn_id("turn-9")
-    client.patience = 6
-    if client.post() is None:
-        assert client.failures[-1][0] == 503, (client.failures, client.message)
+    auth = gateway.dispatcher._get_clients(member.profile).backend.auth
+    login = member.profile.codex_home / "auth.json"
+    saved = login.read_bytes()
+    login.unlink()
+    auth.read.side_effect = AuthError("signed out")
+    asked = len(gateway.asb.added)
+    if "whole" in sends:
+        assert client.work(30) == "finished after 1" and workers(gateway)[-1][0] == "b"
+        return
+    assert client.post() is None
+    assert client.failures[-1] == (503, "pool_unavailable", "60") and "sign in again" in client.message
+    assert len(gateway.asb.added) == asked and not gateway.asb.interrupts
+    assert rows(gateway)[-1]["reason"] == "owner_signed_out"
+    # Somebody signed in again. The conversation goes on where it was, and the result arrives once.
+    login.write_bytes(saved)
+    auth.read.side_effect = None
+    assert client.work(30) == "finished after 1"
+    assert {name for name, _ in workers(gateway)} == {"a"} and len(client.ran) == len(set(client.ran))
