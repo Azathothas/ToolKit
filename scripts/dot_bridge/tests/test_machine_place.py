@@ -46,7 +46,8 @@ def test_capped_machine_request(farm, reserve, monkeypatch, opens):
         until(lambda: farm.good("list", name="w")["agents"][0].get("waiting_since"), 10)
         wall.ahead += 70
         page = farm.one()
-        assert page["status"] == "completed" and "response.completed" in page["text"]
+        # The page has a fixed length, and the path of the test stands in it. So the last event can be beyond its end.
+        assert page["status"] == "completed" and '"OK"' in page["text"], page["text"]
         assert len(reserve.turns) == 2
     else:
         page = farm.one()

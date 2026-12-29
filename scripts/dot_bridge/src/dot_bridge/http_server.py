@@ -5086,7 +5086,10 @@ def create_http_server(
                 if failure is not None:
                     ex.error_code = failure.code
                     ex.final_status = ex.final_status or "failed"
-                if ex.error_code == dot_limits.WORKER and req.receipt and req.receipt.data.get("state") == "active":
+                # A stream that waits for a window begins a new turn afterwards. It must not join the refused one.
+                waits = self._holding and self._codex_route() and ex.error_code in _CODEX_QUOTA_CODES
+                limited = waits or ex.error_code == dot_limits.WORKER
+                if limited and req.receipt and req.receipt.data.get("state") == "active":
                     fields = _limit_fields(getattr(ex.handle, "upstream_error", None), {})
                     req.receipt.save(**(req.receipt.data | {"terminal_limit": fields, "partial_quota": partial_quota}))
                 self._finish_worker_log(ex, req, log, started, status, pctx, bundle, fallback, usage)
