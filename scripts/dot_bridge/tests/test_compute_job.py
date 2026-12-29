@@ -1574,3 +1574,32 @@ def test_log_finishes_while_another_process_holds_the_cursor_lock(lease, capsysb
     out, err = capsysbinary.readouterr()
     assert out == b"text\n" and b"could not save the log offset" in err
     assert compute_job.seen(lease.manager.home, "dev/" + JOB["id"]) == 0
+
+
+@pytest.mark.parametrize("contents", ["", "{", "[]", "[" * 1200 + "]" * 1200, '{"dev/0011aabb": 99}'])
+@pytest.mark.parametrize("follow_log", [False, True])
+def test_damaged_cursor_replays_available_text_and_repairs_position(
+    lease, monkeypatch, capsysbinary, contents, follow_log
+):
+    path = lease.manager.home / ".dot_bridge" / "job-cursors.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(contents)
+
+    def answer(since):
+        start = min(since or 0, 5)
+        return {"job": ENDED, "output": page(b"text\n"[start:], at=start)}
+
+    def ask(manager, handle, verb, **spec):
+        return answer(spec.get("since")), 0
+
+    def follow(manager, handle, name, output, *, since, job_id):
+        output(compute_job.page_bytes(answer(since)["output"]), 0)
+        return ENDED, 0
+
+    monkeypatch.setattr(compute_job, "ask", ask)
+    monkeypatch.setattr(compute_job, "follow", follow)
+    flags = ["--follow"] if follow_log else []
+    assert lease.job("log", "dev", "build", "--since-last", *flags) == (None, 0)
+    out, err = capsysbinary.readouterr()
+    assert out == b"text\n" and b"offset" in err
+    assert compute_job.seen(lease.manager.home, "dev/" + JOB["id"]) == 5

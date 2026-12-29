@@ -184,33 +184,40 @@ def _cursors(home):
     path = home / ".dot_bridge" / "job-cursors.json"
     try:
         found = json.loads(read_shared(path))
-        return path, found if isinstance(found, dict) else {}
-    except (FileNotFoundError, ValueError):  # Any other refusal says nothing about the places in it.
+        return path, found if isinstance(found, dict) else None
+    except FileNotFoundError:
         return path, {}
+    except (ValueError, RecursionError):
+        return path, None
 
 
 def seen(home, job_id):
     try:
-        value = _cursors(home)[1].get(job_id)
+        _, offsets = _cursors(home)
+        if offsets is None or job_id in offsets and (type(offsets[job_id]) is not int or offsets[job_id] < 0):
+            sys.stderr.write("dot_bridge: the saved log offset is damaged. Reading from byte 0.\n")
+            return 0
+        value = offsets.get(job_id, 0)
     except OSError as exc:
         sys.stderr.write(
             f"dot_bridge: could not read the saved log offsets ({exc.strerror or exc}). This starts at 0.\n"
         )
         return 0
-    return value if type(value) is int and value >= 0 else 0
+    return value
 
 
-def note_seen(home, job_id, offset):
+def note_seen(home, job_id, offset, *, invalid_offset=None):
     directory = home / ".dot_bridge"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with FileLock(directory / "job-cursors.lock", timeout=1):
         path, found = _cursors(home)
+        found = found or {}
         previous = found.pop(job_id, None)
-        found[job_id] = max(previous, offset) if type(previous) is int else offset
+        found[job_id] = max(previous, offset) if type(previous) is int and previous != invalid_offset else offset
         atomic_write_text(path, json.dumps(dict(list(found.items())[-CURSORS:])), private=True)
 
 
-def save_place(home, job_id, offset):
+def save_place(home, job_id, offset, *, invalid_offset=None):
     """After the text is out. Another program can hold the file for longer than a write waits, and then the reader
     gets a part of the log again. That is no fault of the log that was just printed.
 
@@ -218,11 +225,11 @@ def save_place(home, job_id, offset):
     error 32 a second write, which makes another temporary file, can succeed."""
     try:
         try:
-            note_seen(home, job_id, offset)
+            note_seen(home, job_id, offset, invalid_offset=invalid_offset)
         except OSError as exc:
             if not in_use(exc):
                 raise
-            note_seen(home, job_id, offset)
+            note_seen(home, job_id, offset, invalid_offset=invalid_offset)
     except OSError as exc:
         sys.stderr.write(
             f"dot_bridge: could not save the log offset ({exc.strerror or exc}). The next --since-last starts where "
@@ -764,7 +771,7 @@ def _printer(raw):
 
 
 def _log(manager, args, after_json):
-    since = None
+    since = invalid_offset = None
 
     def cursor(job):
         return f"{args.lease}/{job['id']}"
@@ -775,6 +782,14 @@ def _log(manager, args, after_json):
             return head, code
         job = head["job"]
         since = seen(manager.home, cursor(job)) if args.since_last else max(0, head["output"]["at"])
+        if since > head["output"]["end"]:
+            # The log may have grown between the first page and the cursor read.
+            current, code = ask(manager, args.lease, "log", name=args.name, since=0, id=job["id"])
+            if "job" not in current:
+                return current, code
+            if since > current["output"]["end"]:
+                sys.stderr.write("dot_bridge: the saved log offset is past the end. Reading from byte 0.\n")
+                invalid_offset, since = since, 0
     if args.follow:
         if args.as_json:
             raise ValidationError("--follow prints the output itself. Leave out --json.")
@@ -789,7 +804,7 @@ def _log(manager, args, after_json):
             found, code = follow(manager, args.lease, args.name, output, since=since, job_id=job["id"])
         finally:
             show(b"", 0)
-            save_place(manager.home, cursor(job), at[0])
+            save_place(manager.home, cursor(job), at[0], invalid_offset=invalid_offset)
         if code:
             return found, code
         sys.stderr.write(f"dot_bridge: {args.name} {verdict(found)}.\n")
@@ -804,7 +819,7 @@ def _log(manager, args, after_json):
         out = _page(found)
 
         def delivered():
-            save_place(manager.home, cursor(found["job"]), page["next"])
+            save_place(manager.home, cursor(found["job"]), page["next"], invalid_offset=invalid_offset)
 
         if after_json is None:
             delivered()
@@ -815,7 +830,7 @@ def _log(manager, args, after_json):
     show = _printer(sys.stdout.buffer)
     show(base64.b64decode(page["data"]), page["dropped"])
     show(b"", 0)
-    save_place(manager.home, cursor(found["job"]), page["next"])
+    save_place(manager.home, cursor(found["job"]), page["next"], invalid_offset=invalid_offset)
     note = f"dot_bridge: {args.name} {verdict(found['job'])}."
     if left:
         note += f" {left} more bytes: run the same command again with --since-last."
