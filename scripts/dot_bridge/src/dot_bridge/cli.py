@@ -296,6 +296,15 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             elif issue["rejected_value"] is not None:
                 text += f". Rejected value {issue['rejected_value']!r}"
             text = text.rstrip(".") + ". No work was admitted."
+            # Keep the compute/1 missing-argument fields from before --to-most.
+            if json_errors and self.prog == "dot_bridge compute extend":
+                if message == "one of the arguments --ttl --to-most is required":
+                    issue.update(argument="--ttl", expected={"required": True, "type": "string"})
+                elif message == "the following arguments are required: handle" and not any(
+                    t in ("--ttl", "--to-most") or t.startswith("--ttl=") for t in self._tokens
+                ):
+                    issue["argument"] = "handle, --ttl"
+                    text = "Supply a lease and either --ttl DURATION or --to-most. No work was admitted."
             if json_errors:
                 raise ValidationError(text, details=dict(issue, pre_admission=True))
             super().error(text)
