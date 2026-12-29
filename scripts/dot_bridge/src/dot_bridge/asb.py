@@ -3801,7 +3801,7 @@ class AsbTurnDriver:
         drift_home: Path | None = None,
         tool_resolver: ToolResolver | None = None,
         tool_deadline_s: float = DEFAULT_TOOL_DEADLINE_S,
-        still_ours: Callable[[str | None], bool] | None = None,
+        still_ours: Callable[[str | None], bool | None] | None = None,
         turn_timeout_s: float | None = None,
         idle_timeout_s: float | None = None,
         attach_timeout_s: float = 300.0,
@@ -4600,7 +4600,17 @@ class AsbTurnDriver:
                     self._submitting.add(request_id)
                     self._expired_calls.add(request_id)
                     expired.append(request_id)
-        if expired and self.still_ours and not self.still_ours(self.turn_id):
+        ours = self.still_ours(self.turn_id) if expired and self.still_ours else True
+        if ours is None:
+            # Keep reading and ask again soon. Until then the client can still answer the call.
+            with self._lock:
+                for request_id in expired:
+                    self._submitting.discard(request_id)
+                    self._expired_calls.discard(request_id)
+                    if request_id in self._pending:
+                        self._pending[request_id] = self._pending[request_id][0], max(now, self._clock()) + _REOPEN_S
+            return
+        if not ours:
             # The result went on elsewhere. A failure from here would be a second answer to the same call.
             self.detach()
             return

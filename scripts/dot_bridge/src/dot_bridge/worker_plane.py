@@ -1474,30 +1474,40 @@ class WorkerSession:
         self.pool.registry.update(self.key_hash, mark)
         return changed
 
-    def _claim_tool_timeout(self, turn_id) -> bool:
-        """Claim the timeout before sending it. A successor must never race that RPC with the client result."""
-        try:
-            with self.pool.registry.lock:
-                rows = self.pool.registry.load()
-                row = rows.get(self.key_hash)
-                if row is None:
-                    return True  # Without a record no other gateway can take this worker.
-                if (
-                    row.get("owner") != self.pool.owner
-                    or self.pool._custody(self, row) != "ours"
-                    or (turn_id and row.get("left_turn") == turn_id)
-                ):
-                    return False
-                if turn_id and row.get("tool_timeout_turn") != turn_id:
-                    row["tool_timeout_turn"] = turn_id
-                    self.pool.registry.save(rows)
-                return True
-        except (BridgeError, Timeout, OSError):
-            _log.warning(
-                "Could not verify tool ownership in the worker registry, so no timeout was sent. "
-                "Check the original turn before retrying."
+    def _claim_tool_timeout(self, turn_id) -> bool | None:
+        """Claim the timeout before sending it. A successor must never race that RPC with the client result.
+
+        False: the call went on elsewhere. None: nobody can say at present, so ask again later."""
+        registry = self.pool.registry
+
+        def ours(row):
+            # Without a record no other gateway can take this worker.
+            return row is None or (
+                row.get("owner") == self.pool.owner
+                and self.pool._custody(self, row) == "ours"
+                and not (turn_id and row.get("left_turn") == turn_id)
             )
-            return False
+
+        try:
+            with registry.lock:
+                rows = registry.load()
+                row = rows.get(self.key_hash)
+                if not ours(row):
+                    return False
+                if row is not None and turn_id and row.get("tool_timeout_turn") != turn_id:
+                    row["tool_timeout_turn"] = turn_id
+                    registry.save(rows)
+                return True
+        except (BridgeError, Timeout):
+            _log.warning("Could not verify tool ownership in the worker registry, so no timeout was sent yet.")
+            return None
+        except OSError as exc:
+            # A full disk or a home without write access. No other gateway can take the worker there either.
+            _log.warning("Tool timeout not recorded in the worker registry: %s", type(exc).__name__)
+            try:
+                return ours(registry.load(repair=False).get(self.key_hash))
+            except (BridgeError, OSError):
+                return None
 
     def tool_timeout_started(self, turn_id: str) -> bool:
         row = self.pool._row(self.key_hash) or {}
