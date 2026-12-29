@@ -246,11 +246,12 @@ class Placement:
                 )
                 windows = self.windows[account]
                 projected = max((w.used + (reserved / w.capacity if w.capacity else 0) for w in windows), default=0)
-                end = min((w.end for w in windows), default=math.inf)
-                # Unknown capacity can rank an account by observed use but cannot prove that the work fits.
-                fit = 0 if windows and all(w.capacity for w in windows) else 1
+                # An earlier reset breaks ties only among measured fits. A fallback budget
+                # still contributes to projected use when none of the fits can be established.
+                fit = 0 if windows and all(w.measured and w.capacity for w in windows) else 1
                 if projected > 1 or any(w.used >= 1 and not w.capacity for w in windows):
                     fit = 2
+                end = min(w.end for w in windows) if fit == 0 else math.inf
                 return (fit, end, projected, reserved)
 
             def rank(m):
@@ -260,9 +261,12 @@ class Placement:
             member, *others = sorted(available, key=rank)
             self.reason = "only eligible account"
             if others:
+                chosen = self.windows[member.account]
                 reasons = (
                     "model preference",
-                    "expected turn fits the window",
+                    "expected turn fits the window"
+                    if chosen and all(w.capacity for w in chosen)
+                    else "alternative is projected over budget",
                     "earlier window end",
                     "lower projected use",
                     "less reserved work",

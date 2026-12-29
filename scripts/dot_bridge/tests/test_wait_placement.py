@@ -196,3 +196,24 @@ def test_waited_start_reads_each_worker_ledger_once(base, monkeypatch):  # noqa:
     monkeypatch.setattr(analytics.AnalyticsLedger, "read_records", read)
     run(pool, request(), waited=True)
     assert reads == {member.profile.codex_home: 1 for member in pool.config.members}
+
+
+@pytest.mark.parametrize(
+    "capacity,measured,used",
+    [(None, True, (0.99, 0.10)), (10000, False, (0.80, 0.10)), (10000, True, (1.5, 1.01))],
+    ids=["unknown-capacity", "fallback-capacity", "neither-fits"],
+)
+def test_unproven_fit_uses_lower_projected_load(base, monkeypatch, capacity, measured, used):  # noqa: F811
+    from dot_bridge.placement import Window
+
+    pool = DotPool(configure(base))
+    a, b = pool.config.members
+    monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="served", count=0))
+    monkeypatch.setattr(
+        pool._observations,
+        "read",
+        lambda m, *_: ([Window(2e9 if m == a else 2e9 + 1, used[0] if m == a else used[1], capacity, measured)], [500]),
+    )
+    turn = run(pool, request(), waited=True)
+    assert turn.member == b
+    assert turn.placement_reason == "lower projected use"

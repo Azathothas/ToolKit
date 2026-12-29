@@ -227,8 +227,10 @@ Check `reset_at` for a service reset and `retry_after` for the next check.
 
 Check `limit_wait` in `gateway status` for `waiting`, `since`, `next_try` and the `reasons` with their counts.
 After all pooled accounts were unavailable, `last_placement` in `gateway status` names the conversation,
-account and reason for its latest placement. Eligible accounts that fit the expected turn rank by earliest window end,
-then lowest projected use. The estimate uses local observations for the selected credits.
+account and reason for its latest placement. Eligible accounts with measured room for the expected turn rank by
+earliest window end, then lowest projected use. If no fit can be confirmed, accounts with uncertain room come
+before accounts projected to run over budget. Within each group the lower projected use comes first.
+The estimate uses local observations for the selected credits.
 After a finished turn, a conversation placed this way can move when its owner is projected to run out
 and the reduction in peak use exceeds the cost of replaying the full client history. A pending tool
 call keeps its worker while its account can serve it. Missing usage evidence keeps the current owner.
