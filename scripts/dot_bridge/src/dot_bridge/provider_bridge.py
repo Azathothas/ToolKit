@@ -4079,7 +4079,8 @@ class WorkerBridge:
                 deadline = time.monotonic() + wait
                 waiting = {cid: rid for cid, rid in calls.items() if cid not in acknowledged}
                 upstream = {rid: paused.get("upstream", {}).get(rid) for rid in waiting.values()}
-                while time.monotonic() < deadline:
+                # Even after the wait budget expires, Attach may already show the exact open calls.
+                while True:
                     for _ in live.events(timeout=min(0.2, max(0, deadline - time.monotonic()))):
                         if time.monotonic() >= deadline:
                             break
@@ -4096,6 +4097,8 @@ class WorkerBridge:
                         binding.calls = {cid: by_call[upstream[rid]] for cid, rid in waiting.items()}
                         binding.calls = {cid: binding.calls.get(cid, rid) for cid, rid in calls.items()}
                         paused["calls"] = dict(binding.calls)
+                        break
+                    if time.monotonic() >= deadline:
                         break
                 if not binding.calls and (fault := self._pause_fault(st, binding, req, live)):
                     raise fault

@@ -2369,3 +2369,23 @@ def test_joined_reader_times_out_after_headers_and_resumes_on_progress(monkeypat
     stream.append("response.completed", json.dumps({"response": {"id": "resp_original"}}))
     assert join(handler) and handler._joined_outcome == "completed"
     assert not stream.closed and stream.readers == 0
+
+
+def test_recovered_tool_pause_is_checked_after_a_long_wait(h, monkeypatch):
+    client = paused(h)
+    h.restart()
+    now = Mock(wraps=time)
+    now.time.return_value = time.time()
+    monkeypatch.setattr(replay, "time", now)
+    resume = worker_plane.WorkerSession.recover_existing
+
+    def after_replay(session, *args, **kwargs):
+        handle = resume(session, *args, **kwargs)
+        until(lambda: handle.pending_tool_calls(), 10)
+        now.time.return_value += 2400
+        return handle
+
+    monkeypatch.setattr(worker_plane.WorkerSession, "recover_existing", after_replay)
+    answer = client.post()
+    assert answer and answer["output_text"] == "finished after 1", (client.failures, client.message)
+    assert len(h.asb.added) == len(h.service.taken) == len(client.ran) == 1
