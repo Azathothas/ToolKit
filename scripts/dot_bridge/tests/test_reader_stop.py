@@ -348,7 +348,8 @@ def test_crash_between_the_index_and_the_receipt(gateway, monkeypatch, then):
     h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
     h.restart()
     folder = h.home / ".dot_bridge/replay/detached"
-    assert len(list(folder.iterdir())) == 1
+    # The regular pass can write the entry again at this moment. Its temporary file is no entry.
+    assert len([entry for entry in folder.iterdir() if not entry.name.startswith(".")]) == 1
     assert not h.asb.interrupts
     if then == "new message":
         h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
