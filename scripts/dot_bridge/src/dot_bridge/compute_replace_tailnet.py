@@ -186,30 +186,67 @@ os.execv(cli, [cli, "set", "--hostname=" + after])
 def move(manager, item, *, park):
     if not (old := item.get("tailnet")):
         return
-    new = item["candidate_node"]
-    handle = item["handle"] if park else candidate(item)
+    if park:
+        return rename(manager, item, source=True)
+    # A previous failed claim may have restored the public label, even if
+    # the process died before it could record the source rename.
+    rename(manager, item, source=True)
+    try:
+        rename(manager, item, source=False)
+    except (BridgeError, OSError, ValueError) as failure:
+        # A lost reply may mean the candidate already owns the name. Only
+        # restore it after a fresh directory read shows no other owner.
+        try:
+            rename(manager, item, source=True, restore=True)
+        except NameTaken:
+            raise
+        except (BridgeError, OSError, ValueError):
+            raise failure
+        pending(f"The candidate could not claim {public_name(old)}. The source regained that tailnet name.")
+
+
+class NameTaken(AccessPending):
+    pass
+
+
+def rename(manager, item, *, source, restore=False):
+    old, new = item["tailnet"], item["candidate_node"]
+    handle = item["handle"] if source else candidate(item)
     row = manager.record(handle) or {}
     member = row.get("compute", {})
     from .compute_replace_end import identity
 
-    identity(row, handle, item["disk"] if park else item["candidates"][item["winner"]]["disk"], source=False)
-    if member.get("replacement_retire" if park else "replacement_receipt") != item["id"]:
+    identity(row, handle, item["disk"] if source else item["candidates"][item["winner"]]["disk"], source=False)
+    if member.get("replacement_retire" if source else "replacement_receipt") != item["id"]:
         pending("The alias transfer receipt changed.")
-    node, target = (old, old["parked"]) if park else (new, public_name(old))
+    node = old if source else new
+    target = old["parked"] if source and not restore else public_name(old)
     if binding(member)["device"] != node["device"]:
         pending("The selected guest device changed.")
     service = guest.workers(manager, member)
-    if not park:
+    if not source:
         confirm(service, old, old["parked"])
     current, devices = observed(service, node)
     fqdn = target + "." + node["suffix"]
-    if any(
-        tw._device_id(d) != node["device"] and str(d.get("name")).rstrip(".").lower() == fqdn.lower() for d in devices
-    ):
-        pending("Another device holds the requested tailnet name. Inspect the device list.")
-    if current.get("hostname") == node["name"]:
+    for device in devices:
+        owner = tw._device_id(device)
+        if owner == node["device"] or str(device.get("name")).rstrip(".").lower() != fqdn.lower():
+            continue
+        if restore and owner == new["device"]:
+            pending("The candidate name still needs confirmation.")
+        label = str(device.get("hostname") or "")
+        label = label if re.fullmatch(r"[a-zA-Z0-9.-]{1,100}", label) else "device"
+        ident = owner if re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", owner or "") else "unknown ID"
+        raise NameTaken(
+            f"Tailnet name {fqdn} is held by {label} ({ident}). Resolve the name conflict and repeat the replacement."
+        )
+    before = current.get("hostname")
+    allowed = {node["name"], public_name(old)} if source else {node["name"]}
+    if restore:
+        allowed = {old["parked"]}
+    if before != target and before in allowed:
         reply = compute_guest.direct(
-            manager, row, ["python3", "-IB", "-c", RENAME, node["device"], node["tag"], node["name"], target]
+            manager, row, ["python3", "-IB", "-c", RENAME, node["device"], node["tag"], before, target]
         )
         if reply.get("exit_code") != 0:
             pending("The verified guest could not set its tailnet hostname.")
@@ -228,7 +265,8 @@ def move(manager, item, *, park):
             pending("The enrollment changed before its name receipt was written.")
         member["guest_node"].update(hostname=target, host_sha=tw.sha(target))
 
-    change(manager, handle, remember)
+    if binding(member)["name"] != target:
+        change(manager, handle, remember)
 
 
 def verify(manager, item):
