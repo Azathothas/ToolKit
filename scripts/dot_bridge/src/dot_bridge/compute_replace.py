@@ -145,6 +145,10 @@ def proceed(manager, plan, data, item):
                     end.handover(manager, item)
         elif stage == "publish":
             compute_session.write_ssh_names(manager.home, manager.records)
+            if not item.get("end_old"):
+                from .compute_replace_old import protect
+
+                protect(manager, item["handle"], time.time())
         elif stage in ("park", "claim"):
             if stage == "park" and item.get("tailnet") and "park_started_at" not in item:
                 item["park_started_at"] = time.time()
