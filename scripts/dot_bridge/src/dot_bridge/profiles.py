@@ -435,8 +435,10 @@ def _pool_members(base: ProfileContext, names: list[str], root: Path, *, by_user
             if not known or bool(known[1]) != by_user:
                 raise
             members.append(Member(exc.context, *known))
-    if unknown and all(signed_out(m.profile.codex_home) for m in members):
-        raise unknown
+    if all(signed_out(m.profile.codex_home) for m in members):
+        if unknown:
+            raise unknown
+        raise ProfileIsolationError(f"No pool member has a usable sign-in. {_setup(members[0].profile.codex_home)}")
     return tuple(members)
 
 

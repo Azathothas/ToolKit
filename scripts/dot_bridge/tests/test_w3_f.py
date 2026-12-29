@@ -854,3 +854,15 @@ def test_member_setup_error_points_to_profile(base, monkeypatch):
     monkeypatch.setattr(auth, "load_auth_file", signed_out)
     with pytest.raises(ProfileIsolationError, match="one.*sign-in"):
         configure(base)
+
+
+def test_pool_with_only_revoked_sign_ins_refuses_start(base, monkeypatch):
+    revoked = set()
+    monkeypatch.setattr(auth, "revoked_sign_in", lambda home: home.name in revoked)
+    config = configure(base)
+    DotPool(config)
+    revoked.add("one")
+    assert configure(base) == config
+    revoked.add("two")
+    with pytest.raises(ProfileIsolationError):
+        configure(base)
