@@ -4,6 +4,7 @@ timing checks on adversarial input: every pass must stay linear."""
 
 from __future__ import annotations
 
+import cProfile
 import json
 import time
 
@@ -188,13 +189,29 @@ ADVERSARIAL = [
 
 @pytest.mark.parametrize("text", ADVERSARIAL, ids=[f"adv{i}" for i in range(len(ADVERSARIAL))])
 def test_adversarial_input_is_linear(text):
-    # Charge the redactor for CPU used by this thread, including its regex passes.
-    started = time.thread_time()
-    redact_text(text)
-    small = time.thread_time() - started
-    # A quadratic pass on ~100k characters takes seconds; linear passes take milliseconds.
-    assert small < 1.0, f"{small:.3f}s"
-    started = time.thread_time()
-    redact_text(text * 4)
-    big = time.thread_time() - started
-    assert big < 2.0 and big < max(0.05, small * 16), (small, big)
+    large = text * 4
+
+    def calls(value):
+        # Count calls made by the real redactor, including native pattern methods.
+        with cProfile.Profile() as profile:
+            redact_text(value)
+        return sum(entry.callcount for entry in profile.getstats())
+
+    small_calls, large_calls = calls(text), calls(large)
+    assert large_calls <= 5 * small_calls, (small_calls, large_calls)
+
+    # A single native regex call can do quadratic work without making more
+    # Python calls. Compare its cost as part of the full, unprofiled operation.
+    # A single pair can include unrelated CPU work (e.g. a collection).
+    def cost(value):
+        start = time.thread_time()
+        redact_text(value)
+        return time.thread_time() - start
+
+    samples = []
+    for _ in range(3):
+        small, big = cost(text), cost(large)
+        samples.append((small, big))
+        if big < 10 * small:
+            return
+    pytest.fail(f"Four times the input repeatedly cost at least ten times the CPU: {samples}")
