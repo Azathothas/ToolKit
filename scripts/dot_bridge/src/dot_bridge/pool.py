@@ -846,7 +846,14 @@ class DotPool:
                 return size if size and size < first else 0
 
             def takes(m):
-                return not (size := room(m, req)) or windows.fits(req, size)
+                candidate = copy.deepcopy(req)
+                if not compatible(m, candidate):
+                    if not rule:
+                        return False
+                    candidate.model, candidate.effort = rule.model, rule.effort
+                    if not compatible(m, candidate):
+                        return False
+                return not (size := room(m, candidate)) or windows.fits(candidate, size)
 
             def leave_open_call():
                 """The turn waits for this tool result at an account that does not take it now. The history holds the
@@ -1008,6 +1015,8 @@ class DotPool:
                         rejected_models
                         or any(req.model in self._refused_models(m.profile.codex_home) for m in candidates)
                     ):
+                        if owner and owner not in skipped:
+                            leave_open_call()
                         raise BridgeError(
                             "No eligible pool member accepts the model with the requested settings.",
                             code="model_unavailable",

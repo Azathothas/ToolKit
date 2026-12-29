@@ -1771,3 +1771,26 @@ def test_open_result_moves_after_a_due_probe_confirms_the_limit(h, clock):
     assert [row["test"] for row in h.asb.added] == [False, True, False]
     assert not h.service.offered
     assert sum("result of task-1-1 step 0" in row["text"] for row in h.asb.added) == 1
+
+
+@pytest.mark.parametrize("refused", ["owner", "peer"])
+def test_pending_result_moves_only_to_a_member_that_accepts_its_model(h, refused):
+    from dot_bridge import model_health
+
+    client = paused(h)
+    client.headers["X-Dot-Bridge-Limit-Wait"] = "0"
+    owner, peer = [m.profile.codex_home for m in h.members]
+    home = owner if refused == "owner" else peer
+    model_health.observe(home, dot_limits.scope(home), client.body["model"], accepted=False)
+    if refused == "peer":
+        dot_limits.remember_worker(owner, typed("limit"), turn="earlier")
+        assert client.post() is None and h.where() == ["a"]
+        assert len(h.service.running()) == 1, "the peer cannot take the result yet"
+        dot_limits._record(owner, dot_limits.WORKER, dot_limits.scope(owner), time.time(), success=True)
+    answer = client.post()
+    assert answer and answer["output_text"] == "finished after 1", client.failures
+    if refused == "owner":
+        assert h.where() == ["a", "b"] and not h.service.offered
+        assert sum("result of task-1-1 step 0" in r["text"] for r in h.asb.added) == 1
+    else:
+        assert h.where() == ["a"] and len(h.service.taken) == 1
