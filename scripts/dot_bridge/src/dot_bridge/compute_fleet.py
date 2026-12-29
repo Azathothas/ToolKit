@@ -410,8 +410,14 @@ def hand_over(manager, fleet, handle):
         if member.get("fleet") != fleet.ident:
             raise BridgeError("This machine is not part of the call any more.", code="conflict")
         if fault := verdict(member, time.time()):
-            if alias_of(member) not in fleet.data.get("unfit", {}):
-                raise BridgeError(description(fault) + ". Check another candidate.", code="lease_unfit")
+            planned = fleet.data.get("unfit", {}).get(alias_of(member), {}).get("causes", {})
+            if any(
+                cause not in planned or planned[cause]["since"] != value["since"]
+                for cause, value in fault["causes"].items()
+            ):
+                raise BridgeError(
+                    description(fault) + ". Check another candidate.", code="lease_unfit", details={"unfit": fault}
+                )
         del member["fleet"]
         if request:
             member["keep"] = request
@@ -674,6 +680,7 @@ class Call:
         if group is not None:
             joining.update(dict.fromkeys(names, group))
         self.fleet.save()  # First the intention, then the record of each lease: `given` needs both.
+        deferred = []
         for name in names:
             try:
                 hand_over(self.manager, self.fleet, rows[name][0])
@@ -681,8 +688,12 @@ class Call:
                 self.why[name] = "it could not be given out: " + ": ".join(look.failure(exc).values())
                 del giving[name]
                 joining.pop(name, None)
-        self.fleet.save()
+                if isinstance(exc, BridgeError) and exc.code == "lease_unfit":
+                    self.unfit[name] = exc.details["unfit"]
+                    deferred.append(name)
+        self.fleet.save(unfit=self.unfit)
         self.join()
+        return deferred
 
     def join(self):
         from .compute_group import arrive
@@ -740,8 +751,16 @@ class Call:
             if not filled():
                 self.start_all(missing() - len(claimed(self.manager, self.fleet)))
             order = self.candidates()
-            while order and (wanted := missing()) > 0:  # One can end between its check and the moment it is given out.
-                self.give(self.choose(order, wanted))
+            deferred = []
+            while order and (wanted := missing()) > 0:
+                deferred.extend(self.give(self.choose(order, wanted)))
+            # All alternatives were tried. Recheck only candidates refused for a newly observed fitness fault.
+            available = mine(self.manager, self.fleet.ident) if deferred else {}
+            fallback = [name for name in deferred if name in available]
+            for name in fallback:
+                self.why.pop(name, None)
+            while fallback and (wanted := missing()) > 0:
+                self.give(self.choose(fallback, wanted))
         enough = filled()
         # A machine that failed its check can be good in a minute, so it stays while some are missing. One with another
         # processor never fits.

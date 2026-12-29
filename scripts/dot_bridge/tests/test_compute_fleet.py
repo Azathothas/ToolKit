@@ -1013,3 +1013,31 @@ def test_assignment_cannot_claim_a_spare_after_retirement_is_reserved(cloud, mon
     report, code = cloud.up("work", "--count", "1", "--over", "2")
     assert code == 0 and len(report["given_out"]) == 1
     assert results == ["conflict"]
+
+
+@pytest.mark.parametrize("healthy_spare", [False, True])
+def test_new_weak_candidates_fill_only_the_shortfall_after_healthy_spares(cloud, monkeypatch, healthy_spare):
+    hand_over = compute_fleet.hand_over
+    changed = set()
+
+    def give(manager, fleet, handle):
+        name = manager.record(handle)["compute"]["alias"]
+        if name not in changed and (name != "batch-3" or not healthy_spare):
+            changed.add(name)
+
+            def degrade(member):
+                speed = member["speed"]
+                member["slow_cpu"] = dict(at=speed["at"], since=speed["at"], boot=speed["boot"], seconds=5, ratio=3)
+
+            look.change(manager, handle, degrade)
+        hand_over(manager, fleet, handle)
+
+    monkeypatch.setattr(compute_fleet, "hand_over", give)
+    cloud.seconds = {"batch-1": 1, "batch-2": 2, "batch-3": 3}
+    result, code = cloud.up("batch", "--count", "2", "--over", "3")
+    assert code == 0 and len(set(result["given_out"])) == 2 and cloud.leases == 3
+    if healthy_spare:
+        assert "batch-3" in result["given_out"]
+    for machine in result["machines"]:
+        if machine["name"] in changed and machine["name"] in result["given_out"]:
+            assert machine["unfit"] and "after all fit candidates" in machine["detail"]
