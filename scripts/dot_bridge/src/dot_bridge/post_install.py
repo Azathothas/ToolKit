@@ -341,6 +341,10 @@ def _render(plan: dict) -> None:
         _render_document(key, row)
     print("MCP detach" if plan["uninstall"] else "MCP setup", plan["mcp"]["status"])
     _render_entries(plan)
+    if plan.get("still_connected"):
+        print("Before you remove the tool, end what still needs it:")
+        for line in plan["still_connected"]:
+            print(line)
     if plan["uninstall"] and (own := private_codex()).is_file():
         size = own.stat().st_size // 1_000_000
         print(f"The private Codex CLI stays for other profiles: {own} ({size} MB). Delete it if none uses it.")
@@ -385,7 +389,10 @@ def post_install(
             else:
                 print(message, file=sys.stderr)
             return INCOMPLETE_DETACH
-        plan["exit_code"] = 0
+        from .client_entries import still_connected
+        from .install_mcp import launcher_command
+
+        plan.update(exit_code=0, still_connected=still_connected(home, launcher_command()))
         if as_json:
             emit(plan)
         else:

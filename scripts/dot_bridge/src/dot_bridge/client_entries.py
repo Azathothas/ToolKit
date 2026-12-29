@@ -252,6 +252,31 @@ def repair_known(homes, launcher, *, apply, skip=()):
     return out
 
 
+def still_connected(home, launcher):
+    """What starts this program also after the detach of this home: one line each, with the way to end it."""
+    from .install_mcp import DEFAULT_MODEL_PROVIDER_ID, MCP_SERVER_NAME
+    from .post_install import _shell_path
+
+    bridge, config = f"dot_bridge --codex-home {_shell_path(home)}", Path(home) / "config.toml"
+    lines = []
+    try:
+        providers = tomllib.loads(read_shared_bytes(config).decode("utf-8-sig")).get("model_providers")
+    except (OSError, ValueError):
+        providers = None
+    if isinstance(providers, dict) and DEFAULT_MODEL_PROVIDER_ID in providers:
+        lines.append(f"The model provider in {config} starts it. Run `{bridge} install-provider --uninstall`.")
+    for path, rows in repair_known([home], launcher, apply=False).items():
+        for row in rows:
+            own = row["name"] == MCP_SERVER_NAME and not row.get("project")
+            if row["name"] is None or row.get("skipped") or (own and _same(path, config)):
+                continue  # The detach itself removes the entry of this home.
+            if row["codex_home"] and not _same(row["codex_home"], home):
+                continue
+            end = f"Run `{bridge} install-mcp --target claude-code --uninstall`." if own else "Remove that entry."
+            lines.append(f"The client entry {row['name']} in {path} starts it. {end}")
+    return lines
+
+
 def advice(files):
     """One line for each entry that would not start now."""
     lines = []

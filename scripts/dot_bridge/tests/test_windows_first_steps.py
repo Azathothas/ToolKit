@@ -2,6 +2,7 @@
 """What a new user of Windows meets in the first minutes, found by a walk by hand in three shells."""
 
 import ast
+import json
 import os
 import re
 import shutil
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from dot_bridge import model_cli, post_install, runtime_env
+from dot_bridge import install_mcp, model_cli, post_install, runtime_env
 from dot_bridge.post_install import _shell_path, sign_in_step, windows_login
 
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows shells")
@@ -115,3 +116,28 @@ def test_the_uninstall_names_the_large_file_that_stays(tmp_path, monkeypatch, ca
     options = dict(yes=False, dry_run=False, uninstall=True)
     assert post_install.post_install(home, **options) == 0
     assert (f"stays for other profiles: {client}" in capsys.readouterr().out) == own
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_the_uninstall_names_every_client_that_still_needs_the_program(tmp_path, monkeypatch, capsys, dry_run):
+    """The model provider stayed, its token command was the removed program, and every chat of the client failed."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(post_install, "private_codex", lambda: tmp_path / "none")
+    home, claude = tmp_path / ".codex", tmp_path / ".claude.json"
+    (tmp_path / ".claude").mkdir()
+    home.mkdir()
+    launcher = install_mcp.launcher_command()
+    entry = {"command": launcher, "args": ["--codex-home", str(home), "mcp"]}
+    other = {"command": launcher, "args": ["--codex-home", str(tmp_path / "other"), "mcp"]}
+    claude.write_text(json.dumps({"mcpServers": {"dot_bridge": entry, "mine": entry, "of another home": other}}))
+    install_mcp.update_codex_config(home, bootstrap=True)
+    install_mcp.update_codex_provider_config(home, set_default=True)
+    assert post_install.post_install(home, yes=False, dry_run=dry_run, uninstall=True) == 0
+    said = capsys.readouterr().out.partition("end what still needs it:\n")[2]
+    assert len(said.splitlines()) == 3 and "install-provider --uninstall`" in said and "another home" not in said
+    assert "install-mcp --target claude-code --uninstall`" in said and "The client entry mine in" in said
+    install_mcp.update_codex_provider_config(home, uninstall=True)
+    claude.unlink()
+    assert post_install.post_install(home, yes=False, dry_run=dry_run, uninstall=True) == 0
+    assert "still needs it" not in capsys.readouterr().out
+    assert "dot_bridge" not in (home / "config.toml").read_text() or dry_run
