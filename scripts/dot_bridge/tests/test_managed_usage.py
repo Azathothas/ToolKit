@@ -282,6 +282,7 @@ except Timeout:
 def test_archiving_keeps_existing_profile_directory_permissions(tmp_path):
     import stat
     import sys
+    from dot_bridge import owner_only
     from dot_bridge.env_access import Environments
 
     manager = Environments(tmp_path / "private profile", None, None)
@@ -294,6 +295,7 @@ def test_archiving_keeps_existing_profile_directory_permissions(tmp_path):
     assert stat.S_IMODE(directory.stat().st_mode) == before
     (receipt,) = directory.iterdir()
     assert json.loads(receipt.read_bytes())["started_at"] == 1000
+    assert not owner_only.shared(receipt)
     if sys.platform.startswith("linux"):
         assert receipt.stat().st_mode & 0o077 == 0
 
