@@ -29,6 +29,7 @@ dot_bridge compute job wait dev check
 - With `--pool-profiles`, the gateway prefers eligible Dot accounts with earlier estimated resets. Inspect usage with `dot_bridge quota --all-profiles`. Before streaming, a worker limit returns HTTP 400 `dot_worker_limit`. Daily and Codex limits return HTTP 429 with `orbit_daily_limit` and `usage_limit_exceeded`, respectively.
 - On HTTP 410 `reader_timeout`, send a new message. A new message can interrupt a disconnected turn. Restart with `dot_bridge gateway restart --graceful`. Set `--drain-seconds` for old requests. Keep each conversation on one listener when serving different releases on separate ports.
 - A new worker message accepts up to 32 attachments. After two consecutive confirmed turn failures, a replacement thread can take over. A policy refusal stops parallel tries and appears in quota and doctor reports.
+- A Responses stream reports cumulative token usage in extra `response.in_progress` events.
 - A second HTTP session with the same bearer can adopt a finished, idle worker. Gateway workers inherit model and effort defaults.
 
 ## Manage machines together
@@ -61,5 +62,6 @@ Roll back with `dot_bridge update --to dot-bridge-v0.2.0`. Restart gateways and 
 - A retry after a broken stream could return a refusal while the original turn still existed.
 - Windows installation could fail under non-ASCII user names.
 - A lost parallel tool reply could leave the worker waiting.
+- A gateway pool could not start while one member was signed out.
 - An invalid timer schedule on one lease could stop checks on other leases.
 - A failed final copy could let retirement proceed on a replacement machine.
