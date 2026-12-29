@@ -168,6 +168,7 @@ async def read_request(reader):
         path=path.decode(),
         target=path.decode() + (f"?client_version={version.decode()}" if version else ""),
         size=int(size),
+        wait=headers.get("x-dot-bridge-limit-wait") != "0",
         turn=turn if re.fullmatch("[0-9a-f]{32}", turn) else None,
         headers={k: v for k, v in headers.items() if k in PASSED or k.startswith(PASSED_FAMILY)},
     )
@@ -558,7 +559,7 @@ class Supervisor:
             # account or a folder of this PC.
             kept.append("x-dot-bridge-environment: none")
             if asked["method"] == "POST":
-                kept.append("x-dot-bridge-limit-wait: 1")
+                kept.append(f"x-dot-bridge-limit-wait: {int(asked['wait'])}")
                 kept.append(f"content-length: {asked['size']}")
             head = f"{asked['method']} {asked['target']} HTTP/1.1\r\n" + "\r\n".join(kept) + "\r\n\r\n"
             out.write(head.encode("latin-1"))

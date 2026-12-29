@@ -32,7 +32,7 @@ DEADLINE = 4  # seconds that an open tool call may wait for its result
 class Gateways:
     """`dot_bridge serve` on one home and port, started as an operator starts it."""
 
-    def __init__(self, root, monkeypatch, wait="1", deadline=DEADLINE, codex=False):
+    def __init__(self, root, monkeypatch, wait="1", deadline=DEADLINE, codex=False, separate_clients=False):
         self.root, self.home, self.port = root, root / "home", free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.remote, port = host()
@@ -40,8 +40,16 @@ class Gateways:
         (self.home / ".dot_bridge").mkdir(parents=True)
         for name in ("a", "b"):
             write_auth_json(root / name, account_id="acct-" + name, user_id="user-" + name)
-        principal = f"tok:{hashlib.sha256(TOKEN.encode()).hexdigest()[:12]}:default"
-        pool = dict(id="fixture", members=["a", "b"], principals=[principal], share_history=True, probe=False)
+        tokens = [TOKEN, "synthetic-other-client"] if separate_clients else [TOKEN]
+        principals = [f"tok:{hashlib.sha256(token.encode()).hexdigest()[:12]}:default" for token in tokens]
+        self.credentials = ["--token", TOKEN]
+        if separate_clients:
+            self.credentials = []
+            for name, token in zip(("first", "other"), tokens, strict=True):
+                path = root / f"{name}.token"
+                path.write_text(token)
+                self.credentials.extend(["--token-file", str(path)])
+        pool = dict(id="fixture", members=["a", "b"], principals=principals, share_history=True, probe=False)
         (self.home / ".dot_bridge/dot-pools.json").write_text(json.dumps([pool]))
         profiles = root / "profiles.json"
         profiles.write_text(json.dumps({"profiles": {n: {"codexHomeDir": str(root / n)} for n in ("a", "b")}}))
@@ -66,11 +74,19 @@ class Gateways:
     def start(self):
         marker = self.home / f".dot_bridge/restart-{self.port}.json"
         marker.unlink(missing_ok=True)
-        words = f"serve --port {self.port} --token {TOKEN} --dot-pool fixture --pool-slots 20 --worker-max 24"
+        words = f"serve --port {self.port} --dot-pool fixture --pool-slots 20 --worker-max 24"
         words += " --limit-wait 600"
         if self.codex:
             words += " --allow-codex-credits --codex-model gpt-6.3-astra"
-        command = [sys.executable, "-m", "dot_bridge", "--codex-home", str(self.home), *words.split()]
+        command = [
+            sys.executable,
+            "-m",
+            "dot_bridge",
+            "--codex-home",
+            str(self.home),
+            *words.split(),
+            *self.credentials,
+        ]
         with open(self.root / "gateway.log", "ab") as log:
             self.proc = subprocess.Popen(command, stdout=log, stderr=log)
         end = time.monotonic() + 60
@@ -701,3 +717,39 @@ def test_all_revoked_on_running_gateway_and_restart(two):
     assert httpx.get(gateways.base + "/healthz", timeout=15).json()["signed_out_members"] == [1]
     assert client(gateways, 1).say().work(45) == "finished after 1"
     assert not gateways.turns("a") and gateways.turns("b")
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["worker", "capped model"])
+def test_client_share_wait_survives_pool_restart(two, codex):
+    gateways = two(codex=codex, separate_clients=True)
+    gateways.service.steps = 0
+    gateways.shares.set("client", "first", 1, None)
+    if codex:
+        gateways.shares.set(*CODEX, 5, None)
+
+    def turn(number):
+        request = client(gateways, number).say()
+        if codex:
+            request.body["model"] = "gpt-6.3-astra"
+        return request
+
+    assert turn(1).work(30) == "finished after 0"
+    queued = turn(2)
+    queued.headers["X-Dot-Bridge-Limit-Wait"] = "1"
+    with ThreadPoolExecutor(1) as threads:
+        # One HTTP request, with no retry by the worker.
+        future = threads.submit(queued.post)
+        try:
+            until(lambda: gateways.waiting() or future.done(), 20)
+            assert gateways.waiting() and not future.done()
+            gateways.restart()
+            other = turn(3)
+            other.token = "synthetic-other-client"
+            assert other.work(30) == "finished after 0"
+            impatient = turn(4)
+            impatient.headers["X-Dot-Bridge-Limit-Wait"] = "0"
+            assert impatient.post() is None and impatient.failures[-1][:2] == (429, "gateway_share_limit")
+        finally:
+            gateways.shares.remove("client", "first")
+        assert future.result(timeout=45)["status"] == "completed" and queued.failures == []
+    assert not gateways.waiting()

@@ -79,6 +79,8 @@ def test_machine_token_allows_model_requests_only(place):
     # The PC adds this one itself: a machine gets no container of the account and no folder of the PC.
     dots = {name: value for name, value in headers.items() if name.startswith("x-dot")}
     assert dots == {"x-dot-bridge-environment": "none", "x-dot-bridge-limit-wait": "1"}
+    assert ask(place, "POST", "/v1/responses", "a" * 64, b"hi", **{"X-Dot-Bridge-Limit-Wait": "0"})[0] == 200
+    assert place.gateway.seen[-1][1]["x-dot-bridge-limit-wait"] == "0"
     assert ask(place, "GET", "/v1/codex/models?client_version=1", "b" * 64, machine="b")[0] == 200
     assert ask(place, "GET", "/healthz", "a" * 64)[0] == 200
     seen = len(place.gateway.seen)

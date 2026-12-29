@@ -37,6 +37,8 @@
 
 ## Gateway and models
 
+- Streaming machine requests wait in order for their client’s conversation share, and `X-Dot-Bridge-Limit-Wait: 0` requests an immediate answer.
+
 - A gateway started with `serve --pool-profiles` can restart gracefully while its open requests finish.
 
 - Messages requests accept family names such as `claude-sonnet` or `claude-haiku` without setup, and the answer names the model that worked.

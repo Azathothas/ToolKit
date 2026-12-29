@@ -3617,12 +3617,17 @@ def create_http_server(
             req, contexts, _ = self._limit_request
             codex = self._codex_route()
             recorded = isinstance(exc, codex_limits.RecordedLimit)
+            client_share = (
+                isinstance(exc, gateway_share.ShareLimit)
+                and exc.kind == "client"
+                and self.headers.get("X-Dot-Bridge-Limit-Wait") == "1"
+            )
             opens = 0
             if codex:
                 if self.headers.get("X-Dot-Bridge-Limit-Wait") != "1":
                     return
                 share = isinstance(exc, gateway_share.ShareLimit) and exc.kind == "codex"
-                if not recorded and not share and not (self._limit and exc.code == "catalog_busy"):
+                if not recorded and not share and not client_share and not (self._limit and exc.code == "catalog_busy"):
                     return
                 if recorded:
                     # The refusal names the window of one account. Another one can have room now, or open earlier.
@@ -3660,7 +3665,9 @@ def create_http_server(
                     self._holding = True
                     raise limit_wait.Held(exc)
                 return
-            full = isinstance(exc, gateway_share.ShareLimit) and exc.kind in ("account", "codex") and state.dot_pool
+            full = client_share or (
+                isinstance(exc, gateway_share.ShareLimit) and exc.kind in ("account", "codex") and state.dot_pool
+            )
             if full and exc.retry_after is None:
                 return  # Closed until the operator opens it. Nobody knows how long to wait.
             if exc.code != dot_limits.WORKER and not (crossed and self._limit) and not full and not recorded:
@@ -3689,7 +3696,10 @@ def create_http_server(
                 self._limit.not_before = time.monotonic() + min(exc.retry_after, SHARE_WAIT_S)
             if full and exc.conversation:
                 since = self._queue[2] if self._queue else self._limit.started
-                subjects = [gateway_share.CODEX] if codex else [("account", name) for name in exc.accounts]
+                if client_share:
+                    subjects = [("client", exc.fields["client"])]
+                else:
+                    subjects = [gateway_share.CODEX] if codex else [("account", name) for name in exc.accounts]
                 self._queue = subjects, exc.conversation, since
                 self._stay_in_queue()
             else:

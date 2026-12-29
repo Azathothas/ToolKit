@@ -295,7 +295,11 @@ class Shares:
 
     def admit(self, subjects, conversation, *, run=None, now=None):
         """`run`: the turn that takes a place on Codex credits. It holds the place until `end`."""
-        self.admit_many(subjects, [conversation], run=run, now=now)
+        try:
+            self.admit_many(subjects, [conversation], run=run, now=now)
+        except ShareLimit as exc:
+            exc.conversation = conversation
+            raise
 
     def admit_many(self, subjects, conversations, *, run=None, now=None):
         if not self._available() and CODEX not in subjects:

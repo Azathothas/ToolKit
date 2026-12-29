@@ -336,3 +336,47 @@ def test_share_timeout_names_the_local_writer_and_recovery(tmp_path, monkeypatch
             pytest.fail("A second transaction acquired the writer")
     assert "another request" in str(caught.value).lower()
     assert "retry" in str(caught.value).lower()
+
+
+def test_machine_waits_for_its_client_share(tmp_path, monkeypatch):
+    from test_limit_wait import held, clients
+    from dot_bridge import limit_wait
+    from conftest import write_auth_json
+
+    token = tmp_path / "client.token"
+    token.write_text(TOKEN)
+    h = Harness(tmp_path, principals=http_server.load_token_file(token), limit_wait_seconds=12)
+    write_auth_json(h.home)
+    h.asb.script = lambda t, u, _: [done(t, u)]
+    monkeypatch.setattr(http_server, "SHARE_WAIT_S", 0.15)
+    monkeypatch.setattr(limit_wait, "POLL_S", 0.05)
+    shares = Shares(h.home)
+    shares.set("client", "client", 1, None)
+    body = {"model": "gpt-6.3-astra", "input": "work", "stream": True}
+
+    def post(thread, wait):
+        headers = {"thread-id": thread}
+        if wait is not None:
+            headers["X-Dot-Bridge-Limit-Wait"] = wait
+        return h.post("/v1/responses", body, headers)
+
+    try:
+        assert post("busy", None).status_code == 200
+        for opt in (None, "0"):
+            assert post("next", opt).status_code == 429
+        with clients(h, 2) as workers:
+            reply = workers.submit(post, "next", "1")
+            held(h, reply)
+            with shares.transaction() as db:
+                assert db.execute("SELECT kind,name FROM queue").fetchall() == [("client", "client")]
+            later = workers.submit(post, "later", "1")
+            held(h, reply, later)
+            shares.set("client", "client", 2, None)
+            result = reply.result(timeout=10)
+            assert result.status_code == 200 and ": dot-bridge waiting" in result.text
+            assert "response.completed" in result.text
+            held(h, later)
+            shares.remove("client", "client")
+            assert "response.completed" in later.result(timeout=10).text
+    finally:
+        h.stop()
