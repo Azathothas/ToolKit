@@ -154,6 +154,7 @@ class FakeAsb:
         self.added: list[dict[str, Any]] = []
         self.responses: list[tuple[str, bool, str]] = []
         self.interrupts: list[str | None] = []
+        self.stopped_turns = set()
         self.feeds: dict[str, Feed] = {}
         self.attach_count = 0
         self.turn_seq = 0
@@ -187,7 +188,11 @@ class FakeAsb:
                 # Explicit listed_turns fixtures still override the turns admitted by this fake.
                 values = [{"id": row["turn"]} for row in reversed(self.added) if row["thread"] == tid]
         start = int(cursor or 0)
-        page = values[start : start + limit]
+        # A confirmed stop is visible both on Attach and on a subsequent scoped ListTurns.
+        page = [
+            dict(row, status="TURN_STATUS_INTERRUPTED") if (tid, row.get("id")) in self.stopped_turns else row
+            for row in values[start : start + limit]
+        ]
         nxt = start + limit
         more = {"nextCursor": str(nxt)} if nxt < len(values) else {}
         if not values and self.meta.get(tid, {}).get("originator") == "Codex Desktop":
@@ -233,6 +238,8 @@ class FakeAsb:
 
     def interrupt_turn(self, tid, turn_id=None):
         self.interrupts.append(turn_id)
+        if turn_id:
+            self.stopped_turns.add((tid, turn_id))
         self.feed(tid).put(done(tid, turn_id or "", "TURN_STATUS_INTERRUPTED"))
         return {}
 

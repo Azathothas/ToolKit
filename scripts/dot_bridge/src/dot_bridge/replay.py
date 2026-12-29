@@ -1027,7 +1027,15 @@ class Receipt:
         if interrupted:
             try:
                 with request_deadline(time.monotonic() + 2):
-                    self.save(**(saved | {"stop_requested": saved["turn_id"]}))
+                    self.save(
+                        **(
+                            saved
+                            | {
+                                "stop_requested": saved["turn_id"],
+                                "stop_at_deadline": expired or saved.get("stop_at_deadline", False),
+                            }
+                        )
+                    )
                     asb.interrupt_turn(thread, turn_id=saved["turn_id"])
                     result = lookup(asb, thread, saved.copy())
             except PolicyRefusal:
@@ -1037,13 +1045,18 @@ class Receipt:
             if result.turn_id != saved["turn_id"] or result.status not in TERMINAL_STATUSES:
                 raise self.prior_error("was asked to stop but is not confirmed stopped")
             interrupted = result.status != "completed"
-        if expired and not interrupted:
+        timed_out = self.data.get("stop_at_deadline") and result.status == "interrupted"
+        if expired and not interrupted and not timed_out:
             # It finished before the deadline. Its answer still belongs to a repeat.
             self.save(**(saved | {"abandoned": False}))
         else:
-            if expired:
-                saved["reader_timeout"] = READER_TIMEOUT_S
-            self.retire(result, require_proof=True, asb=asb, thread=thread)
+            self.retire(
+                result,
+                require_proof=True,
+                asb=asb,
+                thread=thread,
+                reader_timeout=READER_TIMEOUT_S if timed_out else None,
+            )
         return interrupted
 
     def delivery_blocked(self, result):
@@ -1189,7 +1202,7 @@ class Receipt:
                     return result
                 time.sleep(min(POLL_S, remaining))
 
-    def retire(self, result=None, *, require_proof=False, asb=None, thread=None):
+    def retire(self, result=None, *, require_proof=False, asb=None, thread=None, reader_timeout=None):
         saved = self.data
         expired = saved.get("state") == "retired" and saved.get("phase") == "expired"
         if saved.get("state") not in ("submitting", "active") and not expired:
@@ -1247,8 +1260,8 @@ class Receipt:
             else:
                 # Earlier writers did not save the wire options. Complete rendering on the original POST.
                 fence.update(settled_text=answer[1], response_id=saved.get("response_id"))
-        if "reader_timeout" in saved:
-            fence["reader_timeout"] = saved["reader_timeout"]
+        if reader_timeout or saved.get("reader_timeout"):
+            fence["reader_timeout"] = reader_timeout or saved["reader_timeout"]
         if phase == "expired":
             # The replay window closed offline. Keep only the lookup identity until
             # a later pool request can positively settle the outstanding intent.

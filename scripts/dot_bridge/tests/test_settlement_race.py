@@ -73,3 +73,26 @@ def test_completion_racing_interruption_remains_readable(h, monkeypatch, stream)
     again = client.post(*original)
     assert again and again["output_text"] == "finished before interruption"
     assert len(h.asb.added) == 2
+
+
+def test_detached_stop_records_timeout_only_after_confirmation(tmp_path, monkeypatch):
+    from dot_bridge.errors import BridgeError
+
+    receipt = replay.Receipt(tmp_path / ("a" * 64 + ".json"))
+    receipt.save(state="active", phase="admitted", turn_id="first", abandoned=True, key="key", created_at=time.time())
+    status = "in_progress"
+    monkeypatch.setattr(replay, "saved_thread", lambda *_: "thread")
+    monkeypatch.setattr(replay, "lookup", lambda *_: replay.Lookup("admitted", status, "first"))
+    service = Mock()
+    with pytest.raises(BridgeError):
+        receipt.stop_detached(tmp_path, service, expired=True)
+    assert receipt.data["state"] == "active" and receipt.data["stop_requested"] == "first"
+    assert "reader_timeout" not in receipt.data
+
+    def confirmed(*args, **kwargs):
+        nonlocal status
+        status = "interrupted"
+
+    service.interrupt_turn.side_effect = confirmed
+    assert receipt.stop_detached(tmp_path, service, expired=True)
+    assert replay.Receipt(receipt.path).data["reader_timeout"] == replay.READER_TIMEOUT_S
