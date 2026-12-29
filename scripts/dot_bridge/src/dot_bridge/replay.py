@@ -1264,6 +1264,22 @@ def _marker_key(marker):
     return key if re.fullmatch("[a-f0-9]{64}", key) else None
 
 
+def _recover_marker(home, marker):
+    # Only a damaged index warrants a scan. Never guess between turns.
+    matches = []
+    for path in _pending_paths(home):
+        try:
+            candidate = Receipt(path)
+        except BridgeError:
+            continue
+        if candidate.detached() and _digest(candidate.data.get("key")) == marker.name:
+            matches.append(path.stem)
+    if len(matches) != 1:
+        raise BridgeError("Invalid detached receipt. Check the prior result.", code="invalid_binding")
+    key = matches[0]
+    return key
+
+
 def expire_readers(home, connect):
     """A repeat owns its receipt throughout recovery. Skip it even across processes."""
     root = home / ".dot_bridge" / "replay"
@@ -1273,7 +1289,7 @@ def expire_readers(home, connect):
         try:
             key = _marker_key(marker)
             if not key:
-                continue
+                key = _recover_marker(home, marker)
             with owned(root, key):
                 receipt = Receipt(root / (key + ".json"))
                 saved = receipt.data
@@ -1306,18 +1322,7 @@ def detached_reader(home, binding_key):
         yield None
         return
     if not key:
-        # Only a damaged index warrants a scan. Never guess between turns.
-        matches = []
-        for path in _pending_paths(home):
-            try:
-                candidate = Receipt(path)
-            except BridgeError:
-                continue
-            if candidate.detached() and candidate.data.get("key") == binding_key:
-                matches.append(path.stem)
-        if len(matches) != 1:
-            raise BridgeError("Invalid detached receipt. Check the prior result.", code="invalid_binding")
-        key = matches[0]
+        key = _recover_marker(home, marker)
     with claim(home, key, expire=False) as prior:
         yield prior if prior.detached() and prior.data["key"] == binding_key else None
 

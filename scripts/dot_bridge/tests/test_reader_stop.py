@@ -289,3 +289,18 @@ def test_bad_receipt_does_not_end_the_sweep(tmp_path, damage):
     connect = Mock()
     replay.expire_readers(tmp_path, connect)
     connect.assert_not_called()
+
+
+def test_damaged_marker_does_not_disable_reader_deadline(gateway, monkeypatch):
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    h.stop()
+    [marker] = (h.home / ".dot_bridge/replay/detached").iterdir()
+    marker.write_bytes(b"truncated")
+    monkeypatch.setattr(replay, "READER_TIMEOUT_S", 0)
+    h.start()
+    h.server.state.expire_readers()
+    wait_until(lambda: not marker.exists())
+    assert h.asb.interrupts == [turn]
