@@ -254,7 +254,8 @@ def copy_left(manager, item, source, candidates):
     if not manager or not found or not found["count"] or item.get("end_old") or not source.get("replacement_old"):
         return {}
     old, new = compute_session.alias_of(source), item.get("alias") or work.candidate(item)
-    return {"copy_left": left.command(manager, old, new, found["archive"], found["home"])}
+    field = "copy_left" if found["archive"] else "save_left"
+    return {field: left.command(manager, old, new, found["archive"], found["home"])}
 
 
 def without_the_new_one(manager, item):
@@ -715,6 +716,10 @@ def left_text(m):
         )
     if not found["complete"]:
         lines.append("  and perhaps more, the look was not complete")
+    if m.get("save_left"):
+        lines.append(f"No archive covers these files. Check them with dot_bridge compute ssh {old} before expiry.")
+        lines.append("A local save can omit files and does not transfer them to the replacement.")
+        lines.append("  " + m["save_left"])
     if m.get("copy_left"):
         what = f"all but the last {found['more']} of them" if found.get("more") else "them"
         lines.append(f"One command brings {what} to the new machine as an archive. It overwrites nothing:")

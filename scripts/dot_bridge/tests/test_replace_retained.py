@@ -431,3 +431,16 @@ def test_final_findings_survive_lost_handover_ack(tmp_path, monkeypatch):
         swap.proceed(manager, plan, data, item, said.append)
     saved = plan.open("dev", lambda: [])["sources"][0]
     assert saved.get("left_behind") == found and "  ~/late" in said
+
+
+def test_no_archive_never_promises_a_complete_copy(tmp_path):
+    from dot_bridge import compute_replace as swap
+
+    manager = SimpleNamespace(home=tmp_path)
+    found = dict(count=1, paths=["~/large"], more=0, complete=True, home="/home/user", archive=None)
+    item = dict(left_behind=found, alias="work")
+    source = dict(alias="work-old", replacement_old={"id": "op"})
+    fields = swap.copy_left(manager, item, source, [])
+    lines = swap.left_text(dict(item, source_name="work-old", **fields))
+    assert "copy_left" not in fields
+    assert "no archive" in " ".join(lines).lower() and "compute ssh work-old" in " ".join(lines)
