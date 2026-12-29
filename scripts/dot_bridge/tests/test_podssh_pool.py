@@ -359,3 +359,17 @@ def test_refusal_after_transient_does_not_fall_back(admitted, monkeypatch, capsy
     assert error.value.code == "environment_unverified"
     assert f"compute status {worker}" in str(error.value)
     assert "Using OpenSSH" not in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+@pytest.mark.parametrize("mask", [0o022, 0])
+def test_private_pool_locks(tmp_path, monkeypatch, mask):
+    fake_pool(monkeypatch, [])
+    service = pool.Pool(tmp_path, tmp_path / "test")
+    previous = os.umask(mask)
+    try:
+        with service.use("test", "auto", False, ("test", None, None), []) as mux:
+            modes = [(path.stat().st_mode & 0o777) for path in (service.root / "install.lock", mux.home / "test.lock")]
+    finally:
+        os.umask(previous)
+    assert modes == [0o600, 0o600]

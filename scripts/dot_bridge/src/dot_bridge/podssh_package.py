@@ -58,7 +58,7 @@ def install(home):
         exe = folder / EXE
         marker = folder / "installed"
         if not marker.exists():
-            with FileLock(str(root / "install.lock"), timeout=20):
+            with FileLock(str(root / "install.lock"), timeout=20, mode=0o600):
                 if not exe.exists():
                     if marker.exists():
                         return None

@@ -78,3 +78,15 @@ def test_windows_scanner_holds_executable(tmp_path, monkeypatch):
     finally:
         kernel.CloseHandle(held)
     assert package.install(home) == exe
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+@pytest.mark.parametrize("mask", [0o022, 0])
+def test_private_install_lock(tmp_path, monkeypatch, mask):
+    release(monkeypatch)
+    previous = os.umask(mask)
+    try:
+        assert package.install(tmp_path) is not None
+    finally:
+        os.umask(previous)
+    assert (tmp_path / ".dot_bridge" / "podssh" / "install.lock").stat().st_mode & 0o777 == 0o600

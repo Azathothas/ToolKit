@@ -131,7 +131,7 @@ class Pool:
         self.root = self.home / ".dot_bridge" / "podssh"
         self.path = self.root / "active.json"
         self.exe = exe
-        self.lock = FileLock(str(self.root / "install.lock"), timeout=10)
+        self.lock = FileLock(str(self.root / "install.lock"), timeout=10, mode=0o600)
 
     def reserve(self, worker, route, container, login, proxy, reuse):
         name, client, key = login
@@ -197,7 +197,7 @@ class Pool:
 
     def ready(self, mux, name):
         # Wait for the first login of this binding only, never under the profile or lease lock.
-        first = FileLock(str(mux.home / (name + ".lock")), timeout=35)
+        first = FileLock(str(mux.home / (name + ".lock")), timeout=35, mode=0o600)
         with nullcontext() if mux.warm else first:
             with self.lock:
                 data = read(self.path)
