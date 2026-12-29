@@ -104,3 +104,61 @@ def test_one_unsettled_spare_does_not_strand_the_rest(monkeypatch):
         swap.candidates.spares(manager, item, lambda: None)
     assert ended == ["second", "third", "fourth"]
     assert all(item["candidates"][s]["ended"] for s in ended)
+
+
+def test_shared_outage_overrules_stale_fault_even_if_a_candidate_is_fast(monkeypatch):
+    fitness = swap.compute_fitness
+    now = 10000
+    monkeypatch.setattr(fitness.time, "time", lambda: now)
+    history = [
+        dict(boot="b", at=t, targets={"one": ["503", 1], "two": ["503", 1], "three": ["200", 1]}) for t in (9900, 9910)
+    ]
+    fault, _ = fitness.compare_history({"speed": {"boot": "b"}}, history, [], now)
+    assert fault
+    rows = {
+        str(i): dict(state="running", compute=dict(network_fault=fault, network_history=history, speed=dict(boot="b")))
+        for i in range(10)
+    }
+    candidates = {f"slot{i}": {"handle": f"new{i}"} for i in range(4)}
+    for slot in candidates.values():
+        rows[slot["handle"]] = dict(state="running", compute=dict(speed=dict(boot="new")))
+    manager = SimpleNamespace(records=lambda: rows, record=rows.get)
+
+    def change(m, k, edit, **opts):
+        edit(rows[k]["compute"])
+        return rows[k]
+
+    monkeypatch.setattr(fitness, "change", change)
+
+    def measure(m, k, *args):
+        return k, dict(
+            boot="b",
+            seconds=2 if k.isnumeric() else 1,
+            network=dict(asked=6, failed=0, slow=0),
+            download=dict(target="a", mb_s=10, state="complete"),
+        )
+
+    monkeypatch.setattr(swap.candidates.look, "measure", measure)
+    for i in range(10):
+        item = dict(handle=str(i), target="--unfit", causes=["network"], candidates=candidates)
+        swap.candidates.measure(manager, item)
+        assert fitness.verdict(rows[str(i)]["compute"], now) is None
+        assert not item.get("winner")
+
+
+def test_unfit_expired_while_waiting_for_admission(monkeypatch):
+    m = SimpleNamespace(record=lambda _: dict(state="running", compute={}), records=lambda: {})
+    item = dict(target="--unfit", handle="old", id="op", names=["first"], candidates={}, deadline=100)
+    monkeypatch.setattr(swap.candidates.compute_admission, "launch", lambda *a: pytest.fail("spent after recovery"))
+    swap.candidates.admit(m, item, lambda: None)
+    assert item.get("outcome")
+
+
+def test_unfit_cleared_during_copy_cannot_move_alias():
+    from test_replace_handover import records, receipt
+    from dot_bridge.errors import BridgeError
+
+    rows = records()
+    with pytest.raises(BridgeError, match="unfit"):
+        swap.end.transfer(rows, dict(receipt(), target="--unfit", causes=["network"]))
+    assert rows == records()

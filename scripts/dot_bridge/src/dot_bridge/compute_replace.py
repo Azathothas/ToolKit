@@ -19,6 +19,7 @@ from .result_files import check_relative
 
 
 OUTCOMES = {
+    "no_longer_unfit": "The latest measurements no longer show an unfit source. The source stays in place.",
     "no_free_configuration": "Fewer than four configurations are free. The source stays in place.",
     "candidate_unconfirmed": "A candidate start or release could not be confirmed. The source kept its name. Inspect the reported leases with dot_bridge compute list.",
     "source_gone": "The recorded source lease is gone. Inspect the current leases with dot_bridge compute list.",

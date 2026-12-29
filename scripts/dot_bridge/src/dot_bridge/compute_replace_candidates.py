@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Admission, comparison and guarded cleanup for the four leases in a replacement batch."""
 
+import time
 from types import SimpleNamespace
 
 from . import compute_admission, compute_fitness, compute_fleet, compute_fleet_look as look
@@ -156,6 +157,11 @@ def admit(manager, item, save):
             resume_start(manager, handle, name, item["id"])
         if handle and slot.get("ready"):
             continue
+        if not handle and item.get("target") == "--unfit":
+            current = (manager.record(item["handle"]) or {}).get("compute", {})
+            if not compute_fitness.verdict(current, time.time()):
+                item["outcome"] = "no_longer_unfit"
+                return
         args = SimpleNamespace(
             name=None if handle else name,
             lease_name=None,
@@ -250,7 +256,8 @@ def measure(manager, item):
             raise sample
     rows = manager.records()
     verdicts = compute_fitness.assess(manager, rows, measured=observations)
-    causes = set(item["causes"]) | set((verdicts.get(old) or {}).get("causes", {}))
+    causes = set((verdicts.get(old) or {}).get("causes", {}))
+    item["measured_causes"] = sorted(causes)
     item["source_probe_at"] = source.get("at")
     choices = {}
     evidence = {}
@@ -267,8 +274,11 @@ def measure(manager, item):
         )
         if handle != old and fits and not faults:
             choices[name] = speed
-    item["winner"] = select(source, choices, causes, expected=expected)
     item["measurements"] = evidence
+    if item.get("target") == "--unfit" and not causes:
+        item["outcome"] = "no_longer_unfit"
+        return
+    item["winner"] = select(source, choices, causes, expected=expected)
     if not item["winner"]:
         item["outcome"] = "no_better_machine"
 

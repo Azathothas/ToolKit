@@ -76,6 +76,7 @@ def identity(row, handle, disk, *, source=True):
 
 def transfer(rows, item):
     old, new = item["handle"], work.candidate(item)
+    from . import compute_fitness
     from .compute_replace_candidates import same_kind
 
     slot = item["candidates"][item["winner"]]
@@ -83,6 +84,13 @@ def transfer(rows, item):
     dest = identity(rows[new], new, slot["disk"], source=False)
     if dest.get("replacement_receipt") == item["id"] and source.get("replacement_retire") == item["id"]:
         return False
+    if item.get("target") == "--unfit":
+        fault = compute_fitness.verdict(source, time.time())
+        if not fault or sorted(fault["causes"]) != item.get("measured_causes", sorted(item.get("causes", []))):
+            refuse(
+                "conflict",
+                "The unfit verdict changed before handover. Both leases remain. Inspect them with dot_bridge compute list.",
+            )
     if (
         compute_session.alias_of(source) != item["alias"]
         or compute_session.alias_of(dest) != item["winner"]
