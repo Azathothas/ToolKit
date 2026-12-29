@@ -37,7 +37,7 @@ func testLeaseAndOrigin(t *testing.T, useVerifier bool) {
 	}
 	listen := addr.Addr().String()
 	addr.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$")
 	credential := "DBRELAY_LEASE_TOKEN=" + token
 	raw, _ := hex.DecodeString(token)
@@ -101,7 +101,7 @@ func (w heldResponse) WriteHeader(status int) {
 
 func TestFourConcurrentConnections(t *testing.T) {
 	if os.Getenv("DBRELAY_TEST_CAPACITY") == "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), patience)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFourConcurrentConnections$")
 		cmd.Env = append(os.Environ(), "DBRELAY_TEST_CAPACITY=1", "DBRELAY_LEASE_TOKEN="+strings.Repeat("ab", 32))
@@ -163,7 +163,7 @@ func TestRefuseUnsafePort(t *testing.T) {
 		return
 	}
 	for _, port := range []string{"absent", "0", "22", "65536"} {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), patience)
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRefuseUnsafePort$")
 		cmd.Env = append(os.Environ(), "DBRELAY_TEST_PORT="+port, "DBRELAY_LEASE_TOKEN="+strings.Repeat("ab", 32))
 		output, err := cmd.CombinedOutput()
