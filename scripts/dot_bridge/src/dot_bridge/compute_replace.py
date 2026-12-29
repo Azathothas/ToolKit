@@ -106,6 +106,8 @@ def proceed(manager, plan, data, item):
             work.trial(manager, item)
             item["trial_seconds"] = round(time.monotonic() - started, 2)
         elif stage in ("inspect", "handover"):
+            if stage == "inspect" and item.get("inputs"):
+                work.copy(manager, item, save, remaining=True)
             with end.exclusion(manager, item):
                 end.inspect(manager, item)
                 if stage == "handover":
@@ -137,10 +139,12 @@ def machine(item):
     )
 
 
-def command(manager, target, *, trial=None, expect=(), visible=None, scope=None):
+def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, scope=None):
     if not target:
         raise ValidationError("Choose a lease name or --unfit.")
-    for path in [*([] if trial is None else [trial]), *expect]:
+    if inputs and (not trial or any("/" in name for name in inputs)):
+        raise ValidationError("--input needs --trial and a top-level workspace name.")
+    for path in [*([] if trial is None else [trial]), *expect, *inputs]:
         if "/".join(check_relative(path)) != path:
             raise ValidationError("Use a workspace-relative path.")
     plan = Plan(manager.path.parent)
@@ -149,7 +153,10 @@ def command(manager, target, *, trial=None, expect=(), visible=None, scope=None)
         with plan.lock:
 
             def select():
-                return [dict(s, trial=trial, expect=list(expect)) for s in snapshot(manager, target, visible)]
+                return [
+                    dict(s, trial=trial, expect=list(expect), inputs=list(inputs))
+                    for s in snapshot(manager, target, visible)
+                ]
 
             def completed(previous):
                 if target == "--unfit" or len(previous["sources"]) != 1:
@@ -167,7 +174,14 @@ def command(manager, target, *, trial=None, expect=(), visible=None, scope=None)
 
             data = plan.open(target, select, scope=scope, completed=completed)
             for item in data["sources"]:
-                if trial and trial != item.get("trial") or expect and list(expect) != item.get("expect"):
+                if (
+                    trial
+                    and trial != item.get("trial")
+                    or expect
+                    and list(expect) != item.get("expect")
+                    or inputs
+                    and list(inputs) != item.get("inputs")
+                ):
                     raise ValidationError("The saved trial differs. Resume the original replacement.")
                 try:
                     proceed(manager, plan, data, item)

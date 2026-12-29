@@ -829,6 +829,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             args.get("lease") or "--unfit",
             trial=args.get("trial"),
             expect=args.get("expect", []),
+            inputs=args.get("inputs", []),
             visible=visible,
             scope=hashlib.sha256(owner.encode()).hexdigest(),
         )
@@ -890,6 +891,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 "lease": LEASE,
                 "unfit": {"type": "boolean"},
                 "trial": {"type": "string"},
+                "inputs": {"type": "array", "items": {"type": "string"}},
                 "expect": {"type": "array", "items": {"type": "string"}},
             },
             (),

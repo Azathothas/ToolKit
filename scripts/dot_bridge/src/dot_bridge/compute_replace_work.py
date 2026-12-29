@@ -96,8 +96,8 @@ def setup(manager, item):
         )
 
 
-def inventory(manager, item, worker):
-    found = remote(manager, item, worker, "inventory")
+def inventory(manager, item, worker, names=()):
+    found = remote(manager, item, worker, "inventory", *names)
     if not isinstance(found, dict) or not all(
         isinstance(name, str)
         and name not in ("", ".", "..")
@@ -110,19 +110,30 @@ def inventory(manager, item, worker):
         raise BridgeError(
             "The workspace inventory was invalid. Inspect the lease before resuming.", code="replacement_unverified"
         )
-    return found
+    return {n: d for n, d in found.items() if not names or n in names}
 
 
-def copy(manager, item, save):
+def copy(manager, item, save, *, remaining=False):
     old, new = item["handle"], candidate(item)
-    current = inventory(manager, item, old)
-    dest = inventory(manager, item, new)
+    first = set(item.get("inputs") or [])
+    if first:
+        first.add(item["trial"].split("/")[0])
+    selected = sorted(first) if not remaining else []
+    current = inventory(manager, item, old, selected)
+    dest = inventory(manager, item, new, selected)
+    if first - current.keys():
+        raise BridgeError(
+            "A trial input is missing on the source. Restore it before resuming.", code="trial_unverified"
+        )
     if any(dest[name] != value for name, value in current.items() if name in dest):
         raise BridgeError(
             "Workspace conflict. Both disks were kept. Inspect the differing files before resuming.",
             code="replacement_conflict",
         )
-    if current != item.setdefault("files", current):
+    receipt = "trial_inputs" if selected else "files"
+    if current != item.setdefault(receipt, current) or any(
+        current.get(n) != d for n, d in item.get("trial_inputs", {}).items()
+    ):
         raise BridgeError(
             "Source files changed during replacement. Inspect both disks before resuming.", code="saved_source_changed"
         )
@@ -154,7 +165,7 @@ def copy(manager, item, save):
             remote(manager, item, new, "install", name, value)
         item.setdefault("copied", {})[name] = value
         save()
-    item["copy_seconds"] = round(time.monotonic() - started, 2)
+    item["copy_seconds"] = round(item.get("copy_seconds", 0) + time.monotonic() - started, 2)
 
 
 def verify(manager, item):
@@ -209,4 +220,7 @@ def trial(manager, item):
             code="trial_failed",
         )
     for path in item.get("expect", []):
-        remote(manager, item, target, "expect", path)
+        required = remote(manager, item, target, "expect", path)
+        if not isinstance(required, str) or not re.fullmatch("[a-f0-9]{64}", required):
+            raise BridgeError("The expected trial output could not be verified.", code="trial_unverified")
+        item.setdefault("trial_outputs", {})[path] = required

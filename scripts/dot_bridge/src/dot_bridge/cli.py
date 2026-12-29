@@ -846,6 +846,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Run this workspace-relative executable on the candidate and require exit zero.",
     )
     replace.add_argument(
+        "--input",
+        action="append",
+        metavar="NAME",
+        help="Copy this top-level workspace entry and the trial program first. Repeat for additional inputs.",
+    )
+    replace.add_argument(
         "--expect",
         action="append",
         metavar="FILE",
@@ -4443,7 +4449,11 @@ def main(argv: list[str] | None = None) -> int:
                     from . import compute_replace
 
                     report, code = compute_replace.command(
-                        manager, args.handle or "--unfit", trial=args.trial, expect=args.expect or []
+                        manager,
+                        args.handle or "--unfit",
+                        trial=args.trial,
+                        expect=args.expect or [],
+                        inputs=args.input or [],
                     )
                     if not args.as_json:
                         report = compute_replace.display(report)

@@ -100,6 +100,10 @@ def main(verb, ident, disk_kind, disk, *args):
     if marker.is_symlink() or marker.read_text().strip() != disk or not disk:
         raise ValueError("Disk identity changed.")
     if verb == "inventory":
+        if args:
+            if any(Path(n).name != n or n in ("", ".", "..", ".dot-bridge-lease") for n in args):
+                raise ValueError("Invalid trial input.")
+            return {p.name: digest(p) for p in root.iterdir() if p.name in args}
         return inventory(root, exclude=(".dot-bridge-lease",) if disk_kind == "workspace" else ())
     if verb == "expect":
         path = root / args[0]

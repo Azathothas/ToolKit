@@ -60,3 +60,33 @@ def test_selected_disk_cannot_be_taken_before_trial(tmp_path):
     )
     with pytest.raises(Exception, match="no longer reserved"):
         work.trial(manager, item)
+
+
+def test_trial_inputs_arrive_before_other_work(monkeypatch):
+    from dot_bridge import compute_replace_work as work
+
+    item = dict(
+        id="a" * 24,
+        handle="old",
+        winner="spare",
+        candidates={"spare": {"handle": "new"}},
+        trial="tools/try",
+        inputs=["sample"],
+    )
+    src = {"tools": "a" * 64, "sample": "b" * 64, "work": "c" * 64}
+    dst = {}
+
+    def remote(manager, item, worker, verb, *args):
+        if verb == "inventory":
+            return dict(src if worker == "old" else dst)
+        name, digest = args
+        if verb == "install":
+            dst[name] = digest
+        return f"/stage/.cache/dot-bridge/replace-{item['id']}/{digest}.tar"
+
+    monkeypatch.setattr(work, "remote", remote)
+    monkeypatch.setattr(work.compute_copy, "command", lambda *a: ({}, 0))
+    work.copy(None, item, lambda: None)
+    assert set(dst) == {"tools", "sample"}
+    work.copy(None, item, lambda: None, remaining=True)
+    assert dst == src
