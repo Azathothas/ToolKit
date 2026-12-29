@@ -1005,7 +1005,12 @@ def test_missing_start_acknowledgement_offers_inspection(lease, monkeypatch, rep
     lease.answers = [reply, reply, reply]
     out, code = lease.job("start", "dev", "--json", "--", "make")
     assert code and out["state"] == "unknown" and out["reason"] == "start_unconfirmed"
-    assert out["next_argv"] == ["dot_bridge", "compute", "job", "list", "dev", "--json"]
+    args = cli._build_parser().parse_args(out["next_argv"][1:])
+    assert args.codex_home and Path(args.codex_home) == lease.manager.home
+    assert out["next_argv"][-5:] == ["compute", "job", "list", "dev", "--json"]
+    lease.answers.insert(0, {"jobs": []})
+    report, code = compute_job.command(lease.manager, args)
+    assert code == 0 and report["machines"] == [{"name": "dev", "jobs": []}]
     out, code = compute_job.tool(lease.manager, "dev", "start", argv=["make"])
     assert code and out["next"] == {"tool": "compute_job", "arguments": {"action": "list", "lease": "dev"}}
     monkeypatch.setattr(compute_calls, "push", lambda *args: ({"sha256": "ok"}, 0))
