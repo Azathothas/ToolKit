@@ -54,3 +54,8 @@ def test_replacement_notes_explain_copy_limits():
     rows = [line for line in notes.splitlines() if line.startswith("- ")]
     assert any("hard link" in row and "separate files" in row for row in rows)
     assert any("archive" in row and "available" in row for row in rows)
+
+
+def test_replacement_inventory_names_archive_receipts():
+    family = registry.FILES["{remote-home}/.cache/dot-bridge/replace-{id}/*.tar"]
+    assert "left.tar" in family.purpose and ".receipt" in family.purpose

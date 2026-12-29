@@ -1314,7 +1314,7 @@ FILES = {
         "{remote-home}/.cache/dot-bridge/replace-{id}/*.tar",
         "Workers and cloud",
         "compute_replace_work and replace_left",
-        "Archives of one replacement: the workspace on its way, and left.tar with what only the previous machine has",
+        "Workspace transfers use {digest}.tar and {digest}.receipt for verified cleanup. Optional left.tar holds selected files outside the workspace.",
     ),
     "{remote-home}/.cache/dot-bridge/podnet-{sha256}": FileFamily(
         "{remote-home}/.cache/dot-bridge/podnet-{sha256}",
