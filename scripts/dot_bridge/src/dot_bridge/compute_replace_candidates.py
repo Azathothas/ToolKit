@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import time
 
 from . import compute_admission, compute_fitness, compute_fleet, compute_fleet_look as look
+from .compute_network import targets
 from .compute_draft import service_time
 from .compute_job import disk_mark
 from .compute_session import alias_of
@@ -24,25 +25,27 @@ def owned(rows, name, ident):
     return None
 
 
-def clean(speed):
+def clean(speed, expected):
     net = speed.get("network") or {}
     download = speed.get("download") or {}
     return bool(
         speed.get("boot")
-        and net.get("asked")
+        and expected > 0
+        and net.get("asked") == expected
         and net.get("failed") == net.get("slow") == 0
         and download.get("state") == "complete"
         and (download.get("mb_s") or 0) > 0
     )
 
 
-def select(source, speeds, causes):
+def select(source, speeds, causes, *, expected=None):
     """A 20 percent improvement in the affected measurement, or clean probes after a corroborated network fault."""
+    expected = source["network"]["asked"] if expected is None else expected
     network = "network" in causes or "download" in causes
     choices = []
     baseline = source.get("download") or {}
     for name, speed in speeds.items():
-        if not clean(speed):
+        if not clean(speed, expected):
             continue
         download = speed["download"]
         if download["target"] != baseline.get("target"):
@@ -122,18 +125,24 @@ def measure(manager, item):
     def probe(handle):
         return look.measure(manager, handle, urls, download)[1]
 
-    source = probe(old)
+    expected = 3 * len(targets(urls))
+    handles = {name: slot["handle"] for name, slot in item["candidates"].items()}
+    observations = look.side_by_side(probe, [old, *handles.values()], len(handles) + 1)
+    source = observations[old]
+    if isinstance(source, Exception):
+        raise source
     speeds = {}
-    for name, slot in item["candidates"].items():
-        handle = slot["handle"]
-        speed = probe(handle)
-        if not clean(speed):
+    for name, handle in handles.items():
+        speed = observations[handle]
+        if isinstance(speed, Exception):
+            raise speed
+        if not clean(speed, expected):
             speed = probe(handle)
         if not compute_fitness.verdict(manager.record(handle)["compute"], time.time()):
             speeds[name] = speed
-    item["winner"] = select(source, speeds, item["causes"])
+    item["winner"] = select(source, speeds, item["causes"], expected=expected)
     item["measurements"] = {
-        name: dict(cpu_s=s["seconds"], mb_s=(s.get("download") or {}).get("mb_s"), clean=clean(s))
+        name: dict(cpu_s=s["seconds"], mb_s=(s.get("download") or {}).get("mb_s"), clean=clean(s, expected))
         for name, s in {old: source, **speeds}.items()
     }
     if not item["winner"]:

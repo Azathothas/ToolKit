@@ -30,3 +30,9 @@ def test_candidate_recovery_does_not_adopt_by_alias():
         owned({"handle": row}, "spare", "ours")
     row["compute"].update(fleet="ours", replacement_id="ours")
     assert owned({"handle": row}, "spare", "ours") == "handle"
+
+
+def test_partial_https_evidence_cannot_win():
+    from dot_bridge.compute_replace_candidates import select
+
+    assert select(sample(4, asked=6), {"short": sample(1, asked=1)}, {}) is None
