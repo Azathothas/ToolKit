@@ -124,3 +124,26 @@ def test_retry_after_discard_intent_checks_for_new_ssh_work(lease, monkeypatch):
             manager._stop(HANDLE, manager.record(HANDLE))
         stored = manager.record(HANDLE)
         assert not stored.get("discard_ack") and not stored["compute"]["final_copy"]
+
+
+def test_disconnected_login_does_not_hide_detached_work_during_cleanup(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_checkpoint, compute_lifecycle
+
+    manager = lease.m
+    original = manager.service.execute.side_effect
+    answers = iter(["[]", '["vim"]'])
+
+    def execute(env, argv, **options):
+        if "Report commands in SSH" in " ".join(argv):
+            return {"exit_code": 0, "stdout": next(answers)}
+        return original(env, argv, **options)
+
+    manager.service.execute.side_effect = execute
+    monkeypatch.setattr(compute_checkpoint, "verified_final_copy", lambda *a: True)
+    manager._wait = lambda *a, **kw: {"phase": "deleted"}
+    with compute_writers.activity(manager, HANDLE, "SSH"):
+        compute_lifecycle.request_retirement(manager, HANDLE, False)
+    # The login ended, but the editor in a terminal multiplexer survived.
+    with pytest.raises(BridgeError, match="vim"):
+        manager._stop(HANDLE, manager.record(HANDLE))
+    assert "discard_revision" not in manager.record(HANDLE)

@@ -1814,7 +1814,7 @@ def _commit_retirement(manager, worker, skip_copy, saved_source):
         row = manager.record(worker)
         if row is None:
             return
-        from .compute_writers import may_end_sessions, require_idle
+        from .compute_writers import begin_cleanup, may_end_sessions, require_idle
 
         check_row(manager, worker, row)
         require_idle(manager, worker)
@@ -1836,8 +1836,8 @@ def _commit_retirement(manager, worker, skip_copy, saved_source):
             local(manager, worker, row)
             if "admission" not in row["compute"]:
                 row["compute"]["checkpoint_required"] = True
-            row["state"] = "cleanup_pending"
-        if may_end_sessions(row):
+            begin_cleanup(row)
+        elif may_end_sessions(row):
             row["compute"]["allow_ssh_loss"] = True
         if skip_copy:
             row["compute"]["skip_final_copy"] = True

@@ -16,7 +16,7 @@ from .errors import BridgeError
 
 # A CLI guard can hand the decision to the same request in a worker thread.
 # Its copied context carries the marker. A different request or process cannot use it.
-_inspections = ContextVar("lease_inspections", default=())
+_inspections = ContextVar("lease_inspections", default={})
 
 
 _end_sessions = ContextVar("end_ssh_sessions", default=False)
@@ -82,7 +82,18 @@ def may_end_sessions(row):
 def begin_cleanup(row):
     allowed = may_end_sessions(row)
     if row["state"] == "running":
-        row["compute"].pop("allow_ssh_loss", None)
+        member = row["compute"]
+        member.pop("allow_ssh_loss", None)
+        # A login can disconnect during the copy and leave a terminal
+        # multiplexer behind. The next process must inspect the same planes.
+        planes = {
+            plane
+            for (pid, _), (worker, sessions) in _inspections.get().items()
+            if pid == os.getpid() and worker == member.get("generation")
+            for plane in sessions
+        }
+        if planes:
+            member["closing_ssh_planes"] = sorted(planes)
     row["state"] = "cleanup_pending"
     if allowed:
         row["compute"]["allow_ssh_loss"] = True
@@ -92,7 +103,8 @@ def check_final_copy(manager, worker, row):
     if row["compute"].get("allow_ssh_loss") or may_end_sessions(row):
         return
     with state(manager, worker):
-        sessions = [action for action in SSH if active(manager, worker, "writer", only=action)]
+        planes = row["compute"].get("closing_ssh_planes", ())
+        sessions = [action for action in SSH if action in planes or active(manager, worker, "writer", only=action)]
     if sessions:
         try:
             check_sessions(manager, worker, row, sessions)
@@ -133,7 +145,7 @@ def activity(manager, worker, action, *, allow_ssh_loss=False):
     try:
         if group == "inspection":
             identity = (os.getpid(), lock.lock_file)
-            token = _inspections.set((*_inspections.get(), identity))
+            token = _inspections.set({**_inspections.get(), identity: (worker, tuple(sessions))})
         if group == "inspection" and row["compute"].get("pending_job_starts"):
             from .compute_job import reconcile_starts
 

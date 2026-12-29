@@ -1006,6 +1006,7 @@ def check_before_discard(manager, worker, row):
         for key in (
             "saved_source",
             "allow_ssh_loss",
+            "closing_ssh_planes",
             "final_copy",
             "skip_final_copy",
             "incomplete_copy",
