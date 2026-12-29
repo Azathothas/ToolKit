@@ -13,7 +13,7 @@ from dot_bridge import cli, doc_spec, documentation, hosts, install_mcp
 from dot_bridge.docs import BRIDGE, SKILLS
 from dot_bridge.errors import ValidationError
 from dot_bridge.mcp_stdio import McpDispatcher
-from dot_bridge.new_names import COMMANDS, OPTIONS, TOOLS
+from dot_bridge.new_names import COMMANDS, OPTIONS, TOOLS, UNRELEASED
 from dot_bridge.profiles import resolve_profile
 
 DOT = "list|send|read|react|mark-read|upload|download|elicitation|threads|computers|automations|activity|plugins|watch"
@@ -80,8 +80,8 @@ def run(capsys, *argv):
     return code, json.loads(capsys.readouterr().out)
 
 
-@pytest.mark.parametrize("old, new", COMMANDS.items())
-def test_an_old_command_names_the_new_one(tree, capsys, old, new):
+@pytest.mark.parametrize("old, new", UNRELEASED.items())
+def test_a_command_that_no_release_had_names_the_new_one(tree, capsys, old, new):
     assert new in tree
     code, body = run(capsys, *old.split())
     assert code == 2 and body["pre_admission"]
@@ -123,11 +123,6 @@ def test_an_old_tool_names_the_new_one(tmp_path):
         server.close()
 
 
-def test_the_old_tool_set_is_refused_with_the_repair(capsys):
-    code, body = run(capsys, "mcp", "--tool-set", "agents")
-    assert code == 2 and "agents is now workers" in body["error"] and "dot_bridge install-mcp" in body["error"]
-
-
 OLD_SETS = [["--tool-set", "agents"], ["--tool-set=agents"], ["--tool-set", "full", "--tool-set", "agents"]]
 
 
@@ -140,7 +135,7 @@ def test_a_saved_entry_is_reported_and_rewritten(tmp_path, selection):
     before = [*saved["args"], *selection, "--disable-file-tools"]
     path.write_text(tomli_w.dumps({"mcp_servers": {"dot_bridge": {**saved, "args": before}}}), encoding="utf-8")
     status = install_mcp.inspect_server({**saved, "args": before}, tmp_path, probe=True)
-    assert status["reachable"] is False and status["repair"] == "dot_bridge install-mcp"
+    assert status["reachable"] is not False and status["old_name"] == "--tool-set agents, now --tool-set workers"
     assert install_mcp.update_codex_config(tmp_path, bootstrap=True)["changed"]
     entry = tomllib.loads(path.read_text(encoding="utf-8"))["mcp_servers"]["dot_bridge"]
     # The default set is left out: the entry also starts the release that wrote the old one.

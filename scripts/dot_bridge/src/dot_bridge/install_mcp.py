@@ -100,6 +100,7 @@ def probe_spec(info: dict[str, Any]) -> dict[str, Any]:
 
 # Tool sets an installed client entry may pin (`dot_bridge mcp --tool-set`). compute is new in 0.2.0.
 MCP_TOOL_SETS = ("workers", "full", "compute")
+OLD_TOOL_SET = " and ".join(f"--tool-set {old}, now --tool-set {new}" for old, new in TOOL_SETS.items())
 
 
 def _configured_tool_set(args: list[str], default: str) -> str:
@@ -122,7 +123,7 @@ def _tool_set_args(tool_set: str) -> list[str]:
 
 
 def names_old_tool_set(args: list[str]) -> bool:
-    """A saved entry that still selects a tool set by its 0.1.x name. The server refuses to start with it."""
+    """A saved entry that still selects a tool set by its 0.1.x name. It starts, except with 0.2.0."""
     pairs = zip(args, [*args[1:], ""], strict=False)
     values = (
         word[11:] if word.startswith("--tool-set=") else after for word, after in pairs if word[:10] == "--tool-set"
@@ -228,9 +229,7 @@ def inspect_server(
     tool_set = _configured_tool_set(options, "workers")
     status["tool_set"] = tool_set
     if names_old_tool_set(options):
-        # The server refuses this value at startup. `repair` names the command that rewrites the entry.
-        status.update(reachable=False, probe_skipped="The entry selects its tool set by a name from 0.1.x.")
-        probe = False
+        status["old_name"] = OLD_TOOL_SET
     forwarded = entry.get("env_vars")
     if isinstance(forwarded, list):
         missing = sorted(key for key in _GENERATED_ENV_VARS if key in forwarded and not bridge_env.get(key))
@@ -266,8 +265,9 @@ def inspect_server(
     if tool_set == "workers":
         # An entry may name the default set. Never admit other flags to a probe.
         patterns.append([*expected["args"][:3], "--tool-set", tool_set, *expected["args"][3:]])
-    launcher = Path(resolved).resolve() == Path(expected["command"]).resolve() and args in patterns
-    direct = Path(resolved).resolve() == Path(sys.executable).resolve() and args in [
+    known = without_old_tool_set(options)
+    launcher = Path(resolved).resolve() == Path(expected["command"]).resolve() and known in patterns
+    direct = Path(resolved).resolve() == Path(sys.executable).resolve() and known in [
         ["-P", "-m", "dot_bridge", *pattern] for pattern in patterns
     ]
     if not (launcher or direct):

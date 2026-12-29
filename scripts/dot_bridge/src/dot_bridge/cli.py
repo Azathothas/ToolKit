@@ -149,8 +149,34 @@ RENEW_SIGN_IN_TEXT = (
 )
 
 
+# A client shows the end of stderr, if anything, so the refusal of a server line is one line without the usage.
+SERVER_REPAIR = "correct the arguments of its client entry (see dot_bridge mcp --help)."
+
+
+def server_line(parser, refusing) -> bool:
+    """The refused command line would start the MCP server."""
+    from .new_names import COMMANDS
+
+    known = {*COMMANDS, *next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))}
+    return refusing.prog == "dot_bridge mcp" or next((w for w in parser._tokens if w in known), None) == "mcp"
+
+
+def server_cause(issue: dict, message: str) -> str:
+    argument, rejected, expected = issue["argument"], issue["rejected_value"], issue["expected"]
+    if argument == "unknown option":
+        return f"unknown option {rejected}"
+    if argument == "extra positional argument":
+        return f"extra argument {rejected!r}"
+    if isinstance(expected, dict) and expected.get("choices"):
+        *first, last = expected["choices"]
+        return f"{argument} does not accept {rejected!r}, use {', '.join(first)} or {last}"
+    if isinstance(expected, dict):
+        return f"{argument} expected {expected.get('type', 'value')}, not {rejected!r}"
+    return message if argument == "arguments" else f"{argument} {expected}"
+
+
 def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.ArgumentParser:
-    from .new_names import command_hint
+    from .new_names import command_hint, current_words
 
     class ArgumentParser(argparse.ArgumentParser):
         issue = None
@@ -193,6 +219,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 self._input_error(action, value, {"choices": list(action.choices)})
                 raise
 
+        def _get_values(self, action, arg_strings):
+            options = None if isinstance(action, argparse._SubParsersAction) else action.option_strings
+            words, note = current_words(self.prog, options, arg_strings)
+            if note and note not in parser.old_names:
+                parser.old_names.append(note)
+            return super()._get_values(action, words)
+
         def _get_value(self, action, arg_string):
             try:
                 return super()._get_value(action, arg_string)
@@ -208,6 +241,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         def parse_known_args(self, args=None, namespace=None):
             self.issue = None
             self._tokens = list(sys.argv[1:] if args is None else args)
+            if self is parser:
+                parser.old_names = []
             if self.prog in (
                 "dot_bridge compute up",
                 "dot_bridge compute ssh",
@@ -299,6 +334,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 text = f"{what}. Run `dot_bridge --help` to list commands"
             elif issue["rejected_value"] is not None:
                 text += f". Rejected value {issue['rejected_value']!r}"
+            if not json_errors and server_line(parser, self):
+                self.exit(2, f"dot_bridge mcp cannot start: {server_cause(issue, message)}; {SERVER_REPAIR}\n")
             text = text.rstrip(".") + ". No work was admitted."
             # Keep the compute/1 missing-argument fields from before --to-most.
             if json_errors and self.prog == "dot_bridge compute extend":
@@ -360,6 +397,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "turns, env access without a model turn, or opt-in Codex workers.",
         parents=[root_globals],
     )
+    parser.old_names = []  # What the command line still calls by a name from 0.1.x.
 
     parser.add_argument("-V", "--version", action="store_true", help="Print dot_bridge version and exit.")
     sub = parser.add_subparsers(dest="command")
@@ -2798,6 +2836,10 @@ def _doctor_report(args, pctx, cli_info, binary):
         for row in checks["hosts"].values()
         if row.get("different_install") and row.get("skill_path")
     }
+    for host, details in checks["hosts"].items():
+        if details.get("old_name") and not details.get("different_install"):
+            what = f"The MCP entry of {host} still starts. It has the old name {details['old_name']}."
+            advisories.append(f"{what} Run dot_bridge update to repair it.")
     advisories.extend(host_skill_advisories(pctx.codex_home, spec_hash(), skip=foreign_skills))
     advisories.extend(skill_advisories(checks["hosts"]))
     from .client_entries import advice, repair_known
@@ -3264,6 +3306,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser(json_errors="--json" in raw_args)
     try:
         args = parser.parse_args(raw_args)
+        # The process that a supervised gateway starts gets the same words again.
+        if parser.old_names and (args.command != "serve" or _SUPERVISED.get()):
+            sys.stderr.write(f"dot_bridge: {'. '.join(parser.old_names)}. The old name still works.\n")
+            sys.stderr.flush()
     except ValidationError as exc:
         if getattr(parser, "compute_request", False):
             from .compute_lifecycle import input_failure

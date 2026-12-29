@@ -171,13 +171,13 @@ def test_entries_that_stay_are_named_with_the_reason(accounts, isolated_env):
     assert len(lines) == 4 and all(str(path) in line for line in lines)
 
 
-def test_doctor_names_an_entry_that_does_not_start(accounts, isolated_env, capsys):
+def test_doctor_names_an_entry_with_an_old_word(accounts, isolated_env, capsys):
     launcher, homes = accounts
     entries = saved(launcher, homes, "0.2.0")
     write(isolated_env / ".claude.json", entries)
     cli.main(["--codex-home", str(homes["dot_bridge"]), "--json", "doctor", "--local-only"])
-    notes = [n for n in json.loads(capsys.readouterr().out)["advisories"] if n and "does not start" in n]
-    assert len(notes) == 3 and all("dot_bridge update" in n for n in notes)
+    notes = [n for n in json.loads(capsys.readouterr().out)["advisories"] if n and "It still starts." in n]
+    assert len(notes) == 3 and all("dot_bridge update" in n and "--tool-set workers" in n for n in notes)
 
 
 def test_inline_credentials_are_never_copied_into_a_backup(accounts):
@@ -189,10 +189,12 @@ def test_inline_credentials_are_never_copied_into_a_backup(accounts):
     before = sorted(p.name for p in home.iterdir()), config.read_bytes()
     (row,) = client_entries.repair_codex_file(home, str(launcher), apply=True)
     assert row["action"] == "none" and "credentials" in row["problem"]
+    (note,) = client_entries.advice({str(config): [row]})
+    assert "still starts" in note and "by hand" in note
     assert (sorted(p.name for p in home.iterdir()), config.read_bytes()) == before
 
 
-def test_a_repaired_entry_answers_and_the_saved_one_does_not(accounts):
+def test_the_saved_entry_and_the_repaired_one_answer(accounts):
     _, homes = accounts
     words = ["--codex-home", str(homes["work"]), "mcp", "--tool-set", "agents"]
     entry = {"command": sys.executable, "args": ["-P", "-m", "dot_bridge", *words]}
@@ -204,8 +206,8 @@ def test_a_repaired_entry_answers_and_the_saved_one_does_not(accounts):
         argv = [found["command"], *found["args"]]
         return subprocess.run(argv, input=hello, capture_output=True, text=True, encoding="utf-8", timeout=60)
 
-    assert start(entry).returncode == 2
-    assert json.loads(start(new).stdout)["result"]["serverInfo"]
+    for found in (entry, new):
+        assert json.loads(start(found).stdout)["result"]["serverInfo"]
 
 
 def test_doctor_keeps_json_valid_for_a_help_entry(accounts, isolated_env, capsys):

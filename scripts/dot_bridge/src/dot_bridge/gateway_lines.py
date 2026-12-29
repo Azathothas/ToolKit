@@ -85,48 +85,28 @@ def _options():
 
 
 def refused(words):
-    """Each option of a start line that this version refuses: option, value when it is a plain label, what to use."""
+    """The option of a start line that this version refuses: option, value when it is a plain label, what to use.
+
+    The parser stops at the first one. It takes the names of earlier releases (new_names.py)."""
     from .cli import _build_parser
     from .errors import ValidationError
-    from .new_names import TOOL_SETS
 
-    words, found = list(words), []
-    for _ in range(8):
-        try:
-            _build_parser(json_errors=True).parse_args(words)
-            break
-        except SystemExit:
-            break
-        except ValidationError as exc:
-            issue = exc.details
-            option, value = issue.get("argument"), issue.get("rejected_value")
-            if option == "--mcp-tool-set" and value in TOOL_SETS:
-                new = TOOL_SETS[value]
-                found.append(
-                    dict(option=option, value=value, use=f"Use --mcp-tool-set {new}, or leave the option out.")
-                )
-                # Look for the next one behind it.
-                words = [
-                    new
-                    if word == value and before == option
-                    else f"{option}={new}"
-                    if word == f"{option}={value}"
-                    else word
-                    for before, word in zip(["", *words], words, strict=False)
-                ]
-                continue
-            if option == "unknown option":
-                known = _options()
-                named = (w.partition("=")[0] for w in words if w.startswith("--"))
-                option = next((name for name in named if name not in known), "an unknown option")
-                option, value = option if re.fullmatch(r"--[a-z][a-z-]{1,40}", option) else "an unknown option", None
-            elif not str(option).startswith("--"):
-                option, value = "an argument", None
-            if value == "[redacted]":
-                value = None
-            found.append(dict(option=option, value=value, use=_advice(issue)))
-            break  # The parser stops at the first one that has no known successor.
-    return found
+    try:
+        _build_parser(json_errors=True).parse_args(list(words))
+        return []
+    except SystemExit:
+        return []
+    except ValidationError as exc:
+        issue = exc.details
+    option, value = issue.get("argument"), issue.get("rejected_value")
+    if option == "unknown option":
+        known = _options()
+        named = (w.partition("=")[0] for w in words if w.startswith("--"))
+        option = next((name for name in named if name not in known), "an unknown option")
+        option, value = option if re.fullmatch(r"--[a-z][a-z-]{1,40}", option) else "an unknown option", None
+    elif not str(option).startswith("--"):
+        option, value = "an argument", None
+    return [dict(option=option, value=None if value == "[redacted]" else value, use=_advice(issue))]
 
 
 def _value(words, option):

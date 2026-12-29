@@ -26,13 +26,19 @@ def running(monkeypatch, *rows):
 
 
 @pytest.mark.parametrize("form", [("--mcp-tool-set", "agents"), ("--mcp-tool-set=agents",)])
-def test_the_old_tool_set_is_named_with_the_right_one(monkeypatch, form):
+def test_a_line_of_an_earlier_release_would_start_again(monkeypatch, form):
+    running(monkeypatch, (7, line(*form), None))
+    assert gateway_lines.check() == []
+
+
+@pytest.mark.parametrize("form", [("--mcp-tool-set", "gone"), ("--mcp-tool-set=gone",)])
+def test_a_refused_tool_set_is_named_with_the_right_ones(monkeypatch, form):
     running(monkeypatch, (7, line(*form), None))
     (row,) = gateway_lines.check()
     assert (row["state"], row["port"], row["home"], row["pid"]) == ("would be refused", 18990, "/homes/one", 7)
-    assert [(o["option"], o["value"]) for o in row["options"]] == [("--mcp-tool-set", "agents")]
+    assert [(o["option"], o["value"]) for o in row["options"]] == [("--mcp-tool-set", "gone")]
     (text,) = gateway_lines.advice([row])
-    assert "18990" in text and "--mcp-tool-set agents" in text and "Use --mcp-tool-set workers" in text
+    assert "18990" in text and "--mcp-tool-set gone" in text and "Use one of workers" in text
     assert SECRET not in json.dumps(row) + text
 
 
@@ -41,7 +47,7 @@ def test_other_refusals_show_no_value_of_the_user(monkeypatch):
     wrong = line("--max-body-mib", SECRET, home="/homes/two")
     running(monkeypatch, (7, both, None), (8, wrong, None))
     first, second = gateway_lines.check()
-    assert [o["option"] for o in first["options"]] == ["--mcp-tool-set", "--gone-option"]
+    assert [o["option"] for o in first["options"]] == ["--gone-option"]
     assert [o["option"] for o in second["options"]] == ["--max-body-mib"]
     assert SECRET not in json.dumps([first, second]) + "".join(gateway_lines.advice([first, second]))
 
@@ -52,11 +58,11 @@ def test_only_foreground_gateways_that_would_fail(monkeypatch):
         monkeypatch,
         (1, line("--mcp-tool-set", "full"), None),
         (2, ["/bin/dot_bridge", "mcp", "--tool-set", "agents"], None),
-        (3, ["/bin/other", "serve", "--mcp-tool-set", "agents"], None),
+        (3, ["/bin/other", "serve", "--mcp-tool-set", "gone"], None),
         (4, [sys.executable, "-P", "-m", "dot_bridge.gateway", "--codex-home", "/h", "--", "--port", "1"], None),
-        (5, ["dot_bridge", "compute", "exec", "m1", "--", "x", "serve", "--mcp-tool-set", "agents"], None),
-        (6, [*python, "serve", "--mcp-tool-set", "agents"], None),
-        (7, ["/bin/dot_bridge", "serve", "--mcp-tool-set", "agents"], "/from-environment"),
+        (5, ["dot_bridge", "compute", "exec", "m1", "--", "x", "serve", "--mcp-tool-set", "gone"], None),
+        (6, [*python, "serve", "--mcp-tool-set", "gone"], None),
+        (7, ["/bin/dot_bridge", "serve", "--mcp-tool-set", "gone"], "/from-environment"),
     )
     rows = gateway_lines.check()
     assert {row["pid"] for row in rows} == {6, 7}
@@ -78,7 +84,7 @@ def test_a_line_that_cannot_be_read_is_not_checked(monkeypatch, tmp_path):
 
 def test_a_real_process_is_found_and_goes_on(monkeypatch, tmp_path):
     monkeypatch.setattr(gateway_lines, "processes", PROCESSES)
-    argv = [sys.executable, "-c", "print('up', flush=True); input()", *line("--mcp-tool-set", "agents")]
+    argv = [sys.executable, "-c", "print('up', flush=True); input()", *line("--mcp-tool-set", "gone")]
     with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         assert proc.stdout.readline().strip() == "up"
         below = {proc.pid, *(child.pid for child in psutil.Process(proc.pid).children(recursive=True))}
@@ -88,7 +94,7 @@ def test_a_real_process_is_found_and_goes_on(monkeypatch, tmp_path):
         assert proc.poll() is None
         proc.communicate("\n", timeout=30)
     assert len(rows) == 1 and rows[0]["port"] == 18990
-    assert any("--mcp-tool-set workers" in note for note in report["notes"]) and SECRET not in json.dumps(report)
+    assert any("--mcp-tool-set gone" in note for note in report["notes"]) and SECRET not in json.dumps(report)
 
 
 def test_the_update_report_and_doctor_name_it(monkeypatch, tmp_path, capsys):
@@ -97,11 +103,11 @@ def test_the_update_report_and_doctor_name_it(monkeypatch, tmp_path, capsys):
 
     home = tmp_path / "home"
     home.mkdir()
-    running(monkeypatch, (7, line("--mcp-tool-set", "agents", home=str(home)), None))
+    running(monkeypatch, (7, line("--mcp-tool-set", "gone", home=str(home)), None))
     cli.main(["--codex-home", str(home), "--json", "doctor", "--local-only"])
     report = json.loads(capsys.readouterr().out)
     assert report["serve_gateways"][0]["port"] == 18990
-    assert any("--mcp-tool-set workers" in note for note in report["advisories"] if note)
+    assert any("--mcp-tool-set gone" in note for note in report["advisories"] if note)
 
     launcher = tmp_path / ("dot_bridge.exe" if os.name == "nt" else "dot_bridge")
     launcher.touch(mode=0o755)
