@@ -4648,7 +4648,9 @@ def create_http_server(
                     prior.pooled = ctx.name
                     if not prior.data or prior.data.get("state") == "frontier":
                         return "unsent"
-                    if prior.data.get("state") == "complete":
+                    # A settled answer also carries the old input boundary. Keep checking that
+                    # fence when the new key could repeat a managed command.
+                    if prior.data.get("state") == "complete" and prior.data.get("phase") != "terminal":
                         return "ended"
                     return state.bridge.settle_prior(
                         ctx, bundle, request, attempt.principal_id, prior, deadline, waited

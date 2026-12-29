@@ -1529,6 +1529,7 @@ def test_ended_environment_work_does_not_run_again_under_another_key(h, monkeypa
     """The commands ran and only the reply was lost. The client then sends the same input with a new key."""
     client = managed_client(h, monkeypatch, tmp_path)
     lost(h, client)
+    original = dict(client.body), dict(client.headers)
     h.service.unlisted = False
     for number in range(3):
         client.headers["Idempotency-Key"] = f"another-{number}"
@@ -1536,6 +1537,8 @@ def test_ended_environment_work_does_not_run_again_under_another_key(h, monkeypa
     assert len(h.asb.added) == 1 and not h.asb.interrupts
     del client.headers["Idempotency-Key"]
     goes_on(h, client.say())
+    assert client.post(*original)["output_text"] == "finished after 0"
+    assert len(h.asb.added) == 2
 
 
 def test_a_message_whose_text_occurred_before_goes_on_after_a_lost_reply(h, monkeypatch, tmp_path):
