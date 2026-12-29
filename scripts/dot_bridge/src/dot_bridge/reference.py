@@ -2917,8 +2917,9 @@ $names = ($reply | ConvertFrom-Json).given_out
    The default timer sends about 150 HEAD requests in ten minutes. A brief fault can clear before enough failures
    have been seen to name the lease. Read the daily request and failure counts with `dot_bridge compute status LEASE --json`.
    For sparse faults, the timer also checks that most comparison leases have a low recent error rate. A failed request
-   needs a peer sampling the same endpoint around that time. A sustained fault gives staggered peers more chances
-   to supply this evidence. These percentages describe the sampled probe requests.
+   needs a peer sampling the same endpoint around that time. With two leases, only one peer can supply the comparison
+   requests. Confirming a sparse fault can take longer than thirty minutes. In larger fleets, two or more staggered
+   peers can supply this evidence sooner. These percentages describe the sampled probe requests.
    The day rule also detects corroborated faults across six four-minute periods affecting at least one percent of requests.
    CPU comparisons use the median of idle measurements for the same processor and expire at the next comparable measurement or boot.
 
