@@ -15,7 +15,9 @@ dot_bridge compute job wait dev check
 - Run `dot_bridge compute save dev` for loose files, Git work and stashes. Restore into an empty directory with the receipt's `restore_argv`. Inspect saved hooks under `patches/REPOSITORY/.saved`.
 - Save skips rebuildable folders such as `node_modules` beside `package.json`. It keeps a nested repository with a commit, stash or file of its own. For unreachable Git objects, it skips blobs with no known filename. It saves only known safe Git setting values by default. Use `--include-credentials` to include them. Even screened saves can contain secrets.
 - Before retirement, stop writers and run `dot_bridge compute down dev --save`. A partial save or failed recheck keeps the lease.
-- Copy with `dot_bridge compute copy ./data dev:/workspace/data`. If the receiver dies, repeat the command to reuse verified pieces. Add destinations with `--to`. Between two Linux SSH hosts, copy tries the relay first, then configured rendezvous. Use `--via pc` to forward through this computer. Set `DOT_BRIDGE_UPLOADS_AT_ONCE` from 1 to 64. The default is 8. Uploads can proceed after the slot wait expires.
+- Copy with `dot_bridge compute copy ./data dev:/workspace/data`. If the receiver dies, repeat the command to reuse verified pieces.
+
+  Add destinations with `--to`. Between two Linux SSH hosts, copy tries the relay first, then configured rendezvous. Use `--via pc` to forward through this computer. Set `DOT_BRIDGE_UPLOADS_AT_ONCE` from 1 to 64. The default is 8. Uploads can proceed after the slot wait expires.
 
 ## Share profiles and control costs
 
@@ -42,7 +44,9 @@ dot_bridge compute job wait dev check
 
 Write long options in full. Some prefixes now match two options. A signed-out 0.2.0 client can see `auth_error` first on commands that need a login. Run the printed sign-in line for that profile. On Windows it runs in PowerShell, cmd and Git Bash.
 
-Preview with `dot_bridge update --dry-run`. Inspect `serve_gateways` in `dot_bridge doctor --local-only --json`, then run `dot_bridge update`. Setup, update and uninstall edit their own client entries and follow settings links to regular files you own. If a TOML section needs reformatting, the warning names its backup. Update every gateway before relying on `gateway share` limits. Older gateways ignore them. A pooled conversation that 0.2.0 kept at one account can move after its client shortens the history again.
+Preview with `dot_bridge update --dry-run`. Inspect `serve_gateways` in `dot_bridge doctor --local-only --json`, then run `dot_bridge update`. Setup, update and uninstall edit their own client entries and follow settings links to regular files you own. If a TOML section needs reformatting, the warning names its backup.
+
+Update every gateway before relying on `gateway share` limits. Older gateways ignore them. A pooled conversation that 0.2.0 kept at one account can move after its client shortens the history again.
 
 On Windows use the 0.2.1 installer for non-ASCII paths. On `publication_deferred`, close the listed programs and retry. Before a forced uv reinstall, stop clients, gateways and lease timers. Then run `dot_bridge post-install` and check each timer.
 

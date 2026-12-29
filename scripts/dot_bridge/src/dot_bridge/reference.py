@@ -211,6 +211,7 @@ Requests without streaming and forced requests do not wait. A started turn that 
 
 After the wait, a Responses stream ends with `response.failed` and code `dot_worker_limit`.
 Check `reset_at` for a service reset and `retry_after` for the next check.
+
 Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
 For a standalone listener on loopback, check `limit_wait` in `/healthz`. The access log records the reason
 when the wait starts, when the reason changes and every ten minutes while it lasts.
@@ -343,6 +344,7 @@ Run `dot_bridge usage --source bridge --view health` for errors, trends, throttl
 Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
 The default access log rotates at 32 MiB and keeps one previous file. Reports read both files.
 For a different retention policy, set `serve --log-file` to a different path and manage its rotation.
+
 After a listener exits mid-stream, the next listener records `stream_lost` for unfinished requests.
 Check the prior turn result before submitting again.
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
@@ -1731,8 +1733,8 @@ A worker can be idle in the other gateway. A request for it waits three seconds.
 It then continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
 Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
 
-When this release finds that a newer version last served the profile, it refuses to start with `older_release`.
-Version 0.2.0 does not check which release served the profile last.
+A newer version may have served the profile last. This release then refuses to start with `older_release`.
+Version 0.2.0 has no such check.
 To go back on purpose, add `--allow-older-release` once to `serve` or `dot_bridge gateway start`."""
 
 CLIENTS = """## Images, documents and generated files
@@ -2643,10 +2645,12 @@ after the first letter or digit for archive suffixes.
 
 The lease login user's home contains `.local/state/dot-bridge/jobs/`. Its `.lock` serializes starts.
 For repeatable starts, generate 32 random lowercase hexadecimal digits before submitting work. Pass the same
-`--request-id ID` and lease on each CLI attempt, or the same `request_id` and lease to MCP. A fresh invocation
+`--request-id ID` and lease on each CLI try, or the same `request_id` and lease to MCP.
+
+A fresh invocation
 without an ID chooses a new one. The machine reserves each ID in `.requests/` before launching work. A replay
 returns `request_used`; inspect `compute job list LEASE --json` for that ID. A receipt survives output pruning
-and can also identify an attempt interrupted before launch.
+and can also identify a try interrupted before launch.
 
 On `start_unconfirmed`, inspect the job list on the original lease and profile before starting more work.
 Over HTTP MCP, use the suggested `compute_job` list call in the same session. Ask the gateway operator for steps that need local access.
@@ -2698,6 +2702,7 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    Each machine runs two measurements. The fastest candidates run setup and checks until 20 qualify or candidates run out.
    Use `--cpu 9V74` to select processor names containing that text. Use `--tools git,node` to check those programs.
+
    Only current measurements count toward the ranking. A temporary error gets one more try.
    Names such as `work-1` and `work-2` can have gaps.
 2. **Stopped with Ctrl-C, or some are missing?** You get the list as it is and two commands.
@@ -2933,7 +2938,8 @@ stay on its disk until the lease ends. To set up each new machine the same way, 
 dot_bridge compute up dev --setup ./setup-tools.sh
 ```
 
-When the lease is ready, the bridge runs the script as the job `setup` using its `#!` interpreter or `sh`, shows its output and waits for its exit code (on failure, the command exits with 1 and keeps the lease).
+When the lease is ready, the bridge runs the script as the job `setup`. It uses the `#!` interpreter of the script, or `sh`.
+It shows the output and waits for the exit code. On failure, the command exits with 1 and keeps the lease.
 Repeat `dot_bridge compute up --resume LEASE --setup FILE` or `dot_bridge compute up --continue LIST` to recover the same run, or start a fresh one after a confirmed failure.
 If the result is unknown, inspect the lease before changing the script contents for an intentional new run.
 
@@ -3277,19 +3283,26 @@ such as `logs` and `info`.
 Hooks, more local settings and your own files in a working repository's `.git` directory, for example an edited
 `info/exclude`, a changed sample hook or the message of a commit that a hook refused, are kept to be read below
 `patches/REPOSITORY/.saved`. The restore never puts them into force. A setting that can hold a password or run a program, such as
-an alias, a filter or a credential helper, is there with its name and `(not saved)` in place of its value. A login in an address is
+an alias, a filter or a credential helper, is there with its name and `(not saved)` in place of its value.
+
+A login in an address is
 `(taken out)`. The receipt counts these values, and they do not make the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
 
 Git objects that no reference, reflog or index reaches, for example a dropped stash, come back in the restored repository: `git cat-file -p NAME` and `git fsck --lost-found` find them. A save takes up to 20,000 of
 them and 16 MiB for each repository, the small ones first. The receipt gives the number and size of the rest. They do not make the
-save partial, because Git itself deletes them after some time. A file that you staged once and dropped has no name, so nobody can tell whether it is a credential.
+save partial, because Git itself deletes them after some time.
+
+A file that you staged once and dropped has no name, so nobody can tell whether it is a credential.
 The receipt gives the number and size of such files, and only `--include-credentials` saves them.
 
 A remote is one that lies outside this machine. A directory, `file://`, `localhost`, an address or a name of the machine, an SSH
-alias that leads to it and a host name without a dot are none. This holds for `compute down` without `--save` too. After
+alias that leads to it and a host name without a dot are none.
+
+This holds for `compute down` without `--save` too. After
 `git remote set-url` from a directory to a server, a branch counts as outside once Git has noted a push or fetch.
 A commit that is on no branch of a remote is searched for credentials, files over the limit and LFS files. What a remote has
 already is saved as it is there. If the history does not fit into the limits of a save, it begins at the commits that the remote has.
+
 The receipt says so, your own commits are complete, and `git fetch --unshallow` brings the rest back. New and changed files are
 saved before any history. LFS payloads are never saved: those of commits that no remote has make the save partial.
 
