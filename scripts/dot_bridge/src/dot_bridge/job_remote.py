@@ -406,6 +406,18 @@ def migrate_requests(root):
     return directory
 
 
+def setup_history(spec):
+    """Identify this directory of receipts before the PC records a possible dispatch."""
+    root = folder()
+    with alone(root):
+        requests = migrate_requests(root)
+        path = requests / ".history"
+        if not path.exists():
+            put(path, {"history": secrets.token_hex(16)})
+            sync_directory(requests)
+        return load(path)
+
+
 def reserve_request(directory, request):
     """Keep a receipt after job history expires. The caller holds the start lock."""
     if not isinstance(request, str) or not re.fullmatch("[0-9a-f]{32}", request):
@@ -449,7 +461,16 @@ def start(spec):
             )
         requests = migrate_requests(root)
         if "request_id" in spec:
-            reserve_request(requests, spec["request_id"])
+            # Pin the directory so moving the history between the comparison and
+            # O_EXCL cannot place the receipt in a different history.
+            fd = os.open(requests, os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                pinned = Path(f"/proc/self/fd/{fd}")
+                if "expected_history" in spec and load(pinned / ".history").get("history") != spec["expected_history"]:
+                    raise Refused("setup_history_changed", "The original job history is missing or has moved.")
+                reserve_request(pinned, spec["request_id"])
+            finally:
+                os.close(fd)
         job = root / name
         if job.exists():
             before = state(job)
@@ -643,7 +664,14 @@ def main():
             follow(spec)
         else:
             say(
-                {"start": start, "setup_request": setup_request, "list": listing, "log": page, "stop": stop}[verb](spec)
+                {
+                    "start": start,
+                    "setup_history": setup_history,
+                    "setup_request": setup_request,
+                    "list": listing,
+                    "log": page,
+                    "stop": stop,
+                }[verb](spec)
             )
     except Refused as exc:
         say({"error": str(exc), "code": exc.code, **exc.more})

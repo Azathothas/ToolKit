@@ -172,6 +172,9 @@ def ask(manager, lease, verb, *, mcp=False, **spec):
             invalid()
         for job in answer["jobs"]:
             checked_job(job)
+    elif verb == "setup_history":
+        if not isinstance(answer.get("history"), str) or not re.fullmatch("[0-9a-f]{32}", answer["history"]):
+            invalid()
     elif verb == "log":
         checked_job(answer.get("job"))
         page_bytes(answer.get("output"))
@@ -569,9 +572,9 @@ def same_disk(member, seen):
 def setup(manager, lease, name, data, on_output=None, *, fleet=None):
     """Run it as the job `setup` and stay to its end: what the report of `compute up` says of it.
 
-    The ID of the request is in the record before anything goes out. `sent` means that the request can have left this
-    PC, and `received` that the machine has answered for it. A program that ends in between leaves `sent`. Then the
-    machine is asked: if it never got this ID and its disk is the same one, the script starts now with the same ID.
+    The PC records the request ID and history identity before dispatch. A missing acknowledgement leaves the
+    attempt in sent_with_history. Once the machine answers, the PC records received. On recovery the
+    machine is asked: an absent ID can be retried only with the original disk and receipt directory.
     The machine takes each ID once, so a first request that comes late starts nothing."""
     from .compute_fleet_look import change
 
@@ -637,12 +640,19 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         if isinstance(sent, dict):
             return sent
 
+        history, code = ask(manager, lease, "setup_history")
+        if code:
+            return {**history, "state": "not_started"}
+
         def claim(member):
             nonlocal starting
             current = member["setup_requests"][digest]
             starting = current["request_id"] == request and current["phase"] == "prepared"
             if starting:
-                current["phase"] = "sent"
+                # The released client automatically repeats a missing "sent"
+                # request on the same disk. Only a client that understands the
+                # history check may automatically repeat this dispatch.
+                current.update(phase="sent_with_history", history=history["history"])
 
         starting = False
         attempt = update(claim)
@@ -665,16 +675,24 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         if current["request_id"] == request:
             current.update(result=result, failed=result.get("exit_code", 0) != 0 or result["state"] == "not_started")
 
-    again = {}
+    again = {"expected_history": attempt.get("history")}
     try:
         if not starting:
             try:
                 job, code = question()
             except BridgeError as exc:
-                never = exc.code == "setup_request_missing" and attempt["phase"] == "sent" and "result" not in attempt
+                may_retry = (
+                    exc.code == "setup_request_missing"
+                    and attempt["phase"] in ("sent_with_history", "sent")
+                    and "result" not in attempt
+                )
                 member = (manager.record(lease) or {}).get("compute") or {}
-                if not never or not same_disk(member, exc.disk):
+                if not may_retry or not same_disk(member, exc.disk):
                     raise
+                if not attempt.get("history"):
+                    return uncertain(
+                        "setup_history_unknown", "This setup has no recorded job history identity.", request_id=request
+                    )
                 sent = upload_setup(manager, lease, name, data, digest)
                 if isinstance(sent, dict):
                     return sent
@@ -717,6 +735,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         if pruned:
             result["detail"] = "The machine pruned the output of this setup."
     except BridgeError as exc:
+        if exc.code == "setup_history_changed":
+            return uncertain(exc.code, str(exc), request_id=request)
         if exc.code == "setup_disk_changed":
             return uncertain(exc.code, str(exc), lost_disk=True)
 

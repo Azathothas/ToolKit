@@ -342,6 +342,8 @@ def lease(tmp_path, monkeypatch):
 
     def run(manager, name, argv, **options):
         this.asked.append(spec(argv))
+        if this.asked[-1][0] == "setup_history":
+            return dict(handle="h", exit_code=0, stdout=json.dumps({"history": "1" * 32}), stderr=""), 0
         answer = this.answers.pop(0)
         if isinstance(answer, dict) and "refuse" in answer:
             return answer["refuse"], 1
@@ -543,7 +545,9 @@ def test_a_setup_script_is_sent_runs_and_is_waited_for(lease, monkeypatch, tmp_p
     out = compute_job.setup(lease.manager, "dev", file.name, data, lambda text, dropped: shown.append(text))
     assert out == {"state": "ended", "exit_code": 3} and shown == [b"hi\n"]
     assert sent[0][0] == data and sent[0][1].endswith("/my tools.sh")
-    verb, spec = lease.asked[0]
+    assert lease.asked[0] == ("setup_history", {})
+    verb, spec = lease.asked[1]
+    assert spec["expected_history"] == "1" * 32
     assert verb == "start" and spec["name"] == "setup" and spec["argv"][-1] == sent[0][1]
     assert spec["argv"][0] == "sh" and (len(spec["argv"]) == 2) == (first == "set -e")
     lease.answers = [{"refuse": {"reason": "lease_busy"}}]

@@ -96,10 +96,10 @@ def test_client_killed_during_setup(cloud, machine, setup_transport, monkeypatch
                 return push(*args)
 
             def send(*args, **spec):
-                if cut == "dispatch":
+                if cut == "dispatch" and args[2] == "start":
                     stop()
                 answer = ask(*args, **spec)
-                if cut == "request":
+                if cut == "request" and args[2] == "start":
                     stop()
                 return answer
 
@@ -442,6 +442,8 @@ def test_recovery_waits_for_original_and_streams_its_output(cloud, machine, setu
 
     def cut(manager, lease, verb, **spec):
         result = original(manager, lease, verb, **spec)
+        if verb != "start":
+            return result
         assert result[0]["state"] == "running"
         return {"state": "unknown", "reason": "start_unconfirmed"}, 1
 
@@ -574,7 +576,11 @@ def test_disk_changes_between_absent_receipt_and_start(
     monkeypatch.setattr(compute_calls, "push", replace_disk_then_upload)
     answer = setup(cloud.manager, handle, "script", script)
     assert not (machine.home / "count").exists()
-    assert answer["next_argv"] == ["dot_bridge", "compute", "down", handle]
+    if legacy:
+        assert answer["reason"] == "setup_history_unknown"
+        assert "--request-id" in answer["next_argv"]
+    else:
+        assert answer["next_argv"] == ["dot_bridge", "compute", "down", handle]
 
 
 @LINUX
@@ -715,3 +721,65 @@ def test_recovery_uses_the_disk_that_answered_the_receipt_lookup(
     answer = setup(cloud.manager, handle, "script", script)
     assert not (machine.home / "count").exists()
     assert answer["reason"] == "setup_disk_changed"
+
+
+@LINUX
+def test_moved_history_after_lost_reply_never_repeats_setup(cloud, machine, setup_transport):
+    handle = cloud.lease("box")
+    data = b"echo once >> count"
+    setup_transport.lose_ack = True
+    assert setup(cloud.manager, handle, "script", data)["reason"] == "start_unconfirmed"
+    jobs = machine.folder("setup").parent
+    jobs.rename(jobs.with_name("previous-jobs"))
+    result = setup(cloud.manager, handle, "script", data)
+    assert (machine.home / "count").read_text() == "once\n"
+    assert result["state"] == "unknown" and "job history" in result["detail"]
+
+
+@LINUX
+def test_moved_receipts_fence_a_delayed_first_setup(cloud, machine, cut_before_start):
+    handle = cloud.lease("box")
+    script = b"echo once >> count"
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "script", script)
+    jobs = machine.folder("setup").parent
+    (jobs / ".requests").rename(jobs / "moved-receipts")
+    [late] = cut_before_start
+    with pytest.raises(BridgeError) as error:
+        late()
+    assert error.value.code == "setup_history_changed"
+    assert not (machine.home / "count").exists()
+
+
+@LINUX
+def test_released_client_cannot_replay_an_unconfirmed_setup_after_history_moves(cloud, machine, setup_transport):
+    import ast
+    import subprocess
+
+    script = b"echo once >> count"
+    handle = cloud.lease("box")
+    setup_transport.lose_ack = True
+    assert setup(cloud.manager, handle, "script", script)["reason"] == "start_unconfirmed"
+    jobs = machine.folder("setup").parent
+    jobs.rename(jobs.with_name("previous-jobs"))
+
+    # Run the released setup decision against the same profile and guest. The
+    # fixture supplies just the short requests, uploads and output transport.
+    tag = "dot-bridge-v0.2.1"
+    project = Path(__file__).resolve().parents[3]
+    if subprocess.run(["git", "cat-file", "-e", tag], cwd=project, capture_output=True).returncode:
+        pytest.skip("The 0.2.1 tag is unavailable.")
+    source = subprocess.run(
+        ["git", "show", tag + ":scripts/dot_bridge/src/dot_bridge/compute_job.py"],
+        cwd=project,
+        check=True,
+        capture_output=True,
+    ).stdout
+    tree = ast.parse(source)
+    tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "setup"]
+    assert len(tree.body) == 1
+    namespace = vars(compute_job).copy()
+    exec(compile(tree, tag, "exec"), namespace)
+    answer = namespace["setup"](cloud.manager, handle, "script", script)
+    assert (machine.home / "count").read_text() == "once\n"
+    assert answer["state"] == "unknown" and answer["reason"] == "setup_request_missing"
