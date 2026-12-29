@@ -659,7 +659,13 @@ def test_update_guide_describes_saved_home_coverage():
     from types import SimpleNamespace
 
     section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### update\n")[1].split("### ")[0]
-    assert "0.1.20 and 0.2.0" in section and "update --to dot-bridge-v0.2.0" in section
+    from dot_bridge import __version__
+
+    previous = "0.2.0" if __version__ == "0.2.1" else "0.2.1"
+    assert (
+        "oldest is from 0.1.20. The newest is from 0.2.1." in section
+        and f"update --to dot-bridge-v{previous}`" in section
+    )
 
 
 def test_quota_reference_names_recovery_fields():

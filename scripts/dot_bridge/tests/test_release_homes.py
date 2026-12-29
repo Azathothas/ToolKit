@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Start the CLI on records written by the 0.1.20 tag and by the 0.2.0 pack base."""
+"""Start the CLI on records written by the 0.1.20 tag, by the 0.2.0 pack base and by the 0.2.1 tag."""
 
 import hashlib
 import json
@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from zipfile import ZipFile
 
+import home_021
 import pytest
 from conftest import write_auth_json
 
@@ -79,10 +80,16 @@ def test_start_on_previous_home(tmp_path, release, lease_count, has_workers):
             assert hashlib.sha256(Path(checkpoint["path"]).read_bytes()).hexdigest() == saved["sha256"]
 
 
-@pytest.mark.parametrize("release", ["0.1.20", "0.2.0-base", "0.2.0-guest", "0.2.0-fleet"])
-def test_combined_stdio_starts_on_previous_homes(tmp_path, release):
+@pytest.mark.parametrize("release", ["0.1.20", "0.2.0-base", "0.2.0-guest", "0.2.0-fleet", "0.2.1"])
+def test_combined_stdio_starts_on_previous_homes(tmp_path, tmp_path_factory, release):
     homes = {name: tmp_path / name for name in ("left", "right")}
-    records = {name: restore_home(home, release) for name, home in homes.items()}
+    if release == "0.2.1":
+        _, made = home_021.make(tmp_path_factory.mktemp("h"))
+        for home in homes.values():
+            home_021.place(made, home)
+        records = {n: json.loads((h / ".dot_bridge/env/leases.json").read_bytes()) for n, h in homes.items()}
+    else:
+        records = {name: restore_home(home, release) for name, home in homes.items()}
     registries = [home / ".dot_bridge" / "env" / "leases.json" for home in homes.values()]
     original = [path.read_bytes() for path in registries]
     config = tmp_path / "profiles.json"

@@ -105,6 +105,8 @@
 - Let copies and commands that an older version started finish before you end their lease, because only this version sees its own.
 - An older lease timer can repeat or miss a renewal that this version began, so update every installation that shares a profile.
 - Roll back with `dot_bridge update --to dot-bridge-v0.2.1`.
+- After that, a gateway that you start by hand needs `--allow-older-release` once.
+- After a rollback, end each `NAME-old` yourself, because the 0.2.1 timer goes on renewing it.
 
 ## Updates
 

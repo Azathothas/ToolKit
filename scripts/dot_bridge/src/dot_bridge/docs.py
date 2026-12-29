@@ -530,7 +530,7 @@ def cli_text(spec, owner=None):
                 "The updater also checks saved MCP entries with custom names. It reads the known client files. "
                 "It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. "
                 "Run `dot_bridge doctor` for the reason a saved entry cannot start.\n\n"
-                "Offline upgrade checks read old homes. These are 0.1.20 and 0.2.0 homes. "
+                "Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. "
                 "The checks cover worker, lease and checkpoint records. "
                 "To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.0`."
             )
