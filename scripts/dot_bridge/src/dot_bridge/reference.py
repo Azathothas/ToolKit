@@ -2708,6 +2708,10 @@ Create nightly.sh on the PC first. In PowerShell, use
 Run `dot_bridge machine status` to list workers and jobs in this profile. Copy selectors from the WORK column.
 Use `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m` to wait for the first selected item to end.
 
+A child started by a lead has one hour from its start or the last confirmation of its lead. It checks the lead every
+five minutes. A restarted lead can continue following the child during that hour. While the child runs, status shows
+the UTC deadline and JSON includes `lead_deadline`. An explicit turn timeout can end it sooner.
+
 For a worker waiting for a gateway place, status reports `waiting_since`. A quota refusal can include
 `error_code`, `retry_at` and `suggested_action`.
 

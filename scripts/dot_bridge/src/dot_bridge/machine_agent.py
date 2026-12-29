@@ -47,6 +47,8 @@ EVENTS_CAP = 64 << 10
 OUTAGE_S = 24 * 3600
 # So long may the processes of a killed runner take to end before a new start is refused.
 ORPHANS_S = 8
+LEAD_GRACE_S = 3600
+LEAD_CHECK_S = 300
 FINAL = ("finished", "stopped", "timed_out", "interrupted", "dropped")
 # Below the home of the user: where worker folders are, and the list of the machine's group (group_door).
 PLACES = ".dot_bridge/machine"
@@ -736,7 +738,19 @@ def outcome(path, seq, name, running):
     state = read_json(path / "state.json")
     if state.get("state") not in FINAL:
         state = dict(state, state=state.get("state", "queued")) if running else closing_state(path, state)
-    keys = ("state", "started_at", "ended_at", "exit_code", "terminal", "error", "usage", "workdir", "restarted")
+    keys = (
+        "state",
+        "started_at",
+        "ended_at",
+        "exit_code",
+        "terminal",
+        "error",
+        "usage",
+        "workdir",
+        "restarted",
+        "lead_deadline",
+        "lead_expired",
+    )
     return dict({key: state[key] for key in keys if key in state}, id=name, seq=seq)
 
 
@@ -1295,12 +1309,32 @@ class Runner:
                 umask=request["umask"],
             )
         state["child"] = proof(child.pid)
+        by = request.get("by") or {}
+        lead_end = time.monotonic() + LEAD_GRACE_S if by.get("worker") else None
+        confirmed, probe = threading.Event(), None
+        next_check = time.monotonic() + LEAD_CHECK_S
+        if lead_end is not None:
+            state["lead_deadline"] = time.time() + LEAD_GRACE_S
         write(path / "state.json", json.dumps(state))
         end = time.monotonic() + request["timeout"] if request.get("timeout") else None
         ended, swept = None, time.monotonic()
         while child.poll() is None:
+            tick = time.monotonic()
+            if lead_end is not None:
+                if confirmed.is_set():
+                    confirmed.clear()
+                    lead_end = tick + LEAD_GRACE_S
+                    state["lead_deadline"] = time.time() + LEAD_GRACE_S
+                    write(path / "state.json", json.dumps(state))
+                if tick >= next_check and (probe is None or not probe.is_alive()):
+                    next_check = tick + LEAD_CHECK_S
+                    probe = threading.Thread(target=self.check_lead, args=(by, confirmed), daemon=True)
+                    probe.start()
             if self.stopping:
                 ended = "stopped"
+            elif lead_end is not None and tick >= lead_end:
+                state["lead_expired"] = True
+                ended = "timed_out"
             elif end and time.monotonic() > end:
                 ended = "timed_out"
             if ended:
@@ -1312,6 +1346,26 @@ class Runner:
                 swept = time.monotonic()
         state.update(state=ended or "finished", exit_code=child.returncode, terminal=None)
         state.update(conclusion(path))
+
+    def check_lead(self, by, confirmed):
+        # SSH can wait through a tunnel outage. Only a positive answer moves the
+        # runner's monotonic deadline, and the runner never waits for this probe.
+        tools = str(self.root / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        try:
+            import machine_crew
+        except ImportError:
+            return
+        try:
+            seen = machine_crew.ask(by["machine"], "list", names=[by["worker"]])
+        except (machine_crew.Problem, OSError):
+            return
+        for worker in seen.get("workers", ()):
+            if worker["name"] == by["worker"] and worker["id"] == by.get("generation", worker["id"]):
+                if any(t["state"] == "running" for t in worker["turns"]):
+                    confirmed.set()
+                return
 
     def guide(self):
         """What a lead must know before its first order: the commands, the machines, and to wait in a loop."""

@@ -85,7 +85,7 @@ def me():
 def sender():
     machine, folder = me()
     worker = agent.read_json(folder / "worker.json").get("name") if folder else None
-    return dict(machine=machine, worker=worker)
+    return dict(machine=machine, worker=worker, **({"generation": folder.name} if worker else {}))
 
 
 def machines():
@@ -282,6 +282,9 @@ def row_of(machine, worker, seen):
         why = "" if down is None else f"{machine} has no tunnel to the PC for {down:.0f} s. Its model requests wait."
         if down is None and (since := (turn.get("refusal") or {}).get("waiting_since")):
             row.update(rules.waiting(since))
+        if deadline := turn.get("lead_deadline"):
+            row["lead_deadline"] = deadline
+            why = " ".join(filter(None, [why, rules.lead_limit(deadline)]))
         return dict(row, state=turn["state"], code=None, why=why)
     status, code, reason, text = stopped(machine, name, turn, worker)
     if code in rules.LIMITS:

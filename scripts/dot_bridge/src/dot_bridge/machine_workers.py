@@ -785,6 +785,8 @@ class MachineWorkers:
                         continue  # It ended, but its answer did not fit into this reply. The next look brings it.
                     row["workdir"] = now.get("workdir", row["workdir"])
                     turn.update(confirmed=True, sender=None, started_at=now.get("started_at"), seq=now["seq"])
+                    if deadline := now.get("lead_deadline"):
+                        turn["lead_deadline"] = deadline
                     if now["state"] in ("queued", "running"):
                         turn.update(state=now["state"], status=now["state"])
                     else:
@@ -1005,6 +1007,8 @@ class MachineWorkers:
             age_s=max(0, int(time.time() - row["created_at"])),
             unread=len(unread),
         )
+        if now["state"] in OPEN and (deadline := now.get("lead_deadline")):
+            out["lead_deadline"] = deadline
         if lost := [turn for turn in turns if _unread_loss(turn) and turn is not now]:
             out["not_sent"] = [turn["turn"] for turn in lost]
             out["warning_not_sent"] = lost[-1]["error"]

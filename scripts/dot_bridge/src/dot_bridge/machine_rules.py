@@ -118,6 +118,8 @@ def stop(turn, *, go_on, new, place, refusal=None, known=()):
         return "cancelled", "worker_closing", "closed_by_pc", text
     if state == "stopped":
         return "cancelled", "cancelled", "stopped", f"The turn was stopped on request. {kept}"
+    if state == "timed_out" and turn.get("lead_expired"):
+        return "failed", "turn_timeout", "lead_unreachable", f"The lead did not return before the deadline. {kept}"
     if state == "timed_out":
         return "failed", "turn_timeout", "timed_out", f"The turn reached its time limit and was stopped. {kept}"
     if state == "dropped":
@@ -181,6 +183,10 @@ def printable(text):
 def waiting(since):
     clock = time.strftime("%H:%M", time.gmtime(since))
     return dict(waiting_since=since, phase=f"waits for a place since {clock} UTC")
+
+
+def lead_limit(deadline):
+    return time.strftime("If the lead cannot be confirmed, work stops at %Y-%m-%d %H:%M UTC.", time.gmtime(deadline))
 
 
 def table(rows):

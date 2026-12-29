@@ -33,12 +33,17 @@ def shown(machine, w):
                 None,
                 [
                     w.get("error") or ("The turn finished." if w["status"] == "completed" else ""),
+                    machine_rules.lead_limit(w["lead_deadline"]) if w.get("lead_deadline") else None,
                     w.get("warning_not_sent"),
                     w.get("warning_also_ran"),
                 ],
             )
         ),
-        **{key: w[key] for key in ("error_code", "retry_at", "suggested_action", "waiting_since", "phase") if key in w},
+        **{
+            key: w[key]
+            for key in ("error_code", "retry_at", "suggested_action", "waiting_since", "phase", "lead_deadline")
+            if key in w
+        },
         **{key: w[key] for key in ("reason", "started_by", "request_tokens", "also_ran") if w.get(key)},
     )
 

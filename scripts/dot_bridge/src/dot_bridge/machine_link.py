@@ -322,6 +322,10 @@ def _turn(value):
     out = dict(id=name, state=state, later=value.get("later") is True, seq=whole(value.get("seq"), 1))
     for key in ("started_at", "ended_at"):
         out[key] = number(value.get(key), 1, 4e9)
+    if deadline := number(value.get("lead_deadline"), 1, 4e9):
+        out["lead_deadline"] = deadline
+    if value.get("lead_expired") is True:
+        out["lead_expired"] = True
     out["exit_code"] = whole(value.get("exit_code"), -255, 255)
     out["terminal"] = value["terminal"] if value.get("terminal") in ("completed", "failed") else None
     out["error"] = words(value.get("error"), 2000)
