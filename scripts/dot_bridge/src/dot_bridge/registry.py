@@ -1168,6 +1168,12 @@ FILES = {
         "env_access",
         "Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.",
     ),
+    "D/env/managed-usage/{digest}.json": FileFamily(
+        "D/env/managed-usage/{digest}.json",
+        "Sessions and reporting",
+        "managed_usage",
+        "Completed standalone managed lease intervals, keyed by a digest.",
+    ),
     "D/env/leases.json.lock": FileFamily(
         "D/env/leases.json.lock", "Workers and cloud", "env_access", "Lease lock before container lock"
     ),

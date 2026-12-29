@@ -1,0 +1,82 @@
+import datetime as dt
+import json
+
+import pytest
+from test_fix26_l4 import manager as manager
+
+from dot_bridge import cli
+from dot_bridge.errors import ValidationError
+
+
+def utc(text):
+    return dt.datetime.fromisoformat(text).replace(tzinfo=dt.UTC)
+
+
+def test_managed_usage_survives_stop(manager, tmp_path, monkeypatch):
+    from dot_bridge import managed_usage
+
+    now = utc("2026-06-01T23:00")
+    monkeypatch.setattr(managed_usage, "clock", lambda: now.timestamp())
+    handle = manager.start()["worker"]
+    now = utc("2026-06-02T02:00")
+    assert managed_usage.report(manager.home, now=now)["total_s"] == 10800
+    manager.stop(handle)
+    now = utc("2026-06-03T03:00")
+    report = managed_usage.report(manager.home, since="2026-06-01T23:30:00Z", until="2026-06-02T01:00:00Z", now=now)
+    assert report["total_s"] == 5400
+    assert report["days_utc"] == {"2026-06-01": 1800, "2026-06-02": 3600}
+    (lease,) = report["leases"]
+    assert lease["ended_at"] == "2026-06-02T02:00:00Z" and lease["size"] is None
+    assert handle not in json.dumps(report)
+    assert report["limit_s"] is None and report["reset_at"] is None
+    manager._store(handle, None)
+    assert managed_usage.report(manager.home, now=now)["total_s"] == 10800
+
+
+def test_unknown_and_legacy(manager):
+    from dot_bridge import managed_usage
+
+    stamp = utc("2026-06-01T10:00").timestamp()
+    for suffix, state in [("0", "starting"), ("1", "running")]:
+        manager._store("env-" + suffix * 32, dict(mode="fork", state=state, created=stamp))
+    report = managed_usage.report(manager.home, now=utc("2026-06-01T11:00"))
+    assert report["total_s"] == 3600
+    assert report["leases"][0]["start_source"] == "creation_estimate"
+    with pytest.raises(ValidationError):
+        managed_usage.report(manager.home, since="bad-date")
+
+
+def test_empty_command(tmp_path, capsys):
+    assert cli.main(["usage", "--codex-home", str(tmp_path), "--managed", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["total_s"] == 0 and report["remaining_s"] is None
+
+
+def test_capacity_evidence_survives_failed_start(manager, monkeypatch):
+    from dot_bridge import dot_limits, managed_usage
+    from dot_bridge.errors import CloudEnvBusyError
+
+    def refused(*args, **kwargs):
+        raise CloudEnvBusyError("private diagnostic", status_code=429, retry_after=30)
+
+    monkeypatch.setattr(manager, "_create", refused)
+    with pytest.raises(CloudEnvBusyError):
+        manager.start()
+    limits = dot_limits.quota(manager.home)["limits"]["managed_compute"]
+    refusal = limits["last_refusal"]
+    assert refusal["http_status"] == 429 and refusal["retry_after_s"] == 30
+    assert refusal["error_code"] == "cloud_env_busy" and refusal["mode"] == "fork"
+    assert "private diagnostic" not in json.dumps(limits)
+    assert managed_usage.quota(manager.home)["last_refusal"] == refusal
+    assert managed_usage.report(manager.home)["total_s"] == 0
+
+
+def test_legacy_release_without_running_observation(manager):
+    from dot_bridge import managed_usage
+    from dot_bridge.sessions import _atomic_write_json
+
+    _atomic_write_json(
+        manager.path.parent / "released" / ("env-" + "f" * 32),
+        {"owner": "digest", "released_at": 1000, "lifecycle": {"mode": "draft", "age_s": 60}},
+    )
+    assert managed_usage.report(manager.home)["total_s"] == 0

@@ -628,6 +628,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     p_usage = _add("usage", "Review token usage, API costs, activity and failures.")
     p_an = _add("analytics", "Review usage and bridge telemetry.", aliases=["stats"])
+    p_usage.add_argument(
+        "--managed",
+        action="store_true",
+        help="Show locally recorded standalone managed lease time by UTC day. Filter with --since and --until.",
+    )
     for report in (p_usage, p_an):
         report.formatter_class = argparse.RawDescriptionHelpFormatter
         report.epilog = USAGE_EPILOG
@@ -2503,6 +2508,9 @@ def _profile_quotas(pctx, args):
             from .post_install import partial_sign_in
 
             partial_sign_in(name, home, report, as_json=args.as_json, command=next_command)
+        from .managed_usage import quota as managed_quota
+
+        report["managed_compute"] = managed_quota(home)
         rows.append({"profile": name, **report})
         if not args.as_json:
             dot = report["dot"]
@@ -2552,6 +2560,13 @@ def _emit_quota_report(report, as_json):
     from .analytics import codex_text
 
     if not as_json:
+        if managed := report.get("managed_compute"):
+            if "total_s" in managed:
+                print(f"Recorded managed lease hours: {managed['total_s'] / 3600:.3f}. Service allowance unknown.")
+            if refusal := managed.get("last_refusal"):
+                print(
+                    f"Last managed refusal at {refusal['ts']}: {refusal['error_code']}. Retry delay then: {refusal['retry_after_s']} s."
+                )
         cached = report.get("codex_quota", {})
         when = f" (cached {cached['fetched_at']})" if cached.get("cached") else ""
         print(f"Codex quota{when}  {codex_text(report['codex'])}")
@@ -2712,6 +2727,9 @@ def _doctor_report(args, pctx, cli_info, binary):
     except (OSError, BridgeError):
         checks["backups"] = {"status": "unknown"}
         issues.append("Cannot verify backups. Run dot_bridge backups list.")
+    from .managed_usage import quota as managed_quota
+
+    checks["managed_compute"] = managed_quota(pctx.codex_home)
     checks["dot_quota"] = dot_snapshot(pctx.codex_home)
     checks["upstream_circuits"] = circuits(pctx.codex_home)
     checks["token_refresh_last"] = load_refresh_report(pctx.codex_home)
@@ -4240,6 +4258,38 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "usage":
+            if args.managed:
+                from .managed_usage import render, report
+
+                if any(
+                    getattr(args, k, None)
+                    for k in (
+                        "by",
+                        "view",
+                        "then_by",
+                        "window",
+                        "align",
+                        "payer",
+                        "notes",
+                        "source",
+                        "wire",
+                        "include_claude",
+                        "claude_dir",
+                        "all_profiles",
+                        "refresh_pricing",
+                        "server",
+                        "raw",
+                        "history",
+                        "breakdown",
+                        "credits",
+                    )
+                ):
+                    raise ValidationError(
+                        "Managed usage covers one profile. Select its period with --since and --until."
+                    )
+                data = report(pctx.codex_home, since=args.since, until=args.until)
+                _emit(data if args.as_json else render(data), as_json=args.as_json)
+                return 0
             return run_usage(args, pctx)
 
         if args.command in ("analytics", "stats") and not (
@@ -4982,6 +5032,9 @@ def main(argv: list[str] | None = None) -> int:
                     usage["new_warnings"] = dot_limits.new_warnings(pctx.codex_home, usage, "quota")
                     if not args.as_json:
                         print(_worker_estimate_text(usage))
+                from .managed_usage import quota as managed_quota
+
+                snap["managed_compute"] = managed_quota(pctx.codex_home)
                 _emit_quota_report(snap, args.as_json)
                 return 0
 

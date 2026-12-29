@@ -1755,6 +1755,9 @@ class Environments:
                         f"Compute admission changed. Read the current state with dot_bridge compute status {worker} before retrying.",
                         code="environment_unverified",
                     )
+            from .managed_usage import save_interval
+
+            save_interval(self.path.parent, worker, rows.get(worker), row)
             if row is None:
                 rows.pop(worker, None)
             else:
@@ -2269,7 +2272,9 @@ class Environments:
                         row["compute"]["rejected"] = True
                         self._store(worker, row)
                 if isinstance(exc, CloudEnvBusyError):
-                    exc.retry_after = slot.note_refused(exc.retry_after)
+                    from .managed_usage import record_capacity
+
+                    exc.retry_after = record_capacity(self.home, row["mode"], slot, exc)
                 if not conflict or "compute" in row:
                     raise
                 rejected.add(row["environment_config_id"])
@@ -2475,7 +2480,9 @@ class Environments:
                                 arrived(self, worker, row)
                                 status = self._wait(row["environment_id"], starting=True, cancel=cancel, **patient)
                     except CloudEnvBusyError as exc:
-                        exc.retry_after = slot.note_refused(exc.retry_after)
+                        from .managed_usage import record_capacity
+
+                        exc.retry_after = record_capacity(self.home, row["mode"], slot, exc)
                         raise
                     if "compute" in row:
                         from .compute_draft import access
@@ -2501,6 +2508,10 @@ class Environments:
                     if self._stop_request(worker).exists():
                         raise BridgeError("The start was stopped by env stop.", code="cancelled")
                     row["state"] = "running"
+                    if "compute" not in row:
+                        from .managed_usage import clock
+
+                        row.update(managed_started_at=clock(), managed_start_source="ready")
                     self._store(worker, row)
                     if verified:
                         verified.bind((worker, row, slot.holder()), None, created=True)

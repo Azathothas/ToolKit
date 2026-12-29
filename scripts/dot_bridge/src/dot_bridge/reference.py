@@ -114,6 +114,9 @@ Pending leases cannot execute commands. Only verified deletion retires a provisi
 The bridge stores short-lived verification digests in `.dot_bridge/env/attachment.json`.
 For `environment_unverified`, check `env status` and the original worker binding.
 Run `dot_bridge env info --worker HANDLE --docker` for the driver, Docker usage and free workspace bytes.
+Run `dot_bridge usage --managed --since 7d` for standalone fork and draft lease hours recorded by this profile.
+Days use UTC, open leases accrue until their release is observed, and older running leases use their recorded creation time.
+The service allowance, remaining hours and reset are unknown. A capacity refusal records the retry delay at that time.
 Commands can reuse an inventory check for 20 seconds. Forks still check the live thread on each attachment.
 
 A legacy lease can lack the original thread. Never substitute a fork.

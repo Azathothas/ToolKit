@@ -952,6 +952,14 @@ def quota(home):
             result["reason"] = "Based on observed Dot turns."
         item["age_s"] = int(now - datetime.fromisoformat(item["observed_at"]).timestamp())
         result.setdefault("limits", {})[name] = item
+    from .managed_usage import last_refusal
+
+    if refusal := last_refusal(home):
+        result.setdefault("limits", {})["managed_compute"] = {
+            "last_refusal": refusal,
+            "limit_s": None,
+            "reset_at": None,
+        }
     return result
 
 
