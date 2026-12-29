@@ -23,3 +23,13 @@ def test_local_doctor_reads_once(tmp_path, monkeypatch, capsys):
     report = json.loads(capsys.readouterr().out)
     assert "post-install" in report["auth"]["error"]
     assert len(reads) == len(probes) == 1
+
+
+def test_local_scope_does_not_probe_for_login(tmp_path, monkeypatch):
+    from dot_bridge import dot_limits
+
+    def unexpected():
+        raise AssertionError("discarded errors must not start a process")
+
+    monkeypatch.setattr(runtime_env, "find_codex_binary", unexpected)
+    assert dot_limits.scope(tmp_path) is None
