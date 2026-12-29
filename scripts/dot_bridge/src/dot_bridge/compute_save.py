@@ -250,6 +250,20 @@ def left_out(rows):
     return ", ".join(texts)
 
 
+def repeat_argv(manager, lease, directory, retiring, *, skip_copy, credentials):
+    """The save again, with the options that decide what it holds. Never with --yes: that is a new decision."""
+    from .compute_admission import prefix
+
+    argv = [*prefix(manager), *(["down", lease, "--save"] if retiring else ["save", lease])]
+    if directory:
+        argv.append(str(directory))
+    if skip_copy:
+        argv.append("--skip-copy" if retiring else "--include-outputs")
+    if credentials:
+        argv.append("--include-credentials")
+    return argv
+
+
 def go_on(manager, lease, directory, rows, retiring, *, skip_copy=False, credentials=False):
     """One sentence about a partial save, and the command that goes on."""
     from .compute_admission import prefix
@@ -272,12 +286,9 @@ def go_on(manager, lease, directory, rows, retiring, *, skip_copy=False, credent
     credential = ("Git history: repository history contains excluded paths",)
     changed = all(row["reason"].startswith("changed ") for row in lost)
     if changed or all(row["reason"].startswith("credential") or row["reason"] in credential for row in lost):
-        words = ["down", lease, "--save"] if retiring else ["save", lease]
-        argv = [*prefix(manager), *words, *([str(directory)] if directory else [])]
-        if skip_copy:
-            argv.append("--skip-copy" if retiring else "--include-outputs")
-        if credentials or not changed:
-            argv.append("--include-credentials")
+        argv = repeat_argv(
+            manager, lease, directory, retiring, skip_copy=skip_copy, credentials=credentials or not changed
+        )
         step = (
             f"stop what writes there and run {shown(argv)} again" if changed else f"to save this too, run {shown(argv)}"
         )
@@ -629,9 +640,8 @@ def slow(exc):
     )
 
 
-def not_ended(manager, lease, directory, progress, exc, retiring, credentials):
+def not_ended(manager, lease, directory, progress, exc, retiring, *, skip_copy=False, credentials=False):
     """The report of a step that took too long or whose command failed. No word of the program behind it."""
-    from .compute_admission import prefix
     from .owned_compute import _display_command
 
     waited = max(1, round(time.monotonic() - progress.since))
@@ -643,9 +653,7 @@ def not_ended(manager, lease, directory, progress, exc, retiring, credentials):
     else:
         what = f"took too long and was ended {after}."
     text, have, whole = progress.saved()
-    words = ["down", lease, "--save"] if retiring else ["save", lease]
-    argv = [*prefix(manager), *words, *([str(directory)] if directory else [])]
-    argv += ["--include-credentials"] if credentials else []
+    argv = repeat_argv(manager, lease, directory, retiring, skip_copy=skip_copy, credentials=credentials)
     again = f"Run {_display_command(argv)['action']} again."
     return dict(
         state="failed",
@@ -910,7 +918,9 @@ def save(
 
     except (BridgeError, OSError, TransportError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         if slow(exc) or isinstance(exc, subprocess.SubprocessError):
-            report = not_ended(manager, lease, directory, progress, exc, for_retirement, credentials)
+            report = not_ended(
+                manager, lease, directory, progress, exc, for_retirement, skip_copy=skip_copy, credentials=credentials
+            )
             if isinstance(exc, Timeout) and progress.step in (WAIT, LEASE_LOCK):
                 from .compute_record import LeaseBusy, describe
 

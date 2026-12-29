@@ -170,9 +170,9 @@ def test_compute_skill_explains_uncertain_setup_and_extra_files():
 
 
 def test_save_retry_keeps_the_selected_outputs():
-    guide = command_text("compute save")
-    assert "--include-outputs" in guide.split("next_argv", 1)[1]
-    assert "--skip-copy" in guide.split("next_argv", 1)[1]
+    guide = command_text("compute save").split("next_argv", 1)[1].split("\n\n", 1)[0]
+    assert all(option in guide for option in ("--include-credentials", "--include-outputs", "--skip-copy", "--yes"))
+    assert "restore" not in guide  # The command has them now. Nobody has to add one.
 
 
 def test_pool_creation_guide_explains_account_bound_replies():

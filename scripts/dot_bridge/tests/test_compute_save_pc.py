@@ -658,3 +658,20 @@ def test_transfer_timeout_counts_only_reusable_bytes(pc, monkeypatch):
     code, receipt = pc.command("down")
     assert code == 1 and receipt["step"] == compute_save.TRANSFER
     assert receipt["saved"]["of"] - receipt["saved"]["bytes"] == len(b"note")
+
+
+@pytest.mark.parametrize("when", ["partial", "timeout"])
+@pytest.mark.parametrize("action,flag", [("down", "--skip-copy"), ("save", "--include-outputs")])
+def test_save_retry_keeps_the_options_of_the_first_call(pc, monkeypatch, when, action, flag):
+    def recheck(*args, **kwargs):
+        if when == "timeout":
+            raise TimeoutError()
+        return None, [dict(path="/workspace/file", reason="changed after the look", partial=True)]
+
+    monkeypatch.setattr(compute_save, "recheck", recheck)
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
+    code, receipt = pc.command(action, flag, "--include-credentials")
+    assert code == (1 if when == "timeout" else 2)
+    assert receipt["next_argv"][-3:] == [str(pc.dest), flag, "--include-credentials"]
+    code, receipt = pc.command(action, "--include-credentials")
+    assert receipt["next_argv"][-2:] == [str(pc.dest), "--include-credentials"]
