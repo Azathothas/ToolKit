@@ -258,7 +258,7 @@ def heard(manager, worker, said, name, number=None, **told):
 
     row = edit(manager, worker, store)
     if left:
-        if row["compute"].get("replacement_door"):
+        if (door := row["compute"].get("replacement_door")) and not door.get("withdrawing"):
             return row  # The replacement owns withdrawal after the peers have learned the new keys.
         current = row["compute"].get("group")
         if current and not current.get("leaving"):

@@ -184,3 +184,23 @@ def test_published_group_transfers_intent_and_keeps_source_pair_until_ack():
     assert rows["new"]["compute"]["group"] == intent
     assert rows["old"]["compute"]["replacement_door"]["expires"] == 100
     assert not transfer(rows, item)
+
+
+def test_replayed_group_publication_requires_distinct_candidate_keys(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_end as end
+
+    rows, item = records(), receipt()
+    item["group"] = dict(name="team")
+    rows["old"]["compute"]["group"] = dict(
+        name="team", client="source-client", host="source-host", revision=3, expires=1
+    )
+    end.transfer(rows, item)
+    rows["new"]["compute"]["group"].update(host="source-host", client="other", told="updated")
+    svc = SimpleNamespace(home="profile", record=rows.get)
+    crew = {"dev": dict(worker="new", place="profile", host="source-host", client="other")}
+    monkeypatch.setattr(end.compute_group, "members", lambda *a: (crew, True))
+    monkeypatch.setattr(end.compute_group, "leases", lambda *a: ([("profile", "new", rows["new"])], True))
+    monkeypatch.setattr(end.compute_group, "digest", lambda *_: "updated")
+    with pytest.raises(Exception, match="key"):
+        end.confirm_group(svc, item)

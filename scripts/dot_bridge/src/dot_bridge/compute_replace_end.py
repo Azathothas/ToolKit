@@ -115,7 +115,9 @@ def transfer(rows, item):
     if note := source.pop("group", None):
         dest["group"] = group_intent(note)
         if note.get("revision") or note.get("client"):
-            source["replacement_door"] = {"expires": note.get("expires"), "others": note.get("others", [])}
+            source["replacement_door"] = {
+                k: note[k] for k in ("expires", "others", "host", "client", "pair") if k in note
+            }
     for key in ("assigned_to", "quiet_until", "keep", "probe_urls", "download_url"):
         if key in source:
             dest[key] = source[key]
@@ -236,6 +238,11 @@ def confirm_group(manager, item, *, publish=False):
     import time
 
     door = ((manager.record(item["handle"]) or {}).get("compute") or {}).get("replacement_door", {})
+    if any(door.get(k) and door[k] == note.get(k) for k in ("client", "host", "pair")):
+        refuse(
+            "replacement_unverified",
+            "The replacement door must publish its own keys and pair. Check the candidate group.",
+        )
     expired = bool(door.get("expires") and time.time() >= door["expires"])
     if not (
         whole
@@ -271,8 +278,10 @@ def withdraw(manager, item):
         refuse("conflict", "The source membership changed. Inspect its group before resuming.")
     if "replacement_door" in member:
         confirm_group(manager, item)
-        compute_group.depart(manager, old)
         from .compute_fleet_look import change
+
+        change(manager, old, lambda m: m["replacement_door"].update(withdrawing=True))
+        compute_group.depart(manager, old)
 
         change(manager, old, lambda m: m["replacement_door"].update(withdrawn=True))
 
