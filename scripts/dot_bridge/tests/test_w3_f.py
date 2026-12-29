@@ -803,3 +803,21 @@ def test_a_member_known_by_its_workspace_does_not_become_one_known_by_its_user(b
     monkeypatch.setattr(auth.AuthManager, "read", out)
     with pytest.raises(ProfileIsolationError):
         configure(base, member_key="user")
+
+
+def _shifted(monkeypatch, seconds):
+    from dot_bridge import affinity
+
+    clock = SimpleNamespace(time=lambda: time.time() + seconds, monotonic=time.monotonic)
+    monkeypatch.setattr(affinity, "time", clock)
+
+
+@pytest.mark.parametrize(("days", "stays"), [(2, True), (8, False)])
+def test_a_route_with_an_open_tool_call_outlives_an_idle_one(config, monkeypatch, days, stays):
+    pool = DotPool(config)
+    asked = request()
+    owner = run(pool, asked, pending=("c1",), output=(CALL,)).member
+    _shifted(monkeypatch, days * 86400)
+    # The other member has less to do, so it gets whatever is not bound.
+    found = run(pool, replace(asked, items=[*asked.items, CALL, RESULT])).member
+    assert (found == owner) == stays

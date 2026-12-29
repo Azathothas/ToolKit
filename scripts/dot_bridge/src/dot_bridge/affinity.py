@@ -92,6 +92,7 @@ def _load(cls, data: dict):
 
 
 WINDOW_TTL_S = 30 * 86400
+PENDING_TTL_S = 7 * 86400
 
 
 @dataclass
@@ -341,9 +342,13 @@ class Affinity:
         whole: bool,
     ) -> str:
         with self.transaction() as db:
-            # Unfinished intents are recovery records even after the worker's idle TTL.
+            # Unfinished intents are recovery records even after the worker's idle TTL. An open tool call can still
+            # get its result, and a jump of the clock proves no end: its route stays a week, so that it is not for ever.
+            now = time.time()
             db.execute(
-                "DELETE FROM routes WHERE expires <= ? AND json_extract(data,'$.intent') IS NULL", (time.time(),)
+                "DELETE FROM routes WHERE expires <= ? AND json_extract(data,'$.intent') IS NULL "
+                "AND (expires <= ? OR coalesce(json_array_length(data,'$.pending'),0) = 0)",
+                (now, now - PENDING_TTL_S),
             )
             db.commit()
             # A changed or abbreviated transcript cannot make a live tool pause portable.
