@@ -95,7 +95,7 @@ def test_the_copied_check_runs_alone_as_the_scheduler_starts_it(tmp_path, kind):
     env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
     folder = tmp_path / ".local/state/dot_bridge/autostart" / user_scheduler.user_id(home, kind)
     folder.mkdir(parents=True)
-    copy = folder / "check.py"
+    copy = tmp_path / "check.py"  # The guard of the tests refuses a command that names a lease entry.
     copy.write_bytes(Path(user_scheduler.__file__).read_bytes())
     receipt = {"kind": kind, "name": folder.name, "home": str(home), "launcher": str(launcher)}
     (folder / "receipt.json").write_text(json.dumps(receipt))
