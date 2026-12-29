@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from pathlib import Path
 
 import httpx
 import psutil
@@ -131,46 +133,49 @@ START_MODES = {
 }
 
 
+# Each distinct guide invocation runs with fixture paths, credentials and a free port.
+# Keep the reviewed argument vectors independent of the Markdown being checked.
+GUIDE_STARTS = (
+    "serve",
+    "serve --token-file client.token",
+    "serve --token-file FILE",
+    "serve --pool-profiles p1,p2 --share-history --token-file FILE",
+    "serve --pool-profiles p1,p2 --share-history --pool-slots 4 --token-file TOKEN_FILE",
+    "serve --host 127.0.0.1 --port 18426 --token-file tokens.txt --force-plane worker",
+    "serve --mcp-tool-set full --enable-destructive-tools",
+    "serve --dot-pool dev",
+    "serve --dot-pool dev --pool-slots 2 --token-file a.token --token-file b.token --token-file c.token",
+    "serve --dot-pool POOL --token-file FILE",
+    "serve --force-plane echo --port 0 --token-file FILE --echo-fixture summary",
+    "gateway start",
+)
+
+
+def check_documented_starts(guide):
+    lines = re.sub(r"[\\`][ \t]*\n[ \t]*", " ", guide)
+    starts = set()
+    for command in [*re.findall(r"`([^`\n]+)`", guide), *lines.splitlines()]:
+        match = re.fullmatch(
+            r"(?:dot_bridge|\.\\dot_bridge\.ps1)\s+((?:--.*?\s+)?(?:serve|gateway start)(?:\s+.*)?)",
+            command.strip(),
+        )
+        if match and "--help" not in match[1].split():
+            starts.add(" ".join(match[1].split()))
+    assert starts == set(GUIDE_STARTS)
+
+
 def test_documented_gateway_start_options_have_a_restart_case():
-    from collections import Counter
-    from pathlib import Path
-    import re
-
     guide = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
-    commands = [*re.findall(r"`([^`\n]+)`", guide), *guide.splitlines()]
-    from dot_bridge.cli import _build_parser
-    from argparse import _SubParsersAction
-
-    choices = next(a.choices for a in _build_parser()._actions if isinstance(a, _SubParsersAction))
-
-    def flags(mode, words):
-        parser = choices["serve" if mode == "serve" else "gateway"]
-        found = []
-        for i, word in enumerate(words):
-            if not word.startswith("--"):
-                continue
-            action = parser._option_string_actions.get(word)
-            value = words[i + 1] if action and action.choices and i + 1 < len(words) else None
-            found.append((word, value))
-        return Counter(found)
-
-    for command in commands:
-        match = re.fullmatch(r"(?:dot_bridge|\.\\dot_bridge\.ps1) (serve|gateway start)(?: (.*))?", command.strip())
-        if not match:
-            continue
-        words = (match[2] or "").split()
-        # The offline wire fixture has no profile or restart marker. Its lifecycle is in the echo tests.
-        if "--help" in words or "--force-plane echo" in command:
-            continue
-        mode = "serve" if match[1] == "serve" else "managed"
-        common = ["--port", "--token-file"] if mode == "serve" else ["--port"]
-        assert any(
-            kind == mode and flags(mode, words) <= flags(mode, [*common, *options])
-            for kind, options in START_MODES.values()
-        ), command
+    check_documented_starts(guide)
 
 
-@pytest.mark.parametrize(("kind", "options"), START_MODES.values(), ids=START_MODES)
+START_CASES = START_MODES.copy()
+for command in GUIDE_STARTS:
+    action = "serve" if command.startswith("serve") else "gateway start"
+    START_CASES["guide " + command] = ("guide " + action, tuple(command.removeprefix(action).split()))
+
+
+@pytest.mark.parametrize(("kind", "options"), START_CASES.values(), ids=START_CASES)
 def test_restart_start_modes(tmp_path, kind, options, monkeypatch):
     from conftest import write_auth_json
     from test_revoked_signin import Service, TAKEN
@@ -195,13 +200,30 @@ def test_restart_start_modes(tmp_path, kind, options, monkeypatch):
     port = free_port()
     project = tmp_path / "project"
     project.mkdir()
-    managed = kind == "managed"
+    documented = kind.startswith("guide ")
+    managed = kind in ("managed", "guide gateway start")
     cli = [sys.executable, "-m", "dot_bridge", "--codex-home", str(home)]
     options = [word.format(other=other, third=third, project=project) for word in options]
+    if documented:
+        substitutions = {
+            "p1,p2": "first,second",
+            "dev": "pair",
+            "POOL": "pair",
+            "TOKEN_FILE": str(token),
+            "FILE": str(token),
+            "client.token": str(token),
+            "tokens.txt": str(token),
+            "a.token": str(token),
+            "b.token": str(other),
+            "c.token": str(third),
+        }
+        options = [substitutions.get(word, word) for word in options]
+        if "--port" in options and "--echo-fixture" not in options:
+            options[options.index("--port") + 1] = str(port)
     if "--dot-pool" in options:
         from dot_bridge.profiles import MANAGED_PRINCIPAL
 
-        files = [token, other, third] if "--token-file" in options else [token]
+        files = [token, other, third] if str(third) in options else [token]
         grants = [p.principal_id for p in parse_token_specs([path.read_text() for path in files])]
         if managed:
             grants = [MANAGED_PRINCIPAL]
@@ -224,11 +246,33 @@ def test_restart_start_modes(tmp_path, kind, options, monkeypatch):
                     [*cli, "gateway", "configure", "--port", str(port), *options], env=env, check=True, timeout=40
                 )
                 opt_in = ["--allow-codex-credits"] if "--allow-codex-credits" in options else []
+                if documented:
+                    opt_in = options
                 subprocess.run([*cli, "gateway", "start", *opt_in], env=env, check=True, timeout=40)
             else:
-                proc = subprocess.Popen(
-                    [*cli, "serve", "--port", str(port), "--token-file", str(token), *options], env=env
-                )
+                bindings = [] if "--port" in options else ["--port", str(port)]
+                if not documented:
+                    bindings.extend(("--token-file", str(token)))
+                elif "--token-file" not in options:
+                    env["DOT_BRIDGE_HTTP_TOKEN"] = token.read_text()
+                command = [*cli, "serve", *bindings, *options]
+                if "--echo-fixture" in options:
+                    # Echo starts on the kernel-assigned port in the guide and has no restart marker.
+                    output = tmp_path / "echo.log"
+                    with output.open("w") as log:
+                        proc = subprocess.Popen(command, env=env, stderr=log)
+                    end = time.monotonic() + 30
+                    while not (bound := re.search(r"listening on loopback port (\d+)", output.read_text())):
+                        assert proc.poll() is None and time.monotonic() < end
+                        time.sleep(0.05)
+                    reply = httpx.get(
+                        f"http://127.0.0.1:{bound[1]}/healthz",
+                        headers={"Authorization": "Bearer " + token.read_text()},
+                        trust_env=False,
+                    )
+                    assert reply.status_code == 200 and reply.json()["route"] == "echo"
+                    return
+                proc = subprocess.Popen(command, env=env)
             marker = root / f"restart-{port}.json"
             end = time.monotonic() + 30
             while not marker.exists():
@@ -754,3 +798,10 @@ def test_concurrent_short_append_cannot_swallow_a_complete_access_row(tmp_path, 
     append_access(log, b"[4]\n")
     rows = log.read_bytes().splitlines()
     assert b"[2]" in rows and b"[4]" in rows
+
+
+def test_echo_start_option_needs_a_guide_case():
+    guide = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    changed = guide.replace("--echo-fixture summary`", "--echo-fixture summary --rate-limit 1`")
+    with pytest.raises(AssertionError, match="--rate-limit"):
+        check_documented_starts(changed)
