@@ -3870,6 +3870,7 @@ class AsbTurnDriver:
         self._terminal_consumed = False
         self._pending: dict[str, tuple[ToolCall, float]] = {}
         self._submitting: set[str] = set()
+        self._expired_calls: set[str] = set()
         self._seen_requests: set[str] = set()
         self._last_tool_at = 0.0
         self._raw: queue.Queue[tuple[str, Any]] = queue.Queue()
@@ -4167,6 +4168,13 @@ class AsbTurnDriver:
     def submit_tool_output(self, request_id: str, output: TurnInput, *, success: bool = True) -> None:
         """Answer one pending tool call. Safe from any thread; raises if the call is unknown or answered."""
         with self._lock:
+            if request_id in self._expired_calls:
+                error = BridgeError(
+                    "The tool call timed out before this result was sent. Include the result in the next turn.",
+                    code="turn_finished",
+                )
+                error.reason = "tool_timeout"
+                raise error
             if self._status in TERMINAL_TURN_STATES:
                 raise BridgeError("The turn has already finished.", code="turn_finished")
             if request_id not in self._pending:
@@ -4590,6 +4598,7 @@ class AsbTurnDriver:
             for request_id, (_, deadline) in self._pending.items():
                 if now >= deadline and request_id not in self._submitting:
                     self._submitting.add(request_id)
+                    self._expired_calls.add(request_id)
                     expired.append(request_id)
         if expired and self.still_ours and not self.still_ours(self.turn_id):
             # The result went on elsewhere. A failure from here would be a second answer to the same call.

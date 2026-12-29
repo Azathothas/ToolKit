@@ -3948,10 +3948,22 @@ class WorkerBridge:
             outputs, others = [], delta
         update = _instruction_update(binding, req.leading_text) if outputs else ""
         prepared = self._prepare_replies(binding.paused.get("calls") or binding.calls, delta, update) if outputs else []
-        if outputs and binding.paused:
-            paused = binding.paused
+        paused = binding.paused or {}
+        receipt = req.receipt
+        # A previously attempted result needs its usual delivery evidence.
+        unsent = (
+            not paused.get("acknowledged")
+            and not paused.get("uncertain_since")
+            and (not receipt or not receipt.data or receipt.data.get("phase") == "pause_verification")
+        )
+
+        def expired_pause():
+            if receipt and plane == "subagent":
+                receipt.safe = True
+            return TurnLost(over=False)
+
+        if outputs and paused:
             calls = paused["calls"]
-            receipt = req.receipt
             acknowledged = set(paused.get("acknowledged", ()))
             if paused.get("generation") != binding.generation:
                 raise TurnLost()
@@ -3995,17 +4007,9 @@ class WorkerBridge:
                     if exc.code == "worker_lost":
                         raise TurnLost() from exc
                     raise
-                if session.tool_timeout_started(paused["turn_id"]):
-                    # Even a replayed open call may already have a timeout reply in flight from the old owner.
-                    # This delivery has not started. Retire the old turn and use the result in the new history.
-                    if (
-                        receipt
-                        and plane == "subagent"
-                        and not acknowledged
-                        and receipt.data.get("phase") == "pause_verification"
-                    ):
-                        receipt.safe = True
-                    raise TurnLost(over=False)
+                if unsent and session.tool_timeout_started(paused["turn_id"]):
+                    # The old owner's timeout can still be in flight even though Attach shows the call open.
+                    raise expired_pause()
                 taken = [rid for cid, rid in calls.items() if cid in acknowledged]
                 live = session.recover_existing(paused["turn_id"], [*binding.answered, *taken], **_file_options(req))
                 binding.handle = live
@@ -4083,6 +4087,13 @@ class WorkerBridge:
                 if not taken:
                     self._continue(binding, live, delta, receipt=req.receipt, prepared=prepared)
             except BridgeError as exc:
+                if (
+                    exc.reason == "tool_timeout"
+                    and unsent
+                    and not (receipt.data if receipt else paused).get("acknowledged")
+                ):
+                    # The draining process still owns this reader. Its timer reserved the call before submission.
+                    raise expired_pause() from exc
                 fault = self._pause_fault(st, binding, req, live, exc)
                 if fault is exc:
                     raise

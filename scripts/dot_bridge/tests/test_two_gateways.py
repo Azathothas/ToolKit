@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -279,8 +280,17 @@ def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, drain, codex):
         [turn] = gateways.service.running()
         (deadlines / turn["row"]["id"]).touch()
         assert sent.wait(30)
-        gateways.restart(drain=drain)
-        assert one.work(30) == "finished after 1"
+        # Hold a connection that the old process accepted. The short drain cuts it before the client returns.
+        with httpx.Client() as connection:
+            assert connection.get(gateways.base + "/healthz").status_code == 200
+            old, _ = gateways.restart(drain=drain)
+            if drain:
+                old.wait(30)
+            assert one.work(30) == "finished after 1"
+            if not drain:
+                assert old.is_running()
+        release.set()
+        assert finished.wait(30)
         assert one.ran == ["task-1-1 step 0"] and not one.failures
         result = "result of task-1-1 step 0"
         direct = sum(text.count(result) for _, text in gateways.service.taken)
@@ -288,6 +298,43 @@ def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, drain, codex):
         assert direct + history == 1, (direct, history)
     finally:
         release.set()
+
+
+def test_result_on_a_draining_connection_after_the_timeout_arrived(two, tmp_path):
+    deadlines = tmp_path / "expire-tools"
+    deadlines.mkdir()
+    gateways = two(deadline=900)
+    one = paused(gateways)
+    [turn] = gateways.service.running()
+    gateways.limit("a")
+    gateways.shares.set("account", "b", 0, time.time() + 500)
+    (tmp_path / "keep").touch()  # The held request resumes before this reader hands over.
+    accepted, reply = threading.Event(), threading.Event()
+    respond = gateways.remote.asb.respond_server_request
+
+    def receive(*args, success=True, **kwargs):
+        result = respond(*args, success=success, **kwargs)
+        if not success:
+            accepted.set()
+            assert reply.wait(60)
+        return result
+
+    gateways.remote.asb.respond_server_request = receive
+    with ThreadPoolExecutor(max_workers=1) as clients:
+        answer = clients.submit(one.work, 30)
+        try:
+            until(lambda: httpx.get(gateways.base + "/healthz").json().get("limit_wait", {}).get("waiting") == 1, 30)
+            old, _ = gateways.restart()
+            (deadlines / turn["row"]["id"]).touch()
+            assert accepted.wait(30)
+            gateways.reopen("a")
+            assert answer.result(30) == "finished after 1" and old.is_running()
+            assert not one.failures and one.ran == ["task-1-1 step 0"]
+            result = "result of task-1-1 step 0"
+            assert sum(m["text"].count(result) for m in gateways.remote.asb.added) == 1
+            assert not any(result in text for _, text in gateways.service.taken)
+        finally:
+            reply.set()
 
 
 @pytest.mark.parametrize("still_limited", [True, False])
