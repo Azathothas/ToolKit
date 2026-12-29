@@ -124,7 +124,6 @@ def _emulate(folder, stop):
             result = "/workspace/.dot-bridge-setup/" + args[0] + "/init.sh"
         elif verb == "missing":
             result = replace_files.first_missing(root, args[0])
-            result = result and Path(result).as_posix()
         elif verb == "recovered":
             result = replace_files.inventory(root, additions=args)
         elif verb == "expect":
