@@ -73,12 +73,17 @@ def snapshot(manager, target, visible=None):
     return sources
 
 
-def silent(name, member):
+def silent(name, member, *, pending=False):
     """A machine that does not answer. It can come back by itself, so nothing here calls it lost or ends it."""
     utc = end.compute_lifecycle.utc
     until = f" until its lease ends at {utc(member['grant'])}" if member.get("grant") else " until its lease ends"
     copied = (member.get("checkpoint") or {}).get("verified_at")
     last = f"The last copy of its outputs is from {utc(copied)}." if copied else "Its outputs were never copied."
+    if pending:
+        return (
+            f"{name} does not answer. Its files stay on it{until}. {last} "
+            "Recorded candidates may still be billing. Check dot_bridge compute list before resuming."
+        )
     # A report cuts a message after 500 characters.
     return (
         f"{name} does not answer, so nothing can be moved. Nothing was leased and nothing was ended. Its files stay on "
@@ -453,7 +458,7 @@ def preview(manager, sources, *, confirmation=False):
                 if answers(manager, row):
                     lines.append("What exists only outside /workspace could not be read now.")
                 else:
-                    blocked.append(silent(name, member))
+                    blocked.append(silent(name, member, pending=stage not in (None, "reserve")))
                     lines = [lines[0], blocked[-1]]
         previous = item.get("alias") and compute_replace_old.old_name(rows, item)
         machines.append(
@@ -476,7 +481,7 @@ def preview(manager, sources, *, confirmation=False):
                 else "confirmation_required"
                 if confirmation
                 else None,
-                candidates=[],
+                candidates=machine(item, rows)["candidates"] if stage else [],
                 moves=moves,
                 notifications=notices,
                 blockers=blocked,

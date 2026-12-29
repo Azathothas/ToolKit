@@ -419,3 +419,24 @@ def test_winner_gone_before_journal_ack(tmp_path, monkeypatch, stage, committed)
     assert code and report["machines"][0]["stage"] == "complete"
     assert member["alias"] == "work" and "replacement_retire" not in member
     assert plan.open("other", lambda: [])["sources"] == []
+
+
+def test_silent_preview_after_interruption_shows_paid_handles(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace as swap, compute_replace_left as left
+
+    plan = swap.Plan(tmp_path)
+    data = plan.open("work", lambda: [dict(handle="old", alias="work")])
+    item = data["sources"][0]
+    item.update(stage="measure", candidates={item["names"][0]: {"handle": "paid"}})
+    plan.save(data)
+    rows = {"old": dict(state="running", compute=dict(alias="work"))}
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases", record=rows.get, records=lambda: rows)
+
+    def silent(*a):
+        raise TimeoutError
+
+    monkeypatch.setattr(left, "look", silent)
+    monkeypatch.setattr(swap, "answers", lambda *a: False)
+    report, code = swap.command(manager, "work", dry_run=True)
+    text = swap.display(report)
+    assert code and "paid" in text and "Nothing was leased" not in text and "billing" in text
