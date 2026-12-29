@@ -193,11 +193,13 @@ def test_an_array_table_ends_the_bridge_section(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.toml").write_text(
-        '[mcp_servers.dot_bridge]\ncommand = "old"\n\n[[skills]]\nname = "kept"\n', encoding="utf-8"
+        # The launcher of an installation that is gone. Any other command would belong to somebody else.
+        f"[mcp_servers.dot_bridge]\ncommand = '{tmp_path / 'gone' / 'dot_bridge'}'\n\n[[skills]]\nname = \"kept\"\n",
+        encoding="utf-8",
     )
     install_mcp.update_codex_config(home)
     parsed = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
-    assert parsed["skills"] == [{"name": "kept"}] and parsed["mcp_servers"]["dot_bridge"]["command"] != "old"
+    assert parsed["skills"] == [{"name": "kept"}] and "gone" not in parsed["mcp_servers"]["dot_bridge"]["command"]
 
 
 def test_console_scripts_go_through_the_utf8_entries():
