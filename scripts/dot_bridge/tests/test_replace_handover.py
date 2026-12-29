@@ -151,3 +151,9 @@ def test_older_cleanup_cannot_remove_the_only_verified_copy():
     dest = rows["new"]
     assert dest["compute"]["schema"] != compute_draft.SCHEMA
     assert not compute_draft.other_build(dest)
+
+
+def test_revoked_and_cleared_share_does_not_block_a_replacement():
+    from dot_bridge.compute_replace_end import eligible
+
+    eligible({"shares": {"old": {"ended": 1, "until": 1, "cleared": True}}})

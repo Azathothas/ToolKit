@@ -24,7 +24,12 @@ def eligible(member):
         and not note.get("failed")
         and note.keys() <= {"name", "since", "by", "leaving", "failed"}
     )
-    if not unpublished or member.get("shares") or member.get("guest_node") or "direct_tailnet" in member:
+    from .compute_share import shares, is_open
+
+    shared = any(
+        not isinstance(entry, dict) or not entry.get("cleared") or is_open(entry) for entry in shares(member).values()
+    )
+    if not unpublished or shared or member.get("guest_node") or "direct_tailnet" in member:
         refuse(
             "replacement_access_in_use",
             "This lease has a group door, share or tailnet binding. Its access cannot be transferred atomically. Inspect its compute status.",
