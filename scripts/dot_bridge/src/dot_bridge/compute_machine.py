@@ -148,11 +148,12 @@ def told_jobs(said):
 def look(manager, row, *, read_only=False):
     """One command on the machine, over the channel that every visit of the timer uses. No login."""
     from . import compute_download, compute_maintenance, compute_network, compute_probe_quiet, rpc_log
+    from .compute_draft import service_time
     from .compute_record import quiet_deadline
 
     now = time.time()
     routine = compute_maintenance._in_timer and not read_only
-    if routine and quiet_deadline(row["compute"]) > now:
+    if routine and quiet_deadline(row["compute"]) > service_time(now):
         return {"probe_quiet": True}
     previous = row["compute"].get("last_network_probe")
     due = not isinstance(previous, (int, float)) or not 0 <= now - previous < OBSERVE_S - compute_network.EARLY_S

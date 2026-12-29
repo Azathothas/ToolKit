@@ -2,7 +2,6 @@
 """Request admission and bounded draining for the Linux lease-side HTTPS programs."""
 
 import json
-import time
 
 from .errors import BridgeError
 
@@ -161,6 +160,7 @@ print(json.dumps(install()))
 
 
 def drain(manager, row, worker, end, previous, token, until):
+    from .compute_draft import service_time
     from .compute_fleet_look import on_machine
 
     again = f"Repeat dot_bridge compute quiet {worker} --until {until}."
@@ -173,7 +173,7 @@ def drain(manager, row, worker, end, previous, token, until):
                 "-IB",
                 "-c",
                 INSTALL,
-                str(max(0, end - time.time())),
+                str(max(0, end - service_time())),
                 str(end),
                 json.dumps(previous),
                 token,
@@ -201,7 +201,7 @@ def drain(manager, row, worker, end, previous, token, until):
             f"The local timer is paused. The guest did not confirm its three-second probe drain. {again}",
             code="lease_busy",
         )
-    if time.time() >= end:
+    if service_time() >= end:
         raise BridgeError(
             "The requested quiet window ended during the drain. Choose a later --until.", code="invalid_input"
         )

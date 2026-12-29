@@ -192,13 +192,13 @@ def save_download(path, boot, url):
 def reserve(manager, row, now):
     """Charge the lease before dispatch. Losing the reply or changing the target cannot buy another probe."""
     from filelock import Timeout
-    from .compute_draft import local, state
+    from .compute_draft import local, service_time, state
     from .compute_record import quiet_deadline
     from .errors import BridgeError
 
     def due(member):
         last = member.get("download_attempt_at")
-        return (last is None or last > now or now - last >= 21600) and quiet_deadline(member) <= now
+        return (last is None or last > now or now - last >= 21600) and quiet_deadline(member) <= service_time(now)
 
     worker = row["compute"].get("generation")
     if not worker or not due(row["compute"]):

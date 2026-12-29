@@ -201,6 +201,7 @@ def label(report):
 def assess(manager, records, *, measured=None, now=None):
     """One snapshot for the comparison. Ignore a decision superseded by a newer measurement."""
     from . import fitness_delivery
+    from .compute_draft import service_time
 
     fitness_delivery.recover(manager)
     now = time.time() if now is None else now
@@ -217,7 +218,7 @@ def assess(manager, records, *, measured=None, now=None):
     found = {}
     for key in members if measured is None else measured:
         member = members.get(key)
-        if member is None or measured is None and quiet_deadline(member) > now:
+        if member is None or measured is None and quiet_deadline(member) > service_time(now):
             continue
         downloads = compute_download.compare(key, transfers, batch)
         update_download = downloads != (member.get("download_history") or [])

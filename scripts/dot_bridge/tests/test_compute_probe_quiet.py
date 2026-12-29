@@ -107,3 +107,21 @@ def test_lost_quiet_reply_keeps_local_pause_and_retries_the_same_mark(running, t
     report, code = lifecycle.quiet(running.m, HANDLE, until)
     assert code == 0 and report["probes_drained"] and marks[0] == marks[1]
     assert "probe_quiet_pending" not in running.m.record(HANDLE)["compute"]
+
+
+def test_quiet_window_uses_the_service_clock_on_a_fast_computer(monkeypatch):
+    from dot_bridge import compute_draft, compute_machine, compute_probe_quiet
+
+    sent = []
+
+    def execute(manager, row, argv, limit, **kwargs):
+        sent.append(argv)
+        return {"exit_code": 0, "stdout": json.dumps({"state": "drained", "id": "token", "wait_s": 0})}
+
+    monkeypatch.setattr(look, "on_machine", execute)
+    monkeypatch.setattr(compute_draft, "server_clock_offset", lambda: -10800)
+    end = time.time() - 10800 + 600
+    assert compute_probe_quiet.drain(None, {}, "box", end, [], "token", "later") == 0
+    assert 590 < float(sent[0][4]) <= 600
+    monkeypatch.setattr(compute_maintenance, "_in_timer", True)
+    assert compute_machine.look(None, {"compute": {"quiet_until": end}}) == {"probe_quiet": True}
