@@ -45,6 +45,13 @@ def swapped(tmp_path, monkeypatch):
     monkeypatch.setattr(left, "look", lambda m, old, new, **k: s.seen if (old, new) == (OLD, NEW) else pytest.fail(new))
     s.files, s.jobs = {"kept": "1", "edited": "2", "late": "1"}, [["setup", False], ["build", False]]
     monkeypatch.setattr(swap.work, "inventory", lambda *a: s.files)
+    s.there = None  # The names in /workspace of the new machine. None: whatever is asked for.
+
+    def ask(manager, handle, verb, names, **options):
+        assert (handle, verb) == (NEW, "digests")
+        return {n: "special" if s.there is None or n.rpartition("/")[2] in s.there else None for n in json.loads(names)}
+
+    monkeypatch.setattr(left, "ask", ask)
     monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (dict(jobs=s.jobs), None))
     monkeypatch.setattr(left, "has_copy", lambda *a, **k: True)
     monkeypatch.setattr(left, "pack", lambda *a: "/home/user/.cache/left.tar")
@@ -416,3 +423,35 @@ def test_an_incomplete_comparison_still_names_uncommitted_work(unconfirmed, monk
     report, code = unconfirmed.down()
     assert code == 1 and report["reason"] == "unsaved_work" and OLD in unconfirmed.rows
     assert any("/workspace/app: 1 uncommitted file (a.py)" in text for text in unconfirmed.order)
+
+
+def test_an_unconfirmed_down_refuses_the_only_copy(unconfirmed, monkeypatch):
+    """With the new machine gone, the handed over files are nowhere else."""
+    monkeypatch.setattr(left, "has_copy", has_copy)
+    unconfirmed.rows.pop(NEW)
+    unconfirmed.files = {"kept": "1"}
+    monkeypatch.setattr(left, "look", lambda m, old, new, **k: CLEAN if new is None else pytest.fail(new))
+    report, code = unconfirmed.down()
+    assert code == 1 and OLD in unconfirmed.rows and "kept" not in unconfirmed.outputs
+    assert any("only on dev-old: kept" in text for text in unconfirmed.order)
+
+
+@pytest.mark.parametrize("yes", [False, True])
+def test_end_old_names_a_workspace_entry_that_the_new_machine_lost(swapped, yes):
+    swapped.seen, swapped.files, swapped.there = CLEAN, {"kept": "1"}, []
+    report, code = swap.command(swapped.manager, "dev", yes=yes, end_old=True)
+    assert code == 1 and OLD in swapped.rows
+    assert report["machines"][0]["left_behind"]["changed"] == ["kept"]
+    assert "no longer on the new machine, only on dev-old: kept" in swap.display(report)
+    assert not yes or "/workspace/kept-from-dev-old" in swap.display(report)
+
+
+def test_end_old_ends_nothing_while_the_new_machine_is_silent(swapped, monkeypatch):
+    def silent(manager, handle, verb, *args, **options):
+        raise BridgeError("No answer.", code="service_unavailable")
+
+    swapped.seen, swapped.files = CLEAN, {"kept": "1"}
+    monkeypatch.setattr(left, "ask", silent)
+    with pytest.raises(BridgeError):
+        swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    assert OLD in swapped.rows

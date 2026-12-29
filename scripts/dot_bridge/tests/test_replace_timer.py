@@ -94,6 +94,7 @@ def quiet_checks(monkeypatch):
     monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[]))
     monkeypatch.setattr(compute_replace_left, "look", lambda *a: OUTSIDE)
     monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a: True)
+    monkeypatch.setattr(compute_replace_left, "missing", lambda *a: [])
 
 
 @pytest.mark.parametrize(
@@ -480,3 +481,16 @@ def test_home_repository_with_unsaved_work_gets_a_guard(previous, monkeypatch):
     )
     assert life.renew(s.manager, HANDLE, s.grant - 1800, 5400)
     assert s.resumes == 1
+
+
+def test_the_timer_keeps_a_workspace_entry_that_the_new_machine_lost(previous, monkeypatch):
+    from dot_bridge import compute_replace_old as old
+
+    s = previous()
+    quiet_checks(monkeypatch)
+    monkeypatch.setattr(compute_replace_left, "missing", lambda manager, new, names: names[:1])
+    assert life.renew(s.manager, HANDLE, s.grant - 1800, 5400) and s.resumes == 1
+    assert (
+        "workspace files that the new machine does not have"
+        in old.status(s.manager.record(HANDLE)["compute"])["old_notice"]
+    )

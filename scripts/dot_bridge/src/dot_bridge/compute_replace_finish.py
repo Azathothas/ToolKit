@@ -62,23 +62,28 @@ def last_look(manager, worker, *, limit=60, ending=True):
     files = work.inventory(manager, note, worker)
     copied = not files or left.has_copy(manager, note, limit=limit)
     changed = sorted(name for name, digest in files.items() if not copied or note["files"].get(name) != digest)
+    # The disk is there, but an entry can be gone from it. What the new machine changed since is its own work.
+    same = [name for name in files if name not in changed]
+    lost = sorted(left.missing(manager, new, same, limit=limit)) if same else []
     found = dict(
         paths=left.short(seen),
         count=len(seen["paths"]) + seen["more"],
         stopped=len(seen.get("stopped", [])),
         complete=seen["complete"],
-        changed=changed,
+        changed=[*changed, *lost],
         raw=seen,
     )
     name = compute_session.alias_of(member) or worker
     until = utc(member["grant"]) if member.get("grant") else None
     lines = replace.left_text(dict(left_behind=found, source_name=name, end_old=ending, source_grant=until))
-    if changed:
-        names = ", ".join(map(printable, changed[:8])) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
-        why = "Changed in /workspace since the replacement, and in this state"
-        if not copied:
-            why = "The new machine does not have the copy of /workspace any more. It is"
-        lines.append(f"{why} only on {name}: {names}")
+    why = "Changed in /workspace since the replacement, and in this state"
+    if not copied:
+        why = "The new machine does not have the copy of /workspace any more. It is"
+    for entries, words in ((changed, why), (lost, "In /workspace, and no longer on the new machine,")):
+        if entries:
+            more = f" and {len(entries) - 8} more" if len(entries) > 8 else ""
+            lines.append(f"{words} only on {name}: {', '.join(map(printable, entries[:8]))}{more}")
+    changed += lost
     lines += finished_jobs(manager, worker, name)
     only = bool(found["count"] or found["stopped"] or changed or not found["complete"])
     return lines, only, [n for n in files if n not in changed], found

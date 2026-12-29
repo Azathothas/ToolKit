@@ -89,6 +89,15 @@ def look(manager, old, new=None, *, limit=60):
     )
 
 
+def missing(manager, new, names, *, limit=60):
+    """The entries of /workspace that are gone from the new machine. An error if it does not answer."""
+    gone = []
+    for part in chunks([f"/workspace/{name}" for name in names]):
+        there = ask(manager, new, "digests", json.dumps(part), **({} if limit == 60 else {"limit": limit}))
+        gone += [path.removeprefix("/workspace/") for path in part if there[path] is None]
+    return gone
+
+
 def pack(manager, item, found):
     """One archive on the previous machine, for transfer with one copy command."""
     path = None

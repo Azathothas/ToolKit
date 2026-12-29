@@ -4,6 +4,7 @@
 import time
 
 from . import compute_session, compute_draft
+from .compute_errors import printable
 from .errors import BridgeError
 
 
@@ -129,6 +130,8 @@ def check(manager, worker, row, note):
                 return "additional work"
             if work.inventory(manager, note, worker) != note["files"]:
                 return "workspace changed"
+            if lost := left.missing(manager, note.get("new"), list(note["files"])):
+                return "workspace files that the new machine does not have: " + ", ".join(map(printable, lost[:4]))
             work.workspace_idle(manager, note, sessions=True)
     except BridgeError as exc:
         return {
