@@ -16,19 +16,16 @@ SLOW_MS = 4000
 PROBE = r"""
 import concurrent.futures, json, subprocess, sys, time
 def probe_one(url):
-    started = time.monotonic()
     try:
         done = subprocess.run(
             ["curl", "--disable", "--noproxy", "", "--globoff", "--head", "--silent", "--max-time", "6",
-             "--output", "/dev/null", "--write-out", "%{http_code} %{http_connect}", "--", url],
+             "--output", "/dev/null", "--write-out", "%{http_code} %{http_connect} %{time_total}", "--", url],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=7)
-        http, tunnel = done.stdout.decode("ascii").split()
+        http, tunnel, elapsed = done.stdout.decode("ascii").split()
         code = tunnel if int(tunnel) >= 400 else ("curl_%d" % done.returncode if done.returncode else http)
-    except subprocess.TimeoutExpired:
-        code = "curl_28"
-    except (OSError, ValueError):
-        code = "unavailable"
-    return [code, round((time.monotonic() - started) * 1000)]
+        return [code, round(float(elapsed) * 1000)]
+    except (OSError, ValueError, OverflowError, subprocess.TimeoutExpired):
+        return ["unavailable", 0]
 def probe_rounds(urls, count):
     first = time.monotonic()
     rows = []

@@ -85,7 +85,7 @@ def test_remote_visit_collects_last_probe_without_waiting_for_the_next(tmp_path)
     if sys.platform != "linux":
         pytest.skip("lease-side program")
     curl = tmp_path / "curl"
-    curl.write_text('#!/bin/sh\nwhile [ ! -f "$HOME/allow" ]; do sleep 0.05; done\nprintf "000 503"\n')
+    curl.write_text('#!/bin/sh\nwhile [ ! -f "$HOME/allow" ]; do sleep 0.05; done\nprintf "000 503 0.05"\n')
     curl.chmod(0o755)
     source = (
         network.PROBE.replace("index * 7", "index * 0.1") + network.TIMER_PROBE + "\nprint(json.dumps(previous_probes))"

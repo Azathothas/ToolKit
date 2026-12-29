@@ -82,7 +82,7 @@ import urllib.request, subprocess
 from types import SimpleNamespace
 def curl(argv, **kwargs):
     assert "--head" in argv and "--location" not in argv
-    return SimpleNamespace(stdout=b"204 200", returncode=0)
+    return SimpleNamespace(stdout=b"204 200 0.05", returncode=0)
 subprocess.run = curl
 class OtherClient:
     status = 418
@@ -98,3 +98,39 @@ urllib.request.urlopen = lambda *a, **k: OtherClient()
     monkeypatch.setattr(compute_calls, "run", check)
     report, code = cloud.up("sample", "--count", "1", "--over", "1", "--probe-url", url)
     assert code == 0 and observed == [204]
+
+
+def test_scheduling_delay_before_curl_does_not_count_as_https_time(monkeypatch):
+    import subprocess
+    import time
+    from types import SimpleNamespace
+    from dot_bridge import compute_network
+
+    guest = {}
+    exec(compute_network.PROBE, guest)
+    elapsed = 100.0
+
+    def execute(argv, **options):
+        nonlocal elapsed
+        elapsed += 5
+        fmt = argv[argv.index("--write-out") + 1]
+        output = fmt.replace("%{http_code}", "200").replace("%{http_connect}", "200").replace("%{time_total}", "0.050")
+        return SimpleNamespace(stdout=output.encode(), returncode=0)
+
+    monkeypatch.setattr(time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(subprocess, "run", execute)
+    assert guest["probe_one"](compute_network.DEFAULT[0]) == ["200", 50]
+
+
+def test_outer_process_timeout_supplies_no_curl_outcome(monkeypatch):
+    import subprocess
+    from dot_bridge import compute_network
+
+    guest = {}
+    exec(compute_network.PROBE, guest)
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("curl", 7)
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    assert guest["probe_one"](compute_network.DEFAULT[0])[0] == "unavailable"
