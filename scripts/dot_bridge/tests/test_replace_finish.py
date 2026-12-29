@@ -17,7 +17,7 @@ from dot_bridge.errors import BridgeError
 from dot_bridge.guest_kit.save_rules import OWN_HOME
 
 OLD, NEW = ("env-" + c * 32 for c in "ab")
-SEEN = dict(paths=["/home/agent/notes.txt"], more=0, complete=True, home="/home/agent", stopped=["box (alpine:3)"])
+SEEN = dict(paths=["/home/user/notes.txt"], more=0, complete=True, home="/home/user", stopped=["box (alpine:3)"])
 
 
 @pytest.fixture
@@ -219,14 +219,14 @@ def test_the_recheck_before_discard_uses_the_same_list(monkeypatch):
     """The tailnet identity of an enrolled guest changes all the time. It is no late work, a file beside it is."""
     from dot_bridge import compute_replace_end as end, compute_replace_tailnet
 
-    files = {"/home/agent/.dtn/state": "1", "/home/agent/notes.txt": "1"}
+    files = {"/home/user/.dtn/state": "1", "/home/user/notes.txt": "1"}
 
     def ask(manager, handle, verb, *args, **options):
         if verb == "digests":
             return {}
         own = json.loads(args[1])
-        mine = {n: d for n, d in files.items() if not any(n.startswith(f"/home/agent/{o}/") for o in own)}
-        return dict(files=mine, more=0, complete=True, home="/home/agent", stopped=[])
+        mine = {n: d for n, d in files.items() if not any(n.startswith(f"/home/user/{o}/") for o in own)}
+        return dict(files=mine, more=0, complete=True, home="/home/user", stopped=[])
 
     monkeypatch.setattr(left, "ask", ask)
     for name in ("require_fit", "eligible", "confirm_group", "holdings", "setup_digest"):
@@ -240,9 +240,9 @@ def test_the_recheck_before_discard_uses_the_same_list(monkeypatch):
     item = dict(id="op", handle=OLD, files={}, end_old=True, stage="handover", winner="slot")
     item["candidates"] = {"slot": {"handle": NEW}}
     end.left_behind(manager, row, item)
-    files["/home/agent/.dtn/state"] = "2"
+    files["/home/user/.dtn/state"] = "2"
     end.before_discard(manager, OLD, row, item)
-    files["/home/agent/notes.txt"] = "2"
+    files["/home/user/notes.txt"] = "2"
     with pytest.raises(BridgeError) as caught:
         end.before_discard(manager, OLD, row, item)
     assert caught.value.code == "saved_source_changed"

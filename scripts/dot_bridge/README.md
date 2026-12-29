@@ -8067,7 +8067,10 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    The look has limits: caches, files under 20 MB in `/tmp`, data in `/dev/shm` and everything written after it.
    Back these up yourself. In `/workspace`, hard links arrive as separate files.
-   `--end-old` refuses while a stopped container remains or when files outside `/workspace` changed after the handover.
+
+   After a finished replacement, `compute replace NAME --end-old --yes` ends `NAME-old` and buys nothing.
+   It refuses while something lies only there: files, stopped containers or late changes.
+   Copy what you need, or end the machine anyway with `compute down NAME-old --yes`.
 4. **Spread your code from one machine**, not twenty times over the upload line of your PC. Copy it once, then let that
    machine send it on. The group gives it the names and the keys:
 

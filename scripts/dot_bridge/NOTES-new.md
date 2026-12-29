@@ -5,6 +5,9 @@
 - A damaged neighbouring lease no longer blocks operations that address one valid lease.
 - `dot_bridge compute replace NAME` compares four candidates, copies the workspace with checks and gives your name to the best one.
 - The machine before the replacement stays as `NAME-old` until its lease ends, and `--end-old` ends it at once.
+- After a finished replacement, `compute replace NAME --end-old --yes` ends the kept machine and leases nothing.
+- `--end-old` refuses while something lies only on the old machine, and it names the copy command and the way to end it anyway.
+- Each preview of a replacement begins with the number of machines that it buys.
 - `dot_bridge events --until machine.replaced_has_changes` tells when work on `NAME-old` was found shortly before its end.
 - `dot_bridge compute replace --unfit` snapshots the affected leases, and repeating an interrupted command resumes that batch.
 - `--trial PROGRAM`, `--input NAME` and `--expect FILE` let you test representative work before recovering the remaining folders.
