@@ -521,7 +521,7 @@ def install_claude(
     if dry_run:
         return others(update())
     path.parent.mkdir(parents=True, exist_ok=True)
-    with FileLock(str(path) + ".bridge.lock", timeout=10):
+    with FileLock(str(path) + ".bridge.lock", timeout=10), SettingsFile(path).writer():
         result = others(update())
         if target == "claude-code" and scope == "user" and not existing_only:
             from .fileio import atomic_write_text

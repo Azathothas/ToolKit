@@ -196,3 +196,68 @@ def test_incomplete_settings_backup_is_removed(tmp_path, monkeypatch):
     assert caught.value.errno == errno.ENOSPC
     assert path.read_bytes() == original
     assert not list(tmp_path.glob("config.toml.dot_bridge-backup-*"))
+
+
+def test_two_links_to_one_desktop_config_have_one_writer(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    target = tmp_path / "settings.json"
+    target.write_bytes(b'{"preference":42}')
+    for home in (first, second):
+        home.mkdir()
+        try:
+            (home / "claude_desktop_config.json").symlink_to(target)
+        except OSError:
+            pytest.skip("creating symlinks requires platform support")
+
+    # Attempt the second install between the first writer's final check and rename.
+    # Try each real lock once, so the test can wait for a definite result.
+    second_install = """
+from pathlib import Path
+import sys
+from filelock import FileLock, Timeout
+sys.path.insert(0, sys.argv[1])
+from test_settings_review import install_json
+acquire = FileLock.acquire
+FileLock.acquire = lambda lock, *a, **kw: acquire(lock, timeout=0)
+try:
+    install_json(Path(sys.argv[2]))
+except Timeout:
+    print("busy")
+else:
+    print("installed")
+"""
+    outcomes = []
+    replace = os.replace
+
+    def publish(source, destination):
+        if Path(destination) == target:
+            outcomes.append(
+                subprocess.check_output(
+                    [sys.executable, "-c", second_install, str(Path(__file__).parent), str(second)],
+                    text=True,
+                    timeout=15,
+                ).strip()
+            )
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", publish)
+    assert install_json(first)["changed"]
+    assert outcomes == ["busy"]
+    assert not list(tmp_path.glob("*.lock"))  # The folder of the target can be a repository of the user.
+
+
+def test_settings_without_a_writable_home_folder(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    (tmp_path / "home").write_text("no folder")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    path = tmp_path / "settings.json"
+    settings = hosts.SettingsFile(path)
+    with settings.writer():
+        settings.write(b"{}", None)
+    assert path.read_bytes() == b"{}"

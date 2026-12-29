@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import TypeVar
 
@@ -535,6 +535,33 @@ class SettingsFile:
                 f"Cannot resolve settings link {self.path}. Check its target before retrying."
             ) from exc
         raise ValidationError(f"Settings link {self.path} needs a regular file owned by you. Check its target.")
+
+    @contextmanager
+    def writer(self):
+        """One writer for the file at a time, also when several clients reach it through links.
+
+        The lock lies in a folder of ours, by the name of the file: a lock file stays behind on Linux, and the target
+        of a link can be in a repository or in a folder of another program. Take this lock last. Nothing else is
+        acquired while it is held, so two writers cannot wait for each other."""
+        import hashlib
+
+        from filelock import FileLock, Timeout
+
+        from .errors import ValidationError
+
+        with ExitStack() as held:
+            try:
+                key = hashlib.sha256(os.fsencode(os.path.normcase(self.target.resolve()))).hexdigest()
+                folder = Path.home() / ".dot_bridge" / "settings"
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                held.enter_context(FileLock(str(folder / f"{key}.lock"), timeout=10, mode=0o600))
+            except Timeout:
+                raise
+            except (OSError, RuntimeError):
+                pass  # No home that can be written. The last look before the replacement still stands.
+            if self.target != self.resolve():
+                raise ValidationError(f"Configuration changed during repair. Review {self.path} and retry.")
+            yield
 
     def check(self, original, *, mode=None):
         import stat
