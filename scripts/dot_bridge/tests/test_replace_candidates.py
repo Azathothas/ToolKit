@@ -273,3 +273,36 @@ def test_interrupted_start_cannot_rewrite_a_later_receipt(monkeypatch):
         c.admit(manager, item, lambda: writes.append("save"))
     late[0]()
     assert writes == []
+
+
+@pytest.mark.parametrize("stage", ["admit", "measure"])
+@pytest.mark.parametrize("taken", [True, False])
+def test_unavailable_candidate_still_settles_the_paid_batch(monkeypatch, stage, taken):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as c
+
+    rows = {
+        "old": dict(compute={}),
+        "other": dict(state="running", compute=dict(alias="b", replacement_id="op", fleet="op")),
+    }
+    if taken:
+        rows["used"] = dict(state="running", compute=dict(alias="a", replacement_id="op", fleet_was={"list": "op"}))
+    manager = SimpleNamespace(
+        record=rows.get, records=lambda: rows, released_status=lambda h: dict(status="released", replacement_id="op")
+    )
+    item = dict(
+        handle="old",
+        id="op",
+        names=["a", "b"],
+        candidates={"a": dict(handle="used", ready=True), "b": dict(handle="other", ready=True)},
+    )
+    ended = []
+    monkeypatch.setattr(c.compute_fleet, "end_one", lambda m, f, h: ended.append(h) if h in rows else None)
+    monkeypatch.setattr(c.look, "measure", lambda *a: pytest.fail("measured an unavailable candidate"))
+    if stage == "admit":
+        c.admit(manager, item, lambda: None)
+    c.measure(manager, item)
+    c.spares(manager, item, lambda: None)
+    assert item.get("outcome") and ended == ["other"]
+    if taken:
+        assert item["candidates"]["a"]["kept"]

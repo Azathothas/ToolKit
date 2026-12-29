@@ -141,6 +141,35 @@ def resume_start(manager, worker, name, ident):
         manager._store(worker, row)
 
 
+def taken(member, ident):
+    return (
+        member.get("replacement_id") == ident
+        and (member.get("fleet_was") or {}).get("list") == ident
+        and not member.get("fleet")
+    )
+
+
+def unavailable(manager, item):
+    """A lost or claimed handle cannot participate again. Send its siblings to guarded cleanup."""
+    for slot in item["candidates"].values():
+        if not (handle := slot.get("handle")):
+            continue
+        row = manager.record(handle)
+        if row is None:
+            item["outcome"] = "candidate_unconfirmed"
+            slot["unconfirmed"] = True
+            return True
+        if item.get("id") and taken(row.get("compute") or {}, item["id"]):
+            slot["kept"] = True
+            item["outcome"] = "conflict"
+            item["detail"] = (
+                f"The candidate {handle} is in use and still costs. The source kept its name. "
+                "Inspect the leases with dot_bridge compute list."
+            )
+            return True
+    return False
+
+
 def admit(manager, item, save, say=lambda text: None):
     row = manager.record(item["handle"])
     if row is None:
@@ -256,7 +285,7 @@ def admit(manager, item, save, say=lambda text: None):
 
     for name in item["names"]:
         item["candidates"].setdefault(name, {})
-    if not all(settled(name) for name in item["names"]):
+    if unavailable(manager, item) or not all(settled(name) for name in item["names"]):
         return
     # A guest needs up to ten minutes. One after the other they would cost most of an hour, all of it paid.
     began = time.monotonic()
@@ -277,7 +306,7 @@ def admit(manager, item, save, say=lambda text: None):
 
 
 def measure(manager, item):
-    if item.get("outcome"):
+    if item.get("outcome") or unavailable(manager, item):
         return
     old = item["handle"]
     row = manager.record(old)
@@ -355,21 +384,17 @@ def spares(manager, item, save):
 
 
 def settle_spare(manager, item, handle, slot):
-    def taken():
+    def claimed():
         member = (manager.record(handle) or {}).get("compute") or {}
-        return (
-            member.get("replacement_id") == item["id"]
-            and (member.get("fleet_was") or {}).get("list") == item["id"]
-            and not member.get("fleet")
-        )
+        return taken(member, item["id"])
 
-    if taken():
+    if claimed():
         slot["kept"] = True
     else:
         try:
             compute_fleet.end_one(manager, SimpleNamespace(ident=item["id"]), handle)
         except BridgeError:
-            if not taken():
+            if not claimed():
                 raise
             slot["kept"] = True
         else:
