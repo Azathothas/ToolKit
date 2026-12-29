@@ -1875,7 +1875,7 @@ Collection.within = contextmanager(lambda self, part: (yield))
     ) and b"+changed" in texts
 
 
-PASS = "private-fixture"  # Put into each address, so that no line of this file holds a password.
+PW = "private-fixture"  # Put into each address, so that no line of this file holds a password.
 SECRETS = (
     *("DATABASE_PASSWORD=x9s2", "export NPM_TOKEN=abcd", "api_key: abcd1234", 'client_secret = "abcd1234"'),
     *(
@@ -1947,9 +1947,9 @@ def test_an_older_version_of_a_source_file_is_no_secret(machine, where):
 def test_only_the_secret_is_taken_out_of_the_git_settings(machine, tmp_path):
     repo = repository(machine.work / "app")
     for key, value in (
-        (f"url.https://me:{PASS}@example.invalid/.insteadOf", "https://example.invalid/"),
+        (f"url.https://me:{PW}@example.invalid/.insteadOf", "https://example.invalid/"),
         ("url.ssh://git@example.invalid/.insteadOf", "https://other.invalid/"),
-        ("http.proxy", f"http://me:{PASS}@proxy.invalid:3128"),
+        ("http.proxy", f"http://me:{PW}@proxy.invalid:3128"),
         ("core.sshCommand", "sshpass -p private-fixture ssh"),
         ("http.extraHeader", "X-Auth: private-fixture"),
         ("alias.st", "status --short"),

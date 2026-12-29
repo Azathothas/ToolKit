@@ -55,7 +55,7 @@ def everything(folder):
     return data
 
 
-PASS = "s3cr3tvalue"  # Put into each address, so that no line of this file holds a password.
+PW = "s3cr3tvalue"  # Put into each address, so that no line of this file holds a password.
 
 
 # --- (1) the folder of Git --------------------------------------------------------------------------------------------
@@ -64,12 +64,12 @@ PASS = "s3cr3tvalue"  # Put into each address, so that no line of this file hold
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        pytest.param(f"url.https://me:{PASS}@example.invalid/.insteadOf", "https://example.invalid/", id="insteadOf"),
-        pytest.param(f"http.https://me:{PASS}@example.invalid/.sslVerify", "true", id="http section"),
+        pytest.param(f"url.https://me:{PW}@example.invalid/.insteadOf", "https://example.invalid/", id="insteadOf"),
+        pytest.param(f"http.https://me:{PW}@example.invalid/.sslVerify", "true", id="http section"),
         pytest.param("credential.helper", "!f() { echo username=me; echo password=s3cr3tvalue; }; f", id="helper"),
         pytest.param("core.sshCommand", "sshpass -p s3cr3tvalue ssh", id="sshpass"),
-        pytest.param("http.proxy", f"http://me:{PASS}@proxy.invalid:3128", id="proxy"),
-        pytest.param("remote.origin.url", f"https://me:{PASS}@example.invalid/a.git", id="remote"),
+        pytest.param("http.proxy", f"http://me:{PW}@proxy.invalid:3128", id="proxy"),
+        pytest.param("remote.origin.url", f"https://me:{PW}@example.invalid/a.git", id="remote"),
         pytest.param("http.extraHeader", "X-Auth: s3cr3tvalue", id="header"),
     ],
 )
