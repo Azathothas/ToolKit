@@ -46,6 +46,7 @@ def swapped(tmp_path, monkeypatch):
     s.files, s.jobs = {"kept": "1", "edited": "2", "late": "1"}, [["setup", False], ["build", False]]
     monkeypatch.setattr(swap.work, "inventory", lambda *a: s.files)
     monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (dict(jobs=s.jobs), None))
+    monkeypatch.setattr(left, "has_copy", lambda *a, **k: True)
     monkeypatch.setattr(left, "pack", lambda *a: "/home/user/.cache/left.tar")
     monkeypatch.setattr(swap.work, "workspace_idle", lambda *a, **k: None)
     monkeypatch.setattr(swap, "answers", lambda *a: True)
@@ -57,6 +58,35 @@ def swapped(tmp_path, monkeypatch):
 
 
 CLEAN = dict(paths=[], more=0, complete=True, home="/home/user", stopped=[])
+has_copy = left.has_copy
+
+
+@pytest.mark.parametrize("lost", ["ended", "other disk", "came back empty", "replaced", None])
+def test_the_only_copy_of_the_workspace_is_never_ended(swapped, monkeypatch, lost):
+    """A machine can end after the swap, or come back from an outage with an empty disk."""
+    monkeypatch.setattr(left, "has_copy", has_copy)
+    monkeypatch.setattr(left, "look", lambda *a, **k: CLEAN)
+    monkeypatch.setattr(
+        left.compute_fleet_look,
+        "on_machine",
+        lambda *a: dict(exit_code=1, stdout="") if lost == "came back empty" else dict(exit_code=0, stdout="new\n"),
+    )
+    member = swapped.rows[NEW]["compute"]
+    member["workspace_id"] = "later" if lost == "other disk" else "new"
+    swapped.rows[OLD]["compute"]["replacement_old"]["new_disk"] = "new"
+    if lost == "replaced":
+        member["replaced"] = {"reason": "new_disk"}
+    if lost == "ended":
+        swapped.rows.pop(NEW)
+    swapped.files = {"kept": "1"}
+    said = []
+    lines, only, copied, _ = finish.before_end(swapped.manager, "dev-old", said.append)
+    assert only == bool(lost) and copied == ([] if lost else ["kept"])
+    assert ("only on dev-old: kept" in "\n".join(said)) == bool(lost)
+    report, code = swap.command(swapped.manager, "dev-old", yes=True, end_old=True)
+    assert code == int(bool(lost)) and (OLD in swapped.rows) == bool(lost)
+    if lost:
+        assert report["machines"][0]["reason"] == "unsaved_work"
 
 
 @pytest.mark.parametrize("target", ["dev", "dev.dbr", "dev-old", OLD])

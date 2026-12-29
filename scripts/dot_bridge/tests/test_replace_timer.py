@@ -93,10 +93,12 @@ def quiet_checks(monkeypatch):
     monkeypatch.setattr(end, "holdings", lambda *a, **k: None)
     monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[]))
     monkeypatch.setattr(compute_replace_left, "look", lambda *a: OUTSIDE)
+    monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a: True)
 
 
 @pytest.mark.parametrize(
-    "problem", ["clean", "new", "missing", "edited", "writer", "session", "job", "container", "timeout", "unknown"]
+    "problem",
+    ["clean", "new", "missing", "edited", "writer", "session", "job", "container", "timeout", "unknown", "no copy"],
 )
 def test_last_opportunity(previous, monkeypatch, problem):
     from dot_bridge import events
@@ -129,6 +131,7 @@ def test_last_opportunity(previous, monkeypatch, problem):
     monkeypatch.setattr(end.work, "workspace_idle", busy)
     monkeypatch.setattr(end.work, "inventory", inventory)
     monkeypatch.setattr(end, "holdings", holdings)
+    monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a: problem != "no copy")
     if problem == "unknown":
         monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: dict(complete=False))
     assert not life.timer_renewal_due(m.record(HANDLE), s.grant - 1801, 5400)

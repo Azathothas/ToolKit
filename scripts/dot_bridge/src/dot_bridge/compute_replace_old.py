@@ -46,6 +46,7 @@ def retain(rows, item, source):
         disk=item["disk"],
         files=item.get("files", {}),
         new=(item.get("candidates", {}).get(item.get("winner")) or {}).get("handle"),
+        new_disk=(item.get("candidates", {}).get(item.get("winner")) or {}).get("disk"),
         grant=source.get("grant"),
     )
     grant = source.get("grant")
@@ -111,6 +112,8 @@ def check(manager, worker, row, note):
             from . import compute_replace_left as left
 
             end.holdings(manager, row, note["files"], kept=True)
+            if note["files"] and not left.has_copy(manager, note):
+                return "a workspace that the new machine does not have any more"
             outside = left.look(manager, worker, note.get("new"))
             if outside["paths"] or outside["more"] or outside.get("stopped"):
                 return "files that exist only there: " + left.named(outside)

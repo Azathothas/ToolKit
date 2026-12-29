@@ -43,6 +43,27 @@ def chunks(names):
         yield part
 
 
+def has_copy(manager, note, *, limit=60):
+    """Whether the new machine still has the disk that took the copy of /workspace. It can end, or come back empty."""
+    from .compute_job import disk_mark
+
+    row = manager.record(note["new"]) if note.get("new") else None
+    member = (row or {}).get("compute") or {}
+    kind, mark = disk_mark(member)
+    if (
+        not mark
+        or mark != (note.get("new_disk") or mark)
+        or row.get("state") != "running"
+        or member.get("replaced")
+        or member.get("replacement_receipt") != note["id"]
+    ):
+        return False
+    # The record can be older than the last restart. Only the disk itself tells.
+    path = "/etc/machine-id" if kind == "machine_id" else "/workspace/.dot-bridge-lease"
+    reply = compute_fleet_look.on_machine(manager, row, ["cat", path], limit)
+    return reply.get("exit_code") == 0 and reply["stdout"].strip() == mark
+
+
 def look(manager, old, new=None, *, limit=60):
     """{"paths", "more", "complete", "home"}. Without `new` nothing is compared: every changed file is named."""
     options = {} if limit == 60 else {"limit": limit}

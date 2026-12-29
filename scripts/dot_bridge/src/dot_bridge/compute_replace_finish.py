@@ -60,7 +60,8 @@ def last_look(manager, worker, *, limit=60, ending=True):
     new = note.get("new")
     seen = left.look(manager, worker, new if new and manager.record(new) else None, limit=limit)
     files = work.inventory(manager, note, worker)
-    changed = sorted(name for name, digest in files.items() if note["files"].get(name) != digest)
+    copied = not files or left.has_copy(manager, note, limit=limit)
+    changed = sorted(name for name, digest in files.items() if not copied or note["files"].get(name) != digest)
     found = dict(
         paths=left.short(seen),
         count=len(seen["paths"]) + seen["more"],
@@ -74,7 +75,10 @@ def last_look(manager, worker, *, limit=60, ending=True):
     lines = replace.left_text(dict(left_behind=found, source_name=name, end_old=ending, source_grant=until))
     if changed:
         names = ", ".join(map(printable, changed[:8])) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
-        lines.append(f"Changed in /workspace since the replacement, and in this state only on {name}: {names}")
+        why = "Changed in /workspace since the replacement, and in this state"
+        if not copied:
+            why = "The new machine does not have the copy of /workspace any more. It is"
+        lines.append(f"{why} only on {name}: {names}")
     lines += finished_jobs(manager, worker, name)
     only = bool(found["count"] or found["stopped"] or changed or not found["complete"])
     return lines, only, [n for n in files if n not in changed], found
