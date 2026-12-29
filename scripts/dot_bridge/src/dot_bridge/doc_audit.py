@@ -16,6 +16,7 @@ CONTRACT = HERE / "doc_contract.json"
 DECLARATIONS = {"recipes", "reference", "docs", "doc_audit", "doc_spec", "doc_examples", "registry"}
 # These run on another machine and hand their environment on to a client. They read no setting of the bridge.
 REMOTE_PROGRAMS = {
+    "env_docker_guest",
     "job_remote",
     "group_door",
     "machine_agent",

@@ -673,7 +673,7 @@ class EnvAccess:
             )
         return out
 
-    def info(self, *, docker=False) -> dict[str, Any]:
+    def info(self, *, docker=False, docker_context=None) -> dict[str, Any]:
         self.attachment.ensure()
         start = self.clock()
         try:
@@ -681,21 +681,24 @@ class EnvAccess:
         except Exception:
             self.attachment.discard()
             raise
-        if docker:
-            result["docker"] = self._docker_info()
+        if docker or docker_context:
+            result["docker"] = self._docker_info(docker_context)
         if self.timings:
             result.update(self.timings, rpc_ms=round((self.clock() - start) * 1000))
         self._record_probe("info")
         return result
 
-    def _docker_info(self):
+    def _docker_info(self, context=None):
         self._allow("exec")
-        script = """df -Pk . | awk 'END {print "free", $4}'
-docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}} {{.Size}}'
+        if context not in (None, "dot-bridge"):
+            raise ValidationError("Select the dot-bridge Docker context.")
+        script = """df -Pk /workspace | awk 'END {print "free", $4}'
+docker "$@" info --format 'driver {{.Driver}}' && docker "$@" system df --format '{{.Type}} {{.Size}}'
 """
         data = {}
         try:
-            result = self.exec(["sh", "-c", script], timeout_ms=10000, output_bytes_cap=4096)
+            options = ["--context", context] if context else []
+            result = self.exec(["sh", "-c", script, "_", *options], timeout_ms=10000, output_bytes_cap=4096)
         except (OSError, BridgeError):
             return {"status": "unavailable"}
         for line in result["stdout"].splitlines():

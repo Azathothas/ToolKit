@@ -1,0 +1,150 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from dot_bridge import cli
+from dot_bridge.errors import BridgeError
+from test_fix26_l4 import manager as manager
+
+
+def call(manager, monkeypatch, capsys, *args):
+    from dot_bridge import env_access
+
+    worker = manager.start()["worker"]
+    access = env_access.open_target(manager.home, manager.backend, manager.asb, worker=worker)
+    access.service.execute = Mock(return_value=dict(exit_code=0, stdout="", stderr=""))
+    monkeypatch.setattr(env_access, "open_target", lambda *a, **kw: access)
+    parsed = cli._build_parser().parse_args(["env", "docker", *args, "--json", "--worker", worker])
+    return access, lambda: cli._run_env(parsed, SimpleNamespace(codex_home=manager.home), manager.backend, manager.asb)
+
+
+def test_login(manager, monkeypatch, capsys):
+    import io
+    import sys
+
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"sample-value\r\n")))
+    access, run = call(
+        manager, monkeypatch, capsys, "configure", "registry.example", "--username", "build", "--password-stdin"
+    )
+    assert run() == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["status"] == "authenticated"
+    args, kw = access.service.execute.call_args
+    assert "sample-value" not in str(args)
+    assert "sample-value" in kw["environment"].values()
+    assert "sample-value" not in str((res, access.audit.tail(20)))
+
+
+def test_login_failure_hides_remote_output(manager, monkeypatch, capsys):
+    monkeypatch.setattr("getpass.getpass", lambda *args: "sample-value")
+    access, run = call(manager, monkeypatch, capsys, "configure", "registry.example", "--username", "build")
+    access.service.execute.side_effect = BridgeError("sample-value")
+    with pytest.raises(BridgeError) as err:
+        run()
+    assert "sample-value" not in str(err.value)
+    assert err.value.__suppress_context__
+
+
+def test_overlay_request(manager, monkeypatch, capsys):
+    access, run = call(
+        manager,
+        monkeypatch,
+        capsys,
+        "start",
+        "--driver",
+        "fuse-overlayfs",
+        "--data-dir",
+        "/mnt/cache",
+        "--mirror-url",
+        "https://mirror.example",
+    )
+    access.service.execute.return_value["stdout"] = "fuse-overlayfs\n"
+    assert run() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["context"] == "dot-bridge" and result["driver"] == "fuse-overlayfs"
+    assert "/mnt/cache" in access.service.execute.call_args.args[1]
+
+
+def test_overlay_failure(manager, monkeypatch, capsys):
+    access, run = call(manager, monkeypatch, capsys, "start")
+    access.service.execute.return_value.update(exit_code=20)
+    with pytest.raises(BridgeError, match="dockerd-rootless.sh"):
+        run()
+
+
+def test_probe_selected_context(manager):
+    from dot_bridge import env_access
+
+    args = cli._build_parser().parse_args(["env", "info", "--docker-context", "dot-bridge"])
+    access = env_access.open_target(manager.home, manager.backend, manager.asb, worker=manager.start()["worker"])
+    access.service.info = Mock(return_value={})
+    access.service.execute = Mock(
+        return_value=dict(exit_code=0, stdout="driver overlay2\nfree 10\nImages 4GB\n", stderr="")
+    )
+    assert access.info(docker_context=args.docker_context)["docker"]["driver"] == "overlay2"
+    assert "dot-bridge" in access.service.execute.call_args.args[1]
+
+
+def test_guest_start_on_exclusive_storage(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+    from dot_bridge import env_docker_guest
+
+    if os.name != "posix":
+        pytest.skip("Guest process needs Linux")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    runtime = tmp_path / "run"
+    runtime.mkdir()
+    daemon = bindir / "dockerd-rootless.sh"
+    keep_running = runtime / "test-running"
+    keep_running.touch()
+    daemon.write_text("""#!/bin/sh
+printf '%s\\n' "$@" > "$XDG_RUNTIME_DIR/args"
+while test -e "$XDG_RUNTIME_DIR/../test-running"; do sleep 0.05; done
+touch "$XDG_RUNTIME_DIR/finished"
+""")
+    client = bindir / "docker"
+    client.write_text("""#!/bin/sh
+case "$1 $2" in
+"context inspect") cat "$XDG_RUNTIME_DIR/context";;
+"context create") printf %s "${5#host=}" > "$XDG_RUNTIME_DIR/context";;
+*) test -s "$XDG_RUNTIME_DIR/dot-bridge-docker/args" && echo overlay2;;
+esac
+""")
+    daemon.chmod(0o755)
+    client.chmod(0o755)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    argv = [
+        sys.executable,
+        "-c",
+        "import os; os.getuid=lambda: 1000\n" + Path(env_docker_guest.__file__).read_text(),
+        "overlay2",
+        str(tmp_path),
+        "https://mirror.example",
+    ]
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True)
+        assert (result.stdout.strip(), result.returncode) == ("overlay2", 0), result.stderr
+        assert subprocess.run(argv).returncode == 0
+        cfg = json.loads((tmp_path / "dot-bridge-docker/daemon.json").read_text())
+        assert cfg == {
+            "storage-driver": "overlay2",
+            "data-root": str(tmp_path / "dot-bridge-docker/data"),
+            "registry-mirrors": ["https://mirror.example"],
+            "features": {"containerd-snapshotter": False},
+        }
+        assert subprocess.run([*argv[:-1], ""]).returncode == 22
+    finally:
+        keep_running.unlink()
+        if (runtime / "dot-bridge-docker/args").exists():
+            deadline = time.monotonic() + 5
+            while not (runtime / "dot-bridge-docker/finished").exists():
+                assert time.monotonic() < deadline, "Fake daemon did not exit"
+                time.sleep(0.02)

@@ -972,7 +972,7 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         return access(args, ctx).ls(str(args["path"]))
 
     def h_info(args, ctx):
-        return access(args, ctx).info(docker=bool(args.get("docker")))
+        return access(args, ctx).info(docker=bool(args.get("docker")), docker_context=args.get("docker_context"))
 
     def h_history(args, ctx):
         return _history(dispatcher, ctx, int(args.get("limit", 50)))
@@ -1017,8 +1017,20 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "env_info",
-            "Shell and working directory (docker=true adds daemon and disk use).",
-            {**ENV_TARGET_PROPS, "docker": {"type": "boolean"}},
+            "Shell, working directory and optional Docker storage.",
+            {
+                **ENV_TARGET_PROPS,
+                "target": {
+                    **ENV_TARGET_PROPS["target"],
+                    "description": "Opt into the Dot cloud workspace or inspect the linked PC. Docker needs a guest.",
+                },
+                "docker": {"type": "boolean"},
+                "docker_context": {
+                    "type": "string",
+                    "enum": ["dot-bridge"],
+                    "description": "Probe this daemon.",
+                },
+            },
             (),
             ro,
             h_info,

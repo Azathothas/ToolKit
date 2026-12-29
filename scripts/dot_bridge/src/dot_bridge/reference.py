@@ -447,7 +447,11 @@ The guest used an overlay filesystem, but Docker used `vfs`. It copies whole lay
 ASSUMED for planning. A 119 MB image used 419 MB. The sample lacks a verified date and call.
 
 Check image and build cache usage with `docker system df`. Check guest space with `df -h /workspace`.
-The provider controls the daemon. The bridge cannot switch its driver or guarantee cache persistence.
+The provider controls the default daemon.
+With rootless Docker tools and user namespaces available, run `dot_bridge env docker start --worker HANDLE` for a separate overlay2 daemon, or add `--driver fuse-overlayfs` if the guest supports FUSE.
+Add `--mirror-url URL` for a Docker Hub pull-through cache and `--data-dir DIR` for an existing, exclusively mounted volume that outlives the container.
+Inspect it with `dot_bridge env info --worker HANDLE --docker-context dot-bridge` and build inside the guest with `docker --context dot-bridge build .`.
+Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt, or pipe a short-lived token with `--password-stdin`. Docker stores the credential in the guest until logout.
 
 Check `command -v rootbox` first. Each call starts a fresh inner container with a shared `/workspace`.
 Run the update, install and tool together. Read the output in the guest shell.

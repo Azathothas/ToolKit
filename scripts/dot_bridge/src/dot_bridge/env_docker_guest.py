@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: 0BSD
+"""Start an isolated Docker daemon inside a Linux guest."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def main():
+    import fcntl
+
+    driver, parent, mirror = sys.argv[1:]
+    os.umask(0o077)
+    if os.getuid() == 0 or not all(shutil.which(tool) for tool in ("docker", "dockerd-rootless.sh")):
+        sys.exit(20)
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime or not Path(runtime).is_dir():
+        sys.exit(20)
+    run = Path(runtime) / "dot-bridge-docker"
+    run.mkdir(mode=0o700, exist_ok=True)
+    socket = "unix://" + str(run / "docker.sock")
+    store = (Path(parent) if parent else Path.home() / ".local/share") / "dot-bridge-docker"
+    config = {"storage-driver": driver, "data-root": str(store / "data"), "features": {"containerd-snapshotter": False}}
+    if mirror:
+        config["registry-mirrors"] = [mirror]
+
+    def docker(*args):
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=5)
+
+    def active_driver():
+        p = docker("--host", socket, "info", "--format", "{{.Driver}}")
+        return p.stdout.strip() if p.returncode == 0 else ""
+
+    with (run / "start.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(21)
+        if not parent:
+            store.parent.mkdir(parents=True, exist_ok=True)
+        if not store.parent.is_dir():
+            sys.exit(22)
+        settings = store / "daemon.json"
+        try:
+            store.mkdir()
+        except FileExistsError:
+            if not settings.is_file() or json.loads(settings.read_text()) != config:
+                sys.exit(22)
+        else:
+            settings.write_text(json.dumps(config))
+        context = docker("context", "inspect", "dot-bridge", "--format", "{{.Endpoints.docker.Host}}")
+        if context.returncode == 0 and context.stdout.strip() != socket:
+            sys.exit(23)
+        pid = run / "dockerd.pid"
+        active = active_driver()
+        current = run / "data-dir"
+        if active:
+            if active != driver or not current.exists() or current.read_text() != str(store):
+                sys.exit(22)
+        else:
+            if pid.exists() or (run / "docker.sock").exists():
+                sys.exit(24)
+            current.write_text(str(store))
+            with (run / "daemon.log").open("ab") as log:
+                proc = subprocess.Popen(
+                    [
+                        "dockerd-rootless.sh",
+                        "--config-file",
+                        str(settings),
+                        "--host",
+                        socket,
+                        "--exec-root",
+                        str(run / "exec"),
+                        "--pidfile",
+                        str(pid),
+                    ],
+                    env={**os.environ, "XDG_RUNTIME_DIR": str(run)},
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=log,
+                    start_new_session=True,
+                )
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and proc.poll() is None:
+                if active_driver() == driver:
+                    break
+                time.sleep(0.5)
+            else:
+                sys.exit(24)
+        if context.returncode and docker("context", "create", "dot-bridge", "--docker", "host=" + socket).returncode:
+            sys.exit(23)
+        print(driver)
+
+
+if __name__ == "__main__":
+    main()

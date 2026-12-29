@@ -1478,6 +1478,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     envsub = p_envd.add_subparsers(dest="env_verb", required=True)
     from .env_access import add_env_commands
 
+    from . import env_docker
+
+    env_docker.add_commands(envsub, sub_globals)
     add_env_commands(envsub, sub_globals)
     env_target = argparse.ArgumentParser(add_help=False)
     env_target.add_argument(
@@ -1506,6 +1509,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     info.add_argument(
         "--docker", action="store_true", help="Probe daemon driver, disk usage and available workspace space."
     )
+    info.add_argument("--docker-context", choices=("dot-bridge",), help="Probe the separate rootless daemon.")
     p_eexec = envsub.add_parser(
         "exec", help="Run one argv (after --) with no agent.", parents=[sub_globals, env_target, env_cap]
     )
@@ -3130,8 +3134,14 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
         res = access.status()
         if args.show_ids:
             res["environment_id"] = access.target.env_id
+    elif verb == "docker":
+        from . import env_docker
+        from .agents import require_inputs_ready
+
+        require_inputs_ready(access)
+        res = env_docker.start(access, args) if args.docker_verb == "start" else env_docker.login(access, args)
     elif verb == "info":
-        res = access.info(docker=args.docker)
+        res = access.info(docker=args.docker, docker_context=args.docker_context)
     elif verb == "exec":
         from .agents import require_inputs_ready
 
