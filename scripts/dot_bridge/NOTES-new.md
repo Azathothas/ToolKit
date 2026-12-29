@@ -69,6 +69,7 @@
 - Such a conversation can move to another account after a finished turn, if that saves more than sending its history again.
 - `dot_bridge gateway status` shows the latest of these placements with its reason as `last_placement`.
 - A gateway started with `serve --pool-profiles` can restart gracefully while its open requests finish.
+- A gateway reads only new usage records after a worker turn, so a long history no longer costs gigabytes of memory.
 - Simultaneous gateway identity checks briefly wait for their turn, and a single busy reply can be retried.
 - A pooled conversation can continue when its client disconnects and the gateway encounters a local error before delivering the answer.
 - If 0.2.1 keeps saying the prior request owns the conversation, restart the gateway and repeat the original request with the same turn ID.
