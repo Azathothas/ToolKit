@@ -834,8 +834,11 @@ class DotPool:
                     if can_move and req.model in self._refused_models(current.profile.codex_home) and _portable(req):
                         owner = ""
                     evidence = self._limits.health(current.profile.codex_home)
+                    testable = evidence.get("probe_due") or evidence.get("probe_owner")
+                    # The operator closed this account, and nobody tests whether its limit is over.
+                    refusal = self._closed_member(current) if testable else None
                     if (
-                        self._limits.blocked(evidence)
+                        (refusal or self._limits.blocked(evidence))
                         and route.pending
                         and not advancing
                         and not dropped
@@ -852,9 +855,8 @@ class DotPool:
                             old = Intent(owner, route.binding, "", "", False, False, False)
                             leave(_attempt(current, req, seed, old), digest(conv.scope, conv.key))
                         raise _Restart(None, "dropped")
-                    testable = evidence.get("probe_due") or evidence.get("probe_owner")
-                    if testable and (refusal := self._closed_member(current)):
-                        # The operator closed this account. A test turn would open its window too.
+                    if refusal:
+                        # A test turn would open the window of the closed account too.
                         if not can_move or not _portable(req):
                             raise refusal
                         shut.append(refusal)
