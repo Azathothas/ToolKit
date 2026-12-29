@@ -179,3 +179,32 @@ def test_running_generation_uses_the_anchor_selection_after_a_second_publication
     assert release_layout.install_root(first) == second
     pinned = first / release_layout.VERSIONS / "dot-bridge-v0.2.0/tools/dot-bridge"
     assert release_layout.install_root(pinned) == second
+
+
+@pytest.mark.parametrize("failure", ["truncated", "missing_status", "launch"])
+def test_version_survives_a_failed_publication_handoff(tmp_path, monkeypatch, failure):
+    import errno
+    import json
+    from dot_bridge import distribution
+
+    tag = "dot-bridge-v" + distribution.__version__
+    versions = tmp_path / ".bridge-versions"
+    prefix = versions / tag / "tools/dot-bridge"
+    prefix.mkdir(parents=True)
+    (versions / "current").write_text(tag)
+    intent = versions / "first-publication.json"
+    state = {"tag": tag}
+    if failure == "launch":
+        state["status"] = "pending"
+    original = "{" if failure == "truncated" else json.dumps(state)
+    intent.write_text(original)
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+
+    def unavailable():
+        raise OSError(errno.EAGAIN, "Process limit reached")
+
+    monkeypatch.setattr(updater, "start_first_publication", unavailable)
+    info = distribution.version_info()
+    assert info["version"] == distribution.__version__
+    assert "dot_bridge update --to " + tag in info["first_installation"]["message"]
+    assert intent.read_text() == original

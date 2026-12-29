@@ -657,6 +657,17 @@ def start_first_publication():
     )
 
 
+def resume_first_publication(state):
+    try:
+        start_first_publication()
+    except OSError as exc:
+        return dict(
+            state,
+            message=f"Could not start the replacement helper ({exc}). Retry dot_bridge update --to {state['tag']}",
+        )
+    return state
+
+
 def released_update_probe(root):
     """Released updaters verify the public version while holding the switch journal and writer lock.
     Queue the replacement then; the helper can only commit after that updater commits and releases its lock.
@@ -666,22 +677,29 @@ def released_update_probe(root):
     tag = "dot-bridge-v" + __version__
     if Path(sys.prefix) != versions / tag / "tools/dot-bridge" or selected(versions) != tag:
         return None
+    problem = None
     try:
         state = json.loads(read_shared(intent))
+        if not isinstance(state, dict) or state.get("status") not in ("manual", "pending"):
+            raise ValueError("Incomplete first installation record")
     except FileNotFoundError:
         pass
+    except (ValueError, OSError) as exc:
+        problem = dict(
+            tag=tag,
+            status="manual",
+            message=f"Cannot read the replacement record ({exc}). Retry dot_bridge update --to {tag}",
+        )
     else:
         if state.get("tag") == tag:
-            if state["status"] == "pending":
-                start_first_publication()
-            return state
+            return resume_first_publication(state) if state["status"] == "pending" else state
     journal = versions / "previous"
     try:
         record = read_shared(journal)
     except FileNotFoundError:
-        return None
+        return problem
     if not record.startswith("{") or json.loads(record).get("publishes_first"):
-        return None
+        return problem
     base = installed_base_tag(root)
     if not base or not needs_first_publication(base, tag):
         return None
@@ -697,8 +715,7 @@ def released_update_probe(root):
         protect_scheduled_checks(root)
     state = {"tag": tag, "status": "pending"}
     atomic_write_text(intent, json.dumps(state))
-    start_first_publication()
-    return state
+    return resume_first_publication(state)
 
 
 def finish_first_update():

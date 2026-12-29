@@ -3506,6 +3506,8 @@ def main(argv: list[str] | None = None) -> int:
             if info.get("commit", "").endswith("+changes"):
                 commit = commit[:-2] + " with local changes, "
             text = f"{info['version']} ({commit}{info['install']}, {info['source']})"
+            if message := info.get("first_installation", {}).get("message"):
+                text += f"\n{message}"
             _emit(info if args.as_json else text, as_json=args.as_json)
             return 0
 
