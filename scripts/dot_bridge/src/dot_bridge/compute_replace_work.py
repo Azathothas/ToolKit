@@ -7,6 +7,7 @@ import re
 import shlex
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -226,12 +227,22 @@ def copy(manager, item, save, *, remaining=False):
             code="replacement_conflict",
         )
     receipt = "trial_inputs" if selected else "files"
-    if current != item.setdefault(receipt, current) or any(
+    known = item.get(receipt, current)
+    # Nothing that has arrived differs, that was compared above. What has not arrived may have been corrected since the
+    # last try, for example its owner, and counts as it is now. Only a removed entry must not come back.
+    if (known.keys() - current.keys()) & dest.keys() or any(
         current.get(n) != d for n, d in item.get("trial_inputs", {}).items()
     ):
         raise BridgeError(
             "Source files changed during replacement. Inspect both disks before resuming.", code="saved_source_changed"
         )
+    begun = item.get("transferring")
+    if begun in known and known[begun] != current.get(begun):
+        for worker in (old, new):
+            with suppress(BridgeError):  # An archive of the first try takes only room.
+                remote(manager, item, worker, "release", begun, known[begun])
+        item.pop("transferring")
+    item[receipt] = current
     save()
     started = time.monotonic()
     for name, value in current.items():

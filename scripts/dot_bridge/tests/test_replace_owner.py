@@ -3,7 +3,6 @@
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -150,3 +149,34 @@ def test_later_in_the_swap_the_paid_machine_is_named(monkeypatch):
     assert (
         "slot waits for the same command and costs" in text and "compute down slot ends it" in text and len(text) < 500
     )
+
+
+@pytest.mark.parametrize("change", ["corrected", "arrived", "vanished"])
+def test_the_same_command_goes_on_after_a_correction(monkeypatch, change):
+    """A chown on the source changes its sums. The sums of the first try then refused the paid machine for good."""
+    source, dest, sent = {"app": "a" * 64, "db": "b" * 64}, {"app": "a" * 64}, []
+    monkeypatch.setattr(work, "require_movable", lambda *a: None)
+    monkeypatch.setattr(work, "inventory", lambda m, i, worker, names=(): dict(source if worker == "old" else dest))
+
+    def remote(m, i, handle, verb, name, value):
+        sent.append((verb, handle, name, value[0]))
+        if verb == "install":
+            dest[name] = value
+        return f"/home/user/.cache/dot-bridge/replace-op/{value}.tar"
+
+    monkeypatch.setattr(work, "remote", remote)
+    monkeypatch.setattr(work.compute_copy, "command", lambda *a: ({}, 0))
+    item = dict(id="op", handle="old", winner="slot", candidates={"slot": {"handle": "new"}})
+    item.update(files=dict(source), transferring="db", copied={"app": "a" * 64})
+    if change == "vanished":  # What was copied and is gone now would come back on the new machine.
+        del source["app"]
+    else:
+        source["app" if change == "arrived" else "db"] = "c" * 64
+    if change != "corrected":
+        with pytest.raises(BridgeError) as caught:
+            work.copy(None, item, lambda: None)
+        assert caught.value.code == ("replacement_conflict" if change == "arrived" else "saved_source_changed")
+        return
+    work.copy(None, item, lambda: None)
+    assert dest == source == item["files"] and "transferring" not in item
+    assert [s for s in sent if s[3] == "b"] == [("release", h, "db", "b") for h in ("old", "new")]  # The first archive.
