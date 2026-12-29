@@ -247,6 +247,49 @@ def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_proce
     assert not pending.is_alive()
 
 
+@pytest.mark.parametrize("codex", [False, True], ids=["pool", "codex credits"])
+@pytest.mark.parametrize("drain", [2, None], ids=["short drain", "default drain"])
+def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, drain, codex):
+    deadlines = tmp_path / "expire-tools"
+    deadlines.mkdir()
+    gateways = two(deadline=900, codex=codex)
+    sent, release, finished = (threading.Event() for _ in range(3))
+    respond = gateways.remote.asb.respond_server_request
+
+    def receive(*args, success=True, **kwargs):
+        if success:
+            # Both gateways answered the same open call. Let the service accept the timeout first.
+            release.set()
+            assert finished.wait(30)
+            return respond(*args, success=True, **kwargs)
+        sent.set()
+        assert release.wait(60)
+        try:
+            return respond(*args, success=False, **kwargs)
+        finally:
+            finished.set()
+
+    gateways.remote.asb.respond_server_request = receive
+    try:
+        one = client(gateways, 1).say()
+        if codex:
+            gateways.shares.set(*CODEX, 1, None)
+            one.body["model"] = "gpt-6.3-astra"
+        assert one.take(one.send(30))
+        [turn] = gateways.service.running()
+        (deadlines / turn["row"]["id"]).touch()
+        assert sent.wait(30)
+        gateways.restart(drain=drain)
+        assert one.work(30) == "finished after 1"
+        assert one.ran == ["task-1-1 step 0"] and not one.failures
+        result = "result of task-1-1 step 0"
+        direct = sum(text.count(result) for _, text in gateways.service.taken)
+        history = sum(m["text"].count(result) for m in gateways.remote.asb.added)
+        assert direct + history == 1, (direct, history)
+    finally:
+        release.set()
+
+
 @pytest.mark.parametrize("still_limited", [True, False])
 @pytest.mark.parametrize("step", STEPS)
 def test_a_crash_in_the_middle_of_a_move(two, tmp_path, step, still_limited):

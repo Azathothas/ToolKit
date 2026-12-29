@@ -75,6 +75,7 @@ class Conversation:
         self.pool = Mock()
         self.pool.acquire.return_value = self.session
         self.session.recover_existing = Mock(return_value=self.handle)
+        self.session.tool_timeout_started = Mock(return_value=False)
         self.handle.events.return_value = []
 
         old_ids = [f"call_{i:024x}" for i in range(count - 1)]

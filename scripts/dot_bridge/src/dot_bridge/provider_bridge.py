@@ -3995,6 +3995,17 @@ class WorkerBridge:
                     if exc.code == "worker_lost":
                         raise TurnLost() from exc
                     raise
+                if session.tool_timeout_started(paused["turn_id"]):
+                    # Even a replayed open call may already have a timeout reply in flight from the old owner.
+                    # This delivery has not started. Retire the old turn and use the result in the new history.
+                    if (
+                        receipt
+                        and plane == "subagent"
+                        and not acknowledged
+                        and receipt.data.get("phase") == "pause_verification"
+                    ):
+                        receipt.safe = True
+                    raise TurnLost(over=False)
                 taken = [rid for cid, rid in calls.items() if cid in acknowledged]
                 live = session.recover_existing(paused["turn_id"], [*binding.answered, *taken], **_file_options(req))
                 binding.handle = live

@@ -1474,18 +1474,33 @@ class WorkerSession:
         self.pool.registry.update(self.key_hash, mark)
         return changed
 
-    def _keeps_turn(self, turn_id) -> bool:
-        """False if the conversation of this paused turn went to another account, perhaps through another process."""
+    def _claim_tool_timeout(self, turn_id) -> bool:
+        """Claim the timeout before sending it. A successor must never race that RPC with the client result."""
         try:
-            row = self.pool._row(self.key_hash) or {}
+            with self.pool.registry.lock:
+                rows = self.pool.registry.load()
+                row = rows.get(self.key_hash)
+                if (
+                    not row
+                    or row.get("owner") != self.pool.owner
+                    or self.pool._custody(self, row) != "ours"
+                    or (turn_id and row.get("left_turn") == turn_id)
+                ):
+                    return False
+                if turn_id and row.get("tool_timeout_turn") != turn_id:
+                    row["tool_timeout_turn"] = turn_id
+                    self.pool.registry.save(rows)
+                return True
         except (BridgeError, Timeout, OSError):
-            # A writer may already have moved the call. Detach locally as for a known handover.
             _log.warning(
                 "Could not verify tool ownership in the worker registry, so no timeout was sent. "
                 "Check the original turn before retrying."
             )
             return False
-        return not (turn_id and row.get("left_turn") == turn_id)
+
+    def tool_timeout_started(self, turn_id: str) -> bool:
+        row = self.pool._row(self.key_hash) or {}
+        return bool(turn_id and row.get("tool_timeout_turn") == turn_id)
 
     def recover_existing(self, turn_id, answered=(), *, files: FileScope | None = None):
         with self._lock:
@@ -1502,7 +1517,7 @@ class WorkerSession:
                 drift_home=self.pool.home,
                 tool_resolver=self._resolve_tool,
                 tool_deadline_s=self.pool.tool_deadline_s,
-                still_ours=self._keeps_turn,
+                still_ours=self._claim_tool_timeout,
                 turn_timeout_s=self.pool.turn_timeout_s,
                 on_finish=self._on_finish,
             )
@@ -1541,7 +1556,7 @@ class WorkerSession:
             drift_home=self.pool.home,
             tool_resolver=self._resolve_tool,
             tool_deadline_s=self.pool.tool_deadline_s,
-            still_ours=self._keeps_turn,
+            still_ours=self._claim_tool_timeout,
             turn_timeout_s=self.pool.turn_timeout_s,
             on_finish=self._on_finish,
         )
