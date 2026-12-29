@@ -25,3 +25,12 @@ def test_failed_setup_never_gets_a_fresh_request(monkeypatch):
     item = dict(handle="old", winner="new", setup=digest, candidates={"new": {"handle": "candidate"}})
     with pytest.raises(Exception, match="setup"):
         work.setup(SimpleNamespace(record=lambda w: row), item)
+
+
+@pytest.mark.parametrize("bad", [{"/": "a" * 64}, {"../home": "a" * 64}, {"repo": None}])
+def test_scan_never_exempts_an_unverified_path(monkeypatch, bad):
+    from dot_bridge import compute_replace_work as work
+
+    monkeypatch.setattr(work, "remote", lambda *args: bad)
+    with pytest.raises(Exception, match="inventory"):
+        work.verify(None, dict(handle="old", winner="new", candidates={"new": {"handle": "n"}}, files=bad))

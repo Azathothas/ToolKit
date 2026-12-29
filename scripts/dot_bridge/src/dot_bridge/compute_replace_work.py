@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -71,10 +72,27 @@ def setup(manager, item):
         )
 
 
+def inventory(manager, item, worker):
+    found = remote(manager, item, worker, "inventory")
+    if not isinstance(found, dict) or not all(
+        isinstance(name, str)
+        and name not in ("", ".", "..")
+        and "/" not in name
+        and "\0" not in name
+        and isinstance(value, str)
+        and re.fullmatch("[a-f0-9]{64}", value)
+        for name, value in found.items()
+    ):
+        raise BridgeError(
+            "The workspace inventory was invalid. Inspect the lease before resuming.", code="replacement_unverified"
+        )
+    return found
+
+
 def copy(manager, item, save):
     old, new = item["handle"], candidate(item)
-    current = remote(manager, item, old, "inventory")
-    dest = remote(manager, item, new, "inventory")
+    current = inventory(manager, item, old)
+    dest = inventory(manager, item, new)
     if any(dest[name] != value for name, value in current.items() if name in dest):
         raise BridgeError(
             "Workspace conflict. Both disks were kept. Inspect the differing files before resuming.",
@@ -118,8 +136,8 @@ def copy(manager, item, save):
 def verify(manager, item):
     old, new = item["handle"], candidate(item)
     before = item["files"]
-    actual = remote(manager, item, old, "inventory")
-    other = remote(manager, item, new, "inventory")
+    actual = inventory(manager, item, old)
+    other = inventory(manager, item, new)
     if actual != before or any(other.get(n) != d for n, d in before.items()):
         raise BridgeError(
             "Files changed after the copy. Both disks were kept. Inspect both workspaces before resuming.",
