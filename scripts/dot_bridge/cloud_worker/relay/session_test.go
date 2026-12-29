@@ -101,6 +101,12 @@ func (r *relay) sendData(p []byte) {
 	}
 }
 
+// patience is the limit for everything that has to come. It is long, because it only ends a test that has failed: how
+// fast a frame, an end or a process comes is a matter of the computer, and no test may read a fault out of that.
+const patience = 30 * time.Second
+
+func isAck(op byte, p []byte) bool { return op == 0x1 && strings.HasPrefix(string(p), "x.ack:") }
+
 // next returns the next data or text frame (skipping pings, pongs and the watchdog's "ping"), or op 0 on timeout.
 func (r *relay) next(timeout time.Duration) (byte, []byte) {
 	r.t.Helper()
@@ -131,27 +137,34 @@ func (r *relay) quiet(d time.Duration) (byte, []byte) {
 			return 0, nil
 		}
 		op, p := r.next(left)
-		if op == 0x1 && strings.HasPrefix(string(p), "x.ack:") {
+		if isAck(op, p) {
 			continue
 		}
 		return op, p
 	}
 }
 
+// expectText wants this text next. An ack comes when its timer says so, at any place, so it counts only if it is wanted.
 func (r *relay) expectText(want string) {
 	r.t.Helper()
-	op, p := r.next(3 * time.Second)
+	op, p := r.next(patience)
+	for isAck(op, p) && !strings.HasPrefix(want, "x.ack:") {
+		op, p = r.next(patience)
+	}
 	if op != 0x1 || string(p) != want {
 		r.t.Fatalf("want text %q, got op %d %q", want, op, trunc(p))
 	}
 }
 
-// readData reads data frames until n bytes arrived (failing on text) and returns them.
+// readData reads data frames until n bytes arrived (failing on text other than an ack) and returns them.
 func (r *relay) readData(n int) []byte {
 	r.t.Helper()
 	var out []byte
 	for len(out) < n {
-		op, p := r.next(3 * time.Second)
+		op, p := r.next(patience)
+		if isAck(op, p) {
+			continue
+		}
 		if op != 0x2 {
 			r.t.Fatalf("want data (have %d of %d), got op %d %q", len(out), n, op, trunc(p))
 		}
@@ -223,7 +236,7 @@ func (h *harness) wait(t *testing.T) error {
 	select {
 	case err := <-h.done:
 		return err
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("session did not end")
 		return nil
 	}
@@ -263,7 +276,7 @@ func TestWindowAckFinClose(t *testing.T) {
 	h.leg.sendData(peer)
 	h.leg.send("x.fin:1000")
 	h.leg.expectText("x.ack:1000")
-	h.tgt.SetReadDeadline(time.Now().Add(3 * time.Second))
+	h.tgt.SetReadDeadline(time.Now().Add(patience))
 	all := make([]byte, 0, 1000)
 	tmp := make([]byte, 4096)
 	for {
@@ -277,7 +290,7 @@ func TestWindowAckFinClose(t *testing.T) {
 		t.Fatalf("target got %d bytes", len(all))
 	}
 	h.leg.send("x.ack:" + strconv.Itoa(len(src)))
-	op, p := h.leg.next(3 * time.Second)
+	op, p := h.leg.next(patience)
 	if op != 0x8 || len(p) < 2 || int(p[0])<<8|int(p[1]) != 1000 {
 		t.Fatalf("want close 1000, got op %d %v", op, p)
 	}
@@ -297,15 +310,16 @@ func TestHoldResume(t *testing.T) {
 	go h.tgt.Write(src[:100<<10])
 	h.leg.readData(100 << 10)
 	peer := random(5000)
-	h.leg.sendData(peer) // the session has received 5000 bytes
+	h.leg.sendData(peer)
+	h.waitDelivered(t, 5000)
 	h.leg.send("hold")
-	time.Sleep(100 * time.Millisecond)
+	h.until(t, "the hold", func(s *sess) bool { return s.held })
 	go h.tgt.Write(src[100<<10:])
 	if op, p := h.leg.quiet(300 * time.Millisecond); op != 0 {
 		t.Fatalf("frame while held: op %d %q", op, trunc(p))
 	}
 	h.leg.send("resume:40000") // the peer has only 40000 of the 100 KiB
-	if op, p := h.leg.quiet(3 * time.Second); op != 0x1 || string(p) != "x.rx:5000" {
+	if op, p := h.leg.quiet(patience); op != 0x1 || string(p) != "x.rx:5000" {
 		t.Fatalf("want x.rx:5000 first, got op %d %q", op, trunc(p))
 	}
 	got := h.leg.readData(len(src) - 40000)
@@ -325,7 +339,7 @@ func TestHoldResume(t *testing.T) {
 // far the session is: its goroutines read a frame, and count what they wrote, at some later moment.
 func (h *harness) until(t *testing.T, what string, ok func(*sess) bool) {
 	t.Helper()
-	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(patience); ; time.Sleep(time.Millisecond) {
 		h.s.mu.Lock()
 		yes := ok(h.s)
 		h.s.mu.Unlock()
@@ -353,7 +367,7 @@ func TestCutResumedXrx(t *testing.T) {
 	h.leg.readData(80 << 10)
 	peer := random(7777)
 	h.leg.sendData(peer)
-	h.tgt.SetReadDeadline(time.Now().Add(3 * time.Second))
+	h.tgt.SetReadDeadline(time.Now().Add(patience))
 	buf := make([]byte, 7777)
 	if _, err := ioReadFull(h.tgt, buf); err != nil || !bytes.Equal(buf, peer) {
 		t.Fatalf("target: %v", err)
@@ -395,9 +409,9 @@ func TestResumeRefused(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("want refusal, got %v", err)
 	}
-	h.tgt.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := h.tgt.Read(make([]byte, 1)); err == nil {
-		t.Fatal("target still open")
+	h.tgt.SetReadDeadline(time.Now().Add(patience))
+	if _, err := h.tgt.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("target still open: %v", err)
 	}
 }
 
@@ -540,7 +554,7 @@ func TestWatchdog(t *testing.T) {
 	w2, leg2 := newLeg(t)
 	h.next <- w2
 	var sawPing bool
-	h.leg.c.SetReadDeadline(time.Now().Add(8 * time.Second))
+	h.leg.c.SetReadDeadline(time.Now().Add(patience))
 	for {
 		op, p, err := readFrame(h.leg.br)
 		if err != nil {
@@ -555,7 +569,7 @@ func TestWatchdog(t *testing.T) {
 		if d[1] != "0" {
 			t.Fatalf("resume dial %v", d)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("no resume dial after the watchdog abort")
 	}
 	if !sawPing || h.s.wdAborts.Load() != 1 || h.s.wdPings.Load() < 1 {
@@ -576,6 +590,7 @@ type frameReader struct {
 
 func readFrames(r *relay) *frameReader {
 	fr := &frameReader{texts: make(chan string, 64), closed: make(chan []byte, 1)}
+	r.c.SetReadDeadline(time.Time{}) // the limit of the last next() is not one for what comes now
 	go func() {
 		for {
 			op, p, err := readFrame(r.br)
@@ -647,13 +662,9 @@ func TestStalledTargetKeepsControlFlowing(t *testing.T) {
 	}
 	// control still flows: the survivor answers resume: with x.rx at once
 	h.leg.send("hold")
-	t0 := time.Now()
 	h.leg.send("resume:0")
-	if got := fr.text(t, 2*time.Second); got != "x.rx:"+strconv.FormatInt(del, 10) {
+	if got := fr.text(t, patience); got != "x.rx:"+strconv.FormatInt(del, 10) { // the target never reads again
 		t.Fatalf("want x.rx:%d, got %q", del, got)
-	}
-	if d := time.Since(t0); d > time.Second {
-		t.Fatalf("x.rx took %v", d)
 	}
 	// the relay gives up on the leg; the resume is refused: the session must end and release everything
 	h.mu.Lock()
@@ -664,7 +675,7 @@ func TestStalledTargetKeepsControlFlowing(t *testing.T) {
 		t.Fatalf("want refusal, got %v", err)
 	}
 	h.tgt.Close()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(patience)
 	for runtime.NumGoroutine() > base+2 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -715,7 +726,7 @@ func TestHoldDuringBidirectionalSlowTarget(t *testing.T) {
 		if !bytes.Equal(all, peer) {
 			t.Fatalf("target got %d bytes, not the stream", len(all))
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("target stream stuck")
 	}
 }
@@ -736,7 +747,7 @@ func TestDataBeforeXrxIsAnError(t *testing.T) {
 		t.Fatalf("want protocol error, got %v", err)
 	}
 	leg2.expectText("x.abort") // the relay ends the session at once on it
-	op, p := leg2.next(2 * time.Second)
+	op, p := leg2.next(patience)
 	if op != 0x8 || len(p) < 2 || int(p[0])<<8|int(p[1]) != 4004 {
 		t.Fatalf("want close 4004, got op %d %v", op, p)
 	}
@@ -794,9 +805,9 @@ func TestCloseCodes(t *testing.T) {
 	if err != nil || !h.s.idleEnd {
 		t.Fatalf("4005: want a normal end, got %v", err)
 	}
-	h.tgt.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := h.tgt.Read(make([]byte, 1)); err == nil {
-		t.Fatal("target still open after the idle end")
+	h.tgt.SetReadDeadline(time.Now().Add(patience))
+	if _, err := h.tgt.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("target still open after the idle end: %v", err)
 	}
 }
 
@@ -804,7 +815,7 @@ func TestCloseCodes(t *testing.T) {
 func TestParkFromRelayAndFinalRefusals(t *testing.T) {
 	h := start(t, 1<<20, 0)
 	h.leg.send("park:200")
-	time.Sleep(50 * time.Millisecond)
+	h.until(t, "the park of 200 ms", func(s *sess) bool { return s.park == 200*time.Millisecond })
 	h.mu.Lock()
 	h.refuse = 503
 	h.mu.Unlock()
@@ -815,11 +826,13 @@ func TestParkFromRelayAndFinalRefusals(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "park deadline") {
 			t.Fatalf("want deadline, got %v", err)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("no give-up")
 	}
-	if d := time.Since(t0); d < 3*time.Second || d > 6*time.Second { // backoff 0.25+0.5+1+2 s, then 4 s would pass 5.2 s
-		t.Fatalf("gave up after %v; want about park 0.2 s + slack 5 s", d)
+	// park 0.2 s + slack 5 s: dials after 0, 0.25, 0.75, 1.75 and 3.75 s, and 4 s more would pass it. The default park of
+	// this test (3 s) allows a sixth one. A slow computer makes fewer dials and never gives up sooner.
+	if d, dials := time.Since(t0), len(h.dials); d < 3*time.Second || dials > 5 {
+		t.Fatalf("gave up after %v and %d dials; want about park 0.2 s + slack 5 s", d, dials)
 	}
 	h2 := start(t, 1<<20, 0)
 	h2.mu.Lock()
@@ -879,9 +892,8 @@ func TestAckBeyondSentAfterRewind(t *testing.T) {
 	go h.tgt.Write(src[:200<<10])
 	h.leg.readData(200 << 10)
 	h.leg.send("hold")
-	time.Sleep(50 * time.Millisecond)
 	h.leg.send("resume:100000") // the peer delivered 100000 (it holds more, undelivered)
-	if op, p := h.leg.quiet(2 * time.Second); op != 0x1 || !strings.HasPrefix(string(p), "x.rx:") {
+	if op, p := h.leg.quiet(patience); op != 0x1 || !strings.HasPrefix(string(p), "x.rx:") {
 		t.Fatalf("want x.rx, got op %d %q", op, trunc(p))
 	}
 	h.leg.send("x.ack:150000") // then its deliverer catches up and acks: beyond the rewound sent
@@ -960,7 +972,8 @@ func waitClose(t *testing.T, r *relay, d time.Duration) (int, time.Time) {
 }
 
 // targetEnds makes the target send its last bytes and close both ways (sshd ending), reads them and the fin on the
-// relay side, and acks them: the session is then armed for a target-gone end. It returns when the ack was sent.
+// relay side, and acks them: the session is then armed for a target-gone end. It returns the time just before the ack
+// was sent, which is before the session can count its grace.
 func targetEnds(t *testing.T, h *harness, last []byte) time.Time {
 	t.Helper()
 	h.tgt.Write(last)
@@ -970,25 +983,26 @@ func targetEnds(t *testing.T, h *harness, last []byte) time.Time {
 		t.Fatal("last bytes differ")
 	}
 	h.leg.expectText("x.fin:" + strconv.Itoa(len(last)))
+	before := time.Now()
 	h.leg.send("x.ack:" + strconv.Itoa(len(last)))
-	return time.Now()
+	return before
 }
 
 // The target closes, its fin is acked and the peer sends no fin: a clean 1000 after the grace (not a park), the
 // session ends without error, the target connection is closed and run returns (the pool slot is free).
 func TestTargetGoneCleanEndAfterGrace(t *testing.T) {
 	const grace = 400 * time.Millisecond
-	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = grace; c.goneQuiet = "any" }) // build 4: pins the build-3 fallback
-	h.leg.sendData([]byte("ssh-request"))                                                      // the peer's stream so far (delivered to the target before it ends)
-	h.tgt.SetReadDeadline(time.Now().Add(2 * time.Second))
+	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = grace; c.goneQuiet = "any"; c.park = 10 * patience }) // build 4: pins the build-3 fallback
+	h.leg.sendData([]byte("ssh-request"))                                                                              // the peer's stream so far (delivered to the target before it ends)
+	h.tgt.SetReadDeadline(time.Now().Add(patience))
 	ioReadFull(h.tgt, make([]byte, 11))
 	acked := targetEnds(t, h, []byte("exit-status"))
-	code, at := waitClose(t, h.leg, 3*time.Second)
+	code, at := waitClose(t, h.leg, patience) // the park is ten times as long
 	if code != 1000 {
 		t.Fatalf("want close 1000 after the grace, got %d", code)
 	}
-	if d := at.Sub(acked); d < grace-50*time.Millisecond || d > grace+time.Second {
-		t.Fatalf("closed %v after the fin was acked; want about the grace %v", d, grace)
+	if d := at.Sub(acked); d < grace {
+		t.Fatalf("closed %v after the fin was acked; want the grace %v first", d, grace)
 	}
 	if err := h.wait(t); err != nil {
 		t.Fatalf("want a clean end, got %v", err)
@@ -1000,11 +1014,11 @@ func TestTargetGoneCleanEndAfterGrace(t *testing.T) {
 
 // Within the grace the peer's fin arrives: a normal end with both fins exchanged (no target-gone end).
 func TestTargetGoneGraceLetsPeerFinArrive(t *testing.T) {
-	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = 2 * time.Second })
+	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = 10 * patience })
 	targetEnds(t, h, []byte("bye"))
 	time.Sleep(200 * time.Millisecond)
 	h.leg.send("x.fin:0") // the peer's (empty) stream ends: ws-dial acks it and closes 1000 as in build 2
-	code, _ := waitClose(t, h.leg, 2*time.Second)
+	code, _ := waitClose(t, h.leg, patience)
 	if code != 1000 {
 		t.Fatalf("want 1000, got %d", code)
 	}
@@ -1016,16 +1030,11 @@ func TestTargetGoneGraceLetsPeerFinArrive(t *testing.T) {
 // The PC leg is already dead (the relay parked the session: "hold") when the target closes: the session ends at once,
 // not after the 45 s park and not after the grace.
 func TestTargetGoneWhileHeldEndsAtOnce(t *testing.T) {
-	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = 5 * time.Second; c.park = 45 * time.Second; c.goneQuiet = "any" })
+	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = 10 * patience; c.park = 10 * patience; c.goneQuiet = "any" })
 	targetEnds(t, h, []byte("bye"))
-	t0 := time.Now()
 	h.leg.send("hold") // ssh killed the PC client: its leg dropped (1006) and the relay parked the session
-	code, at := waitClose(t, h.leg, 3*time.Second)
-	if code != 1000 {
-		t.Fatalf("want close 1000 at once, got %d", code)
-	}
-	if d := at.Sub(t0); d > time.Second {
-		t.Fatalf("held session ended after %v; want at once", d)
+	if code, _ := waitClose(t, h.leg, patience); code != 1000 {
+		t.Fatalf("want close 1000 long before the grace and the park, got %d", code)
 	}
 	if err := h.wait(t); err != nil || !h.s.targetEnd {
 		t.Fatalf("want a clean target-gone end, got err %v targetEnd %v", err, h.s.targetEnd)
@@ -1048,52 +1057,72 @@ func TestLingerParkKeepsBuild2Behaviour(t *testing.T) {
 }
 
 // A target that half-closes but keeps reading (not sshd) is not cut while the peer's bytes keep reaching it; once
-// it stops taking bytes for the grace, the session ends.
+// it stops taking bytes for the grace, the session ends. The grace is long until all bytes are there, and then short.
 func TestHalfClosedTargetStillReadingIsKept(t *testing.T) {
-	const grace = 600 * time.Millisecond
-	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = grace; c.goneQuiet = "any" }) // build 4: the build-3 fallback
+	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = 10 * patience; c.goneQuiet = "any" }) // build 4: the build-3 fallback
 	h.tgt.Write([]byte("hdr"))
 	h.tgt.(*net.TCPConn).CloseWrite()
 	h.leg.readData(3)
 	h.leg.expectText("x.fin:3")
 	h.leg.send("x.ack:3")
-	got := make(chan int, 1)
-	go func() {
-		n := 0
-		b := make([]byte, 4096)
-		h.tgt.SetReadDeadline(time.Now().Add(10 * time.Second))
-		for n < 8*1000 {
-			m, err := h.tgt.Read(b)
-			n += m
-			if err != nil {
-				break
-			}
-		}
-		got <- n
-	}()
+	h.until(t, "an acked end of the target", (*sess).goneArmed)
 	fr := readFrames(h.leg)
-	for i := 0; i < 8; i++ { // 8 x 1000 bytes, one every 300 ms (half the grace): 2.4 s, four graces
-		h.leg.sendData(random(1000))
-		time.Sleep(300 * time.Millisecond)
+	b := make([]byte, 1000)
+	h.tgt.SetReadDeadline(time.Now().Add(patience))
+	for i := 0; i < 8; i++ {
+		want := random(1000)
+		h.leg.sendData(want)
+		if _, err := ioReadFull(h.tgt, b); err != nil || !bytes.Equal(b, want) {
+			t.Fatalf("piece %d did not reach the target: %v", i, err)
+		}
 	}
+	h.waitDelivered(t, 8000)
+	time.Sleep(4 * gonePoll) // the session has looked meanwhile
 	select {
 	case p := <-fr.closed:
 		t.Fatalf("closed %v while the target was still reading", p)
 	default:
 	}
-	if n := <-got; n != 8000 {
-		t.Fatalf("target got %d of 8000", n)
-	}
+	h.s.mu.Lock()
+	h.s.cfg.goneGrace = time.Millisecond
+	h.s.mu.Unlock()
 	select {
 	case p := <-fr.closed:
 		if len(p) < 2 || int(p[0])<<8|int(p[1]) != 1000 {
 			t.Fatalf("want 1000, got %v", p)
 		}
 		writeFrame(h.leg.c, 0x8, p[:2])
-	case <-time.After(3 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("no end after the target stopped taking bytes")
 	}
 	if err := h.wait(t); err != nil || !h.s.targetEnd {
 		t.Fatalf("err %v targetEnd %v", err, h.s.targetEnd)
+	}
+}
+
+// The rule behind it, with a clock of its own: each byte that the target takes starts the grace again.
+func TestGraceStartsAgainWithEachDelivery(t *testing.T) {
+	const grace = 600 * time.Millisecond
+	s := newSess(testSID, 1<<20, deadTarget{}, sessCfg{goneGrace: grace, goneQuiet: "any"})
+	s.cur = &wsConn{}
+	armed := time.Now()
+	now := armed
+	for i := 0; i < 8; i++ { // four graces, a delivery at every half
+		now = now.Add(grace / 2)
+		if s.goneDue(now, armed) {
+			t.Fatalf("due %v after the last delivery", now.Sub(s.lastDeliv))
+		}
+		s.lastDeliv = now
+	}
+	if s.goneDue(now.Add(grace-1), armed) {
+		t.Fatal("due before the grace has passed")
+	}
+	s.qBytes = 1
+	if s.goneDue(now.Add(10*grace), armed) {
+		t.Fatal("due although the target still has bytes to take")
+	}
+	s.qBytes = 0
+	if !s.goneDue(now.Add(grace), armed) {
+		t.Fatal("not due after a quiet grace")
 	}
 }

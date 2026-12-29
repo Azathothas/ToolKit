@@ -30,22 +30,20 @@ func sshTalk(t *testing.T, h *harness) int {
 // the PC is killed (hold). The fin counts as acked because every data byte was acked before it: the session ends at
 // once (SSH target, held), not after the grace and never after the park.
 func TestB4OpenSSHOrderPiggybackedAckEndsAtOnce(t *testing.T) {
-	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = 5 * time.Second; c.park = 45 * time.Second })
+	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = 10 * patience; c.park = 10 * patience })
 	n := sshTalk(t, h)
 	h.tgt.Write([]byte("exit-status+eof+close")) // sshd's tail
 	h.leg.readData(21)
 	n += 21
 	h.leg.send("x.ack:" + strconv.Itoa(n))     // build 4 PC: the ack goes first ...
 	h.leg.sendData([]byte("close+disconnect")) // ... then ssh's last bytes
-	h.tgt.SetReadDeadline(time.Now().Add(2 * time.Second))
+	h.tgt.SetReadDeadline(time.Now().Add(patience))
 	ioReadFull(h.tgt, make([]byte, 16))
 	h.tgt.Close() // sshd read the DISCONNECT and exits
 	h.leg.expectText("x.fin:" + strconv.Itoa(n))
-	t0 := time.Now()
 	h.leg.send("hold") // ssh terminated the proxy: the relay parked the session
-	code, at := waitClose(t, h.leg, 3*time.Second)
-	if code != 1000 || at.Sub(t0) > time.Second {
-		t.Fatalf("want 1000 at once after hold, got %d after %v", code, at.Sub(t0))
+	if code, _ := waitClose(t, h.leg, patience); code != 1000 {
+		t.Fatalf("want 1000 after hold, long before the grace and the park, got %d", code)
 	}
 	if err := h.wait(t); err != nil || !h.s.targetEnd || !h.s.sshTarget {
 		t.Fatalf("err %v targetEnd %v ssh %v", err, h.s.targetEnd, h.s.sshTarget)
@@ -57,11 +55,11 @@ func TestB4SSHTargetNotHeldEndsAfterGrace(t *testing.T) {
 	const grace = 300 * time.Millisecond
 	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = grace })
 	n := sshTalk(t, h)
+	t0 := time.Now() // the grace starts with the end of the target, at some moment after this one
 	h.tgt.Close()
 	h.leg.expectText("x.fin:" + strconv.Itoa(n))
-	t0 := time.Now()
-	code, at := waitClose(t, h.leg, 3*time.Second)
-	if code != 1000 || at.Sub(t0) < grace-50*time.Millisecond {
+	code, at := waitClose(t, h.leg, patience)
+	if code != 1000 || at.Sub(t0) < grace {
 		t.Fatalf("want 1000 after the grace, got %d after %v", code, at.Sub(t0))
 	}
 	if err := h.wait(t); err != nil || !h.s.targetEnd {
@@ -75,7 +73,7 @@ func TestB4UnackedTailNeverArms(t *testing.T) {
 	h := startWith(t, 1<<20, 0, func(c *sessCfg) { c.goneGrace = 300 * time.Millisecond; c.park = 45 * time.Second })
 	n := sshTalk(t, h)
 	h.leg.sendData([]byte("disconnect"))
-	h.tgt.SetReadDeadline(time.Now().Add(2 * time.Second))
+	h.tgt.SetReadDeadline(time.Now().Add(patience))
 	ioReadFull(h.tgt, make([]byte, 10))
 	h.tgt.Write([]byte("exit-status")) // delivered at the PC, never acked (single-process proxy killed first)
 	h.leg.readData(11)
@@ -117,7 +115,11 @@ func TestB4HalfClosedReadingTargetCutPCIsKept(t *testing.T) {
 				time.Sleep(50 * time.Millisecond)
 			}
 			h.leg.send("hold") // a real cut of the PC leg: the PC is alive and redialing
-			code, _ := waitClose(t, h.leg, 4*grace)
+			limit := 4 * grace // nothing may come
+			if mode == "any" {
+				limit = patience
+			}
+			code, _ := waitClose(t, h.leg, limit)
 			if mode == "any" {
 				if code != 1000 {
 					t.Fatalf("-gone-quiet any (build 3 fallback): want 1000, got %d", code)
@@ -148,7 +150,7 @@ func TestB4NonSSHTargetEndsOnFailedWrite(t *testing.T) {
 		t.Fatalf("no proof yet, but closed %d", code)
 	}
 	var code int
-	for i := 0; i < 20 && code == 0; i++ { // the first write may still be accepted; a later one fails (RST)
+	for end := time.Now().Add(patience); code == 0 && time.Now().Before(end); { // the first write may still be accepted; a later one fails (RST)
 		h.leg.sendData(random(4096))
 		code, _ = waitClose(t, h.leg, 150*time.Millisecond)
 	}
@@ -173,7 +175,7 @@ func TestB4GoneQuietOff(t *testing.T) {
 	h.leg.send("resume:" + strconv.Itoa(n)) // the PC came back and finishes normally
 	h.leg.expectText("x.rx:0")
 	h.leg.send("x.fin:0")
-	if code, _ := waitClose(t, h.leg, 2*time.Second); code != 1000 {
+	if code, _ := waitClose(t, h.leg, patience); code != 1000 {
 		t.Fatalf("want the normal 1000, got %d", code)
 	}
 	if err := h.wait(t); err != nil || h.s.targetEnd {
@@ -217,26 +219,26 @@ func TestB4HeldSessionLendsItsSlot(t *testing.T) {
 	var calls, okAfter atomic.Int32
 	okAfter.Store(1) // the first lend attempt is refused (the cap), the next one succeeds
 	h := startWith(t, 1<<20, 0, func(c *sessCfg) {
-		c.lendAfter = 150 * time.Millisecond
+		c.lendAfter = 10 * patience // no timer of the first hold runs out in this test
 		c.lend = func() bool { return calls.Add(1) > okAfter.Load() }
 	})
 	h.leg.send("hold")
-	time.Sleep(80 * time.Millisecond)
+	h.until(t, "the hold", func(s *sess) bool { return s.held })
+	h.s.maybeLend()        // as a timer that came too early
 	h.leg.send("resume:0") // back before lendAfter
 	h.leg.expectText("x.rx:0")
-	time.Sleep(250 * time.Millisecond)
+	h.s.maybeLend() // the timer of the first hold
 	if calls.Load() != 0 {
-		t.Fatalf("lent after a resume: %d", calls.Load())
+		t.Fatalf("lent before its time or after a resume: %d", calls.Load())
 	}
-	h.leg.send("hold")
-	time.Sleep(600 * time.Millisecond)
+	const lendAfter = 50 * time.Millisecond
 	h.s.mu.Lock()
-	lent := h.s.lent
+	h.s.cfg.lendAfter = lendAfter
 	h.s.mu.Unlock()
-	if calls.Load() != 2 || !lent {
-		t.Fatalf("want a refused lend, then one lend; calls %d lent %v", calls.Load(), lent)
-	}
-	time.Sleep(300 * time.Millisecond)
+	h.leg.send("hold")
+	h.until(t, "a refused lend and then a lent slot", func(s *sess) bool { return calls.Load() == 2 && s.lent })
+	h.s.maybeLend()
+	time.Sleep(4 * lendAfter)
 	if calls.Load() != 2 {
 		t.Fatalf("lent more than once: %d", calls.Load())
 	}
@@ -251,15 +253,13 @@ func TestB4HeldSessionLendsItsSlot(t *testing.T) {
 func TestB4RefusedTargetEndsAtOnce(t *testing.T) {
 	w, leg := newLeg(t)
 	defer leg.c.Close() // keeps the test's end reachable (a collected conn is closed by its finalizer)
-	s := newSess(testSID, 1<<20, deadTarget{}, sessCfg{park: 3 * time.Second, goneGrace: 5 * time.Second,
+	s := newSess(testSID, 1<<20, deadTarget{}, sessCfg{park: 10 * patience, goneGrace: 10 * patience,
 		dial: func(string, int64) (*wsConn, error) { return nil, errRefused{404} }})
 	s.targetGone = true
 	done := make(chan error, 1)
 	go func() { done <- s.run(w) }()
-	t0 := time.Now()
-	code, at := waitClose(t, leg, 2*time.Second)
-	if code != 1000 || at.Sub(t0) > time.Second {
-		t.Fatalf("want 1000 at once, got %d after %v", code, at.Sub(t0))
+	if code, _ := waitClose(t, leg, patience); code != 1000 {
+		t.Fatalf("want 1000 long before the grace and the park, got %d", code)
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("%v (codes %v)", err, s.codes)
@@ -329,7 +329,7 @@ func TestB4PairingGenerationOnResumeDials(t *testing.T) {
 		if x != "X-DBR-Pg: 0a1b2c3d\r\n" {
 			t.Fatalf("resume dial extra %q", x)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("no resume dial")
 	}
 }
