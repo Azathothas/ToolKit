@@ -3042,7 +3042,9 @@ $names = ($reply | ConvertFrom-Json).given_out
    After a finished replacement, `compute replace NAME --end-old --yes` ends `NAME-old` and buys nothing.
    It refuses while something lies only there: files, stopped containers or late changes. It names them.
    Copy what you need with the printed commands. Then end the machine with `compute down NAME-old --yes`.
+
    After the copy, `--end-old` still refuses, because the files arrive under another name.
+   It also refuses when the new machine has ended or lost its disk, because the workspace then exists only on `NAME-old`.
 
    The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.
    An `update --to` 0.2.1 or 0.2.0 stops while `NAME-old` lives, because their timers renew it without an end.
