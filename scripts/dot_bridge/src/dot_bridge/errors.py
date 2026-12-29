@@ -105,6 +105,8 @@ _WORD_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 @functools.lru_cache(maxsize=4096)
 def _key_kind(name: str) -> str | None:
     """secret, identity, cookie, authorization, or None for an ordinary key."""
+    if name.lower() in ("authorization", "proxy-authorization"):
+        return "authorization"
     words = [w for w in _WORD_SPLIT_RE.split(_CAMEL_RE.sub("_", name[:128]).lower()) if w]
     if not words:
         return None
@@ -171,7 +173,7 @@ def _redact_pem(text: str) -> str:
 _PAIR_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])(?:"
     r"(?P<flag>--?[A-Za-z][A-Za-z0-9_-]{0,63})(?P<fsep>=|[ \t]{1,8})"
-    r"|(?P<key>[A-Za-z_][A-Za-z0-9_.-]{0,63})(?P<ksep>\\{0,3}[\"']?[ \t]{0,8}[:=](?!=)(?!//)[ \t]{0,8})"
+    r"|(?P<key>[A-Za-z_][A-Za-z0-9_.-]{0,63})(?P<ksep>\\{0,3}[\"']?[ \t]{0,8}[:=](?!=)(?!//)[ \t]*)"
     r")"
 )
 _DQ_BODY_RE = re.compile(r'(?:[^"\\\n]|\\.)*')
@@ -179,7 +181,7 @@ _SQ_BODY_RE = re.compile(r"(?:[^'\\\n]|\\.)*")
 _EQ_BODY_RE = re.compile(r'[^"\n]*')
 _TOKEN_RE = re.compile(r"[^\s\"'&<>\\]+")
 _COOKIE_RE = re.compile(r"[^\s;,\"'\\]+(?:;[ \t]{0,8}[^\s;,\"'\\=]+=[^\s;,\"'\\]*)*")
-_SPACES_RE = re.compile(r"[ \t]{1,8}")
+_SPACES_RE = re.compile(r"[ \t]+")
 _LINE_RE = re.compile(r"[^\r\n]*")
 _TOKEN_TRAIL = ",;.)]}"
 _AUTH_SCHEMES = frozenset(
@@ -266,6 +268,8 @@ def _value_span(text: str, i: int, kind: str) -> tuple[int, int] | None:
         if header and scheme in _PARAM_SCHEMES:
             end = _LINE_RE.match(text, gap.end()).end()  # type: ignore[union-attr]
             return (gap.end(), end) if end > gap.end() else None
+        if scheme == "bearer" and (token := _HEADER_BEARER.match(text, gap.end())):
+            return (token.start() if header else first[0], token.end())
         cred = _token_span(text, gap.end())
         if cred is None:
             return None if header else first
@@ -309,6 +313,7 @@ _BEARER_PROSE = (
     r"also|before|by|can|cannot|from|into|matching|on|only|per|privately|that|through|with"
 )
 _BEARER_CHAR = r"[A-Za-z0-9._~+/=-]"
+_HEADER_BEARER = re.compile(_BEARER_CHAR + "+")
 # A login can be a token alone or a user/password pair of any length. Stop at the end of the authority, so that an @
 # in the path or query leaves the host intact. URL parsers drop a tab or a line end inside an address, so a login can
 # go on after one (the second half). Where a whole host stands before it, the next line is another text.

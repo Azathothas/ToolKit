@@ -292,3 +292,21 @@ def test_sentences_of_the_program_about_a_bearer_stay_readable():
                         found += 1
                         assert redact_text(match[0]) == match[0], f"{path.name}:{node.lineno}"
     assert found > 20
+
+
+@pytest.mark.parametrize("gap", [" ", "\t", " " * 12])
+def test_header_masks_prose_word_credentials_even_with_wide_spacing(gap):
+    assert redact_text("aUtHoRiZaTiOn: bEaReR" + gap + "only") == "aUtHoRiZaTiOn: bEaReR" + gap + "<redacted>"
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        '{"Authorization":"bEaReR\\tDUMMY_123"}',
+        "https://example.invalid/?authorization=Bearer%20DUMMY_123",
+        "curl -H 'aUtHoRiZaTiOn: Bearer DUMMY_123'",
+        "--oauth2-bearer=DUMMY_123",
+    ],
+)
+def test_synthetic_bearer_on_diagnostic_surfaces(form):
+    assert "DUMMY_123" not in redact_text(form)
