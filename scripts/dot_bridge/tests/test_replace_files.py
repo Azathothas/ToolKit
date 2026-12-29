@@ -67,3 +67,20 @@ def test_repository_verification_uses_an_isolated_environment(tmp_path, monkeypa
 
     monkeypatch.setattr(files.subprocess, "run", run)
     files.git_receipt(tmp_path)
+
+
+def test_late_write_to_an_already_hashed_entry_never_earns_a_receipt(tmp_path, monkeypatch):
+    from dot_bridge import replace_files as files
+
+    (tmp_path / "first").write_text("old")
+    (tmp_path / "second").write_text("second")
+    hash_file = files.hashlib.file_digest
+
+    def observed(stream, algorithm):
+        if stream.name.endswith("second"):
+            (tmp_path / "first").write_text("new")
+        return hash_file(stream, algorithm)
+
+    monkeypatch.setattr(files.hashlib, "file_digest", observed)
+    with pytest.raises(ValueError, match="changed"):
+        files.inventory(tmp_path)

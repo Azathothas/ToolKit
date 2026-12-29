@@ -209,9 +209,8 @@ def workspace_idle(manager, item):
 def verify(manager, item):
     old, new = item["handle"], candidate(item)
     before = item["files"]
-    actual = inventory(manager, item, old)
     other = inventory(manager, item, new)
-    if actual != before or any(other.get(n) != d for n, d in before.items()):
+    if any(other.get(n) != d for n, d in before.items()):
         raise BridgeError(
             "Files changed after the copy. Both disks were kept. Inspect both workspaces before resuming.",
             code="saved_source_changed",
@@ -235,6 +234,11 @@ def verify(manager, item):
             raise BridgeError(
                 "A required trial output changed after verification. Inspect the candidate.", code="trial_unverified"
             )
+    if inventory(manager, item, old) != before:
+        raise BridgeError(
+            "Source files changed after the copy. Both disks were kept. Inspect both workspaces before resuming.",
+            code="saved_source_changed",
+        )
 
 
 def trial(manager, item):

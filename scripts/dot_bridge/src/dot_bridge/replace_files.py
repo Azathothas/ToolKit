@@ -15,11 +15,25 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 
-def digest(root):
+def stamp(path):
+    info = path.lstat()
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_ctime_ns, info.st_mtime_ns
+
+
+def unchanged(observed):
+    if any(stamp(path) != before for path, before in observed.items()):
+        raise ValueError("The source changed during inspection.")
+
+
+def digest(root, observed=None):
+    local = observed is None
+    if local:
+        observed = {}
     result = hashlib.sha256()
 
     def visit(path):
         info = path.lstat()
+        observed[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
         directory = stat.S_ISDIR(info.st_mode)
         if not (directory or stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
             raise ValueError("A link or special file needs inspection.")
@@ -34,16 +48,22 @@ def digest(root):
         if directory:
             for child in sorted(path.iterdir()):
                 visit(child)
-        after = path.lstat()
-        if (info.st_ino, info.st_ctime_ns) != (after.st_ino, after.st_ctime_ns):
-            raise ValueError("The source changed during inspection.")
 
     visit(root)
+    if local:
+        unchanged(observed)
     return result.hexdigest()
 
 
-def inventory(root, exclude=()):
-    return {p.name: digest(p) for p in sorted(root.iterdir()) if p.name not in exclude}
+def inventory(root, exclude=(), selected=()):
+    observed = {root: stamp(root)}
+    entries = {
+        p.name: digest(p, observed)
+        for p in sorted(root.iterdir())
+        if p.name not in exclude and (not selected or p.name in selected)
+    }
+    unchanged(observed)
+    return entries
 
 
 def pack(root, archive, expected):
@@ -156,7 +176,7 @@ def git_receipt(root):
         else:
             continue
         if (
-            not db.is_relative_to(root)
+            not db.resolve().is_relative_to(root.resolve())
             or not db.is_dir()
             or any(
                 (db / key).exists()
@@ -201,7 +221,7 @@ def main(verb, ident, disk_kind, disk, *args):
         if args:
             if any(Path(n).name != n or n in ("", ".", "..", ".dot-bridge-lease") for n in args):
                 raise ValueError("Invalid trial input.")
-            return {p.name: digest(p) for p in root.iterdir() if p.name in args}
+            return inventory(root, selected=args)
         return inventory(root, exclude=(".dot-bridge-lease",) if disk_kind == "workspace" else ())
     if verb == "expect":
         path = root / args[0]

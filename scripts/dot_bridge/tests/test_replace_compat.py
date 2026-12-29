@@ -73,6 +73,7 @@ def test_changed_source_at_final_discard_cancels_the_durable_retirement(lease, m
     monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: dict(complete=True, repositories=[], data=[]))
     monkeypatch.setattr(end, "holdings", lambda *a: None)
     monkeypatch.setattr(end.work, "workspace_idle", lambda *a: None)
+    monkeypatch.setattr(end.work, "remote", lambda *a: {})
     monkeypatch.setattr(end.work, "inventory", lambda m, i, w: {"work": ("a" if w == target else "b") * 64})
     with pytest.raises(BridgeError) as exc:
         compute_save.check_before_discard(m, HANDLE, m.record(HANDLE))
