@@ -60,3 +60,29 @@ def test_hidden_and_absent_names_have_the_same_scoped_refusal():
             compute_replace.snapshot(manager, name, set())
         failures.append((exc.value.code, str(exc.value)))
     assert failures[0] == failures[1]
+
+
+def test_kept_and_ended_spares_preserve_session_ownership(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace, mcp_compute
+
+    d = server(tmp_path)
+    me = scope("one")
+    other = scope("two")
+    owners = mcp_compute._owners(d, tmp_path)
+    owners.update(taken=other, ended=me, old=me)
+    row = dict(
+        state="replaced",
+        source="old",
+        candidates=[
+            dict(handle="taken", kept=True),
+            dict(handle="ended", ended=True),
+            dict(handle="unknown", unconfirmed=True),
+            dict(handle="new"),
+        ],
+    )
+    monkeypatch.setattr(compute_replace, "command", lambda *a, **kw: ({"machines": [row]}, 0))
+    try:
+        _, failed = call(d, "compute_replace", http=True, scope=me, unfit=True)
+        assert not failed and owners == {"taken": other, "new": me}
+    finally:
+        d.close()

@@ -834,11 +834,19 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             scope=hashlib.sha256(owner.encode()).hexdigest(),
         )
         for machine in report["machines"]:
-            for candidate in machine["candidates"]:
-                if candidate.get("handle") and not candidate.get("ended"):
-                    _remember(dispatcher, ctx, {"handle": candidate["handle"]})
-            if machine["state"] == "replaced":
-                _remember(dispatcher, ctx, {"state": "released", "handle": machine["source"]})
+            with dispatcher._team_lock:
+                owners = _owners(dispatcher, ctx.profile_ctx.codex_home)
+                for candidate in machine["candidates"]:
+                    handle = candidate.get("handle")
+                    if not handle or candidate.get("kept") or candidate.get("unconfirmed"):
+                        continue
+                    if candidate.get("ended"):
+                        if owners.get(handle) == owner:
+                            owners.pop(handle)
+                    else:
+                        owners.setdefault(handle, owner)
+                if machine["state"] == "replaced" and owners.get(machine["source"]) == owner:
+                    owners.pop(machine["source"])
             if argv := machine.pop("next_argv", None):
                 machine["next"] = next_call(argv)
         if code:
