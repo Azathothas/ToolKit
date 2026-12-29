@@ -2029,7 +2029,7 @@ def create_http_server(
                     err_code=exc.code,
                     extra_headers=extra,
                     limit_fields=exc.fields,
-                    retryable=True,
+                    retryable=exc.retry_after is not None,
                 )
             elif status == 429 and exc.code == dot_limits.DAILY:
                 self._send_error(
@@ -3605,8 +3605,8 @@ def create_http_server(
                     raise limit_wait.Held(exc)
                 return
             full = isinstance(exc, gateway_share.ShareLimit) and exc.kind in ("account", "codex") and state.dot_pool
-            if full and not (exc.fields["max"] or exc.fields["until"]):
-                return  # Closed without an end. Nobody knows how long to wait.
+            if full and exc.retry_after is None:
+                return  # Closed until the operator opens it. Nobody knows how long to wait.
             if exc.code != dot_limits.WORKER and not (crossed and self._limit) and not full and not recorded:
                 return
             if not self._wait_enabled(req) or self.server.closing.is_set():

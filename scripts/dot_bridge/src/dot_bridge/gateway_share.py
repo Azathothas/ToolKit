@@ -57,22 +57,25 @@ class ShareLimit(BridgeError):
 
     def __init__(self, kind, name, maximum, until, retry_at, now):
         self.kind = kind
-        self.retry_after = max(1, math.ceil(retry_at - now))
+        closed = maximum == 0 and (until is None or kind == "codex")
+        self.retry_after = None if closed else max(1, math.ceil(retry_at - now))
         self.fields = {
             kind: name,
             "max": maximum,
             "until": timestamp(until) if until else None,
-            "retry_at": timestamp(now + self.retry_after),
+            "retry_at": timestamp(now + self.retry_after) if self.retry_after else None,
         }
         whose = "Codex credits have" if kind == "codex" else f"{kind.capitalize()} {name} has"
-        super().__init__(
-            f"{whose} a limit of {maximum} conversations "
-            f"until {self.fields['until'] or 'changed'}. Retry at {self.fields['retry_at']}."
-        )
+        message = f"{whose} a limit of {maximum} conversations until {self.fields['until'] or 'changed'}."
+        if closed:
+            message += " Ask the gateway operator to open new conversations."
+        else:
+            message += f" Retry at {self.fields['retry_at']}."
+        super().__init__(message)
 
     def next_opening(self):
-        """Seconds before a place may open. An indefinite closure only has a suggested recheck time."""
-        return self.retry_after if self.fields["max"] or self.fields["until"] else math.inf
+        """Seconds before a place may open. An indefinite closure has no known opening."""
+        return self.retry_after or math.inf
 
 
 class Shares:

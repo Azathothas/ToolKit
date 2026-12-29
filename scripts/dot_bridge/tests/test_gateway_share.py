@@ -29,7 +29,9 @@ def test_live_client_limit(tmp_path, capsys):
         assert cli.main(args + ["list"]) == 0
         assert json.loads(capsys.readouterr().out)["shares"][0]["max"] == 0
         response = post("fresh")
-        assert response.status_code == 429 and int(response.headers["retry-after"]) > 0
+        assert response.status_code == 429 and "retry-after" not in response.headers
+        assert response.headers["x-should-retry"] == "false"
+        assert "operator" in response.json()["error"]["message"] and not response.json()["error"].get("retry_at")
         assert response.json()["error"]["client"] == "client"
         mcp = h.post("/mcp", {"id": 1, "method": "tools/call", "params": {"name": "agent_spawn", "arguments": {}}})
         assert mcp.status_code == 429
