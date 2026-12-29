@@ -65,3 +65,24 @@ def test_upgrade_and_recovery_decisions(heading, term):
     notes = (Path(__file__).resolve().parents[1] / "NOTES-new.md").read_text(encoding="utf8")
     section = notes.split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
     assert term in section
+
+
+def test_pool_notes_distinguish_portable_and_account_bound_history():
+    notes = (Path(__file__).resolve().parents[1] / "NOTES-new.md").read_text()
+    pool = notes.split("## Share profiles and control costs", 1)[1].split("\n## ", 1)[0]
+    assert "assistant replies" in pool and "previous_response_id" in pool and "original account" in pool
+    assert "summary" in pool
+
+
+def test_event_wait_and_compute_have_distinct_new_disk_exits():
+    from dot_bridge.compute_new_disk import EXIT
+
+    notes = (Path(__file__).resolve().parents[1] / "NOTES-new.md").read_text()
+    assert "`--until machine.new_disk` exits 0" in notes
+    assert f"`compute check` reports a replacement disk with exit code {EXIT}" in notes
+
+
+def test_machine_options_name_their_commands():
+    notes = (Path(__file__).resolve().parents[1] / "NOTES-new.md").read_text()
+    assert "`remote-mcp" in notes and "--windows-host`" in notes
+    assert "`machine send" in notes and "--handover`" in notes
