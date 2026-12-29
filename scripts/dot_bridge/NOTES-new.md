@@ -11,7 +11,7 @@
 - A wrong clock on your PC no longer makes the lease timer miss a renewal.
 - `dot_bridge env docker start --worker HANDLE` starts a second Docker daemon with overlay storage for large builds.
 - Interrupting a daemon start before readiness stops the daemon created by that attempt.
-- `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` signs that machine in to a private registry without showing the password to a model.
+- `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` passes the password through the guest environment and a pipe to Docker.
 - `dot_bridge usage --managed --since 7d` lists the hours of the standalone leases that this profile recorded.
 - `dot_bridge usage --managed` shows the last recorded capacity refusal even after later activity fills the audit tail.
 

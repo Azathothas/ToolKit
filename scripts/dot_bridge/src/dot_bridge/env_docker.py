@@ -86,13 +86,19 @@ def login(access, args):
         ) from None
     if not password or len(password.encode()) > 65535 or any(c in password for c in "\0\r\n"):
         raise ValidationError("Supply one nonempty registry token of at most 65535 bytes.")
-    script = """set +x
+    script = r"""set +x
 umask 077
-unset token
-token=$REGISTRY_PASSWORD; unset REGISTRY_PASSWORD
-docker login --username "$1" --password-stdin "$2" >/dev/null 2>&1 <<END_PASSWORD
-$token
-END_PASSWORD
+# A here-document can become a temporary regular file. Write only to a pipe.
+{
+    if [ "$(command -v printf)" = printf ]; then
+        printf '%s\n' "$REGISTRY_PASSWORD"
+    else
+        command -p awk 'BEGIN { print ENVIRON["REGISTRY_PASSWORD"] }'
+    fi
+} | (
+    unset REGISTRY_PASSWORD
+    exec docker login --username "$1" --password-stdin "$2"
+) >/dev/null 2>&1
 """
 
     def authenticate():

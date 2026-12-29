@@ -386,3 +386,37 @@ def test_killed_starter_reaps_unready_daemon(tmp_path, monkeypatch):
         if starter.poll() is None:
             starter.kill()
         starter.wait(timeout=5)
+
+
+def test_long_login_password_reaches_client_through_a_pipe(manager, tmp_path, monkeypatch, capsys):
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    shell = shutil.which("bash")
+    if os.name != "posix" or not shell:
+        pytest.skip("Guest shell fixture requires Bash")
+    client = tmp_path / "docker"
+    client.write_text(
+        f"#!{sys.executable}\n"
+        "import os, stat, sys\n"
+        "ok = stat.S_ISFIFO(os.fstat(0).st_mode) and 'REGISTRY_PASSWORD' not in os.environ\n"
+        "sys.exit(0 if ok and sys.stdin.buffer.read() == b'x' * 60000 + b'\\n' else 1)\n"
+    )
+    client.chmod(0o700)
+    monkeypatch.setattr("getpass.getpass", lambda *args: "x" * 60000)
+    access, run = call(manager, monkeypatch, capsys, "configure", "registry", "--username", "build")
+
+    def execute(env_id, argv, *, environment, timeout_ms):
+        completed = subprocess.run(
+            [shell, *argv[1:]],
+            env={**environment, "BASH_COMPAT": "50", "PATH": str(tmp_path) + os.pathsep + os.defpath},
+            capture_output=True,
+            timeout=10,
+        )
+        assert completed.stdout == completed.stderr == b""
+        return {"exit_code": completed.returncode}
+
+    access.service.execute.side_effect = execute
+    assert run() == 0

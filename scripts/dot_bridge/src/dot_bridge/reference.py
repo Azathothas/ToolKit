@@ -462,7 +462,8 @@ Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context do
 In the guest, build with `docker --context dot-bridge build .`.
 
 Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
-To pipe a short-lived token, add `--password-stdin`. Docker stores the credential in the guest until logout.
+Use `--password-stdin` to pipe a short-lived token. The guest process environment carries the password to the login command.
+Docker may save reversible credentials in its Docker configuration file unless you configure a credential helper.
 
 Check `command -v rootbox` first. Each call starts a fresh inner container with a shared `/workspace`.
 Run the update, install and tool together. Read the output in the guest shell.
