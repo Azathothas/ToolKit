@@ -66,7 +66,8 @@ def test_fleet_check_uses_the_requested_endpoints_as_well_as_the_benchmark(cloud
     assert code == 0 and report["given_out"] == ["sample-1"]
 
 
-def test_custom_fleet_check_uses_the_bounded_head_probe(cloud, monkeypatch):  # noqa: F811
+def test_custom_fleet_check_uses_the_bounded_head_probe(cloud, monkeypatch, tmp_path):  # noqa: F811
+    import os
     import subprocess
     import sys
     from dot_bridge import compute_calls
@@ -78,9 +79,12 @@ def test_custom_fleet_check_uses_the_bounded_head_probe(cloud, monkeypatch):  # 
     def check(manager, handle, argv, **options):
         # Exercise selection of the HTTP client without opening a socket.
         prefix = """
-import sys, urllib.request, subprocess
+import os, sys, urllib.request, subprocess
 from types import SimpleNamespace
-sys.modules["resource"] = SimpleNamespace()  # A guest has it, a PC with Windows does not.
+# A guest has all of these, a PC with Windows does not. This test is about the choice of the HTTP client.
+sys.modules["resource"] = SimpleNamespace()
+for flag in ("O_NOFOLLOW", "O_NONBLOCK"):
+    vars(os).setdefault(flag, 0)
 def curl(argv, **kwargs):
     assert "--head" in argv and "--location" not in argv
     return SimpleNamespace(stdout=b"204 200 0.05", returncode=0)
@@ -94,7 +98,9 @@ urllib.request.urlopen = lambda *a, **k: OtherClient()
             + argv[3].split('out={"missing"')[0]
             + '\nrun_request=curl\nprint(json.dumps(web(next(iter(asked["web"].values())))))'
         )
-        status = json.loads(subprocess.check_output([sys.executable, "-IB", "-c", source, argv[4]]))
+        # An empty home: a quiet mark of the real one would forbid the request.
+        env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+        status = json.loads(subprocess.check_output([sys.executable, "-IB", "-c", source, argv[4]], env=env))
         observed.append(status)
         return {"exit_code": 0, "stdout": json.dumps({**GOOD, "web": {"probe_1": status}})}, 0
 
