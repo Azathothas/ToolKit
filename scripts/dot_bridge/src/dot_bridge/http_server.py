@@ -3954,7 +3954,11 @@ def create_http_server(
                 req.model, req.effort, cloud = resolve_alias(
                     req.model, req.effort, merged_rows(row_sets or []), configured=aliases
                 )
-                if builtin_catalog and not any(row["slug"] == req.model for row in builtin_catalog):
+                if (
+                    builtin_catalog
+                    and not any(row["slug"] == req.model for row in builtin_catalog)
+                    and not resolve_model(aliases, req.model, req.effort, req.context_window)[3]
+                ):
                     families = builtin_families(
                         builtin_catalog, default=state.config.default_model, home=pctx.codex_home
                     )
@@ -3964,6 +3968,7 @@ def create_http_server(
                     aliases, req.model, req.effort, req.context_window
                 )
                 if self._model_alias:
+                    req.builtin_family = bool(families and builtin_catalog)
                     log["model_alias"] = self._model_alias
                     row_sets = row_sets or self._catalog_rows(
                         principal, pctx, state.dispatcher._get_clients(pctx), req.model
@@ -4362,7 +4367,9 @@ def create_http_server(
                     member.verify_account(_account_id(bundle, member))
                     if not codex and candidate.model in refused_models(ctx.codex_home):
                         return False
-                    rows = self._catalog_rows(principal, ctx, bundle, candidate.model)
+                    rows = self._catalog_rows(
+                        principal, ctx, bundle, candidate.model, live_only=candidate.builtin_family
+                    )
                     aliases = profile_aliases(ctx.codex_home)
                     model, effort, size, _ = resolve_model(
                         aliases, candidate.model, candidate.effort, candidate.context_window
@@ -4387,7 +4394,10 @@ def create_http_server(
                     return False
 
             def member_window(ctx, bundle, model, effort, first=None):
-                rows = [base_rows(r) for r in self._catalog_rows(principal, ctx, bundle, model)]
+                rows = [
+                    base_rows(r)
+                    for r in self._catalog_rows(principal, ctx, bundle, model, live_only=req.builtin_family)
+                ]
                 row = ModelCatalog.validate_any(rows, model, effort)
                 window = row and worker_window(row, standard=not first and config.default_context_window == "default")
                 if window and first:

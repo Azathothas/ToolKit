@@ -839,6 +839,9 @@ class ProviderRequest:
     shorten: bool | None = None
     admit_binding: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
 
+    # A pool member must confirm an automatically selected model in its service catalog.
+    builtin_family: bool = False
+
     @property
     def helper(self) -> bool:
         """Codex helper traffic (titles, summaries, sub-agents): never blocks the interactive room."""
