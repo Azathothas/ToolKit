@@ -1305,7 +1305,7 @@ def release_install(known):
         "Run `dot_bridge update` to upgrade and repair managed profiles. "
         "This includes Codex and Claude profiles. "
         "Forwarding PATH wrappers identify their launcher with `version --json`.\n\n"
-        f"Use the current Windows installer to select a release with `install.ps1 -Ref {tag}`. "
+        f"On Windows, take the current installer. Select a release with `install.ps1 -Ref {tag}`. "
         "A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. "
         "For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.\n\n"
         "0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. "
