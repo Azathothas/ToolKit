@@ -17,6 +17,16 @@ def lease_changes(worker, old, new, now):
     def add(kind, value=None):
         changes.append((kind, subject, value))
 
+    from .compute_fitness import verdict
+    import time
+
+    if verdict(new, time.time()):
+        if not state.get("unfit"):
+            state["unfit"] = True
+            add("machine.unfit")
+    else:
+        state.pop("unfit", None)
+
     if quiet_deadline(new) > now:
         if new["quiet_until"] != state.get("quiet_until"):
             state["quiet_until"] = new["quiet_until"]

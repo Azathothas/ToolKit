@@ -728,7 +728,7 @@ FILES = {
         "D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp",
         "Local changes",
         "events",
-        "Two journal generations and their lock. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
+        "Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 keep unfit notices readable alongside older versions. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
     ),
     "D/gateway-listening.port": FileFamily(
         "D/gateway-listening.port", "Local changes", "gateway", "Port of the supervised listener"

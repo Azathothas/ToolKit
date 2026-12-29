@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Local, bounded change journals. The sequence belongs to the home, across rotations."""
+"""Local, bounded change journals. Sequence numbers belong to a stream in one home, across rotations."""
 
 import atexit
 import base64
@@ -26,6 +26,7 @@ from .fileio import atomic_replace, retry_sharing_violation
 LIMIT = 512 * 1024
 MAX_LINE = 4096
 MESSAGES = {
+    "machine.unfit": "machine is unfit",
     "machine.lost": "lost contact with the machine",
     "machine.back": "machine answers again",
     "machine.restarted": "machine restarted (count {})",
@@ -60,8 +61,9 @@ MESSAGES = {
 }
 
 
-def journal(home):
-    return Path(home) / ".dot_bridge" / "events.jsonl"
+def journal(home, fitness=False):
+    # Older readers reject unknown event kinds, even while appending. Keep their sequence readable.
+    return Path(home) / ".dot_bridge" / ("events-fitness.jsonl" if fitness else "events.jsonl")
 
 
 @lru_cache(maxsize=128)
@@ -149,7 +151,7 @@ def _recorded_period(path, previous, kind, start):
 
 
 def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, on_recorded=None):
-    path = journal(home)
+    path = journal(home, fitness=kind == "machine.unfit")
     previous = path.with_suffix(".1")
     try:
         make_directory(path.parent, mode=0o700, parents=True, exist_ok=True)
@@ -268,11 +270,11 @@ def _flush(timeout):
 atexit.register(_flush, 0.2)
 
 
-def read(home, after, offsets=None):
+def read(home, after, offsets=None, *, fitness=False):
     """Read both generations under one lock. Cache byte offsets by first sequence,
     so a follower can resume the same file after it moves to the previous name."""
     _flush(0.5)
-    path = journal(home)
+    path = journal(home, fitness)
     previous = path.with_suffix(".1")
     if not path.exists() and not previous.exists():
         if after:
@@ -313,9 +315,9 @@ def read(home, after, offsets=None):
         return rows
 
 
-def _stamp(home):
+def _stamp(home, fitness=False):
     """Look before acquiring the lock. A racing append may cause an extra read."""
-    path = journal(home)
+    path = journal(home, fitness)
     stamps = []
     for part in (path, path.with_suffix(".1")):
         try:
@@ -327,6 +329,7 @@ def _stamp(home):
 
 
 def _cursor(positions):
+    positions = {k: v for k, v in positions.items() if v or not k.endswith(".fitness")}
     return "e1." + base64.urlsafe_b64encode(json.dumps(positions, separators=(",", ":")).encode()).decode().rstrip("=")
 
 
@@ -341,10 +344,10 @@ def _start(since, homes):
             saved = json.loads(base64.urlsafe_b64decode(since[3:] + "==="))
             if (
                 isinstance(saved, dict)
-                and saved.keys() == positions.keys()
+                and {k for k in positions if not k.endswith(".fitness")} <= saved.keys() <= positions.keys()
                 and all(type(v) is int and v >= 0 for v in saved.values())
             ):
-                return saved, None
+                return positions | saved, None
         except (ValueError, RecursionError):
             pass
     raise ValidationError("Use a cursor from the same profiles, or a duration such as 30m or 1d.")
@@ -404,6 +407,7 @@ def _run(args):
         home = profile.codex_home.resolve()
         key = hashlib.sha256(os.fsencode(os.path.normcase(str(home)))).hexdigest()[:16]
         homes.setdefault(key, (_label(profile.name), home))
+        homes.setdefault(key + ".fitness", (_label(profile.name), home))
     positions, cutoff = _start(args.since, homes)
     following = args.follow or args.until is not None
     match_kind, qualified, match_subject = (args.until or "").partition("=")
@@ -416,12 +420,16 @@ def _run(args):
         while True:
             batches = []
             for key, (_, home) in homes.items():
+                fitness = key.endswith(".fitness")
+                if fitness and not positions[key] and not any(_stamp(home, True)):
+                    positions[key] = 0
+                    continue
                 if following:
-                    stamp = _stamp(home)
+                    stamp = _stamp(home, fitness)
                     if not first and stamp == stamps[key]:
                         continue
                     stamps[key] = stamp
-                rows = read(home, positions[key], offsets[key])
+                rows = read(home, positions[key], offsets[key], fitness=fitness)
                 if positions[key] is None:
                     positions[key] = rows[0]["seq"] - 1 if rows else 0
                 if following and first and not args.since:
@@ -444,10 +452,24 @@ def _run(args):
                 profile = homes[key][0]
                 stamp = datetime.fromtimestamp(row["at"], UTC).isoformat(timespec="seconds")
                 cursor = _cursor(positions)
+                if row["kind"] == "machine.unfit":
+                    row["stream"] = "fitness"
+                    row["repair_argv"] = [
+                        "dot_bridge",
+                        "--codex-home",
+                        str(homes[key][1]),
+                        "compute",
+                        "replace",
+                        row["subject"],
+                    ]
                 if args.as_json:
                     print(json.dumps(dict(row, profile=profile, cursor=cursor)), flush=True)
                 else:
                     message = MESSAGES[row["kind"]].format(row.get("value"))
+                    if "repair_argv" in row:
+                        from .compute_copy import command_text
+
+                        message += ". Run " + command_text(row["repair_argv"])
                     label = " ".join(f"{profile} {row['subject']}".split())
                     label = "".join(c for c in label if c.isprintable())
                     print(f"{stamp} {label} {message} [{cursor}]", flush=True)

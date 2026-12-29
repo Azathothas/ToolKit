@@ -33,3 +33,21 @@ def test_keep_daily_counts_without_a_day_of_requests_in_the_shared_lease_list():
     assert day["asked"] == 720 and day["failed"] == day["slow"] == 360 and day["worst_ms"] == 5000
     assert day["codes"] == {"204": 360, "503": 360}
     assert network.day_report(member, now + 90000) is None
+
+
+def test_status_explains_an_intermittent_network_after_the_alarm_expires(tmp_path):
+    import time
+    from dot_bridge import compute_lifecycle, mcp_compute
+    from dot_bridge.compute_draft import SCHEMA
+
+    now = time.time()
+    member = {"schema": SCHEMA, "alias": "box", "speed": {"boot": "a", "at": now - 7200}}
+    network.remember(member, [{"at": now - 7200, "targets": {"a": ["503", 5001], "b": ["204", 20]}}], "a", now - 7200)
+    row = {"state": "running", "mode": "draft", "compute": member}
+    report = compute_lifecycle.projection(tmp_path, "env-" + "1" * 32, row)
+    assert report["network_day"]["asked"] == 2 and report["network_day"]["failed"] == 1
+    assert report["network_day"]["codes"] == {"503": 1, "204": 1}
+    assert "unfit" not in report
+    report["network_day"]["private"] = "omit"
+    projected = mcp_compute.compact(report, 0, http=True)["network_day"]
+    assert projected["slow"] == 1 and "private" not in projected

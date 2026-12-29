@@ -116,6 +116,26 @@ def verdict(member, now):
     return None
 
 
+def description(fault):
+    from .compute_record import clock_text
+
+    details = []
+    causes = fault["causes"]
+    if speed := causes.get("slow"):
+        details.append(f"slow CPU ({speed['seconds']:.2f} s, {speed['ratio']:.1f} times the median)")
+    if net := causes.get("network"):
+        period = "a day" if net.get("window_s") == 86400 else "15 min"
+        details.append(
+            f"HTTPS ({net['asked']} asked in {period}, {net['failed']} failed, {net['slow']} slow with healthy controls)"
+        )
+    return f"Unfit since {clock_text(fault['since'])}: " + ", ".join(details)
+
+
+def label(report):
+    fault = report.get("unfit")
+    return ", ".join(fault["causes"]) if fault else "-"
+
+
 def assess(manager, records, *, measured=None, now=None):
     """One snapshot for the comparison. Ignore a decision superseded by a newer measurement."""
     now = time.time() if now is None else now

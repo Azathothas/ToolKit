@@ -10,7 +10,7 @@ import stat
 import sys
 import time
 
-from . import compute_machine
+from . import compute_fitness, compute_machine
 from .compute_draft import other_build
 from .compute_fleet_mark import shown, spare, unmark
 from .compute_lifecycle import expiry_warning, projection, utc
@@ -20,7 +20,7 @@ from .compute_session import NewDisk
 SCHEMA = "compute-top/1"
 COLUMNS = (
     *("NAME", "STATE", "PROCESSOR", "SPEED", "WORK", "CPU", "LOAD", "MEMORY", "DISK", "PROCS", "NET IN/OUT"),
-    *("SEEN", "ENDS", "PROFILE"),
+    *("SEEN", "ENDS", "PROFILE", "UNFIT"),
 )
 GONE = ("expired", "replaced", "ending", "closing")  # Nobody can act on the disk of a machine that ended.
 
@@ -98,6 +98,8 @@ def machine(home, profile, handle, row, now, workers=None):
     name = lease["name"] or handle
     age = seen.get("observed_seconds_ago")
     found = timer_findings(lease)
+    if fault := lease.get("unfit"):
+        found.append({"reason": "lease_unfit", "text": compute_fitness.description(fault)})
     if lease["condition"] == "new disk":
         found.insert(0, {"reason": "new_disk", "text": str(NewDisk.of(row["compute"]))})
     elif lease["condition"] not in GONE:
@@ -122,6 +124,7 @@ def machine(home, profile, handle, row, now, workers=None):
         "cpu_model": seen.get("cpu_model"),
         "cpu_type": seen.get("cpu_type"),
         "speed_seconds": seen.get("speed_seconds"),
+        "unfit": lease.get("unfit"),
         "jobs_running": seen.get("jobs_running"),
         "workers_running": workers,
         "cpu_percent": seen.get("cpu_percent"),
@@ -233,6 +236,7 @@ def cells(row):
         dash if row["observed_seconds_ago"] is None else span(row["observed_seconds_ago"]) + " ago",
         ends,
         row["profile"],
+        compute_fitness.label(row),
     )
 
 

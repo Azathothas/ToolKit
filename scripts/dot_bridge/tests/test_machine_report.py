@@ -300,7 +300,7 @@ def test_ls_is_a_table_for_a_person_and_json_for_a_program(machine, monkeypatch,
     cli.main(argv)
     lines = capsys.readouterr().out.splitlines()
     columns = ["NAME", "STATE", "SIZE", "PROCESSOR", "SPEED", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL"]
-    assert lines[0].split() == [*columns, "PROFILE"]
+    assert lines[0].split() == [*columns, "PROFILE", "UNFIT"]
     assert (
         lines[1].split()[:7] == ["dev", "running", "8v32g100d", "-", "-", "95%", "0%"]
         and "kept until turned off" in lines[1]

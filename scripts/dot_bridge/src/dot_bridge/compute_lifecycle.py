@@ -1313,6 +1313,13 @@ def projection(home, worker, row):
     if warning := compute_machine.uptime_warning(row, now):
         out["warning"] = " ".join(filter(None, (out.get("warning"), warning)))
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
+    from . import compute_fitness, compute_network
+
+    if day := compute_network.day_report(member, now):
+        out["network_day"] = day
+    if fault := compute_fitness.verdict(member, now):
+        out["unfit"] = fault
+        out["warning"] = " ".join(filter(None, (out.get("warning"), compute_fitness.description(fault))))
     if member.get("shares"):
         from .compute_share import views
 

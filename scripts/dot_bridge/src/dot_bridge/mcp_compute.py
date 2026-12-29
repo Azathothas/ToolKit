@@ -104,6 +104,8 @@ HTTP_FIELDS = (
     "age_seconds",
     "platform_up_seconds",
     "condition",
+    "unfit",
+    "network_day",
     "machine",
     "direct_tailnet",
     "group",
@@ -123,6 +125,7 @@ HTTP_FIELDS = (
     "disk",
 )
 HTTP_NESTED = {
+    "network_day": ("since", "at", "asked", "failed", "slow", "worst_ms", "codes"),
     "timer": ("last_tick", "next_due", "live"),
     "checkpoint": ("sha256", "bytes", "files", "copied_at"),
     "retirement": ("phase", "lease_absent"),
@@ -416,6 +419,19 @@ def _http_project(out):
             from .compute_switch import TEXT
 
             value = _tool_warning(out).replace(TEXT, "Connections are off. Ask the gateway operator to enable them.")
+        elif key == "unfit":
+            causes = value.get("causes", {})
+            value = {
+                "since": value["since"],
+                "causes": {
+                    name: {k: causes[name][k] for k in keys if k in causes[name]}
+                    for name, keys in (
+                        ("slow", ("seconds", "ratio", "at", "since")),
+                        ("network", ("failed", "asked", "slow", "affected", "since", "until", "window_s")),
+                    )
+                    if name in causes
+                },
+            }
         elif key in VERDICT_FIELDS:
             value = _verdicts(value)
         elif key in HTTP_NESTED:

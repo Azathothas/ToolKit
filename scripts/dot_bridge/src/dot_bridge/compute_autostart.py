@@ -224,6 +224,14 @@ def timer_health(home):
         texts = (held(home, row, alias_of(row["compute"]) or worker) for worker, row in rows.items())
         found = {"leases": len(rows), "running": alive(home), "autostart": state(home)}
         now = time.time()
+        from .compute_fitness import verdict, description
+
+        if unfit := [
+            f"{alias_of(row['compute']) or worker}: {description(fault)}"
+            for worker, row in rows.items()
+            if (fault := verdict(row["compute"], now))
+        ]:
+            found["unfit"] = unfit
         if warnings := [
             f"{alias_of(row['compute']) or worker}: {warning}"
             for worker, row in rows.items()

@@ -749,7 +749,7 @@ dot_bridge events --until machine.back=NAME
 
 | Wait for | Event kinds for `--until` |
 | --- | --- |
-| Machine | `machine.lost`, `machine.back`, `machine.restarted`, `machine.replaced`, `machine.new_disk`, `machine.disk_unknown` |
+| Machine | `machine.lost`, `machine.back`, `machine.restarted`, `machine.replaced`, `machine.new_disk`, `machine.disk_unknown`, `machine.unfit` |
 | Service, one event for many machines | `service.outage`, `service.outage_ended` |
 | Quiet measurement window | `lease.quiet`, `lease.quiet_ended` |
 | Lease | `lease.renewed`, `lease.renewal_failed`, `lease.ended`, `lease.ending`, `lease.closing` |
@@ -761,7 +761,7 @@ dot_bridge events --until machine.back=NAME
 | Gateway | `gateway.started`, `gateway.stopped`, `gateway.limited`, `gateway.open` |
 | Signin | `signin.ending`, `signin.ended` |
 
-Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first. Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each home retains the current 512 KiB journal and its previous generation.
+Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first. Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each profile retains the current 512 KiB journal and its previous generation for each stream. Unfit notices have their own sequence in the `fitness` stream. The cursor resumes both streams.
 
 An expired cursor returns `validation_error` and exits 1. With `--json`, stderr carries `code` and `error`. Run `dot_bridge events` to read the history still available. For automation, pipe `--json` output to your program.
 

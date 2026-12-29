@@ -596,7 +596,21 @@ def condition(row):
 
 # --- compute list in a terminal -------------------------------------------------------------------------------
 
-COLUMNS = ("NAME", "STATE", "SIZE", "PROCESSOR", "SPEED", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL", "PROFILE")
+COLUMNS = (
+    "NAME",
+    "STATE",
+    "SIZE",
+    "PROCESSOR",
+    "SPEED",
+    "DISK",
+    "PROCS",
+    "SEEN",
+    "AGE",
+    "ENDS",
+    "KERNEL",
+    "PROFILE",
+    "UNFIT",
+)
 
 
 def amount(count):
@@ -637,6 +651,8 @@ def lease_name(handle, row):
 
 
 def lease_row(row):
+    from .compute_fitness import label
+
     lease, dash = row.get("compute") or {}, "-"
     seen = lease.get("machine") or {}
 
@@ -663,6 +679,7 @@ def lease_row(row):
         ends,
         seen.get("kernel") or dash,
         row.get("profile") or dash,
+        label(lease),
     )
 
 

@@ -503,6 +503,17 @@ def check_command(manager, args):
     errors = {}
     names = named(manager, args.leases) or [name for name, _ in running_leases(manager, errors)]
     rows = check_many(manager, names, tool_names(args.tools))
+    from .compute_fitness import verdict, description
+    from .compute_session import alias_of
+
+    records = manager.records(errors=errors)
+    by_name = {alias_of(r["compute"]): r for r in records.values() if isinstance(r.get("compute"), dict)}
+    for row in rows:
+        source = records.get(row.get("handle") or row["name"]) or by_name.get(row["name"]) or {}
+        if fault := verdict(source.get("compute") or {}, time.time()):
+            row["unfit"] = fault
+            row["ok"] = False
+            row["faults"].append(description(fault))
     bad = [row["name"] for row in rows if not row["ok"]]
     code = int(bool(bad or errors))
     if args.as_json:

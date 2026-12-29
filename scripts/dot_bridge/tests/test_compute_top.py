@@ -43,6 +43,7 @@ KEYS = [
     "cpu_model",
     "cpu_type",
     "speed_seconds",
+    "unfit",
     "jobs_running",
     "workers_running",
     "cpu_percent",

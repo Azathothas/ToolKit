@@ -201,3 +201,40 @@ def test_detection_simulation():
     )
     print(months, "healthy machine-months:", alarms, "false alarm transitions")
     assert len(detected) >= 1950 and alarms < months
+
+
+def test_status_list_top_check_doctor_and_event_share_the_verdict(cloud, monkeypatch, capsys):  # noqa: F811
+    import time
+    from dot_bridge import compute_autostart, compute_lifecycle, compute_machine, compute_top, events, mcp_compute
+
+    name = cloud.lease("box")
+    now = time.time()
+    record = cloud.manager.record(name)
+    record["create_at"] = now
+    cloud.manager._store(name, record)
+
+    def mark(member):
+        member["speed"] = {"at": now, "boot": "a", "seconds": 4.5, "ratio": 2.0}
+
+    look.change(cloud.manager, name, mark)
+    lease = compute_lifecycle.projection(cloud.home, name, cloud.manager.record(name))
+    assert lease["unfit"]["causes"]["slow"]["seconds"] == 4.5
+    assert "slow" in compute_machine.lease_row({"name": name, "compute": lease, "state": "running"})
+    assert mcp_compute.compact(lease, 0, http=True)["unfit"]["since"] == now
+    row = compute_top.machine(cloud.home, "test", name, cloud.manager.record(name), now)
+    assert row["unfit"] == lease["unfit"] and "slow" in compute_top.cells(row)
+    monkeypatch.setattr(compute_autostart, "leases", lambda home: cloud.manager.records())
+    assert "box" in compute_autostart.timer_health(cloud.home)["unfit"][0]
+    args = cli._build_parser().parse_args(["compute", "check", "box", "--json"])
+    report, code = look.check_command(cloud.manager, args)
+    assert code == 1 and report["machines"][0]["unfit"] == lease["unfit"]
+    args = ["events", "--codex-home", str(cloud.home), "--json"]
+    events._flush(1)
+    assert cli.main(args) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    [alarm] = [r for r in rows if r["kind"] == "machine.unfit"]
+    assert alarm["repair_argv"][-2:] == ["replace", "box"]
+    assert "machine.unfit" not in [r["kind"] for r in events.read(cloud.home, None)]  # Legacy journal
+    look.change(cloud.manager, name, lambda m: m.update(test_field=1))
+    assert cli.main([*args, "--since", alarm["cursor"]]) == 0
+    assert "machine.unfit" not in capsys.readouterr().out
