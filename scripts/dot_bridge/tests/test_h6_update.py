@@ -282,6 +282,7 @@ def test_update_names_the_step_that_repairs_uv_tool_list(update, monkeypatch):
     assert "install_folder" not in updater.update_release(args)
     earlier = root.parent / (".dot-bridge-install-" + "1" * 32) / "tools/dot-bridge"
     earlier.mkdir(parents=True)
+    (earlier / "uv-receipt.toml").touch()
     monkeypatch.setattr(updater, "install_root", lambda: earlier)
     assert "install.ps1" in updater.update_release(args)["install_folder"]
 
@@ -800,3 +801,23 @@ def test_publication_helper_outlives_the_launcher_job(monkeypatch):
     monkeypatch.setattr(upgrade_install.subprocess, "Popen", launch)
     upgrade_install.start_detached(["python", "finish"], ".")
     assert calls == [7, 3]
+
+
+def test_update_without_a_tool_receipt_identifies_the_install_method(tmp_path, monkeypatch):
+    root = tmp_path / "venv"
+    root.mkdir()
+    monkeypatch.setattr(updater, "install_root", lambda: root)
+    monkeypatch.setattr(updater, "release", lambda pin: pin)
+    args = SimpleNamespace(to="dot-bridge-v0.2.2", dry_run=False)
+    report = updater.update_release(args)
+    assert "pipx" in report["error"] and "checkout" in report["error"]
+    assert not list(root.iterdir())
+
+
+def test_update_leaves_an_editable_uv_tool_in_its_checkout(update, monkeypatch):
+    args, root, _, _ = update
+    receipt = root / "uv-receipt.toml"
+    receipt.write_text('[tool]\nrequirements = [{name = "dot-bridge", editable = "source"}]')
+    monkeypatch.setattr(updater, "release", lambda _: pytest.fail("looked up a release for an editable checkout"))
+    assert "checkout" in updater.update_release(args)["error"]
+    assert not (root / VERSIONS).exists()

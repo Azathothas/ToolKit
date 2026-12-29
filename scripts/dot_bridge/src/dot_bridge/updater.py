@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from functools import partial
@@ -854,13 +855,28 @@ def update_release(args, *, ask=None):
                 )
 
     try:
+        root = install_root()
+        try:
+            with (root / "uv-receipt.toml").open("rb") as stream:
+                requirements = tomllib.load(stream).get("tool", {}).get("requirements", [])
+        except FileNotFoundError:
+            return dict(
+                status="unsupported_installation",
+                error=(
+                    "This installation has no uv tool receipt. Update it with its original installer (pip, pipx or checkout)."
+                ),
+            )
+        if any(r.get("name") == "dot-bridge" and r.get("editable") for r in requirements if isinstance(r, dict)):
+            return dict(
+                status="unsupported_installation",
+                error="This tool runs an editable checkout. Update its source checkout.",
+            )
         try:
             tag = release(args.to)
         except (urllib.error.URLError, TimeoutError) as exc:
             return dict(
                 report, error=f"Could not check the release. No changes made. Check access to the release site. ({exc})"
             )
-        root = install_root()
         check_recovery(root / VERSIONS)
         launcher = public_launcher(root)
         version, base_commit = base_version(root, launcher)

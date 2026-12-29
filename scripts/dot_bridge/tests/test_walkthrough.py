@@ -61,7 +61,7 @@ def test_missing_fleet_input(tmp_path, action, option):
 
 
 @pytest.mark.parametrize("pin", [None, "dot-bridge-v0.2.0"])
-def test_offline_update_preview_stays_a_preview(monkeypatch, pin):
+def test_offline_update_preview_stays_a_preview(tmp_path, monkeypatch, pin):
     from types import SimpleNamespace
 
     from dot_bridge import updater
@@ -69,6 +69,8 @@ def test_offline_update_preview_stays_a_preview(monkeypatch, pin):
     def offline(tag):
         raise URLError(ConnectionRefusedError())
 
+    (tmp_path / "uv-receipt.toml").touch()
+    monkeypatch.setattr(updater, "install_root", lambda: tmp_path)
     monkeypatch.setattr(updater, "release", offline)
     result = updater.update_release(SimpleNamespace(to=pin, dry_run=True))
     expected = "dot_bridge update" + (f" --to {pin}" if pin else "")

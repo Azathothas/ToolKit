@@ -3515,6 +3515,9 @@ def main(argv: list[str] | None = None) -> int:
 
             ask = None if args.as_json or args.unattended else terminal_question()
             result = update_release(args, ask=ask)
+            if not args.as_json and result.get("status") == "unsupported_installation":
+                print(result["error"], file=sys.stderr)
+                return 1
             _emit(result, as_json=args.as_json)
             return int("error" in result)
 
