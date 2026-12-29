@@ -312,3 +312,19 @@ def test_move_requires_observed_destination_usage(base, monkeypatch, gap):  # no
     req.items = [*req.items, ANSWER, *request(text="continue").items]
     window = Windows(lambda attempt: 872000, lambda m, r: 872000, lambda r, n: True)
     assert run(pool, req, windows=window).member == (b if gap == "none" else a)
+
+
+def test_running_pool_can_move_new_work_after_clock_rollback(scenario, monkeypatch):
+    import time
+
+    pool, a, b, state, start, window = scenario
+    prior = start("prior")
+    before = time.time()
+    # A correction crosses this gateway's startup time; it keeps serving.
+    monkeypatch.setattr(time, "time", lambda: before - 86400)
+    req = start()
+    state.update(open=True)
+    assert run(pool, req, windows=window).member == b
+    # The former clock returns. Its old forecast cannot justify a replay.
+    monkeypatch.setattr(time, "time", lambda: before + 1)
+    assert run(pool, prior, windows=window).member == a

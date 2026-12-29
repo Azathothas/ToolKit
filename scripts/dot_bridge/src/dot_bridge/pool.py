@@ -412,7 +412,7 @@ class DotPool:
         self._load = {m.account: _Load() for m in config.members}
         self._sequence = 0
         self._observations = placement.Observations()
-        self._started = time.time()
+        self._forecast_since = time.time()
         if len(config.members) > 1:
             placement.prepare(self._store)
         self._verify_login = verify_login
@@ -705,6 +705,13 @@ class DotPool:
         self._validate(req, principal_id, pinned_profile, environment)
         if self._closed or (deadline is not None and time.monotonic() >= deadline):
             raise PoolError()
+        if len(self.config.members) > 1 and time.time() < self._forecast_since:
+            # The wall clock went behind startup. Remove forecasts from the former clock
+            # before allowing conversations finished on this clock to move.
+            with self._store.transaction() as db:
+                now = time.time()
+                placement.expire_work(db, now)
+            self._forecast_since = min(self._forecast_since, now)
         scope = digest(principal_id, self.config.id, req.agent_name, req.lane)
         seed = digest(scope, self.config.revision)
         previous = digest(req.previous_response_id) if req.previous_response_id else ""
@@ -1098,7 +1105,7 @@ class DotPool:
                 )
                 reconsider = (
                     route.placed_at
-                    and route.placed_at >= self._started
+                    and route.placed_at >= self._forecast_since
                     and 0 <= time.time() - route.placed_at < placement.ACTIVE_SECONDS
                     and not considered
                     and not (
