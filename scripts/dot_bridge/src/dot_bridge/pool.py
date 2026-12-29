@@ -1430,6 +1430,11 @@ class DotPool:
             raise _uncertain()
         try:
             return settle(_attempt(member, req, issuer, prior), waited)
+        except BridgeError as exc:
+            if how := closed_turn(exc):
+                # The intent ends with this refusal. The receipt stays open, so it cannot say so to the next message.
+                raise _Restart(exc, how) from None
+            raise
         except OSError:
             raise _uncertain() from None
 

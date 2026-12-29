@@ -516,9 +516,15 @@ def _rebuild_limit(count: int) -> BridgeError:
     )
 
 
-def _environment_effects(*, open_turn: bool) -> BridgeError:
+def _environment_effects(*, open_turn: bool, running: bool = False) -> BridgeError:
     """The refusal for work that ran in a worker environment. Its effects stay outside the conversation."""
-    if open_turn:
+    if running:
+        text = (
+            "The earlier turn lost its client, and the service says that it still runs in its worker environment. Its "
+            "commands can still change files. Check them first. A new message continues on a new worker, and both "
+            "can then write in the same place."
+        )
+    elif open_turn:
         text = (
             "The gateway cannot follow the earlier turn. It ran in a worker environment, so its commands and file "
             "changes may have run or may still run. Check them first. Then send a new message to continue on a new "
@@ -3017,10 +3023,6 @@ class WorkerBridge:
             if error.reason != "recovery_wait_expired":
                 error.reason = "prior_request_open"
             raise error
-        if effects and result.status == "in_progress":
-            error = _environment_effects(open_turn=True)
-            error.reason = "recovery_wait_expired"
-            raise error
         turn = {"turn_id": result.turn_id or prior.data.get("turn_id")}
         stopped = not effects and result.status == "in_progress"
         if stopped:
@@ -3032,7 +3034,9 @@ class WorkerBridge:
         self._drop_turn(st, binding, over=effects or stopped, prior=turn, thread=thread)
         binding.orphan = None
         if effects:
-            raise _environment_effects(open_turn=True)
+            # Once, also if the service still says that the turn runs. It may never close that record, and a refusal
+            # without an end would lock the conversation for good.
+            raise _environment_effects(open_turn=True, running=result.status == "in_progress")
         if not whole_history:
             raise _no_history()
 

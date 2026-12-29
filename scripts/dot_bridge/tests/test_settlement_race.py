@@ -1,7 +1,7 @@
 import time
 import pytest
 from unittest.mock import Mock
-from test_pool_recovery import h as h, managed_client, lost, intents, pool, replay
+from test_pool_recovery import h as h, goes_on, managed_client, lost, intents, pool, replay
 
 
 def test_known_running_effectful_turn_remains_retrievable(h, monkeypatch, tmp_path):
@@ -30,8 +30,8 @@ def test_known_running_effectful_turn_remains_retrievable(h, monkeypatch, tmp_pa
     (turn,) = h.service.running()
     h.service.finish(turn, "managed result")
     h.service.silent = False
-    assert client.post()
     assert client.post(*original)["output_text"] == "managed result"
+    goes_on(h, client)
     assert len(h.asb.added) == 2
 
 
