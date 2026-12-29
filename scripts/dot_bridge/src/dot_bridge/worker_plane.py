@@ -1478,7 +1478,12 @@ class WorkerSession:
         try:
             row = self.pool._row(self.key_hash) or {}
         except (BridgeError, Timeout, OSError):
-            return True
+            # A writer may already have moved the call. Detach locally as for a known handover.
+            _log.warning(
+                "Could not verify tool ownership in the worker registry, so no timeout was sent. "
+                "Check the original turn before retrying."
+            )
+            return False
         return not (turn_id and row.get("left_turn") == turn_id)
 
     def recover_existing(self, turn_id, answered=(), *, files: FileScope | None = None):
