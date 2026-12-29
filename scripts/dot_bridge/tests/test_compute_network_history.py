@@ -131,6 +131,6 @@ def test_guide_accounts_for_automatic_traffic_on_metered_connections():
     from dot_bridge import compute_machine, reference
 
     visits = 86400 // compute_machine.OBSERVE_S
-    heads = visits * 2 * len(network.DEFAULT)
+    heads = visits * network.TIMER_REQUESTS
     assert f"{heads:,} HEAD requests" in reference.COMPUTE
     assert "4 MB of measured download bodies" in reference.COMPUTE and "metered" in reference.COMPUTE

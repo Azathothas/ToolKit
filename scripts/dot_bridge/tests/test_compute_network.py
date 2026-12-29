@@ -88,7 +88,9 @@ def test_remote_visit_collects_last_probe_without_waiting_for_the_next(tmp_path)
     curl.write_text('#!/bin/sh\nwhile [ ! -f "$HOME/allow" ]; do sleep 0.05; done\nprintf "000 503 0.05"\n')
     curl.chmod(0o755)
     source = (
-        network.PROBE.replace("index * 7", "index * 0.1") + network.TIMER_PROBE + "\nprint(json.dumps(previous_probes))"
+        network.PROBE.replace("index * spacing", "index * 0.01")
+        + network.TIMER_PROBE
+        + "\nprint(json.dumps(previous_probes))"
     )
 
     def visit():
@@ -112,8 +114,8 @@ def test_remote_visit_collects_last_probe_without_waiting_for_the_next(tmp_path)
 
     with (tmp_path / ".cache/dot-bridge/network-probe").open() as pending:
         fcntl.flock(pending, fcntl.LOCK_EX)  # Let the final visitor finish its own two requests.
-    assert len(answer) == 2
-    assert all([code for code, _ in results] == ["503", "503"] for _, results in answer)
+    assert sum(len(row[1]) for row in answer) == 60
+    assert all([code for code, _ in row[1]] == ["503", "503"] for row in answer)
 
 
 def member(samples, boot="a"):

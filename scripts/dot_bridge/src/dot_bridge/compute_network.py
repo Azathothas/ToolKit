@@ -10,6 +10,7 @@ from .errors import ValidationError
 
 DEFAULT = ("https://github.com/", "https://pypi.org/simple/pip/")
 SLOW_MS = 4000
+TIMER_REQUESTS = 60
 
 # The guest uses its normal egress route, including a transparent proxy. Disable curl startup files,
 # URL globbing, redirects and response bodies. A refused CONNECT has its own HTTP code.
@@ -47,10 +48,13 @@ def probe_one(url):
         return ["unavailable", 0]
 def probe_rounds(urls, count):
     first = time.monotonic()
+    spacing = 180 / count if count > 3 else 7
     rows = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(urls)) as pool:
         for index in range(count):
-            time.sleep(max(0, first + index * 7 - time.monotonic()))
+            time.sleep(max(0, first + index * spacing - time.monotonic()))
+            if time.monotonic() - first >= 210:
+                break
             stamp = time.monotonic()
             before = cpu_snapshot()
             answers = list(pool.map(probe_one, urls))
@@ -100,9 +104,9 @@ def timing_error(elapsed, wall_elapsed, guest_elapsed=0):
     return elapsed - guest_elapsed + abs(wall_elapsed - elapsed)
 
 
-def observations(rows, urls, now, *, max_age=300, timing_error_s=0, probe_ids=None):
+def observations(rows, urls, now, *, max_age=300, timing_error_s=0, probe_ids=None, max_rounds=3):
     """Validate the remote answer and use the PC clock across machines. Keep a digest instead of a URL."""
-    if not isinstance(rows, list) or len(rows) > 3:
+    if not isinstance(rows, list) or len(rows) > max_rounds:
         raise ValueError("invalid probe rounds")
     if probe_ids is not None and (
         not isinstance(probe_ids, list)
@@ -181,7 +185,7 @@ def timer_probe(urls):
         if len(sys.argv) > 2:
             previous_download = collect_download(cache / "network-download", boot, sys.argv[2])
         try:
-            saved_boot, saved_urls, samples, *reservation = json.loads(os.read(fd, 4096))
+            saved_boot, saved_urls, samples, *reservation = json.loads(os.read(fd, 16384))
             if saved_boot == boot:
                 last = reservation[0] if reservation else samples[0][0]
                 head_due = not 0 <= started - last < 240
@@ -216,7 +220,7 @@ def timer_probe(urls):
                     if body_due:
                         downloads.submit(save_download, cache / "network-download", boot, sys.argv[2])
                     if head_due:
-                        save(3, probe_rounds(urls, 2))
+                        save(3, probe_rounds(urls, REQUEST_BUDGET // len(urls)))
             finally:
                 os._exit(0)
         return prior
@@ -227,7 +231,7 @@ try:
     previous_probes = timer_probe(json.loads(sys.argv[1]))
 except OSError:
     previous_probes, previous_probe_ids = [], []
-"""
+""".replace("REQUEST_BUDGET", str(TIMER_REQUESTS))
 
 
 def history(groups, now):
