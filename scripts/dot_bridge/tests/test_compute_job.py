@@ -1546,3 +1546,31 @@ def test_used_start_request_points_to_the_same_lease(lease, mcp):
         else printed([*prefix(lease.manager), "job", "list", "dev"]) + " --json"
     )
     assert exc.value.code == "request_used" and str(exc.value).endswith(f"with {listing}.")
+
+
+def test_log_finishes_while_another_process_holds_the_cursor_lock(lease, capsysbinary):
+    directory = lease.manager.home / ".dot_bridge"
+    directory.mkdir(exist_ok=True)
+    holder = (
+        "import sys; from filelock import FileLock\n"
+        "with FileLock(sys.argv[1]):\n"
+        " print('locked', flush=True); sys.stdin.read()\n"
+    )
+    with (
+        subprocess.Popen(
+            [PYTHON, "-c", holder, str(directory / "job-cursors.lock")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as proc,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        try:
+            assert proc.stdout.readline() == b"locked\n"
+            lease.answers = answers_of("page")
+            read = pool.submit(lease.job, "log", "dev", "build", "--since-last")
+            assert read.result(timeout=4) == (None, 0)
+        finally:
+            proc.stdin.close()
+    out, err = capsysbinary.readouterr()
+    assert out == b"text\n" and b"could not save the log offset" in err
+    assert compute_job.seen(lease.manager.home, "dev/" + JOB["id"]) == 0

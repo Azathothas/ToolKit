@@ -203,7 +203,7 @@ def seen(home, job_id):
 def note_seen(home, job_id, offset):
     directory = home / ".dot_bridge"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with FileLock(directory / "job-cursors.lock"):
+    with FileLock(directory / "job-cursors.lock", timeout=1):
         path, found = _cursors(home)
         previous = found.pop(job_id, None)
         found[job_id] = max(previous, offset) if type(previous) is int else offset
