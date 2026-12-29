@@ -41,6 +41,15 @@ def owner(process):
     return None
 
 
+def ended(process):
+    """A process that is over and only waits for its parent. It has no files, and /proc refuses to list them."""
+    return any(
+        line.split()[1:2] == ["Z"]
+        for line in (process / "status").read_text().splitlines()
+        if line.startswith("State:")
+    )
+
+
 def inspect(root, pids, *, alone=False):
     """`alone`: this machine has no sudo. Then no process of another user is the work of this one: the platform runs it,
     and containers are asked for separately."""
@@ -61,6 +70,8 @@ def inspect(root, pids, *, alone=False):
             if exc.errno in (errno.ENOENT, errno.ESRCH):
                 continue
             try:
+                if ended(Path("/proc") / str(pid)):
+                    continue
                 if alone and owner(Path("/proc") / str(pid)) not in (None, os.getuid()):
                     continue
             except OSError as gone:

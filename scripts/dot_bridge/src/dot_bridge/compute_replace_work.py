@@ -218,7 +218,9 @@ def workspace_idle(manager, item, *, sessions=False):
     script = Path(replace_writers.__file__).read_text(encoding="utf8")
     argv = ["/usr/bin/python3", "-IB", "-c", script]
     first = [*argv, "sessions"] if sessions else argv
-    for command in (first, ["sudo", "-n", "--", *argv]):
+    # Only a guest has sudo. Without it the service answers with an error of its own that explains nothing.
+    again = [["sudo", "-n", "--", *argv]] if "guest_options" in row["compute"] else []
+    for command in (first, *again):
         reply = compute_fleet_look.on_machine(manager, row, command, 25)
         if reply.get("exit_code") != 0:
             break

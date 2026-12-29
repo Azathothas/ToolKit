@@ -37,5 +37,43 @@ def test_a_machine_without_sudo_can_finish_its_look(tmp_path, monkeypatch, uid, 
 
     monkeypatch.setattr(replace_writers.os, "getuid", lambda: 1000, raising=False)
     monkeypatch.setattr(replace_writers, "writing", hidden)
+    monkeypatch.setattr(replace_writers, "ended", lambda process: False)
     monkeypatch.setattr(replace_writers, "owner", lambda process: 1000 if uid == "own" else uid)
     assert replace_writers.inspect(tmp_path, [7], alone=alone) == {"pids": [], "complete": complete}
+
+
+def test_a_process_that_is_over_holds_no_file(tmp_path, monkeypatch):
+    """Seen live: the helpers of the group door ended with the swap and nobody collected them. --end-old then failed
+    at its last step each time."""
+    from dot_bridge import replace_writers
+
+    (tmp_path / "status").write_text("Name:\tpodnet\nState:\tZ (zombie)\nUid:\t1000\t1000\n")
+    assert replace_writers.ended(tmp_path)
+    (tmp_path / "status").write_text("Name:\tZ\nState:\tS (sleeping)\nUid:\t1000\t1000\n")
+    assert not replace_writers.ended(tmp_path)
+
+    def hidden(process, prefix):
+        raise PermissionError(13, "hidden")
+
+    monkeypatch.setattr(replace_writers.os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(replace_writers, "writing", hidden)
+    monkeypatch.setattr(replace_writers, "owner", lambda process: 1000)
+    monkeypatch.setattr(replace_writers, "ended", lambda process: True)
+    assert replace_writers.inspect(tmp_path, [7], alone=True) == {"pids": [], "complete": True}
+
+
+def test_a_plain_lease_is_never_asked_for_sudo(monkeypatch):
+    from dot_bridge import compute_replace_work as work
+    from dot_bridge.errors import BridgeError
+
+    asked = []
+    monkeypatch.setattr(work, "recorded_disk", lambda *a: ({"compute": {}}, {}))
+
+    def on_machine(manager, row, argv, limit):
+        asked.append(argv[0])
+        return {"exit_code": 0, "stdout": '{"pids": [], "complete": false}'}
+
+    monkeypatch.setattr(work.compute_fleet_look, "on_machine", on_machine)
+    with pytest.raises(BridgeError, match="could not be inspected"):
+        work.workspace_idle(None, {"handle": "old"})
+    assert asked == ["/usr/bin/python3"]
