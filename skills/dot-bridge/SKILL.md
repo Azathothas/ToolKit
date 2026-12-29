@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=c6f249c3d601e2962dfcaed30cf99bf615facbbfecb27b1a9dc0ee6cba734c6b -->
+<!-- bridge-sha256: PinnedSha256=5aac6d3521bf8861d21e1fb225de2fbb9fc4c59c63741bc63e136c01d86aea4d -->
 
 # dot-bridge
 
@@ -1003,7 +1003,9 @@ Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mc
 
 A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason.
 
-Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice. It then goes to the next home. A lost admission reply pins retries to the same home and login. On `request_key_conflict` after a login change, restore the original sign-in. On `submission_unresolved` for an older key, inspect the original submission in that profile.
+Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice. It then goes to the next home. 
+
+A lost admission reply pins retries. They stay with the same home and login. On `request_key_conflict` after a login change, restore the original sign-in. An older key can get `submission_unresolved`. Then inspect the original submission in that profile.
 
 Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. With `--tool-set compute` or `--tool-set full`, `compute_up` and `env_start` also accept `profile` (default `auto`). Auto uses local configuration and refusal records. The receipt names the profile.
 
