@@ -78,6 +78,80 @@ while data:=s.recv(65536):
         server.wait(5)
 
 
+@pytest.fixture
+def client(request, tmp_path, monkeypatch):
+    """(executable, `daemon`): podssh and a local sshd where they are at hand, else the stand-in with real processes."""
+    if os.name != "nt" and shutil.which("sshd") and CANDIDATE.is_file():
+        return CANDIDATE, request.getfixturevalue("daemon")
+    folder = tmp_path / "ü space"
+    folder.mkdir()
+    shutil.copy(Path(__file__).with_name("fixtures") / "podssh_standin.py", folder / "mux")
+    monkeypatch.chdir(folder)  # The first argument of the client is the name of the file there.
+    # The python.exe of a Windows environment only starts another one. The pool compares the program of a process.
+    return Path(sys._base_executable).resolve(), (folder, folder / "client", "key", ["dial"], "agent@lease")
+
+
+@pytest.fixture
+def shared(client, admitted, monkeypatch):
+    """A profile whose commands go over `client`, with the real watcher. Ends every process of it."""
+    from dot_bridge import podssh_pool as pool
+
+    exe, (folder, *login_words) = client
+    manager, worker, row = admitted
+    add = login.Mux.add
+    monkeypatch.setattr(login.Mux, "add", lambda self, name, *args: add(self, name, *login_words))
+    monkeypatch.setattr(login, "install", lambda home: exe)
+    (manager.home / "config.toml").write_text('[dot_bridge.compute]\nssh_backend="podssh"')
+    service = pool.Pool(manager.home, exe)
+    yield manager, worker, row, service
+    if service.path.exists():
+        data = pool.read(service.path)
+        pool.compute_switch.command(manager.home, "off")
+        until = time.monotonic() + 15
+        while any(map(pool.alive, [*data["owners"], data["watcher"]])) and time.monotonic() < until:
+            time.sleep(0.05)
+
+
+def test_commands_go_over_one_login(shared):
+    """On Windows the watcher did not know itself behind the launcher, and every command went back to OpenSSH."""
+    from test_compute_routes import args_for
+
+    from dot_bridge import podssh_pool as pool
+    from dot_bridge.compute_calls import Capture
+
+    manager, worker, row, service = shared
+    seen = []
+    for number in range(3):
+        args = args_for(command=[sys.executable, "-c", f"import sys;print('ü', {number});sys.exit({number})"])
+        args.capture = Capture(30)
+        proc = login.run(manager, worker, row, "auto", args)
+        assert proc is not None, args.capture.ssh_note
+        assert (proc.returncode, proc.stdout.split()[-1]) == (number, str(number).encode())
+        data = pool.read(service.path)
+        assert pool.alive(data["watcher"]) and data["watched"] == data["owners"] and len(data["owners"]) == 2
+        seen.append((data["token"], data["watcher"], data["owners"]))
+    assert seen[0] == seen[1] == seen[2]
+
+
+@pytest.mark.parametrize("words, code", [(["signal", "KILL"], 255), (["lost"], None)])
+def test_real_signal_and_loss(shared, words, code):
+    from test_compute_routes import args_for
+
+    from dot_bridge.compute_calls import Capture
+
+    if Path(shared[3].exe) == CANDIDATE:
+        pytest.skip("the words of the stand-in")
+    manager, worker, row, _ = shared
+    args = args_for(command=words)
+    args.capture = Capture(30)
+    if code is None:
+        with pytest.raises(login.BridgeError, match="may have run"):
+            login.run(manager, worker, row, "auto", args)
+    else:
+        assert login.run(manager, worker, row, "auto", args).returncode == code
+        assert "KILL" in args.capture.ssh_note
+
+
 def test_local_parity(daemon):
     import shlex
 

@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from test_compute_draft import lease  # noqa: F401
-from test_podssh_login import CANDIDATE, admitted, daemon  # noqa: F401
+from test_podssh_login import admitted, client, daemon  # noqa: F401
 
 from dot_bridge import podssh_login as login
 from dot_bridge import podssh_pool as pool
@@ -70,39 +70,39 @@ def wait_until(predicate):
 
 
 @pytest.mark.parametrize("end", ["down", "off", "deleted", "expired", "replaced", "lost_home", "killed"])
-def test_real_cleanup(admitted, daemon, monkeypatch, end):  # noqa: F811
+def test_real_cleanup(admitted, client, monkeypatch, end):  # noqa: F811
     import shutil
     import subprocess
     import sys
 
     manager, worker, row = admitted
     home = manager.home
-    folder, client, key, proxy, target = daemon
+    exe, (folder, *words) = client
     identity = login.binding(home, worker, row, "auto", False)
     add = login.Mux.add
-    monkeypatch.setattr(login.Mux, "add", lambda self, name, *args: add(self, name, client, key, proxy, target))
-    service = pool.Pool(home, CANDIDATE)
+    monkeypatch.setattr(login.Mux, "add", lambda self, name, *args: add(self, name, *words))
+    service = pool.Pool(home, exe)
     owners = []
     try:
         for _ in range(2):
-            with login.connection(CANDIDATE, home, worker, "auto", False, identity) as mux:
+            with login.connection(exe, home, worker, "auto", False, identity) as mux:
                 data = pool.read(service.path)
                 current = data["owners"]
                 assert len(current) == 2
                 assert not owners or current == owners
                 owners = current
                 watcher = data["watcher"]
-                proc = subprocess.run(mux.exec(identity[0], folder / "out", "true"), capture_output=True, timeout=5)
+                proc = subprocess.run(mux.exec(identity[0], folder / "out", "true"), capture_output=True, timeout=15)
                 assert proc.returncode == 0
         if end == "down":
             other = login.binding(home, worker, row, "portal", False)
-            with login.connection(CANDIDATE, home, worker, "portal", False, other) as second:
+            with login.connection(exe, home, worker, "portal", False, other) as second:
                 assert mux.home == second.home
                 assert pool.read(service.path)["owners"] == owners
                 assert other[0] != identity[0]
                 assert (
                     subprocess.run(
-                        second.exec(other[0], folder / "other", "true"), capture_output=True, timeout=5
+                        second.exec(other[0], folder / "other", "true"), capture_output=True, timeout=15
                     ).returncode
                     == 0
                 )
@@ -110,8 +110,8 @@ def test_real_cleanup(admitted, daemon, monkeypatch, end):  # noqa: F811
             from test_compute_routes import args_for
             from dot_bridge.compute_calls import Capture
 
-            monkeypatch.setattr(login, "install", lambda _: CANDIDATE)
-            args = args_for(command=["sh", "-c", "printf ok; exit 255"])
+            monkeypatch.setattr(login, "install", lambda _: exe)
+            args = args_for(command=[sys.executable, "-c", "print(end='ok', flush=True);raise SystemExit(255)"])
             args.ssh_backend = "podssh"
             args.capture = Capture(5)
             proc = login.run(manager, worker, row, "auto", args)
@@ -135,11 +135,11 @@ with Pool(Path(home),Path(exe)).use(worker,"auto",False,(name,None,None),[]) as 
     time.sleep(30)
 """
             with subprocess.Popen(
-                [sys.executable, "-I", "-c", code, str(home), str(CANDIDATE), worker, identity[0]],
+                [sys.executable, "-I", "-c", code, str(home), str(exe), worker, identity[0]],
                 stdout=subprocess.PIPE,
             ) as child:
                 try:
-                    assert child.stdout.readline() == b"ready\n"
+                    assert child.stdout.readline().strip() == b"ready"
                 finally:
                     child.kill()
         else:
@@ -276,15 +276,17 @@ def test_missing_master(admitted, monkeypatch, capsys):  # noqa: F811
     assert capsys.readouterr().err.count("Using OpenSSH") == 1
 
 
-def test_capture_deadline(admitted, daemon, monkeypatch):  # noqa: F811
+def test_capture_deadline(admitted, client, monkeypatch):  # noqa: F811
+    import sys
+
     from dot_bridge import compute_admission, compute_calls
 
     manager, worker, _ = admitted
     (manager.home / "config.toml").write_text('[dot_bridge.compute]\nssh_backend="podssh"\npodssh_reuse=false')
-    _, client, key, proxy, target = daemon
+    exe, (_, *words) = client
     add = login.Mux.add
-    monkeypatch.setattr(login.Mux, "add", lambda self, name, *args: add(self, name, client, key, proxy, target))
-    monkeypatch.setattr(login, "install", lambda home: CANDIDATE)
+    monkeypatch.setattr(login.Mux, "add", lambda self, name, *args: add(self, name, *words))
+    monkeypatch.setattr(login, "install", lambda home: exe)
     monkeypatch.setattr(compute_calls, "ensure_for_leases", lambda manager: None)
     monkeypatch.setattr(compute_admission, "prove", lambda manager, worker, row: row["compute"]["grant"])
     watchers = []
@@ -295,7 +297,9 @@ def test_capture_deadline(admitted, daemon, monkeypatch):  # noqa: F811
         return watchers[-1]
 
     monkeypatch.setattr(pool, "launch", track)
-    report, code = compute_calls.run(manager, worker, ["sleep", "3"], timeout_ms=1000)
+    report, code = compute_calls.run(
+        manager, worker, [sys.executable, "-c", "import time;time.sleep(3)"], timeout_ms=1000
+    )
     assert len(watchers) == 1
     wait_until(lambda: not pool.alive(watchers[0]))
     assert code != 0
