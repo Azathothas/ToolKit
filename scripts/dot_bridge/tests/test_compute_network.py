@@ -238,3 +238,25 @@ def test_status_list_top_check_doctor_and_event_share_the_verdict(cloud, monkeyp
     look.change(cloud.manager, name, lambda m: m.update(test_field=1))
     assert cli.main([*args, "--since", alarm["cursor"]]) == 0
     assert "machine.unfit" not in capsys.readouterr().out
+
+
+def test_fleet_leaves_out_the_fast_candidate_with_repeated_proxy_failures(cloud, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_fleet
+
+    original = look.on_machine
+
+    def execute(manager, row, argv, limit):
+        reply = original(manager, row, argv, limit)
+        speed = json.loads(reply["stdout"])
+        code = "503" if row["compute"]["alias"] == "batch-1" else "200"
+        speed["probes"] = [[age, [[code, 5000 if code == "503" else 40]] * 2] for age in (16, 9, 2)]
+        return {**reply, "stdout": json.dumps(speed)}
+
+    monkeypatch.setattr(look, "on_machine", execute)
+    cloud.seconds = {"batch-1": 0.1, "batch-2": 1.0}
+    report, code = cloud.up("batch", "--count", "1", "--over", "2")
+    assert code == 0 and report["given_out"] == ["batch-2"]
+    skipped = next(m for m in report["machines"] if m["name"] == "batch-1")
+    assert skipped["unfit"]["causes"]["network"]["failed"] == 6
+    assert "6 failed" in skipped["detail"] and "batch-1" in compute_fleet.table(report)
+    assert cloud.checked == ["batch-2"] and cloud.ended == ["batch-1"]

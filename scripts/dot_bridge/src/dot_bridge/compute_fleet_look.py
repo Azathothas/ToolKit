@@ -358,15 +358,21 @@ def measure_command(manager, args):
     return (report if args.as_json else measure_table(report)), code
 
 
+def network_text(net):
+    if not net["asked"]:
+        return "No HTTPS result. Check that curl is available on the machine."
+    worst = f"{net['worst_ms']} ms"
+    return (
+        f"HTTPS {net['asked']} asked, {net['failed']} failed, {net['slow']} slow, worst {worst}, codes {net['codes']}."
+    )
+
+
 def measure_table(report):
     rows, notes = [("NAME", *SPEED_COLUMNS)], [SPEED_NOTE] * any("seconds" in one for one in report["machines"])
     for one in sorted(report["machines"], key=lambda row: row.get("seconds", float("inf"))):
         rows.append((one["name"], *speed_cells(one if "seconds" in one else None, one.get("ratio"))))
         if net := one.get("network"):
-            notes.append(
-                f"{one['name']}: HTTPS {net['asked']} asked, {net['failed']} failed, {net['slow']} slow, "
-                f"worst {net['worst_ms']} ms, codes {net['codes']}."
-            )
+            notes.append(f"{one['name']}: {network_text(net)}")
         if "reason" in one:
             notes.append(f"{one['name']}: not measured: {one['reason']}: {one['detail']}")
         elif one["load"] > one["cpus"] / 2:

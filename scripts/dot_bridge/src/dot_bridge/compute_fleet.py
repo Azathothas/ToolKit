@@ -400,6 +400,8 @@ def finish(manager, fleet, name, handle, script, note):
 def hand_over(manager, fleet, handle):
     """Give one machine out: from this write on it is the user's, and the lease timer renews it as the user asked."""
     from .compute_lifecycle import keep_request
+    from .compute_fitness import verdict, description
+    from .compute_session import alias_of
 
     keep = fleet.data["options"]["keep"]
     request = None if keep is None else keep_request(None if keep is True else keep)
@@ -407,6 +409,9 @@ def hand_over(manager, fleet, handle):
     def edit(member):
         if member.get("fleet") != fleet.ident:
             raise BridgeError("This machine is not part of the call any more.", code="conflict")
+        if fault := verdict(member, time.time()):
+            if alias_of(member) not in fleet.data.get("unfit", {}):
+                raise BridgeError(description(fault) + ". Check another candidate.", code="lease_unfit")
         del member["fleet"]
         if request:
             member["keep"] = request
@@ -492,7 +497,7 @@ def keep_for_user(manager, fleet, handle, why):
 class Call:
     def __init__(self, manager, args, fleet, script, say):
         self.manager, self.args, self.fleet, self.script, self.say = manager, args, fleet, script, say
-        self.unfit = {}
+        self.unfit = dict(fleet.data.get("unfit", {}))
         self.steps, self.why, self.speeds, self.checks, self.no_use = {}, {}, {}, {}, []
         self.stop, self.began = threading.Event(), time.monotonic()
 
@@ -584,11 +589,16 @@ class Call:
             failed.update(self.measure(retry, rows))
         for name, exc in failed.items():
             self.why[name] = "not measured: " + ": ".join(look.failure(exc).values())
-        from .compute_fitness import assess
+        from .compute_fitness import assess, verdict
 
         measured = {rows[name][0]: self.speeds[name] for name in ready if self.speeds.get(name)}
         decisions = assess(self.manager, self.manager.records(), measured=measured)
-        self.unfit = {name: decisions[handle] for name, (handle, _) in rows.items() if decisions.get(handle)}
+        self.unfit = {
+            name: fault
+            for name, (handle, row) in rows.items()
+            if (fault := decisions.get(handle, verdict(row["compute"], time.time())))
+        }
+        self.fleet.save(unfit=self.unfit)
         wanted = [text.casefold() for text in self.fleet.data["cpu"]]
         fits = []
         for name in ready:
@@ -602,7 +612,12 @@ class Call:
                 self.no_use.append(name)
             else:  # Nobody knows, so it is not given out, and that is no reason to end it.
                 self.why[name] = "its processor is not known. " + self.why.get(name, "")
-        return sorted(fits, key=self.speed_of)
+
+        def priority(name):
+            measured = (self.speeds.get(name) or {}).get("network") or {}
+            return name in self.unfit, not measured.get("asked"), self.speed_of(name)
+
+        return sorted(fits, key=priority)
 
     def measure(self, names, rows):
         """Exceptions for machines that could not be measured."""
@@ -787,8 +802,14 @@ class Call:
                 self.speeds.setdefault(name, speed)
             if row and one["state"] != "ending" and isinstance(grant := row["compute"].get("grant"), (int, float)):
                 one["expires_at"], one["lifetime"] = utc(grant), lifetime_text(row, grant, time.time())
+            if name in self.unfit:
+                from .compute_fitness import description
+
+                one["unfit"] = self.unfit[name]
+                decision = "Given out after all fit candidates were tried" if name in out else "Left out"
+                one["detail"] = f"{decision}. {description(self.unfit[name])}."
             if name in self.why:
-                one["detail"] = self.why[name]
+                one["detail"] = " ".join(filter(None, (one.get("detail"), self.why[name])))
             elif one["state"] == "starting" and self.steps.get(name):
                 one["detail"] = f"last step: {self.steps[name]}"
             if name in self.checks:
@@ -803,6 +824,7 @@ class Call:
             "id": self.fleet.ident,
             "wanted": data["count"],
             "given_out": out,
+            "shared_endpoints": look.network.shared_endpoints(self.speeds, data.get("probe_urls")),
             "not_given_out": sorted(rows),
             "kept": sorted(name for name in kept if name not in out),
             "used_by_name": sorted(used),
@@ -853,11 +875,15 @@ def table(report):
         speed, check = one.get("speed"), one.get("check")
         verdict = "-" if check is None else "good" if check["ok"] else "NOT GOOD"
         rows.append((one["name"], one["state"], *look.speed_cells(speed, speed and speed["ratio"]), verdict))
-        if text := one.get("detail"):
-            notes[one["name"]] = printable(text)
+        details = [one["detail"]] if one.get("detail") else []
+        if speed and (net := speed.get("network")):
+            details.append(look.network_text(net))
+        if details:
+            notes[one["name"]] = printable(" ".join(details))
     out, minutes = report["given_out"], report["seconds"] / 60
     measured = [look.SPEED_NOTE] if any(one.get("speed") for one in machines) else []
     lines = [*look.aligned(rows), *measured, *same_words(notes)]
+    lines.extend(map(look.network.shared_text, report.get("shared_endpoints", [])))
     was = "was" if report["wanted"] == 1 else "were"
     lines.append(f"{len(out)} of {count_text(report['wanted'])} {was} given out, after {minutes:.1f} min.")
     if (used := report["used_by_name"]) and len(out) < report["wanted"]:
