@@ -1,6 +1,7 @@
 """Local writers and retirement share the short lease state lock at admission."""
 
 import os
+import re
 import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -44,7 +45,10 @@ def active(manager, worker, group):
     """Probe while holding the state lock. A killed process leaves at most an unlocked file."""
     prefix = f"{worker}.{group}-"
     for path in manager.path.parent.iterdir():
-        if not path.name.startswith(prefix) or not path.name.endswith(".lock"):
+        if not path.name.startswith(prefix):
+            continue
+        marker = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)-([1-9][0-9]*)-[0-9a-f]{32}\.lock", path.name[len(prefix) :])
+        if marker is None:
             continue
         kind = path.stem.removeprefix(worker + ".")
         lock = manager._lease_lock(worker, kind)
@@ -52,7 +56,7 @@ def active(manager, worker, group):
             with lock:
                 pass
         except Timeout:
-            _, action, pid, _ = kind.split("-")
+            action, pid = marker.groups()
             return f"{action} (process {pid})"
         path.unlink(missing_ok=True)
     return None

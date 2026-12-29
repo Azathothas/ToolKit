@@ -223,3 +223,11 @@ def test_outgoing_copy_keeps_lease_during_reconnect(lease, monkeypatch):  # noqa
     assert code == 0 and report["interruptions"] == 1 and transfer.call_count == 2
     compute_lifecycle.request_retirement(lease.m, HANDLE, False)
     assert lease.m.record(HANDLE)["state"] == "cleanup_pending"
+
+
+def test_retirement_preserves_an_unrelated_lock_with_the_same_prefix(lease):  # noqa: F811
+    path = lease.m.path.parent / (HANDLE + ".writer-index.lock")
+    path.write_bytes(b"old record")
+    compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+    assert lease.m.record(HANDLE)["state"] == "cleanup_pending"
+    assert path.read_bytes() == b"old record"
