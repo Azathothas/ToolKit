@@ -31,12 +31,16 @@ class Plan:
         self.path = directory / "compute-replace.json"
         self.lock = FileLock(str(self.path) + ".lock", timeout=0, mode=0o600)
 
-    def open(self, target, select):
+    def open(self, target, select, *, scope=None):
         try:
             current = json.loads(self.path.read_bytes())
         except FileNotFoundError:
             current = None
         if current and not current.get("finished"):
+            if scope is not None and current.get("scope") != scope:
+                raise BridgeError(
+                    "Another replacement owns the profile journal. Retry after it completes.", code="replacement_busy"
+                )
             if target != current["target"]:
                 raise BridgeError(
                     f"Replacement is already in progress. Resume with dot_bridge compute replace {current['target']}.",
@@ -50,7 +54,7 @@ class Plan:
             sources.append(
                 dict(source, id=ident, names=names, stage=STAGES[0], candidates={}, trial_id=secrets.token_hex(16))
             )
-        data = dict(schema="compute-replace/1", target=target, sources=sources)
+        data = dict(schema="compute-replace/1", target=target, scope=scope, sources=sources)
         self.save(data)
         return data
 

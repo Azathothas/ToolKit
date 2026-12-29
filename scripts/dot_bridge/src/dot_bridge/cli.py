@@ -832,6 +832,25 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this "
         "profile until compute autostart enable.",
     )
+    replace = compute_actions.add_parser(
+        "replace",
+        parents=[sub_globals],
+        help="Try four same-kind candidates and replace the lease after a verified copy.",
+    )
+    replace_target = replace.add_mutually_exclusive_group(required=True)
+    replace_target.add_argument("handle", nargs="?", metavar="NAME", help=lease_help)
+    replace_target.add_argument("--unfit", action="store_true", help="Replace the leases currently measured as unfit.")
+    replace.add_argument(
+        "--trial",
+        metavar="PROGRAM",
+        help="Run this workspace-relative executable on the candidate and require exit zero.",
+    )
+    replace.add_argument(
+        "--expect",
+        action="append",
+        metavar="FILE",
+        help="Require this workspace-relative trial output. Repeat for multiple files.",
+    )
     guest = compute_actions.add_parser(
         "guest", parents=[sub_globals], help="Start, stop or inspect the guest of a lease."
     )
@@ -4420,6 +4439,14 @@ def main(argv: list[str] | None = None) -> int:
                     from .compute_up import command as up_command
 
                     report, code = up_command(manager, args)
+                elif args.compute_action == "replace":
+                    from . import compute_replace
+
+                    report, code = compute_replace.command(
+                        manager, args.handle or "--unfit", trial=args.trial, expect=args.expect or []
+                    )
+                    if not args.as_json:
+                        report = compute_replace.display(report)
                 elif args.compute_action == "extend":
                     from .compute_lifecycle import compute_extend, ends_table, for_each
                     from .compute_machine import wants_table
