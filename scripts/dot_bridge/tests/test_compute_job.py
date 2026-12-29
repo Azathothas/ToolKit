@@ -1666,3 +1666,24 @@ def test_damaged_cursor_replays_available_text_and_repairs_position(
     out, err = capsysbinary.readouterr()
     assert out == b"text\n" and b"offset" in err
     assert compute_job.seen(lease.manager.home, "dev/" + JOB["id"]) == 5
+
+
+@pytest.mark.parametrize("mcp", [False, True])
+def test_remote_listing_io_failure_points_to_lease_status(lease, mcp):
+    import shlex
+
+    lease.answers = [{"error": "Cannot read job records.", "code": "machine_error"}]
+    with pytest.raises(BridgeError) as caught:
+        if mcp:
+            compute_job.tool(lease.manager, "dev", "list")
+        else:
+            lease.job("list", "dev")
+    message = str(caught.value)
+    assert caught.value.code == "machine_error" and "permissions" in message
+    if mcp:
+        assert 'compute_status(lease="dev")' in message
+    else:
+        line = message.split("Check the lease with ")[1].removesuffix(".")
+        if os.name != "nt":
+            args = cli._build_parser().parse_args(shlex.split(line)[1:])
+            assert args.compute_action == "status" and Path(args.codex_home) == lease.manager.home

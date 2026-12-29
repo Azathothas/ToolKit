@@ -78,15 +78,18 @@ def page_bytes(page):
     return data
 
 
-def refused(answer, manager, lease, mcp):
+def refused(answer, manager, lease, mcp, *, verb=None):
     if not isinstance(answer, dict):
         raise BridgeError("The machine sent an invalid job reply.", code="job_failed")
     if "error" in answer:
         message = printable(answer["error"])
         if answer.get("code") == "machine_error":
-            message += (
-                " Check permissions and free space in the lease job directory, then run dot_bridge compute job list."
-            )
+            if verb == "list":
+                message += " Check permissions and free space in the lease job directory. " + _inspection(
+                    manager, lease, verb, mcp
+                )
+            else:
+                message += " Check permissions and free space in the lease job directory, then run dot_bridge compute job list."
         hinted = ("machine_error", "invalid_name", "no_such_job", "another_run", "still_runs", "request_used")
         if answer.get("code") in hinted:
             if mcp:
@@ -162,7 +165,7 @@ def ask(manager, lease, verb, *, mcp=False, **spec):
         raise BridgeError(
             f"The machine sent an invalid job reply. {_inspection(manager, lease, verb, mcp)}", code="job_failed"
         )
-    refused(answer, manager, lease, mcp)
+    refused(answer, manager, lease, mcp, verb=verb)
     if verb == "list":
         if not isinstance(answer.get("jobs"), list):
             invalid()
