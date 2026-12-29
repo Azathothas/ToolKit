@@ -2,6 +2,7 @@
 """A pool gives named models Codex credits: only on request, only up to a number, and never instead of Dot credits."""
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -541,3 +542,35 @@ def test_machine_stream_waits_after_empty_quota_refusal(reserve, monkeypatch):
     monkeypatch.setattr(quota_cache, "codex_limit", window)
     assert completed(machine_stream(reserve, "one"))["output_text"] == "OK"
     assert len(reserve.turns) == 2
+
+
+@pytest.mark.parametrize("full", ["a", "ab"])
+def test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room(reserve, monkeypatch, full):
+    """The window of one account opens in an hour. The worker waited for it, although another account had room."""
+    from datetime import UTC, datetime
+    from test_limit_wait import clients
+    from test_provider_bridge import completed
+    from dot_bridge import quota_cache
+
+    reserve.shares.set(*CODEX, 1, None)
+    reserve.full.update("ab")
+    opens = {}
+
+    def window(*args, **kwargs):
+        account = reserve.turns[-1][0]
+        # The account that is asked first opens in an hour, and the other one, if it is full too, in two seconds.
+        opens.setdefault(account, time.time() + (2 if opens else 3600))
+        if full == "a":
+            reserve.full.intersection_update(account)
+        elif len(opens) == 2:
+            threading.Timer(1.5, reserve.full.discard, [account]).start()
+        reset = datetime.fromtimestamp(opens[account], UTC).isoformat()
+        return "usage_limit_exceeded", "limit", dict(reset_at=reset, retry_after=reset)
+
+    monkeypatch.setattr(quota_cache, "codex_limit", window)
+    monkeypatch.setattr(codex_limits, "LEAST_S", 1)
+    with clients(reserve.h) as pool:
+        reply = pool.submit(machine_stream, reserve, "one").result(12)
+    assert completed(reply)["output_text"] == "OK"
+    asked = [account for account, _ in reserve.turns]
+    assert asked[0] != asked[1] and len(asked) == (2 if full == "a" else 3) and asked[-1] == asked[1]

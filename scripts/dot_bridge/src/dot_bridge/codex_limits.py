@@ -17,6 +17,7 @@ from .errors import BridgeError
 from .fileio import atomic_write_text
 
 WORKER = "usage_limit_exceeded"
+LEAST_S = 60  # So long an account rests in any case.
 UNKNOWN_S = 900  # So long an account rests if nobody knows when its window opens.
 
 
@@ -61,7 +62,7 @@ def remember(home, reset_at=None):
         _ensure_store(path.parent)
         with FileLock(str(path) + ".lock", timeout=3):
             rows = {name: row for name, row in _read().items() if row.get("until", 0) > now}
-            rows[key] = dict(at=now, until=max(until, now + 60), named=bool(reset_at))
+            rows[key] = dict(at=now, until=max(until, now + LEAST_S), named=bool(reset_at))
             atomic_write_text(path, json.dumps(rows), private=True)
     except (OSError, Timeout):
         pass  # The account refuses the next request again, without any cost.

@@ -467,6 +467,10 @@ def _failure_status(code: str) -> int:
     return _ENVIRONMENT_FAILURE_STATUS.get(code, 502)
 
 
+def _seconds_until(stamp: str) -> float:
+    return max(0.0, dt.datetime.fromisoformat(stamp).timestamp() - time.time())
+
+
 def _status_for(exc: BaseException) -> int:
     """One HTTP status per typed error; `_send_bridge_error` and the access log both read it."""
     if getattr(exc, "code", None) in _WORKER_QUOTA_CODES:
@@ -3538,11 +3542,18 @@ def create_http_server(
             req, contexts, _ = self._limit_request
             codex = self._codex_route()
             recorded = isinstance(exc, codex_limits.RecordedLimit)
+            opens = 0
             if codex:
                 if self.headers.get("X-Dot-Bridge-Limit-Wait") != "1":
                     return
-                if not recorded and not (isinstance(exc, gateway_share.ShareLimit) and exc.kind == "codex"):
+                share = isinstance(exc, gateway_share.ShareLimit) and exc.kind == "codex"
+                if not recorded and not share and not (self._limit and exc.code == "catalog_busy"):
                     return
+                if recorded:
+                    # The refusal names the window of one account. Another one can have room now, or open earlier.
+                    seen = [found for ctx in contexts if (found := codex_limits.member_evidence(ctx.codex_home))]
+                    if all(map(codex_limits.blocked, seen)):
+                        opens = min((_seconds_until(row["retry_after"]) for row in seen), default=exc.retry_after)
                 contexts = ()
             if (
                 admitted
@@ -3586,7 +3597,7 @@ def create_http_server(
                 return
             wait = self._limit or limit_wait.Wait(contexts, config.limit_wait_seconds)
             if recorded:
-                wait.not_before = time.monotonic() + exc.retry_after
+                wait.not_before = time.monotonic() + opens
                 if wait.not_before >= wait.end:
                     return
             if not state.limit_waits.accepts(wait):
