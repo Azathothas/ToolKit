@@ -49,7 +49,11 @@ def look(manager, old, new=None):
     if new:
         for part in chunks(files):
             other.update(ask(manager, new, "digests", json.dumps(part)))
-    paths = [name for name, value in files.items() if value in ("unreadable", "special") or other.get(name) != value]
+    paths = [
+        name
+        for name, value in files.items()
+        if not value or value in ("unreadable", "special") or value.startswith("size:") or other.get(name) != value
+    ]
     return dict(
         paths=paths, more=seen["more"], complete=seen["complete"], home=seen["home"], stopped=seen.get("stopped", [])
     )

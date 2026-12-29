@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 MOST = 2000
-BIG = 256 * 10**6  # A larger file counts by its size and time. Its content is not read.
+BIG = 256 * 10**6  # A larger file is reported even when size and time match. Its content is not read.
 ARCHIVE = 2 * 10**9
 # State of the bridge, of one machine or of a cache. Everything else counts, and content decides on the other side.
 HOME = {".cache", ".dtn", ".dtn-k", ".dtn-tailbridge", ".codex/auth.json", ".codex/tmp"}

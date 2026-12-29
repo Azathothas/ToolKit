@@ -56,3 +56,17 @@ def test_report_paths_can_be_saved_and_printed():
     lines = left.short(dict(paths=names, more=0, home="/home/user"))
     assert all(line.isprintable() for line in lines)
     json.dumps(lines, ensure_ascii=False).encode("utf8")
+
+
+def test_large_file_metadata_is_not_a_content_match(monkeypatch):
+    from dot_bridge import compute_replace_left as left
+
+    files = {"/data/weights": "size:300000000:1"}
+
+    def ask(manager, worker, verb, *args):
+        if verb == "list":
+            return dict(files=files, more=0, complete=True, home="/home/user")
+        return files
+
+    monkeypatch.setattr(left, "ask", ask)
+    assert left.look(None, "old", "new")["paths"] == list(files)

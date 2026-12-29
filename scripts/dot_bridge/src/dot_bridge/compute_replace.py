@@ -705,7 +705,9 @@ def left_text(m):
         return ["Nothing outside /workspace exists only on the previous machine. Installed packages are not compared."]
     until = m.get("old_expires_at") or m.get("source_grant")
     when = "that ends now" if m.get("end_old") else f"that ends at {until}" if until else "that ends with its grant"
-    lines = [f"Only on {old}, {when} ({found['count']} files outside /workspace; packages are not compared):"]
+    lines = [
+        f"Only on {old}, {when} ({found['count']} files outside /workspace; files over 256 MB are listed without comparing contents; packages are not compared):"
+    ]
     lines += ["  " + text for text in found["paths"]]
     if found.get("stopped"):
         lines.append(
