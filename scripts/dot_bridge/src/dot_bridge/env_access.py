@@ -3325,7 +3325,7 @@ class Environments:
 
     def _check_lease(self, worker, expected, *, force=False, wait=0):
         """Probe one generation. A running orphan is never stopped by the probe."""
-        from .compute_draft import operation
+        from .compute_draft import operation, service_time
         from .compute_lifecycle import CHECK_WORK
 
         compute = "compute" in expected
@@ -3338,14 +3338,13 @@ class Environments:
             if self._leaving(worker, row):
                 self._stop(worker, row)
                 return True
-            if row.get("state") == "running" and quiet_deadline(row.get("compute") or {}) > time.time():
+            if row.get("state") == "running" and quiet_deadline(row.get("compute") or {}) > service_time():
                 return False
             if "compute" in row:
                 from .compute_draft import (
                     has_ended,
                     retire_ended,
                     retirement_proof,
-                    service_time,
                     settle_lost_create,
                     undispatched,
                 )

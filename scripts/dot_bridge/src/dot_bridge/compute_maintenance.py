@@ -378,6 +378,8 @@ class Visits:
 
     def look(self):
         """Start due visits in least recently visited order. False: no lease is left."""
+        from .compute_draft import service_time
+
         leases = self.leases()
         now, elapsed = time.time(), time.monotonic()
         for worker, refused in tuple(self.signed_out.items()):
@@ -407,7 +409,7 @@ class Visits:
                 continue
             if available <= 0 or (
                 row.get("state") == "running"
-                and compute_record.quiet_deadline(row["compute"]) > now
+                and compute_record.quiet_deadline(row["compute"]) > service_time(now)
                 and not self.manager()._stop_request(worker).exists()
             ):
                 continue

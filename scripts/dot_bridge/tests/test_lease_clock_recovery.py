@@ -195,3 +195,28 @@ def test_bad_service_timestamp_does_not_destroy_a_legacy_deadline(lease):  # noq
     row["compute"].update(service_allocated_at="unreadable")
     lease.m._store(HANDLE, row)
     assert lease.m.record(HANDLE)["create_at"] == 1800000000
+
+
+@pytest.mark.parametrize("setting", ["quiet", "keep"])
+def test_clock_step_on_wake_preserves_requested_renewal(monkeypatch, setting):
+    from types import SimpleNamespace
+    from dot_bridge import runtime_env
+
+    start = 1800000000
+    elapsed = 0
+    wall = start
+    clock = SimpleNamespace(time=lambda: wall, monotonic=lambda: 0, CLOCK_BOOTTIME=7, clock_gettime=lambda _: elapsed)
+    monkeypatch.setattr(runtime_env, "time", clock)
+    monkeypatch.setattr(runtime_env, "_SKEW", {})
+    runtime_env.note_clock_offset(0, "date_header")
+    grant = start + 5 * 3600 + 1200
+    member = dict(ttl_seconds=3600, grant=grant)
+    if setting == "quiet":
+        member["quiet_until"] = grant + 3600
+    else:
+        member["keep"] = {"until": grant + 3600, "set_at": start}
+    row = dict(state="running", create_at=start, compute=member)
+    elapsed = 5 * 3600
+    wall += elapsed + 3 * 3600
+    assert lifecycle.service_time(wall) == grant - 1200
+    assert lifecycle.timer_renewal_due(row, wall, 5400)

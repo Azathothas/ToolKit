@@ -258,7 +258,7 @@ def lifetime_text(row, grant, now):
     until = promised(row)
     if until == FOREVER:
         return "kept until you turn it off"
-    if until is not None and until > max(now, grant):
+    if until is not None and until > max(service_time(now), grant):
         return "kept until " + clock_text(until)
     current = service_time(now)
     left = max(0, int(grant - current) // 60)
@@ -287,11 +287,13 @@ def renewal_due(row, grant, now, ahead=0):
     requested = allocation_time(row) + member["ttl_seconds"]
     lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
     previous = member.get("renewal", {})
-    left = grant - service_time(now)  # The service ends the lease by its own clock.
-    if is_kept(row, now):
+    # Compare the grant and absolute promises on the same clock after a PC clock step.
+    current = service_time(now)
+    left = grant - current
+    if is_kept(row, current):
         requested = max(requested, kept_until(row))
         lead = max(lead, KEEP_LEAD_S)
-    if quiet_deadline(member) > now:
+    if quiet_deadline(member) > current:
         requested = max(requested, member["quiet_until"])
         lead = max(lead, KEEP_LEAD_S)
     lead += ahead
@@ -320,7 +322,7 @@ def expired_grant_needs_read(member, grant, now):
         return False
     if unconfirmed_grant(member, grant):
         return True
-    if quiet_deadline(member) <= now:
+    if quiet_deadline(member) <= service_time(now):
         return False
     # Quiet pauses machine visits. Even without a dispatch receipt, check the
     # service for an extension that a full journal could not record.
@@ -348,7 +350,7 @@ def renew_if_due(manager, worker, row, grant, now, ahead=0):
             if member.get("grant") == grant:
                 if unconfirmed_grant(member, grant):
                     member["renewal"]["verified_grant"] = observed
-                if quiet_deadline(member) > now:
+                if quiet_deadline(member) > service_time(now):
                     timer = member.get("timer")
                     member["timer"] = {**(timer if isinstance(timer, dict) else {}), "expired_grant_checked_at": now}
                 manager._store(worker, row)
@@ -763,7 +765,7 @@ def parse_until(value):
 def keep_request(duration=None, until=None, off=False, now=None):
     from .compute_admission import seconds
 
-    now = time.time() if now is None else now
+    now = service_time() if now is None else now
     if off:
         return {"off": True, "set_at": now}
     end = None if duration is None else now + seconds(duration)
@@ -776,7 +778,7 @@ def keep_request(duration=None, until=None, off=False, now=None):
 
 def quiet_notice(row):
     until = quiet_deadline((row or {}).get("compute") or {})
-    if until > time.time():
+    if until > service_time():
         return f"Quiet until {utc(until)}. Machine visits pause and lease renewal continues."
     return None
 
@@ -1352,7 +1354,7 @@ def projection(home, worker, row):
         now = time.time()
         out.update(lifetime(allocation_time(row), member["ttl_seconds"], member["grant"], now))
         out["lifetime"] = lifetime_text(row, deadline, now)
-        if (until := promised(row)) is not None and until > now:
+        if (until := promised(row)) is not None and until > service_time(now):
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
         if warning := expiry_warning(row, deadline, now, worker):
             out["warning"] = warning
@@ -1361,7 +1363,7 @@ def projection(home, worker, row):
         out["age_seconds"] = max(0, int(now - row["create_at"]))
         if isinstance(since := compute_machine.platform_start(row), (int, float)):
             out["platform_up_seconds"] = max(0, int(now - since))
-    if quiet_deadline(member) > now:
+    if quiet_deadline(member) > service_time(now):
         out["quiet_until"] = utc(member["quiet_until"])
         out["warning"] = " ".join(
             filter(
