@@ -465,6 +465,11 @@ Installed packages stay inside the box. Export results from /workspace before st
 def manual_prose(text):
     replacements = (
         (
+            "`none` for a local title shortcut.",
+            "`none` for local titles, replay and local Codex pool refusals before dispatch.",
+        ),
+        ("or `local` (a title shortcut)", "or `local` (for example, a title shortcut)"),
+        (
             "4. Use the workers or full MCP tool set. One call starts up to four independently named workers",
             "4. From PowerShell in the local project directory, stage the input first with "
             "`dot_bridge compute copy . dev:/workspace/project`. Use a fresh destination and check the copy succeeded. "
@@ -1643,8 +1648,11 @@ With several listeners, choose one with `--port PORT`. The new process starts wi
 The successor uses the existing listening socket and its pending connection queue.
 It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
-The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
-Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. At the deadline, the old process cuts any remaining requests.
+By default the old process gives accepted requests four hours to finish.
+Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. Zero cuts outstanding requests immediately.
+The supervisor allows another 10 seconds for cleanup before forcing the old process to exit.
+If the old gateway did not confirm draining, the replacement can already be serving.
+Run `dot_bridge gateway status` before trying another restart.
 
 It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
 A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
@@ -1667,7 +1675,11 @@ The bearer of a managed gateway has the name `managed-token`.
 Raw tokens and files with several entries work as before. Entries for a profile do too. None of these has a name.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
-For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
+Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
+For all capped models together, use `dot_bridge gateway share set --codex --max 3`.
+Start the pool with `--allow-codex-credits --codex-model MODEL`. Repeat `--codex-model` for each additional model.
+Removal or expiry closes admission for new Codex conversations. Running turns keep their places.
+
 Use 1 to 128 ASCII letters, digits, underscores, periods or hyphens for either name.
 Choose a whole number from 0 to 9223372036854775807 for `--max`.
 By default the limit lasts until you change or remove it.
@@ -1677,15 +1689,20 @@ See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
-A conversation takes a place for three minutes. The time starts when its last turn began.
-It can return within fifteen minutes. That also holds if the limit is zero by then. So `--max 0` lets open work finish.
+A client or Dot account visit counts for three minutes from its last admission.
+The same conversation can renew its visit within fifteen minutes, even after the maximum falls to zero.
+A zero account limit also suppresses Dot test turns. Codex places use separate timers.
 
-A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
-Take an open end and a maximum of zero. That time is then one minute.
-In a pool, a streaming request waits for a place on an account, as long as `--limit-wait` allows.
-The one that has waited longest goes first, also after a restart of the gateway. A request that does not stream never
-waits: it gets HTTP 429 at once, also when a place is free and others wait for it. Send it again after `Retry-After`.
-A member with a maximum of zero gets no request and no test turn before its `--until` time.
+A full client or Codex share returns HTTP 429 `gateway_share_limit` without waiting for a share.
+Check `max`, `until` and `retry_at`. Retry after `Retry-After`. An indefinite closure suggests another check in one minute.
+
+For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
+Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.
+Nonstreaming requests and indefinite closures without alternatives get an immediate share refusal.
+
+The oldest waiting conversation gets the next available place on that account across gateways in the same profile.
+Later requests cannot jump the queue. Disconnecting normally removes the request.
+After gateway loss, retry the same conversation within 10 seconds of its last queue update to retain priority.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -1948,7 +1965,7 @@ The pool lists models from its members even when the gateway home has no sign-in
 
 For new conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
-`--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member.
+`--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member separately for each credit type.
 
 It identifies seats of one workspace by user. Codex credits need a model name and a number of their own, see below.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
@@ -1965,20 +1982,31 @@ For users of one workspace, set `member_key` to `workspace_user` in the standalo
 Replace local with the exact unbound principal ID. Use a distinct signed-in home for each member.
 If some members share a workspace and others do not, set `member_key` to `user`. `--pool-profiles` chooses the key by itself.
 
-Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
-room or fallback.
+Consent shares instructions, history, tools, results and portable media.
+Pools reject caller routing overrides, projects, rooms and fallback.
 
-A model that you name can use the Codex credits of the members, up to a number of conversations over all accounts.
-Add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve` for the pool. The model stays closed at first.
-Open it with `dot_bridge gateway share set --codex --max 3`. Close it with `--max 0`. Both work at once, without a restart.
+By default a pool spends only its members' Dot credits. Managed pools keep that rule.
+For a standalone pool, add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve`.
+Repeat `--codex-model` for more models. The gateway matches the resolved model name.
+Those models spend the selected member's Codex credits. All others spend Dot credits.
+Changing models can change who pays. A refusal never switches credit types.
 
-Every other model uses Dot credits. No request changes from one kind of credits to the other.
-A conversation holds its place as long as its turn runs or waits for a command, and for one minute after its answer.
-If the gateway loses the turn, for example at a restart, the conversation has 15 minutes to come back.
-One more gets HTTP 429 `gateway_share_limit`.
-An account whose window is full rests until the reset. The next turn of its conversations goes to another member.
+Codex places start closed. Run `dot_bridge gateway share set --codex --max 3` in the gateway profile.
+All named models and accounts share that cap. Changes take effect without restarting.
+Zero, removal or expiry closes new admissions. Existing conversations can continue while holding a place.
+A turn keeps its place while running or waiting for tools and for one minute after completion.
+After failure or detection of gateway loss, the return period is fifteen minutes.
 
-A named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
+A full cap returns HTTP 429 `gateway_share_limit`, even for streams. Follow `Retry-After` (at most 60 seconds).
+A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
+The pool skips that account until reset, for at least one minute or fifteen minutes without a known reset.
+The next real request tests it. The gateway sends no Codex test turn.
+
+Local cap and recorded quota refusals before dispatch report `x-dot-bridge-billing: none`.
+The per-user file `~/.dot_bridge/accounts/codex_limit.json` stores account refusals. Its `.lock` file serializes updates.
+The pool stores separate routing records and locks under `D/pools/*/codex/`, inside the gateway profile's bridge directory.
+
+For Dot credits, a named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
 those rules break ties after the window estimate. A member with an unknown window comes before one at its
 estimated limit. The default is eight slots per member and one second of queuing.
 
@@ -1995,7 +2023,7 @@ The gateway skips members with a recorded worker block when work can move.
 A portable turn can move after a confirmed quota rejection or a proven empty model refusal before output.
 Once answer content has streamed, a quota refusal closes that stream. Retry with full history.
 
-When a limited member is due for a check, the gateway sends its own small test turn.
+When a Dot worker limit is due for a check, the gateway sends its own small test turn.
 If the check is inconclusive, a later request may establish the member's state.
 
 Honor Retry-After on 429 or 503. After pool_uncertain, retry the same request. For pool_replay_required send complete

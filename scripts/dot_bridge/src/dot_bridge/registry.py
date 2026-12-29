@@ -645,7 +645,7 @@ FILES = {
         "D/gateway-shares.sqlite3",
         "Managed gateway, remote plan and logs",
         "gateway_share",
-        "Operator limits and recent conversation activity",
+        "Operator limits, recent visits, running turns and waiting order",
     ),
     "D/gateway-run-{process}.lock": FileFamily(
         "D/gateway-run-{process}.lock",
@@ -980,7 +980,10 @@ FILES = {
     ),
     "D/dot-pools.json": FileFamily("D/dot-pools.json", "Gateway", "profiles", "Optional pool membership and consent"),
     "D/pools/*/affinity.sqlite3*": FileFamily(
-        "D/pools/*/affinity.sqlite3*", "Gateway", "affinity", "Private routing state and journals"
+        "D/pools/*/affinity.sqlite3*",
+        "Gateway",
+        "affinity",
+        "Private routing state and journals. Codex routes use the codex subdirectory.",
     ),
     "D/pools/*/*.lock": FileFamily("D/pools/*/*.lock", "Gateway", "pool", "Conversation, retry and probe locks"),
     "D/claude-profiles/{root-hash}.json": FileFamily(

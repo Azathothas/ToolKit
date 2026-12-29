@@ -28,3 +28,23 @@ def test_retirement_scan_scope():
     assert f"{LOOK_S} seconds" in guide and f"{QUICK_S} seconds" in guide
     assert "unmarked" in guide and "dependency" in guide and "`.git`" in guide
     assert "This skips\nthe unsaved-work check" not in reference.COMPUTE
+
+
+def test_pool_charge_and_refusal():
+    from dot_bridge import gateway_share
+
+    guide = command_text("serve")
+    assert "--codex-model" in guide and "gateway share remove --codex" in guide
+    assert "gateway_share_limit" in guide and f"{gateway_share.REST} seconds" in guide
+    assert "codex_limit.json" in reference.CLIENTS and "billing: none" in guide
+    assert "No caller routing overrides, Codex" not in reference.CLIENTS
+
+
+def test_share_queue_and_handoff():
+    from dot_bridge import gateway, gateway_restart, gateway_share
+
+    guide = reference.GATEWAY_RUN
+    assert f"{gateway_share.SILENT} seconds" in guide and "--limit-wait" in guide
+    assert f"{gateway.MAX_LIMIT_WAIT:g}" in guide.split("--limit-wait")[1]
+    assert f"{gateway_restart.CLOSE_SECONDS} seconds for cleanup" in guide
+    assert "did not confirm draining" in guide

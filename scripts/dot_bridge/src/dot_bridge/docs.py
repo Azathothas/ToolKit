@@ -412,6 +412,16 @@ def cli_text(spec, owner=None):
         options = list(usage_rows(cmd, shared))
         if options:
             out.append(table(["Usage", "Requirement and default", "Purpose"], options))
+        if key == "serve":
+            out.append(
+                "Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `--codex-model MODEL`. "
+                "Only those models spend the selected member's Codex credits. There is no automatic switch.\n\n"
+                "Open places across those models with `dot_bridge gateway share set --codex --max 3`. "
+                "Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new admissions. "
+                "Running turns keep their places through tool calls and for one minute after completion.\n\n"
+                "A full cap returns HTTP 429 `gateway_share_limit` even for streams. "
+                "Retry after `Retry-After` (at most 60 seconds). Local refusals before dispatch report `x-dot-bridge-billing: none`."
+            )
         if key == "compute save":
             out.append(
                 "After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. "
