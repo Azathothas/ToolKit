@@ -115,8 +115,8 @@ def _emulate(folder, stop):
         worker = row["compute"]["generation"]
         if argv == ["true"]:
             return {"exit_code": 0, "stdout": ""}
-        if len(argv) == 4:
-            return {"exit_code": 0, "stdout": json.dumps({"pids": [], "complete": True})}
+        if len(argv) == 4 or argv[4:] == ["sessions"]:
+            return {"exit_code": 0, "stdout": json.dumps({"pids": [], "complete": True, "sessions": False})}
         verb, ident, kind, mark, *args = argv[4:]
         assert mark == worker[4:] and kind == ("machine_id" if access else "workspace")
         root = disk(worker)

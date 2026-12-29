@@ -210,7 +210,7 @@ def copy(manager, item, save, *, remaining=False):
     item["copy_seconds"] = round(item.get("copy_seconds", 0) + time.monotonic() - started, 2)
 
 
-def workspace_idle(manager, item, *, sessions=False):
+def workspace_idle(manager, item, *, sessions=True):
     from . import replace_writers
 
     worker = item["handle"]
@@ -227,7 +227,8 @@ def workspace_idle(manager, item, *, sessions=False):
         found = json.loads(reply["stdout"])
         if sessions and command is first and found.get("sessions") is not False:
             raise BridgeError(
-                "Terminal work could not be ruled out. Inspect the previous machine.", code="lease_writer_active"
+                "Terminal work may still be running. Save and close active terminal programs before retrying.",
+                code="lease_writer_active",
             )
         pids = found.get("pids")
         if not isinstance(pids, list) or not all(type(pid) is int and 0 < pid < 2**31 for pid in pids):

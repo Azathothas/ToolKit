@@ -71,9 +71,28 @@ def test_a_plain_lease_is_never_asked_for_sudo(monkeypatch):
 
     def on_machine(manager, row, argv, limit):
         asked.append(argv[0])
-        return {"exit_code": 0, "stdout": '{"pids": [], "complete": false}'}
+        return {"exit_code": 0, "stdout": '{"pids": [], "complete": false, "sessions": false}'}
 
     monkeypatch.setattr(work.compute_fleet_look, "on_machine", on_machine)
     with pytest.raises(BridgeError, match="could not be inspected"):
         work.workspace_idle(None, {"handle": "old"})
     assert asked == ["/usr/bin/python3"]
+
+
+def test_terminal_buffer_blocks_replacement_without_writable_descriptor(monkeypatch):
+    import json
+    from dot_bridge import compute_replace_work as work, replace_writers
+    from dot_bridge.errors import BridgeError
+
+    monkeypatch.setattr(work, "recorded_disk", lambda *a: ({"compute": {}}, {}))
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: "pts/2 S nano notes\n")
+
+    def inspect(manager, row, argv, timeout):
+        found = dict(pids=[], complete=True)
+        if argv[-1] == "sessions":
+            found["sessions"] = replace_writers.session_work()
+        return dict(exit_code=0, stdout=json.dumps(found))
+
+    monkeypatch.setattr(work.compute_fleet_look, "on_machine", inspect)
+    with pytest.raises(BridgeError, match="Terminal work"):
+        work.workspace_idle(None, {"handle": "old"})
