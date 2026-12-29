@@ -99,6 +99,14 @@ def targets(urls):
     raise ValidationError("Choose up to four HTTPS probe URLs without credentials, queries or fragments.")
 
 
+def has_custom_endpoint(member):
+    from .compute_download import DEFAULT_URL
+
+    urls = member.get("probe_urls")
+    download = member.get("download_url")
+    return bool(urls and urls != list(DEFAULT) or download and download != DEFAULT_URL)
+
+
 def settled_after(member):
     # A newly admitted or restarted lease can still be bringing up its proxy.
     start = max(member.get("admitted_at") or 0, (member.get("restarted") or {}).get("at") or 0)

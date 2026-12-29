@@ -34,7 +34,7 @@ from .compute_errors import Outcome, printable
 from .compute_fleet_mark import USED, unmark
 from .compute_unsaved import plural
 from .errors import BridgeError, ValidationError
-from .fileio import atomic_write_text, read_shared, read_shared_bytes
+from .fileio import read_shared, read_shared_bytes
 
 MOST = 200
 OVER = 1.6  # Told by users on 27 December: of 28 machines 8 were 1.5 to 6 times slower than the best.
@@ -152,7 +152,9 @@ class Fleet:
     def save(self, **changes):
         with self._write_lock:
             self.data.update(changes)
-            atomic_write_text(self.path, json.dumps(self.data, indent=1))
+            from .sessions import _atomic_write_json
+
+            _atomic_write_json(self.path, self.data, require_private=look.network.has_custom_endpoint(self.data))
 
     def migrate_setup(self, manager, script):
         """Older lists cannot distinguish a script never started from one that ended before the PC saved."""

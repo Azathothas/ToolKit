@@ -182,11 +182,20 @@ def parse_context_window_arg(value: Any, *, field_name: str = "context_window") 
     return parse_optional_int(value, field_name=field_name)
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any], *, attempts: int = REPLACE_ATTEMPTS) -> None:
+def _atomic_write_json(
+    path: Path, payload: dict[str, Any], *, attempts: int = REPLACE_ATTEMPTS, require_private: bool = False
+) -> None:
     """Private state files: owner-only (fileio.restrict_to_owner) before they appear under their name."""
     _ensure_private_dir(path.parent)
     serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
-    if atomic_write_bytes(path, serialized.encode("utf-8"), private=True, attempts=attempts) is False:
+    if require_private:
+        try:
+            atomic_write_bytes(path, serialized.encode("utf-8"), attempts=attempts, require_private=True)
+        except PermissionError as exc:
+            raise PermissionError(
+                "The private record could not be written. Check owner-only write access to the profile and repeat the command."
+            ) from exc
+    elif atomic_write_bytes(path, serialized.encode("utf-8"), private=True, attempts=attempts) is False:
         _warn_not_private(path)
 
 

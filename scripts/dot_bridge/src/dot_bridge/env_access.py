@@ -1659,7 +1659,12 @@ class Environments:
     def _save(self, rows):
         from .sessions import _atomic_write_json
 
-        _atomic_write_json(self.path, rows)
+        from .compute_network import has_custom_endpoint
+
+        if any(isinstance(row.get("compute"), dict) and has_custom_endpoint(row["compute"]) for row in rows.values()):
+            _atomic_write_json(self.path, rows, require_private=True)
+        else:
+            _atomic_write_json(self.path, rows)
 
     def _stop_request(self, worker):
         return self.path.parent / (worker + ".stop")

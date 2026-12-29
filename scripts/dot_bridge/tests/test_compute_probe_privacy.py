@@ -78,3 +78,19 @@ def test_custom_readiness_never_returns_a_reflected_address_from_the_guest(cloud
     monkeypatch.setattr(compute_calls, "run", run)
     result = look.check(cloud.manager, key, [], urls=[url])
     assert not result["ok"] and "private-path-marker" not in json.dumps(result)
+
+
+def test_private_urls_are_never_written_when_owner_only_storage_is_unavailable(cloud, monkeypatch):  # noqa: F811
+    from dot_bridge import fileio
+
+    key = cloud.lease("sample")
+    row = cloud.manager.record(key)
+    marker = "fixture-private-path"
+    endpoint = look.network.DEFAULT[0] + marker
+    row["compute"]["probe_urls"] = [endpoint]
+    fleet = compute_fleet.Fleet.new(cloud.home, "sample", {"download_url": endpoint})
+    monkeypatch.setattr(fileio, "restrict_to_owner", lambda path: False)
+    for write, path in ((lambda: cloud.manager._store(key, row), cloud.manager.path), (fleet.save, fleet.path)):
+        with pytest.raises(PermissionError):
+            write()
+        assert not path.exists() or marker not in path.read_text()
