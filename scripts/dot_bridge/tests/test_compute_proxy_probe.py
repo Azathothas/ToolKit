@@ -64,3 +64,37 @@ def test_fleet_check_uses_the_requested_endpoints_as_well_as_the_benchmark(cloud
     report, code = cloud.up("sample", "--count", "1", "--over", "1", "--probe-url", url)
     assert endpoints == [url]
     assert code == 0 and report["given_out"] == ["sample-1"]
+
+
+def test_custom_fleet_check_uses_the_bounded_head_probe(cloud, monkeypatch):  # noqa: F811
+    import subprocess
+    import sys
+    from dot_bridge import compute_calls
+    from test_compute_fleet import GOOD
+
+    observed = []
+    url = "https://example.invalid/health"
+
+    def check(manager, handle, argv, **options):
+        # Exercise selection of the HTTP client without opening a socket.
+        prefix = """
+import urllib.request, subprocess
+from types import SimpleNamespace
+def curl(argv, **kwargs):
+    assert "--head" in argv and "--location" not in argv
+    return SimpleNamespace(stdout=b"204 200", returncode=0)
+subprocess.run = curl
+class OtherClient:
+    status = 418
+urllib.request.urlopen = lambda *a, **k: OtherClient()
+"""
+        source = (
+            prefix + argv[3].split('out={"missing"')[0] + '\nprint(json.dumps(web(next(iter(asked["web"].values())))))'
+        )
+        status = json.loads(subprocess.check_output([sys.executable, "-IB", "-c", source, argv[4]]))
+        observed.append(status)
+        return {"exit_code": 0, "stdout": json.dumps({**GOOD, "web": {"probe_1": status}})}, 0
+
+    monkeypatch.setattr(compute_calls, "run", check)
+    report, code = cloud.up("sample", "--count", "1", "--over", "1", "--probe-url", url)
+    assert code == 0 and observed == [204]

@@ -94,6 +94,9 @@ def text(path):
     try: return open(path).read().strip()
     except OSError: return None
 def web(url):
+    if asked.get("probe"):
+        code, _ = probe_one(url)
+        return int(code) if code.isdigit() else code
     for pause in (2,None):
         try: return urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"curl/8.5.0"}),timeout=20).status
         except urllib.error.HTTPError as exc: return exc.code
@@ -470,7 +473,14 @@ def check(manager, lease, tools, *, urls=None):
         if why := lost_disk(row):
             return {"name": lease, "handle": worker, "ok": False, "login": False, "same_disk": False, "faults": [why]}
         endpoints = WEB if urls is None else {f"probe_{i}": url for i, url in enumerate(network.targets(urls), 1)}
-        argv = ["python3", "-IB", "-c", CHECK, json.dumps({"tools": tools, "web": endpoints})]
+        program = CHECK if urls is None else network.PROBE + CHECK
+        argv = [
+            "python3",
+            "-IB",
+            "-c",
+            program,
+            json.dumps({"tools": tools, "web": endpoints, "probe": urls is not None}),
+        ]
         reply, _ = run(manager, worker, argv, timeout_ms=CHECK_MS)
     except (BridgeError, OSError) as exc:
         return {"name": lease, "ok": False, "login": False, "faults": [f"no login: {failure(exc)['detail']}"]}
