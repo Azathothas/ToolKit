@@ -635,6 +635,59 @@ def test_a_paid_machine_is_free_when_its_source_is_lost(tmp_path, monkeypatch, l
     assert json.loads(plan.path.read_text())["finished"]  # Nothing holds back the next replacement.
 
 
+@linux
+@pytest.mark.parametrize("kind", ["folder", "file"])
+def test_an_earlier_copy_waits_until_the_newer_one_is_here(tmp_path, monkeypatch, kind):
+    """The source can end in the minutes between. With one folder in /workspace that was all the work there is."""
+    home, root = tmp_path / "home", tmp_path / "workspace"
+    folder = home / ".cache/dot-bridge" / ("replace-" + "a" * 24)
+    folder.mkdir(parents=True)
+    root.mkdir()
+    (tmp_path / "mark").write_text("d")
+
+    def make(text):
+        if kind == "folder":
+            (root / "app").mkdir()
+        (root / "app/file" if kind == "folder" else root / "app").write_text(text)
+
+    import pwd
+
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(home)))
+    paths = {"/workspace": root, "/etc/machine-id": tmp_path / "mark"}
+    monkeypatch.setattr(files, "Path", lambda path: paths.get(path) or Path(path))
+    monkeypatch.setattr(files, "in_use", lambda path: False)
+    run = lambda verb, *args: files.main(verb, "a" * 24, "machine_id", "d", "app", *args)  # noqa: E731
+    for text in ("first", "second"):
+        make(text)
+        assert run("aside", "own") and not (root / "app").exists()
+        waiting = files.older(folder, "app")
+        assert (waiting / "file" if kind == "folder" else waiting).read_text() == text
+        assert len(list(folder.iterdir())) == 1
+    assert run("forget") and not list(folder.iterdir())
+
+
+def test_a_source_that_ends_during_the_new_copy_leaves_the_earlier_one(monkeypatch):
+    new, sent = {"app": "a" * 64}, []
+    monkeypatch.setattr(work, "require_movable", lambda *a: None)
+    monkeypatch.setattr(work, "inventory", lambda m, i, w, names=(): {"app": "b" * 64} if w == "old" else dict(new))
+
+    def away(m, item, names, own=False, delete=False):
+        item["away"] = list(names) or item.get("away", [])
+        return list(names)
+
+    def remote(manager, item, worker, verb, *args):
+        sent.append(verb)
+        raise BridgeError("The machine is gone.", code="replacement_unverified")
+
+    monkeypatch.setattr(work, "set_aside", away)
+    monkeypatch.setattr(work, "remote", remote)
+    item = dict(id="op", handle="old", alias="dev", winner="slot", candidates={"slot": {"handle": "new"}})
+    item["copied"] = dict(new)
+    with pytest.raises(BridgeError):
+        work.copy(None, item, lambda: None)
+    assert sent == ["pack"] and item["away"] == ["app"] and "replace-op" in work.also_there(item)
+
+
 def test_a_source_that_lost_its_files_empties_nothing(monkeypatch):
     """The machine answers and its workspace is empty. The paid machine can have the only copy then."""
     monkeypatch.setattr(work, "require_movable", lambda *a: None)

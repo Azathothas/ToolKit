@@ -427,8 +427,8 @@ def leave_the_new_one(manager, item):
     item["candidates"][name]["kept"] = True
     text = (
         f"The machine to replace ended or lost its disk before its name moved. {name} is kept as an ordinary lease and "
-        f"still costs. It has what was copied until then: dot_bridge compute ssh {name}. End it with dot_bridge compute "
-        f"down {name}."
+        f"still costs. It has what was copied until then: dot_bridge compute ssh {name}.{work.also_there(item)} End it "
+        f"with dot_bridge compute down {name}."
     )
     item.update(outcome="source_gone", detail=text, stage="complete")
 

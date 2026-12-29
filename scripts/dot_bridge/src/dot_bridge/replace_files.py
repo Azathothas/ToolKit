@@ -279,6 +279,18 @@ def in_use(path, proc=Path("/proc")):
     return False
 
 
+def older(folder, name):
+    """Where the earlier copy of an entry waits until the newer one has arrived."""
+    return folder / ("older-" + hashlib.sha256(os.fsencode(name)).hexdigest()[:24])
+
+
+def forget(path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def aside(path, folder):
     """Rename what the setup of a new machine made, so that the entry of the source can take its place."""
     if in_use(path):
@@ -460,20 +472,25 @@ def main(verb, ident, disk_kind, disk, *args):
         if len(paths) != 1 or paths[0].is_symlink() or not paths[0].is_file():
             raise ValueError("Cannot identify the original setup script.")
         return str(paths[0])
-    if verb == "aside":  # With sudo on a guest: a setup can make folders as root, and only root moves those.
+    if verb in ("aside", "forget"):
+        # With sudo on a guest: a setup can make folders as root, and only root moves those.
         import pwd
 
         home = Path(pwd.getpwuid(int(os.environ.get("SUDO_UID", os.getuid()))).pw_dir)
         folder = home / ".cache" / "dot-bridge" / ("replace-" + ident)  # The step before made it, as the login user.
         if Path(args[0]).name != args[0] or args[0] in ("", ".", "..", *OWN) or not folder.is_dir():
             raise ValueError("Invalid workspace entry.")
-        if not aside(root / args[0], folder):
+        waiting = older(folder, args[0])
+        if verb == "forget":
+            forget(waiting)
+            return True
+        if args[1:] != ("own",):
+            return aside(root / args[0], folder)
+        # An earlier copy of the replacement itself. The source can end before the newer one is here, so it waits.
+        if in_use(root / args[0]):
             return False
-        if args[1:] == ("own",):  # An earlier copy of the replacement itself. It is made again from the source.
-            newest = max(folder.glob("setup-*"), key=lambda p: int(p.name.rpartition("-")[2]))
-            shutil.rmtree(
-                newest, ignore_errors=True
-            ) if newest.is_dir() and not newest.is_symlink() else newest.unlink()
+        forget(waiting)  # Of a try before that. The entry itself is newer.
+        os.rename(root / args[0], waiting)
         return True
     name, expected = args
     if Path(name).name != name or name in ("", ".", "..") or not re.fullmatch("[a-f0-9]{64}", expected):

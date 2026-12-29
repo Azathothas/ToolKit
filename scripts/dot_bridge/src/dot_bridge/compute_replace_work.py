@@ -96,7 +96,7 @@ def remote(manager, item, handle, verb, *args):
     ((kind, mark),) = expected.items()
     script = Path(replace_files.__file__).read_text(encoding="utf-8")
     argv = ["python3", "-IB", "-c", script, verb, item["id"], kind, mark, *args]
-    if verb == "aside" and "guest_options" in row["compute"]:
+    if verb in ("aside", "forget") and "guest_options" in row["compute"]:
         argv = ["sudo", "-n", "--", *argv]
     reply = compute_fleet_look.on_machine(manager, row, argv, 300)
     if reply.get("exit_code") == replace_files.NESTED_MOUNT:
@@ -273,8 +273,8 @@ def set_aside(manager, item, names, *, own=False, delete=False):
 
     Nobody can log in to that machine while the replacement is open, so no user made them. The source ran the same setup
     and brings the entry with the work in it. What a program uses is never moved. `own`: the names are earlier copies of
-    this replacement, compared and unchanged since. `delete`: the source was just seen with something newer. Everything
-    else is only moved to the private folder of the replacement there."""
+    this replacement, compared and unchanged since. `delete`: the source was just seen with something newer, and the
+    entry goes when that has arrived. Everything else is only moved to the private folder of the replacement there."""
     from .compute_fleet_end import holdings
 
     new = candidate(item)
@@ -289,9 +289,25 @@ def set_aside(manager, item, names, *, own=False, delete=False):
         with suppress(BridgeError):  # Some file systems refuse the rename. Then it is the conflict that it was.
             if remote(manager, item, new, "aside", name, *(["own"] if delete else [])) is True:
                 done.append(name)
-    if not own:
+    if own:
+        item["away"] = sorted({*item.get("away", ()), *done})
+    else:
         item.setdefault("set_aside", []).extend(done)
     return done
+
+
+def forget_older(manager, item, names):
+    """The newer entries have arrived and were compared, so the earlier copies of them are not needed any more."""
+    for name in names:
+        with suppress(BridgeError):  # It takes only room.
+            remote(manager, item, candidate(item), "forget", name)
+        item["away"].remove(name)
+
+
+def also_there(item):
+    if not item.get("away"):
+        return ""
+    return f" Entries that were taken out of its /workspace lie there in ~/.cache/dot-bridge/replace-{item['id']}."
 
 
 def copy(manager, item, save, *, remaining=False):
@@ -406,6 +422,8 @@ def copy(manager, item, save, *, remaining=False):
             item.pop("transferring")
         item.setdefault("copied", {})[name] = value
         save()
+        forget_older(manager, item, [n for n in item.get("away", ()) if n == name])
+    forget_older(manager, item, [n for n in item.get("away", ()) if n in current])  # Of a try that broke off.
     item["copy_seconds"] = round(item.get("copy_seconds", 0) + time.monotonic() - started, 2)
 
 
