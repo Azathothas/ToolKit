@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: 0BSD
 """What a new user of Windows meets in the first minutes, found by a walk by hand in three shells."""
 
+import ast
 import os
+import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -76,3 +79,15 @@ def test_the_sign_in_step_does_not_ask_the_store_for_packages(tmp_path, monkeypa
     monkeypatch.delitem(runtime_env._VERSION_CACHE, "appx")
     monkeypatch.setenv("PATH", str(tmp_path))
     assert "post-install" in sign_in_step(tmp_path).command
+
+
+def test_no_message_has_typographic_signs():
+    """Windows PowerShell 5.1 reads a pipe with the code page of the console, and shows three wrong signs for each."""
+    found = []
+    for path in sorted(Path(runtime_env.__file__).parent.glob("*.py")):
+        if path.name in ("reference.py", "docs.py", "doc_audit.py", "doc_examples.py"):
+            continue  # They make the README.
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                found += [f"{path.name}:{node.lineno}" for _ in re.findall("[\u2013-\u201d]", node.value)]
+    assert not [place for place in found if not place.startswith("registry.py")], found

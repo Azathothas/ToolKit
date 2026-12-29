@@ -548,7 +548,8 @@ def _shell_path(path: Path) -> str:
 
 
 def _login_script(home, codex) -> str:
-    return f"Set-Item Env:CODEX_HOME {_ps_quoted(home)}; & {_ps_quoted(codex)} login"
+    program = codex if codex == "codex" else f"& {_ps_quoted(codex)}"
+    return f"Set-Item Env:CODEX_HOME {_ps_quoted(home)}; {program} login"
 
 
 def windows_login(home, codex) -> str:

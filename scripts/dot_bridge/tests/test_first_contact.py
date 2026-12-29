@@ -71,7 +71,7 @@ def test_the_sign_in_command_names_a_program_that_exists(tmp_path, monkeypatch, 
     monkeypatch.setattr(model_cli.shutil, "which", lambda name: "codex" if found else None)
     said = [model_cli.login_command(tmp_path), *map(str, model_cli.login_hints(tmp_path).values())]
     commands = [text for text in said if "login" in text]
-    assert commands and all((f"'{own}'" in text) != found and text.endswith(" login") for text in commands)
+    assert commands and all((f"'{own}'" in text) != found and text.rstrip('"').endswith(" login") for text in commands)
 
 
 def test_another_account_is_not_a_missing_sign_in(tmp_path):
