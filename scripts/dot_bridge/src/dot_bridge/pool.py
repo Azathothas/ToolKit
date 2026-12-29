@@ -1025,7 +1025,8 @@ class DotPool:
                         if owner and owner not in skipped:
                             leave_open_call()
                         raise BridgeError(
-                            "No eligible pool member accepts the model with the requested settings.",
+                            "No eligible pool member accepts the model with the requested settings. "
+                            "Choose another model offered by the pool.",
                             code="model_unavailable",
                         )
                     candidates = ready

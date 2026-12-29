@@ -1810,3 +1810,16 @@ def test_idle_conversation_moves_when_its_owner_loses_its_sign_in(h):
     assert client.work() == "finished after 1"
     assert h.where() == ["a", "b"]
     assert client.ran == ["task-1-1 step 0", "task-1-2 step 0"]
+
+
+def test_no_member_accepts_the_model_names_the_next_step(h):
+    from dot_bridge import model_health
+
+    client = Client(h).say()
+    for member in h.members:
+        home = member.profile.codex_home
+        model_health.observe(home, dot_limits.scope(home), client.body["model"], accepted=False)
+    assert client.post() is None
+    assert client.failures[-1][:2] == (400, "model_unavailable")
+    assert not h.asb.added
+    assert "choose another model" in client.message.lower()
