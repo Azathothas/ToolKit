@@ -5481,7 +5481,7 @@ def create_http_server(
             receipt = req.receipt
             send = receipt.send if receipt else _send_direct
             outputs = self._start_outputs(ex, req, hdrs, send, show_reasoning=enc.thinking)
-            enc.message["model"] = req.model
+            enc.message["model"] = ex.model_evidence()[0] or req.model
             try:
                 for event in enc.events(outputs):
                     if event["type"] == "error":
@@ -5522,6 +5522,7 @@ def create_http_server(
                             receipt.events.append((event["type"], encoded))
                     if event["type"] == "message_stop":
                         if not req.stream:
+                            enc.message["model"] = ex.model_evidence()[0] or req.model
                             hdrs["x-dot-bridge-usage"] = "reported" if enc.usage else "estimated"
                         self._output_items = enc.output_items
                         if receipt and self._output_items is not None:

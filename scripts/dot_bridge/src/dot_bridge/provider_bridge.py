@@ -2191,9 +2191,12 @@ class Exchange:
             return self.req.model, "accepted"
         return None, "unconfirmed"
 
+    def model_evidence(self) -> tuple[str | None, str]:
+        return self._final_model or self._model_evidence()
+
     def log_fields(self) -> dict[str, Any]:
         effort, evidence = self._final_effort or self._effort()
-        model, model_evidence = self._final_model or self._model_evidence()
+        model, model_evidence = self.model_evidence()
         return {
             "requested_model": self.req.model,
             "effective_model": model,

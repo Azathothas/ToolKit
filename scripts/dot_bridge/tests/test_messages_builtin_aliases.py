@@ -183,3 +183,21 @@ def test_existing_preset_keeps_exact_family_override(gateway):
     assert reply.status_code == 400 and not gateway.asb.added
     exact = gateway.post(COUNT, dict(BODY, model="claude-haiku"), VERSION)
     assert exact.headers["x-dot-bridge-model-alias"].endswith("->" + CATALOG[0]["slug"])
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_messages_names_upstream_reroute(gateway, stream):
+    from provider_harness import sse_events
+    from test_model_return import service
+
+    target = CATALOG[1]["slug"]
+    service(gateway.asb, target)
+    response = gateway.post(MESSAGES, dict(BODY, model="claude-sonnet-4", stream=stream), VERSION)
+    assert response.status_code == 200
+    assert gateway.asb.added[-1]["model"] != target
+    message = (
+        next(e["message"] for e in sse_events(response.text) if e["type"] == "message_start")
+        if stream
+        else response.json()
+    )
+    assert message["model"] == target
