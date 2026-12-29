@@ -135,6 +135,7 @@ MAX_EMITTED_TEXTS = 256
 MAX_EMITTED_CALLS = 512
 MAX_ANSWER_PROOFS = 2 * MAX_EMITTED_CALLS
 BINDING_LOCK_TIMEOUT_S = 30.0
+ORPHAN_GRACE_S = 5.0
 RECORD_WAIT_S = 2.0  # A cleaner in another gateway holds a record while it archives the worker.
 HAND_OVER_WAIT_S = 3.0
 # How long a used worker may list no turn before the conversation goes on with a new one.
@@ -1390,6 +1391,54 @@ PROVISIONING_NOTE = "Starting the managed cloud container (its first turn can ta
 # --- bindings ---
 
 
+class _BindingLock:
+    """A transferable mutex. The claim and its retirement evidence change together."""
+
+    def __init__(self):
+        self._changed = threading.Condition()
+        self._claim = None
+
+    def locked(self):
+        with self._changed:
+            return self._claim is not None
+
+    def acquire(self, blocking=True, timeout=None):
+        with self._changed:
+            if not self._changed.wait_for(lambda: self._claim is None, timeout if blocking else 0):
+                return False
+            self._claim = (threading.current_thread(), time.monotonic(), False)
+            return True
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *_):
+        self.release()
+
+    def release(self):
+        with self._changed:
+            if self._claim is None:
+                raise RuntimeError("release unlocked binding")
+            self._changed.notify_all()
+            self._claim = None
+
+    def finishing(self):
+        with self._changed:
+            self._claim = (threading.current_thread(), time.monotonic(), True)
+
+    def recover(self, reader_alive):
+        with self._changed:
+            if self._claim is None:
+                return False
+            holder, since, finishing = self._claim
+            if (not finishing and holder.is_alive()) or time.monotonic() - since < ORPHAN_GRACE_S or reader_alive():
+                return False
+            self._changed.notify_all()
+            self._claim = None
+            return True
+
+
 @dataclass
 class Binding:
     key: str
@@ -1452,7 +1501,7 @@ class Binding:
     # (worker thread, generation, requested effort, server confirmation), in-process only.
     effort_confirmation: tuple[str, int, str | None, str] | None = None
     calls: dict[str, str] = field(default_factory=dict)
-    lock: threading.Lock = field(default_factory=threading.Lock)
+    lock: _BindingLock = field(default_factory=_BindingLock)
     owner: Exchange | None = field(default=None, repr=False)
     owner_guard: threading.RLock = field(default_factory=threading.RLock, repr=False)
     fenced: bool = False
@@ -2616,6 +2665,7 @@ class Exchange:
                         self.state.pool.hand_over([self.binding.worker_key or self.binding.key])
             finally:
                 with self.binding.owner_guard:
+                    self.binding.lock.finishing()
                     self.binding.owner = None
                     self.binding.lock.release()
 
@@ -2766,6 +2816,9 @@ class WorkerBridge:
     def _sweep(self, st: _ProfileState) -> Iterator[int]:
         now = self.clock()
         st.last_sweep = now
+        for binding in st.store.known():
+            if binding.lock.locked():
+                self._recover_ownerless(st, binding)
         for binding in sorted(st.store.idle(now), key=lambda b: b.updated_at):
             if self._janitor_stop.is_set():
                 return
@@ -2889,6 +2942,18 @@ class WorkerBridge:
         key = "gw1:one:" + secrets.token_hex(16)
         return st.store.create(key, "one_shot", scope), "one_shot"
 
+    @staticmethod
+    def _recover_ownerless(st, binding):
+        def reader_alive():
+            if binding.live_handle() is not None:
+                return True
+            session = st.pool.get(binding.worker_key or binding.key)
+            return session is not None and session.busy
+
+        with binding.owner_guard:
+            if binding.owner is None and binding.lock.recover(reader_alive):
+                log.warning("Recovered ownerless binding after interrupted cleanup.")
+
     def _lock_binding(self, st, binding, *, whole_history=False):
         """Fence a disconnected HTTP owner without releasing another thread's mutex."""
         locked = None
@@ -2908,9 +2973,13 @@ class WorkerBridge:
                 ):
                     locked = st.store.replace_orphan(binding, owner, prior)
             if locked is None:
-                locked = binding if binding.lock.acquire(timeout=BINDING_LOCK_TIMEOUT_S) else None
-                if locked is None:
-                    raise BridgeError("Another request on this conversation is still running.", code="busy")
+                deadline = time.monotonic() + BINDING_LOCK_TIMEOUT_S
+                while locked is None:
+                    self._recover_ownerless(st, binding)
+                    left = max(0, deadline - time.monotonic())
+                    locked = binding if binding.lock.acquire(timeout=min(left, ORPHAN_GRACE_S)) else None
+                    if locked is None and time.monotonic() >= deadline:
+                        raise BridgeError("Another request on this conversation is still running.", code="busy")
             binding = locked
             if binding.fenced:
                 raise BridgeError("Conversation owner changed. Retry the request.", code="upstream_unavailable")
@@ -3036,6 +3105,8 @@ class WorkerBridge:
             raise error
         evicted = binding is None
         binding = binding or st.store.create(key, "header", scope)
+        if binding.lock.locked():
+            self._recover_ownerless(st, binding)
         if not binding.lock.acquire(timeout=min(replay.PRIOR_WAIT_S, max(0, deadline - time.monotonic()))):
             raise receipt.prior_error("still owns the conversation")
         try:
