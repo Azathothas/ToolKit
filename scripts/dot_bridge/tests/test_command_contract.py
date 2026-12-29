@@ -328,8 +328,9 @@ def test_interrupted_setup_keeps_the_ready_report(run, monkeypatch, tmp_path):
     file.write_text("sleep 300")
     report, code = run("compute", "up", "--resume", HANDLE, "--plain", "--no-autostart", "--setup", str(file))
     assert code == 130 and report["handle"] == HANDLE
-    assert report["setup"]["reason"] == "interrupted" and report["setup"]["next_argv"][-2:] == [HANDLE, "setup"]
-    assert report["setup"]["next_argv"] == [*admission.prefix(m), "job", "wait", HANDLE, "setup"]
+    assert report["setup"]["reason"] == "interrupted"
+    # Nobody can wait for a job that did not start yet. This one waits for the run or starts it.
+    assert report["setup"]["next_argv"] == [*admission.prefix(m), "up", "--resume", HANDLE, "--setup", str(file)]
 
 
 def test_setup_busy_is_a_structured_result_on_resume(run, monkeypatch, tmp_path):

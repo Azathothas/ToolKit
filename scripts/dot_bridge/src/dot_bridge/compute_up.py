@@ -35,8 +35,7 @@ def start(manager, args, script):
             done = {
                 "state": "unknown",
                 "reason": "interrupted",
-                "detail": "Setup was interrupted on this PC. Check the job on the machine.",
-                "next_argv": [*prefix(manager), "job", "wait", report["handle"], "setup"],
+                "detail": "Setup was interrupted on this PC before its result was recorded.",
             }
             code = 130
         except BridgeError as exc:  # The machine is there. Its report must not get lost.
@@ -51,13 +50,10 @@ def start(manager, args, script):
             show(b"", 0)
         if repeat and done.get("exit_code") != 0:
             words = ["up", "--resume", report["handle"], "--setup", str(args.setup_file.resolve())]
-            retry, line = [*prefix(manager), *words], compute_job._compute_command(manager, *words)
+            line = compute_job._compute_command(manager, *words)
+            done = {**done, "next_argv": [*prefix(manager), *words]}
             if done.get("reason") == "start_unconfirmed":
-                done = {
-                    **done,
-                    "next_argv": retry,
-                    "detail": f"Start was unconfirmed. Recover this setup with {line}.",
-                }
+                done["detail"] = f"Start was unconfirmed. Recover this setup with {line}."
             action = (
                 "run setup again" if "exit_code" in done or done["state"] == "not_started" else "recover this setup"
             )

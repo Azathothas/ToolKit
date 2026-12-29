@@ -502,3 +502,46 @@ def test_manual_recovery_shares_the_id_of_a_delayed_start(cloud, machine, setup_
         assert exc.code == "request_used"
     machine.ended("setup")
     assert (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+@pytest.mark.parametrize("cut", ["before_id", "after_send", "exit_failure"])
+def test_printed_setup_retry_recovers_on_the_selected_profile(
+    cloud, machine, setup_transport, tmp_path, monkeypatch, cut
+):
+    from dot_bridge import cli, compute_admission, compute_up
+    import shlex
+
+    handle = cloud.lease("box")
+    monkeypatch.chdir(tmp_path)
+    script = tmp_path / "setup file.sh"
+    data = b"echo run >> count"
+    if cut == "exit_failure":
+        data = b"if test ! -e tried; then touch tried; exit 7; fi\n" + data
+    script.write_bytes(data)
+    monkeypatch.setattr(compute_admission, "launch", lambda *a: ({"state": "ready", "handle": handle}, 0))
+    monkeypatch.setattr(compute_admission, "prefix", lambda m: ["dot_bridge", "--codex-home", str(m.home), "compute"])
+    parser = cli._build_parser()
+    args = parser.parse_args(["compute", "up", "--resume", handle, "--setup", script.name, "--json"])
+    messages = []
+    args.progress = messages.append
+    with monkeypatch.context() as patch:
+        if cut == "before_id":
+
+            def interrupt(*a):
+                raise KeyboardInterrupt
+
+            patch.setattr(compute_job, "setup", interrupt)
+        setup_transport.lose_ack = cut == "after_send"
+        report, code = compute_up.start(cloud.manager, args, data)
+    assert code
+    retry = report["setup"]["next_argv"]
+    parsed = parser.parse_args(retry[1:])
+    assert parsed.codex_home and Path(parsed.codex_home) == cloud.home
+    assert parsed.resume == handle and parsed.setup_file == script
+    assert any(shlex.join(retry) in message for message in messages)
+    monkeypatch.chdir(machine.home)
+    parsed.progress = messages.append
+    report, code = compute_up.start(cloud.manager, parsed, compute_job.setup_script(parsed.setup_file))
+    assert code == 0 and report["setup"]["exit_code"] == 0
+    assert (machine.home / "count").read_text() == "run\n"
