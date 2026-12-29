@@ -374,3 +374,17 @@ def test_withdraw_after_expiry_requires_matching_receipt(monkeypatch):
         end.withdraw(manager, item)
     manager.released_status = lambda h: dict(status="released", replacement_retire=item["id"])
     end.withdraw(manager, item)
+
+
+def test_wall_clock_jump_cannot_retire_previous_disk(previous, monkeypatch):
+    s = previous()
+    m = s.manager
+    row = m.record(HANDLE)
+    row["compute"]["checkpoint_required"] = True
+    m._store(HANDLE, row)
+    monkeypatch.setattr(time, "time", lambda: s.grant + 5)
+    assert not life.reap_running(m, HANDLE, dry_run=False)
+    assert m.record(HANDLE)["state"] == "running"
+    runtime_env.note_clock_offset(0, "date_header")
+    assert life.reap_running(m, HANDLE, dry_run=False)
+    assert m.record(HANDLE)["state"] == "cleanup_pending"

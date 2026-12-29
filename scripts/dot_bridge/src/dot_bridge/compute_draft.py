@@ -437,6 +437,16 @@ def retire_ended(manager, worker, row):
     publish(manager.home, "lease.ended", alias_of(row["compute"]) or worker)
 
 
+def confirmed_expiry(row, grant, now=None):
+    """A wall-clock change must not authorize discarding a retained disk."""
+    if row["compute"].get("replacement_old") or row["compute"].get("replacement_access"):
+        from .runtime_env import recent_service_time
+
+        observed = recent_service_time(300)
+        return observed is not None and observed >= grant
+    return service_time(now) >= grant
+
+
 def grant_over(manager, row):
     """For a machine whose stored end has passed. That end can be old, because another PC can have extended the lease.
     Only the service ends it: it names an end that has passed, or it says that it knows no such machine. No answer, a
@@ -451,7 +461,7 @@ def grant_over(manager, row):
         return absent(exc)
     except (*FAILURES, httpx.HTTPError):
         return False
-    return service_time() >= grant
+    return confirmed_expiry(row, grant)
 
 
 def environment_status(manager, row, env, *, running):

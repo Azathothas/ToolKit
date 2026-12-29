@@ -3361,6 +3361,7 @@ class Environments:
                     has_ended,
                     retire_ended,
                     retirement_proof,
+                    confirmed_expiry,
                     settle_lost_create,
                     undispatched,
                 )
@@ -3418,7 +3419,7 @@ class Environments:
                         record_failure(self, worker, row, exc)
                         raise
                     AdmissionEvidence.partial(member, grant).apply(self, worker, row, renew_grant=True)
-                    if service_time() >= grant:
+                    if confirmed_expiry(row, grant):
                         retire_ended(self, worker, row)
                         self._stop(worker, row)
                         return True

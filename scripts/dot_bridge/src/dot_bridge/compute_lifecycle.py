@@ -17,6 +17,7 @@ from filelock import Timeout
 from . import compute_machine, compute_switch
 from .compute_draft import (
     check_row,
+    confirmed_expiry,
     create_unconfirmed,
     field,
     grant_ended,
@@ -1193,6 +1194,9 @@ def maintain(manager, worker, row, *, now=None):
             AdmissionEvidence.partial(member, deadline).apply(manager, worker, row, renew_grant=True)
         now = time.time() if clock_override is None else clock_override
     if service_time(now) >= deadline:
+        if not confirmed_expiry(row, deadline, now):
+            busy_tick(manager, worker, row)
+            return False
         retire_ended(manager, worker, row)
         manager._stop(worker, row)
         return True
@@ -1353,7 +1357,7 @@ def reap_running(manager, worker, *, dry_run):
         if "admission" in row["compute"]:
             shorten_grant(manager, worker, row, deadline)  # The stored end can be older than this answer.
         local(manager, worker, row)
-        if service_time() < deadline:
+        if not confirmed_expiry(row, deadline):
             return False
         if not dry_run:
             retire_ended(manager, worker, row)
