@@ -1420,3 +1420,34 @@ def test_unknown_usage_is_not_a_measured_zero():
     zeros = dict(input_tokens=0, output_tokens=0, total_tokens=0)
     assert gateway_token_counts(zeros) == zeros
     assert gateway_token_counts(dict(zeros, usage_unknown=True)) == {}
+
+
+def test_hedged_stream_keeps_usage_before_first_text(tmp_path, monkeypatch):
+    from provider_harness import Harness, TOKEN, sse_events
+    from test_worker_plane import done, notif
+    from dot_bridge import hedge
+    from dot_bridge.http_server import load_token_file
+
+    token = tmp_path / "batch.token"
+    token.write_text(TOKEN)
+    h = Harness(tmp_path, principals=load_token_file(token), hedge_first_output=1)
+    monkeypatch.setattr(hedge, "degraded", lambda *_: True)
+    h.asb.script = lambda t, u, _: [
+        notif(
+            "threadTokenUsageUpdated", threadId=t, turnId=u, tokenUsage={"last": {"inputTokens": 12, "outputTokens": 1}}
+        ),
+        notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="done"),
+        done(t, u),
+    ]
+    try:
+        reply = h.post("/v1/responses", dict(model="gpt-6.3-astra", input="work", stream=True), {"thread-id": "work"})
+        assert reply.status_code == 200, reply.text
+        events = sse_events(reply.text)
+        assert events[-1]["type"] == "response.completed"
+        assert any(
+            event["type"] == "response.in_progress" and (event["response"].get("usage") or {}).get("total_tokens") == 13
+            for event in events
+        )
+        assert h.log(1)[0]["total_tokens"] == 13
+    finally:
+        h.stop()

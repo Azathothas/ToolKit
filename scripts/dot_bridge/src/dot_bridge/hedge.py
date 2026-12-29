@@ -227,6 +227,7 @@ class _Branch:
     attempt_id: str
     first_ms: int | None = None
     error: BridgeError | None = None
+    pending_usage: Out | None = None
     # A single-event handoff prevents read-ahead while the writer is stalled.
     output: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=1))
     stop: threading.Event = field(default_factory=threading.Event)
@@ -395,6 +396,10 @@ class _Race:
                 if branch.stop.is_set():
                     return
                 if first:
+                    if event.kind == "usage":
+                        # Usage is cumulative. Publish the latest sample only if this branch wins.
+                        branch.pending_usage = event
+                        continue
                     if event.kind in ("keepalive", "progress"):
                         continue
                     if event.kind in ("text", "reasoning", "summary") and not event.text:
@@ -730,6 +735,10 @@ class _Race:
         while True:
             try:
                 self._check()
+                if branch.pending_usage is not None:
+                    usage, branch.pending_usage = branch.pending_usage, None
+                    yield usage
+                    continue
                 event = branch.output.get(timeout=max(0, min(_POLL, self.deadline - time.monotonic())))
                 if event.kind == "end":
                     # A cancelled admission or reader can still have a service decision in flight.
