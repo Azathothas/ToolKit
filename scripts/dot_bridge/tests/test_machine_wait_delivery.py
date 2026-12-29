@@ -106,3 +106,22 @@ def test_reader_with_stale_list_after_other_reader_prints(tmp_path, monkeypatch,
         text, _, code, acknowledge, _ = crew.execute(argv, lambda: "")
         assert json.loads(text)["ended"] and code == 0  # A later explicit query still works.
         acknowledge()
+
+
+def test_named_wait_for_replacement_preserves_old_workers_unread_end(tmp_path, monkeypatch):
+    old, new = "1" * 32, "2" * 32
+    note = dict(id=old, turn="3" * 32, disk="old")
+    worker = dict(id=new, name="child", turns=[dict(id="4" * 32, state="finished", terminal="completed", exit_code=0)])
+    (tmp_path / "crew.json").write_text(json.dumps({"m/child": note}))
+    monkeypatch.setattr(crew, "me", lambda: ("lead", tmp_path))
+    monkeypatch.setattr(crew.agent, "group", lambda: ("lead", ["m"]))
+    monkeypatch.setattr(crew, "ask", lambda *args, **kw: dict(workers=[worker], disk="new", closed=[], clock=0))
+
+    def read(*selectors):
+        text, _, _, after, _ = crew.execute(["wait", "--json", "--timeout", "2s", *selectors], lambda: "")
+        after()
+        return json.loads(text)["ended"]
+
+    assert [row["id"] for row in read("worker/m/child")] == [new]
+    assert [row["code"] for row in read()] == ["new_disk"]
+    assert not read()

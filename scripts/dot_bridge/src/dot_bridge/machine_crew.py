@@ -936,7 +936,9 @@ def judge(machine, name, note, worker, seen, own):
     row = row_of(machine, worker, seen)
     if row["code"] == "client_failed" and 0 <= seen["clock"] - (turn.get("ended_at") or 0) < SETTLE_S:
         return "again", None  # The typed refusal can still be on its way.
-    return dict(row, **mark), None
+    # An explicit selector follows the name even when another worker now owns it.
+    # Only the original generation can acknowledge this caller's start.
+    return dict(row, **(mark if note and note.get("id") == worker["id"] else {})), None
 
 
 def listing(args):
