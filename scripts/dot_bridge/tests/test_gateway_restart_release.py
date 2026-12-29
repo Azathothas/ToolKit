@@ -101,6 +101,8 @@ def test_pinned_pool_restarts_from_previous_release_to_base_and_back(tmp_path, m
         for pinned in (False, True):
             if pinned:
                 pointer.write_text(tag)
+                # An older release refuses a home that a newer one served last. The updater lifts that on the way back.
+                (home / ".dot_bridge/gateway-release.json").unlink()
             else:
                 pointer.unlink()
             token.write_text("synthetic-later" if pinned else "synthetic-next")

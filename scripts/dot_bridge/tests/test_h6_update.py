@@ -961,6 +961,7 @@ def test_publication_failure_retries_the_update_with_its_gateway_policy(update, 
 
     args, root, _, _ = update
     args.keep_gateways = True
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.1", None))  # The first installation is replaced.
 
     def full(*args):
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -1020,6 +1021,7 @@ done.touch()
 @pytest.mark.skipif(os.name != "posix", reason="POSIX publication directory")
 def test_linked_first_installation_is_refused_before_client_changes(update, monkeypatch):
     args, root, _, _ = update
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.1", None))  # The first installation is replaced.
     linked = root.with_name("linked")
     linked.symlink_to(root, target_is_directory=True)
     monkeypatch.setattr(updater, "install_root", lambda: linked)
