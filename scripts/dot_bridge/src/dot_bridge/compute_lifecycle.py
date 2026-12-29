@@ -1693,7 +1693,7 @@ def request_retirement(manager, worker, skip_copy, *, saved_source=None):
         from .compute_writers import require_idle
 
         check_row(manager, worker, row)
-        require_idle(manager, worker, saving=saved_source is not None)
+        require_idle(manager, worker)
         if saved_source is not None:
             require(
                 row.get("state") == "running" or row["compute"].get("saved_source") == saved_source,

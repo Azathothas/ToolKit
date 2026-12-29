@@ -25,7 +25,7 @@ def activity(manager, worker, action):
                 code="lease_closing" if row else "no_active_record",
             )
         if group == "inspection":
-            require_idle(manager, worker, saving=False)
+            require_idle(manager, worker)
         elif active(manager, worker, "inspection"):
             raise BridgeError(
                 f"Retirement is inspecting this lease. Check dot_bridge compute status {worker}.", code="lease_closing"
@@ -58,11 +58,10 @@ def active(manager, worker, group):
     return None
 
 
-def require_idle(manager, worker, *, saving):
+def require_idle(manager, worker):
     """Called under the state lock, before committing retirement or beginning its inspection."""
     if running := active(manager, worker, "writer"):
-        again = f"dot_bridge compute down {worker}" + (" --save" if saving else "")
         raise BridgeError(
-            f"A local {running} is still running. The lease stays open. After it finishes, run {again}.",
+            f"A local {running} is still running. The lease stays open. Repeat the retirement command after it finishes.",
             code="lease_writer_active",
         )

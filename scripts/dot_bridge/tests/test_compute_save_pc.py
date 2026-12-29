@@ -710,9 +710,13 @@ def test_down_save_leaves_a_concurrent_incoming_copy_running(pc):
     with child(pc.manager) as proc:
         try:
             assert proc.stdout.readline().strip() == "writing"
-            code, report = pc.command("down", "--yes")
+            code, report = pc.command("down", "--yes", "--skip-copy", "--include-credentials")
             assert code == 1 and report["reason"] == "lease_writer_active", report
-            assert report["next_argv"][-1] == "--save"
+            words = report["next_argv"]
+            retry = cli._build_parser().parse_args(words[words.index("compute") :])
+            assert retry.compute_action == "down" and retry.handle == HANDLE
+            assert retry.save == str(pc.dest)
+            assert retry.yes and retry.skip_copy and retry.include_credentials
             assert pc.manager.record(HANDLE)["state"] == "running"
         finally:
             proc.kill()

@@ -4447,6 +4447,16 @@ def main(argv: list[str] | None = None) -> int:
                         if not code and (text := lost_text(seen)):
                             report["not_saved"] = text
                             say(text)
+                    if report.get("reason") == "lease_writer_active":
+                        again = report["next_argv"]
+                        if args.save:
+                            again.append(report["save"]["path"])
+                        if args.include_credentials:
+                            again.append("--include-credentials")
+                        if args.skip_copy:
+                            again.append("--skip-copy")
+                        if args.yes:
+                            again.append("--yes")
                     if not code:
                         from .compute_autostart import settle_quietly
 
