@@ -198,19 +198,22 @@ def test_incomplete_settings_backup_is_removed(tmp_path, monkeypatch):
     assert not list(tmp_path.glob("config.toml.dot_bridge-backup-*"))
 
 
-def test_two_links_to_one_desktop_config_have_one_writer(tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["json", "toml", "config.toml"])
+def test_linked_settings_have_one_writer(tmp_path, monkeypatch, kind):
     import os
     from pathlib import Path
     import subprocess
     import sys
 
     first, second = tmp_path / "first", tmp_path / "second"
-    target = tmp_path / "settings.json"
-    target.write_bytes(b'{"preference":42}')
+    filename = "claude_desktop_config.json" if kind == "json" else "config.toml"
+    target = tmp_path / kind
+    target.write_bytes(b'{"preference":42}' if kind == "json" else b"preference = 42")
+
     for home in (first, second):
         home.mkdir()
         try:
-            (home / "claude_desktop_config.json").symlink_to(target)
+            (home / filename).symlink_to(target)
         except OSError:
             pytest.skip("creating symlinks requires platform support")
 
@@ -225,7 +228,11 @@ from test_settings_review import install_json
 acquire = FileLock.acquire
 FileLock.acquire = lambda lock, *a, **kw: acquire(lock, timeout=0)
 try:
-    install_json(Path(sys.argv[2]))
+    if sys.argv[3] == "json":
+        install_json(Path(sys.argv[2]))
+    else:
+        from dot_bridge.install_mcp import set_profile_defaults
+        set_profile_defaults(Path(sys.argv[2]), effort="high")
 except Timeout:
     print("busy")
 else:
@@ -238,7 +245,7 @@ else:
         if Path(destination) == target:
             outcomes.append(
                 subprocess.check_output(
-                    [sys.executable, "-c", second_install, str(Path(__file__).parent), str(second)],
+                    [sys.executable, "-c", second_install, str(Path(__file__).parent), str(second), kind],
                     text=True,
                     timeout=15,
                 ).strip()
@@ -246,7 +253,10 @@ else:
         return replace(source, destination)
 
     monkeypatch.setattr(os, "replace", publish)
-    assert install_json(first)["changed"]
+    if kind == "json":
+        assert install_json(first)["changed"]
+    else:
+        assert install_mcp.update_codex_config(first, command="dot_bridge")["changed"]
     assert outcomes == ["busy"]
     assert not list(tmp_path.glob("*.lock"))  # The folder of the target can be a repository of the user.
 
