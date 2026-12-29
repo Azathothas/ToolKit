@@ -130,7 +130,13 @@ def proceed(manager, plan, data, item):
             and (manager.record(work.candidate(item)) or {}).get("compute", {}).get("replacement_receipt") == item["id"]
         ):
             # A lost registry acknowledgement must not rehash the now independent disks.
-            if (manager.record(item["handle"]) or {}).get("compute", {}).get("replacement_retire") != item["id"]:
+            old = manager.record(item["handle"])
+            if not (
+                old is None
+                and end.released(manager, item)
+                or old
+                and old.get("compute", {}).get("replacement_retire") == item["id"]
+            ):
                 raise BridgeError(
                     "The handover records disagree. Inspect both handles with compute list.", code="conflict"
                 )
@@ -147,10 +153,8 @@ def proceed(manager, plan, data, item):
                     end.handover(manager, item)
         elif stage == "publish":
             compute_session.write_ssh_names(manager.home, manager.records)
-            if not item.get("end_old"):
-                from .compute_replace_old import protect
-
-                protect(manager, item["handle"], time.time())
+            if not item.get("end_old") and manager.record(item["handle"]) is not None:
+                compute_replace_old.protect(manager, item["handle"], time.time())
         elif stage in ("park", "claim"):
             if stage == "park" and item.get("tailnet") and "park_started_at" not in item:
                 item["park_started_at"] = time.time()

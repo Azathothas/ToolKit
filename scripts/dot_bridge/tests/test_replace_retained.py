@@ -255,3 +255,37 @@ def test_unfit_counts_retained_places_between_sources(tmp_path, monkeypatch):
     assert all(manager.record(h)["state"] == "running" for h in handles)
     assert len(swap.snapshot(manager, "--unfit")) == 8
     assert swap.display(report).count("compute keep work") == 2
+
+
+@pytest.mark.parametrize("matching", [True, False])
+def test_expiry_between_alias_commit_and_journal_ack(tmp_path, monkeypatch, matching):
+    from dot_bridge import compute_replace as swap
+
+    plan = swap.Plan(tmp_path)
+    data = plan.open("work", lambda: [dict(handle="old", alias="work", end_old=False)])
+    item = data["sources"][0]
+    item.update(stage="handover", winner=item["names"][0])
+    item["candidates"][item["winner"]] = {"handle": "new"}
+    plan.save(data)
+    rows = {
+        "new": {
+            "compute": {
+                "alias": "work",
+                "replacement_receipt": item["id"],
+                "schema": end.compute_draft.REPLACEMENT_DESTINATION,
+            }
+        }
+    }
+    m = SimpleNamespace(
+        home=tmp_path,
+        path=tmp_path / "leases",
+        records=lambda: rows,
+        record=rows.get,
+        released_status=lambda h: dict(status="released", replacement_retire=item["id"] if matching else "different"),
+    )
+    monkeypatch.setattr(swap.compute_session, "write_ssh_names", lambda *args: None)
+    monkeypatch.setattr(swap.work.compute_fleet_look, "change", lambda m, h, edit: edit(rows[h]["compute"]))
+    report, code = swap.command(m, "work", yes=True)
+    assert code == int(not matching)
+    assert (report["machines"][0]["state"] == "replaced") == matching
+    assert (rows["new"]["compute"]["schema"] == end.compute_draft.SCHEMA) == matching
