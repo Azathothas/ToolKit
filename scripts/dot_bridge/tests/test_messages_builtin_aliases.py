@@ -128,3 +128,13 @@ def test_answer_names_counted_target(gateway, stream):
         next(e["message"] for e in sse_events(reply.text) if e["type"] == "message_start") if stream else reply.json()
     )
     assert message["model"] == gateway.asb.added[-1]["model"] == target
+
+
+@pytest.mark.parametrize("live,cache", [(CATALOG[:1], CATALOG), ([], CATALOG), ([], [])])
+def test_builtin_needs_a_target_in_the_live_catalog(gateway, live, cache):
+    gateway.bundle.backend.get_wham_models.return_value = {"models": live}
+    write_catalog(gateway.home, cache)
+    for path in (COUNT, MESSAGES):
+        reply = gateway.post(path, dict(BODY, model="claude-haiku-4-5"), VERSION)
+        assert reply.status_code == 400, (reply.headers.get("x-dot-bridge-model-alias"), reply.text)
+        assert not gateway.asb.added

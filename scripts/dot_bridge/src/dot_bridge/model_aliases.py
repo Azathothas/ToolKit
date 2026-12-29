@@ -207,6 +207,17 @@ def family_aliases(aliases, families):
     return {**{name: target for name, target in families.items() if not name.startswith(prefixes)}, **aliases}
 
 
+_BUILTIN_PREFIXES = {
+    "sonnet": ("claude-sonnet", "claude-3-sonnet", "claude-3-5-sonnet", "claude-3-7-sonnet"),
+    "haiku": ("claude-haiku", "claude-3-haiku", "claude-3-5-haiku"),
+    "opus": ("claude-opus", "claude-3-opus"),
+}
+
+
+def is_builtin_family(name):
+    return any(name.startswith(prefixes) for prefixes in _BUILTIN_PREFIXES.values())
+
+
 def builtin_families(rows, default=None):
     """Use supported effort levels to rank models when the catalog has no performance ranking."""
     from .agent_spec import DEFAULT_MODEL
@@ -234,10 +245,9 @@ def builtin_families(rows, default=None):
         None,
     ):
         result["claude-haiku*"] = ModelAlias(fast, "low")
-    for family, versions in (("sonnet", ("3", "3-5", "3-7")), ("haiku", ("3", "3-5")), ("opus", ("3",))):
+    for family, prefixes in _BUILTIN_PREFIXES.items():
         if target := result.get(f"claude-{family}*"):
-            for version in versions:
-                result[f"claude-{version}-{family}*"] = target
+            result.update((prefix + "*", target) for prefix in prefixes[1:])
     return result
 
 

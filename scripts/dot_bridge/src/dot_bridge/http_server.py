@@ -128,6 +128,7 @@ from .model_aliases import (
     alias_eligible,
     choices,
     builtin_families,
+    is_builtin_family,
     family_aliases,
     managed_families,
     profile_alias_config,
@@ -3472,7 +3473,7 @@ def create_http_server(
             record_turn(pctx, bundle, request_id=self._request_id(), **fields)
 
         def _catalog_rows(
-            self, principal: TokenPrincipal, pctx: ProfileContext, bundle: Any, model: str
+            self, principal: TokenPrincipal, pctx: ProfileContext, bundle: Any, model: str, *, live_only=False
         ) -> list[list[dict[str, Any]]]:
             hdrs = getattr(self, "headers", None)
             candidates: list[str] = []
@@ -3486,7 +3487,7 @@ def create_http_server(
                 if ver and ver not in candidates:
                     candidates.append(ver)
             try:
-                row_sets = [
+                catalogs = [
                     catalog_rows(
                         pctx,
                         bundle,
@@ -3496,7 +3497,7 @@ def create_http_server(
                         client=analytics.current_client(),
                         client_home=self._client_home,
                         request_id=self._request_id(),
-                    )[0]
+                    )
                     for ver in candidates
                 ]
             except PolicyRefusal as exc:
@@ -3504,6 +3505,9 @@ def create_http_server(
                 if exc.replayed:
                     self._refusals.remember()
                 raise
+            if live_only:
+                return [rows for rows, source in catalogs if source == "live"]
+            row_sets = [rows for rows, _ in catalogs]
             if not any(row_sets) or not any(any(r.get("slug") == model for r in rows) for rows in row_sets):
                 # Codex's own cache file, only when no live catalog offers the model (it is large).
                 row_sets.append(cached_models(pctx.codex_home))
@@ -3919,12 +3923,21 @@ def create_http_server(
                 if req.model.startswith("claude-"):
                     families = managed_families(pctx.codex_home)
                     preset = state.config.claude_aliases == "recommended"
-                    if not families and (preset or (wire == "messages" and builtin)):
-                        row_sets = self._catalog_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
+                    base = req.model.partition("@")[0]
+                    automatic = wire == "messages" and builtin and is_builtin_family(base) and not preset
+                    if not families and (preset or (automatic and not resolve_model(aliases, base, None, None)[3])):
+                        row_sets = self._catalog_rows(
+                            principal, pctx, state.dispatcher._get_clients(pctx), req.model, live_only=automatic
+                        )
                         catalog = merged_rows(row_sets)
                         if preset:
                             families = recommended_aliases(catalog, default=state.config.default_model)
-                        elif not any(row["slug"] == req.model.split("@", 1)[0] for row in catalog):
+                        elif not catalog:
+                            raise ValidationError(
+                                "No profile catalog confirms this Messages family. Check /v1/models.",
+                                code="model_not_found",
+                            )
+                        elif not any(row["slug"] == base for row in catalog):
                             families = builtin_families(catalog, default=state.config.default_model)
                     aliases = family_aliases(aliases, families)
                 if (
