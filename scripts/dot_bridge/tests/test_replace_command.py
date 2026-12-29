@@ -146,3 +146,20 @@ def test_alias_moved_before_reserve_cannot_spend_slots(monkeypatch):
     monkeypatch.setattr(r.end.compute_writers, "activity", lambda *a: pytest.fail("started the old operation"))
     with pytest.raises(BridgeError, match="name"):
         r.reserve(manager, dict(handle=old, generation=old, disk="disk", alias="work"))
+
+
+def test_preview_neither_opens_a_journal_nor_orders_an_enrollment(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace as replace
+    from dot_bridge.cli import _build_parser
+
+    args = _build_parser().parse_args(["compute", "replace", "dev", "--dry-run"])
+    assert args.dry_run
+    item = dict(handle="old", alias="dev")
+    monkeypatch.setattr(replace, "snapshot", lambda *a: [item])
+    member = dict(group={"name": "team"}, guest_node={"hostname": "public"}, shares={"receiver": {"until": 10**12}})
+    monkeypatch.setattr(replace.tailnet.guest, "workers", lambda *a: SimpleNamespace(require_api=lambda: None))
+    manager = SimpleNamespace(path=tmp_path / "leases.json", record=lambda h: {"compute": member})
+    report, code = replace.command(manager, "dev", dry_run=True)
+    shown = replace.display(report)
+    assert code == 1 and all(word in shown for word in ("dev.dbr", "public", "team", "--off", "seconds"))
+    assert not list(tmp_path.iterdir())

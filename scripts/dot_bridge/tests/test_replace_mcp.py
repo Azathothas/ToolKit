@@ -24,7 +24,8 @@ def test_mcp_calls_same_command(tmp_path, monkeypatch):
     monkeypatch.setattr(compute_replace, "command", apply)
     d = server(tmp_path)
     try:
-        report, failed = call(d, "compute_replace", unfit=True)
+        report, failed = call(d, "compute_replace", unfit=True, dry_run=True)
+        assert received[0][1]["dry_run"]
         assert not failed and report["machines"] == []
         assert received[0][0] == "--unfit"
         report, failed = call(d, "compute_replace", unfit=True, lease="sample")

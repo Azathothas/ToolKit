@@ -828,6 +828,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             manager,
             args.get("lease") or "--unfit",
             trial=args.get("trial"),
+            dry_run=bool(args.get("dry_run")),
             expect=args.get("expect", []),
             inputs=args.get("inputs", []),
             visible=visible,
@@ -850,7 +851,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             if argv := machine.pop("next_argv", None):
                 machine["next"] = next_call(argv)
         if code:
-            reason = next(m for m in report["machines"] if m["state"] != "replaced")
+            reason = next(m for m in report["machines"] if m.get("reason"))
             report.update(error=reason["detail"], code=reason["reason"], exit_code=code)
         return report
 
@@ -898,6 +899,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             {
                 "lease": LEASE,
                 "unfit": {"type": "boolean"},
+                "dry_run": {"type": "boolean", "description": "Preview access handover without leasing candidates."},
                 "trial": {"type": "string"},
                 "inputs": {"type": "array", "items": {"type": "string"}},
                 "expect": {"type": "array", "items": {"type": "string"}},

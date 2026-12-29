@@ -178,7 +178,73 @@ def machine(item, rows):
     )
 
 
-def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, scope=None):
+def stage_after_handover(item):
+    return item["stage"] in ("publish", "park", "claim", "doors", "withdraw")
+
+
+def preview(manager, target, visible):
+    machines = []
+    for item in snapshot(manager, target, visible):
+        worker = item["handle"]
+        name = item["alias"] or worker
+        row = manager.record(worker) or {}
+        member = row.get("compute", {})
+        moves = [
+            f"{name}.dbr and its SSH identity (0 seconds of planned downtime)",
+            "verified setup and workspace files",
+            "assignment, keep, quiet time and renewal deadline",
+        ]
+        notices, blocked = [], []
+        seconds = {"ssh": 0}
+        if node := member.get("guest_node"):
+            host = node.get("hostname") or (member.get("uml_identity") or {}).get("name", "guest name")
+            moves.append(f"tailnet name {host} and its access tag")
+            notices.append("the tailnet receives the old and new device renames")
+            seconds["tailnet"] = None
+            try:
+                tailnet.guest.workers(manager, member).require_api()
+            except (BridgeError, OSError, ValueError):
+                blocked.append("Restore the enrollment credential before replacing this guest.")
+        if group := member.get("group"):
+            notices.append(
+                f"members of {group['name']} receive the new SSH keys and relay pair through their profile timers"
+            )
+            seconds["group"] = None
+        if not row:
+            blocked.append("The selected source has ended.")
+        for field in ("shares", "direct_tailnet", "group"):
+            if field in member:
+                try:
+                    end.eligible({field: member[field]})
+                except BridgeError as exc:
+                    blocked.append(str(exc).replace("share NAME", f"share {name}"))
+        lines = ["Move " + ", ".join(moves) + "."]
+        if notices:
+            lines += [n.capitalize() + "." for n in notices]
+            lines.append(
+                "External names can be unavailable for 0 or more seconds. Propagation and interrupted commands have no fixed upper limit."
+            )
+        lines += blocked
+        machines.append(
+            dict(
+                source=worker,
+                source_name=name,
+                name=name,
+                stage="preview",
+                state="blocked" if blocked else "preview",
+                reason="replacement_access_in_use" if blocked else None,
+                candidates=[],
+                moves=moves,
+                notifications=notices,
+                blockers=blocked,
+                gap_seconds=seconds,
+                detail=" ".join(lines),
+            )
+        )
+    return dict(schema="compute-replace/1", machines=machines), int(any(m["blockers"] for m in machines))
+
+
+def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, scope=None, dry_run=False):
     if not target:
         raise ValidationError("Choose a lease name or --unfit.")
     if inputs and (not trial or any("/" in name for name in inputs)):
@@ -186,6 +252,8 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
     for path in [*([] if trial is None else [trial]), *expect, *inputs]:
         if "/".join(check_relative(path)) != path:
             raise ValidationError("Use a workspace-relative path.")
+    if dry_run:
+        return preview(manager, target, visible)
     plan = Plan(manager.path.parent)
     machines = []
     try:
@@ -280,7 +348,12 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                             machine(item, manager.records()),
                             state="pending",
                             reason=why,
-                            detail=scrub(str(exc)),
+                            detail=(
+                                f"{item['alias'] or item['winner']}.dbr serves the replacement. The source is kept. "
+                                if stage_after_handover(item)
+                                else ""
+                            )
+                            + scrub(str(exc)),
                             next_argv=next_argv,
                         )
                     )
