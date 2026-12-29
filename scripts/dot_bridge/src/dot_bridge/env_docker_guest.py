@@ -18,7 +18,7 @@ def daemon_exited(proc):
     return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
-def main():
+def main(starter=None):
     import fcntl
 
     driver, parent, mirror = sys.argv[1:]
@@ -36,7 +36,12 @@ def main():
     if mirror:
         config["registry-mirrors"] = [mirror]
 
+    def check_starter():
+        if starter is not None and os.getppid() != starter:
+            sys.exit(24)
+
     def docker(*args):
+        check_starter()
         return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=5)
 
     def active_driver():
@@ -116,6 +121,8 @@ def main():
                 and docker("context", "create", "dot-bridge", "--docker", "host=" + socket).returncode
             ):
                 sys.exit(23)
+            check_starter()
+            print(driver, flush=True)
         except BaseException:
             if proc is not None:
                 # Only the session created by this attempt belongs to us.
@@ -129,14 +136,18 @@ def main():
                     pass
                 proc.wait()
             raise
-        print(driver)
 
 
 if __name__ == "__main__":
-
-    def stopped(signum, frame):
-        raise SystemExit(128 + signum)
-
+    # A killed launcher cannot run a finally block. Keep the daemon's waitable
+    # parent outside the launcher's session until readiness has been published.
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-    signal.signal(signal.SIGTERM, stopped)
-    main()
+    starter = os.getpid()
+    supervisor = os.fork()
+    if supervisor == 0:
+        os.setsid()
+        main(starter)
+    else:
+        _, status = os.waitpid(supervisor, 0)
+        code = os.waitstatus_to_exitcode(status)
+        sys.exit(code if code >= 0 else 128 - code)

@@ -341,3 +341,48 @@ def test_login_can_supply_stdin_without_a_printf_utility(manager, tmp_path, monk
 
     access.service.execute.side_effect = execute
     assert run() == 0
+
+
+def test_killed_starter_reaps_unready_daemon(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+    from dot_bridge import env_docker_guest
+
+    if sys.platform != "linux":
+        pytest.skip("The guest runs Linux")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    (tmp_path / "docker").write_text("#!/bin/sh\nexit 1\n")
+    (tmp_path / "dockerd-rootless.sh").write_text(
+        '#!/bin/sh\necho $$ > "$XDG_RUNTIME_DIR/testing.pid"\n'
+        'while test ! -f "$XDG_RUNTIME_DIR/finish"; do sleep 0.05; done\n'
+    )
+    for name in ("docker", "dockerd-rootless.sh"):
+        (tmp_path / name).chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    source = Path(env_docker_guest.__file__).read_text()
+    starter = subprocess.Popen(
+        [sys.executable, "-c", "import os; os.getuid=lambda:1000\n" + source, "overlay2", str(tmp_path), ""]
+    )
+    pidfile = runtime / "dot-bridge-docker/testing.pid"
+    try:
+        deadline = time.monotonic() + 5
+        while not pidfile.exists() or not pidfile.read_text().strip():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        pid = int(pidfile.read_text())
+        starter.kill()
+        starter.wait(timeout=5)
+        deadline = time.monotonic() + 6
+        while Path(f"/proc/{pid}").exists():
+            assert time.monotonic() < deadline, "unready daemon survived its starter"
+            time.sleep(0.05)
+    finally:
+        (pidfile.parent / "finish").touch()
+        if starter.poll() is None:
+            starter.kill()
+        starter.wait(timeout=5)
