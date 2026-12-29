@@ -122,10 +122,13 @@ class Conversation:
 
     @property
     def newest(self) -> float:
-        """When the latest request arrived that went on in this conversation. 0: unknown."""
+        """When the latest request arrived that went on in this conversation. 0: unknown.
+
+        A time in the future comes from before somebody set the clock back. It says nothing about the order."""
         with self.store.transaction() as db:
             row = db.execute(
-                "SELECT received FROM arrivals WHERE scope=? AND conversation=?", (self.scope, self.key)
+                "SELECT received FROM arrivals WHERE scope=? AND conversation=? AND received<=?",
+                (self.scope, self.key, time.time()),
             ).fetchone()
         return row[0] if row else 0
 
@@ -161,8 +164,9 @@ class Conversation:
                 db.execute("DELETE FROM arrivals WHERE received<?", (time.time() - WINDOW_TTL_S,))
                 db.execute(
                     "INSERT INTO arrivals VALUES (?,?,?) ON CONFLICT(scope,conversation) "
-                    "DO UPDATE SET received=max(arrivals.received,excluded.received)",
-                    (self.scope, self.key, received),
+                    "DO UPDATE SET received=CASE WHEN arrivals.received>? THEN excluded.received "
+                    "ELSE max(arrivals.received,excluded.received) END",
+                    (self.scope, self.key, received, time.time()),
                 )
             if completed is not None:
                 # Commit the historical receipt pointer in the same transaction as
