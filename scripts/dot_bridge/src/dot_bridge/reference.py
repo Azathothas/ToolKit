@@ -2667,6 +2667,8 @@ Check permissions and free space in the lease job directory, then run `dot_bridg
 
 On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds byte offsets by run ID for
 the last 200 logs read. Concurrent readers update offsets under `job-cursors.lock`. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
+If another program holds the file, the log is still printed and stderr says that the offset was not saved.
+
 For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
@@ -2715,6 +2717,10 @@ $names = ($reply | ConvertFrom-Json).given_out
    lease that stays. The same holds for one with a file, a job, a container or a volume on it, also a file that your
    setup script left before the check failed. The command names it, and `compute down` ends it. One that does not
    answer is not ended either.
+
+   `--continue LIST` does not start a machine again that you use by name. A good spare one takes its place. Without
+   a spare one, yours counts as given out: it is in `used_by_name` and `kept`, not in `given_out`, and the `--keep`
+   and `--group` of the list do not apply to it.
 
    The service ends every machine with its grant, after at most 6 hours, also with a shorter `--ttl`: that only says how long
    the grant is renewed. The table says when the first one ends.
@@ -2941,7 +2947,9 @@ dot_bridge compute up dev --setup ./setup-tools.sh
 When the lease is ready, the bridge runs the script as the job `setup`. It uses the `#!` interpreter of the script, or `sh`.
 It shows the output and waits for the exit code. On failure, the command exits with 1 and keeps the lease.
 Repeat `dot_bridge compute up --resume LEASE --setup FILE` or `dot_bridge compute up --continue LIST` to recover the same run, or start a fresh one after a confirmed failure.
-If the result is unknown, inspect the lease before changing the script contents for an intentional new run.
+
+If the PC stopped before the script started, the same command starts it now. The machine starts each request only once.
+If the result is unknown, the report says what happened and names one command that goes on.
 
 **HTTPS in containers of a guest.** The network around a guest ends HTTPS and makes certificates of its own. The guest
 trusts them, and a container in it does not: `pip`, `npm` or `curl` there say `self-signed certificate in certificate
