@@ -105,6 +105,15 @@ def test_registry_write_sees_both_ssh_identities(tmp_path, monkeypatch):
     end.handover(manager, item)
 
 
+def test_a_replaced_machine_is_not_announced_as_fit_again():
+    from dot_bridge.event_sources import lease_changes
+
+    before = dict(alias="dev", event_state={"unfit": True})
+    after = dict(before, alias="dev-old", event_state={"unfit": True}, replacement_old={"id": "op"})
+    assert not [kind for kind, *_ in lease_changes("env-" + "a" * 32, before, after, 0) if "fit" in kind]
+    assert "unfit" not in (after.get("event_state") or {})
+
+
 def test_handover_keeps_what_the_registry_reserves_for_released_timers(tmp_path, monkeypatch):
     import json
     import time
