@@ -133,7 +133,10 @@ esac
         result = subprocess.run(argv, capture_output=True, text=True)
         assert (result.stdout.strip(), result.returncode) == ("overlay2", 0), result.stderr
         assert subprocess.run(argv).returncode == 0
-        cfg = json.loads((tmp_path / "dot-bridge-docker/daemon.json").read_text())
+        settings = tmp_path / "dot-bridge-docker/daemon.json"
+        arguments = (runtime / "dot-bridge-docker/args").read_text().splitlines()
+        assert arguments[arguments.index("--config-file") + 1] == str(settings)
+        cfg = json.loads(settings.read_text())
         assert cfg == {
             "storage-driver": "overlay2",
             "data-root": str(tmp_path / "dot-bridge-docker/data"),
