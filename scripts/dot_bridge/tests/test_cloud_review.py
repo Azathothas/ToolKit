@@ -327,6 +327,19 @@ def test_interrupted_replacement_invalidates_manifest(client, managed, monkeypat
             release.wait(5)
         return unary(method, request, **kwargs)
 
+    def close():
+        # The idle slot watcher can retry the archive even after the upload retirement has ended.
+        changes = client.team._changes
+        deadline = time.monotonic() + 30
+        while True:
+            observed = changes.sequence
+            result = tool(client, "close", name="ci")["structuredContent"]
+            if result.get("error_code") != "busy":
+                return result
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, result
+            changes.wait(observed, remaining)
+
     with monkeypatch.context() as patch:
         patch.setattr(managed.asb, "unary", rpc)
         patch.setattr(managed.asb, "archive_thread", Mock(side_effect=OSError("down")))
@@ -342,8 +355,8 @@ def test_interrupted_replacement_invalidates_manifest(client, managed, monkeypat
         finally:
             release.set()
         wait_for_retirement(client)
-        assert tool(client, "close", name="ci")["structuredContent"]["error_code"] == "cleanup_pending"
-    assert tool(client, "close", name="ci")["structuredContent"]["status"] == "closed"
+        assert close()["error_code"] == "cleanup_pending"
+    assert close()["status"] == "closed"
 
 
 def test_extract_dot_means_result_root(client, managed, tmp_path):
