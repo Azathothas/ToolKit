@@ -2207,6 +2207,8 @@ Try `dot_bridge serve --force-plane echo --port 0 --token-file FILE --echo-fixtu
 Use dedicated unbound credentials on loopback, including health. Echo reports route echo and billing none.
 
 It has no profile, live fallback, tools executor, file API or MCP.
+Use echo to check client wiring. It skips pool admission, client share limits and the gateway access log.
+To load a changed token file in echo mode, stop the foreground listener and start it again.
 
 Text returns ECHO_OK. Tool accepts only dot_bridge_echo_fixture with empty arguments. Never bind a real action.
 

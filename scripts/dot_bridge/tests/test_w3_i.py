@@ -314,3 +314,24 @@ def test_wire_doctor_requires_local_delivery_and_cleans_up(monkeypatch):
     assert not report["ok"] and [c["status"] for c in report["checks"]] == ["fail", "pass"]
     assert report["billing"] == "none" and report["route"] == "echo" and not report["live"]
     assert len(roots) == 2 and all(not p.exists() for p in roots)
+
+
+@pytest.mark.parametrize(
+    ("fixture", "path", "headers", "body", "status", "action"),
+    [
+        ("text", MESSAGES, VERSION | HEADERS, {}, 400, "check"),
+        ("text", RESPONSES, {}, BODY, 401, "token"),
+        ("text", RESPONSES, HEADERS | {"Origin": "null"}, BODY, 403, "loopback"),
+        ("text", "/missing", HEADERS, BODY, 404, "endpoint"),
+        ("text", RESPONSES, HEADERS, {"input": "a" * 1024}, 413, "smaller"),
+        ("rate-limit", RESPONSES, HEADERS, BODY, 429, "retry-after"),
+        ("error", RESPONSES, HEADERS, BODY, 500, "operator"),
+        ("unavailable", RESPONSES, HEADERS, BODY, 503, "retry-after"),
+    ],
+)
+def test_echo_refusal_gives_a_client_action(fixture, path, headers, body, status, action):
+    with listening(fixture, max_body_bytes=1024) as http:
+        response = http.post(path, headers=headers, json=body)
+        assert response.status_code == status
+        assert action in response.json()["error"]["message"].lower()
+        assert PROMPT not in response.text

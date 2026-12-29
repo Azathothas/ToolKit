@@ -245,17 +245,49 @@ def create_echo_server(config: HttpGatewayConfig, *, fixture: str = "text") -> E
                 with lock:
                     if not self.server.first_refusal:
                         self.server.first_refusal = reason or f"HTTP {status} on the echo route."
-            kind, code = {
-                400: ("invalid_request_error", "validation_error"),
-                401: ("authentication_error", "invalid_bearer_token"),
-                403: ("permission_error", "permission_denied"),
-                404: ("not_found_error", "route_not_found"),
-                413: ("request_too_large", "request_too_large"),
-                429: ("rate_limit_error", "rate_limit_exceeded"),
-                500: ("api_error", "echo_error"),
-                503: ("server_error", "pool_unavailable"),
+            kind, code, message = {
+                400: (
+                    "invalid_request_error",
+                    "validation_error",
+                    "Invalid echo request. Check the headers and JSON body for this endpoint.",
+                ),
+                401: (
+                    "authentication_error",
+                    "invalid_bearer_token",
+                    "Echo requires authentication. Send your current gateway token.",
+                ),
+                403: (
+                    "permission_error",
+                    "permission_denied",
+                    "Echo requires a loopback Host header and no Origin header. Connect directly from a local client.",
+                ),
+                404: (
+                    "not_found_error",
+                    "route_not_found",
+                    "Unknown echo endpoint. Check the request path and method.",
+                ),
+                413: (
+                    "request_too_large",
+                    "request_too_large",
+                    "The echo request exceeds the body limit. Send a smaller body.",
+                ),
+                429: (
+                    "rate_limit_error",
+                    "rate_limit_exceeded",
+                    "Echo is limiting requests. Wait for the Retry-After interval.",
+                ),
+                500: (
+                    "api_error",
+                    "echo_error",
+                    "The offline echo check failed. Ask the gateway operator to check the selected fixture.",
+                ),
+                503: (
+                    "server_error",
+                    "pool_unavailable",
+                    "Echo is temporarily unavailable. Wait for the Retry-After interval.",
+                ),
             }[status]
-            error = {"type": kind, "message": "Offline echo request failed."}
+            error = {"type": kind, "message": message}
             if self.path.startswith(_MESSAGES):
                 self._send(status, error_response(status, error["message"]), retry)
             else:
