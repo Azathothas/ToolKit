@@ -198,8 +198,11 @@ def test_incomplete_settings_backup_is_removed(tmp_path, monkeypatch):
     assert not list(tmp_path.glob("config.toml.dot_bridge-backup-*"))
 
 
-@pytest.mark.parametrize("kind,read_only", [("json", False), ("toml", False), ("config.toml", False), ("toml", True)])
-def test_linked_settings_have_one_writer(tmp_path, monkeypatch, kind, read_only):
+@pytest.mark.parametrize(
+    "kind,lock_home",
+    [("json", "shared"), ("toml", "shared"), ("config.toml", "shared"), ("toml", "read_only"), ("toml", "separate")],
+)
+def test_linked_settings_have_one_writer(tmp_path, monkeypatch, kind, lock_home):
     import os
     from pathlib import Path
     import subprocess
@@ -239,7 +242,7 @@ else:
     print("installed")
 """
     locks = Path.home() / ".dot_bridge/settings"
-    if read_only:
+    if lock_home == "read_only":
         if os.name == "nt" or os.geteuid() == 0:
             locks.parent.mkdir(exist_ok=True)
             locks.touch()  # No lock can be created here.
@@ -255,7 +258,10 @@ else:
                 subprocess.check_output(
                     [sys.executable, "-c", second_install, str(Path(__file__).parent), str(second), kind],
                     text=True,
-                    timeout=15,
+                    env={**os.environ, "HOME": str(second), "USERPROFILE": str(second)}
+                    if lock_home == "separate"
+                    else None,
+                    timeout=20,
                 ).strip()
             )
         return replace(source, destination)
@@ -267,7 +273,7 @@ else:
         else:
             assert install_mcp.update_codex_config(first, command="dot_bridge")["changed"]
     finally:
-        if read_only and locks.is_dir():
+        if lock_home == "read_only" and locks.is_dir():
             locks.chmod(0o700)
     assert outcomes == ["busy"]
     assert not list(tmp_path.glob("*.lock"))  # The folder of the target can be a repository of the user.

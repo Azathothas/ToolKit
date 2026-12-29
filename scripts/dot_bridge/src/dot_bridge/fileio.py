@@ -552,7 +552,7 @@ def _windows_owner_only(path: Path, *, directory: bool) -> None:
 
 
 @contextmanager
-def _settings_directory_lock(target, *, shared):
+def _settings_directory_lock(target):
     """On POSIX a directory can be locked without creating a file in it."""
     import fcntl
 
@@ -560,11 +560,10 @@ def _settings_directory_lock(target, *, shared):
 
     fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
         until = time.monotonic() + 10
         while True:
             try:
-                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 if time.monotonic() >= until:
@@ -631,9 +630,8 @@ class SettingsFile:
     def writer(self):
         """One writer for the file at a time, also when several clients reach it through links.
 
-        The lock lies in a folder of ours, by the name of the file: a lock file stays behind on Linux, and the target
-        of a link can be in a repository or in a folder of another program. Take this lock last. Nothing else is
-        acquired while it is held, so two writers cannot wait for each other."""
+        Keep the per-user lock for installations that already use it. Take the destination lock last so writers with
+        different homes still coordinate. Neither lock creates a file in the destination folder."""
         import hashlib
 
         from filelock import FileLock, Timeout
@@ -642,12 +640,10 @@ class SettingsFile:
 
         with ExitStack() as held:
             key = hashlib.sha256(os.fsencode(os.path.normcase(self.target.resolve()))).hexdigest()
-            home_locked = False
             try:
                 folder = Path.home() / ".dot_bridge" / "settings"
                 folder.mkdir(mode=0o700, parents=True, exist_ok=True)
                 held.enter_context(FileLock(str(folder / f"{key}.lock"), timeout=10, mode=0o600))
-                home_locked = True
             except Timeout:
                 raise
             except (OSError, RuntimeError):
@@ -657,7 +653,7 @@ class SettingsFile:
                     held.enter_context(_windows_mutex("settings-" + key))
                 else:
                     self.target.parent.mkdir(parents=True, exist_ok=True)
-                    held.enter_context(_settings_directory_lock(self.target, shared=home_locked))
+                    held.enter_context(_settings_directory_lock(self.target))
             except Timeout:
                 raise
             except OSError as exc:
