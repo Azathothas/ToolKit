@@ -478,6 +478,20 @@ def _ended_with_error(handle: Any) -> bool:
     return replay.lookup(handle.session.pool.asb, thread, saved).status == "failed"
 
 
+def _count_turn(binding: Any, handle: Any) -> None:
+    """Count the failures in a row on the thread of this conversation, each turn once."""
+    turn_id = getattr(handle, "turn_id", None)
+    turn = (
+        (short_hash(handle.session.thread_id, 16), handle.session.generation, turn_id)
+        if isinstance(turn_id, str) and turn_id
+        else None
+    )
+    if turn != binding.last_counted_turn if turn else handle is not binding.last_counted_handle:
+        binding.failed = binding.failed + 1 if _ended_with_error(handle) else 0
+        binding.last_counted_turn = turn
+        binding.last_counted_handle = None if turn else handle
+
+
 def _no_history() -> BridgeError:
     return _conflict(
         "The earlier worker turn is lost, and this request does not carry the whole history. Resend the "
@@ -2476,20 +2490,7 @@ class Exchange:
                 self.binding.paused = {}
                 self.binding.leading_text = None
                 self.binding.handle = None
-                turn_id = getattr(self.handle, "turn_id", None)
-                turn = (
-                    (short_hash(self.session.thread_id, 16), self.session.generation, turn_id)
-                    if isinstance(turn_id, str) and turn_id
-                    else None
-                )
-                if (
-                    turn != self.binding.last_counted_turn
-                    if turn
-                    else self.handle is not self.binding.last_counted_handle
-                ):
-                    self.binding.failed = self.binding.failed + 1 if _ended_with_error(self.handle) else 0
-                    self.binding.last_counted_turn = turn
-                    self.binding.last_counted_handle = None if turn else self.handle
+                _count_turn(self.binding, self.handle)
             # Capture the verdict while the binding lock still excludes the next request.
             self._final_effort = self._effort()
             self._final_model = self._model_evidence()
@@ -3096,6 +3097,21 @@ class WorkerBridge:
                 ):
                     self._rebuild(st, binding, req, environment, hashes, TurnLost())
                     rebuild, saved = True, {}
+                elif (
+                    (detached or reported and plane != "worker")
+                    and environment.mode == binding.environment == "none"
+                    and self._turn_failed(st, binding.handle, saved, final=plane != "worker")
+                ):
+                    # A repeat joins a turn that runs or has an answer. This one has failed at the service, and only
+                    # a new try can help. It counts, so that a broken thread is left after some of them.
+                    if detached:
+                        binding.last_counted_turn = None  # It was counted when only its reader was lost.
+                    _count_turn(binding, binding.handle)
+                    binding.handle = None
+                    receipt.rejected()
+                    # The new try has no cut line behind it.
+                    receipt.safe = plane == "worker" and whole_history
+                    saved = {}
             if saved:
                 binding.calls = {}
                 exchange = Exchange(
@@ -3194,9 +3210,9 @@ class WorkerBridge:
         return exchange
 
     @staticmethod
-    def _turn_failed(st, handle, saved):
-        """The service reports this turn as failed, for a reason that a new turn can avoid."""
-        if handle.status not in ("failed", "interrupted") or _final_failure(handle):
+    def _turn_failed(st, handle, saved, *, final=False):
+        """The service reports this turn as failed, for a reason that a new turn can avoid. `final`: for any reason."""
+        if handle.status not in ("failed", "interrupted") or not final and _final_failure(handle):
             return False
         cause = getattr(handle, "upstream_error", None)
         if isinstance(cause, BridgeError) and cause.details.get("turn_failed"):

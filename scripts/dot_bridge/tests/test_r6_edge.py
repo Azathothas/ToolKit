@@ -137,7 +137,9 @@ def test_principal_conflicts(tmp_path, reverse):
     config = http_server.HttpGatewayConfig(
         port=0, principals=mapped + http_server.parse_token_specs(["other=" + TOKEN])
     )
-    with http_server.create_http_server(Mock(), config):
+    dispatcher = Mock()
+    dispatcher.profile_ctx.discovered = ()  # The start looks for the profiles of the tokens. None is there.
+    with http_server.create_http_server(dispatcher, config):
         assert config.principals == mapped
 
 
