@@ -319,12 +319,18 @@ def test_gateway_names_a_busy_store_and_waits_for_a_second_writer(h, monkeypatch
         busy = h.post("/v1/responses", body, headers)
     assert busy.status_code == 503 and int(busy.headers["Retry-After"]) >= 1
     assert busy.json()["error"]["code"] == "server_busy" and "receipt store" in busy.json()["error"]["message"]
-    second = []
+    second, path = [], folder(h.home) / (key + ".json")
+    published = path.read_bytes()
     with held(h.home, key):
+        # A stored answer is final, so nobody waits for the writer to leave.
+        early = h.post("/v1/responses", body, headers)
+        assert early.status_code == 200 and early.headers["x-dot-bridge-replayed"] == "true"
+        replay.Receipt(path).save(state="submitting", phase="dispatching", created_at=time.time())
         thread = threading.Thread(target=lambda: second.append(h.post("/v1/responses", body, headers)))
         thread.start()
         time.sleep(0.6)
         assert second == []
+        path.write_bytes(published)
     thread.join(10)
     assert second[0].status_code == 200 and second[0].headers["x-dot-bridge-replayed"] == "true"
     assert h.post("/v1/responses", body, headers).headers["x-dot-bridge-replayed"] == "true"

@@ -315,8 +315,9 @@ def test_pause_missing_after_restart(h, monkeypatch):
 
 @pytest.mark.parametrize("path", WIRES)
 def test_incomplete_frontier(h, monkeypatch, path):
-    now = time.time()
-    monkeypatch.setattr(replay, "time", Mock(time=lambda: now, monotonic=time.monotonic))
+    now = start = time.time()
+    clock = Mock(time=lambda: now, monotonic=lambda: time.monotonic() + now - start)
+    monkeypatch.setattr(replay, "time", clock)
     original = replay.recent_turns
     client = NS(list_turns=lambda *a, **kw: {"turns": [{"id": "same"}] * 2})
     monkeypatch.setattr(replay, "recent_turns", lambda session: original(NS(pool=NS(asb=client), thread_id="thread")))
@@ -336,8 +337,9 @@ def test_incomplete_frontier(h, monkeypatch, path):
 
 def test_a_list_that_comes_back_ends_the_refusal(h, monkeypatch):
     """After six seconds without a list the conversation was told to end, for good."""
-    now = time.time()
-    monkeypatch.setattr(replay, "time", Mock(time=lambda: now, monotonic=time.monotonic))
+    now = start = time.time()
+    clock = Mock(time=lambda: now, monotonic=lambda: time.monotonic() + now - start)
+    monkeypatch.setattr(replay, "time", clock)
     original = replay.recent_turns
     client = NS(list_turns=lambda *a, **kw: {"turns": None})
     with monkeypatch.context() as patch:
@@ -470,8 +472,9 @@ def test_callback_stream_never_certifies_draft(eof):
 
 
 def test_frontier_pool(pooled, monkeypatch):  # noqa: F811
-    now = time.time()
-    monkeypatch.setattr(replay, "time", Mock(time=lambda: now, monotonic=time.monotonic))
+    now = start = time.time()
+    clock = Mock(time=lambda: now, monotonic=lambda: time.monotonic() + now - start)
+    monkeypatch.setattr(replay, "time", clock)
     original = replay.recent_turns
     client = NS(list_turns=lambda *a, **kw: {"turns": None})
     monkeypatch.setattr(replay, "recent_turns", lambda session: original(NS(pool=NS(asb=client), thread_id="thread")))

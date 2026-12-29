@@ -97,10 +97,11 @@ def threads(asb):
 
 
 def advance(monkeypatch, h, seconds):
-    """Move both the receipt clock and the binding clock."""
+    """Move both clocks of the receipts and the binding clock."""
     now = time.time() + seconds
     clock = Mock(wraps=time)
     clock.time.side_effect = lambda: now
+    clock.monotonic.side_effect = lambda: time.monotonic() + seconds
     monkeypatch.setattr(replay, "time", clock)
     h.server.bridge.clock = lambda: now
 
@@ -975,11 +976,16 @@ def test_abandoned_environment_turn_is_never_replaced_unseen(env, environment, s
     answer_with(h.asb, "next")
     body = dict(CAP["body"], input=[*CAP["body"]["input"], user("next question")])
     headers = turn_headers("next", environment)
-    start = time.time()
-    for seconds in (0, bound - 5):
-        h.server.bridge.clock = lambda now=start + seconds: now
-        assert h.post(PATH, body, headers).status_code == 503
-    h.server.bridge.clock = lambda: start + bound + 5
+    assert h.post(PATH, body, headers).status_code == 503
+
+    def pass_time(seconds):
+        # This wait lives in one process. It runs on the monotonic clock of the binding that took over.
+        (binding,) = (b for st in h.server.bridge._states.values() for b in st.store.known() if b.orphan)
+        binding.orphan_since -= seconds
+
+    pass_time(bound - 5)
+    assert h.post(PATH, body, headers).status_code == 503
+    pass_time(10)
     reply = h.post(PATH, body, headers)
     assert reply.status_code == 409 and reply.headers["x-should-retry"] == "false"
     # The refusal also ends the request that lost its client. Its row can come before or after this one.

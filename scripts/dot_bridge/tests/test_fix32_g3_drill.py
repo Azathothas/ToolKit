@@ -401,6 +401,7 @@ def test_lost_tool_ack_drop_resume(gateway, drill, monkeypatch, over_bound):
     assert completed(resumed)["output_text"] == "new answer"
     assert [a["thread"] for a in original.added] == [thread, thread]
     assert original.responses == [("r1", True, "one")] and len(other.added) == 1 and not other.responses
-    assert h.post(PATH, body, headers).status_code != 200
+    # The replaced request gets its own answer back. It sends nothing again.
+    assert completed(h.post(PATH, body, headers))["output_text"] == "recovered"
     assert len(original.added) == 2 and len(original.responses) == 1
     sweep(h, clock, *(m.profile.codex_home for m in pool.config.members))
