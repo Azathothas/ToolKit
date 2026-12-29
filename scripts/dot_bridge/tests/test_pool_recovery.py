@@ -1755,3 +1755,19 @@ def test_hot_member_share_skips_closed_member(h):
     result = h.post(PATH, client.body, client.headers)
     assert result.status_code == 429 and "account" in result.json()["error"]
     assert h.where() == ["b"]
+
+
+def test_open_result_moves_after_a_due_probe_confirms_the_limit(h, clock):
+    client = paused(h)
+    home = h.members[0].profile.codex_home
+    dot_limits.remember_worker(home, typed("limit"), turn="earlier")
+    clock.return_value += 601
+    assert dot_limits.member_evidence(home)["probe_due"]
+    h.service.limited.add("a")
+    client.headers["X-Dot-Bridge-Limit-Wait"] = "0"
+    answer = client.post()
+    assert answer and answer["output_text"] == "finished after 1", client.failures
+    assert h.where() == ["a", "a", "b"]
+    assert [row["test"] for row in h.asb.added] == [False, True, False]
+    assert not h.service.offered
+    assert sum("result of task-1-1 step 0" in row["text"] for row in h.asb.added) == 1

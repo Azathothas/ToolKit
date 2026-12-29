@@ -917,6 +917,8 @@ class DotPool:
                         # The small test turn of the gateway decides about this member, not the request.
                         self._wait_for_limit_probe(current, TEST_WAIT_S, deadline)
                         evidence = self._limits.health(current.profile.codex_home)
+                        if self._limits.blocked(evidence):
+                            leave_open_call()
                     if owner not in skipped and self._limits.blocked(evidence):
                         if not can_move or not _portable(req):
                             raise self._limits.refusal(evidence)
