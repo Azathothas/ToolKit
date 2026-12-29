@@ -633,3 +633,9 @@ def test_the_program_of_the_save_has_room(pc):
     command, data = compute_checkpoint.through_ssh(["python3", "-IB", "-c", program], True)
     assert len(command[3]) < 300 and len(data) < 32 * 1024
     assert len(program.encode()) < 100_000  # The channel of the service takes 131,071 bytes in one argument.
+
+
+def test_save_missing_alias_lists_available_leases(lease):  # noqa: F811
+    report, code = compute_save.save(lease.m, "absent")
+    assert code == 1 and report["reason"] == "no_active_record"
+    assert "compute list --offline" in report["recovery"]

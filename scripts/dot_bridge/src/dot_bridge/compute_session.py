@@ -1038,8 +1038,9 @@ def failure_line(verb, exc, home=None, host=None):
             if code == "cloud_env_config_error" and (getattr(exc, "details", None) or {}).get("repairable"):
                 action = "repair"
             if (stable or valid_alias(name) or GUEST_NAME.fullmatch(name)) and str(home.resolve()).isprintable():
+                next_args = ["list", "--offline"] if code == NO_ACTIVE_RECORD else [action, name]
                 advice += " Next: " + command_text(
-                    [launcher_command(), "--codex-home", str(home.resolve()), "compute", action, name]
+                    [launcher_command(), "--codex-home", str(home.resolve()), "compute", *next_args]
                 )
     return f"dot_bridge compute {verb}: {code}: {' '.join(what.split())} {advice}"
 

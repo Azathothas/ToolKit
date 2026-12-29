@@ -28,7 +28,7 @@ from .compute_checkpoint import _export_route, check_machine, NOT_WHOLE, read_pa
 from .compute_errors import said
 from .compute_draft import check_row, operation, require
 from .compute_session import resolve_handle
-from .compute_errors import printable
+from .compute_errors import NO_ACTIVE_RECORD, printable
 from .compute_unsaved import LOOK, LOOK_S, size_text
 from .fileio import atomic_replace, restrict_to_owner
 
@@ -902,6 +902,8 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
         report = dict(state="failed", detail=said(exc), handle=lease, recovery=recovery)
         if isinstance(exc, BridgeError):
             report["reason"] = exc.code
+            if exc.code == NO_ACTIVE_RECORD:
+                report["recovery"] = "Check the lease name with dot_bridge compute list --offline."
         return report, 1
     finally:
         look.shutdown(wait=False)

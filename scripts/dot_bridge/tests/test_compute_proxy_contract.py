@@ -429,3 +429,10 @@ def test_a_network_that_is_away_for_five_seconds_does_not_end_the_login(standing
         threading.Timer(5, lambda: peer(greet, port=portal.port)).start()
     done = helper(home, "compute", "proxy", handle, peer=portal)
     assert (done.returncode, done.stdout, done.stderr) == (0, b"SSH-2.0-x", b"") and time.monotonic() > back
+
+
+def test_proxy_missing_alias_points_to_the_local_inventory(tmp_path):
+    result = helper(tmp_path, "compute", "proxy", "absent")
+    assert result.returncode == 78
+    assert b"compute list --offline" in result.stderr.splitlines()[-1]
+    assert b"compute status absent" not in result.stderr
