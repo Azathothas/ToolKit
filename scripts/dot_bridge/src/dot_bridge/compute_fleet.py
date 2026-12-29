@@ -670,10 +670,11 @@ class Call:
             self.fleet.save()
 
     def end(self, names):
+        """Returns the names whose end failed. A machine that is kept because of what is on it is none of them."""
         rows = mine(self.manager, self.fleet.ident)
         names = [name for name in names if name in rows]
         if not names:
-            return
+            return []
         was = "was" if len(names) == 1 else "were"
         self.say(f"ending {count_text(len(names))} that {was} not given out, after a look at each")
         done = self.side(lambda name: end_one(self.manager, self.fleet, rows[name][0]), names, ENDS_AT_ONCE)
@@ -685,6 +686,7 @@ class Call:
                 self.why[name] = f"its end is not confirmed yet: {look.failure(result)['detail']}"
             if result is not None:
                 self.say(f"{name}: {self.why[name]}")
+        return [name for name, result in done.items() if result is not None and not isinstance(result, Kept)]
 
     def run(self):
         data = self.fleet.data
@@ -705,11 +707,13 @@ class Call:
         enough = filled()
         # A machine that failed its check can be good in a minute, so it stays while some are missing. One with another
         # processor never fits.
-        self.end(list(mine(self.manager, self.fleet.ident)) if enough else self.no_use)
+        failed = self.end(list(mine(self.manager, self.fleet.ident)) if enough else self.no_use)
         left = mine(self.manager, self.fleet.ident)
         pending = bool(data.get("joining"))
         self.fleet.save(state="done" if enough and not left and not pending else "open")
-        return self.report(), int(not enough or pending)
+        # The lease timer completes an end that has begun. A spare machine that still runs costs until somebody goes on.
+        costs = any(name in left and left[name][1].get("state") == "running" for name in failed)
+        return self.report(), int(not enough or pending or costs)
 
     # --- what is true now
 

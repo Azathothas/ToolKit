@@ -935,3 +935,32 @@ def test_continue_leaves_a_start_of_another_program_alone_and_uses_the_other_nam
     assert [name for name, *_ in cloud.starts] == ["work-2"]
     assert out["given_out"] == ["work-2"]
     assert "another program works on its start" in json.dumps(out)
+
+
+def test_continue_reports_failure_until_a_remaining_spare_is_ended(cloud, monkeypatch):
+    cloud.at = ("check", None)
+    out, code = cloud.up("work", "--count", "2", "--over", "4")
+    assert code == 130
+    compute_fleet_mark.take(cloud.manager, ["work-4"])
+
+    def failed_end(*args, **kwargs):
+        return {"detail": "The machine still runs.", "reason": "release_unconfirmed"}, 1
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compute_lifecycle, "down", failed_end)
+        out, code = cloud.up("--continue", out["id"])
+    assert set(cloud.names()) == set(out["given_out"] + out["used_by_name"] + out["not_given_out"])
+    assert compute_fleet.Fleet.read(cloud.home, out["id"]).data["state"] == "open"
+    assert len(out["not_given_out"]) == 1
+    assert code == 1
+
+    def begun_end(manager, handle, *args, **kwargs):
+        manager._store(handle, {**manager.record(handle), "state": "cleanup_pending"})
+        return {"detail": "The service did not confirm the end yet.", "reason": "cleanup_pending"}, 1
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compute_lifecycle, "down", begun_end)
+        out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and out["machines"][-1]["state"] == "ending"  # The lease timer completes it.
+    out, code = cloud.up(*out["continue_argv"][-2:])
+    assert code == 0 and "continue_argv" not in out and len(cloud.names()) == 3
