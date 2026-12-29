@@ -1629,7 +1629,9 @@ def requirements_text(known):
             "Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. "
             "Register older custom Claude profiles again with `install-mcp`. "
             "An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`. "
-            "`dot_bridge update --dry-run` and `dot_bridge doctor` then name the one command that replaces it.",
+            "From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version. "
+            "Preview client repairs and automatic gateway restarts with `dot_bridge update --dry-run`. "
+            "Use `dot_bridge update --keep-gateways` to leave gateways running and list profiles still using earlier versions.",
             f"For the bootstrap scripts below, use `--ref {known['bridge.tag']}` on Unix "
             f"or `-Ref {known['bridge.tag']}` on Windows.",
             "Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. "

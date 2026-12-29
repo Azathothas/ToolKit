@@ -63,3 +63,9 @@
 - Let copies and commands that an older version started finish before you end their lease, because only this version sees its own.
 - An older lease timer can repeat or miss a renewal that this version began, so update every installation that shares a profile.
 - Roll back with `dot_bridge update --to dot-bridge-v0.2.1`.
+
+## Updates
+
+- `dot_bridge doctor` identifies first installations whose scheduled checks can start an older gateway.
+- `dot_bridge update --dry-run` previews client repairs with the target release and describes automatic gateway restarts.
+- `dot_bridge update --keep-gateways` leaves gateways running and lists profiles using an earlier version.

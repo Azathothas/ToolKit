@@ -8,10 +8,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -55,35 +55,6 @@ def release(pin):
     if not tags:
         raise ValueError("No matching published stable bridge release.")
     return max(tags, key=number)
-
-
-def release_documents(tag):
-    """Preview tagged client assets in memory, including skills newly added by the release."""
-    tree_url = f"https://api.github.com/repos/Azathothas/ToolKit/git/trees/{tag}?recursive=1"
-    with urllib.request.urlopen(tree_url, timeout=20) as response:
-        tree = json.load(response)
-    if tree.get("truncated"):
-        raise ValueError("Incomplete release file listing. Retry the preview.")
-    keys = [
-        r["path"]
-        for r in tree["tree"]
-        if r["type"] == "blob"
-        and (
-            r["path"] == "skills/AGENTS.md"
-            or re.fullmatch(r"skills/(dot-bridge(?:-[a-z-]+)?|cg-profile)/SKILL.md", r["path"])
-        )
-    ]
-    if "skills/AGENTS.md" not in keys or "skills/dot-bridge/SKILL.md" not in keys:
-        raise ValueError("The release does not contain a complete managed document bundle.")
-
-    def read(key):
-        url = f"https://raw.githubusercontent.com/Azathothas/ToolKit/{tag}/{key}"
-        with urllib.request.urlopen(url, timeout=20) as response:
-            body = response.read().decode().replace("\r\n", "\n")
-        return ("AGENTS.md" if key == "skills/AGENTS.md" else key), body
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        return dict(pool.map(read, keys))
 
 
 def find_uv():
@@ -138,30 +109,42 @@ def gateway_matches(running, version, python):
     return subprocess.check_output([python, "-IB", "-c", probe], text=True, timeout=30).strip() == running
 
 
-def gateway_preview(home, row, tag, candidate):
+def gateway_plan(home, row, tag, candidate):
     from .gateway import _saved_settings, _wired
 
     if not row["running"]:
-        return "The gateway is stopped and will stay stopped."
+        return "keep_stopped", "The gateway is stopped and will stay stopped."
     keep = f"The gateway will keep running {row.get('running_version') or 'its current version'}"
     if not row.get("owned"):
-        return keep + " because this installation cannot verify ownership."
+        return "keep_running", keep + " because this installation cannot verify ownership."
     if row.get("healthy") and gateway_matches(row.get("running_version"), TAG.fullmatch(tag)[1], candidate):
-        return keep + " because it already runs the target version."
+        return "keep_running", keep + " because it already runs the target version."
+    if candidate.is_file() and not guarded_start_available(candidate):
+        return "keep_running", keep + " because the target release requires a manual start."
+    recheck = (
+        " The updater checks again when you apply. It will restart this gateway automatically "
+        "if it is healthy, pinned and idle for five seconds."
+    )
     if not row.get("healthy") or row.get("in_flight") is None or row.get("idle_seconds") is None:
-        return keep + " because gateway activity is unverified."
+        return "restart_if_idle", "Gateway activity is unverified." + recheck
     if row["in_flight"]:
-        return keep + " because requests are in flight."
+        return "restart_if_idle", "The gateway has requests in flight." + recheck
     if row["idle_seconds"] < 5:
-        return keep + " because it has been idle for less than five seconds."
+        return "restart_if_idle", "The gateway has been idle for less than five seconds." + recheck
     port = row["port"]
     if _saved_settings(home).get("port") != port or not _wired(home, port):
-        return keep + " because the profile is no longer pinned to this gateway."
-    if candidate.is_file() and not guarded_start_available(candidate):
-        return keep + " because the target release requires a manual start."
-    return "The idle gateway will be restarted automatically if it is still owned, pinned and idle at apply time." + (
-        "" if candidate.is_file() else " The downloaded release must also support a guarded start."
+        return "keep_running", keep + " because the profile is no longer pinned to this gateway."
+    message = (
+        f"The gateway on port {port} will be restarted automatically by the updater "
+        "if it is still owned, pinned and idle for five seconds when you apply."
     )
+    if not candidate.is_file():
+        message += " The downloaded release must also support a guarded start."
+    return "restart_automatically", message
+
+
+def gateway_preview(home, row, tag, candidate):
+    return gateway_plan(home, row, tag, candidate)[1]
 
 
 def busy_workers(home):
@@ -698,6 +681,9 @@ def left_behind(tag, homes, launcher):
 
 def update_release(args, *, ask=None):
     report = {"retry": "dot_bridge update" + (f" --to {args.to}" if args.to and TAG.fullmatch(args.to) else "")}
+    keep_gateways = getattr(args, "keep_gateways", False)
+    if keep_gateways:
+        report["retry"] += " --keep-gateways"
     if args.dry_run:
         report["retry"] += " --dry-run"
     try:
@@ -789,42 +775,63 @@ def update_release(args, *, ask=None):
             if count:
                 report["error"] = f"{count} client profile(s) require repair. See profiles for commands."
 
-        def preflight(python, documents=None):
+        def preflight(python):
             gateways = {str(h): gateway_info(h, launcher) for h in homes}
             report["gateways"] = gateways
             if args.dry_run:
-                candidate = python_for(folder / "tools/dot-bridge" if target else root)
                 for home in homes:
                     row = gateways[str(home)]
-                    row["preview"] = gateway_preview(home, row, tag, candidate)
+                    if keep_gateways and row["running"]:
+                        action = "keep_running"
+                        row["preview"] = "This gateway will keep running because you selected --keep-gateways."
+                    else:
+                        action, row["preview"] = gateway_plan(home, row, tag, python)
+                    if row["running"]:
+                        row["update_action"] = action
+                        if row.get("owned") and not keep_gateways:
+                            prefix = [launcher, "--codex-home", home, "gateway"]
+                            row["if_idle"] = command_line([*prefix, "stop", "--if-idle", "5"])
+                            row["then"] = command_line([*prefix, "start"])
             if args.unattended and any(
                 busy_workers(h) or (gateways[str(h)].get("owned") and gateways[str(h)]["in_flight"] != 0) for h in homes
             ):
                 raise ValueError("Worker or gateway activity prevents unattended update.")
-            report["profiles"] = clients(python, homes, launcher, args, documents=documents)
+            report["profiles"] = clients(python, homes, launcher, args)
             report.pop("serve_gateways", None)
             if (lines := serve_gateways(python, homes))["gateways"]:
                 report["serve_gateways"] = lines
             return gateways
 
-        old_python = python_for(versions / active / "tools/dot-bridge" if active else root)
-        preview_assets = None
-        if args.dry_run and target != active:
-            if target and not folder.exists():
-                preview_assets = release_documents(tag)
-            else:
-                old_python = python_for(folder / "tools/dot-bridge" if target else root)
-        planned_gateways = preflight(old_python, preview_assets)
-        for name, row in planned_gateways.items():
-            if row["running"] and row.get("owned"):
-                prefix = [str(launcher), "--codex-home", name, "gateway"]
-                row["if_idle"] = command_line([*prefix, "stop", "--if-idle", "5"])
-                row["then"] = command_line([*prefix, "start"])
+        candidate_python = python_for(folder / "tools/dot-bridge" if target else root)
+
+        def report_older(gateways, python):
+            report["gateways_on_previous_versions"] = {
+                name: row.get("running_version") or "unknown"
+                for name, row in gateways.items()
+                if row["running"] and not gateway_matches(row.get("running_version"), TAG.fullmatch(tag)[1], python)
+            }
+
         if args.dry_run:
+            with tempfile.TemporaryDirectory() as tmp:
+                if target and not folder.exists():
+                    preview = Path(tmp) / tag
+                    install_version(preview, command)
+                    verify(preview / "bin" / launcher.name, tag)
+                    candidate_python = python_for(preview / "tools/dot-bridge")
+                gateways = preflight(candidate_python)
+                if keep_gateways:
+                    report_older(gateways, candidate_python)
             report["verify"] = ["installed launcher version", "PATH version", "managed client hashes", "gateway health"]
             summarize_profiles()
             return report
+        preflight(python_for(versions / active / "tools/dot-bridge" if active else root))
         with writer(root):
+            if keep_gateways and (versions / "previous").exists():
+                previous = read_shared(versions / "previous")
+                if previous.startswith("{") and json.loads(previous).get("stops"):
+                    raise ValueError(
+                        "An interrupted gateway restart needs recovery. Run dot_bridge update without --keep-gateways."
+                    )
             versions.mkdir(exist_ok=True)
             candidate_python = python_for(folder / "tools/dot-bridge" if target else root)
             pending = recover(versions, retry=(TAG.fullmatch(tag)[1], candidate_python))
@@ -854,10 +861,16 @@ def update_release(args, *, ask=None):
                 verify(on_path, tag)
                 report["path_version"] = TAG.fullmatch(tag)[1]
                 report["profiles"] = clients(candidate_python, homes, launcher, args, apply=True)
-                report["gateways"] = {
-                    str(h): maintenance(h, launcher, gateways[str(h)], tag, python=candidate_python, stopped=stopped)
-                    for h in homes
-                }
+                if keep_gateways:
+                    report["gateways"] = {str(h): gateway_info(h, launcher) for h in homes}
+                    report_older(report["gateways"], candidate_python)
+                else:
+                    report["gateways"] = {
+                        str(h): maintenance(
+                            h, launcher, gateways[str(h)], tag, python=candidate_python, stopped=stopped
+                        )
+                        for h in homes
+                    }
                 journal.unlink()
             except Exception:
                 report.pop("path_version", None)

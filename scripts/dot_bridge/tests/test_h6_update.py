@@ -108,7 +108,6 @@ def update(tmp_path, monkeypatch):
     monkeypatch.setattr(updater, "public_launcher", lambda _: launcher)
     monkeypatch.setattr(updater, "base_version", lambda *_: (updater.__version__, None))
     monkeypatch.setattr(updater, "release", lambda _: tag)
-    monkeypatch.setattr(updater, "release_documents", lambda _: {})
     monkeypatch.setattr(updater.shutil, "which", lambda _: str(launcher))
     monkeypatch.setattr(updater, "resolve_profile", lambda **kw: SimpleNamespace(codex_home=home, discovered=[]))
     monkeypatch.setattr(updater, "clients", lambda *a, **kw: {})
@@ -326,7 +325,18 @@ def test_preview_explains_each_gateway(update, monkeypatch, changes, words):
     row["port"] = 18444
     monkeypatch.setattr(gateway, "_saved_settings", lambda _: {"port": 18444})
     monkeypatch.setattr(gateway, "_wired", lambda *_: changes.get("pinned", True))
-    message = updater.update_release(args)["gateways"][str(home)]["preview"]
+    plan = updater.update_release(args)["gateways"][str(home)]
+    if plan["running"]:
+        expected = "keep_running"
+        if not changes:
+            expected = "restart_automatically"
+        elif "in_flight" in changes or "idle_seconds" in changes:
+            expected = "restart_if_idle"
+            assert "when you apply" in plan["preview"] and "restart this gateway automatically" in plan["preview"]
+        assert plan["update_action"] == expected
+    if plan.get("running") and plan.get("owned"):
+        assert "--if-idle" in plan["if_idle"] and "start" in plan["then"]
+    message = plan["preview"]
     assert words in message and not (root / VERSIONS).exists()
 
 
@@ -557,3 +567,54 @@ def test_retry_can_switch_an_idle_gateway_it_just_restored(update, monkeypatch):
     assert "error" not in result
     assert result["gateways"][str(home)].get("running_version") == "2.0.0"
     assert len(starts) == 2
+
+
+def test_preview_plans_with_the_target_release(update, monkeypatch):
+    args, root, home, _ = update
+    args.dry_run = True
+    interpreters = []
+
+    def profiles(python, *_args, **_kwargs):
+        interpreters.append(python)
+        return {str(home): {"mcp": "repair" if python != updater.python_for(root) else "no change"}}
+
+    monkeypatch.setattr(updater, "clients", profiles)
+    result = updater.update_release(args)
+    assert result["profiles"][str(home)] == {"mcp": "repair"}
+    assert len(interpreters) == 1 and not interpreters[0].exists()
+    assert not (root / VERSIONS).exists()
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_keep_gateways_reports_older_process_without_restarting(update, monkeypatch, dry_run):
+    from dot_bridge.cli import _build_parser
+
+    args, _, home, _ = update
+    args.keep_gateways = _build_parser().parse_args(["update", "--keep-gateways"]).keep_gateways
+    args.dry_run = dry_run
+    monkeypatch.setattr(
+        updater,
+        "gateway_info",
+        lambda *_: dict(
+            running=True, owned=True, healthy=True, in_flight=0, idle_seconds=20, port=18800, running_version="0.1.15"
+        ),
+    )
+    monkeypatch.setattr(updater, "maintenance", lambda *_a, **_k: pytest.fail("gateway touched"))
+    result = updater.update_release(args)
+    row = result["gateways"][str(home)]
+    assert "then" not in row and "if_idle" not in row
+    assert result["gateways_on_previous_versions"] == {str(home): "0.1.15"}
+    assert "will keep running" in row["preview"] if dry_run else "error" not in result
+
+
+def test_keep_gateways_preserves_an_interrupted_restart(update):
+    args, root, home, _ = update
+    args.keep_gateways = True
+    versions = root / VERSIONS
+    versions.mkdir()
+    journal = versions / "previous"
+    original = json.dumps(dict(selection=None, version="0.2.0", stops={str(home): "old"}))
+    journal.write_text(original)
+    result = updater.update_release(args)
+    assert "--keep-gateways" in result["error"]
+    assert journal.read_text() == original

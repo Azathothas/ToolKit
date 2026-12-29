@@ -450,6 +450,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     update = _add("update", "Install a verified bridge release and refresh profile setup.")
     update.add_argument("--to", metavar="TAG", help="Pin a stable dot-bridge-vX.Y.Z release.")
     update.add_argument("--dry-run", action="store_true", help="Show the install and repair plan.")
+    update.add_argument(
+        "--keep-gateways",
+        action="store_true",
+        help="Leave gateways running and list profiles still using an older version.",
+    )
     update.add_argument("--unattended", action="store_true", help="Require idle workers, gateways and unedited skills.")
     update.add_argument("--force", action="store_true", help="Back up and refresh edited documents.")
     post = _add("post-install", "Set up MCP for one CLI home, then run local doctor.")
