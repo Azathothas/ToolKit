@@ -2880,6 +2880,9 @@ $names = ($reply | ConvertFrom-Json).given_out
    only if all are good. After a restart by the service a machine can be on another host, so
    `dot_bridge compute measure work-1 work-2` measures again. Its time compares only machines of one call.
    Run measurements while timed jobs are idle.
+   When every checked candidate reports a confirmed failure on the same endpoint, a fleet can still fill its count.
+   The table names the shared default endpoint or the position of the custom `--probe-url`. Each selected lease
+   must pass its login, disk, tools and other readiness checks.
 
    Measurements send HTTPS HEAD requests and time up to one megabyte of response data through the lease's proxy.
    Use `--download-url HTTPS_URL` to choose a small object or a server supporting byte ranges.

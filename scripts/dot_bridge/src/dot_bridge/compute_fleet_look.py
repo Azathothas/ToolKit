@@ -101,9 +101,11 @@ def web(url):
     for pause in (2,None):
         try: return urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"curl/8.5.0"}),timeout=20).status
         except urllib.error.HTTPError as exc: return exc.code
-        except (OSError,ValueError) as exc: why=str(getattr(exc,"reason",exc))[:120] or type(exc).__name__
+        except (OSError,ValueError) as exc:
+            why=str(getattr(exc,"reason",exc))[:120] or type(exc).__name__
+            transport=isinstance(exc,OSError)
         if pause: time.sleep(pause)
-    return why
+    return (why, transport)
 def docker():
     if not shutil.which("docker"): return {"installed":False}
     why="no answer"
@@ -114,7 +116,12 @@ def docker():
         why=((done.stderr or done.stdout).strip().splitlines() or [why])[-1][:120]
     return {"installed":True,"why":why}
 out={"missing":[name for name in asked["tools"] if not shutil.which(name)],"web":{}}
-def ask(name,url): out["web"][name]=web(url)
+def ask(name,url):
+    result=web(url)
+    if isinstance(result,tuple):
+        result,transport=result
+        if transport: out.setdefault("web_transport",{})[name]=True
+    out["web"][name]=result
 threads=[threading.Thread(target=ask,args=item,daemon=True) for item in asked["web"].items()]
 for one in threads: one.start()
 out["docker"]=docker()
@@ -480,9 +487,27 @@ def disk_fault(row, seen):
     return (None if now == before else "NEW DISK: everything that was on it is gone"), True
 
 
+def endpoint_failures(seen, endpoints):
+    web = seen.get("web") or {}
+    return {
+        name: web.get(name)
+        for name in endpoints
+        if type(web.get(name)) is not int or web[name] >= 500 or web[name] in (407, 429)
+    }
+
+
+def confirmed_web_failure(status, transport):
+    return (
+        transport is True
+        or (type(status) is int and (500 <= status <= 599 or status in (407, 429)))
+        or status
+        in ("curl_5", "curl_6", "curl_7", "curl_28", "curl_35", "curl_52", "curl_55", "curl_56", "curl_60", "curl_92")
+    )
+
+
 def judge(row, seen, tools, *, endpoints=WEB):
     """The faults of one machine, in words. None is good."""
-    web, docker = seen.get("web") or {}, seen.get("docker") or {}
+    docker = seen.get("docker") or {}
     faults = [f"missing: {', '.join(seen['missing'])}"] if seen["missing"] else []
     if seen["disk_free_bytes"] < DISK_FREE:
         faults.append(f"only {seen['disk_free_bytes'] / 1e9:.1f} GB of disk free")
@@ -490,10 +515,8 @@ def judge(row, seen, tools, *, endpoints=WEB):
         faults.append(f"only {(seen.get('memory_free_bytes') or 0) / 1e9:.1f} GB of memory free")
     if 0 <= seen["files"] < FILES:
         faults.append(f"only {seen['files']} open files for each program")
-    for name in endpoints:
-        status = web.get(name)
-        if type(status) is not int or status >= 500 or status == 407:
-            faults.append(f"no way to {name}: {status or 'no answer'}")
+    for name, status in endpoint_failures(seen, endpoints).items():
+        faults.append(f"no way to {name}: {status or 'no answer'}")
     if docker.get("installed") and not docker.get("driver"):
         faults.append(f"docker does not answer: {docker.get('why')}")
     elif not docker.get("installed") and ("docker" in tools or "guest_options" in row["compute"]):
@@ -550,6 +573,12 @@ def check(manager, lease, tools, *, urls=None):
             raise ValueError
         seen = json.loads(reply["stdout"])
         faults = judge(row, seen, tools, endpoints=endpoints)
+        if failed := endpoint_failures(seen, endpoints):
+            transport = seen.get("web_transport") or {}
+            out["confirmed_endpoints"] = [
+                name for name, status in failed.items() if confirmed_web_failure(status, transport.get(name))
+            ]
+            out["only_endpoint_faults"] = len(faults) == len(out["confirmed_endpoints"])
     except (ValueError, TypeError, KeyError, AttributeError):
         why = "python3 is missing" if reply["exit_code"] == 127 else f"exit {reply['exit_code']}"
         return {**out, "faults": [f"the check itself did not finish: {why}"]}

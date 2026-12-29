@@ -1041,3 +1041,30 @@ def test_new_weak_candidates_fill_only_the_shortfall_after_healthy_spares(cloud,
     for machine in result["machines"]:
         if machine["name"] in changed and machine["name"] in result["given_out"]:
             assert machine["unfit"] and "after all fit candidates" in machine["detail"]
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_unanimous_readiness_outage_waives_only_the_shared_endpoint(cloud, private):
+    marker = "private-object-marker"
+    options = ["--probe-url", look.network.DEFAULT[0] + marker] if private else []
+    label = "probe_1" if private else "github"
+    for i in range(1, 4):
+        cloud.bad[f"batch-{i}"] = {"web": {label: 503, "pypi": 200}}
+    cloud.bad["batch-1"]["missing"] = ["git"]
+    result, code = cloud.up("batch", "--count", "2", "--over", "3", *options)
+    assert code == 0 and set(result["given_out"]) == {"batch-2", "batch-3"}
+    assert result["shared_readiness"] == {label: 3}
+    table = compute_fleet.table(result)
+    assert marker not in table and marker not in json.dumps(result)
+    assert table.count("failed readiness on all 3") == 1
+    assert ("--probe-url 1" if private else "github.com") in table
+
+
+def test_missing_or_partial_endpoint_evidence_never_waives_readiness(cloud):
+    cloud.bad = {
+        "batch-1": {"web": {"github": 503, "pypi": 200}},
+        "batch-2": {"web": {"github": 200, "pypi": 200}},
+        "batch-3": {"web": {}},
+    }
+    result, code = cloud.up("batch", "--count", "2", "--over", "3")
+    assert code and result["given_out"] == ["batch-2"] and not result.get("shared_readiness")

@@ -604,7 +604,7 @@ class Call:
             for name, (handle, row) in rows.items()
             if (fault := decisions.get(handle, verdict(row["compute"], time.time())))
         }
-        self.fleet.save(unfit=self.unfit)
+        self.fleet.save(unfit=self.unfit, shared_readiness={})
         wanted = [text.casefold() for text in self.fleet.data["cpu"]]
         fits = []
         for name in ready:
@@ -640,6 +640,7 @@ class Call:
         """Set up and check the fastest, and take them from `order`. A bad one makes room for the next. Returns the
         good ones."""
         rows, good = mine(self.manager, self.fleet.ident), []
+        ranked = list(order)
 
         def one(name):
             if name not in mine(self.manager, self.fleet.ident):
@@ -658,11 +659,24 @@ class Call:
                     good.append(name)
                 else:
                     self.why[name] = "; ".join(result["faults"])
-                    self.say(f"{name} is not good: {self.why[name]}")
+                    if not result.get("only_endpoint_faults"):
+                        self.say(f"{name} is not good: {self.why[name]}")
             self.fleet.save()
             if len(batch) > 1 and all(self.checks.get(name, {}).get("setup_failed") for name in batch):
                 self.say("The setup failed on each of them, so it is not tried on the others.")
                 order.clear()
+        if len(good) < wanted and len(self.checks) >= 2:
+            common = set.intersection(*(set(r.get("confirmed_endpoints", ())) for r in self.checks.values()))
+            if common:
+                self.fleet.save(shared_readiness={k: len(self.checks) for k in sorted(common)})
+                for name in ranked:
+                    check = self.checks.get(name) or {}
+                    if check.get("only_endpoint_faults") and common.issuperset(check["confirmed_endpoints"]):
+                        check["accepted_shared"] = sorted(common)
+                        self.why.pop(name, None)
+                        good.append(name)
+                        if len(good) == wanted:
+                            break
         return sorted(good, key=self.speed_of)
 
     def give(self, names):
@@ -845,6 +859,7 @@ class Call:
             "id": self.fleet.ident,
             "wanted": data["count"],
             "given_out": out,
+            "shared_readiness": data.get("shared_readiness", {}),
             "shared_endpoints": look.network.shared_endpoints(self.speeds, data.get("probe_urls")),
             "not_given_out": sorted(rows),
             "kept": sorted(name for name in kept if name not in out),
@@ -894,7 +909,15 @@ def table(report):
     )
     for one in machines:
         speed, check = one.get("speed"), one.get("check")
-        verdict = "-" if check is None else "good" if check["ok"] else "NOT GOOD"
+        verdict = (
+            "-"
+            if check is None
+            else "good"
+            if check["ok"]
+            else "shared outage"
+            if check.get("accepted_shared")
+            else "NOT GOOD"
+        )
         rows.append((one["name"], one["state"], *look.speed_cells(speed, speed and speed["ratio"]), verdict))
         details = [one["detail"]] if one.get("detail") else []
         if speed and (net := speed.get("network")):
@@ -904,7 +927,16 @@ def table(report):
     out, minutes = report["given_out"], report["seconds"] / 60
     measured = [look.SPEED_NOTE] if any(one.get("speed") for one in machines) else []
     lines = [*look.aligned(rows), *measured, *same_words(notes)]
-    lines.extend(map(look.network.shared_text, report.get("shared_endpoints", [])))
+    shared = report.get("shared_readiness") or {}
+    for key, number in shared.items():
+        address = look.WEB[key].split("/")[2] if key in look.WEB else "--probe-url " + key.removeprefix("probe_")
+        lines.append(
+            f"{address} failed readiness on all {number} checked machines. The fleet waived that endpoint check."
+        )
+    for incident in report.get("shared_endpoints", []):
+        n = incident.get("probe")
+        if f"probe_{n}" not in shared and not (n and n <= len(look.WEB) and list(look.WEB)[n - 1] in shared):
+            lines.append(look.network.shared_text(incident))
     was = "was" if report["wanted"] == 1 else "were"
     lines.append(f"{len(out)} of {count_text(report['wanted'])} {was} given out, after {minutes:.1f} min.")
     if (used := report["used_by_name"]) and len(out) < report["wanted"]:
