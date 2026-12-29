@@ -83,7 +83,7 @@ def test_existing_scheduler_helper_reaches_selection_after_update(tmp_path, monk
     assert calls[0][0].is_relative_to(folder)
 
 
-@pytest.mark.parametrize("outcome", ["commit", "rollback", "unfinished"])
+@pytest.mark.parametrize("outcome", ["commit", "rollback", "unfinished", "full_disk"])
 def test_first_update_from_released_updater(tmp_path, monkeypatch, outcome):
     import json
     from dot_bridge import distribution
@@ -105,7 +105,15 @@ def test_first_update_from_released_updater(tmp_path, monkeypatch, outcome):
     monkeypatch.setattr(updater, "base_version", lambda *_: ("0.1.15", None))
     workers = []
     monkeypatch.setattr(updater, "start_first_publication", lambda: workers.append(tag))
-    monkeypatch.setattr(updater, "replace_first", lambda *args: workers.append(args[:2]))
+
+    def replace(*args):
+        workers.append(args[:2])
+        if outcome == "full_disk":
+            import errno
+
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(updater, "replace_first", replace)
     distribution.version_info()
     assert not workers
     journal = versions / "previous"
@@ -118,7 +126,11 @@ def test_first_update_from_released_updater(tmp_path, monkeypatch, outcome):
     if outcome == "rollback":
         (versions / "current").unlink()
     updater.finish_first_update()
-    assert ((root, launcher) in workers) == (outcome == "commit")
+    assert ((root, launcher) in workers) == (outcome in {"commit", "full_disk"})
+    if outcome == "full_disk":
+        state = json.loads((versions / "first-publication.json").read_bytes())
+        assert "No space left" in state["message"]
+        assert state["message"].endswith("dot_bridge update --to " + tag)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX launcher publication")

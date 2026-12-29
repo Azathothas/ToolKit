@@ -615,6 +615,12 @@ def replace_first(root, launcher, uv, tag):
         )
 
 
+def publication_error(tag, exc, retry):
+    return (
+        f"{tag} is selected. First installation replacement failed ({exc}). After correcting the problem, run {retry}"
+    )
+
+
 def installed_base_tag(root):
     pattern = "Lib/site-packages" if os.name == "nt" else "lib/python*/site-packages"
     paths = list(root.glob(f"{pattern}/dot_bridge-*.dist-info"))
@@ -730,7 +736,7 @@ def finish_first_update():
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 state.update(
                     status="manual",
-                    message=f"The release is selected. Replacement failed ({exc}). When this installation is idle, run {replacement_command(tag)}",
+                    message=publication_error(tag, exc, f"dot_bridge update --to {tag}"),
                 )
                 atomic_write_text(intent, json.dumps(state))
                 return
@@ -1114,14 +1120,10 @@ def update_release(args, *, ask=None):
                         message="A launcher is in use. Publication will resume automatically.",
                     )
                 except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                    report["first_installation"].update(
-                        status="manual", message="The first installation still owns the public launchers."
-                    )
+                    message = publication_error(tag, exc, report["retry"])
+                    report["first_installation"].update(status="manual", message=message)
                     report.pop("old_base", None)
-                    report["retry"] = replacement_command(tag)
-                    raise ValueError(
-                        f"The release is selected. First installation replacement failed ({exc}). When this installation is idle, run {report['retry']}"
-                    ) from exc
+                    raise ValueError(message) from exc
                 else:
                     report.pop("old_base", None)
                     report["first_installation"].update(

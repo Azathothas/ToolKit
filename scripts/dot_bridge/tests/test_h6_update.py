@@ -890,3 +890,20 @@ def test_preview_counts_only_required_package_installs(update, monkeypatch, stat
         if preview and state == "installing":
             assert installed[0] != versions / args.to
             assert (versions / args.to / "installing").exists()
+
+
+def test_publication_failure_retries_the_update_with_its_gateway_policy(update, monkeypatch):
+    import errno
+
+    args, root, _, _ = update
+    args.keep_gateways = True
+
+    def full(*args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(updater, "replace_first", full)
+    report = updater.update_release(args)
+    assert "No space left" in report["error"]
+    assert selected(root / VERSIONS) == args.to
+    assert report["retry"] == f"dot_bridge update --to {args.to} --keep-gateways"
+    assert report["error"].endswith(report["retry"])
