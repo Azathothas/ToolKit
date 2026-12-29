@@ -340,6 +340,48 @@ def test_repeat_after_reader_timeout(h, monkeypatch, plane, state):
         assert [rid for rid, _, _ in h.asb.responses] == ["r0", "r1"]
 
 
+@pytest.mark.parametrize("plane", ["worker", "subagent", "pool"])
+@pytest.mark.parametrize("fails", [1, 2])
+def test_a_turn_that_failed_after_the_cut_gets_a_new_try(h, monkeypatch, plane, fails):
+    """The repeat joined the failed turn each time. The user would read the same error for ever."""
+    monkeypatch.setattr("dot_bridge.replay.READER_GRACE_S", 0)
+    if plane == "pool":
+        setup_pool(h, monkeypatch)
+    if plane == "subagent":
+        h.config.update(force_plane=plane, allow_codex_credits=True)
+        h.restart()
+    path, error = PATHS[0], {"message": "synthetic"}
+    body, headers = request(path, True), {**HEADERS, "Authorization": f"Bearer {TOKEN}"}
+    with httpx.stream("POST", h.base + path, json=body, headers=headers, timeout=10) as reply:
+        assert any("Found" in part for part in reply.iter_text())
+    assert rows(h, 1)[-1]["error_code"] == "stream_lost"
+    [turn] = h.asb.added
+    first = turn["thread"]
+    h.asb.listed_turns[first] = [dict(id=turn["turn"], status="TURN_STATUS_FAILED", error=error)]
+
+    def script(thread, turn, text):
+        rows = h.asb.listed_turns.setdefault(thread, [])
+        if len(h.asb.added) <= fails:
+            rows.insert(0, dict(id=turn, status="TURN_STATUS_FAILED", error=error))
+            return [notif("error", threadId=thread, turnId=turn, error=error, willRetry=False)]
+        rows.insert(0, dict(id=turn, status="TURN_STATUS_COMPLETED"))
+        return [
+            notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta=ANSWER, itemId="m"),
+            done(thread, turn),
+        ]
+
+    h.asb.script = script
+    for tried in range(1, 9):
+        retry = h.post(path, body, HEADERS)
+        if retry.status_code == 200 and sse_events(retry.text)[-1]["type"] == "response.completed":
+            break
+    assert streamed_text(retry, path) == ANSWER
+    assert len(h.asb.added) == fails + 1 and tried <= fails + 1
+    if fails == 2:  # The cut turn counts too. After two failures in a row the thread is left for a new one.
+        assert h.asb.added[-1]["thread"] != first
+    assert streamed_text(h.post(path, body, HEADERS), path) == ANSWER and len(h.asb.added) == fails + 1
+
+
 def test_repeat_can_join_the_only_producer_on_subagent(h, monkeypatch):
     h.config.update(force_plane="subagent", allow_codex_credits=True, max_concurrent=1)
     h.restart()
