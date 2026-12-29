@@ -932,6 +932,8 @@ def replace_posix(root, bins, install, verify):
         for path in sorted(paths):
             if not os.path.samestat(path.lstat(), original[path]) or not path.samefile(scripts / path.name):
                 raise ValueError("A public launcher changed while preparing the first installation.")
+            if path.readlink() == pivot / path.name:
+                continue  # A previous attempt already prepared this public name.
             tmp = bins / (".dot-bridge-" + uuid.uuid4().hex)
             tmp.symlink_to(pivot / path.name)
             try:

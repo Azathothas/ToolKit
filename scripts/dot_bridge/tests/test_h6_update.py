@@ -687,8 +687,10 @@ def test_posix_first_installation_switches_all_names_at_once(tmp_path, monkeypat
     with pytest.raises(OSError, match="interrupted"):
         upgrade_install.replace_posix(root, bins, install, lambda *_: None)
     assert all((bins / name).read_text() == "old" for name in names)
+    first_link = (bins / names[0]).lstat()
     held = False
     upgrade_install.replace_posix(root, bins, install, lambda *_: None)
+    assert os.path.samestat(first_link, (bins / names[0]).lstat())
     assert all((bins / name).read_text() == "new" for name in names)
     assert all((scripts / name).read_text() == "old" for name in names)
 
