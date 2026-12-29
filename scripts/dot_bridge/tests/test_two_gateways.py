@@ -249,8 +249,11 @@ def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_proce
 
 @pytest.mark.parametrize("still_limited", [True, False])
 @pytest.mark.parametrize("step", STEPS)
-def test_a_crash_in_the_middle_of_a_move(two, step, still_limited):
-    gateways = two()
+def test_a_crash_in_the_middle_of_a_move(two, tmp_path, step, still_limited):
+    deadlines = tmp_path / "expire-tools"
+    deadlines.mkdir()
+    # Only the end of the test makes a call late. A slow start or a slow disk before it must not.
+    gateways = two(deadline=900)
     one = paused(gateways)
     gateways.limit("a")
     (gateways.root / "die").write_text(step)
@@ -265,7 +268,10 @@ def test_a_crash_in_the_middle_of_a_move(two, step, still_limited):
     gateways.start()
     answer = one.work(90)
     assert answer == "finished after 1" and one.ran == ["task-1-1 step 0"]
-    time.sleep(DEADLINE + 1.5)
+    # Whoever still reads one of these turns now finds its call late and would answer it with a failure.
+    for turn_id in gateways.service.turns:
+        (deadlines / turn_id).touch()
+    time.sleep(1.5)
     # The result went to one worker, once: as the reply to its call, or in the history of a new turn.
     delivered = [row for row in gateways.service.taken if "result of task-1-1 step 0" in row[1]]
     delivered += [m for m in gateways.remote.asb.added if "result of task-1-1 step 0" in m["text"]]
