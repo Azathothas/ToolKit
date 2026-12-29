@@ -5788,6 +5788,8 @@ def create_http_server(
                 plane = res.get("plane", log["plane"])
                 model = f"dot:{res.get('dot') or 'primary'}" if plane == "room" else str(res.get("model") or req.model)
                 log.update(plane=plane, billing=billing_of(plane), model=model)
+                if plane != "room":
+                    log.update(gateway_token_counts(res.get("usage")))
                 if failover := res.get("failover_used"):
                     source, _, reason = failover["from"].partition(":")
                     log.update(fallback_from=source, fallback_reason=reason)
@@ -5991,8 +5993,6 @@ def create_http_server(
                 item = items[0]
                 room_accounting.finish("completed" if item["type"] == "message" else "tool_pause")
                 estimated = log.get("plane") == "room" or bool(usage.get("estimated")) or not usage
-                if not estimated:
-                    log.update(gateway_token_counts(usage))
                 if not usage:
                     usage = {"input_tokens": estimate_tokens(turn.prompt), "output_tokens": estimate_tokens(text)}
                 hdrs["x-dot-bridge-usage"] = "estimated" if estimated else "reported"

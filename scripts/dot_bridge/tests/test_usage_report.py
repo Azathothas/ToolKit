@@ -1357,3 +1357,40 @@ def test_remote_client_hours_use_the_ledger_date_boundary(tmp_path, monkeypatch)
     finally:
         request_client.reset(previous)
         time.tzset()
+
+
+def test_failed_project_stream_counts_measured_usage(tmp_path):
+    from unittest.mock import Mock
+    from provider_harness import Harness, TOKEN
+    from dot_bridge.asb import AsbTurnResult
+    from dot_bridge.http_server import load_token_file
+    from dot_bridge.sessions import ProjectSessionManager
+    from dot_bridge.usage_report import gateway_client_hours
+
+    token = tmp_path / "batch.token"
+    token.write_text(TOKEN)
+    model = "gpt-6.3-astra"
+    log = tmp_path / ".dot_bridge/gateway-access.jsonl"
+    log.parent.mkdir()
+    h = Harness(
+        tmp_path, principals=load_token_file(token), log_file=log, force_plane="subagent", allow_codex_credits=True
+    )
+    try:
+        h.bundle.backend.auth.codex_home = h.home
+        rpc, resolver = Mock(), Mock()
+        resolver.get_catalog.return_value = [dict(id=model, supported_efforts=["high"], max_context_window=872000)]
+        resolver.resolve.side_effect = lambda model, effort, context_window: (model, effort, context_window)
+        rpc.run_turn.return_value = AsbTurnResult(
+            "session", "turn", "", "failed", model=model, usage=dict(input_tokens=9, output_tokens=2)
+        )
+        sessions = ProjectSessionManager(h.bundle.backend, rpc, model_resolver=resolver, allow_codex_credits=True)
+        h.bundle.sessions = sessions
+        reply = h.post("/v1/responses", dict(input="work", project_id="job", model=model, stream=True))
+        assert "response.failed" in reply.text
+        assert sessions.ledger.summarize()["totals"]["total_tokens"] == 11
+        h.log_path = log
+        assert h.log(1)[0]["client"] == "batch"
+        [row] = gateway_client_hours([tmp_path], None)
+        assert (row["requests"], row["measured_requests"], row["total_tokens"]) == (1, 1, 11)
+    finally:
+        h.stop()
