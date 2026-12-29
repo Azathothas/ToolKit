@@ -82,6 +82,12 @@ def team(monkeypatch):
     (top / "the-relay").mkdir()
     pin = {"sha256": hashlib.sha256(RELAY.encode()).hexdigest(), "sources": ["https://127.0.0.1:9/podnet"]}
     monkeypatch.setattr(compute_group, "podnet", lambda: pin)
+    # The computer of the test can have systemd and a sudo without a password. A service there gets the home folder of
+    # the account and not the folder of the test, and all the machines here would share its one name.
+    programs, place = compute_group.programs(), 'Path("/run/systemd/system")'
+    assert programs["group_door.py"].count(place) == 1
+    programs["group_door.py"] = programs["group_door.py"].replace(place, f'Path("{top}/systemd")')
+    monkeypatch.setattr(compute_group, "programs", lambda: programs)
     rows, sent = {}, []
 
     def environment(label):
@@ -160,6 +166,7 @@ def team(monkeypatch):
         ssh=ssh,
         folder=lambda x: top / x / ".local/state/dot-bridge-group",
     )
+    shutil.rmtree(top / "systemd", ignore_errors=True)  # `leave` must not ask the systemd of this computer.
     for row in rows.values():
         Service().execute(row["environment_id"], ["sh", "-c", compute_group.RUN, "_", "leave", "0"])
     shutil.rmtree(top)
@@ -345,16 +352,13 @@ def test_no_secret_in_arguments_or_open_files_and_an_older_list_is_refused(team)
 
 
 def test_a_guest_starts_its_door_by_itself(team, tmp_path):
-    """With systemd the door is a service. Here only the order is seen, because a test machine has no systemd."""
+    """With systemd the door is a service. Here only the order is seen, because no machine of a test has systemd."""
     team.join("a")
-    program = (team.folder("a") / "group_door.py").read_text()
     os.kill(runs(team.folder("a")), signal.SIGKILL)
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin/sudo").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {tmp_path}/order\nexit 1\n')
     (tmp_path / "bin/sudo").chmod(0o755)
-    (team.folder("a") / "group_door.py").write_text(
-        program.replace('Path("/run/systemd/system")', f'Path("{tmp_path}")')
-    )
+    (team.top / "systemd").mkdir()
     environment = {**os.environ, "HOME": str(team.top / "a"), "PATH": f"{tmp_path}/bin:{os.environ['PATH']}"}
     argv = [PYTHON, "-IB", str(team.folder("a") / "group_door.py"), "look"]
     done = subprocess.run(argv, env=environment, capture_output=True, text=True, timeout=60)
