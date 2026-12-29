@@ -229,7 +229,7 @@ def change(manager, worker, edit, *, wait=30.0):
 
 def read_speed(text, urls=None, download_url=None, *, started=None):
     """The answer of SPEED. The machine can be in other hands, so a senseless answer is none."""
-    seen = json.loads(text)
+    seen = network.read_probe_reply(text, urls, download_url)
     if seen.get("probe_quiet") is True:
         raise BridgeError("The lease is quiet. Measure again after its quiet deadline.", code="lease_quiet")
     rounds = [float(value) for value in seen["rounds"]]
@@ -297,7 +297,10 @@ def measure(manager, lease, urls=None, download_url=None):
     try:
         speed = read_speed(reply["stdout"], urls, download_url, started=started)
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
-        raise BridgeError("The speed measurement gave no usable answer.", code="env_bad_response") from exc
+        raise BridgeError(
+            f"The speed measurement gave no usable answer. Run dot_bridge compute check {worker}.",
+            code="env_bad_response",
+        ) from exc
     settled = network.settled_after(row["compute"])
     if started[0] < settled:
         speed["warming_up"] = True
@@ -587,7 +590,7 @@ def check(manager, lease, tools, *, urls=None):
     try:
         if reply["exit_code"] != 0:
             raise ValueError
-        seen = json.loads(reply["stdout"])
+        seen = network.read_probe_reply(reply["stdout"], urls)
         if seen.get("probe_quiet") is True:
             return {**out, "faults": ["The lease is quiet. Check again after its quiet deadline."]}
         if urls is not None:
@@ -615,6 +618,11 @@ def check(manager, lease, tools, *, urls=None):
             ]
             out["only_endpoint_faults"] = len(faults) == len(out["confirmed_endpoints"])
     except (ValueError, TypeError, KeyError, AttributeError):
+        if reply["exit_code"] == 0:
+            return {
+                **out,
+                "faults": [f"The guest returned unusable check data. Run dot_bridge compute check {worker}."],
+            }
         why = "python3 is missing" if reply["exit_code"] == 127 else f"exit {reply['exit_code']}"
         return {**out, "faults": [f"the check itself did not finish: {why}"]}
     keys = ("disk_free_bytes", "memory_free_bytes", "files", "web", "docker", "load")

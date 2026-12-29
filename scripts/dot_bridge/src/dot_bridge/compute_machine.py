@@ -188,7 +188,13 @@ def look(manager, row, *, read_only=False):
             reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", timeout_ms=OBSERVE_TIMEOUT_MS)
     if reply.get("exit_code") != 0:
         return None
-    seen = json.loads(reply["stdout"])
+    if sample:
+        try:
+            seen = compute_network.read_probe_reply(reply["stdout"], urls, download_url)
+        except ValueError:
+            return None
+    else:
+        seen = json.loads(reply["stdout"])
     if routine and seen.get("probe_quiet") is True:
         return {"probe_quiet": True}
     facts = {name: number(seen[name], name == "cpus") for name in NUMBERS}

@@ -94,3 +94,17 @@ def test_private_urls_are_never_written_when_owner_only_storage_is_unavailable(c
         with pytest.raises(PermissionError):
             write()
         assert not path.exists() or marker not in path.read_text()
+
+
+def test_reflected_custom_url_in_success_payload_is_not_published(cloud, monkeypatch):  # noqa: F811
+    key = cloud.lease("sample")
+    marker = "private-object-marker"
+    url = look.network.DEFAULT[0] + marker
+
+    def execute(*args):
+        return {"exit_code": 0, "stdout": json.dumps(dict(rounds=[1, 1], cpus=1, cpu=url, boot="b"))}
+
+    monkeypatch.setattr(look, "on_machine", execute)
+    args = cli._build_parser().parse_args(["compute", "measure", key, "--download-url", url, "--json"])
+    result, _ = look.measure_command(cloud.manager, args)
+    assert marker not in json.dumps(result)

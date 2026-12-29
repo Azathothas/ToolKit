@@ -2,9 +2,10 @@
 """Small HTTPS observations. Only numeric timings and protocol outcomes leave the machine."""
 
 import hashlib
+import json
 import re
 from collections import Counter
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from . import compute_probe_quiet
 from .errors import ValidationError
@@ -111,6 +112,35 @@ def has_custom_endpoint(member):
     urls = member.get("probe_urls")
     download = member.get("download_url")
     return bool(urls and urls != list(DEFAULT) or download and download != DEFAULT_URL)
+
+
+def read_probe_reply(text, urls=None, download_url=None):
+    """Only the private configuration and dispatch need a literal custom endpoint."""
+    from .compute_download import DEFAULT_URL
+
+    values = json.loads(text)
+    private = [url for url in [*(urls or ()), download_url] if url and url not in (*DEFAULT, DEFAULT_URL)]
+    if not private:
+        return values
+    tokens = set(private)
+    for url in private:
+        path = urlsplit(url).path
+        if path and path != "/":
+            tokens.update((path, unquote(path)))
+    bare = {p.lstrip("/") for p in tokens if p.startswith("/")}
+
+    def reflected(value):
+        if isinstance(value, str):
+            return value in bare or any(t in value for t in tokens)
+        if isinstance(value, list):
+            return any(map(reflected, value))
+        if isinstance(value, dict):
+            return any(map(reflected, value)) or any(map(reflected, value.values()))
+        return False
+
+    if reflected(values):
+        raise ValueError("The guest returned private endpoint data.")
+    return values
 
 
 def settled_after(member):
