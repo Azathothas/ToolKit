@@ -2154,6 +2154,8 @@ def manage(
                 out["crash_count"] = proof.get("crash_count", 0)
                 if waits := proof.get("fork_queue"):
                     out.update(fork_queue=waits, queue_scope="gateway")
+                if placement := proof.get("last_placement"):
+                    out["last_placement"] = placement
                 if waits := proof.get("limit_wait"):
                     out["limit_wait"] = waits
                 if rejected := proof.get("refused_desktop_version"):

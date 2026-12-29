@@ -82,6 +82,7 @@ def test_a_request_waits_for_a_place(h, clock, monkeypatch, tmp_path):  # noqa: 
         shares.set("account", "b", 2, None)
         assert completed(reply.result(15))["output_text"] == "DONE"
     assert [s[0] for s in served].count("b") == 2
+    assert " to b: " in h.server.state.last_placement
 
 
 def test_a_conversation_that_lost_its_place_goes_on_elsewhere(h, clock, monkeypatch, tmp_path):  # noqa: F811

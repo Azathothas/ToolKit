@@ -837,6 +837,7 @@ class _ServerState:
     codex_pool: pool.DotPool | None = None
     worker_queues: dict = field(default_factory=dict)
     limit_waits: limit_wait.LimitWaits | None = None
+    last_placement: str = ""
     unsaved_hedge_refusals: dict[Path, float] = field(default_factory=dict)
     history: ResponseHistory = field(default_factory=ResponseHistory)
     bridge: WorkerBridge | None = None
@@ -2686,6 +2687,8 @@ def create_http_server(
                         from .worker_plane import fork_waiters
 
                         stats = activity.snapshot()
+                        if state.last_placement:
+                            stats["last_placement"] = state.last_placement
                         home = dispatcher.profile_ctx.codex_home
                         if waits := fork_waiters(home / ".dot_bridge" / "workers"):
                             stats["fork_queue"] = waits
@@ -3667,6 +3670,7 @@ def create_http_server(
                 and self.headers.get("X-Dot-Bridge-Limit-Wait") == "1"
             )
             opens = 0
+            all_limited = False
             if codex:
                 if self.headers.get("X-Dot-Bridge-Limit-Wait") != "1":
                     return
@@ -3676,6 +3680,7 @@ def create_http_server(
                 if recorded:
                     # The refusal names the window of one account. Another one can have room now, or open earlier.
                     seen = [found for ctx in contexts if (found := codex_limits.member_evidence(ctx.codex_home))]
+                    all_limited = bool(seen) and all(map(codex_limits.blocked, seen))
                     if all(map(codex_limits.blocked, seen)):
                         opens = min((_seconds_until(row["retry_after"]) for row in seen), default=exc.retry_after)
                 contexts = ()
@@ -3734,6 +3739,14 @@ def create_http_server(
                     ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
                 )
                 self._limit = wait
+            if self._router and len(self._router.config.members) > 1:
+                if not codex and (exc.code == dot_limits.WORKER or full):
+                    refused = exc.accounts if full else set()
+                    seen = [state.limit_waits._state(ctx.codex_home) for ctx in contexts if ctx.name not in refused]
+                    all_limited = (bool(refused) or any(seen)) and not any(
+                        limit_wait.usable(row) for row in seen if row
+                    )
+                wait.all_accounts |= all_limited or bool(codex and full)
             wait.reason = f"{exc.kind}_{'full' if exc.fields['max'] else 'closed'}" if full else "limit"
             if full:
                 # Every place is taken. Ask again soon, for places end at any time.
@@ -4744,6 +4757,8 @@ def create_http_server(
                 with router.dispatch(
                     req,
                     admit_member=admit_member,
+                    waited=bool(self._limit and self._limit.all_accounts),
+                    client_home=self._client_home,
                     leave=leave,
                     windows=pool.Windows(first_window, largest_window, fits),
                     starts_anew=starts_anew,
@@ -4763,6 +4778,8 @@ def create_http_server(
                     deadline=deadline,
                 ) as turn:
                     ex = turn.exchange
+                    if turn.placement_reason:
+                        state.last_placement = f"{log.get('conv') or 'Conversation'} to {turn.member.profile.name}: {turn.placement_reason}"
                     if turn.restarted:
                         ex.recovery = "isolated_rebuild"
                     log.update(

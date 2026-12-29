@@ -20,7 +20,7 @@ from typing import Any
 from filelock import Timeout
 
 from .profile_locks import FileLock
-from . import dot_limits, model_health, replay
+from . import dot_limits, model_health, placement, replay
 from .gateway_share import ShareLimit
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
@@ -253,6 +253,7 @@ class Turn:
     restarted: bool = False
     # The window that the conversation began with, and the smaller one that it has now.
     reduced: tuple[int, int] | None = None
+    placement_reason: str = ""
 
     @property
     def member(self) -> Member:
@@ -403,6 +404,7 @@ class DotPool:
         self._condition = threading.Condition()
         self._load = {m.account: _Load() for m in config.members}
         self._sequence = 0
+        self._observations = placement.Observations()
         self._verify_login = verify_login
         self._test_limit = test_limit
         self._closed_member = closed or (lambda member: None)
@@ -563,14 +565,14 @@ class DotPool:
 
     @contextmanager
     def _reserve(
-        self, candidates: list[Member], deadline: float | None, *, resume: bool, preference=None, admit=None
+        self, candidates: list[Member], deadline: float | None, *, resume: bool, preference=None, admit=None, plan=None
     ) -> Iterator[Member]:
         """No network, callback or sleep while holding the load mutex."""
         end = time.monotonic() + self._queue_s
         if deadline is not None:
             end = min(end, deadline)
         priority = {}
-        if self.prefer_expiring_windows and len(candidates) > 1:
+        if self.prefer_expiring_windows and len(candidates) > 1 and not plan:
             priority = {m.account: self._window_priority(m) for m in candidates}
         while True:
             delays = []
@@ -585,15 +587,16 @@ class DotPool:
                     available = [m for m in remaining if self._load[m.account].running < self._capacity]
                     if not available:
                         break
-                    member = min(
-                        available,
-                        key=lambda m: (
+
+                    def order(m):
+                        return (
                             (preference or {}).get(m.account, ()),
                             priority.get(m.account),
                             self._load[m.account].running,
                             self._load[m.account].used,
-                        ),
-                    )
+                        )
+
+                    member = plan.reserve(available, order) if plan else min(available, key=order)
                     load = self._load[member.account]
                     load.running += 1
                 remaining.remove(member)
@@ -623,6 +626,8 @@ class DotPool:
                     with self._condition:
                         load.running -= 1
                         self._condition.notify_all()
+                    if plan:
+                        plan.release()
                 return
             left = end - time.monotonic()
             if share_refusals and (not remaining or left <= 0):
@@ -667,6 +672,8 @@ class DotPool:
         payload_digest: str | None = None,
         deadline: float | None = None,
         dropped: bool = False,
+        waited: bool = False,
+        client_home=None,
         refusal_history=None,
         admit_member=None,
         leave: Callable[[Attempt, str], None] | None = None,
@@ -1059,9 +1066,21 @@ class DotPool:
                 admit = (
                     functools.partial(admit_member, conversation=digest(conv.scope, conv.key)) if admit_member else None
                 )
+                plan = None
+                if waited and len(self.config.members) > 1 and not (route.account or route.intent or revision_changed):
+                    readings = {
+                        m.account: self._observations.read(
+                            m,
+                            self._limits,
+                            choices[m.account].model if m.account in choices else req.model,
+                            client_home,
+                        )
+                        for m in candidates
+                    }
+                    plan = placement.Placement(conv, readings, placement.input_tokens(req))
                 try:
                     place = self._reserve(
-                        candidates, deadline, resume=bool(route.intent), preference=preference, admit=admit
+                        candidates, deadline, resume=bool(route.intent), preference=preference, admit=admit, plan=plan
                     )
                     member = place.__enter__()
                 except ShareLimit as exc:
@@ -1203,7 +1222,17 @@ class DotPool:
                         if hasattr(exchange, "close"):
                             exchange.close(client_gone=True)
                         raise
-                    yield Turn(exchange, attempt, conv, tip, replayable, limited[0] if limited else None)
+                    if plan:
+                        plan.accepted = True
+                    yield Turn(
+                        exchange,
+                        attempt,
+                        conv,
+                        tip,
+                        replayable,
+                        limited[0] if limited else None,
+                        placement_reason=plan.reason if plan else "",
+                    )
                     return
 
     def _owner_signed_out(self, member: Member) -> PoolError:

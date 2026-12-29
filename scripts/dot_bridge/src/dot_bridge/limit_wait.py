@@ -50,6 +50,7 @@ class Wait:
         self.attempts = 0
         self.not_before = 0.0
         self.reason = "limit"
+        self.all_accounts = False
         self.noted, self.noted_at = None, 0.0  # The reason in the access log, and when it was written.
 
     def over(self):

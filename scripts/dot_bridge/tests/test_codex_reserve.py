@@ -465,6 +465,7 @@ def test_machine_stream_waits_in_order(reserve, monkeypatch):
         wall.ahead += 70
         assert completed(third.result(8))["output_text"] == "OK"
     assert len(reserve.turns) == 3
+    assert f" to {reserve.turns[-1][0]}: " in reserve.h.server.state.last_placement
 
 
 @pytest.mark.parametrize("until", [None, 3600])

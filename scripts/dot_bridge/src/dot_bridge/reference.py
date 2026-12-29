@@ -226,6 +226,9 @@ After the wait, a Responses stream ends with `response.failed` and code `dot_wor
 Check `reset_at` for a service reset and `retry_after` for the next check.
 
 Check `limit_wait` in `gateway status` for `waiting`, `since`, `next_try` and the `reasons` with their counts.
+After all pooled accounts were unavailable, `last_placement` in `gateway status` names the conversation,
+account and reason for its latest placement. Eligible accounts that fit the expected turn rank by earliest window end,
+then lowest projected use. The estimate uses local observations for the selected credits.
 For a standalone listener on loopback, check `limit_wait` in `/healthz`. The access log records the reason, and the
 retry time when known, when the wait starts, when the reason changes and every ten minutes while it lasts.
 The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
