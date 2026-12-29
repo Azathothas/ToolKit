@@ -899,19 +899,23 @@ class Receipt:
         if interrupted:
             try:
                 with request_deadline(time.monotonic() + 2):
+                    self.save(**(saved | {"stop_requested": saved["turn_id"]}))
                     asb.interrupt_turn(thread, turn_id=saved["turn_id"])
+                    result = lookup(asb, thread, saved.copy())
             except PolicyRefusal:
                 raise
             except (BridgeError, OSError) as exc:
                 raise self.unresolved(schedule=False) from exc
-            result = Lookup("admitted", "interrupted", saved["turn_id"])
+            if result.turn_id != saved["turn_id"] or result.status not in TERMINAL_STATUSES:
+                raise self.prior_error("was asked to stop but is not confirmed stopped")
+            interrupted = result.status != "completed"
         if expired and not interrupted:
             # It finished before the deadline. Its answer still belongs to a repeat.
             self.save(**(saved | {"abandoned": False}))
         else:
             if expired:
                 saved["reader_timeout"] = READER_TIMEOUT_S
-            self.retire(result, require_proof=True)
+            self.retire(result, require_proof=True, asb=asb, thread=thread)
         return interrupted
 
     def delivery_blocked(self, result):
@@ -1036,14 +1040,14 @@ class Receipt:
         with request_deadline(end):
             while True:
                 result = _operator_lookup(home, asb, saved)
-                if self.retire(result, require_proof=True):
+                if self.retire(result, require_proof=True, asb=asb, thread=saved_thread(home, saved)):
                     return None
                 remaining = end - time.monotonic()
                 if result.status != "in_progress" or remaining <= 0:
                     return result
                 time.sleep(min(POLL_S, remaining))
 
-    def retire(self, result=None, *, require_proof=False):
+    def retire(self, result=None, *, require_proof=False, asb=None, thread=None):
         saved = self.data
         expired = saved.get("state") == "retired" and saved.get("phase") == "expired"
         if saved.get("state") not in ("submitting", "active") and not expired:
@@ -1089,6 +1093,14 @@ class Receipt:
             previous_digest=saved.get("previous_digest", _digest(saved.get("previous_prefix") or [])),
             undelivered=undelivered,
         )
+        if result and result.status == "completed" and phase == "terminal":
+            # The next request can replace the worker. Keep the verified answer before allowing that.
+            if not asb or not thread:
+                return False
+            answer = asb._try_recover_completed_turn(thread, result.turn_id, verify_history=True)
+            if not answer or answer[0] != "completed":
+                raise self.prior_error("ended but its answer could not be verified")
+            fence.update(settled_text=answer[1], response_id=saved.get("response_id"))
         if "reader_timeout" in saved:
             fence["reader_timeout"] = saved["reader_timeout"]
         if phase == "expired":
@@ -1312,7 +1324,11 @@ def claim(home, key, *, expire=True):
                 "Send a new message in this conversation to continue.",
                 code="reader_timeout",
             )
-        if expire and (receipt.retire() or receipt.data.get("state") == "retired"):
+        if (
+            expire
+            and "settled_text" not in receipt.data
+            and (receipt.retire() or receipt.data.get("state") == "retired")
+        ):
             closed = BridgeError(
                 "The recovery window expired. Check the prior result before starting a new conversation.",
                 code="conversation_conflict",
@@ -1754,7 +1770,7 @@ def status(home, asb):
                     current = Receipt(path)
                     if current.reference() != receipt.reference():
                         continue
-                    if current.retire(result):
+                    if current.retire(result, asb=asb, thread=saved_thread(home, saved)):
                         retired += 1
                         continue
             except Timeout:

@@ -1,4 +1,5 @@
 import time
+import pytest
 from unittest.mock import Mock
 from test_pool_recovery import h as h, managed_client, lost, intents, pool, replay
 
@@ -7,6 +8,7 @@ def test_known_running_effectful_turn_remains_retrievable(h, monkeypatch, tmp_pa
     client = managed_client(h, monkeypatch, tmp_path)
     client.body["stream"] = False
     lost(h, client, silent=True)
+    original = dict(client.body), dict(client.headers)
     (intent,) = intents(h).values()
     receipt = h.members[0].profile.codex_home / ".dot_bridge" / "replay" / (intent["receipt_key"] + ".json")
     h.service.unlisted = False
@@ -23,3 +25,41 @@ def test_known_running_effectful_turn_remains_retrievable(h, monkeypatch, tmp_pa
     saved = replay.Receipt(receipt).data
     assert len(h.service.running()) == 1 and len(h.asb.interrupts) == 0
     assert saved["state"] in ("active", "submitting")
+    (turn,) = h.service.running()
+    h.service.finish(turn, "managed result")
+    h.service.silent = False
+    assert client.post()
+    assert client.post(*original)["output_text"] == "managed result"
+    assert len(h.asb.added) == 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_completion_racing_interruption_remains_readable(h, monkeypatch, stream):
+    from test_pool_recovery import Client
+
+    client = lost(h, Client(h, stream=stream).say(), silent=True)
+    original = dict(client.body), dict(client.headers)
+    (turn,) = h.service.running()
+    h.service.steps = 0
+    h.service.unlisted = h.service.silent = False
+    finished = []
+
+    def finish_first(thread, turn_id=None):
+        assert turn_id == turn["row"]["id"]
+        h.service.finish(turn, "finished before interruption")
+        finished.append(True)
+        return {}
+
+    monkeypatch.setattr(h.asb, "interrupt_turn", finish_first)
+    monkeypatch.setattr(replay, "PRIOR_WAIT_S", 0)
+    clock = Mock(wraps=time)
+    clock.time.return_value = time.time()
+    monkeypatch.setattr(pool, "time", clock)
+    client.say()
+    assert client.post() is None
+    clock.time.return_value += 2
+    later = client.post()
+    assert finished and later
+    again = client.post(*original)
+    assert again and again["output_text"] == "finished before interruption"
+    assert len(h.asb.added) == 2

@@ -2956,7 +2956,8 @@ class WorkerBridge:
         stopped = not effects and result.status == "in_progress"
         if stopped:
             thread = thread or (binding.handle and binding.handle.session.thread_id)
-            self._confirm_stop(st, prior, thread, turn["turn_id"], waited=waited)
+            checked = self._confirm_stop(st, prior, thread, turn["turn_id"], waited=waited)
+            prior.retire(checked, require_proof=True, asb=st.pool.asb, thread=thread)
         if (effects or stopped) and binding.handle:
             binding.handle._driver.detach()
         self._drop_turn(st, binding, over=effects or stopped, prior=turn, thread=thread)
@@ -2978,7 +2979,7 @@ class WorkerBridge:
                     st.pool.asb.interrupt_turn(thread, turn_id=turn_id)
                     checked = replay.lookup(st.pool.asb, thread, prior.data | {"turn_id": turn_id})
                 if checked.turn_id == turn_id and checked.status in replay.TERMINAL_STATUSES:
-                    return
+                    return checked
             except PolicyRefusal:
                 raise
             except (BridgeError, OSError):
@@ -3045,15 +3046,12 @@ class WorkerBridge:
             thread = replay.saved_thread(pctx.codex_home, saved)
             if left := receipt.settle(pctx.codex_home, st.pool.asb, deadline):
                 effects = binding.environment != "none" or self.environment_for(req).mode != "none"
-                stopped = replay.Lookup("admitted", "interrupted", saved.get("turn_id"))
                 try:
                     self._leave_prior(st, binding, receipt, left, waited, effects, _whole_history(req), thread)
                 except BridgeError as exc:
                     if exc.reason not in ("prior_request_open", "recovery_wait_expired"):
                         exc.turn_closed = "refused"
-                        receipt.retire(stopped)
                     raise
-                receipt.retire(stopped)
                 return "dropped"
             fence = receipt.data
             if fence["phase"] == "not_admitted":

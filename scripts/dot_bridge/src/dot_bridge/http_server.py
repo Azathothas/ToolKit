@@ -4287,6 +4287,8 @@ def create_http_server(
                             raise ProfileIsolationError("Account changed during retry.")
                         req.receipt = receipt
                         self._forget_limited(receipt, req)
+                        if receipt and "settled_text" in receipt.data:
+                            self._publish_settled_text(receipt, req)
                         if receipt and (receipt.data.get("state") == "complete" or "terminal_limit" in receipt.data):
                             self._replay(receipt, log, started)
                             return
@@ -4380,6 +4382,39 @@ def create_http_server(
                 replay_outcome="joined",
                 outcome=self._joined_outcome,
             )
+
+        def _publish_settled_text(self, receipt, req):
+            """Render the pinned answer with the original request's wire options under its receipt lock."""
+            identity = receipt.response_id = receipt.data.get("response_id") or self._response_id(req)
+            text = receipt.data["settled_text"]
+            events = []
+            if req.wire == "messages":
+                enc = anthropic.MessagesEncoder(self._messages, identity)
+                events = [
+                    (e["type"], json.dumps(e))
+                    for e in enc.events([Out("text", text=text), Out("end", status="completed")])
+                ]
+                items, result = enc.output_items, enc.message
+            elif req.wire == "responses":
+                enc = ResponsesEncoder(identity, req.model, reasoning=False)
+                frames = [(kind, {"response": enc.base()}) for kind in ("response.created", "response.in_progress")]
+                frames.extend(enc.text("answer", text))
+                final, result = enc.completed({})
+                result["usage"] = None
+                events = [
+                    (kind, json.dumps({"type": kind, "sequence_number": i, **frame}))
+                    for i, (kind, frame) in enumerate(frames + final)
+                ]
+                items = enc.output
+            else:
+                enc = ChatEncoder(identity, req.model, artifacts=req.artifacts)
+                chunks = enc.text(text) + enc.finish({}, include_usage=req.include_usage)
+                result = enc.result({})
+                result["usage"] = None
+                items = chat_to_responses({"messages": [result["choices"][0]["message"]], "model": req.model})["input"]
+                events = [(None, json.dumps(chunk)) for chunk in chunks] + [(None, "[DONE]")]
+            receipt.events = events if req.stream else []
+            receipt.publish({}, None if req.stream else result, output_items=items)
 
         def _replay(self, receipt, log, started):
             if "terminal_limit" in receipt.data:
@@ -4705,6 +4740,8 @@ def create_http_server(
                     if receipt.data.get("state") == "frontier":
                         # It counts lookups before a submission. Nothing was sent.
                         receipt.rejected()
+                    if "settled_text" in receipt.data:
+                        self._publish_settled_text(receipt, request)
                     saved = receipt.data
                     response_id = (not self._limit and saved.get("response_id")) or response_id
                     receipt.response_id = response_id
