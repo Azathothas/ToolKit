@@ -16,6 +16,7 @@ from test_limit_wait import until
 from test_pool_recovery import Client, Gateway, user
 
 from dot_bridge import dot_limits
+from dot_bridge.errors import AuthError
 
 LARGE, SMALL = 872_000, 272_000
 
@@ -481,3 +482,22 @@ def test_a_move_never_loses_what_the_own_account_would_keep(pooled, path, sends)
         # The new worker knows as much as a new one of its own account, and neither knows the old beginning.
         for text in (moved, told):
             assert all(item["content"] in text for item in items) and "The secret word" not in text
+
+
+@pytest.mark.parametrize("sends", ["the whole history", "a new beginning"])
+def test_an_account_without_a_sign_in_gives_the_same_answer_to_each_history(pooled, sends):
+    """The question to the own account ended the request with a final 401. The whole history got a 503 to repeat."""
+    gateway = pooled(a=LARGE, b=LARGE)
+    limit(gateway, "b")
+    client = Client(gateway).say()
+    client.patience = 30
+    assert client.work(30) == "finished after 1"
+    limit(gateway, "b", False)
+    member = next(m for m in gateway.members if m.profile.name == "a")
+    (member.profile.codex_home / "auth.json").unlink()
+    gateway.dispatcher._get_clients(member.profile).backend.auth.read.side_effect = AuthError("signed out")
+    client.say() if sends == "the whole history" else compact(client)
+    client.turn_id("turn-9")
+    client.patience = 6
+    if client.post() is None:
+        assert client.failures[-1][0] == 503, (client.failures, client.message)

@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from typing import Any
@@ -786,7 +786,10 @@ class DotPool:
             ):
                 holder = next(m for m in self.config.members if m.account == route.account)
                 old = Intent(route.account, route.binding, "", "", False, False, False)
-                rewritten = starts_anew(_attempt(holder, req, seed, old))
+                with suppress(
+                    BridgeError, OSError
+                ):  # Without its sign-in nobody can ask it. The request then stays bound.
+                    rewritten = starts_anew(_attempt(holder, req, seed, old))
             complete = (
                 full_history is True
                 and not previous
