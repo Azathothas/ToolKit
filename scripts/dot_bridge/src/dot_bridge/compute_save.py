@@ -939,7 +939,11 @@ def save(
         if isinstance(exc, BridgeError):
             report["reason"] = exc.code
             if exc.code == NO_ACTIVE_RECORD:
-                report["recovery"] = "Check the lease name with dot_bridge compute list --offline."
+                from .compute_admission import prefix
+                from .owned_compute import _display_command
+
+                report["next_argv"] = [*prefix(manager), "list", "--offline"]
+                report["recovery"] = f"Check the lease name with {_display_command(report['next_argv'])['action']}."
         return report, 1
     finally:
         look.shutdown(wait=False)

@@ -691,3 +691,14 @@ def test_manifest_sync_timeout_does_not_claim_a_complete_save(pc, monkeypatch):
     assert (pc.dest / "manifest.json").is_file()
     assert code == 1 and "sync" in report["step"].lower()
     assert "manifest" in report["detail"].lower() and "is complete" not in report["detail"]
+
+
+def test_missing_lease_recovery_lists_the_selected_profile(lease):  # noqa: F811
+    from dot_bridge.compute_admission import prefix
+    from dot_bridge.owned_compute import _display_command
+
+    report, code = compute_save.save(lease.m, "absent")
+    assert code == 1
+    expected = [*prefix(lease.m), "list", "--offline"]
+    assert report["next_argv"] == expected
+    assert _display_command(expected)["action"] in report["recovery"]
