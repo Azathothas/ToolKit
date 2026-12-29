@@ -128,12 +128,14 @@ def test_shared_outage_overrules_stale_fault_even_if_a_candidate_is_fast(monkeyp
     fault, _ = fitness.compare_history({"speed": {"boot": "b"}}, history, [good, good], now)
     assert fault
     rows = {
-        str(i): dict(state="running", compute=dict(network_fault=fault, network_history=history, speed=dict(boot="b")))
+        str(i): dict(
+            state="running", compute=dict(schema=2, network_fault=fault, network_history=history, speed=dict(boot="b"))
+        )
         for i in range(10)
     }
     candidates = {f"slot{i}": {"handle": f"new{i}"} for i in range(4)}
     for slot in candidates.values():
-        rows[slot["handle"]] = dict(state="running", compute=dict(speed=dict(boot="new")))
+        rows[slot["handle"]] = dict(state="running", compute=dict(schema=2, speed=dict(boot="new")))
     manager = SimpleNamespace(home=tmp_path, records=lambda: rows, record=rows.get)
 
     def change(m, k, edit, **opts):

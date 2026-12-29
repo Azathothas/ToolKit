@@ -289,7 +289,7 @@ def test_compute_tools_call_the_cli_code_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(admission, "launch", record("launch"))
     monkeypatch.setattr(compute_lifecycle, "command", record("command"))
     monkeypatch.setattr(compute_lifecycle, "down", record("down"))
-    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda: {}, record=lambda _: None)
+    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda **_: {}, record=lambda _: None)
     monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
     d = server(tmp_path)
     try:
@@ -336,7 +336,7 @@ def test_checkpoint_and_reap_call_the_cli_code_paths(monkeypatch, tmp_path):
         return {"schema": "compute/1", "state": "observed", "handle": handle, "reason": "would_recheck"}, 0
 
     monkeypatch.setattr(compute_lifecycle, "command", command)
-    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda: {}, record=lambda _: None)
+    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda **_: {}, record=lambda _: None)
     monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
     d = server(tmp_path)
     try:
@@ -786,7 +786,7 @@ def test_transport_diagnostics_are_redacted_at_the_boundary(lease, monkeypatch):
 
 def test_incomplete_operations_are_mcp_errors(monkeypatch, tmp_path):
     """Major: a short grant (exit 1) through compute_extend is an error with the deadline and the next step."""
-    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda: {}, record=lambda _: None)
+    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda **_: {}, record=lambda _: None)
     monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
     pre = ["dot_bridge", "--codex-home", str(tmp_path), "compute"]
     short = {
