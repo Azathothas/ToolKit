@@ -269,7 +269,12 @@ def test_absent_peer_delays_old_door_until_pair_expires(monkeypatch, expired):
     rows["new"]["compute"]["group"].update(told="ready", host="destination", client="own")
     crew = {"dev": dict(worker="new", place="profile", host="destination", client="own")}
     svc = SimpleNamespace(home="profile", record=rows.get)
+    from dot_bridge import runtime_env
+
     monkeypatch.setattr(end.time, "time", lambda: 100 if expired else 99)
+    monkeypatch.setattr(runtime_env, "_SKEW", {})
+    monkeypatch.setattr(runtime_env, "_sample_clock", lambda: 0)
+    runtime_env.note_clock_offset(0, "date_header")
     monkeypatch.setattr(end.compute_group, "members", lambda *a: (crew, True))
     monkeypatch.setattr(end.compute_group, "leases", lambda *a: ([("profile", "new", rows["new"])], True))
     monkeypatch.setattr(end.compute_group, "digest", lambda *_: "ready")

@@ -769,6 +769,16 @@ def note_clock_offset(offset: float, source: str) -> float:
     return float(offset)
 
 
+def recent_service_time(max_age: float) -> float | None:
+    """Advance a fresh response date without trusting a later change to the local wall clock."""
+    with _SKEW_LOCK:
+        if _SKEW.get("source") == "date_header":
+            age = _sample_clock() - _SKEW["at"]
+            if 0 <= age <= max_age:
+                return _SKEW["service_at"] + age
+    return None
+
+
 def server_clock_offset() -> float:
     """Seconds to ADD to the local clock to get the server's; 0 when unknown, small or stale."""
     with _SKEW_LOCK:
