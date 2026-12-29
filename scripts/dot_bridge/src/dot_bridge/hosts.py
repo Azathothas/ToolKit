@@ -424,8 +424,8 @@ def install_claude(
                 raise ValidationError("Claude MCP command failed. Check the selected scope and backup.") from exc
             # The CLI may reformat the file. Restore the original layout only
             # if it made exactly the requested change.
-            raw = read_shared_bytes(path)
-            existed = True
+            existed = path.is_file()  # A client that did nothing leaves none.
+            raw = read_shared_bytes(path) if existed else b"{}"
             if not same(_config(path, raw), doc):
                 raise ValidationError("Claude entry verification failed. Review the configuration before retrying.")
 
@@ -452,8 +452,8 @@ def install_claude(
                     del doc["projects"]
             rendered = json_text(original, doc)
         if uninstall and record and not record["file_existed"] and not doc and settings.target == path:
-            settings.check(raw)
-            path.unlink()
+            settings.check(raw if existed else None)
+            path.unlink(missing_ok=True)
         else:
             settings.write(rendered.encode(), raw if existed else None)
         applied = read_servers(_config(path))
