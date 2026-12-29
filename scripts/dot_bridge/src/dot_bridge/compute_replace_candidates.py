@@ -150,6 +150,7 @@ def admit(manager, item, save, say=lambda text: None):
     guest = guest_options(member)
     writing = threading.RLock()  # One receipt for all four. Each start writes its handle there before it is sent.
     broken = {}
+    closed = False
 
     def settled(name):
         """False if this recorded candidate rules out the whole batch. Then nothing more may be paid."""
@@ -175,6 +176,8 @@ def admit(manager, item, save, say=lambda text: None):
 
         def write(**fields):  # No other start may change the receipt while it is written.
             with writing:
+                if closed:
+                    raise InterruptedError("Candidate admission was interrupted. Resume the replacement.")
                 slot.update(fields)
                 save()
 
@@ -262,7 +265,12 @@ def admit(manager, item, save, say=lambda text: None):
         ready = sum(bool(slot.get("ready")) for slot in item["candidates"].values())
         say(f"{ready} of {len(item['names'])} candidates ready, {round((time.monotonic() - began) / 60)} min so far")
 
-    look.side_by_side(start, item["names"], len(item["names"]), tick=tick)
+    try:
+        look.side_by_side(start, item["names"], len(item["names"]), tick=tick)
+    finally:
+        # Daemon threads can outlive Ctrl-C and the plan lock. Drain a save already in progress and fence later ones.
+        with writing:
+            closed = True
     for name in item["names"]:
         if name in broken:
             raise broken[name]

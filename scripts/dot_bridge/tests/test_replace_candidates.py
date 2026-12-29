@@ -249,3 +249,27 @@ def test_the_comparison_expects_what_the_measurement_asks(monkeypatch):
     assert item["winner"] == "slot"
     assert not candidates.clean(dict(sample(1, 10), network=dict(asked=asked, failed=9, slow=0)), asked)
     assert not candidates.clean(dict(sample(1, 10), network=dict(asked=6, failed=0, slow=0)), asked)
+
+
+def test_interrupted_start_cannot_rewrite_a_later_receipt(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as c
+
+    late, writes = [], []
+
+    def interrupt(call, names, *args, **kwargs):
+        late.append(lambda: call(names[0]))
+        raise KeyboardInterrupt
+
+    def launch(manager, args):
+        args.on_compute_claim("late")
+        writes.append("dispatch")
+
+    monkeypatch.setattr(c.look, "side_by_side", interrupt)
+    monkeypatch.setattr(c.compute_admission, "launch", launch)
+    manager = SimpleNamespace(record=lambda h: dict(compute={}), records=lambda: {})
+    item = dict(handle="old", id="op", names=["slot"], candidates={}, deadline=10**10)
+    with pytest.raises(KeyboardInterrupt):
+        c.admit(manager, item, lambda: writes.append("save"))
+    late[0]()
+    assert writes == []
