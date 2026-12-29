@@ -142,7 +142,7 @@ def test_verdict_requires_separate_times_and_contemporaneous_controls():
     assert decide(bad, [bad], 120) is None  # global failures on target 0
     assert decide(bad, [good, good], 1200) is None
     assert decide(member(rows, boot="b"), [good, good], 120) is None
-    assert decide(member([(100, [503, 200]), (107, [200, 503]), (114, [503, 200])]), [], 120)
+    assert decide(member([(100, [503, 200]), (107, [200, 503]), (114, [503, 200])]), [], 120) is None
 
 
 def test_verdict_combines_cpu_comparison_with_network_and_expires_evidence():

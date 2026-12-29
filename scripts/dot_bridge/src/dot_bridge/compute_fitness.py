@@ -47,7 +47,7 @@ def controls(target, row, peers):
         if compute_network.outage(failures, len(votes) + 1):
             return False, True
         return 2 * sum(not bad(value) for value in votes) > len(votes), True
-    return any(not bad(value) for value in row["targets"].values()), False
+    return False, False
 
 
 def corroborated(rows, peers):
@@ -98,7 +98,7 @@ def compare_history(member, rows, peers, now):
     older = [
         hit
         for hit in previous.get("hits", [])
-        if previous.get("boot") == boot and now - 86400 < hit["at"] <= now - WINDOW
+        if previous.get("boot") == boot and hit.get("peer") and now - 86400 < hit["at"] <= now - WINDOW
     ]
     hits = corroborated(rows, peers)
     history = (older + hits)[-256:]

@@ -26,3 +26,16 @@ def test_shared_failure_names_the_endpoint_and_requires_overlapping_observations
     assert net.shared_endpoints({**speeds, "third": speed(106, "204")})[0]["participants"] == 3
     healthy = {str(i): speed(106, "204") for i in range(3)}
     assert not net.shared_endpoints(speeds | healthy)
+
+
+def test_alternating_endpoint_incidents_without_a_peer_cannot_identify_a_lease():
+    from dot_bridge import compute_fitness as fitness
+
+    rows = [
+        {"at": t, "boot": "b", "targets": {"a": [a, 20], "b": [b, 20]}}
+        for t, a, b in [(100, "503", "200"), (107, "200", "503"), (114, "503", "200")]
+    ]
+    subject = {"machine": {"boot": "b"}}
+    for peers in ([], [[{**row, "at": row["at"] + 120} for row in rows]]):
+        fault, _ = fitness.compare_history(subject, rows, peers, 130)
+        assert fault is None
