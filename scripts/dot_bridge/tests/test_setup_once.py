@@ -799,3 +799,25 @@ def test_two_profiles_with_the_same_lease_before_setup_run_it_once(cloud, machin
     assert setup(other, handle, "renamed", data)["exit_code"] == 0
     assert setup(cloud.manager, handle, "script", data)["exit_code"] == 0
     assert (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+def test_cached_success_does_not_certify_a_different_disk(cloud, machine, setup_transport):
+    handle = cloud.lease("box")
+    data = b"echo run >> count"
+    assert setup(cloud.manager, handle, "script", data)["exit_code"] == 0
+    jobs = machine.folder("setup").parent
+    jobs.rename(jobs.with_name("previous-disk"))
+    setup_transport.mark.write_text("replacement")
+    answer = setup(cloud.manager, handle, "script", data)
+    assert answer["state"] == "unknown" and answer["reason"] == "setup_disk_changed"
+    assert answer["next_argv"][-2:] == ["down", handle]
+    assert (machine.home / "count").read_text() == "run\n"
+
+    # Once admitted as a fresh lease, the replacement needs its own setup.
+    from dot_bridge.compute_fleet_look import change
+
+    replacement = cloud.lease("replacement")
+    change(cloud.manager, replacement, lambda member: member.update(workspace_id="replacement"))
+    assert setup(cloud.manager, replacement, "script", data)["exit_code"] == 0
+    assert (machine.home / "count").read_text() == "run\nrun\n"

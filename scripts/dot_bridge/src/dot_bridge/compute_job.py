@@ -885,6 +885,12 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         if exc.code not in ("setup_result_missing", "setup_request_missing", "no_such_job", "another_run"):
             raise
         if known := attempt.get("result"):
+            if exc.code == "setup_request_missing":
+                member = (manager.record(lease) or {}).get("compute") or {}
+                if same_disk(member, exc.disk) is False:
+                    return uncertain(
+                        "setup_disk_changed", "The recorded setup result belongs to a different disk.", lost_disk=True
+                    )
             return {
                 **known,
                 "detail": f"The PC recorded exit {known['exit_code']}. The machine no longer has the output.",
