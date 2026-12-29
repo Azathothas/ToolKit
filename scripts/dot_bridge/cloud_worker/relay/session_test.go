@@ -319,21 +319,28 @@ func TestHoldResume(t *testing.T) {
 	}
 }
 
+// until waits for a state of the session (ok is called with s.mu held). What the test has sent or read does not say how
+// far the session is: its goroutines read a frame, and count what they wrote, at some later moment.
+func (h *harness) until(t *testing.T, what string, ok func(*sess) bool) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		h.s.mu.Lock()
+		yes := ok(h.s)
+		h.s.mu.Unlock()
+		if yes {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the session never had %s", what)
+		}
+	}
+}
+
 // waitDelivered waits until the session has counted n bytes as written. The target has them a moment earlier, and a
 // leg cut in that moment reports the older count: the peer sends them again and onData drops them.
 func (h *harness) waitDelivered(t *testing.T, n int64) {
 	t.Helper()
-	for end := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
-		h.s.mu.Lock()
-		got := h.s.delivered
-		h.s.mu.Unlock()
-		if got == n {
-			return
-		}
-		if time.Now().After(end) {
-			t.Fatalf("delivered %d, want %d", got, n)
-		}
-	}
+	h.until(t, "delivered "+strconv.FormatInt(n, 10), func(s *sess) bool { return s.delivered == n })
 }
 
 // A cut leg is redialed with the received count; after "resumed" nothing is sent until x.rx:<m>.
@@ -812,10 +819,43 @@ func TestAckBeyondSentAfterRewind(t *testing.T) {
 	if !bytes.Equal(got, src[100000:]) {
 		t.Fatal("stream after an ack beyond sent is not the re-send from the resume offset")
 	}
+	h.until(t, "the ack of 150000", func(s *sess) bool { return s.acked == 150000 }) // the bytes can be here before it is read
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
-	if h.s.err != nil || h.s.acked != 150000 {
-		t.Fatalf("err %v acked %d", h.s.err, h.s.acked)
+	if h.s.err != nil || h.s.r.base < 100000 || h.s.r.base > 150000 {
+		t.Fatalf("err %v ring base %d", h.s.err, h.s.r.base)
+	}
+}
+
+// The same with a fixed order: the ack is handled before a byte is re-sent, which the test above meets only when the
+// sender is slower than the reader. Nothing that is not sent again may leave the ring, or the peer would miss it.
+func TestAckBeyondSentKeepsWhatIsNotSentAgain(t *testing.T) {
+	w, leg := newLeg(t)
+	defer leg.c.Close()
+	s := newSess(testSID, 1<<20, deadTarget{}, sessCfg{park: time.Second})
+	s.cur = w
+	src := random(200 << 10)
+	s.r.write(src)
+	s.sent = int64(len(src)) // all of it was sent once, on the leg before
+	for _, frame := range []string{"hold", "resume:100000", "x.ack:150000"} {
+		if err := s.onText(w, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.sent != 100000 || s.acked != 150000 || s.r.base != 100000 {
+		t.Fatalf("sent %d acked %d ring base %d", s.sent, s.acked, s.r.base)
+	}
+	go s.sender()
+	leg.expectText("x.rx:0")
+	if got := leg.readData(len(src) - 100000); !bytes.Equal(got, src[100000:]) {
+		t.Fatal("the re-send does not start at the resume offset")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = true
+	s.cond.Broadcast()
+	if s.err != nil {
+		t.Fatal(s.err)
 	}
 }
 
