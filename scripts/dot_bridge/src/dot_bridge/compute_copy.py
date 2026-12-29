@@ -578,19 +578,22 @@ def copy_error(exc):
 def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None, via=None, *, manager=None):
     from .compute_writers import activity
 
-    target = ends[1]
-    active = contextlib.nullcontext()
-    if manager is not None and target.kind == "lease":
-        try:
-            worker = compute_session.resolve_handle(manager, target.host)
-        except BridgeError as exc:
-            if exc.code != compute_session.NO_ACTIVE_RECORD:
-                raise
-            # A configured SSH route can own a name that is not a lease of this profile.
-        else:
-            active = activity(manager, worker, "copy")
-            ends = [ends[0], replace(target, host=worker + ".dbr")]
-    with active:
+    ends = list(ends)
+    with contextlib.ExitStack() as active:
+        held = set()
+        for index, end in enumerate(ends):
+            if manager is None or end.kind != "lease":
+                continue
+            try:
+                worker = compute_session.resolve_handle(manager, end.host)
+            except BridgeError as exc:
+                if exc.code != compute_session.NO_ACTIVE_RECORD:
+                    raise
+                continue  # A configured SSH route can own a name outside this profile.
+            if worker not in held:
+                active.enter_context(activity(manager, worker, "copy"))
+                held.add(worker)
+            ends[index] = replace(end, host=worker + ".dbr")
         return _one(ends, argv, forward, streams, show, say, stop, via)
 
 

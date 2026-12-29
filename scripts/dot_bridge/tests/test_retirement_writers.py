@@ -200,3 +200,26 @@ def test_writer_refusals_give_local_recovery(lease):  # noqa: F811
             with activity(lease.m, HANDLE, "copy"):
                 pass
     assert "compute status" in closing.value.recovery
+
+
+def test_outgoing_copy_keeps_lease_during_reconnect(lease, monkeypatch):  # noqa: F811
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from dot_bridge import cli, compute_copy
+
+    transfer = Mock(side_effect=[compute_copy.TransferError("connection closed", [75], moved=True), {"bytes": 8}])
+
+    def pause(seconds, stop):
+        with pytest.raises(BridgeError) as refused:
+            compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+        assert refused.value.code == "lease_writer_active"
+
+    monkeypatch.setattr(compute_copy, "routes", lambda manager: nullcontext((lambda end: [], None)))
+    monkeypatch.setattr(compute_copy, "transfer", transfer)
+    monkeypatch.setattr(compute_copy, "pause", pause)
+    args = cli._build_parser().parse_args(["compute", "copy", HANDLE + ":/out", "local", "--json"])
+    report, code = compute_copy.command(lease.m, args)
+    assert code == 0 and report["interruptions"] == 1 and transfer.call_count == 2
+    compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+    assert lease.m.record(HANDLE)["state"] == "cleanup_pending"
