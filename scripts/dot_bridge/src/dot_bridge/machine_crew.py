@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from itertools import count
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
@@ -203,7 +204,11 @@ def ask(name, op, /, wait=0, **request):
         BOOT,
     ]
     said = ""
-    for again in range(3):
+    # Three quick SSH failures take only four seconds. A start can wait through a short outage with the same turn id.
+    retry_until = time.monotonic() + 40
+    for again in count():
+        if again >= 3 and (op != "start" or time.monotonic() + 2 > retry_until):
+            break
         if again:
             time.sleep(2)
         try:
