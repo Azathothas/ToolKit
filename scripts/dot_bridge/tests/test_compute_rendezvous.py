@@ -18,6 +18,7 @@ from test_compute_routes import HANDLE, admitted_row, args_for, lease, pinned  #
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_rendezvous as route
 from dot_bridge import compute_session as session
+from dot_bridge import compute_writers
 from dot_bridge.errors import BridgeError
 
 
@@ -74,6 +75,7 @@ def test_portal_fallback_reauthorizes_before_stream(monkeypatch, tmp_path):
     monkeypatch.setattr(session.compute_transport, "portal_socket", connect)
     monkeypatch.setattr(session.compute_transport, "stdio", lambda: (None, None))
     monkeypatch.setattr(session.compute_transport, "pump", Mock())
+    monkeypatch.setattr(compute_writers, "activity", lambda *args: nullcontext())
     session.proxy(SimpleNamespace(home=tmp_path, asb=None), HANDLE, "rendezvous")
     assert authorize.call_count == 2
     connect.assert_called_once()

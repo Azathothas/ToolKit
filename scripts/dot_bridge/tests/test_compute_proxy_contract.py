@@ -4,6 +4,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
 import signal
 import socket
 import ssl
@@ -232,7 +233,8 @@ def watched(home, handle):
     env = {**os.environ, "PYTHONPATH": str(Path(compute_ask.__file__).parents[1])}
     done = subprocess.run([*argv, "proxy", handle], capture_output=True, text=True, env=env, timeout=30)
     assert done.returncode == 0 and done.stdout, done.stderr
-    return json.loads(done.stdout)
+    # Each login marks itself as a writer under a name of its own.
+    return json.loads(re.sub(r"-SSH-[0-9]+-[0-9a-f]{32}", "-SSH-ID", done.stdout))
 
 
 @pytest.mark.parametrize("thing", ["a pipe", "a folder", "the door of a program that listens"])

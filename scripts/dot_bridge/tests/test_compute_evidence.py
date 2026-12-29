@@ -27,6 +27,7 @@ from dot_bridge import compute_draft as draft
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_rendezvous as rendezvous
 from dot_bridge import compute_session as session
+from dot_bridge import compute_writers
 from dot_bridge.cloud_worker_env import CloudEnvConfigTimeout
 from dot_bridge.compute_errors import Outcome, classify_failure
 from dot_bridge.errors import AuthError, BackendError, BridgeError, CloudEnvExpiredError, UpstreamForbidden
@@ -459,6 +460,8 @@ def run_actor(path, manager, monkeypatch, during_read, *, raw=False):
 
                     monkeypatch.setattr(admission, "authorize", prepared)
                     monkeypatch.setattr(rendezvous, "prepare", unavailable)
+                # This store has no folder for the marks of writers. test_retirement_writers.py checks those.
+                monkeypatch.setattr(compute_writers, "activity", lambda *args: nullcontext())
                 session.proxy(manager, HANDLE + ".dbr", transport)
         elif path in ("portal-open", "certify-open", "portal-cookie", "portal-upgrade"):
             row["compute"]["ssh"]["origin"] = "https://fixture.chatgpt.site"

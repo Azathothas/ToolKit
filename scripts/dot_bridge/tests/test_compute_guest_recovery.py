@@ -93,7 +93,7 @@ def test_renewal_precedes_slow_warning_after_ownership_read_failure(lease, monke
     manager._store(HANDLE, row)
     now = [960]
     monkeypatch.setattr(life, "proof", Mock(side_effect=[ConnectionError("proof outage"), None]))
-    monkeypatch.setattr(life, "grant_deadline", lambda *_: 2000)
+    monkeypatch.setattr(life, "grant_deadline", lambda *_: 2000 if manager.asb.unary.called else 1000)
     monkeypatch.setattr(life, "warn_guest", lambda *_: now.__setitem__(0, now[0] + 8))
     with pytest.raises(ConnectionError):
         life.renew_if_due(manager, HANDLE, row, 1000, now[0])
@@ -491,8 +491,14 @@ def test_timer_retries_ownership_and_rereads_ambiguous_renewal(lease, monkeypatc
     proof = Mock(side_effect=[ConnectionError("transient"), None])
     monkeypatch.setattr(life, "proof", proof)
     monkeypatch.setattr(life, "warn_guest", Mock())
-    reread = Mock(return_value=2000)
-    monkeypatch.setattr(life, "grant_deadline", reread)
+    grants = []
+
+    def read_grant(*_):
+        """The service extends the grant with the first request, although its reply is lost."""
+        grants.append(2000 if lease.m.asb.unary.called else 1000)
+        return grants[-1]
+
+    monkeypatch.setattr(life, "grant_deadline", read_grant)
     lease.m.asb.unary.side_effect = ConnectionError("reply lost")
     from dot_bridge import compute_draft as draft
 
@@ -517,13 +523,13 @@ def test_timer_retries_ownership_and_rereads_ambiguous_renewal(lease, monkeypatc
     def wait(delay):
         assert delay > 0
         now[0] += delay
-        return reread.called or now[0] >= 1000
+        return 2000 in grants or now[0] >= 1000
 
     stop.wait.side_effect = wait
     timer.run()
     assert proof.call_count == 2
     lease.m.asb.unary.assert_called_once()
-    reread.assert_called_once()
+    assert grants.count(2000) == 1
     assert lease.m.record(HANDLE)["compute"]["grant"] == 2000
 
 

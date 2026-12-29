@@ -628,6 +628,8 @@ def test_the_container_of_a_guest_has_a_new_platform_key_too(machine):
 def test_an_end_from_before_a_long_repair_ends_no_lease(machine, monkeypatch, what):
     m, start, clock, silent = machine.m, time.time(), [0], []
     monkeypatch.setattr(time, "time", lambda: start + clock[0])
+    if what != "the clock jumps":  # Time really passes, so the clock that no correction moves goes on too.
+        monkeypatch.setattr(runtime_env, "_sample_clock", lambda: clock[0])
     m._stop = Mock()
     row = m.record(HANDLE)
     row["create_at"] = start - 7200

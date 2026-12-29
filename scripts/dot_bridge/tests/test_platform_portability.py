@@ -292,6 +292,7 @@ def test_every_path_like_option_is_classified():
         "cwd",
         "reply_root",
         "root_only",
+        "data_dir",
         "path",
     }  # remote paths, ids, flags; `path` is per command
     found: set[str] = set()

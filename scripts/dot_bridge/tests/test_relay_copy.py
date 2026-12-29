@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """`compute copy` between two machines over the relay, with a loopback stand-in for podnet."""
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -683,6 +684,7 @@ def test_a_copy_does_not_go_on_with_an_empty_disk(tmp_path, monkeypatch, capsys)
         raise copy.TransferError("cut", [0, 75], moved=True)
 
     monkeypatch.setattr(copy, "transfer", transfer)
+    monkeypatch.setattr("dot_bridge.compute_writers.activity", lambda *args: contextlib.nullcontext())
     words = ["compute", "copy", "./file", "dev:/data"]
     report, code = copy.command(manager, _build_parser().parse_args(words))
     assert code and report["reason"] == "new_disk" and report["detail"].startswith("NEW DISK") and len(tries) == 1

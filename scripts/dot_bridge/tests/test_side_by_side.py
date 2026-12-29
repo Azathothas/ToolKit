@@ -367,7 +367,10 @@ def test_releases_that_write_at_the_same_moment_lose_no_row_and_no_field(tmp_pat
     manager = env_access.Environments(home, None, None)
     for worker, row in manager.records().items():
         manager._store(worker, row)
-        assert worker == HANDLE or json.loads(json.dumps(manager.record(worker))) == expected[worker]
+        saved = json.loads(json.dumps(manager.record(worker)))
+        for key in ("managed_started_at", "managed_start_source"):  # The time report notes the start of an older lease.
+            saved.pop(key, None)
+        assert worker == HANDLE or saved == expected[worker]
 
 
 def test_a_lease_map_that_is_missing_for_a_moment_is_not_empty(tmp_path, monkeypatch):

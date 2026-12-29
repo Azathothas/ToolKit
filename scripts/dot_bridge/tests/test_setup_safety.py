@@ -8,10 +8,10 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from filelock import FileLock
 
 from dot_bridge import gateway, install_mcp
 from dot_bridge.cli import main
+from dot_bridge.profile_locks import FileLock
 
 
 def managed_record(home):

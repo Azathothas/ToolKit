@@ -29,7 +29,7 @@ def test_catalog_versions_evict_oldest(tmp_path):
     for version in range(130):
         cache.rows(backend, tmp_path, str(version))
     assert len(cache._rows) == 128
-    assert {v for home, v in cache._rows} == {str(v) for v in range(2, 130)}
+    assert {key[-1] for key in cache._rows} == {str(v) for v in range(2, 130)}
     cache.rows(backend, tmp_path, "0")
     assert cache.fetches == 131
 

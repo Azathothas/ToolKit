@@ -91,7 +91,9 @@ def test_cli_and_mcp_discovery(tmp_path, services, capsys):
     assert rules["claude-haiku*"]["model"] == CATALOG[1]["slug"]
     write_catalog(tmp_path / "home", CATALOG)
     capabilities = tool(server(tmp_path, make_bundle(FakeAsb())), "capabilities")["structuredContent"]
-    assert capabilities["alias_patterns"] == rules
+    assert capabilities["alias_patterns"] == {
+        name: {k: rule[k] for k in ("model", "effort") if rule[k]} for name, rule in rules.items()
+    }
 
 
 def test_version_first_and_malformed_config(gateway):

@@ -68,6 +68,7 @@ def start(lease, monkeypatch):  # noqa: F811
             return reply("create", dict(lease.row["compute"]["response"]))()
         return f.reply
 
+    f.slot.note_refused.side_effect = lambda delay: delay
     f.service.named_id.side_effect = reply("name", f.cfg["id"])
     f.service.read.side_effect = reply("read", f.cfg)
     f.service._call.side_effect = service_call
