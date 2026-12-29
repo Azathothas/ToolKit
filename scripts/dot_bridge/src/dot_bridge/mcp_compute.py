@@ -407,8 +407,13 @@ def _http_project(out):
 def compact(report, code, *, verbose=False, http=False, operation=False):
     """The compute/1 report without nulls, with booleans for verdicts and an MCP next step (see the error policy)."""
     step = next_call(report.get("next_argv"))
+    operator_step = http and step and "command" in step
     if http:
         out = _http_project(report)
+        if operator_step:
+            step = None
+            reason = out.get("reason") or "compute"
+            out["detail"] = f"The next step for {reason} requires local access. Ask the gateway operator to continue."
         if out.get("reason") in GATEWAY_SIGN_IN_TEXT:
             out["detail"] = GATEWAY_SIGN_IN_TEXT[out["reason"]]
     else:
@@ -442,7 +447,9 @@ def compact(report, code, *, verbose=False, http=False, operation=False):
             message = f"The requested operation is incomplete ({reason})." + (
                 f" The lease now expires at {deadline}." if deadline else ""
             )
-            if step:
+            if operator_step:
+                message += " " + out["detail"]
+            elif step:
                 message += " Next: " + (step.get("command") or step["tool"]) + "."
         out.update(error=compute_calls.scrub(message), code=reason, error_code=reason)
     return out

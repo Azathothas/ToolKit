@@ -1159,3 +1159,18 @@ def test_draft_job_refusal_offers_a_callable_inspection(tmp_path, action):
         assert step == {"tool": "env_status", "arguments": {"worker": worker}}
     finally:
         d.close()
+
+
+def test_stopped_guest_over_http_needs_local_operator(lease, monkeypatch):  # noqa: F811
+    ready_lease(lease, monkeypatch)
+    row = lease.m.record(HANDLE)
+    row["compute"].update(admission="incomplete", guest_stopped=True, guest_options={"net": "passt"})
+    lease.m._store(HANDLE, row)
+    report, code = compute_calls.run(lease.m, HANDLE, ["true"])
+    assert code and report["next_argv"][-3:] == ["guest", "up", HANDLE]
+    local = mcp_compute.compact(report, code)
+    assert local["next"]["command"].endswith("guest up " + HANDLE)
+    remote = mcp_compute.compact(report, code, http=True)
+    assert "command" not in remote.get("next", {})
+    assert "operator" in remote["error"] and "guest up" not in str(remote)
+    assert remote["reason"] == report["reason"]
