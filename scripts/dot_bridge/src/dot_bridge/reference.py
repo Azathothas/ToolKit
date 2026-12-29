@@ -1650,10 +1650,11 @@ With several listeners, choose one with `--port PORT`. The new process starts wi
 The successor takes the existing listening socket. It also takes the pending connection queue.
 It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
-By default the old process gives accepted requests four hours to finish.
+By default accepted requests get four hours to finish.
 Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. Zero cuts outstanding requests immediately.
-The supervisor allows another 10 seconds for cleanup before forcing the old process to exit.
-If the old gateway did not confirm draining, the replacement can already be serving.
+
+The supervisor allows another 10 seconds for cleanup. Then it forces the old process to exit.
+The old gateway may not confirm draining. The replacement can already be serving then.
 Run `dot_bridge gateway status` before trying another restart.
 
 It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
@@ -1678,11 +1679,13 @@ Raw tokens and files with several entries work as before. Entries for a profile 
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
+
 For all capped models together, use `dot_bridge gateway share set --codex --max 3`.
-Start the pool with `--allow-codex-credits --codex-model MODEL`. Repeat `--codex-model` for each additional model.
+Start the pool with `--allow-codex-credits --codex-model MODEL`. Repeat `--codex-model` for each further model.
 Removal or expiry closes admission for new Codex conversations. Running turns keep their places.
 
-Use 1 to 128 ASCII letters, digits, underscores, periods or hyphens for either name.
+Either name has 1 to 128 ASCII characters. Use letters, digits, underscores, periods or hyphens.
+
 Choose a whole number from 0 to 9223372036854775807 for `--max`.
 By default the limit lasts until you change or remove it.
 Use a future ISO 8601 time with a UTC offset for `--until`.
@@ -1691,20 +1694,21 @@ See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
-A client or Dot account visit counts for three minutes from its last admission.
-The same conversation can renew its visit within fifteen minutes, even after the maximum falls to zero.
+A client or Dot account visit counts for three minutes. The time starts at its last admission.
+The same conversation can renew its visit within fifteen minutes. That holds even after the maximum falls to zero.
 A zero account limit also suppresses Dot test turns. Codex places use separate timers.
 
-A full client or Codex share returns HTTP 429 `gateway_share_limit` without waiting for a share.
+A full client or Codex share returns HTTP 429 `gateway_share_limit`. It does not wait.
 Check `max`, `until` and `retry_at`. Retry after `Retry-After`. An indefinite closure suggests another check in one minute.
 
 For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
 Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.
-Nonstreaming requests and indefinite closures without alternatives get an immediate share refusal.
+Some requests get an immediate share refusal. These are nonstreaming requests and indefinite closures without alternatives.
 
-The oldest waiting conversation gets the next available place on that account across gateways in the same profile.
+The oldest waiting conversation gets that account's next place. This holds across gateways in the same profile.
 Later requests cannot jump the queue. Disconnecting normally removes the request.
-After gateway loss, retry the same conversation within 10 seconds of its last queue update to retain priority.
+
+After gateway loss, retry the same conversation soon. Within 10 seconds of its last queue update, it keeps priority.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -1883,6 +1887,7 @@ Without a retry identity, repeated requests normally run independently.
 After a stream breaks, repeat the identical keyed request promptly to resume the original worker turn.
 Sending a new user message in that conversation instead stops the disconnected turn before the new one starts.
 After five minutes without a reader, the gateway checks the turn and tries to stop it if still running.
+
 This deadline survives a gateway restart. Completed answers remain available for replay.
 If the gateway stopped the turn, repeats receive HTTP 410 `reader_timeout`. Send a new message in the same conversation.
 
@@ -1992,21 +1997,25 @@ Replace local with the exact unbound principal ID. Use a distinct signed-in home
 If some members share a workspace and others do not, set `member_key` to `user`. `--pool-profiles` chooses the key by itself.
 
 Consent shares instructions, history, tools, results and portable media.
+
 Pools reject caller routing overrides, projects, rooms and fallback.
 
 By default a pool spends only its members' Dot credits. Managed pools keep that rule.
 For a standalone pool, add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve`.
 Repeat `--codex-model` for more models. The gateway matches the resolved model name.
+
 Those models spend the selected member's Codex credits. All others spend Dot credits.
 Changing models can change who pays. A refusal never switches credit types.
 
 Codex places start closed. Run `dot_bridge gateway share set --codex --max 3` in the gateway profile.
 All named models and accounts share that cap. Changes take effect without restarting.
+
 Zero, removal or expiry closes new admissions. Existing conversations can continue while holding a place.
 A turn keeps its place while running or waiting for tools and for one minute after completion.
 After failure or detection of gateway loss, the return period is fifteen minutes.
 
 A full cap returns HTTP 429 `gateway_share_limit`, even for streams. Follow `Retry-After` (at most 60 seconds).
+
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
 The pool skips that account until reset, for at least one minute or fifteen minutes without a known reset.
 The next real request tests it. The gateway sends no Codex test turn.
@@ -3205,6 +3214,7 @@ Save unfinished work with `dot_bridge compute save dev`, or save and end the lea
 
 Save prints its current step, transferred bytes, total bytes to fetch and transfer rate on stderr. The JSON receipt goes to stdout.
 After an interruption, repeat the command with the same directory to reuse verified blocks.
+
 Run the receipt's `restore_argv` with an empty directory in place of EMPTY_DIRECTORY. The program makes it if it is not there.
 It selects the saved snapshot even after a later save. For Windows path conversion and a WSL restore, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
 
@@ -3217,6 +3227,7 @@ says what is missing and gives the command that goes on. A failed save exits wit
 Your new and changed files are saved, also those that Git ignores, settings such as `.vscode` and `~/.config`, and folders such as
 `build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save can be partial if files look like credentials, exceed limits, change during the save or cannot be read.
 Unfinished Git operations and work outside the saved folders can also make it partial.
+
 A growing log can allow retirement when the final check verifies that its saved bytes still form the start of the same file.
 A running bridge job may continue writing its output on the same file. The job ends with the machine, and later output can be lost.
 For credentials, the name of a link counts and the whole path that it leads to.
@@ -3231,7 +3242,7 @@ caches of npm, Cargo and Go. A Git repository inside them is saved if it has a c
 In a bare clone with worktrees beside it, only what Git itself made there is left to Git. Your own files are saved, also below names
 such as `logs` and `info`.
 
-Hooks, additional local settings and your own files in a working repository's `.git` directory, for example an edited
+Hooks, more local settings and your own files in a working repository's `.git` directory, for example an edited
 `info/exclude`, a changed sample hook or the message of a commit that a hook refused, are kept to be read below
 `patches/REPOSITORY/.saved`. The restore never puts them into force. A password or token in a setting is replaced by `(taken out)`
 there, and makes the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
@@ -3256,6 +3267,7 @@ counts stopped containers. Changes in `/etc` and installed system packages are n
 Bridge limit (fixed): 256 MiB for one save and 128 MiB for one file. A second copy of the same content does not count.
 /workspace and Git repositories go first, then the home directory, then files that Git ignores, then tools, then temporary files, and in each of
 them the small files first. Exceeding these general limits makes the save partial.
+
 Restore applies selected Git settings for identity, branches, remotes, fetch, pull and push.
 SSH usernames are allowed. By default, save excludes HTTP URLs with login details or query strings and remote URLs containing passwords.
 Excluded settings make the save partial. Use `--include-credentials` only if the destination can hold secrets.
