@@ -919,3 +919,10 @@ def test_machine_capacity_advice_respects_gateway_limit():
     args = cli._build_parser().parse_args(["gateway", "configure", "--port", "18426", "--worker-max", words])
     settings, _ = gateway_settings(args.mode, args.port, worker_max=args.worker_max, environ={})
     assert settings.worker_max == maximum
+
+
+@pytest.mark.parametrize("name", ["_bad", ".bad", "-bad", "two words"])
+def test_unregistered_invalid_name_cannot_be_recommended(tmp_path, name):
+    for operation in (machines.machine, machines.add):
+        with pytest.raises(ValidationError, match="start with a letter or digit"):
+            operation(tmp_path, name)
