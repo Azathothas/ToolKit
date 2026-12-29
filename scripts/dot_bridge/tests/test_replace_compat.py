@@ -192,7 +192,7 @@ def test_stopped_container_or_unknown_scan_blocks_later_discard(monkeypatch, ans
 
 
 @pytest.mark.parametrize("change", ["new", "edited", "incomplete", "truncated", "unchanged"])
-def test_later_discard_checks_outside_files_again(monkeypatch, change):
+def test_later_discard_checks_outside_files_again(tmp_path, monkeypatch, change):
     from types import SimpleNamespace
     from dot_bridge import compute_replace_end as end, compute_replace_left as left
     from dot_bridge.errors import BridgeError
@@ -208,7 +208,8 @@ def test_later_discard_checks_outside_files_again(monkeypatch, change):
         end_old=True,
         files={},
     )
-    manager = SimpleNamespace(record=lambda _: {"state": "running", "compute": {"replacement_receipt": "op"}})
+    member = {"state": "running", "compute": {"replacement_receipt": "op"}}
+    manager = SimpleNamespace(home=tmp_path, record=lambda _: member)
     source = {"compute": {"replacement_retire": "op"}}
     monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: dict(repositories=[], data=[], complete=True))
     monkeypatch.setattr(end, "holdings", lambda *a: None)
@@ -235,7 +236,8 @@ def test_later_discard_checks_outside_files_again(monkeypatch, change):
 
 
 @pytest.mark.parametrize("problem", [dict(complete=False), dict(more=1), dict(stopped=["box"])])
-def test_unverifiable_outside_work_blocks_immediate_handover(monkeypatch, problem):
+def test_unverifiable_outside_work_blocks_immediate_handover(tmp_path, monkeypatch, problem):
+    from types import SimpleNamespace
     from dot_bridge import compute_replace_end as end, compute_replace_left as left
     from dot_bridge.errors import BridgeError
 
@@ -244,4 +246,4 @@ def test_unverifiable_outside_work_blocks_immediate_handover(monkeypatch, proble
     seen.update(problem)
     monkeypatch.setattr(left, "ask", lambda *a: seen)
     with pytest.raises(BridgeError, match="outside|container"):
-        end.left_behind(None, {}, item)
+        end.left_behind(SimpleNamespace(home=tmp_path), {}, item)

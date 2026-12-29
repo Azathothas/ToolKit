@@ -383,7 +383,7 @@ def test_a_stopped_container_is_named_before_and_after(monkeypatch, tmp_path, en
     text = swap.display(swap.preview(manager, [dict(handle="old", alias="dev", end_old=end_old)])[0])
     assert "stopped container box (alpine:3)" in text and "docker commit" in text
     item.update(files={}, end_old=end_old)
-    found = end.left_behind(SimpleNamespace(record=rows.get), rows["old"], item)
+    found = end.left_behind(SimpleNamespace(home=tmp_path, record=rows.get), rows["old"], item)
     said = swap.left_text(dict(left_behind=found, source_name="dev-old", end_old=end_old))
     assert any("stopped container box" in line for line in said) and ("ends now" in said[0]) == end_old
 
