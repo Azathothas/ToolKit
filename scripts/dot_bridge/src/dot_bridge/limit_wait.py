@@ -47,6 +47,7 @@ class Wait:
         self.released = 0.0
         self.attempts = 0
         self.not_before = 0.0
+        self.noted, self.noted_at = None, 0.0  # The reason in the access log, and when it was written.
 
     def over(self):
         return time.monotonic() >= self.end

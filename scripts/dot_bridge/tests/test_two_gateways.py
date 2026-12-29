@@ -130,6 +130,21 @@ class Gateways:
                 dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), source="worker")
             time.sleep(0.1)
 
+    def due(self, name):
+        """The time of the limit is over, and nobody has tested the account since."""
+        self.limit(name)
+        home, held = self.root / name, 0
+        while held < 5:
+            # The success of a turn that has just ended can still be on its way to the record.
+            evidence = dot_limits.member_evidence(home)
+            if evidence.get("probe_due") and not dot_limits.blocked(evidence):
+                held += 1
+            else:
+                held, at = 0, time.time() - 700
+                row = dict(at=at, first=at, count=1, source="worker", seen=[])
+                dot_limits._update(home, dot_limits.WORKER, dot_limits.scope(home), lambda _, row=row: row)
+            time.sleep(0.1)
+
     def waiting(self):
         with self.shares.transaction() as db:
             return [row[0] for row in db.execute("SELECT DISTINCT conversation FROM queue ORDER BY since")]
@@ -301,6 +316,62 @@ def test_twelve_clients_keep_their_order_over_a_restart(two, killed, wait):
     assert len(gateways.turns("b")) == 13
     if killed:
         assert all(c.failures for c in clients[:6]) and not any(c.failures for c in clients[6:])
+
+
+@pytest.mark.parametrize("way", ["stay", "switch"])
+@pytest.mark.parametrize("late", [False, True], ids=["in time", "after the tool deadline"])
+def test_open_calls_leave_a_closed_account_when_another_opens(two, way, late):
+    """Ten conversations waited for hours at an account whose limit was over, but which the operator had closed."""
+    gateways = two(deadline=3 if late else 900)
+    gateways.shares.set("account", "b", 0, None)
+    clients, answers, failed = [client(gateways, n).say() for n in range(1, 11)], {}, []
+    for one in clients:
+        one.patience = 200
+        assert one.take(one.send(30))
+    if late:  # The gateway has answered the open calls with a failure, and their turns are over.
+        until(lambda: not gateways.service.running(), 30)
+    gateways.due("a")
+    gateways.shares.set("account", "a", 0, time.time() + 9000)
+    gateways.shares.set("account", "b", 0, time.time() + 500)
+    before = len(gateways.service.turns)
+
+    def work(one):
+        try:
+            answers[one.number] = one.work(200)
+        except BaseException as exc:  # noqa: BLE001
+            failed.append((one.number, repr(exc)))
+
+    for one in clients:
+        threading.Thread(target=work, args=(one,), daemon=True).start()
+    until(lambda: failed or len(gateways.waiting()) == 10, 30)
+    assert not failed
+    health = httpx.get(gateways.base + "/healthz").json()
+    assert health["limit_wait"]["waiting"] == 10
+    if way == "switch":
+        # The held streams stay at the old process as long as it runs. Its end sends the clients to the new one.
+        old, _ = gateways.restart(drain=2)
+        old.wait(60)
+        until(lambda: httpx.get(gateways.base + "/healthz").json().get("limit_wait", {}).get("waiting") == 10, 30)
+    assert not answers and len(gateways.service.turns) == before
+    gateways.shares.remove("account", "b")
+    until(lambda: failed or len(answers) == 10, 60)
+    assert not failed and set(answers.values()) == {"finished after 1"}
+    time.sleep(4)
+    told = [row[1] for row in gateways.service.taken] + [m["text"] for m in gateways.remote.asb.added]
+    for one in clients:
+        assert one.ran == [f"task-{one.number}-1 step 0"]
+        assert sum(f"result of task-{one.number}-1 step 0" in text for text in told) == 1
+        assert len(one.failures) <= (way == "switch")
+    assert len(gateways.turns("a")) == len(gateways.turns("b")) == 10
+    assert not [
+        t
+        for t in gateways.service.turns.values()
+        if t["task"] == "test" and t["thread"] in {k for k, name in gateways.service.owner.items() if name == "a"}
+    ]
+    assert late or gateways.service.offered == [], "the first worker got an answer to its call after the move"
+    assert not [t for t in gateways.turns("a") if t["row"]["status"] == "TURN_STATUS_IN_PROGRESS"]
+    rows = [json.loads(line) for line in (gateways.home / ".dot_bridge/gateway-access.jsonl").read_text().splitlines()]
+    assert len({r["conv"] for r in rows if r.get("event") == "limit_wait"}) == 10
 
 
 @pytest.mark.parametrize("opens", ["first account", "other account"])
