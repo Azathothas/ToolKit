@@ -271,3 +271,44 @@ def test_destination_signout_without_receipt_proof_keeps_intent(scenario):
     assert attempts == [b]
     with pool._store.transaction() as db:
         assert db.execute("SELECT json_extract(data, '$.intent.account') FROM routes").fetchone() == (b.account,)
+
+
+@pytest.mark.parametrize("gap", ["none", "unmeasured", "malformed"])
+def test_move_requires_observed_destination_usage(base, monkeypatch, gap):  # noqa: F811
+    import json
+
+    pool = DotPool(configure(base))
+    a, b = pool.config.members
+    now = datetime.now(UTC)
+    req = request()
+    monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="served", count=0))
+    monkeypatch.setattr(dot_limits, "member_evidence", dot_limits.health)
+    for m in (a, b):
+        ledger = analytics.AnalyticsLedger(m.profile.codex_home)
+        ledger.state_dir.mkdir(exist_ok=True)
+
+        def row(seconds, tokens, status="completed"):
+            return json.dumps(
+                dict(
+                    ts=(now - timedelta(seconds=seconds)).isoformat(),
+                    client=analytics.current_client(),
+                    model=req.model,
+                    plane="worker",
+                    status=status,
+                    total_tokens=tokens,
+                    usage_known=tokens is not None,
+                    error_code=dot_limits.WORKER if status == "refused" else None,
+                )
+            )
+
+        lines = [row(90000, 10000), row(89999, 0, "refused"), row(4000, 8500 if m == a else 10)]
+        if m == a:
+            lines.append(row(100, 1000))
+        elif gap != "none":
+            lines.append(row(80, None) if gap == "unmeasured" else "{")
+        ledger.ledger_path.write_text("\n".join(lines) + "\n")
+
+    assert run(pool, req, waited=True, compatible=lambda member, r: member == a).member == a
+    req.items = [*req.items, ANSWER, *request(text="continue").items]
+    window = Windows(lambda attempt: 872000, lambda m, r: 872000, lambda r, n: True)
+    assert run(pool, req, windows=window).member == (b if gap == "none" else a)

@@ -54,12 +54,13 @@ class Observations:
         now = time.time()
         if limits is dot_limits:
             # The window estimate needs the retained history. Reuse it for the recent-turn sample.
-            timeline = dot_limits._timed_rows(ledger.read_records(with_turn_starts=True), now)
+            timeline = dot_limits._timed_rows(ledger.read_records(with_turn_starts=True, scope=coverage), now)
             usage = dot_limits.worker_estimate(home, timed_rows=timeline)
             rows = [row for at, row in timeline if at >= now - 3600]
         else:
             rows = ledger.read_records(since="1h", max_bytes=256 * 1024, scope=coverage)
             rows = [row for _, row in dot_limits._timed_rows(rows, now)]
+        incomplete = coverage.get("read_error") or coverage["malformed"] or coverage["conflicting_terminals"]
         planes = dot_limits.WORKER_PLANES if limits is dot_limits else ("subagent", "codex_subagent")
         relevant = [r for r in rows if r.get("plane") in planes and r.get("status") != "started"]
         turns = [
@@ -87,14 +88,14 @@ class Observations:
                     _timestamp(usage["estimated_end_at"]) or math.inf,
                     usage["tokens"] / capacity,
                     capacity,
-                    bool(usage.get("tokens_at_refusals")),
+                    bool(usage.get("tokens_at_refusals")) and not (usage.get("unmeasured") or incomplete),
                 )
             ]
         else:
             cached = quota_cache.load_preflight(home)
             with self.lock:
                 covered_from = _timestamp(coverage["first"]) if coverage["truncated_bytes"] else 0
-                if coverage.get("read_error") or coverage["malformed"] or coverage["conflicting_terminals"]:
+                if incomplete:
                     covered_from = math.inf
                 windows = self._capped(home, cached, relevant, model, covered_from)
         return windows, work[-8:]
