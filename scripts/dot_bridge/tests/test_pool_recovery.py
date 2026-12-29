@@ -1716,8 +1716,10 @@ def test_earlier_version_reads_the_conversations_of_this_one(h):
     assert lost.work() == "finished after 1" and lost.say().work() == "finished after 1"
     h.service.silent = True
     running = Client(h, 4).say()
-    running.patience = 0.5
-    assert running.post() is None
+    # A client that leaves before the gateway has recorded its turn leaves nothing behind. Wait for the record.
+    left = threading.Thread(target=running.post, daemon=True)
+    left.start()
+    until(lambda: any(row["intent"] for row in stored(h, "routes", "data")), 30)
     h.server.state.dot_pool._store.note(h.members[0].account, code="dot_worker_limit")
 
     rows = stored(h, "routes", "data")
@@ -1727,6 +1729,9 @@ def test_earlier_version_reads_the_conversations_of_this_one(h):
     for row in stored(h, "completed", "intent"):
         EarlierIntent(**row)
     assert [EarlierHealth(**row).limits for row in stored(h, "health", "data") if row["limits"]] == [1]
+    h.service.wake(old=True)
+    left.join(30)
+    assert not left.is_alive()
 
 
 def test_this_version_ignores_the_fields_of_a_later_one(h):
