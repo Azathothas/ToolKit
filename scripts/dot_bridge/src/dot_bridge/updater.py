@@ -925,6 +925,13 @@ def update_release(args, *, ask=None):
         launcher = public_launcher(root)
         version, base_commit = base_version(root, launcher)
         base_tag = "dot-bridge-v" + version
+        if os.name == "posix" and needs_first_publication(base_tag, tag):
+            from .upgrade_install import posix_publication_directory
+
+            try:
+                posix_publication_directory(root)
+            except ValueError as exc:
+                return dict(status="unsupported_installation", error=str(exc))
         on_path = path_launcher()
         if not on_path:
             raise ValueError(f"Put {launcher.parent} first on PATH and retry.")

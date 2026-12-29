@@ -953,3 +953,29 @@ done.touch()
         if done.exists():
             updater.recover(versions)
         time.sleep(0.02)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX publication directory")
+def test_linked_first_installation_is_refused_before_client_changes(update, monkeypatch):
+    args, root, _, _ = update
+    linked = root.with_name("linked")
+    linked.symlink_to(root, target_is_directory=True)
+    monkeypatch.setattr(updater, "install_root", lambda: linked)
+    calls = []
+    monkeypatch.setattr(updater, "clients", lambda *_a, **kw: calls.append(kw.get("apply")) or {})
+    for preview in (True, False):
+        args.dry_run = preview
+        report = updater.update_release(args)
+        assert report.get("status") == "unsupported_installation" and "linked" in report["error"]
+    assert not calls and not (root / VERSIONS).exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX publication directory")
+def test_refused_publication_creates_no_store_through_a_link(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "linked"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(ValueError, match="linked"):
+        upgrade_install.replace_posix(link, tmp_path / "bin", None, None)
+    assert not list(real.iterdir())

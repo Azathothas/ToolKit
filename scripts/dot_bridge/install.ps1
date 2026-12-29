@@ -1106,12 +1106,18 @@ receipt.write_bytes(tomli_w.dumps(data).encode())
     )
 
 
+def posix_publication_directory(root):
+    store = root / ".bridge-first"
+    if store.resolve() != store.absolute():
+        raise ValueError(
+            "The first installation uses a linked publication path. Manage it with its original installer."
+        )
+    return store
+
+
 def replace_posix(root, bins, install, verify):
     """Retarget receipt-owned symlinks through a common directory before publishing one atomic pointer."""
-    store = root / ".bridge-first"
-    store.mkdir(mode=0o700, exist_ok=True)
-    if store.resolve() != store.absolute():
-        raise ValueError("Cannot verify the first installation's publication directory.")
+    store = posix_publication_directory(root)
     pivot = store / "commands"
     scripts = root / "bin"
     receipt = tomllib.loads((root / "uv-receipt.toml").read_text(encoding="utf-8"))
@@ -1122,6 +1128,7 @@ def replace_posix(root, bins, install, verify):
     ):
         raise ValueError("Cannot verify all public launcher links against the first installation's receipt.")
     original = {path: path.lstat() for path in paths}
+    store.mkdir(mode=0o700, exist_ok=True)
     if not pivot.exists():
         pivot.symlink_to(scripts, target_is_directory=True)
     if not pivot.is_symlink() or not pivot.samefile(scripts):
