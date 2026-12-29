@@ -6,7 +6,9 @@ directory as the sole argument. The stand-in runs in the gateway child. Its coun
 allocation sites appear in the samples. The HTTP clients run in the parent.
 """
 
+import argparse
 import collections
+from collections.abc import Mapping
 import concurrent.futures
 import contextlib
 import ctypes
@@ -15,8 +17,8 @@ import json
 import multiprocessing
 import os
 import tempfile
+import threading
 import pathlib
-import sys
 import time
 import tracemalloc
 import uuid
@@ -28,7 +30,14 @@ from test_pool_recovery import Client, Gateway, PATH, TOKEN, sse_events
 from dot_bridge import catalog, replay
 from dot_bridge.http_server import HttpGatewayConfig
 
-out = pathlib.Path(sys.argv[1]).resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("output", type=pathlib.Path)
+parser.add_argument("--active-seconds", type=int, default=900)
+parser.add_argument("--idle-seconds", type=int, default=600)
+args = parser.parse_args()
+if args.active_seconds < 2 or args.idle_seconds < 0:
+    parser.error("Allow at least two active seconds and a nonnegative idle interval.")
+out = args.output.resolve()
 out.mkdir(exist_ok=True, parents=True)
 for variable, folder in (("HOME", "home"), ("CODEX_HOME", "codex"), ("TMPDIR", "tmp")):
     target = out / folder
@@ -45,7 +54,7 @@ def sample(h, label, count):
 
     def sizes(label, obj):
         for name, value in vars(obj).items():
-            if isinstance(value, (dict, list, set, tuple, collections.deque)):
+            if isinstance(value, (Mapping, list, set, tuple, collections.deque)):
                 maps[label + "." + name] = len(value)
 
     state = h.server.state
@@ -62,6 +71,9 @@ def sample(h, label, count):
         ("asb", h.asb),
     ]:
         sizes(name, obj)
+    from dot_bridge import documents
+
+    sizes("documents", documents)
     for obj in gc.get_objects():
         if type(obj).__name__ == "BindingStore":
             for n in ("_bindings", "_evicted", "_prefix", "_responses"):
@@ -92,6 +104,8 @@ def sample(h, label, count):
         heap=heap,
         peak=peak,
         threads=process.num_threads(),
+        python_threads=collections.Counter(t.name.split("-")[0] for t in threading.enumerate()),
+        trace_overhead=tracemalloc.get_tracemalloc_memory(),
         fds=process.num_fds(),
         objects=objects,
         maps=maps,
@@ -127,11 +141,12 @@ def server(pipe):
                 if command is None:
                     break
                 sample(h, *command)
-                if command[0] == "idle600" and hasattr(ctypes.CDLL(None), "malloc_trim"):
+                if command[0].startswith("idle") and hasattr(ctypes.CDLL(None), "malloc_trim"):
                     ctypes.CDLL(None).malloc_trim(0)
                     sample(h, "after_trim", command[1])
                 pipe.send(True)
         finally:
+            tracemalloc.stop()
             h.stop()
 
 
@@ -192,7 +207,7 @@ def main():
             start = time.monotonic()
             next_sample = 150
             with concurrent.futures.ThreadPoolExecutor(20) as pool:
-                while time.monotonic() - start < 450 and sum(outcomes.values()) < 132000:
+                while time.monotonic() - start < args.active_seconds / 2 and sum(outcomes.values()) < 132000:
                     for result in pool.map(lambda i: request(i, wave), range(20)):
                         outcomes.update(result)
                     wave += 1
@@ -204,14 +219,15 @@ def main():
             parent.send(("loaded" + str(period), sum(outcomes.values())))
             parent.recv()
             if period == 0:
-                time.sleep(600)
-                parent.send(("idle600", sum(outcomes.values())))
+                time.sleep(args.idle_seconds)
+                parent.send((f"idle{args.idle_seconds}", sum(outcomes.values())))
                 parent.recv()
     finally:
         if proc.is_alive():
             with contextlib.suppress(OSError):
                 parent.send(None)
-        proc.join(10)
+        # Closing a pool hands its workers over and may need several registry writes per worker.
+        proc.join(180)
         if proc.is_alive():
             proc.kill()
             proc.join()
