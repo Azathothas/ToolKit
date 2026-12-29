@@ -92,7 +92,11 @@ def emulate(folder, stop):
             stage.parent.mkdir(parents=True, exist_ok=True)
             if verb == "pack":
                 replace_files.pack(root / name, stage, digest)
+                replace_files.remember_archive(stage)
+            elif verb == "release":
+                replace_files.release_archive(stage)
             elif verb == "install":
+                replace_files.remember_archive(stage)
                 replace_files.install(root / name, stage, digest)
                 die("installed-" + name)
             result = str(stage)

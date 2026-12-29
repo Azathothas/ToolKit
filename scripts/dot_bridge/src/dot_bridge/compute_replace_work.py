@@ -141,6 +141,8 @@ def copy(manager, item, save, *, remaining=False):
     started = time.monotonic()
     for name, value in current.items():
         if name not in dest:
+            item["transferring"] = name
+            save()
             left = remote(manager, item, old, "pack", name, value)
             right = remote(manager, item, new, "stage", name, value)
             suffix = f"/.cache/dot-bridge/replace-{item['id']}/{value}.tar"
@@ -163,6 +165,10 @@ def copy(manager, item, save, *, remaining=False):
                     code="replacement_copy_incomplete",
                 )
             remote(manager, item, new, "install", name, value)
+        if item.get("transferring") == name:
+            for worker in (old, new):
+                remote(manager, item, worker, "release", name, value)
+            item.pop("transferring")
         item.setdefault("copied", {})[name] = value
         save()
     item["copy_seconds"] = round(item.get("copy_seconds", 0) + time.monotonic() - started, 2)

@@ -98,6 +98,30 @@ def batch_folder(ident):
     return folder
 
 
+def archive_stamp(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+        raise ValueError("Unexpected staging file.")
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def remember_archive(path):
+    receipt = path.with_suffix(".receipt")
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        temp = Path(folder) / "receipt"
+        temp.write_text(json.dumps(archive_stamp(path)))
+        os.replace(temp, receipt)
+
+
+def release_archive(path):
+    receipt = path.with_suffix(".receipt")
+    if os.path.lexists(path):
+        if not receipt.is_file() or receipt.is_symlink() or json.loads(receipt.read_text()) != archive_stamp(path):
+            raise ValueError("The staging file changed after verification.")
+        path.unlink()
+    receipt.unlink(missing_ok=True)
+
+
 def git_receipt(root):
     """Check every repository against its own object database. Only reference digests leave the lease."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -197,8 +221,12 @@ def main(verb, ident, disk_kind, disk, *args):
     archive = batch_folder(ident) / (expected + ".tar")
     if verb == "pack":
         pack(root / name, archive, expected)
+        remember_archive(archive)
     elif verb == "install":
+        remember_archive(archive)
         install(root / name, archive, expected)
+    elif verb == "release":
+        release_archive(archive)
     elif verb != "stage":
         raise ValueError("Unknown replacement step.")
     return str(archive)

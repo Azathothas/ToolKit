@@ -34,3 +34,20 @@ def test_link_is_kept_for_inspection(tmp_path):
     (tmp_path / "link").symlink_to(tmp_path.parent)
     with pytest.raises(ValueError):
         files.inventory(tmp_path)
+
+
+def test_cleanup_only_removes_the_verified_staging_file(tmp_path):
+    from dot_bridge import replace_files as files
+
+    archive = tmp_path / "copy.tar"
+    archive.write_bytes(b"verified")
+    files.remember_archive(archive)
+    files.release_archive(archive)
+    assert not archive.exists()
+    files.release_archive(archive)
+    archive.write_bytes(b"first")
+    files.remember_archive(archive)
+    archive.write_bytes(b"user edit")
+    with pytest.raises(ValueError, match="staging"):
+        files.release_archive(archive)
+    assert archive.read_bytes() == b"user edit"
