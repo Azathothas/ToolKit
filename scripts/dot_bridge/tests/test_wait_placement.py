@@ -312,6 +312,7 @@ def test_kill_during_reused_journal_recovers_only_committed_work(tmp_path):
     import multiprocessing
     import sqlite3
     from contextlib import closing
+    from dot_bridge.affinity import KEEP_JOURNAL
 
     ctx = multiprocessing.get_context("fork" if "fork" in multiprocessing.get_all_start_methods() else "spawn")
     parent, child = ctx.Pipe()
@@ -321,7 +322,7 @@ def test_kill_during_reused_journal_recovers_only_committed_work(tmp_path):
     try:
         assert parent.poll(15)
         mode, sync = parent.recv()
-        assert mode == "persist"
+        assert mode == ("persist" if KEEP_JOURNAL else "delete")
         process.kill()
         process.join(10)
         assert not process.is_alive()
@@ -337,27 +338,25 @@ def test_kill_during_reused_journal_recovers_only_committed_work(tmp_path):
         parent.close()
 
 
-def test_writer_keeps_the_journal_that_another_connection_holds(tmp_path, monkeypatch):
-    """Windows cannot delete an open file. A commit that deletes the journal then fails for the second gateway."""
+@pytest.mark.parametrize("system", ["this", "windows"])
+def test_earlier_version_can_commit_beside_an_open_release(tmp_path, monkeypatch, system):
+    """After an update the old gateway finishes its answers. It deletes the journal at each commit, and on Windows
+    that fails as long as another process has the file open."""
     import sqlite3
-    from dot_bridge.affinity import Affinity
+    from contextlib import closing
+    from dot_bridge import affinity
 
-    first, second = Affinity(tmp_path), Affinity(tmp_path)
-    journal = tmp_path / "affinity.sqlite3-journal"
-    deleting = []
-    connect = sqlite3.connect
-
-    class Watched(sqlite3.Connection):
-        def __exit__(self, *exc):
-            deleting.append(self.execute("PRAGMA journal_mode").fetchone()[0])
-            return super().__exit__(*exc)
-
-    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kw: connect(*args, **kw, factory=Watched))
+    if system == "windows":
+        monkeypatch.setattr(affinity, "KEEP_JOURNAL", False)
+    first, second = affinity.Affinity(tmp_path), affinity.Affinity(tmp_path)
     with first.connected():
         first.note("one", success=True)
-        assert journal.exists()
+        if system == "windows":
+            assert not (tmp_path / "affinity.sqlite3-journal").exists()
+        with closing(sqlite3.connect(first.path, timeout=2)) as earlier, earlier:
+            assert earlier.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+            earlier.execute("INSERT INTO health VALUES ('earlier','{}')")
         second.note("two", success=True)
-        assert journal.exists()
         first.note("one", success=True)
-    assert set(deleting) == {"persist"}
-    assert second.health("one").success and first.health("two").success
+    with first.transaction() as db:
+        assert {row[0] for row in db.execute("SELECT account FROM health")} == {"one", "two", "earlier"}

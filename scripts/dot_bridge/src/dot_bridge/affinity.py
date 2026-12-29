@@ -250,10 +250,15 @@ class Conversation:
         self.route, self.response, self.prefix = route, response, prefix
 
 
+# SQLite closes the journal with each lock on POSIX, so a file that stays there disturbs nobody. On Windows a connection
+# keeps a persistent journal open until it closes, and nobody can delete the file meanwhile. A gateway of an earlier
+# version deletes it at each commit, and can finish its answers for hours beside this one after an update.
+KEEP_JOURNAL = os.name != "nt"
+
+
 def _keep_journal(db):
-    """Each writer must keep the rollback journal. The default deletes it at each commit, and Windows refuses that
-    as long as another connection or gateway holds the file."""
-    if db.execute("PRAGMA journal_mode").fetchone()[0] == "delete":
+    """Do not create and delete the rollback journal for each commit, where that disturbs no other writer."""
+    if KEEP_JOURNAL and db.execute("PRAGMA journal_mode").fetchone()[0] == "delete":
         db.execute("PRAGMA journal_mode=PERSIST")
 
 
@@ -337,7 +342,7 @@ class Affinity:
 
     @contextmanager
     def connected(self):
-        """Keep the rollback journal and page cache for the transactions of one release."""
+        """Keep the page cache for the transactions of one release, and the rollback journal where that is safe."""
         local = self._local
         if getattr(local, "pid", None) != os.getpid() or not getattr(local, "users", 0):
             db = None
