@@ -7572,8 +7572,9 @@ A version that no command used for a day is removed.
 Set `podssh_reuse = false` in the same section for a fresh login per command.
 
 Each command checks the lease and host key again.
-A command leaves only after the machine has answered, so none starts after `compute down`. That costs one round trip
-more, 0.27 s at 285 ms.
+A command leaves only after the machine has answered. That costs one round trip more, 0.27 s at 285 ms. A command that
+still waits on your PC never starts after `compute down`. One that is already on a slow line can start until `down` is done.
+
 If the client is unavailable before dispatch, the bridge tells you why and uses OpenSSH.
 If a command may have run, check its result before repeating it. A command that a signal ended gives exit code 255 and the
 name of the signal on stderr.
@@ -8035,6 +8036,10 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
    Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
+
+   The report names files outside `/workspace` that only `NAME-old` has, and one command that copies them.
+   That copy holds at most 2,000 files and 2 GB. Containers and installed packages are not in it.
+
    The timer extends once below 90 minutes at handover and once for changes or an incomplete check with 30 minutes left.
    Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
 
