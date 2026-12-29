@@ -39,3 +39,28 @@ def test_alternating_endpoint_incidents_without_a_peer_cannot_identify_a_lease()
     for peers in ([], [[{**row, "at": row["at"] + 120} for row in rows]]):
         fault, _ = fitness.compare_history(subject, rows, peers, 130)
         assert fault is None
+
+
+def test_two_leases_cannot_establish_a_majority_for_slow_successes():
+    from dot_bridge import compute_fitness as fitness
+
+    def rounds(ms):
+        return [{"at": t, "boot": "b", "targets": {"a": ["200", ms]}} for t in (100, 107, 114)]
+
+    subject = {"machine": {"boot": "b"}}
+    slower, faster = rounds(5000), rounds(200)
+    assert fitness.compare_history(subject, slower, [faster], 120)[0] is None
+    assert fitness.compare_history(subject, slower, [faster, faster], 120)[0]["slow"] == 3
+
+
+def test_shared_latency_report_and_fitness_use_the_same_outage_threshold():
+    from dot_bridge import compute_fitness as fitness
+
+    speeds = {
+        i: {"network": {"rounds": [{"at": t, "boot": "b", "targets": {"a": ["200", ms]}} for t in (100, 107, 114)]}}
+        for i, ms in enumerate([5000] * 3 + [200] * 4)
+    }
+    incident = net.shared_endpoints(speeds)
+    assert len(incident) == 1 and incident[0]["machines"] == 3
+    rows = [v["network"]["rounds"] for v in speeds.values()]
+    assert fitness.compare_history({"machine": {"boot": "b"}}, rows[0], rows[1:], 120)[0] is None

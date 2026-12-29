@@ -47,8 +47,8 @@ def controls(target, row, peers):
         if closest and abs(closest["at"] - row["at"]) <= TOGETHER:
             votes.append(closest["targets"][target])
     if votes:
-        failures = sum(compute_network.failed(value[0]) for value in [row["targets"][target], *votes])
-        if compute_network.outage(failures, len(votes) + 1):
+        affected = sum(bad(value) for value in [row["targets"][target], *votes])
+        if compute_network.outage(affected, len(votes) + 1):
             return False, True
         return 2 * sum(not bad(value) for value in votes) > len(votes), True
     return False, False

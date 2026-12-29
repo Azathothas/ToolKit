@@ -217,7 +217,7 @@ def day_report(member, now):
 
 
 def shared_endpoints(speeds, urls=None):
-    """An endpoint that failed or was slow for every participant in an overlapping measurement."""
+    """An endpoint that failed or was slow for more than forty percent of overlapping participants."""
     looks = {}
     for name, speed in speeds.items():
         for index, row in enumerate(((speed or {}).get("network") or {}).get("rounds", [])):
@@ -230,7 +230,7 @@ def shared_endpoints(speeds, urls=None):
         while ordered:
             end = next((i for i, row in enumerate(ordered) if row[0] - ordered[0][0] > 30), len(ordered))
             group, ordered = ordered[:end], ordered[end:]
-            if outage(sum(row[2] for row in group), len(group)) or len(group) >= 2 and all(row[3] for row in group):
+            if outage(sum(row[2] or row[3] for row in group), len(group)):
                 affected.setdefault(target, []).extend(group)
     result = []
     numbers = {target_id(url): i for i, url in enumerate(urls or DEFAULT, 1)}
