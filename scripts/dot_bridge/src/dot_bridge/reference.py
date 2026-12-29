@@ -1658,6 +1658,13 @@ On POSIX the bridge creates access logs with mode 0600. Check permissions on exi
 Managed `gateway status` searches the last 256 KiB across both files. It shows up to 10 requests for the current pool revision.
 Live acceptance checks search the last 2 MiB for the requested model and effort.
 
+To investigate a friend's failure yesterday, ask for the response's `X-Request-Id` and approximate time.
+Run `dot_bridge logs review --since 2d` in the gateway profile for counts by status and cause.
+For the individual request, search for that ID as `req_id` in `gateway-access.jsonl` and, if present,
+`gateway-access.jsonl.previous` in the gateway home's `.dot_bridge` directory. With a custom
+`--log-file`, search that file and its retained archives. Read the matching timestamp, `status`,
+`error_code` and `reason` when recorded. Rotation can remove records before yesterday.
+
 If a listener exits during a stream, a listener using the same log can record `stream_lost` with reason `listener_exited`.
 Check the prior turn result before submitting again.
 
@@ -1746,6 +1753,13 @@ Some requests get an immediate share refusal. These are nonstreaming requests an
 
 The oldest waiting conversation gets that account's next place. This holds across gateways in the same profile.
 Later requests cannot jump the queue. Disconnecting normally removes the request.
+
+For a standalone listener on the gateway computer, run `curl -sS http://localhost:18426/healthz`
+using the listener's port. While streams wait on a limit, `limit_wait` gives the count, earliest wait,
+reasons and next check. A managed gateway reports this in `dot_bridge gateway status`.
+The counts do not identify friends by name. Look for `event=limit_wait` in the access log for individual
+waits. For an account share, `reason=account_full` and `waits_for` can identify the member indexes.
+A waiting client can leave the stream open. The next check is an estimate of when the gateway can try again.
 
 After gateway loss, retry the same conversation soon. Within 10 seconds of its last queue update, it keeps priority.
 In `/mcp`, each session counts as one conversation of its client.
