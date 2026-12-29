@@ -314,6 +314,13 @@ def test_shell_installer_keeps_its_exit_code_and_names_a_client(tmp_path):
     assert first.returncode == second.returncode == 10, (first.stderr[-900:], second.stderr[-900:])
     assert "previous version" not in first.stdout
     assert f"dot_bridge process {client.pid}, started by" in second.stdout
+    from dot_bridge.install_mcp import update_codex_provider_config
+
+    # Another issue of doctor. The installation is complete, so its code differs from a failed one.
+    update_codex_provider_config(tmp_path / "home", base_url="http://127.0.0.1:9/v1", set_default=True)
+    third = subprocess.run(script, capture_output=True, timeout=120, **options)
+    assert third.returncode == 13, (third.stdout[-900:], third.stderr[-900:])
+    assert "The installation is complete: " in third.stdout and "(exit 5)" in third.stdout
 
 
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])

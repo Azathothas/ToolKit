@@ -1045,4 +1045,9 @@ code=0
 "$tools/dot-bridge/bin/python" -IB -c \
     'import sys; import dot_bridge.updater as u; getattr(u, "leftovers", lambda *_: None)(*sys.argv[1:])' \
     "$tools" "$bridge" || :
+if [ "$code" -ne 0 ]; then
+    echo "The installation is complete: $("$bridge" version). Only the setup check above has something left (exit $code)."
+    # 10 is the sign-in and 11 a decision. Every other code would look like a failed installation.
+    case $code in 10 | 11) ;; *) code=13 ;; esac
+fi
 exit "$code"

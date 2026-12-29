@@ -3526,7 +3526,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(result["error"], file=sys.stderr)
                 return 1
             _emit(result, as_json=args.as_json)
-            return int("error" in result)
+            # A path_version means that the release is in place. The installers use 13 for the same case.
+            return 0 if "error" not in result else 13 if "path_version" in result else 1
 
         if args.command == "post-install":
             from .post_install import post_install

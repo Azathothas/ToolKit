@@ -625,6 +625,21 @@ def test_preview_survives_a_library_that_a_gateway_has_loaded(update, monkeypatc
     assert not native or not list(place.iterdir())
 
 
+@pytest.mark.parametrize("installed", [True, False])
+def test_exit_code_tells_a_finished_update_from_a_failed_one(update, monkeypatch, capsys, installed):
+    from dot_bridge.cli import main
+
+    args, _, home, _ = update
+    if installed:
+        monkeypatch.setattr(updater, "clients", lambda *_a, **_k: {str(home): {"error": "edited"}})
+    else:
+        monkeypatch.setattr(updater, "verify", lambda *_: (_ for _ in ()).throw(ValueError("wrong version")))
+    code = main(["--codex-home", str(home), "update", "--to", args.to, "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert code == (13 if installed else 1)
+    assert report["error"].startswith("The release is installed. 1 client") == installed
+
+
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_keep_gateways_reports_older_process_without_restarting(update, monkeypatch, dry_run):
     from dot_bridge.cli import _build_parser

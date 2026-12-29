@@ -130,6 +130,20 @@ def test_the_installer_goes_on_after_a_direct_uv_removal(user):
 
 
 @windows
+@pytest.mark.parametrize("user", ["user"], indirect=True)
+def test_an_issue_of_doctor_does_not_look_like_a_failed_installation(user):
+    """A caller got exit 5 for an old issue of doctor, the code of an installation that cannot be verified."""
+    from dot_bridge.install_mcp import update_codex_provider_config
+
+    home, run = user
+    update_codex_provider_config(home / "codex", base_url="http://127.0.0.1:9/v1", set_default=True)
+    for _ in range(2):  # The first installation, then its replacement.
+        said = run(*installer("-Source", ROOT), expected=(13,))
+        assert "Doctor found setup issues" in said or "Sign-in expired" in said
+        assert "The installation is complete: " in said and "(exit 5)" in said
+
+
+@windows
 def test_update_installs_into_a_folder_outside_the_code_page(tmp_path):
     folder = tmp_path / NAMES[1] / "dot-bridge-v9.9.9"
     folder.parent.mkdir()

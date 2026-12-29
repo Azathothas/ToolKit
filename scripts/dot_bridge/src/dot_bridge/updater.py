@@ -1143,7 +1143,8 @@ def update_release(args, *, ask=None):
             count = sum("error" in row for row in report["profiles"].values())
             report["profile_errors"] = count
             if count:
-                report["error"] = f"{count} client profile(s) require repair. See profiles for commands."
+                done = "The release is installed. " if "path_version" in report else ""
+                report["error"] = f"{done}{count} client profile(s) require repair. See profiles for commands."
 
         def preflight(python):
             gateways = {str(h): gateway_info(h, launcher) for h in homes}
