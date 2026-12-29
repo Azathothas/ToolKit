@@ -820,3 +820,19 @@ def test_unreadable_job_directory_prevents_retirement(work, box):
     box.reply = {"exit_code": 0, "stdout": json.dumps(found)}
     assert box.main() == 1 and not box.stopped
     assert "build" in " ".join(found["unfinished"])
+
+
+def test_env_stop_keeps_the_inspection_through_dispatch(box, monkeypatch):
+    from dot_bridge.compute_writers import activity
+
+    box.reply = {"exit_code": 0, "stdout": json.dumps(EMPTY)}
+
+    def stop(*args, **kwargs):
+        with pytest.raises(BridgeError) as refused:
+            with activity(box.m, HANDLE, "copy"):
+                pass
+        assert refused.value.code == "lease_closing"
+        return {"worker": HANDLE}
+
+    monkeypatch.setattr(box.m, "stop", stop)
+    assert cli.main(["--codex-home", str(box.m.home), "env", "stop", "--worker", HANDLE]) == 0

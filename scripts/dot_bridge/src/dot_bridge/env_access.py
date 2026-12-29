@@ -1666,7 +1666,11 @@ class Environments:
         row = self.records().get(worker)
         if not row or row.get("owner") != (_sha(owner, 64) if owner is not None else None):
             return False
-        if row.get("state") in ("starting", "running"):
+        if "compute" in row and row.get("state") == "running":
+            from .compute_lifecycle import request_retirement
+
+            request_retirement(self, worker, False)
+        elif row.get("state") in ("starting", "running"):
             atomic_write_text(self._stop_request(worker), str(time.time()))
         return True
 
@@ -3243,6 +3247,11 @@ class Environments:
                         f"After owner exit, run dot_bridge env stop --recover --worker {worker}.",
                         code="unknown_id",
                     )
+                if "compute" in row and row.get("state") == "running":
+                    from .compute_lifecycle import request_retirement
+
+                    request_retirement(self, worker, False)
+                    row = self.record(worker)
                 if session_close and owner is not None:
                     row["release_source"] = "mcp-session-close"
                 return {**self._stop(worker, row), **self._setup_error(row)}

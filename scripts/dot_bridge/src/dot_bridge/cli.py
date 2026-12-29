@@ -3081,20 +3081,23 @@ def _doctor_report(args, pctx, cli_info, binary):
 def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: Any) -> int:
     from .env_access import env_command, open_target
 
-    if args.env_verb == "stop":
-        from .compute_unsaved import guard, terminal_question
-        from .env_access import Environments
-
-        def say(message):
-            print(message, file=sys.stderr, flush=True)
-
-        # Only a compute lease is looked at. It is the same machine, whichever command ends it.
-        manager = Environments(pctx.codex_home, backend, asb)
-        if refused := guard(manager, args.worker, yes=args.yes, ask=terminal_question(), say=say):
-            _emit(refused[0], as_json=args.as_json)
-            return refused[1]
     if args.env_verb in ("start", "stop", "gc", "preflight"):
-        result = env_command(args, pctx.codex_home, backend, asb)
+        with ExitStack() as until_end:
+            if args.env_verb == "stop":
+                from .compute_unsaved import guard, terminal_question
+                from .env_access import Environments
+
+                def say(message):
+                    print(message, file=sys.stderr, flush=True)
+
+                # Only a compute lease is looked at. It is the same machine, whichever command ends it.
+                manager = Environments(pctx.codex_home, backend, asb)
+                if refused := guard(
+                    manager, args.worker, yes=args.yes, ask=terminal_question(), say=say, until_end=until_end
+                ):
+                    _emit(refused[0], as_json=args.as_json)
+                    return refused[1]
+            result = env_command(args, pctx.codex_home, backend, asb)
         if result.get("pending") and result.get("command"):
             result["recovery"] = result["command"]
         if result.get("pending") and not result.get("recovery"):

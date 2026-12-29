@@ -155,3 +155,20 @@ def test_direct_environment_writer_uses_the_same_lease_fence(lease, monkeypatch,
             client.push(source, "/out")
         else:
             client.write("/out", b"x")
+
+
+@pytest.mark.parametrize("operation_busy", [False, True])
+def test_env_stop_preserves_the_copy_and_does_not_queue_a_stop(lease, monkeypatch, operation_busy):  # noqa: F811
+    from contextlib import nullcontext
+    from dot_bridge import env_access
+    from dot_bridge.compute_writers import activity
+
+    manager = lease.m
+    monkeypatch.setitem(env_access.STOP_WAIT_S, "stop", 0)
+    monkeypatch.setattr(manager, "_stop", lambda *args: {})  # The service accepted retirement.
+    with activity(manager, HANDLE, "copy"), manager._operation(HANDLE) if operation_busy else nullcontext():
+        with pytest.raises(BridgeError) as refused:
+            manager.stop(HANDLE)
+        assert refused.value.code == "lease_writer_active"
+    assert manager.record(HANDLE)["state"] == "running"
+    assert not manager._stop_request(HANDLE).exists()
