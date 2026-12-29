@@ -181,6 +181,12 @@ def forward(name):
             with reader(folder):
                 if selected(versions) != tag:
                     continue
+                # The 0.2.1 restart client holds the lock its candidate needs to save a pool.
+                # The base can request the handoff; the supervisor still loads the selected worker.
+                if name == "dot_bridge" and tag == "dot-bridge-v0.2.1" and "--graceful" in args and "restart" in args:
+                    options = parsed(args)
+                    if options and options.command == "gateway" and options.action == "restart" and options.graceful:
+                        return
                 prefix = folder / "tools/dot-bridge"
                 python = prefix / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
                 code = subprocess.call([python, "-I", __file__, name, public_launcher(versions.parent), *args])
