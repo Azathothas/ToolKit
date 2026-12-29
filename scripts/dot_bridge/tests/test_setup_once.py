@@ -292,6 +292,19 @@ def test_continue_starts_a_setup_whose_request_never_left(cloud, machine, cut_be
 
 
 @LINUX
+def test_a_taken_name_tells_of_the_setup_that_did_not_end(cloud, machine, cut_before_start):
+    from dot_bridge.env_access import taken_name
+
+    handle = cloud.lease("box")
+    assert "setup" not in str(taken_name(cloud.home, "box", cloud.manager.records()))
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "script", b"true")
+    assert "compute up --resume box --setup FILE" in str(taken_name(cloud.home, "box", cloud.manager.records()))
+    assert setup(cloud.manager, handle, "script", b"true")["exit_code"] == 0
+    assert "setup" not in str(taken_name(cloud.home, "box", cloud.manager.records()))
+
+
+@LINUX
 def test_repeating_named_up_resumes_lease_with_matching_setup(cloud, machine, setup_transport, monkeypatch, tmp_path):
     from dot_bridge import cli, compute_admission, compute_up, compute_maintenance
 
