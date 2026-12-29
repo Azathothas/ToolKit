@@ -301,6 +301,14 @@ def request_restart(home, port=None, drain=None):
         if len(targets) > 1:
             raise BridgeError("Select one running restart-capable gateway with --port PORT.")
         marker, record = targets[0]
+        owner = record["pid"], record["started"]
+
+        def read_target():
+            updated = json.loads(read_shared(marker))
+            if (updated["pid"], updated["started"]) != owner:
+                raise BridgeError("The gateway supervisor changed during restart. Check gateway status.")
+            return updated
+
         request = root / ("restart-" + record["generation"])
         # A killed requester releases its lock while the supervisor still owns the pending handoff.
         end = time.monotonic() + HANDOFF_SECONDS + 3
@@ -309,7 +317,7 @@ def request_restart(home, port=None, drain=None):
                 raise BridgeError("The previous restart is still pending. Check gateway status.")
             time.sleep(0.025)
         try:
-            record = json.loads(read_shared(marker))
+            record = read_target()
         except FileNotFoundError:
             raise BridgeError("The gateway stopped before the restart. Check gateway status.") from None
         request = root / ("restart-" + record["generation"])
@@ -319,7 +327,7 @@ def request_restart(home, port=None, drain=None):
         while time.monotonic() < end:
             try:
                 pending = request.exists()
-                updated = json.loads(read_shared(marker))
+                updated = read_target()
                 if updated["generation"] != record["generation"]:
                     if updated.get("previous_draining") is False:
                         raise BridgeError(

@@ -52,3 +52,23 @@ def test_restart_after_requester_dies_loads_its_own_successor(slow_successor, se
         proc.wait(10)
     assert restart()["restarted"]
     assert candidates.read_text().splitlines() == ["ready", "ready"]
+
+
+def test_new_supervisor_on_same_port_cannot_confirm_a_handoff(tmp_path, monkeypatch):
+    import json
+    import psutil
+    from dot_bridge import gateway_restart
+    from dot_bridge.errors import BridgeError
+
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    marker = root / "restart-12345.json"
+    record = dict(pid=os.getpid(), started=psutil.Process().create_time(), generation="original")
+    marker.write_text(json.dumps(record))
+
+    def replace_supervisor(*args, **kwargs):
+        marker.write_text(json.dumps(dict(record, started=record["started"] + 10, generation="independent")))
+
+    monkeypatch.setattr(gateway_restart, "atomic_write_text", replace_supervisor)
+    with pytest.raises(BridgeError, match="supervisor changed"):
+        gateway_restart.request_restart(tmp_path, 12345)
