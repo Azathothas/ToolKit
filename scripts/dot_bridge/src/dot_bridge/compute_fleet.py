@@ -428,9 +428,9 @@ IN_USE = {
 
 def end_one(manager, fleet, handle):
     """End a machine that this call made and never gave out, if it is proven that nothing is on it."""
-    from .compute_admission import was_admitted
-    from .compute_fleet_end import everything, remains, unknown
-    from .compute_lifecycle import down
+    from contextlib import nullcontext
+
+    from .compute_writers import activity
 
     row = manager.record(handle)
     if row is None:
@@ -438,6 +438,16 @@ def end_one(manager, fleet, handle):
     member = row.get("compute") or {}
     if member.get("fleet") != fleet.ident:
         raise BridgeError("This machine was given out, so it was not ended.", code="conflict")
+    inspection = activity(manager, handle, "inspection") if row.get("state") == "running" else nullcontext()
+    with inspection:
+        _end_spare(manager, fleet, handle, row, member)
+
+
+def _end_spare(manager, fleet, handle, row, member):
+    from .compute_admission import was_admitted
+    from .compute_fleet_end import everything, remains, unknown
+    from .compute_lifecycle import down
+
     if row.get("state") == "running":
         why = next((text for key, text in IN_USE.items() if member.get(key)), None)
         seen = {"state": "empty"}

@@ -966,3 +966,29 @@ def test_continue_reports_failure_until_a_remaining_spare_is_ended(cloud, monkey
     assert code == 0 and [states[name] for name in out["not_given_out"]] == ["ending"]  # The lease timer completes it.
     out, code = cloud.up(*out["continue_argv"][-2:])
     assert code == 0 and "continue_argv" not in out and len(cloud.names()) == 3
+
+
+def test_fleet_inspection_closes_admission_to_direct_writes(cloud, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge.compute_writers import activity
+    from dot_bridge.errors import BridgeError
+
+    manager = cloud.manager
+    fleet = SimpleNamespace(ident="work")
+    handle = cloud.lease("work-1", fleet=fleet.ident)
+    remains = compute_fleet_end.remains
+    attempts = []
+
+    def inspect(*args, **kwargs):
+        result = remains(*args, **kwargs)
+        try:
+            with activity(manager, handle, "upload"):
+                attempts.append("started")
+        except BridgeError as exc:
+            attempts.append(exc.code)
+        return result
+
+    monkeypatch.setattr(compute_fleet_end, "remains", inspect)
+    compute_fleet.end_one(manager, fleet, handle)
+    assert cloud.ended == ["work-1"]
+    assert attempts == ["lease_closing"]
