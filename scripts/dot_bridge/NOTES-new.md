@@ -6,7 +6,11 @@
 - `dot_bridge compute replace --unfit` snapshots the affected leases, and repeating an interrupted command resumes that batch.
 - `--trial PROGRAM`, `--input NAME` and `--expect FILE` let you test representative work before recovering the remaining folders.
 - Unfit notices and events now offer the replacement command, and MCP exposes the same operation through `compute_replace`.
-- A lease with a published group door, active share, direct tailnet binding or enrolled tailnet name keeps its existing access.
+- `compute replace NAME --dry-run` lists name changes, possible interruptions, group updates and access that needs attention.
+- An enrolled guest keeps its access tag while its tailnet name moves to the verified replacement device.
+- Group peers learn the new door through their profile timers, and the old door stays until confirmation or relay pair expiry.
+- Close an open share, replace the lease and share again.
+- A direct service tailnet binding keeps its original lease.
 
 - `dot_bridge compute measure work-1 work-2` now also tests HTTPS answers and the download speed, and `--probe-url` and `--download-url` choose the addresses.
 - A lease with a slow processor or a flaky network is marked unfit in `dot_bridge compute top`, and `dot_bridge events --until machine.unfit` waits for such a notice.

@@ -2966,18 +2966,18 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    **Replace a lease**
 
-   Run `dot_bridge compute replace NAME` to try four same-kind leases on existing free configurations.
-   Use `--unfit` to replace the machines marked unfit when the command starts.
-   A CPU replacement requires a clean candidate that completes the benchmark in at least 20 percent less time.
-   A download replacement requires 25 percent more throughput, and a corroborated HTTPS fault requires clean probes.
-   The candidate runs the verified original setup and receives workspace files through resumable copies.
-   Supply `--trial PROGRAM` to run a workspace executable and `--expect FILE` to verify its output.
-   Repeat `--input NAME` to copy the trial and those top-level inputs before recovering the remaining folders.
-   An open inspection, active writer, running job, changed file or unverified repository keeps the original disk.
-   Published group doors, active shares, direct tailnet bindings and enrolled tailnet names currently prevent replacement.
-   Repeat the original command after interruption, or use the reported wait command for a running job.
-   Add `--json` for handles, timings and outcomes, or call `compute_replace` through MCP.
-   To replace a successful replacement again, use its immutable handle.
+   Preview names, peer updates and expected gaps with `dot_bridge compute replace NAME --dry-run`.
+   Run `dot_bridge compute replace NAME` to compare four same-kind leases, or use `--unfit` for the current unfit machines.
+   A clean candidate must improve every diagnosed fault, including 20 percent less CPU time or 25 percent more download throughput when applicable.
+   The winner runs the verified setup and receives workspace files through resumable copies.
+   Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
+   The SSH alias and client identity move together.
+   Guest enrollment needs a working credential before purchase, and the tailnet must confirm the published name on the new device ID.
+   Each group member learns the new keys through its profile timer before the old door closes, unless its relay pair expires first.
+   Close open shares before replacement and share again afterward because they grant another person access.
+   Direct service tailnet bindings, writers, running jobs and unverified files keep the source.
+   Repeat the original command after interruption, use the reported job wait command, or select the replacement’s handle for a fresh batch.
+   Add `--json` for handles and timings, or call `compute_replace` through MCP with the same options.
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.

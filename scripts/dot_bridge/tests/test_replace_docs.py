@@ -18,3 +18,13 @@ def test_replacement_design_lists_the_durable_states_in_order():
 
     design = (Path(__file__).resolve().parents[1] / "compute-replace.md").read_text(encoding="utf8")
     assert tuple(re.findall(r"^\| `([a-z]+)` \|", design, re.MULTILINE)) == STAGES
+
+
+def test_access_guide_and_pending_codes_match_the_workflow():
+    from dot_bridge import reference
+
+    guide = reference.COMPUTE.split("**Replace a lease**")[1].split("During measurement")[0]
+    assert "--dry-run" in guide and "device ID" in guide and "group" in guide
+    assert len([line for line in guide.splitlines() if line.strip()]) <= 12
+    assert all(len(line.split()) <= 25 for line in guide.splitlines())
+    assert {"replacement_group_pending", "replacement_name_propagating"} <= set(registry.FAILURES)

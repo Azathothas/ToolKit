@@ -1554,6 +1554,10 @@ FAILURES = {
     "invalid_file_upload": Failure("other", "artifacts", "Check multipart fields and file size."),
     "lease_busy": Failure("other", "compute", "Check the reported holder or timer and retry when idle."),
     "replacement_access_in_use": Failure("other", "compute", "Inspect the existing access with compute status LEASE."),
+    "replacement_group_pending": Failure("other", "compute", "Wait for the group timers, then repeat compute replace."),
+    "replacement_name_propagating": Failure(
+        "other", "compute", "Wait for the tailnet name, then repeat compute replace."
+    ),
     "replacement_pending": Failure("other", "compute", "Resume the replacement named in the receipt."),
     "replacement_busy": Failure("other", "compute", "Wait for the current replacement to finish."),
     "lease_inspection_active": Failure("other", "compute", "Wait for the open retirement inspection to finish."),

@@ -22,7 +22,7 @@ OUTCOMES = {
     "candidate_unconfirmed": "A candidate start or release could not be confirmed. The source kept its name. Inspect the reported leases with dot_bridge compute list.",
     "source_gone": "The recorded source lease is gone. Inspect the current leases with dot_bridge compute list.",
     "no_capacity": "The service has no capacity for the batch. The source stays in place.",
-    "replacement_access_in_use": "Existing external access cannot be transferred atomically. The source kept its names and no candidate was leased.",
+    "replacement_access_in_use": "Existing access needs attention before replacement. The source kept its names and no candidate was leased.",
     "no_better_machine": "No clean candidate measured clearly better. The source stays in place. Measure it again before requesting a fresh batch.",
 }
 
