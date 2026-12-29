@@ -148,3 +148,27 @@ def test_a_smaller_guest_is_not_a_same_kind_replacement():
     new["guest_allocation"]["cpus"] = 2
     assert not same_kind(src, new)
     assert not same_kind(src, {})
+
+
+def test_guest_without_recorded_enrollment_keeps_optional_admission(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as candidates
+
+    source = dict(
+        guest_options=dict(net="podnet", ram_percent=80), guest_allocation=dict(cpus=1, mem_mib=100, disk_bytes=1)
+    )
+    dest = dict(source, guest_options=dict(source["guest_options"], persistent=False, enrollment_optional=True))
+    assert candidates.same_kind(source, dest)
+    manager = SimpleNamespace(records=lambda: {}, record=lambda h: {"compute": source})
+    item = dict(handle="old", names=["candidate"], candidates={}, id="op", deadline=1000)
+
+    class Checked(Exception):
+        pass
+
+    def launch(manager, args):
+        assert args.persistent_tailnet is False
+        raise Checked()
+
+    monkeypatch.setattr(candidates.compute_admission, "launch", launch)
+    with pytest.raises(Checked):
+        candidates.admit(manager, item, lambda: None)
