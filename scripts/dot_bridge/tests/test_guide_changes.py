@@ -212,3 +212,9 @@ def test_storage_guide_distinguishes_the_directory_from_its_lifetime():
     guide = reference.MANAGED_PACKAGES
     assert "To keep layers after the container ends" in guide
     assert "mount persistent storage" in guide
+
+
+def test_pool_guide_explains_how_to_check_a_family_without_a_gateway_list():
+    guide = reference.CLAUDE_GUIDE
+    assert "gateway profile has no model list" in guide
+    assert "count_tokens" in guide and "x-dot-bridge-effective-model" in guide

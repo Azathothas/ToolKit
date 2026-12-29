@@ -58,7 +58,8 @@ Use `--haiku-model` for a separate model that supports low effort. Omit the effo
 
 On a configured gateway, run `claude -p "Say OK"` with its normal family name.
 Messages and token counting use catalog-backed family aliases by default, after profile aliases.
-Inspect `alias_patterns` with `dot_bridge models --json`, `GET /v1/models` or `bridge_capabilities`.
+Inspect the profile’s `alias_patterns` with `dot_bridge models --json`, `GET /v1/models` or `bridge_capabilities`.
+If a pool’s gateway profile has no model list, send the family name to `/v1/messages/count_tokens` and read `x-dot-bridge-effective-model`.
 Set `{"builtin": false}` in the profile's `model-aliases.json` to disable the built-in rules.
 
 Use `dot_bridge use claude --claude-aliases recommended` to pin the preset in client settings.
