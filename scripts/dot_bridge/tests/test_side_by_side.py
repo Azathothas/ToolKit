@@ -480,7 +480,7 @@ def test_the_way_back_names_the_machines_that_an_older_timer_never_lets_end(upda
     assert [machine["name"] for machine in report["kept_machines"]] == ["dev-old"]
     assert (root / VERSIONS).exists() == goes == ("error" not in report)
     if not goes:
-        words = report["error"].replace('"', "")
+        words = re.sub("['\"]", "", report["error"])  # Each system quotes a command in its own way.
         assert "Nothing was changed" in words and "dev-old (ends 2027-01-15T08:00:00" in words
         assert "compute down dev-old" in words and "compute keep dev-old --off" in words and "off-old" not in words
     assert all("again and again" in text for text in asked)
