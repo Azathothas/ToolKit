@@ -475,6 +475,10 @@ def test_default_access_log_bounds_disk_and_keeps_recent_rows(tmp_path, monkeypa
                 assert client.get("/healthz", headers={"X-Request-Id": f"rotate-{n}"}).status_code == 200
         archive = path.with_name(path.name + ".previous")
         assert archive.exists()
+        # The row of a request is written after its answer has left.
+        end = time.monotonic() + 20
+        while b'"rotate-34"' not in path.read_bytes() and time.monotonic() < end:
+            time.sleep(0.01)
         assert max(path.stat().st_size, archive.stat().st_size) < 1600
         retained = [json.loads(line) for p in (archive, path) for line in p.read_bytes().splitlines()]
         ids = [int(row["req_id"].removeprefix("rotate-")) for row in retained]
