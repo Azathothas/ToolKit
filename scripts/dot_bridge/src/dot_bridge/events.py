@@ -102,6 +102,8 @@ def _fitness_evidence(causes):
         if data["since"] > 253402300799:
             continue
         evidence[cause] = {k: data[k] for k in numeric}
+        if cause == "network" and data.get("witness") in ("peers", "addresses"):
+            evidence[cause]["witness"] = data["witness"]
         if cause == "download":
             scope = data.get("scope")
             evidence[cause]["scope"] = scope if scope in ("call", "together", "day") else "matched peers"

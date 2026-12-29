@@ -2888,7 +2888,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    Keep private object identifiers and credentials out of both options.
 
    On a metered connection, allow for automatic probes even without a manual measurement. At the default
-   four-minute interval, each background visit sends up to 60 small HEAD requests over about three minutes.
+   four-minute interval, each background visit sends up to 60 small HEAD requests over roughly 224 seconds.
    The default two endpoints receive 30 each. Fresh connections exercise proxy setup. This is up to 21,600 HEAD requests
    per lease per day. At 1 KiB of headers per exchange, headers alone would be about 21 MiB per day on the lease.
    TLS and proxy overhead depend on the route. The PC sends the timer command and receives timing and status data.
@@ -2902,6 +2902,12 @@ $names = ($reply | ConvertFrom-Json).given_out
    The download comparison similarly excludes looks with failures or body timeouts on more than 40 percent of participants.
    Measurements during the first thirty seconds after admission or a recorded restart remain visible and are excluded from fitness comparisons.
    Repeated corroborated failures can flag a lease, including a failure rate of at least three percent over ten minutes.
+   On timer visits, a lease is compared with peers that bracket a failed request on the same endpoint with successful
+   probes at most 24 seconds apart. This allows leases to sample at different seconds. A similarly degraded peer rate
+   makes that address inconclusive. With only one lease, failures must span two addresses, with another address
+   answering in the same round. The verdict identifies this as lower confidence.
+   Timer evidence accumulates over up to six hours of hourly buckets. Its sequential likelihood compares a 2% fault
+   rate with the healthy upper bound of about 0.11% (zero failures in 2,700 requests). Clean requests reduce the score.
    These percentages describe the sampled probe requests. Intermittent application failures can fall between probes.
    The day rule also detects corroborated faults across six four-minute periods affecting at least one percent of requests.
    CPU comparisons use the median of idle measurements for the same processor and expire at the next comparable measurement or boot.

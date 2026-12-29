@@ -48,12 +48,12 @@ def probe_one(url):
         return ["unavailable", 0]
 def probe_rounds(urls, count):
     first = time.monotonic()
-    spacing = 180 / count if count > 3 else 7
+    spacing = 224 / (count - 1) if count > 3 else 7
     rows = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(urls)) as pool:
         for index in range(count):
             time.sleep(max(0, first + index * spacing - time.monotonic()))
-            if time.monotonic() - first >= 210:
+            if time.monotonic() - first >= 232:
                 break
             stamp = time.monotonic()
             before = cpu_snapshot()
@@ -245,7 +245,7 @@ def history(groups, now):
     return [samples[key] for key in sorted(samples)[-1440:]]
 
 
-def remember(member, rounds, boot, now):
+def remember(member, rounds, boot, now, *, timer=False):
     old = member.get("network_history", [])
     existing = {(row["at"], row["boot"]) for row in old}
     cursor = member.get("network_cursor") or {}
@@ -270,7 +270,11 @@ def remember(member, rounds, boot, now):
         stats.update(at=row["at"], since=row["at"])
         hours[key] = combined([hours[key], stats]) if key in hours else stats
     member["network_hours"] = hours
-    member["network_history"] = history((old, added), now)
+    if timer:
+        from . import compute_network_trials
+
+        compute_network_trials.remember(member, added, boot, now)
+    member["network_history"] = history((old, [] if timer else added), now)
 
 
 def combined(periods):

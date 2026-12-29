@@ -438,7 +438,7 @@ def _http_project(out):
                     for name, keys in (
                         ("slow", ("seconds", "ratio", "at", "since")),
                         ("download", ("at", "since", "looks", "mb_s", "median_mb_s", "machines", "scope")),
-                        ("network", ("failed", "asked", "slow", "affected", "since", "until", "window_s")),
+                        ("network", ("failed", "asked", "slow", "affected", "since", "until", "window_s", "witness")),
                     )
                     if name in causes
                 },

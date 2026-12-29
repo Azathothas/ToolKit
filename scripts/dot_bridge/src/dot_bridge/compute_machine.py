@@ -308,7 +308,7 @@ def observe(manager, worker, row, *, read_only=False, at_once=False):
         if rounds := facts.pop("network_rounds", None):
             from . import compute_network
 
-            compute_network.remember(member, rounds, facts["boot"], facts["at"])
+            compute_network.remember(member, rounds, facts["boot"], facts["at"], timer=True)
         if download := facts.pop("download", None):
             from . import compute_download
 

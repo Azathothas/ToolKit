@@ -7,7 +7,7 @@ from bisect import bisect_left
 from filelock import Timeout
 
 from .errors import BridgeError
-from . import compute_download, compute_network
+from . import compute_download, compute_network, compute_network_trials as trials
 from .compute_fleet_look import change, compare, is_slow
 from .compute_record import quiet_deadline
 
@@ -180,9 +180,15 @@ def description(fault):
             f"across {transfer['machines']} leases ({transfer['scope']}), {transfer['looks']} slow looks"
         )
     if net := causes.get("network"):
-        period = "a day" if net.get("window_s") == 86400 else "15 min"
+        if net.get("witness") == "addresses":
+            control = "other addresses on this lease; lower confidence"
+        elif net.get("witness") == "peers":
+            control = "same-endpoint peer controls"
+        else:
+            control = "healthy controls"
+        period = {86400: "a day", trials.HORIZON: "the past six hours"}.get(net.get("window_s"), "15 min")
         details.append(
-            f"HTTPS ({net['asked']} asked in {period}, {net['failed']} failed, {net['slow']} slow with healthy controls)"
+            f"HTTPS ({net['asked']} asked in {period}, {net['failed']} failed, {net['slow']} slow with {control})"
         )
     return f"Unfit since {clock_text(fault['since'])}: " + ", ".join(details)
 
@@ -201,6 +207,7 @@ def assess(manager, records, *, measured=None, now=None):
         if row.get("state") == "running" and isinstance(row.get("compute"), dict)
     }
     samples = {key: recent(member, now) for key, member in members.items()}
+    series = {k: trials.Series(m.get("network_trials"), boot_of(m, now), now) for k, m in members.items()}
     transfers = compute_download.histories(members, {key: boot_of(m, now) for key, m in members.items()}, now)
     batch = {key: value["download"] for key, value in (measured or {}).items() if value and value.get("download")}
     ratios = compare(measured) if measured is not None else {}
@@ -213,6 +220,8 @@ def assess(manager, records, *, measured=None, now=None):
         update_download = downloads != (member.get("download_history") or [])
         rows = samples[key]
         fault, evidence = compare_history(member, rows, [s for k, s in samples.items() if k != key], now)
+        if timed := trials.evaluate(series[key], [v for k, v in series.items() if k != key], now):
+            fault = dict(timed, boot=boot_of(member, now))
         previous = member.get("network_fault")
         if (
             fault
@@ -230,7 +239,7 @@ def assess(manager, records, *, measured=None, now=None):
             def save(current):
                 if all(
                     current.get(field) == member.get(field)
-                    for field in ("network_history", "network_evidence", "network_fault")
+                    for field in ("network_history", "network_evidence", "network_fault", "network_trials")
                 ) and boot_of(current, now) == boot_of(member, now):
                     for field, result in (("network_evidence", evidence), ("network_fault", fault)):
                         if result:
