@@ -136,7 +136,7 @@ def cloud(tmp_path, monkeypatch):
         held.update(self.held.get(name, {}))
         return {"state": "found" if data else "empty", "unsaved": found, "holdings": held}
 
-    def setup(target, handle, name, script, show=None):
+    def setup(target, handle, name, script, show=None, *, fleet=None):
         self.setups.append(manager.record(handle)["compute"]["alias"])
         return {"state": "ended", "exit_code": self.setup_code}
 

@@ -428,23 +428,52 @@ def setup_script(path):
     return data.replace(b"\r\n", b"\n")  # An editor on Windows wrote it, and sh reads the other half as a word.
 
 
-def setup(manager, lease, name, data, on_output=None):
+def setup(manager, lease, name, data, on_output=None, *, fleet=None):
     """Run it as the job `setup` and stay to its end: what the report of `compute up` says of it."""
     from .compute_fleet_look import change
 
     digest = hashlib.sha256(data).hexdigest()
 
+    saved = fleet.data["setup_requests"].get(lease, {}) if fleet else {}
+    saved_id = saved.get("request_id") if saved.get("digest") == digest else None
+
+    def uncertain(reason, detail):
+        if fleet:
+            command = ["dot_bridge", "compute", "up", "--continue", fleet.ident]
+            detail += " After reviewing and changing the script for a new run, use " + " ".join(command) + "."
+        else:
+            command = ["dot_bridge", "compute", "job", "list", lease, "--json"]
+            detail += " To inspect the lease, run " + " ".join(command) + "."
+        return {"state": "unknown", "reason": reason, "detail": detail, "next_argv": command}
+
     def prepare(member):
         attempts = member.setdefault("setup_requests", {})
         prior = attempts.get(digest)
-        if prior is None or prior.get("failed"):
+        if prior is None and saved_id:
+            attempts[digest] = {"request_id": saved_id, "phase": "sent"}
+            return
+        # Recover a failed run until the fleet has actually checkpointed its exit.
+        pending = (
+            saved_id
+            and prior
+            and saved_id == prior.get("request_id")
+            and prior.get("result", {}).get("state") != "not_started"
+            and fleet.data["setup_done"].get(lease) is None
+        )
+        if prior is None or (prior.get("failed") and not pending):
             attempts[digest] = {"request_id": secrets.token_hex(16), "phase": "prepared"}
 
     def update(edit):
         return change(manager, lease, edit)["compute"]["setup_requests"][digest]
 
     attempt = update(prepare)
+    if attempt["phase"] == "legacy":
+        return attempt.get("result") or uncertain(
+            "legacy_setup", "The older fleet list has no setup request ID or exit code."
+        )
     request = attempt["request_id"]
+    if fleet:
+        fleet.bind_setup(lease, digest, request)
     if attempt["phase"] == "prepared":
         sent = upload_setup(manager, lease, name, data, digest)
         if isinstance(sent, dict):
@@ -488,7 +517,7 @@ def setup(manager, lease, name, data, on_output=None):
             if code or job is None:
                 return {"state": "unknown", "detail": f"Look with: dot_bridge compute job wait {lease} setup"}
         if job["state"] == "lost":
-            return {"state": "lost", "id": job["id"], "reason": "job_lost", "detail": job["reason"]}
+            return {**uncertain("job_lost", job["reason"]), "state": "lost", "id": job["id"]}
         result = {"state": job["state"], "exit_code": code_of(job)}
         if "signal" in job:
             result["signal"] = job["signal"]
@@ -501,13 +530,12 @@ def setup(manager, lease, name, data, on_output=None):
             raise
         if exc.code not in ("setup_result_missing", "setup_request_missing", "no_such_job", "another_run"):
             raise
-        prior = attempt.get("result", {})
-        return {
-            "state": "unknown",
-            **prior,
-            "reason": exc.code,
-            "detail": f"{exc} To inspect the lease, run dot_bridge compute job list {lease} --json.",
-        }
+        if known := attempt.get("result"):
+            return {
+                **known,
+                "detail": f"The PC recorded exit {known['exit_code']}. The machine no longer has the output.",
+            }
+        return uncertain(exc.code, str(exc))
     update(remember)
     return result
 

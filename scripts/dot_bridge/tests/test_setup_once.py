@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from dot_bridge import compute_calls, compute_job
+from dot_bridge import compute_calls, compute_job, compute_fleet
 import test_compute_fleet
 import test_compute_job
 
@@ -41,7 +41,12 @@ def setup_transport(cloud, machine, monkeypatch):
         return result, 0
 
     def follow(manager, handle, name, show, *, job_id):
-        return machine("follow", name=name, id=job_id)[-1]["job"], 0
+        frames = machine("follow", name=name, id=job_id)
+        for frame in frames:
+            if show and "output" in frame:
+                page = frame["output"]
+                show(compute_job.page_bytes(page), page["dropped"])
+        return frames[-1]["job"], 0
 
     monkeypatch.setattr(compute_calls, "push", push)
     monkeypatch.setattr(compute_job, "ask", ask)
@@ -193,3 +198,155 @@ def test_repeating_named_up_resumes_lease_with_matching_setup(cloud, machine, se
     out, code = compute_up.start(cloud.manager, args, script.read_bytes())
     assert code == 0 and out["setup"]["exit_code"] == 0 and resumed == [handle]
     assert (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+def test_continue_after_end_before_fleet_checkpoint(cloud, machine, setup_transport, tmp_path, monkeypatch):
+    script = tmp_path / "script"
+    script.write_text("echo run >> count")
+    record = compute_fleet.Fleet.record_setup
+
+    def interrupt(*args):
+        raise RuntimeError("PC stopped before status write")
+
+    monkeypatch.setattr(compute_fleet.Fleet, "record_setup", interrupt)
+    out, code = cloud.up("box", "--count", "1", "--over", "1", "--setup", str(script))
+    assert code
+    monkeypatch.setattr(compute_fleet.Fleet, "record_setup", record)
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0
+    assert (machine.home / "count").read_text().splitlines() == ["run"]
+
+
+def interrupted_fleet(cloud, monkeypatch, script):
+    def stop(*args, **kwargs):
+        raise RuntimeError("client stopped")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compute_job, "setup", stop)
+        out, code = cloud.up("box", "--count", "1", "--over", "1", "--setup", str(script))
+    assert code
+    fleet = compute_fleet.Fleet.read(cloud.home, out["id"])
+    [(handle, _)] = compute_fleet.mine(cloud.manager, fleet.ident).values()
+    return fleet, handle
+
+
+@LINUX
+def test_fleet_kill_and_two_simultaneous_continues(cloud, machine, setup_transport, tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from dot_bridge.errors import BridgeError
+
+    script = tmp_path / "script"
+    script.write_text("echo run >> count")
+    fleet, handle = interrupted_fleet(cloud, monkeypatch, script)
+
+    child = os.fork()
+    if child == 0:
+        try:
+            manager = type(cloud.manager)(cloud.home, None, None)
+            push = compute_calls.push
+
+            def upload(*args):
+                stored = compute_fleet.Fleet.read(cloud.home, fleet.ident)
+                [attempt] = manager.record(handle)["compute"]["setup_requests"].values()
+                assert stored.data["setup_requests"][handle]["request_id"] == attempt["request_id"]
+                return push(*args)
+
+            monkeypatch.setattr(compute_calls, "push", upload)
+            monkeypatch.setattr(fleet, "record_setup", lambda *args: os.kill(os.getpid(), signal.SIGKILL))
+            with fleet.alone():
+                compute_fleet.finish(manager, fleet, "box-1", handle, script.read_bytes(), lambda *args: None)
+        finally:
+            os._exit(2)
+    assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == -signal.SIGKILL
+    entered, release = threading.Event(), threading.Event()
+    ask = compute_job.ask
+
+    def pause(*args, **kwargs):
+        assert args[2] == "setup_request"
+        entered.set()
+        assert release.wait(10)
+        return ask(*args, **kwargs)
+
+    monkeypatch.setattr(compute_job, "ask", pause)
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(cloud.up, "--continue", fleet.ident)
+        try:
+            assert entered.wait(10)
+            with pytest.raises(BridgeError, match="Another command still works") as error:
+                cloud.up("--continue", fleet.ident)
+            assert error.value.code == "busy"
+        finally:
+            release.set()
+        assert first.result()[1] == 0
+    assert (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+@pytest.mark.parametrize("previous", [None, 0, 7])
+def test_continue_legacy_list(cloud, machine, setup_transport, tmp_path, monkeypatch, previous):
+    script = tmp_path / "script"
+    script.write_text("echo run >> count")
+    fleet, handle = interrupted_fleet(cloud, monkeypatch, script)
+    machine.sh("echo run >> count; exit " + str(previous or 0), name="setup")
+    machine.ended("setup")
+    del fleet.data["setup_requests"]
+    fleet.save(setup_done={} if previous is None else {handle: previous})
+    out, code = cloud.up("--continue", fleet.ident)
+    if previous is None:
+        assert code and "no setup request ID" in out["machines"][0]["detail"]
+        assert (machine.home / "count").read_text() == "run\n"
+        script.write_text("echo run >> count # intentionally revised")
+        out, code = cloud.up("--continue", fleet.ident)
+    assert code == 0 and out["given_out"] == ["box-1"]
+    assert (machine.home / "count").read_text() == "run\n" * (1 if previous == 0 else 2)
+
+
+@LINUX
+def test_recovery_waits_for_original_and_streams_its_output(cloud, machine, setup_transport, monkeypatch):
+    handle = cloud.lease("box")
+    script = b"echo run >> count; echo before; while test ! -e release; do sleep .05; done; echo after"
+    original = compute_job.ask
+
+    def cut(manager, lease, verb, **spec):
+        result = original(manager, lease, verb, **spec)
+        assert result[0]["state"] == "running"
+        return {"state": "unknown", "reason": "start_unconfirmed"}, 1
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compute_job, "ask", cut)
+        assert setup(cloud.manager, handle, "script", script)["reason"] == "start_unconfirmed"
+
+    follow = compute_job.follow
+
+    def finish(*args, **kwargs):
+        assert machine.state("setup")["state"] == "running"
+        (machine.home / "release").touch()
+        return follow(*args, **kwargs)
+
+    monkeypatch.setattr(compute_job, "follow", finish)
+    output = []
+    answer = setup(cloud.manager, handle, "script", script, lambda data, lost: output.append(data))
+    assert answer["exit_code"] == 0 and b"".join(output) == b"before\nafter\n"
+    assert (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+def test_fleet_recovers_failure_before_permitting_a_fresh_attempt(
+    cloud, machine, setup_transport, tmp_path, monkeypatch
+):
+    script = tmp_path / "script"
+    script.write_text("echo run >> count; exit 7")
+
+    def stop(*args):
+        raise RuntimeError("before fleet recorded the exit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compute_fleet.Fleet, "record_setup", stop)
+        out, code = cloud.up("box", "--count", "1", "--over", "1", "--setup", str(script))
+    assert code
+    for count in (1, 2):
+        out, code = cloud.up("--continue", out["id"])
+        assert code and "exit 7" in out["machines"][0]["detail"]
+        assert (machine.home / "count").read_text() == "run\n" * count
