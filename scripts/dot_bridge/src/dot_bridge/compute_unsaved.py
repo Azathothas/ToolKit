@@ -433,7 +433,7 @@ def gone(manager, worker, row):
     return ended
 
 
-def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda text: None, seen=None):
+def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda text: None, seen=None, until_end=None):
     """Before a stop: None if it may go on, or the report and exit code of the refusal.
 
     `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse."""
@@ -456,6 +456,13 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
     member = (row or {}).get("compute")
     if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":
         return None  # No compute lease, refused by the stop itself, or its end was decided before.
+    if until_end is not None:
+        from .compute_writers import activity
+
+        try:
+            until_end.enter_context(activity(manager, worker, "inspection"))
+        except BridgeError as exc:
+            return refusal(manager, row, worker, exc.code, str(exc), "down")
     try:
         local(manager, worker, row)
     except BridgeError as exc:

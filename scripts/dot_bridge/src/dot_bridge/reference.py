@@ -3476,6 +3476,9 @@ secrets.
 Use `--include-credentials` to include credential-like files, Git objects without a name and all values of Git settings. Choose a fresh directory when switching back
 to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if they changed.
 Stop writers before saving because work written after the final check can still be lost.
+Retirement checks incoming copies, uploads and foreground commands started by this version in the same profile.
+Finish commands started by older versions before retiring the lease.
+Stop writers on the machine and transfers from other computers before saving because this PC cannot see them.
 
 If work would be lost, `compute down` lists it and asks whether to continue. Without a terminal it returns
 `unsaved_work` and exit 1. A clean scan lets retirement proceed without a prompt. If the scan cannot finish,

@@ -1,0 +1,157 @@
+"""A transfer and a retirement in independent clients of the same profile."""
+
+import subprocess
+import sys
+
+import pytest
+
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from dot_bridge import compute_lifecycle
+from dot_bridge.errors import BridgeError
+
+# Replace the network transport at the point where an incoming copy can write.
+COPY = """
+import contextlib, sys
+from pathlib import Path
+from dot_bridge import cli, compute_copy
+from dot_bridge.env_access import Environments
+manager = Environments(Path(sys.argv[1]), None, None)
+compute_copy.routes = lambda manager: contextlib.nullcontext((None, None))
+def transfer(*args, **kwargs):
+    print('writing', flush=True)
+    sys.stdin.readline()
+    return {}, 0
+compute_copy.attempts = transfer
+args = cli._build_parser().parse_args(['compute','copy','local',sys.argv[2]+':/out'])
+report, code = compute_copy.command(manager, args)
+print(report, flush=True)
+sys.exit(code)
+"""
+
+
+def child(manager):
+    return subprocess.Popen(
+        [sys.executable, "-c", COPY, str(manager.home), HANDLE],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+
+def test_retirement_checks_another_process_and_recovers_after_kill(lease):  # noqa: F811
+    manager = lease.m
+    with child(manager) as proc:
+        try:
+            assert proc.stdout.readline().strip() == "writing"
+            with pytest.raises(BridgeError, match="copy") as error:
+                compute_lifecycle.request_retirement(manager, HANDLE, False)
+            assert error.value.code == "lease_writer_active"
+            assert manager.record(HANDLE)["state"] == "running"
+        finally:
+            proc.kill()
+    compute_lifecycle.request_retirement(manager, HANDLE, False)
+    assert manager.record(HANDLE)["state"] == "cleanup_pending"
+
+
+def test_incoming_copy_cannot_start_after_retirement(lease):  # noqa: F811
+    manager = lease.m
+    compute_lifecycle.request_retirement(manager, HANDLE, False)
+    with child(manager) as proc:
+        output, _ = proc.communicate("", timeout=15)
+        assert "writing" not in output
+        assert proc.returncode == 1
+
+
+def test_copy_blocks_mcp_down(lease, monkeypatch):  # noqa: F811
+    from test_mcp_compute import call, ready_lease, server
+
+    ready_lease(lease, monkeypatch)
+    dispatcher = server(lease.m.home)
+    try:
+        with child(lease.m) as proc:
+            try:
+                assert proc.stdout.readline().strip() == "writing"
+                report, failed = call(dispatcher, "compute_down", lease=HANDLE, yes=True, verbose=True)
+                assert failed and report["reason"] == "lease_writer_active", report
+                assert lease.m.record(HANDLE)["state"] == "running"
+            finally:
+                proc.kill()
+    finally:
+        dispatcher.close()
+
+
+@pytest.mark.parametrize("upload", [False, True])
+def test_foreground_transfer_names_the_active_operation(lease, monkeypatch, upload):  # noqa: F811
+    from test_mcp_compute import ready_lease
+    from dot_bridge import compute_calls
+
+    guest, _ = ready_lease(lease, monkeypatch)
+    start = guest.spawn
+
+    def spawn(*args, **kwargs):
+        with pytest.raises(BridgeError, match="upload" if upload else "command"):
+            compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+        return start(*args, **kwargs)
+
+    monkeypatch.setattr(compute_calls, "_spawn", spawn)
+    if upload:
+        local = lease.m.home / "payload"
+        local.write_bytes(b"x")
+        _, code = compute_calls.push(lease.m, HANDLE, local, "/out")
+    else:
+        _, code = compute_calls.run(lease.m, HANDLE, ["true"])
+    assert code == 0
+    compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+
+
+def test_copy_can_start_after_inspecting_process_dies(lease):  # noqa: F811
+    inspecting = """
+import sys
+from pathlib import Path
+from dot_bridge.compute_writers import activity
+from dot_bridge.env_access import Environments
+with activity(Environments(Path(sys.argv[1]), None, None), sys.argv[2], "inspection"):
+    print("inspecting", flush=True)
+    sys.stdin.readline()
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", inspecting, str(lease.m.home), HANDLE],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as end:
+        try:
+            assert end.stdout.readline().strip() == "inspecting"
+            with child(lease.m) as copy:
+                output, _ = copy.communicate("", timeout=15)
+                assert copy.returncode == 1 and "lease_closing" in output
+        finally:
+            end.kill()
+    with child(lease.m) as copy:
+        output, _ = copy.communicate("", timeout=15)
+        assert copy.returncode == 0 and "writing" in output
+
+
+@pytest.mark.parametrize("verb", ["exec", "write", "push"])
+def test_direct_environment_writer_uses_the_same_lease_fence(lease, monkeypatch, verb):  # noqa: F811
+    from dot_bridge.env_access import EnvAccess
+
+    target = lease.m.target(HANDLE)
+    client = EnvAccess(lease.m.home, lease.m.asb, target)
+
+    def observe(*args, **kwargs):
+        with pytest.raises(BridgeError, match="command" if verb == "exec" else "upload"):
+            compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+        return {"exit_code": 0, "stdout": "", "stderr": ""}
+
+    if verb == "exec":
+        monkeypatch.setattr(client.service, "execute", observe)
+        client.exec(["true"])
+    else:
+        monkeypatch.setattr(client, "_put", observe)
+        if verb == "push":
+            source = lease.m.home / "payload"
+            source.write_bytes(b"x")
+            client.push(source, "/out")
+        else:
+            client.write("/out", b"x")

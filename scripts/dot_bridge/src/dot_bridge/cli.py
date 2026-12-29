@@ -4423,12 +4423,22 @@ def main(argv: list[str] | None = None) -> int:
                         # The question can stand for an hour. Only the lease that it was about ends, never another
                         # one that has the name by then.
                         seen, ask, worker = {}, terminal_question(), handle_of(manager, args.handle)
-                        refused = guard(manager, args.handle, yes=args.yes, ask=ask, say=say, seen=seen, **options)
-                        worker = seen.get("handle") or worker
-                        if args.yes and worker:
-                            seen = look_at(manager, {args.handle: worker}, skip_copy=args.skip_copy, quick=True)
-                            seen = seen[args.handle]
-                        report, code = refused or down(manager, worker or args.handle, say, **options)
+                        with ExitStack() as until_end:
+                            refused = guard(
+                                manager,
+                                args.handle,
+                                yes=args.yes,
+                                ask=ask,
+                                say=say,
+                                seen=seen,
+                                until_end=until_end,
+                                **options,
+                            )
+                            worker = seen.get("handle") or worker
+                            if args.yes and worker:
+                                seen = look_at(manager, {args.handle: worker}, skip_copy=args.skip_copy, quick=True)
+                                seen = seen[args.handle]
+                            report, code = refused or down(manager, worker or args.handle, say, **options)
                         if not code and (text := lost_text(seen)):
                             report["not_saved"] = text
                             say(text)

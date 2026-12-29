@@ -1656,6 +1656,9 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             error_class=classify_failure(exc).value,
             cleanup_wait=getattr(exc, "details", {}).get("cleanup_wait", False),
         )
+        if out["reason"] == "lease_writer_active":
+            out["next_argv"] = out["next_argv"][:-2] + ["down", worker] + (["--save"] if saved_source else [])
+            return out, 1
         if out["reason"] == "saved_discard_unconfirmed":
             out.update(state="pending", changed_paths=exc.details["changed_paths"])
             return out, 1
@@ -1687,7 +1690,10 @@ def request_retirement(manager, worker, skip_copy, *, saved_source=None):
         row = manager.record(worker)
         if row is None:
             return
+        from .compute_writers import require_idle
+
         check_row(manager, worker, row)
+        require_idle(manager, worker, saving=saved_source is not None)
         if saved_source is not None:
             require(
                 row.get("state") == "running" or row["compute"].get("saved_source") == saved_source,

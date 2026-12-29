@@ -131,6 +131,7 @@ class Target:
     service: EnvService | None = field(default=None, repr=False, compare=False)
     # The name of the configuration whose draft slot the lease holds.
     configuration: str | None = None
+    writer: Callable | None = field(default=None, repr=False, compare=False)
 
     @property
     def label(self) -> str:
@@ -595,7 +596,11 @@ class EnvAccess:
         try:
             self.attachment.ensure()
             rpc_start = self.clock()
-            out = fn()
+            guard = nullcontext()
+            if self.target.writer and verb in ("exec", "write", "push"):
+                guard = self.target.writer("command" if verb == "exec" else "upload")
+            with guard:
+                out = fn()
         except BaseException as exc:
             self.attachment.discard()
             # Every failure is recorded, remote operations may already have happened. The error code is
@@ -1822,9 +1827,17 @@ class Environments:
                 attachment.bind((worker, row), lambda: bool(local(self, worker, row)))
                 # Each new operation obtains fresh live reads. Never reuse a legacy attachment cache entry.
                 attachment.proof = {}
+            from .compute_writers import activity
+
             service = LeaseEnvironmentService(self, worker, row) if "admission" in row["compute"] else None
             return Target(
-                "worker", row["environment_id"], worker=worker, started=row["created"], mode="draft", service=service
+                "worker",
+                row["environment_id"],
+                worker=worker,
+                started=row["created"],
+                mode="draft",
+                service=service,
+                writer=functools.partial(activity, self, worker),
             )
         held = self._reservation(row).holder()
         if not held or held.get("session") != worker or held.get("worker") != worker:

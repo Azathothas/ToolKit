@@ -702,3 +702,17 @@ def test_missing_lease_recovery_lists_the_selected_profile(lease):  # noqa: F811
     expected = [*prefix(lease.m), "list", "--offline"]
     assert report["next_argv"] == expected
     assert _display_command(expected)["action"] in report["recovery"]
+
+
+def test_down_save_leaves_a_concurrent_incoming_copy_running(pc):
+    from test_retirement_writers import child
+
+    with child(pc.manager) as proc:
+        try:
+            assert proc.stdout.readline().strip() == "writing"
+            code, report = pc.command("down", "--yes")
+            assert code == 1 and report["reason"] == "lease_writer_active", report
+            assert report["next_argv"][-1] == "--save"
+            assert pc.manager.record(HANDLE)["state"] == "running"
+        finally:
+            proc.kill()

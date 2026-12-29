@@ -1201,8 +1201,8 @@ def proxy(manager, host, route="auto", *, host_plane=False):
     from contextlib import nullcontext
 
     from . import compute_switch
-    from .compute_admission import authorize, not_admitted, ticket_entry
-    from .compute_lifecycle import warn_during_command
+    from .compute_admission import authorize
+    from .compute_writers import activity
     from .registry import process as bridge_env
     from .upstream import request_deadline
 
@@ -1217,8 +1217,19 @@ def proxy(manager, host, route="auto", *, host_plane=False):
             take(manager, [worker])
             row = manager.record(worker)
 
-    # A ticketed proxy runs under a foreground command which already watches the lease.
     caller_ticket = bridge_env.get(TICKET_ENV)
+    with activity(manager, worker, "SSH") if not caller_ticket else nullcontext():
+        return _authorized_proxy(manager, worker, row, route, host_plane, deadline, caller_ticket)
+
+
+def _authorized_proxy(manager, worker, row, route, host_plane, deadline, caller_ticket):
+    from contextlib import nullcontext
+
+    from . import compute_switch
+    from .compute_admission import not_admitted, ticket_entry
+    from .compute_lifecycle import warn_during_command
+    from .upstream import request_deadline
+
     warnings = nullcontext()
     if not caller_ticket and "ttl_seconds" in row["compute"]:
         warnings = warn_during_command(manager, worker)
@@ -1233,7 +1244,7 @@ def proxy(manager, host, route="auto", *, host_plane=False):
             import sys
 
             print("Rendezvous unavailable during setup. Opening the owner portal.", file=sys.stderr)
-            return proxy(manager, host)
+            return proxy(manager, worker)
         with warnings:
             return compute_rendezvous.serve(record, manager.home, worker)
     require(route in ("auto", "portal", compute_platform.ROUTE), "Unknown proxy transport.")

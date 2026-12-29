@@ -575,7 +575,26 @@ def copy_error(exc):
     return rdvlib.redact(said(exc))
 
 
-def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None, via=None):
+def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None, via=None, *, manager=None):
+    from .compute_writers import activity
+
+    target = ends[1]
+    active = contextlib.nullcontext()
+    if manager is not None and target.kind == "lease":
+        try:
+            worker = compute_session.resolve_handle(manager, target.host)
+        except BridgeError as exc:
+            if exc.code != compute_session.NO_ACTIVE_RECORD:
+                raise
+            # A configured SSH route can own a name that is not a lease of this profile.
+        else:
+            active = activity(manager, worker, "copy")
+            ends = [ends[0], replace(target, host=worker + ".dbr")]
+    with active:
+        return _one(ends, argv, forward, streams, show, say, stop, via)
+
+
+def _one(ends, argv, forward, streams, show, say, stop, via):
     """One verified copy: (result, 0), (None, 75) after the third break without progress, or an exception."""
     say = say or (lambda text: print(f"compute copy: {text}", file=sys.stderr, flush=True))
     began = time.monotonic()
@@ -730,7 +749,7 @@ def progress_line(state, columns):
     return line[:columns]
 
 
-def several(args, pairs, argv, forward):
+def several(args, pairs, argv, forward, manager=None):
     """The same source to many places. Each copy ends alone, so one that fails stops nobody."""
     lock, stop = threading.RLock(), threading.Event()
     state = {name: {} for name, _ in pairs}
@@ -769,7 +788,15 @@ def several(args, pairs, argv, forward):
 
         try:
             found, code = one(
-                ends, argv, forward, args.streams, show, lambda text: tell(f"{name}: {text}"), stop, args.via
+                ends,
+                argv,
+                forward,
+                args.streams,
+                show,
+                lambda text: tell(f"{name}: {text}"),
+                stop,
+                args.via,
+                manager=manager,
             )
             result = {**found, "exit_code": 0} if found else {"exit_code": code, "reason": "connection_lost"}
         except (BridgeError, ValueError, OSError, RuntimeError) as exc:
@@ -854,8 +881,8 @@ def command(manager, args):
                         raise compute_session.missing_lease(name)
         with routes(manager) as (argv, forward):
             if len(pairs) > 1:
-                return several(args, pairs, argv, forward)
-            result, code = one(pairs[0][1], argv, forward, args.streams, via=args.via)
+                return several(args, pairs, argv, forward, manager)
+            result, code = one(pairs[0][1], argv, forward, args.streams, via=args.via, manager=manager)
             if result and (text := told_end(result)):
                 print(f"compute copy: complete. {text}", file=sys.stderr)
             return (result if args.as_json else None), code
@@ -863,6 +890,11 @@ def command(manager, args):
         return None, 130
     except compute_session.NewDisk as exc:
         return {"reason": compute_session.NEW_DISK, "detail": str(exc)}, 1
+    except BridgeError as exc:
+        if exc.code not in ("lease_closing", "no_active_record"):
+            raise
+        print(f"compute copy: {exc}", file=sys.stderr)
+        return {"reason": exc.code, "detail": str(exc)}, 1
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"compute copy: {copy_error(exc)}", file=sys.stderr)
         return None, 1

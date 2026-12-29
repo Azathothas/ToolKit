@@ -2377,7 +2377,9 @@ def connect_host(manager, worker, args):
             grant > time.time() + compute_lifecycle.checkpoint_margin(row),
             "Insufficient container lease lifetime.",
         )
-        with compute_lifecycle.warn_during_command(manager, worker):
+        from .compute_writers import activity
+
+        with activity(manager, worker, "command"), compute_lifecycle.warn_during_command(manager, worker):
             proc = compute_session.ssh(
                 manager,
                 worker,
@@ -2570,7 +2572,13 @@ def attach_or_run(manager, worker, member, grant, route, args):
     capture = getattr(args, "capture", None)
     options = forwarding_options(args)
     authority = authority_check(manager, worker, current, locked=False) if route == "tailnet" else nullcontext()
-    with authority, compute_lifecycle.warn_during_command(manager, worker):
+    from .compute_writers import activity
+
+    with (
+        activity(manager, worker, getattr(capture, "activity", "command")),
+        authority,
+        compute_lifecycle.warn_during_command(manager, worker),
+    ):
         if capture is not None:
             proc = capture(*compute_session.ssh_invocation(manager, worker, current, route, command, **options))
             args.completed = proc

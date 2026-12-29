@@ -320,8 +320,9 @@ def down(manager, lease, progress, *, yes=False):
     from .compute_unsaved import guard
 
     seen = {}  # The look takes up to a minute. Only the lease that it was about ends.
-    refused = guard(manager, lease, yes=yes, say=progress, seen=seen)
-    return refused or compute_lifecycle.down(manager, seen.get("handle") or lease, progress)
+    with ExitStack() as until_end:
+        refused = guard(manager, lease, yes=yes, say=progress, seen=seen, until_end=until_end)
+        return refused or compute_lifecycle.down(manager, seen.get("handle") or lease, progress)
 
 
 def extend(manager, lease, ttl):
@@ -442,6 +443,7 @@ def push(manager, lease, local, remote, *, route="auto", timeout_ms=None):
     argv = ["sh", "-c", PUSH_PROGRAM, "_", remote, digest, _local_mode(path)]
     started = time.monotonic()
     capture = Capture(_timeout_s(timeout_ms, default_ms), source=source)
+    capture.activity = "upload"
     report, code, proc, handle = _connect(manager, lease, argv, route, capture)
     if proc is None:
         return report, code
