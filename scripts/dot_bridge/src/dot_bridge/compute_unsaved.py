@@ -50,7 +50,10 @@ def job_inventory(home,until):
         with os.scandir(root) as entries:
             for entry in entries:
                 if time.monotonic()>until: misses.append("job inventory timed out"); break
-                if not entry.is_dir(follow_symlinks=False) or not os.path.lexists(os.path.join(entry.path,"job.json")): continue
+                if not entry.is_dir(follow_symlinks=False): continue
+                try: os.lstat(os.path.join(entry.path,"job.json"))
+                except FileNotFoundError: continue
+                except OSError: misses.append("job "+entry.name[:64]+" (cannot inspect)"); continue
                 try: runs=type(load(entry.path,"end.json")["exit_code"]) is not int
                 except (OSError,ValueError,KeyError,TypeError,RecursionError): runs=True
                 if runs:

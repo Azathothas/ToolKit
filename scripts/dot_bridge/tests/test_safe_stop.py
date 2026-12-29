@@ -802,3 +802,21 @@ def test_a_remote_caller_reads_no_profile_folder(home):
     assert home in tool_error("worker_spawn", fault)["error"]
     remote = tool_error("worker_spawn", fault, http=True)["error"]
     assert remote == "No machine x. Run dot_bridge machine add x on the PC."
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or os.getuid() == 0, reason="needs Unix permission checks")
+def test_unreadable_job_directory_prevents_retirement(work, box):
+    from test_compute_job import Machine
+
+    machine = Machine(work.home)
+    assert machine.sh("sleep 60", name="build")["state"] == "running"
+    job = machine.folder("build")
+    job.chmod(0)
+    try:
+        found = work.look()
+    finally:
+        job.chmod(0o700)
+        machine("stop", name="build")
+    box.reply = {"exit_code": 0, "stdout": json.dumps(found)}
+    assert box.main() == 1 and not box.stopped
+    assert "build" in " ".join(found["unfinished"])
