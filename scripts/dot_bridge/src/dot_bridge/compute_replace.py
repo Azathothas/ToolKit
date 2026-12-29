@@ -599,11 +599,17 @@ def command(
                     raise ValidationError("The saved trial differs. Resume the original replacement.")
                 try:
                     if (
-                        stage_after_handover(item)
-                        and manager.record(work.candidate(item)) is None
-                        and manager.record(item["handle"]) is not None
-                    ):
-                        without_the_new_one(manager, item)
+                        stage_after_handover(item) or item["stage"] in ("setup", "copy", "trial", "inspect", "handover")
+                    ) and manager.record(work.candidate(item)) is None:
+                        # Spares are settled. The registry may have committed before the journal acknowledged it.
+                        source = manager.record(item["handle"])
+                        if source and (
+                            stage_after_handover(item) or source["compute"].get("replacement_retire") == item["id"]
+                        ):
+                            without_the_new_one(manager, item)
+                        else:
+                            item["candidates"][item["winner"]]["unconfirmed"] = True
+                            item.update(outcome="candidate_unconfirmed" if source else "source_gone", stage="complete")
                         plan.save(data)
                     proceed(manager, plan, data, item, say)
                 except KeyboardInterrupt:

@@ -389,3 +389,33 @@ def test_the_previous_machine_can_end_when_the_new_one_is_gone(tmp_path, monkeyp
     assert member["alias"] == name and member["schema"] == compute_draft.SCHEMA
     assert not {"replacement_access", "replacement_retire", "replacement_door"} & member.keys()
     assert r.Plan(tmp_path).open("another", lambda: [])["sources"] == []
+
+
+@pytest.mark.parametrize("stage,committed", [("copy", False), ("handover", False), ("handover", True)])
+def test_winner_gone_before_journal_ack(tmp_path, monkeypatch, stage, committed):
+    from dot_bridge import compute_replace as swap, compute_fleet_look
+    from dot_bridge.errors import BridgeError
+
+    plan = swap.Plan(tmp_path)
+    data = plan.open("work", lambda: [dict(handle="old", alias="work", end_old=True)])
+    item = data["sources"][0]
+    slot = item["names"][0]
+    item.update(stage=stage, winner=slot, candidates={slot: dict(handle="new")})
+    plan.save(data)
+    member = dict(alias="work", generation="old")
+    if committed:
+        member.update(alias=slot, replacement_retire=item["id"], replacement_access="work")
+    rows = {"old": dict(state="running", compute=member)}
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases", records=lambda: rows, record=rows.get)
+    monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(member) or rows[h])
+    monkeypatch.setattr(swap.compute_session, "write_ssh_names", lambda *a: None)
+
+    def missing(*a):
+        raise BridgeError("Disk missing", code="replacement_disk_changed")
+
+    monkeypatch.setattr(swap.work, "copy", missing)
+    monkeypatch.setattr(swap.end, "exclusion", missing)
+    report, code = swap.command(manager, "work", yes=True, end_old=True)
+    assert code and report["machines"][0]["stage"] == "complete"
+    assert member["alias"] == "work" and "replacement_retire" not in member
+    assert plan.open("other", lambda: [])["sources"] == []
