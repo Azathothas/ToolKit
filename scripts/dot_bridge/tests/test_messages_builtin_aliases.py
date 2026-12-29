@@ -253,3 +253,12 @@ def test_family_refreshes_after_catalog_expiry(gateway):
     reply = gateway.post(COUNT, body, VERSION)
     assert reply.status_code == 200
     assert reply.headers["x-dot-bridge-model-alias"].endswith("->" + CATALOG[1]["slug"])
+
+
+def test_models_lists_catalog_with_unreadable_desktop_settings(tmp_path, services, capsys):
+    services[0].get_wham_models.return_value = {"models": CATALOG}
+    services[1].list_models.return_value = {}
+    (tmp_path / "config.toml").write_text("model = [", encoding="utf-8")
+    code, result = invoke(tmp_path, capsys, "models")
+    assert code == 0 and result["status"] == "complete"
+    assert result["alias_patterns"]["claude-sonnet*"]["model"] in {row["slug"] for row in CATALOG}

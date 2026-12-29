@@ -4894,12 +4894,11 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.command == "models":
-                from .model_cli import render_models, worker_view
-                from .post_install import sign_in_step
-                from .model_health import refused_last
-
+                from .catalog import read_home_config
                 from .model_aliases import project_aliases
-                from .desktop import backend_state
+                from .model_cli import render_models, worker_view
+                from .model_health import refused_last
+                from .post_install import sign_in_step
 
                 worker_rows = []
                 view = discover_unified_models(
@@ -4914,11 +4913,12 @@ def main(argv: list[str] | None = None) -> int:
                     if os.name == "nt":
                         view["next_command_sh"] = step.sh
                 view["models"] = refused_last(pctx.codex_home, view["models"], lambda row: row["id"])
+                default = read_home_config(pctx.codex_home).get("model")
                 _, patterns = project_aliases(
                     pctx.codex_home,
                     worker_rows,
                     builtin_rows=worker_rows,
-                    default=backend_state(pctx.codex_home)["model"],
+                    default=default if isinstance(default, str) else None,
                 )
                 if patterns:
                     view["alias_patterns"] = patterns
