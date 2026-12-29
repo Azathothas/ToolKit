@@ -39,7 +39,7 @@ from .catalog import (
 )
 from .distribution import CHECKOUT, installed_command
 from .errors import ValidationError
-from .settings_text import Toml, same
+from .settings_text import REWRITE_NOTICE, Toml, same
 from .fileio import SettingsFile, atomic_write_bytes, read_shared, read_shared_bytes
 from .new_names import TOOL_SETS
 from .profiles import cg_profiles_config_path, discover_profiles, resolve_profile, selected_profiles
@@ -622,7 +622,7 @@ def _verified_splice(candidate: str, expected: dict[str, Any], original: str, re
 def _warn_rewrite(rewritten, backup):
     if rewritten:
         print(
-            f"Rewriting the format of this TOML {'file' if 'file' in rewritten else 'section'}. Backup: {backup}",
+            f"{REWRITE_NOTICE} {'file' if 'file' in rewritten else 'section'}. Backup: {backup}",
             file=sys.stderr,
         )
 
@@ -637,19 +637,22 @@ def _splice_toml_section(
     """Insert, replace, or remove [mcp_servers.<name>] while preserving comments & formatting."""
     data = tomllib.loads(original_text)
     servers = data.get("mcp_servers", {})
-    if entry is not None and name in servers:
+    nl = _dominant_newline(original_text)
+    try:
+        layout = Toml(original_text)
+        if entry is None:
+            return layout.remove(("mcp_servers", name))
+        if name not in servers:
+            return layout.insert_server(name, entry, _with_newline(_render_server_section(entry, name), nl), nl)
         previous = servers[name]
         servers[name] = entry
-        try:
-            candidate = Toml(original_text).update(
-                ("mcp_servers", name), previous, entry, _dominant_newline(original_text)
-            )
-            if same(tomllib.loads(candidate), data):
-                return candidate
-        except (KeyError, IndexError, ValueError, TypeError):
-            pass
-        if rewritten is not None:
-            rewritten.append(name)
+        candidate = layout.update(("mcp_servers", name), previous, entry, nl)
+        if same(tomllib.loads(candidate), data):
+            return candidate
+    except (KeyError, IndexError, ValueError, TypeError):
+        pass
+    if rewritten is not None:
+        rewritten.append(name)
     lines = original_text.splitlines(keepends=True)
     new_lines: list[str] = []
     skip = False
@@ -948,7 +951,16 @@ def update_codex_config(
         else:
             updated_servers[MCP_SERVER_NAME] = desired
         expected = dict(data)
-        if updated_servers:
+        # An explicit parent table (including an empty inline table) is
+        # user-owned. An implicit table vanishes with its last member.
+        explicit_parent = False
+        if uninstall and not updated_servers:
+            try:
+                layout = Toml(original_text)
+                explicit_parent = ("mcp_servers",) in layout.headers or ("mcp_servers",) in layout.fields
+            except (KeyError, IndexError, ValueError, TypeError):
+                pass  # Use the verified fallback below.
+        if updated_servers or explicit_parent:
             expected["mcp_servers"] = updated_servers
         else:
             expected.pop("mcp_servers", None)

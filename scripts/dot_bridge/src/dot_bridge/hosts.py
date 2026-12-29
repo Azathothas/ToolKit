@@ -123,12 +123,14 @@ def _config(path, raw=None):
         raise ValidationError("Cannot read Claude configuration. Preserve the original and check its JSON.") from exc
 
 
-def _record_path(path):
-    return path.with_name(path.name + INSTALL_RECORD_SUFFIX)
+def _record_path(path, project=None):
+    suffix = INSTALL_RECORD_SUFFIX
+    if project:
+        suffix += "." + hashlib.sha256(os.fsencode(project)).hexdigest()
+    return path.with_name(path.name + suffix)
 
 
-def _read_install_record(path):
-    record_path = _record_path(path)
+def _read_install_record(record_path):
     try:
         record = json.loads(read_shared(record_path))
     except FileNotFoundError:
@@ -151,42 +153,6 @@ def _load_original(backup):
         return read_shared_bytes(backup), _config(backup)
     except (ValidationError, OSError):
         return None
-
-
-def _finish_uninstall(path, record, legacy_original, settings):
-    """Return the document to its pre-install shape once the bridge entry is gone."""
-    if not path.is_file():
-        return
-    raw = read_shared_bytes(path)
-    doc = _config(path)
-    if record is not None:
-        created_servers = not record["mcp_servers_existed"]
-        newline = record["final_newline"]
-        created_file = not record["file_existed"]
-        name = record["pre_install_backup"]
-        original = _load_original(path.with_name(name)) if name else None
-    else:
-        original = legacy_original
-        created_servers = original is not None and "mcpServers" not in original[1]
-        newline = raw.endswith(b"\n")
-        created_file = False
-    popped = created_servers and doc.get("mcpServers") == {}
-    if popped:
-        doc.pop("mcpServers")
-    if original is not None and original[1] == doc:
-        settings.write(original[0], raw)
-        return
-    if created_file and doc == {} and settings.target == path:
-        path.unlink()
-        return
-    if popped:
-        data = json_text(raw, doc).encode()
-    else:
-        data = raw
-    if data.endswith(b"\n") != newline:
-        data = data + b"\n" if newline else data.rstrip(b"\r\n")
-    if data != raw:
-        settings.write(data, raw)
 
 
 def claude_entry(
@@ -374,9 +340,11 @@ def install_claude(
                 profile_config=ctx.config_path if profiles and ctx.config_path and ctx.config_path.is_file() else None,
             )
         )
-        if existing_only and entry is not None:
-            # Retain host settings and MCP arguments added to a managed entry.
-            entry = {**current, **entry, "args": without_old_tool_set(args)}
+        if current and entry is not None:
+            # Host settings belong to the user even on an explicit reinstall.
+            entry = {**current, **entry}
+            if existing_only:
+                entry["args"] = without_old_tool_set(args)
         out["entry"] = entry
         out["changed"] = entry != current
         # The dry run checks the same prerequisites as the real run.
@@ -401,9 +369,11 @@ def install_claude(
                 )
         if dry_run or not out["changed"]:
             return out
-        record = _read_install_record(path) if scope != "local" else None
-        # Never restore an older document over settings edited by another Claude process.
-        # Only use the previous bytes if the entire document still matches after removal.
+        project = Path.cwd().as_posix() if scope == "local" else None
+        record_path = _record_path(path, project)
+        record = _read_install_record(record_path)
+        # Older installs have only a backup. Infer container ownership
+        # without restoring old bytes over subsequent layout-only edits.
         legacy_original = None
         if uninstall and scope != "local" and record is None:
             candidates = [
@@ -414,22 +384,27 @@ def install_claude(
         backup = _backup_file(path)
         out["backup_path"] = str(backup) if backup else None
         new_record = None
-        if not uninstall and current is None and scope != "local":
+        host = doc
+        projects_existed = "projects" in doc
+        project_existed = project in doc.get("projects", {}) if project else False
+        if project:
+            host = doc.setdefault("projects", {}).setdefault(project, {})
+        if not uninstall and current is None:
             new_record = {
                 "version": INSTALL_RECORD_VERSION,
                 "file_existed": existed,
-                "mcp_servers_existed": "mcpServers" in doc,
+                "mcp_servers_existed": "mcpServers" in host,
+                "projects_existed": projects_existed,
+                "project_existed": project_existed,
                 "final_newline": raw.endswith(b"\n") if existed else True,
                 "pre_install_backup": backup.name if backup else None,
             }
-        host = doc
-        if scope == "local":
-            host = doc.setdefault("projects", {}).setdefault(Path.cwd().as_posix(), {})
         if entry:
             host.setdefault("mcpServers", {})[MCP_SERVER_NAME] = entry
         else:
             servers.pop(MCP_SERVER_NAME, None)
-        rendered = json_text(raw, doc)
+        original = raw
+        rendered = json_text(original, doc)
         if cli and settings.target == path and (not current or uninstall):
             settings.check(raw if existed else None)
             cli_command = [cli["path"], "mcp", "remove" if uninstall else "add-json", "--scope", scope, MCP_SERVER_NAME]
@@ -454,17 +429,44 @@ def install_claude(
             if not same(_config(path, raw), doc):
                 raise ValidationError("Claude entry verification failed. Review the configuration before retrying.")
 
-        settings.write(rendered.encode(), raw if existed else None)
+        if uninstall:
+            # If a project replaced the entire file created by its CLI, only
+            # the named entry is still known to be ours.
+            if (
+                project
+                and record
+                and not record["file_existed"]
+                and record.get("installed_sha256") != hashlib.sha256(original).hexdigest()
+            ):
+                record = None
+            created_servers = (
+                not record["mcp_servers_existed"]
+                if record
+                else legacy_original is not None and "mcpServers" not in legacy_original[1]
+            )
+            if created_servers and not servers:
+                host.pop("mcpServers")
+            if project and record and not host and record.get("project_existed") is False:
+                del doc["projects"][project]
+                if not doc["projects"] and record.get("projects_existed") is False:
+                    del doc["projects"]
+            rendered = json_text(original, doc)
+        if uninstall and record and not record["file_existed"] and not doc and settings.target == path:
+            settings.check(raw)
+            path.unlink()
+        else:
+            settings.write(rendered.encode(), raw if existed else None)
         applied = read_servers(_config(path))
         if MCP_SERVER_NAME in applied if uninstall else applied.get(MCP_SERVER_NAME) != entry:
             raise ValidationError(
                 "Claude entry verification failed. Check the project and config directory before retrying."
             )
-        if uninstall and scope != "local":
-            _finish_uninstall(path, record, legacy_original, settings)
-            _record_path(path).unlink(missing_ok=True)
+        if uninstall:
+            record_path.unlink(missing_ok=True)
         if new_record is not None:
-            _atomic_write_text(_record_path(path), json.dumps(new_record, indent=2) + "\n")
+            if project and not new_record["file_existed"]:
+                new_record["installed_sha256"] = hashlib.sha256(rendered.encode()).hexdigest()
+            _atomic_write_text(record_path, json.dumps(new_record, indent=2) + "\n")
         return out
 
     def others(result):

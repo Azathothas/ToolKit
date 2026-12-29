@@ -245,9 +245,6 @@ def test_install_preserves_linked_client_file(accounts, isolated_env, client):
         release.join()
         assert path.is_symlink() and target.stat().st_mode == mode
         assert (b"dot_bridge" in target.read_bytes()) != remove
-    if client == "toml":
-        assert target.read_bytes().startswith(original)
-        return
     assert path.is_symlink() and target.read_bytes() == original
 
 

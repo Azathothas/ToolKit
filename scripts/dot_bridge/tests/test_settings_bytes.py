@@ -195,3 +195,174 @@ def test_foreign_link(tmp_path, monkeypatch):
     with pytest.raises(ValidationError, match="owned by you"):
         install_mcp.update_codex_config(tmp_path)
     assert target.read_bytes() == b"# keep"
+
+
+@pytest.mark.parametrize("json_file", [False, True])
+def test_generated_round_trip(tmp_path, json_file, monkeypatch):
+    import random
+    from dot_bridge import cli
+
+    # Reuse the same parser for 300 independent argument lists.
+    parser = cli._build_parser(json_errors=True)
+    monkeypatch.setattr(cli, "_build_parser", lambda **_: parser)
+
+    rng = random.Random(94123 if json_file else 84371)
+    for case in range(300):
+        home = tmp_path / str(case)
+        home.mkdir()
+        launcher = str(home / "dot_bridge.exe")
+        nl = rng.choice(["\r\n", "\n"])
+        indent = rng.choice([" ", "  ", "\t", "    "])
+        bom = rng.choice([BOM, b""])
+        tail = rng.choice(["", nl, nl * 2])
+        if json_file:
+            path = home / "claude_desktop_config.json"
+            doc = {"escaped": "é\\", "nested": [case, {"k": True}]}
+            if rng.randrange(3):
+                doc["mcpServers"] = rng.choice([{}, {"other": {"args": ["x"]}}])
+            body = json.dumps(
+                doc,
+                indent=rng.choice([indent, None]),
+                ensure_ascii=rng.choice([True, False]),
+                separators=(",", indent + ":" + indent),
+            ).replace("\n", nl)
+        else:
+            path = home / "config.toml"
+            body = nl.join(
+                [
+                    f"# {case}",
+                    f"theme{indent}= 'é' # keep",
+                    rng.choice(
+                        [
+                            "mcp_servers = {  }",
+                            "mcp_servers = { 'other' = { a = 0xF } }",
+                            "[mcp_servers] # keep",
+                            "[mcp_servers.'a.b']" + nl + "x = 1",
+                            "mcp_servers.other.a = 4",
+                            "x = '''" + nl + "[mcp_servers.dot_bridge]" + nl + "'''",
+                            "# last",
+                        ]
+                    ),
+                ]
+            )
+        original = bom + (body + tail).encode()
+        path.write_bytes(original)
+        if json_file:
+            desktop(home)
+        else:
+            install_mcp.update_codex_config(home, command=launcher)
+        installed = path.read_bytes()
+        assert b'"mcp"' in installed
+        path.write_bytes(installed.replace(b'"mcp"', b'"mcp","--tool-set=agents"'))
+        if json_file:
+            client_entries.repair_claude_file(path, launcher, apply=True)
+        else:
+            client_entries.repair_codex_file(home, launcher, apply=True)
+        # TOML permits the comma after the last argument.
+        assert path.read_bytes() in (installed, installed.replace(b'"mcp"', b'"mcp",')), case
+        if json_file:
+            desktop(home, uninstall=True)
+        else:
+            install_mcp.update_codex_config(home, uninstall=True)
+        assert path.read_bytes() == original, case
+
+
+def test_uninstall_keeps_format_only_edits(tmp_path):
+    path = tmp_path / "claude_desktop_config.json"
+    path.write_bytes(b'{"x":1}')
+    desktop(tmp_path)
+    path.write_bytes(BOM + path.read_bytes().replace(b'"x":1', b'"x" : 1') + b"\r\n")
+    desktop(tmp_path, uninstall=True)
+    assert path.read_bytes() == BOM + b'{"x" : 1}\r\n'
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "[mcp_servers.dot_bridge]\ncommand = 'dot_bridge'\n",
+        "mcp_servers.dot_bridge.command = 'dot_bridge'\n",
+        "mcp_servers.dot_bridge = { command = 'dot_bridge' }\n",
+    ],
+)
+def test_remove_only_server(tmp_path, body):
+    path = tmp_path / "config.toml"
+    path.write_bytes(("# top\n" + body + "# bottom\n[other]\nx=0xF").encode())
+    install_mcp.update_codex_config(tmp_path, uninstall=True)
+    assert path.read_bytes() == b"# top\n# bottom\n[other]\nx=0xF"
+
+
+def test_local_project_cycle(tmp_path, monkeypatch):
+    from dot_bridge import hosts
+    from dot_bridge.profiles import ProfileContext
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / ".claude.json"
+    raw = b'{\r\n\t"letter": "\\u00ef"\r\n}'
+    path.write_bytes(raw)
+
+    def run(command, **kwargs):
+        doc = json.loads(path.read_bytes())
+        servers = doc.setdefault("projects", {}).setdefault(tmp_path.as_posix(), {}).setdefault("mcpServers", {})
+        if command[2] == "add-json":
+            servers["dot_bridge"] = json.loads(command[-1])
+        else:
+            servers.pop("dot_bridge")
+        path.write_bytes(json.dumps(doc).encode())
+
+    monkeypatch.setattr(hosts, "find_claude_cli", lambda *_: {"path": "stub"})
+    monkeypatch.setattr(hosts.subprocess, "run", run)
+    for uninstall in [False, True]:
+        hosts.install_claude(
+            ProfileContext("work", tmp_path, "test"),
+            "claude-code",
+            tmp_path,
+            "local",
+            None,
+            uninstall,
+            False,
+            command=str(tmp_path / "dot_bridge.exe"),
+        )
+    assert path.read_bytes() == raw
+
+
+def test_remove_inline_dotted_members(tmp_path):
+    path = tmp_path / "config.toml"
+    original = b"# keep\r\nmcp_servers = { other.x=0xA }"
+    path.write_bytes(original.replace(b"0xA", b"0xA,dot_bridge.command='dot_bridge',dot_bridge.args=['mcp']"))
+    install_mcp.update_codex_config(tmp_path, uninstall=True)
+    assert path.read_bytes() == original
+
+
+def test_reinstall_preserves_extra_json_fields(tmp_path):
+    path = tmp_path / "claude_desktop_config.json"
+    desktop(tmp_path)
+    raw = path.read_bytes().replace(b'"type":', b'"extra": "\\u00ef", "type":')
+    assert b'"extra"' in raw
+    path.write_bytes(raw)
+    desktop(tmp_path)
+    assert path.read_bytes() == raw
+
+
+def test_retire_generated_environment_keeps_comments(tmp_path, monkeypatch):
+    for key in install_mcp._UV_ENV_VARS:
+        monkeypatch.delenv(key, raising=False)
+    path = tmp_path / "config.toml"
+    original = b"[mcp_servers.'dot_bridge'] # entry\r\nenv_vars=['CODEX_HOME'] # obsolete\r\nrequired=false # keep"
+    path.write_bytes(original)
+    install_mcp.update_codex_config(tmp_path, command="dot_bridge", preserve_settings=True)
+    data = path.read_bytes()
+    assert data.startswith(original.split(b"\r\n")[0]) and data.endswith(b" # obsolete\r\nrequired=false # keep")
+    assert "env_vars" not in tomllib.loads(data.decode())["mcp_servers"]["dot_bridge"]
+
+
+def test_updater_relays_rewrite_warning(monkeypatch, capsys, tmp_path):
+    from types import SimpleNamespace
+    from dot_bridge import updater
+    from subprocess import CompletedProcess
+
+    install_mcp._warn_rewrite(["section"], tmp_path / "backup")
+    warning = capsys.readouterr().err
+    result = CompletedProcess([], 0, "{}", "unrelated diagnostic\n" + warning)
+    monkeypatch.setattr(updater.subprocess, "run", lambda *a, **kw: result)
+    updater.clients("python", [], "launcher", SimpleNamespace(force=False, unattended=False), apply=True)
+    assert capsys.readouterr().err == warning

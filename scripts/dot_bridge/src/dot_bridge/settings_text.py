@@ -8,6 +8,8 @@ from difflib import SequenceMatcher
 
 import tomli_w
 
+REWRITE_NOTICE = "Rewriting the format of this TOML"
+
 
 def same(a, b):
     """Equality with distinct booleans, integers and floats, including TOML NaNs."""
@@ -70,6 +72,7 @@ class Toml:
         self.tokens = [m for m in _TOKEN.finditer(text) if not m[0].startswith("#")]
         self.fields = {}
         self.headers = {}
+        self.statements = []
         self.i = 0
         table = ()
         while self.peek():
@@ -83,6 +86,7 @@ class Toml:
                 table = self.key()
                 self.i += 1 + int(array)
                 self.headers[table] = (start, self.i)
+                self.statements.append((table, start, self.i, False))
             else:
                 self.field(table, False)
 
@@ -125,11 +129,68 @@ class Toml:
             while self.peek() and self.peek() not in ("\n", ",", "}"):
                 self.i += 1
         self.fields[key] = start, first, self.i, inline
+        self.statements.append((key, start, self.i, inline))
+
+    def insert_server(self, name, entry, block, nl):
+        # Inline tables are closed to further definitions outside the braces.
+        parent = ("mcp_servers",)
+        if parent in self.fields:
+            _, first, end, _ = self.fields[parent]
+            pos = self.tokens[first].end()
+            member = name + " = { " + ", ".join(f"{k} = {literal(v)}" for k, v in entry.items()) + " }"
+            return self.text[:pos] + member + ("," if end > first + 2 else "") + self.text[pos:]
+        if not self.text or self.text.endswith("\n"):
+            return self.text + block
+        # Don't introduce a separator newline we can't distinguish from the
+        # user's last newline at removal. Insert before the first table instead.
+        if self.headers:
+            first = min(start for start, _ in self.headers.values())
+            pos = self.text.rfind("\n", 0, self.tokens[first].start()) + 1
+            return self.text[:pos] + block + self.text[pos:]
+        return "".join(f"mcp_servers.{name}.{k} = {literal(v)}{nl}" for k, v in entry.items()) + self.text
+
+    def remove(self, key):
+        edits = []
+        covered = 0
+        removed_commas = {}
+        for path, first, end, inline in sorted(self.statements, key=lambda row: row[1]):
+            if path[: len(key)] != key or first < covered:
+                continue
+            covered = end
+            start, stop = self.tokens[first].start(), self.tokens[end - 1].end()
+            if inline:
+                # In a run of dotted members the final member can share
+                # its preceding comma with one we already removed.
+                previous = first - 1
+                if self.tokens[end][0] == ",":
+                    removed_commas[end] = previous
+                else:
+                    while previous in removed_commas:
+                        previous = removed_commas[previous]
+                    if self.tokens[previous][0] == ",":
+                        removed_commas[previous] = None
+            else:
+                # A trailing comment belongs to the user, as do standalone
+                # comments and blank lines between this and the next section.
+                after = self.text.find("\n", stop)
+                after = len(self.text) if after == -1 else after + 1
+                if not self.text[stop:after].strip():
+                    start = self.text.rfind("\n", 0, start) + 1
+                    stop = after
+            tokens = self.tokens[first:end]
+            if any("#" in self.text[a.end() : b.start()] for a, b in zip(tokens, tokens[1:])):
+                edits.extend((*token.span(), "") for token in tokens if token[0] != "\n")
+            else:
+                edits.append((start, stop, ""))
+        edits.extend((*self.tokens[i].span(), "") for i in removed_commas)
+        return splice(self.text, edits)
 
     def update(self, key, old, new, nl):
         edits = []
-        if old.keys() - new.keys():
-            raise ValueError
+        for removed in old.keys() - new.keys():
+            text = self.remove((*key, removed))
+            remaining = {k: v for k, v in old.items() if k != removed}
+            return Toml(text).update(key, remaining, new, nl)
         for name, value in new.items():
             if name not in old or same(old[name], value):
                 continue
@@ -237,7 +298,11 @@ def json_text(raw, expected):
 
     start = skip(0)
     old, end = decoder.raw_decode(text, start)
-    result = text[:start] + edit(start, end, old, expected, "") + text[end:]
+    result = (
+        text[:start] + edit(start, end, old, expected, "") + text[end:]
+        if raw
+        else json.dumps(expected, indent=2) + "\n"
+    )
     if not same(json.loads(result), expected):
         raise ValidationError("Cannot preserve the settings values. Check the JSON before retrying.")
     return ("\ufeff" if raw.startswith(b"\xef\xbb\xbf") else "") + result
