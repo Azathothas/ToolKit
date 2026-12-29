@@ -233,8 +233,8 @@ class Shares:
 
         Returns since when it waits, and the mark of this sign. A client whose gateway ended keeps its rank, if it asks
         the next one before its last sign of life is too old."""
-        now = monotonic()
         with self.transaction() as db:
+            now = monotonic()
             [(before,)] = db.execute(
                 "SELECT min(since) FROM queue WHERE conversation=? AND beat>=? AND beat<=?",
                 (conversation, now - SILENT, now + 1),

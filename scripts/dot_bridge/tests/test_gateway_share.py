@@ -214,3 +214,29 @@ def test_recovered_turn_end_is_written_only_once(tmp_path, monkeypatch):
     with shares.transaction() as db:
         assert db.execute("SELECT run FROM running").fetchall() == []
     shares.close()
+
+
+def test_slow_transaction_publishes_a_fresh_queue_heartbeat(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from unittest.mock import Mock
+
+    from dot_bridge import gateway_share
+
+    shares = gateway_share.Shares(tmp_path)
+    subject = ("account", "member")
+    shares.set(*subject, 1, None)
+    clock = Mock(return_value=100)
+    monkeypatch.setattr(gateway_share, "monotonic", clock)
+    transaction = shares.transaction
+
+    @contextmanager
+    def slow_open():
+        with transaction() as db:
+            clock.return_value = 100 + gateway_share.SILENT + 1
+            yield db
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shares, "transaction", slow_open)
+        shares.wait([subject], "first", 100)
+    with pytest.raises(gateway_share.ShareLimit):
+        shares.admit([subject], "newcomer")
