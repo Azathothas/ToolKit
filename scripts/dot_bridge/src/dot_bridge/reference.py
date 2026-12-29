@@ -212,6 +212,8 @@ Requests without streaming and forced requests do not wait. A started turn that 
 After the wait, a Responses stream ends with `response.failed` and code `dot_worker_limit`.
 Check `reset_at` for a service reset and `retry_after` for the next check.
 Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
+For a standalone listener on loopback, check `limit_wait` in `/healthz`. The access log records the reason
+when the wait starts, when the reason changes and every ten minutes while it lasts.
 The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
 
 Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
@@ -1702,7 +1704,8 @@ A client or Dot account visit counts for three minutes. The time starts at its l
 The same conversation can renew its visit within fifteen minutes. That holds even after the maximum falls to zero.
 A zero account limit also suppresses Dot test turns. Codex places use separate timers.
 
-A full client or Codex share returns HTTP 429 `gateway_share_limit`. It does not wait.
+A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.
+Other requests receive the same 429.
 Check `max`, `until` and `retry_at`. Retry after `Retry-After`. An indefinite closure suggests another check in one minute.
 
 For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
@@ -1728,7 +1731,8 @@ A worker can be idle in the other gateway. A request for it waits three seconds.
 It then continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
 Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
 
-Take a profile that a newer release served last. An older one refuses to start with code `older_release`.
+When this release finds that a newer version last served the profile, it refuses to start with `older_release`.
+Version 0.2.0 does not check which release served the profile last.
 To go back on purpose, add `--allow-older-release` once to `serve` or `dot_bridge gateway start`."""
 
 CLIENTS = """## Images, documents and generated files
@@ -2018,9 +2022,9 @@ Zero, removal or expiry closes new admissions. Existing conversations can contin
 A turn keeps its place while running or waiting for tools and for one minute after completion.
 After failure or detection of gateway loss, the return period is fifteen minutes.
 
-A full cap returns HTTP 429 `gateway_share_limit`, even for streams. Follow `Retry-After` (at most 60 seconds).
-Streams of workers on machines wait for a place in place of that, in the order of their arrival, as long as
-`--limit-wait` allows. They also wait for the first window to open when the windows of all members are full.
+At a full cap, machine worker streams wait in arrival order up to `--limit-wait`. A waiting stream can move to a
+member with room. If all credit windows are full, it can wait for one to open. Other requests receive HTTP 429
+`gateway_share_limit`. Follow `Retry-After` (at most 60 seconds).
 
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
 The pool skips that account until reset, for at least one minute or fifteen minutes without a known reset.
@@ -2041,7 +2045,10 @@ Send the complete portable history, including the call and its result.
 A conversation keeps the context window that it began with. A member that offers the model with a smaller window
 is passed over while another one can serve. If only smaller ones are free, a history that fits goes on there. The
 header `x-dot-bridge-context-window-reduced` then names both sizes, for example `872000-to-272000`, and so does
-`context_window_reduced` in the access log. A longer history waits for its own account, as `--limit-wait` allows.
+`context_window_reduced` in the access log. A longer history waits for a member that can hold it, up to `--limit-wait`.
+
+If no member can hold the whole history, a new worker can start without the oldest entries.
+The response header `x-dot-bridge-history-entries-omitted` gives their count. The access log calls it `history_entries_omitted`.
 
 A move to another account or model requires the whole history, including attachments and tool results.
 For `pool_replay_required`, send portable history without `previous_response_id`.
@@ -2583,6 +2590,9 @@ Create nightly.sh on the PC first. In PowerShell, use
 Run `dot_bridge machine status` to list workers and jobs in this profile. Copy selectors from the WORK column.
 Use `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m` to wait for the first selected item to end.
 
+For a worker waiting for a gateway place, status reports `waiting_since`. A quota refusal can include
+`error_code`, `retry_at` and `suggested_action`.
+
 Give a positive whole number of up to seven digits. Use seconds or add `s`, `m`, `h` or `d`.
 The default timeout is 24 hours. Standard error reports when a machine goes away or returns.
 
@@ -2637,6 +2647,10 @@ For repeatable starts, generate 32 random lowercase hexadecimal digits before su
 without an ID chooses a new one. The machine reserves each ID in `.requests/` before launching work. A replay
 returns `request_used`; inspect `compute job list LEASE --json` for that ID. A receipt survives output pruning
 and can also identify an attempt interrupted before launch.
+
+On `start_unconfirmed`, inspect the job list on the original lease and profile before starting more work.
+Over HTTP MCP, use the suggested `compute_job` list call in the same session. Ask the gateway operator for steps that need local access.
+
 Each run directory contains `job.json` (command, directory, process identities and start time),
 `end.json` (reserved at startup for the exit result), `log-*` (combined output, named by starting byte
 offset), and a reserved `stop.pending` entry. An explicit stop removes that entry. Older jobs use a `stop`
@@ -2684,6 +2698,7 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    Each machine runs two measurements. The fastest candidates run setup and checks until 20 qualify or candidates run out.
    Use `--cpu 9V74` to select processor names containing that text. Use `--tools git,node` to check those programs.
+   Only current measurements count toward the ranking. A temporary error gets one more try.
    Names such as `work-1` and `work-2` can have gaps.
 2. **Stopped with Ctrl-C, or some are missing?** You get the list as it is and two commands.
    `dot_bridge compute up --continue LIST` goes on with the machines that are there, and
@@ -2823,8 +2838,8 @@ Stderr shows verified bytes, total bytes and the payload rate. With several dest
 Narrow terminals show the combined byte count and number finished. After an interruption the copy reconnects by itself and stops after three interruptions without progress.
 If a machine cannot be reached then, the copy tries for two minutes. A new try ends what the one before left running there.
 
-Repeat the same command to resume
-from the private partial file beside the destination. The receiver checks the SHA-256 of each reused piece, reads
+If the receiver dies while creating its staging lock, repeat the same command.
+Copy resumes from the private partial file beside the destination. The receiver checks the SHA-256 of each reused piece, reads
 each written piece back and removes partial state after publication. At the end both machines compare one checksum of the
 whole copy. Exit 0 confirms completion, 75 means a retryable stream cut exhausted
 its retries, and 130 means interruption at the keyboard. Other failures return a nonzero status.
@@ -3181,6 +3196,8 @@ taken out.
 On the lease, the bridge adds `Include dot-bridge-group.conf` at the start of `~/.ssh/config`.
 An existing host name with its own `HostName` or proxy keeps its route.
 Leaving the group removes the managed include and group file while preserving your edits.
+If the lease confirms removal but its local group key remains on the PC, leave reports pending cleanup.
+Check the lease directory on the PC. The lease timer retries.
 
 **Whoever controls one lease of a group controls all of them.** The key opens a shell on each, with sudo in a guest, and
 with it everything that is there. It opens no port forwarding, no way to this PC, no sign-in and no lease outside of the

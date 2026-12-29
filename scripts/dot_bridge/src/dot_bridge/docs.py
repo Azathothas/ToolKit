@@ -419,14 +419,16 @@ def cli_text(spec, owner=None):
                 "Open places across those models with `dot_bridge gateway share set --codex --max 3`. "
                 "Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new admissions. "
                 "Running turns keep their places through tool calls. A place also stays one minute after completion.\n\n"
-                "A full cap returns HTTP 429 `gateway_share_limit` even for streams. "
+                "At a full cap, machine worker streams can queue in arrival order up to `--limit-wait`. "
+                "Other requests receive HTTP 429 `gateway_share_limit`. "
                 "Retry after `Retry-After` (at most 60 seconds). Local refusals before dispatch report `x-dot-bridge-billing: none`."
             )
         if key == "compute save":
             out.append(
                 "After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. "
                 "Restore leaves those hooks inactive.\n\n"
-                "Save also tries to recover unreachable Git objects. "
+                "Save screens unreachable Git objects. It skips unnamed blobs and masks sensitive Git setting values "
+                "unless you pass `--include-credentials`. "
                 "Each store allows 20,000 objects and 16 MiB uncompressed. "
                 "It takes commits, trees and tags before blobs. Each group goes smallest first. "
                 "Check the receipt before retirement. Excess objects alone leave the save complete."
@@ -436,7 +438,8 @@ def cli_text(spec, owner=None):
                 "The single-lease scan allows 30 seconds for searching. It allows 45 seconds for a reply. "
                 "It checks unmarked disks and searches dependency folders for nested repositories. "
                 "A confirmed empty replacement disk needs no scan.\n\n"
-                "A clean scan can miss ignored and private `.git` files. "
+                "The scan counts ignored files in their checkout. It skips rebuildable folders. With `--skip-copy`, it counts declared outputs too. "
+                "A clean scan can miss private `.git` files. "
                 "It can miss unreachable objects too. "
                 "Stop writers and use `--save` for one lease at a time. "
                 "Without `--save`, `--yes` allows 15 seconds for one report. "
@@ -484,6 +487,8 @@ def cli_text(spec, owner=None):
         if key == "update":
             out.append(
                 "Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. "
+                "Setup, update and uninstall edit their own entries. A settings link must point to a regular file owned by you. "
+                "If a TOML section needs reformatting, check the warning for the backup path.\n\n"
                 "The updater also checks saved MCP entries with custom names. It reads the known client files. "
                 "It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. "
                 "Run `dot_bridge doctor` for the reason a saved entry cannot start.\n\n"
@@ -510,6 +515,7 @@ def cli_text(spec, owner=None):
             out.append(
                 "Run `dot_bridge models defaults` to show Codex client overrides. "
                 "Model changes require a catalog match. Inspect the account observation and its age before saving.\n\n"
+                "If the profile needs a login, run the printed sign-in line. On Windows it works in PowerShell, cmd and Git Bash.\n\n"
                 "Set either field with `--model` or `--effort`. "
                 "Use `--reset model`, `--reset effort`, or `--reset` for both. Preview changes with `--dry-run`.\n\n"
                 "Fleet sets its own model and effort at spawn. Sends inherit that selection. "
@@ -589,7 +595,9 @@ def cli_text(spec, owner=None):
                 "Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason."
                 "\n\n"
                 "Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. "
-                "A definite pre-admission refusal can move that choice. It then goes to the next home. A lost admission reply pins retries to the same home."
+                "A definite pre-admission refusal can move that choice. It then goes to the next home. A lost admission reply pins retries to the same home and login. "
+                "On `request_key_conflict` after a login change, restore the original sign-in. "
+                "On `submission_unresolved` for an older key, inspect the original submission in that profile."
                 "\n\n"
                 "Each profile keeps its own "
                 "sign-in, worker history and artifacts. List and wait cover every selected profile. "

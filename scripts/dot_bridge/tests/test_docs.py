@@ -809,3 +809,40 @@ def test_audited_worker_and_pool_paragraph_lengths():
 def test_quiet_window_guide_has_a_clean_paragraph_break():
     paragraph = reference.COMPUTE.split("Before a timed measurement,")[1].split("\n\n")[0]
     assert paragraph == paragraph.rstrip()
+
+
+@pytest.mark.parametrize(
+    ("command", "terms"),
+    [
+        ("serve", ("machine worker", "--limit-wait")),
+        ("compute save", ("unnamed blobs", "--include-credentials", "setting values")),
+        ("compute down", ("counts ignored files", "rebuildable", "With `--skip-copy`")),
+        ("update", ("settings link", "regular file", "owned")),
+        ("mcp", ("submission_unresolved", "original sign-in")),
+        ("models defaults", ("Windows", "sign-in line")),
+    ],
+)
+def test_reviewed_command_guidance(command, terms):
+    from types import SimpleNamespace
+
+    text = docs.cli_text(SimpleNamespace(cli=doc_spec.commands()))
+    section = text.split(f"### {command}\n", 1)[1].split("### ", 1)[0]
+    for term in terms:
+        assert term in section
+
+
+@pytest.mark.parametrize(
+    ("guide", "term"),
+    [
+        (reference.CLIENTS, "x-dot-bridge-history-entries-omitted"),
+        (reference.COMPUTE, "waiting_since"),
+        (reference.COMPUTE, "local group key"),
+        (reference.COMPUTE, "staging lock"),
+        (reference.COMPUTE, "start_unconfirmed"),
+        (reference.GATEWAY_RUN, "0.2.0 does not check"),
+        (reference.COMPUTE, "current measurements"),
+        (reference.GATEWAY_GUIDE, "standalone listener on loopback"),
+    ],
+)
+def test_reviewed_recovery_guidance(guide, term):
+    assert term in guide
