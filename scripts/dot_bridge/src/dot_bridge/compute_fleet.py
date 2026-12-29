@@ -29,7 +29,7 @@ from filelock import FileLock, Timeout
 
 from . import compute_fleet_look as look
 from .compute_errors import Outcome, printable
-from .compute_fleet_mark import unmark
+from .compute_fleet_mark import USED, unmark
 from .compute_unsaved import plural
 from .errors import BridgeError, ValidationError
 from .fileio import atomic_write_text, read_shared, read_shared_bytes
@@ -231,6 +231,23 @@ def given(manager, fleet):
         if member.get("fleet") != fleet.ident and taken.get("list") != fleet.ident:
             delivered.append(name)
     return delivered
+
+
+def claimed(manager, fleet):
+    """{name: handle} of the machines of this list that somebody uses by name.
+
+    Such a machine is no delivery: `given` leaves it out, and a good spare one still fills the order. But the user has
+    it, and its name is not free. So where the list has nothing better to give, it counts as given out. Otherwise a
+    list without spare machines could never end."""
+    from .compute_session import alias_of
+
+    found = {}
+    for handle, row in manager.records().items():
+        member = row.get("compute") if isinstance(row.get("compute"), dict) else {}
+        was = member.get("fleet_was") or {}
+        if row.get("state") == "running" and was.get("list") == fleet.ident and was.get("why") == USED:
+            found[alias_of(member) or handle] = handle
+    return found
 
 
 # --- before the start -------------------------------------------------------------------------------------------------
@@ -480,7 +497,8 @@ class Call:
 
         data, there = self.fleet.data, mine(self.manager, self.fleet.ident)
         missing = max(0, math.ceil(wanted * data["total"] / data["count"]) - len(there))
-        fresh = [name for name in data["names"] if name not in there and name not in data["giving"]]
+        held = {*there, *data["giving"], *claimed(self.manager, self.fleet)}
+        fresh = [name for name in data["names"] if name not in held]
         todo = dict.fromkeys(fresh[:missing])
         for name, (handle, row) in there.items():
             if row.get("state") == "running" and not was_admitted(row):
@@ -652,13 +670,17 @@ class Call:
         def missing():
             return data["count"] - len(given(self.manager, self.fleet))
 
+        def filled():
+            return missing() <= len(claimed(self.manager, self.fleet))
+
         self.join()  # A previous process may have stopped just after handover.
         if missing() > 0:
-            self.start_all(missing())
+            if not filled():
+                self.start_all(missing() - len(claimed(self.manager, self.fleet)))
             order = self.candidates()
             while order and (wanted := missing()) > 0:  # One can end between its check and the moment it is given out.
                 self.give(self.choose(order, wanted))
-        enough = missing() <= 0
+        enough = filled()
         # A machine that failed its check can be good in a minute, so it stays while some are missing. One with another
         # processor never fits.
         self.end(list(mine(self.manager, self.fleet.ident)) if enough else self.no_use)
@@ -682,6 +704,16 @@ class Call:
             return "ending"
         return "ready, not given out" if was_admitted(row) else "starting"
 
+    def not_done(self, name, handle, used):
+        """What the list would still have done with a machine before it gave it out."""
+        setup = self.fleet.data["setup"]
+        if name not in used or not setup or self.fleet.data["setup_done"].get(handle) == 0:
+            return ""
+        from .compute_admission import prefix
+
+        argv = [*prefix(self.manager), "up", "--resume", name, "--setup", setup]
+        return f". Its setup is not confirmed. To run it or see its end, run {command_text(argv)}"
+
     def report(self):
         """The list, from the records of the leases."""
         from .compute_admission import prefix
@@ -695,12 +727,14 @@ class Call:
             was = (row.get("compute") or {}).get("fleet_was") if isinstance(row.get("compute"), dict) else None
             if isinstance(was, dict) and was.get("list") == self.fleet.ident:
                 kept[alias_of(row["compute"]) or handle] = handle, was.get("why")
+        used = claimed(self.manager, self.fleet)
+        short = max(0, data["count"] - len(out))
         machines = []
         for name in data["names"]:
             handle = data["giving"].get(name) if name in out else (rows.get(name) or kept.get(name) or (None,))[0]
             row = records.get(handle)
             if name in kept and name not in rows and name not in out:
-                self.why.setdefault(name, f"it is kept: {kept[name][1]}")
+                self.why.setdefault(name, f"it is kept: {kept[name][1]}{self.not_done(name, handle, used)}")
             one = {"name": name, "handle": handle, "state": self.state_of(name, row, out)}
             if row and (speed := row["compute"].get("speed")):
                 self.speeds.setdefault(name, speed)
@@ -724,12 +758,13 @@ class Call:
             "given_out": out,
             "not_given_out": sorted(rows),
             "kept": sorted(name for name in kept if name not in out),
+            "used_by_name": sorted(used),
             "seconds": round(time.monotonic() - self.began),
             "ttl": data["options"]["ttl"],
             "machines": machines,
         }
         up = [*prefix(self.manager), "up"]
-        if rows or len(out) < data["count"] or data.get("joining"):
+        if rows or short > len(used) or data.get("joining"):
             report["continue_argv"] = [*up, "--continue", self.fleet.ident]
         if rows:
             report["cancel_argv"] = [*up, "--cancel", self.fleet.ident]
@@ -778,6 +813,12 @@ def table(report):
     lines = [*look.aligned(rows), *measured, *same_words(notes)]
     was = "was" if report["wanted"] == 1 else "were"
     lines.append(f"{len(out)} of {count_text(report['wanted'])} {was} given out, after {minutes:.1f} min.")
+    if (used := report["used_by_name"]) and len(out) < report["wanted"]:
+        what = "counts" if len(used) == 1 else "count"
+        lines.append(
+            f"{', '.join(used)} {what} as given out, because somebody used {'it' if len(used) == 1 else 'them'} by "
+            "name. The --keep and --group of this list do not apply there."
+        )
     if ends := sorted((one["expires_at"], one["lifetime"]) for one in machines if "expires_at" in one):
         # A user takes --ttl for the end. It is how long the timer renews, and the first grant is often longer.
         lines.append(
