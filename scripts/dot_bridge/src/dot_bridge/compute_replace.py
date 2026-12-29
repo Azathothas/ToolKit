@@ -253,6 +253,31 @@ def copy_left(manager, item, source, candidates):
     return {"copy_left": left.command(manager, old, new, found["archive"], found["home"])}
 
 
+def without_the_new_one(manager, item):
+    """The new machine ended before the previous one was let go. That one is an ordinary lease again."""
+    from .compute_draft import SCHEMA
+    from .compute_fleet_look import change
+
+    names = {compute_session.alias_of(row.get("compute")) for row in manager.records().values()}
+
+    def free(member):
+        if item["id"] not in (member.get("replacement_retire"), (member.get("replacement_old") or {}).get("id")):
+            raise BridgeError("The source has another handover record. Inspect it with compute list.", code="conflict")
+        for key in ("replacement_access", "replacement_retire", "replacement_door", "saved_source"):
+            member.pop(key, None)
+        member["schema"] = SCHEMA
+        if item.get("end_old") and item.get("alias") and item["alias"] not in names:
+            member["alias"] = item["alias"]
+
+    name = compute_session.alias_of(change(manager, item["handle"], free)["compute"]) or item["handle"]
+    compute_session.write_ssh_names(manager.home, manager.records)
+    detail = (
+        f"The new machine ended before the handover was complete. The previous one is an ordinary lease again, as {name}, "
+        f"with all its files. It is in no group now. dot_bridge compute down {name} ends it."
+    )
+    item.update(outcome="conflict", detail=detail, stage="complete")
+
+
 def machine(item, rows, manager=None):
     source = rows.get(item["handle"], {}).get("compute", {})
     candidates = []
@@ -563,6 +588,13 @@ def command(
                 ):
                     raise ValidationError("The saved trial differs. Resume the original replacement.")
                 try:
+                    if (
+                        stage_after_handover(item)
+                        and manager.record(work.candidate(item)) is None
+                        and manager.record(item["handle"]) is not None
+                    ):
+                        without_the_new_one(manager, item)
+                        plan.save(data)
                     proceed(manager, plan, data, item, say)
                 except KeyboardInterrupt:
                     rows = manager.records()

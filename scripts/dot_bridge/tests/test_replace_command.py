@@ -362,3 +362,30 @@ def test_a_machine_that_does_not_answer_is_kept_and_the_person_told(tmp_path, mo
             assert part in found["detail"]
         assert "repeat with --yes" not in found["detail"]
     assert member["alias"] == "dev" and row["state"] == "running"
+
+
+@pytest.mark.parametrize("end_old", [True, False])
+def test_the_previous_machine_can_end_when_the_new_one_is_gone(tmp_path, monkeypatch, end_old):
+    """Seen live: down sent the person to replace, and replace missed the new machine. Nobody could end the old one."""
+    from dot_bridge import compute_draft, compute_fleet_look, compute_replace as r
+
+    member = dict(alias="slot" if end_old else "dev-old", generation="old", replacement_retire="op")
+    member.update(schema=compute_draft.REPLACEMENT_SOURCE, replacement_access="dev", replacement_door={"pair": 1})
+    if not end_old:
+        member["replacement_old"] = {"id": "op", "handle": "old"}
+    rows = {"old": dict(state="running", compute=member)}
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "l.json", records=lambda: rows, record=rows.get)
+    monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(member) or rows[h])
+    monkeypatch.setattr(r.compute_session, "write_ssh_names", lambda *a: None)
+    monkeypatch.setattr(r, "snapshot", lambda m, target, v: [dict(handle="old", alias=target, generation="old")])
+    plan = r.Plan(tmp_path)
+    data = plan.open("dev", lambda: [dict(handle="old", alias="dev", target="dev", end_old=end_old)])
+    data["sources"][0].update(id="op", stage="retire" if end_old else "doors", winner="slot")
+    data["sources"][0]["candidates"] = {"slot": {"handle": "new", "disk": "d"}}
+    plan.save(data)
+    report, code = r.command(manager, "dev", yes=True, end_old=end_old)
+    name = "dev" if end_old else "dev-old"
+    assert code == 1 and f"compute down {name} ends it" in report["machines"][0]["detail"]
+    assert member["alias"] == name and member["schema"] == compute_draft.SCHEMA
+    assert not {"replacement_access", "replacement_retire", "replacement_door"} & member.keys()
+    assert r.Plan(tmp_path).open("another", lambda: [])["sources"] == []
