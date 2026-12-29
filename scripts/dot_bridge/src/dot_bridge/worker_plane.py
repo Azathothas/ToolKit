@@ -1498,16 +1498,10 @@ class WorkerSession:
                     row["tool_timeout_turn"] = turn_id
                     registry.save(rows)
                 return True
-        except (BridgeError, Timeout):
-            _log.warning("Could not verify tool ownership in the worker registry, so no timeout was sent yet.")
+        except (BridgeError, OSError) as exc:
+            # The disk may become writable and a successor may take the worker while our RPC is in flight.
+            _log.warning("Tool timeout claim unavailable (%s). Retrying before sending it.", type(exc).__name__)
             return None
-        except OSError as exc:
-            # A full disk or a home without write access. No other gateway can take the worker there either.
-            _log.warning("Tool timeout not recorded in the worker registry: %s", type(exc).__name__)
-            try:
-                return ours(registry.load(repair=False).get(self.key_hash))
-            except (BridgeError, OSError):
-                return None
 
     def tool_timeout_started(self, turn_id: str) -> bool:
         row = self.pool._row(self.key_hash) or {}

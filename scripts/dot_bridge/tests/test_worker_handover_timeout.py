@@ -57,12 +57,18 @@ def test_tool_timeout_requires_ownership(fakes, monkeypatch, owner):
         assert not asb.responses and not asb.interrupts
         registry.lock.timeout = 10
         deadline += 6
+    if owner in ("disk full", "no access"):
+        driver._check_tool_deadlines(deadline)
+        assert handle.status == "awaiting_tools"
+        assert not asb.responses and not asb.interrupts
+        monkeypatch.undo()
+        deadline += 6
     driver._check_tool_deadlines(deadline)
     monkeypatch.undo()
 
     if "moved" not in owner:
         assert len(asb.responses) == len(asb.interrupts) == 1
-        assert session.tool_timeout_started(driver.turn_id) == (owner in ("here", "locked"))
+        assert session.tool_timeout_started(driver.turn_id) == (owner != "no record")
     else:
         assert not asb.responses and not asb.interrupts
         assert handle.status == "failed"

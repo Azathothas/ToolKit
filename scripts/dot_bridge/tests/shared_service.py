@@ -6,6 +6,7 @@ turns, the open tool calls and the readers outlive a gateway, as at the real ser
 
 from __future__ import annotations
 
+import errno
 import os
 import pickle
 import queue
@@ -210,6 +211,18 @@ def install(root: Path, port: int):
     save = affinity.Conversation
     around(save, "save", "before the turn is written", "after the turn is written", has_turn)
     around(save, "save", "before the new owner is written", "after the new owner is written", new_owner)
+
+    fail_claim = root / "full-on-claim"
+    if fail_claim.exists():
+        save_registry = worker_plane.WorkerRegistry.save
+
+        def save_with_full_disk(self, rows, **kwargs):
+            if fail_claim.exists() and any(row.get("tool_timeout_turn") for row in rows.values()):
+                fail_claim.rename(root / "claim-write-failed")
+                raise OSError(errno.ENOSPC, "synthetic disk full")
+            return save_registry(self, rows, **kwargs)
+
+        worker_plane.WorkerRegistry.save = save_with_full_disk
 
     hand_over = provider_bridge.WorkerBridge.hand_over
     provider_bridge.WorkerBridge.hand_over = lambda self: None if (root / "keep").exists() else hand_over(self)

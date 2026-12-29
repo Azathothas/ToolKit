@@ -262,11 +262,15 @@ def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_proce
 
 
 @pytest.mark.parametrize("codex", [False, True], ids=["pool", "codex credits"])
-@pytest.mark.parametrize("drain", [2, None], ids=["short drain", "default drain"])
-def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, drain, codex):
+@pytest.mark.parametrize(
+    ("drain", "full"), [(2, False), (None, False), (None, True)], ids=["short drain", "default drain", "disk full"]
+)
+def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, drain, codex, full):
     deadlines = tmp_path / "expire-tools"
     deadlines.mkdir()
-    gateways = two(deadline=900, codex=codex)
+    if full:
+        (tmp_path / "full-on-claim").touch()
+    gateways = two(deadline=DEADLINE if full else 900, codex=codex)
     sent, release, finished = (threading.Event() for _ in range(3))
     respond = gateways.remote.asb.respond_server_request
 
@@ -291,8 +295,11 @@ def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, drain, codex):
             one.body["model"] = "gpt-6.3-astra"
         assert one.take(one.send(30))
         [turn] = gateways.service.running()
-        (deadlines / turn["row"]["id"]).touch()
+        if not full:
+            (deadlines / turn["row"]["id"]).touch()
         assert sent.wait(30)
+        if full:
+            assert (tmp_path / "claim-write-failed").exists()
         # Hold a connection that the old process accepted. The short drain cuts it before the client returns.
         with httpx.Client() as connection:
             assert connection.get(gateways.base + "/healthz").status_code == 200
