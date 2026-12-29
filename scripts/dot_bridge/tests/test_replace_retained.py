@@ -300,7 +300,7 @@ def test_the_result_names_what_only_the_previous_machine_has(monkeypatch, tmp_pa
     rows, item = records(), receipt()
     item.update(files={"work": "a" * 64}, end_old=end_old, alias="dev", names=[])
     new = end.work.candidate(item)
-    podnet = "/home/agent/.local/state/dot-bridge-group/podnet"
+    podnet = "/home/user/.local/state/dot-bridge-group/podnet"
     seen = dict(jobs=[], containers=[], volumes=[], files=[[podnet, 55]], large_files=1, missed=[])
     monkeypatch.setattr(
         end.compute_fleet_end, "holdings", lambda *a: (dict(seen, files=[], large_files=0) if end_old else seen, None)
@@ -310,17 +310,17 @@ def test_the_result_names_what_only_the_previous_machine_has(monkeypatch, tmp_pa
     monkeypatch.setattr(end, "identity", lambda *a, **kw: {})
     for step in ("workspace_idle", "verify"):
         monkeypatch.setattr(end.work, step, lambda *a: None)
-    mine = [f"/home/agent/notes{n}/a.txt" for n in range(20)]
+    mine = [f"/home/user/notes{n}/a.txt" for n in range(20)]
 
     def ask(manager, handle, verb, *args):
         if verb == "list":
             files = {name: "1" for name in [*mine, "/etc/from-setup.conf"]}
-            return dict(files=files, more=3, complete=True, home="/home/agent")
+            return dict(files=files, more=3, complete=True, home="/home/user")
         if verb == "digests":
             assert handle == new
             return {"/etc/from-setup.conf": "1", mine[0]: "2"}
         assert verb == "archive" and handle == item["handle"] and not end_old
-        return "/home/agent/.cache/left.tar"
+        return "/home/user/.cache/left.tar"
 
     monkeypatch.setattr(left, "ask", ask)
     manager = SimpleNamespace(home=tmp_path, record=rows.get)
@@ -335,7 +335,7 @@ def test_the_result_names_what_only_the_previous_machine_has(monkeypatch, tmp_pa
         return
     assert "all but the last 3 of them" in text[-2]
     assert "dev-old" in text[0] and "2033-05-18" in text[0] and "~/notes0/a.txt" in text[1]
-    assert report["copy_left"].endswith("dev.dbr:/home/agent/left-on-dev-old.tar") and report["copy_left"] in text[-1]
+    assert report["copy_left"].endswith("dev.dbr:/home/user/left-on-dev-old.tar") and report["copy_left"] in text[-1]
 
 
 def test_an_immediate_end_says_first_what_is_lost(monkeypatch, tmp_path):
@@ -343,7 +343,7 @@ def test_an_immediate_end_says_first_what_is_lost(monkeypatch, tmp_path):
 
     said = []
     monkeypatch.setattr(swap.end, "retire", lambda *a: said.append("ended"))
-    found = dict(paths=["~/notes.txt"], count=1, complete=True, home="/home/agent")
+    found = dict(paths=["~/notes.txt"], count=1, complete=True, home="/home/user")
     item = dict(handle="old", alias="dev", stage="retire", end_old=True, left_behind=found)
     swap.proceed(None, SimpleNamespace(advance=lambda d, i: i.update(stage="complete")), {}, item, said.append)
     assert said.index("  ~/notes.txt") < said.index("ended") and any("ends now" in text for text in said)
@@ -356,7 +356,7 @@ def test_the_preview_names_the_files_or_says_that_nobody_knows(monkeypatch, tmp_
     def look(*a):
         if not answers:
             raise TimeoutError
-        return dict(paths=["/home/agent/notes.txt"], more=0, complete=True, home="/home/agent")
+        return dict(paths=["/home/user/notes.txt"], more=0, complete=True, home="/home/user")
 
     monkeypatch.setattr(left, "look", look)
     row = dict(state="running", compute=dict(alias="dev", grant=2_000_000_000))
@@ -374,7 +374,7 @@ def test_the_programs_of_the_group_do_not_stop_an_immediate_end(monkeypatch):
     """Seen live: each grouped lease has 55 MB of the bridge's own there, so --end-old refused every one."""
     row = {"compute": {"generation": "old"}}
     seen = dict(jobs=[], containers=[], volumes=[], large_files=2, missed=[])
-    own = "/home/agent/.local/state/dot-bridge-group/podnet"
+    own = "/home/user/.local/state/dot-bridge-group/podnet"
     monkeypatch.setattr(
         end.compute_fleet_end, "holdings", lambda *a: (dict(seen, files=[[own, 55], ["/workspace/work", 9]]), None)
     )
@@ -382,7 +382,7 @@ def test_the_programs_of_the_group_do_not_stop_an_immediate_end(monkeypatch):
     monkeypatch.setattr(
         end.compute_fleet_end,
         "holdings",
-        lambda *a: (dict(seen, files=[[own, 55], ["/home/agent/model.bin", 9]]), None),
+        lambda *a: (dict(seen, files=[[own, 55], ["/home/user/model.bin", 9]]), None),
     )
     with pytest.raises(BridgeError):
         end.holdings(None, row, {"work": "a"})
@@ -394,7 +394,7 @@ def test_a_stopped_container_is_named_before_and_after(monkeypatch, tmp_path, en
     from dot_bridge import compute_replace as swap, compute_replace_left as left
 
     rows, item = records(), receipt()
-    seen = dict(files={}, more=0, complete=True, home="/home/agent", stopped=["box (alpine:3)"])
+    seen = dict(files={}, more=0, complete=True, home="/home/user", stopped=["box (alpine:3)"])
     monkeypatch.setattr(left, "ask", lambda *a: seen)
     row = dict(state="running", compute=dict(alias="dev", grant=2_000_000_000))
     manager = SimpleNamespace(home=tmp_path, record=lambda h: row, records=lambda: {"old": row})

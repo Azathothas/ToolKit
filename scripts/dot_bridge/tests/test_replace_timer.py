@@ -9,7 +9,7 @@ from test_compute_lifecycle import spec
 from test_replace_handover import records, receipt
 from dot_bridge import compute_lifecycle as life, compute_replace_end as end, compute_replace_left, runtime_env
 
-OUTSIDE = dict(paths=[], more=0, complete=True, home="/home/agent")
+OUTSIDE = dict(paths=[], more=0, complete=True, home="/home/user")
 
 
 @pytest.fixture
@@ -439,7 +439,7 @@ def test_previous_machine_does_not_suggest_another_batch(previous, monkeypatch):
 @pytest.mark.parametrize(
     "outside,said",
     [
-        (dict(paths=["/home/agent/notes.txt", "/etc/app.conf"]), "~/notes.txt, /etc/app.conf"),
+        (dict(paths=["/home/user/notes.txt", "/etc/app.conf"]), "~/notes.txt, /etc/app.conf"),
         (dict(stopped=["box (alpine:3)"]), "stopped container box (alpine:3)"),
         (dict(complete=False), "incomplete inspection"),
         ({}, None),
