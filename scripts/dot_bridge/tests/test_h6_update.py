@@ -452,3 +452,30 @@ def test_same_number_gateway_is_kept_only_for_the_target_build(tmp_path, monkeyp
     result = updater.maintenance(tmp_path, tmp_path / "dot_bridge", row, tag, python=candidate)
     assert bool(result.get("restart_pending")) != same_build
     assert calls == ([] if same_build else [(tmp_path, "stop", 5, "active")])
+
+
+@pytest.mark.parametrize("restored_build", [False, True])
+def test_recovery_recognizes_a_restarted_gateway_of_the_previous_build(tmp_path, monkeypatch, restored_build):
+    import sys
+
+    from dot_bridge import gateway
+
+    versions = tmp_path / VERSIONS
+    versions.mkdir()
+    home = tmp_path / "profile"
+    home.mkdir()
+    journal = versions / "previous"
+    journal.write_text(
+        json.dumps({"selection": None, "stops": {str(home): "old-instance"}, "version": updater.__version__})
+    )
+    version = gateway._code_version() if restored_build else updater.__version__ + "+" + "1" * 64
+    monkeypatch.setattr(updater, "python_for", lambda root: Path(sys.executable))
+    monkeypatch.setattr(updater, "public_launcher", lambda root: tmp_path / "dot_bridge")
+    monkeypatch.setattr(
+        updater,
+        "gateway_info",
+        lambda *_: dict(running=True, owned=True, healthy=True, instance="new-instance", running_version=version),
+    )
+    pending = updater.recover(versions)
+    assert bool(pending) != restored_build
+    assert journal.exists() != restored_build

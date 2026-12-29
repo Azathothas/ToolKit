@@ -373,15 +373,17 @@ def recover(versions):
             prefix = [launcher, "--codex-home", home, "gateway"]
             try:
                 status = gateway_info(home, launcher)
+                python = python_for(versions / tag / "tools/dot-bridge" if tag else root)
                 if not status["running"]:
-                    python = python_for(versions / tag / "tools/dot-bridge" if tag else root)
                     if not home.is_dir() or busy_workers(home) or not guarded_start_available(python):
                         raise ValueError("Review the profile before restarting its gateway.")
                     start_checked(python, home)
                     status = gateway_info(home, launcher)
                 if not status.get("owned") or not status.get("healthy"):
                     raise ValueError("Gateway ownership or health could not be verified.")
-                if status.get("instance") != instance and status.get("running_version") != record.get("version"):
+                if status.get("instance") != instance and not gateway_matches(
+                    status.get("running_version"), record.get("version"), python
+                ):
                     raise ValueError("A different gateway is running.")
             except (BridgeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 pending[name] = dict(
