@@ -60,7 +60,7 @@ def look(manager, old, new=None):
 
 
 def pack(manager, item, found):
-    """One archive on the previous machine, so that one command brings everything over and overwrites nothing."""
+    """One archive on the previous machine, for transfer with one copy command."""
     path = None
     for n, part in enumerate(chunks(found["paths"])):
         path = ask(manager, item["handle"], "archive", item["id"], json.dumps(part), "first" if n == 0 else "more")

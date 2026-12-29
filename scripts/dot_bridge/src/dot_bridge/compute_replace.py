@@ -722,7 +722,9 @@ def left_text(m):
         lines.append("  " + m["save_left"])
     if m.get("copy_left"):
         what = f"all but the last {found['more']} of them" if found.get("more") else "them"
-        lines.append(f"One command brings {what} to the new machine as an archive. It overwrites nothing:")
+        lines.append(
+            f"One command brings {what} to the new machine as an archive. It overwrites an existing destination file. Choose an unused path."
+        )
         lines.append("  " + m["copy_left"])
     return lines
 
