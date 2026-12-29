@@ -114,6 +114,22 @@ def test_the_installer_goes_on_after_a_direct_uv_installation(user):
 
 
 @windows
+@pytest.mark.parametrize("user", ["user"], indirect=True)
+def test_the_installer_goes_on_after_a_direct_uv_removal(user):
+    """uv knows only the first installation. It removed the public commands of the generation after it."""
+    home, run = user
+    run("uv", "tool", "install", "--python", sys.executable, ROOT)
+    run(*installer("-Source", ROOT), expected=(0, 10))
+    run("uv", "tool", "uninstall", "dot-bridge")
+    bridge = home / "bin/dot_bridge.exe"
+    assert not bridge.exists() and (home / "tools/.dot-bridge-active").is_file()
+    assert "Initial install planned" in run(*installer("-Source", ROOT, "-DryRun"))
+    for _ in range(2):  # The second run retires the generation that uv left behind.
+        run(*installer("-Source", ROOT), expected=(0, 10))
+        assert json.loads(run(bridge, "version", "--json"))["launcher"] == str(bridge)
+
+
+@windows
 def test_update_installs_into_a_folder_outside_the_code_page(tmp_path):
     folder = tmp_path / NAMES[1] / "dot-bridge-v9.9.9"
     folder.parent.mkdir()

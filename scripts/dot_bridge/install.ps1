@@ -1171,7 +1171,11 @@ if (Test-BridgeRollback) {
 }
 $replaced = $false
 $flags = @()
-if (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-receipt.toml')) {
+# After an update uv still knows the first installation alone. Its uninstall removes the public commands and leaves the
+# generation that they started. Nothing can verify that one again, so uv installs anew and the next update retires it.
+$commands = 'dot_bridge.exe', 'dot-bridge.exe', 'cg_profile.exe' | Where-Object { Test-Path -LiteralPath (Join-Path $bin $_) }
+$abandoned = !$Uninstall -and !$commands -and (Test-Path -LiteralPath (Join-Path $toolDir '.dot-bridge-active'))
+if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-receipt.toml'))) {
     if ($Uninstall) {
         Assert-BridgeTool
         & $bridge post-install --uninstall --dry-run
