@@ -236,3 +236,15 @@ def test_login_without_exit_code_reports_unknown_outcome(manager, monkeypatch, c
         run()
     assert error.value.code == "exit_code_missing"
     assert access.audit.tail(1)[0]["error_code"] == "exit_code_missing"
+
+
+def test_login_rejects_another_line_after_maximum_token(manager, monkeypatch, capsys):
+    import io
+    import sys
+    from dot_bridge.errors import ValidationError
+
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"a" * 65535 + b"\r\nmore")))
+    access, run = call(manager, monkeypatch, capsys, "configure", "registry", "--username", "build", "--password-stdin")
+    with pytest.raises(ValidationError):
+        run()
+    access.service.execute.assert_not_called()

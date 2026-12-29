@@ -74,7 +74,8 @@ def login(access, args):
         raise ValidationError("Supply the registry username.")
     try:
         if args.password_stdin:
-            password = sys.stdin.buffer.read(65537).decode("utf-8").removesuffix("\n").removesuffix("\r")
+            # Allow a maximum-length token and CRLF, then look one byte further for trailing input.
+            password = sys.stdin.buffer.read(65538).decode("utf-8").removesuffix("\n").removesuffix("\r")
         else:
             with warnings.catch_warnings():
                 warnings.simplefilter("error", getpass.GetPassWarning)
