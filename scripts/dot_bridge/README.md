@@ -7869,9 +7869,9 @@ stay on its disk until the lease ends. To set up each new machine the same way, 
 dot_bridge compute up dev --setup ./setup-tools.sh
 ```
 
-The bridge sends the script when the machine is ready, runs it there as the job `setup`, shows its output and waits for
-its end. If the script fails, the command exits with 1 and the machine stays: `dot_bridge compute job log dev setup` shows
-why. A script with `#!` in its first line runs with that program, any other one with `sh`.
+When the lease is ready, the bridge runs the script as the job `setup` using its `#!` interpreter or `sh`, shows its output and waits for its exit code (on failure, the command exits with 1 and keeps the lease).
+Repeat `dot_bridge compute up --resume LEASE --setup FILE` or `dot_bridge compute up --continue LIST` to recover the same run, or start a fresh one after a confirmed failure.
+If the result is unknown, inspect the lease before changing the script contents for an intentional new run.
 
 **HTTPS in containers of a guest.** The network around a guest ends HTTPS and makes certificates of its own. The guest
 trusts them, and a container in it does not: `pip`, `npm` or `curl` there say `self-signed certificate in certificate
