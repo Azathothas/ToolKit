@@ -37,3 +37,16 @@ os._exit(73)
     saved = p.open("old", lambda: pytest.fail("selected again"))["sources"][0]
     assert saved["stage"] == STAGES[index + 1]
     assert saved["names"] == item["names"]
+
+
+@pytest.mark.parametrize("contents", ["{}", '{"schema":"future","sources":[],"target":"work"}', "broken"])
+def test_unreadable_receipt_never_authorizes_a_fresh_batch(tmp_path, contents):
+    from dot_bridge.compute_replace_plan import Plan
+    from dot_bridge.errors import BridgeError
+
+    p = Plan(tmp_path)
+    p.path.write_text(contents)
+    with pytest.raises(BridgeError) as exc:
+        p.open("work", lambda: pytest.fail("selected again"))
+    assert exc.value.code == "invalid_registry"
+    assert p.path.read_text() == contents

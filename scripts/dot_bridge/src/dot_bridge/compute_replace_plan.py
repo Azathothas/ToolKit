@@ -35,8 +35,31 @@ class Plan:
     def open(self, target, select, *, scope=None, completed=None):
         try:
             current = json.loads(read_shared(self.path))
+            if (
+                not isinstance(current, dict)
+                or current.get("schema") != "compute-replace/1"
+                or not isinstance(current.get("target"), str)
+                or not isinstance(current.get("sources"), list)
+                or not all(
+                    isinstance(s, dict)
+                    and s.get("stage") in STAGES
+                    and s.get("handle")
+                    and s.get("id")
+                    and isinstance(s.get("candidates"), dict)
+                    and len(s.get("names", ())) == 4
+                    for s in current["sources"]
+                )
+                or current.get("finished")
+                and any(s["stage"] != "complete" for s in current["sources"])
+            ):
+                raise ValueError("invalid replacement receipt")
         except FileNotFoundError:
             current = None
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise BridgeError(
+                "The replacement receipt cannot be read. Preserve it and inspect the existing leases with dot_bridge compute list.",
+                code="invalid_registry",
+            ) from exc
         if current and not current.get("finished"):
             if scope is not None and current.get("scope") != scope:
                 raise BridgeError(
