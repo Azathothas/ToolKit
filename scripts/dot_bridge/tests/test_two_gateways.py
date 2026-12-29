@@ -377,14 +377,28 @@ def test_open_calls_leave_a_closed_account_when_another_opens(two, way, late):
     assert len({r["conv"] for r in rows if r.get("event") == "limit_wait"}) == 10
 
 
+class RestartClient(Client):
+    def post(self, *args, **kwargs):
+        response = super().post(*args, **kwargs)
+        if response is None:
+            status, event, _ = self.failures[-1]
+            if status:
+                assert (status, event) == (200, "response.failed"), self.failures
+                assert self.last["response"]["error"]["code"] == "stream_lost", self.last
+        return response
+
+
 @pytest.mark.parametrize("opens", ["first account", "other account"])
 @pytest.mark.parametrize("way", ["graceful", "graceful, short drain", "stop and start"])
 @pytest.mark.parametrize("late", [False, True], ids=["in time", "after the tool deadline"])
-def test_waiting_conversations_survive_a_restart(two, way, opens, late):
+def test_waiting_conversations_survive_a_restart(two, tmp_path, way, opens, late):
     """The account of all conversations is at its limit, and the other one is closed until later."""
-    gateways = two(deadline=3 if late else 900)
+    deadlines = tmp_path / "expire-tools"
+    if late:
+        deadlines.mkdir()
+    gateways = two(deadline=900)
     gateways.shares.set("account", "b", 0, None)
-    clients, answers, failed = [client(gateways, n).say() for n in range(1, 7)], {}, []
+    clients, answers, failed = [RestartClient(gateways, n).say() for n in range(1, 7)], {}, []
     for one in clients:
         one.patience = 200
         assert one.take(one.send(30))
@@ -396,6 +410,17 @@ def test_waiting_conversations_survive_a_restart(two, way, opens, late):
         return {turn["thread"] for name in "ab" for turn in gateways.turns(name)}
 
     first = workers()
+    running = gateways.service.running()
+    assert {t["task"] for t in running} == {f"task-{n}-1" for n in (1, 2, 3)}
+    pending = {t["row"]["id"]: t["open"] for t in running}
+    if late:
+        # Only the three outstanding results are late. Setup and subsequent turns keep their full deadline.
+        for turn_id in pending:
+            (deadlines / turn_id).touch()
+        # The turn completion can update quota evidence. Record the fixture limit after that write.
+        until(lambda: all((deadlines / f"{turn_id}.ended").exists() for turn_id in pending), 30)
+        assert not gateways.service.running()
+        assert {rid for rid, _, ok in gateways.service.offered if not ok} == set(pending.values())
     gateways.limit("a")
     gateways.shares.set("account", "b", 0, time.time() + 500)
 
@@ -408,7 +433,11 @@ def test_waiting_conversations_survive_a_restart(two, way, opens, late):
     for one in clients:
         threading.Thread(target=work, args=(one,), daemon=True).start()
     log = gateways.root / "home/.dot_bridge/gateway-access.jsonl"
-    time.sleep(4)
+
+    def all_waiting():
+        return httpx.get(gateways.base + "/healthz").json().get("limit_wait", {}).get("waiting") == len(clients)
+
+    until(lambda: failed or all_waiting(), 60)
     assert not answers and not failed, log.read_text()[-3000:]
     if way == "stop and start":
         gateways.stop()
@@ -419,10 +448,9 @@ def test_waiting_conversations_survive_a_restart(two, way, opens, late):
             old.wait(60)
         else:
             assert old.is_running()
-    time.sleep(3)
+    if way != "graceful":
+        until(lambda: failed or all_waiting(), 60)
     assert not answers and not failed
-    if late:  # The gateway has ended the turns of the open calls, and the results still wait for an account.
-        until(lambda: not gateways.service.running(), 15)
     if opens == "first account":
         gateways.reopen("a")
     else:
@@ -438,8 +466,10 @@ def test_waiting_conversations_survive_a_restart(two, way, opens, late):
     # A result after the deadline finds its turn ended, and goes on with a new worker from the history.
     assert made == ((3 if late else 0) if opens == "first account" else 6), made
     for number in (1, 2, 3):
-        texts = [m["text"] for m in gateways.remote.asb.added if f"result of task-{number}-1 step 0" in m["text"]]
-        assert len(texts) == (1 if late or opens == "other account" else 0)
+        result = f"result of task-{number}-1 step 0"
+        history = sum(m["text"].count(result) for m in gateways.remote.asb.added)
+        direct = sum(text.count(result) for _, text in gateways.service.taken)
+        assert (direct, history) == ((0, 1) if late or opens == "other account" else (1, 0))
     assert len(gateways.turns("b")) >= (0 if opens == "first account" else 6)
 
 
