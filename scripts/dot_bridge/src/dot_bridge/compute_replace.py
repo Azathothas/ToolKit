@@ -192,7 +192,20 @@ def stage_after_handover(item):
     return item["stage"] in ("publish", "park", "claim", "doors", "withdraw")
 
 
-def preview(manager, sources):
+WARNING = (
+    "Each source can add four paid leases. Copy time and charges have no fixed upper bound here. "
+    "Interrupted leases can keep billing until released or expired. "
+    "Retirement deletes the old disk with no rollback. Only verified /workspace content and recorded settings move. "
+    "Back up everything else first, including home files, .config, .ssh, /etc, /opt, /var/lib databases, "
+    "cron, systemd units, installed packages, Docker images, containers, volumes and mount settings. "
+    "Links, sockets, special permissions or unreadable files can block the copy. Sparse files may expand. "
+    "Stop services, scheduled writes and tmux jobs, save editor buffers and prevent new logins through retirement. "
+    "Unmanaged work and late writes can be lost. "
+    "After review repeat with --yes (yes=true in the tool) to authorize purchase and deletion."
+)
+
+
+def preview(manager, sources, *, confirmation=False):
     machines = []
     for item in sources:
         worker = item["handle"]
@@ -262,6 +275,8 @@ def preview(manager, sources):
             lines.append(
                 "External names can be unavailable for 0 or more seconds. Propagation and interrupted commands have no fixed upper limit."
             )
+        if stage != "complete":
+            lines.append(WARNING)
         lines += blocked
         machines.append(
             dict(
@@ -272,7 +287,7 @@ def preview(manager, sources):
                 name=name,
                 stage="preview",
                 state="blocked" if blocked else "preview",
-                reason="replacement_access_in_use" if blocked else None,
+                reason="replacement_access_in_use" if blocked else "confirmation_required" if confirmation else None,
                 candidates=[],
                 moves=moves,
                 notifications=notices,
@@ -281,10 +296,10 @@ def preview(manager, sources):
                 detail=" ".join(lines),
             )
         )
-    return dict(schema="compute-replace/1", machines=machines), int(any(m["blockers"] for m in machines))
+    return dict(schema="compute-replace/1", machines=machines), int(any(m["reason"] for m in machines))
 
 
-def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, scope=None, dry_run=False):
+def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, scope=None, dry_run=False, yes=False):
     if not target:
         raise ValidationError("Choose a lease name or --unfit.")
     if inputs and (not trial or any("/" in name for name in inputs)):
@@ -292,10 +307,11 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
     for path in [*([] if trial is None else [trial]), *expect, *inputs]:
         if "/".join(check_relative(path)) != path:
             raise ValidationError("Use a workspace-relative path.")
+    preview_only = dry_run or not yes
     plan = Plan(manager.path.parent)
     machines = []
     try:
-        with nullcontext() if dry_run else plan.lock:
+        with nullcontext() if preview_only else plan.lock:
 
             def select():
                 return [
@@ -340,9 +356,9 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                     target == item["handle"] or compute_session.resolve_handle(manager, target) == new
                 )
 
-            data = plan.open(target, select, scope=scope, completed=completed, read_only=dry_run)
-            if dry_run:
-                return preview(manager, data["sources"])
+            data = plan.open(target, select, scope=scope, completed=completed, read_only=preview_only)
+            if preview_only:
+                return preview(manager, data["sources"], confirmation=not dry_run)
             for index, item in enumerate(data["sources"]):
                 if (
                     trial

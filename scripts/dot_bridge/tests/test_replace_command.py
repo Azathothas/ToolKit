@@ -22,7 +22,7 @@ def test_no_capacity_calls_no_admission(monkeypatch, tmp_path):
     monkeypatch.setattr(replace, "snapshot", lambda *a, **kw: [dict(handle="old", alias="dev", generation="old")])
     monkeypatch.setattr(replace, "reserve", lambda m, item: item.update(outcome="no_free_configuration"))
     monkeypatch.setattr(replace.candidates, "admit", lambda *a: pytest.fail("allocated"))
-    report, code = replace.command(manager, "dev")
+    report, code = replace.command(manager, "dev", yes=True)
     assert code == 1
     assert report["machines"][0]["reason"] == "no_free_configuration"
     assert not report["machines"][0]["candidates"][0].get("handle")
@@ -57,9 +57,9 @@ def test_unsupported_bindings_leave_other_replacements_available(monkeypatch, tm
         raise BridgeError("The lease has an enrolled tailnet name.", code="replacement_access_in_use")
 
     monkeypatch.setattr(r, "reserve", unsupported)
-    report, code = r.command(manager, "first")
+    report, code = r.command(manager, "first", yes=True)
     assert code == 1 and report["machines"][0]["state"] == "kept"
-    report, code = r.command(manager, "second")
+    report, code = r.command(manager, "second", yes=True)
     assert report["machines"][0]["name"] == "second"
 
 
@@ -100,7 +100,7 @@ def test_unfit_retry_after_a_lost_no_better_receipt_never_buys_again(tmp_path, m
     plan.save(data)
     monkeypatch.setattr(r, "snapshot", lambda *a: [snapshot])
     monkeypatch.setattr(r, "reserve", lambda *a: pytest.fail("authorized the same batch a second time"))
-    report, code = r.command(manager, "--unfit")
+    report, code = r.command(manager, "--unfit", yes=True)
     assert code == 1 and report["machines"][0]["reason"] == "no_better_machine"
 
 
@@ -110,7 +110,7 @@ def test_source_gone_while_waiting_does_not_block_other_swaps(tmp_path):
     manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases.json", record=lambda w: None, records=lambda: {})
     plan = r.Plan(tmp_path)
     plan.open("old", lambda: [dict(alias="old", handle="first", generation="first", disk="disk")])
-    report, code = r.command(manager, "old")
+    report, code = r.command(manager, "old", yes=True)
     assert code == 1 and report["machines"][0]["reason"] == "source_gone"
     assert plan.open("--unfit", lambda: [])["sources"] == []
 

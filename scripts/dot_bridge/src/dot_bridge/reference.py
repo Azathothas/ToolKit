@@ -2967,7 +2967,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    **Replace a lease**
 
    Preview names, peer updates and expected gaps with `dot_bridge compute replace NAME --dry-run`.
-   Run `dot_bridge compute replace NAME` to compare four same-kind leases, or use `--unfit` for the current unfit machines.
+   Choose NAME or `--unfit`. Review exclusions, back up other files and stop writers before `--yes` authorizes four paid candidates per source and deletion.
    A clean candidate must improve every diagnosed fault, including 20 percent less CPU time or 25 percent more download throughput when applicable.
    The winner runs the verified setup and receives workspace files through resumable copies.
    Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
@@ -2977,7 +2977,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    Close open shares before replacement and share again afterward because they grant another person access.
    Direct service tailnet bindings, writers, running jobs and unverified files keep the source.
    Repeat the original command after interruption, use the reported job wait command, or select the replacement’s handle for a fresh batch.
-   Add `--json` for handles and timings, or call `compute_replace` through MCP with the same options.
+   Add `--json` for handles and timings. With MCP call `compute_replace` and review the preview before setting `yes=true`.
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.

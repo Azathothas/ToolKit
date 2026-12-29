@@ -840,6 +840,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     replace.add_argument(
         "--dry-run", action="store_true", help="Preview name transfers, group notifications and access blockers."
     )
+    replace.add_argument(
+        "--yes",
+        action="store_true",
+        help="Authorize paid candidates and deletion of the original after reviewing the preview.",
+    )
     replace_target = replace.add_mutually_exclusive_group(required=True)
     replace_target.add_argument("handle", nargs="?", metavar="NAME", help=lease_help)
     replace_target.add_argument("--unfit", action="store_true", help="Replace the leases currently measured as unfit.")
@@ -4457,6 +4462,7 @@ def main(argv: list[str] | None = None) -> int:
                         trial=args.trial,
                         expect=args.expect or [],
                         inputs=args.input or [],
+                        yes=args.yes,
                         dry_run=args.dry_run,
                     )
                     if not args.as_json:

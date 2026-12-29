@@ -235,7 +235,7 @@ def emulate(folder, stop):
 
                 mp.setattr(compute_guest_tailnet, "workers", credentials)
         report, code = replace.command(
-            manager, "work", trial="first/untracked", expect=["first/trial-result"], inputs=["first"]
+            manager, "work", yes=True, trial="first/untracked", expect=["first/trial-result"], inputs=["first"]
         )
         if access and stop == "missing-credential":
             found = report["machines"][0]
@@ -250,7 +250,7 @@ def emulate(folder, stop):
             assert "work.dbr" in found["detail"] and "credential" in found["detail"]
             assert manager.record(found["replacement"])["compute"]["alias"] == "work" and manager.record(old)
             mp.setattr(compute_guest_tailnet, "workers", rig.service)
-            report, code = replace.command(manager, "work")
+            report, code = replace.command(manager, "work", yes=True)
         if access and code and report["machines"][0]["stage"] == "doors":
             machine = report["machines"][0]
             assert machine["reason"] == "replacement_group_pending" and manager.record(old)
@@ -259,7 +259,7 @@ def emulate(folder, stop):
                 and rig.machine(FOREIGN).list["known_hosts"].find(rig.machine(old).says["host"]) >= 0
             )
             replace.end.compute_group.tend(rig.remote, FOREIGN, rig.remote.record(FOREIGN))
-            report, code = replace.command(manager, "work")
+            report, code = replace.command(manager, "work", yes=True)
     if stop in ("no-capacity", "no-better", "job-runs", "interrupt-copy"):
         found = report["machines"][0]
         assert manager.record(old)["compute"]["alias"] == "work"

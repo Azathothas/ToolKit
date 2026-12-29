@@ -831,6 +831,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             dry_run=bool(args.get("dry_run")),
             expect=args.get("expect", []),
             inputs=args.get("inputs", []),
+            yes=args.get("yes") is True,
             visible=visible,
             scope=hashlib.sha256(owner.encode()).hexdigest(),
         )
@@ -895,10 +896,11 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_replace",
-            "Replace one lease or the current unfit leases after verification. Repeat to resume.",
+            "Preview replacement of one lease or the unfit leases. After review set yes to buy candidates and delete verified sources.",
             {
                 "lease": LEASE,
                 "unfit": {"type": "boolean"},
+                "yes": {"type": "boolean"},
                 "dry_run": {"type": "boolean", "description": "Preview access handover without leasing candidates."},
                 "trial": {"type": "string"},
                 "inputs": {"type": "array", "items": {"type": "string"}},

@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: 0BSD
+import json
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from dot_bridge import compute_replace as swap, compute_unsaved
+
+
+def test_unscanned_settings_require_consent_before_reservation(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".config").mkdir(parents=True)
+    (home / ".config" / "settings").write_text("only copy")
+    work = tmp_path / "work"
+    work.mkdir()
+    scan = json.loads(
+        subprocess.check_output(
+            [sys.executable, "-IB", "-c", compute_unsaved.LOOK, "[]", "10", "old", str(work), str(tmp_path / "shm")],
+            env=dict(os.environ, HOME=str(home), USERPROFILE=str(home)),
+        )
+    )
+    assert scan["complete"] and not scan["data"]
+    manager = SimpleNamespace(path=tmp_path / "leases.json", record=lambda _: {"compute": {}}, records=lambda: {})
+    monkeypatch.setattr(swap, "snapshot", lambda *a: [dict(handle="old", alias="work")])
+    monkeypatch.setattr(swap, "reserve", lambda *a: pytest.fail("began replacement without consent"))
+    report, code = swap.command(manager, "work")
+    assert code and not swap.Plan(tmp_path).path.exists()
+    for word in (
+        "--yes",
+        "paid",
+        "/workspace",
+        ".config",
+        ".ssh",
+        "/etc",
+        "/opt",
+        "/var/lib",
+        "cron",
+        "systemd",
+        "packages",
+        "Docker",
+        "tmux",
+        "editor",
+        "logins",
+        "rollback",
+    ):
+        assert word in swap.display(report)
+
+
+def test_confirmation_in_both_interfaces(tmp_path, monkeypatch):
+    from dot_bridge.cli import _build_parser
+    from test_mcp_compute import call, server
+
+    seen = []
+    monkeypatch.setattr(swap, "command", lambda *a, **kw: (seen.append(kw["yes"]) or {"machines": []}, 0))
+    d = server(tmp_path)
+    try:
+        for options in ({}, {"yes": True}):
+            _, failed = call(d, "compute_replace", lease="work", **options)
+            assert not failed
+        assert seen == [False, True]
+    finally:
+        d.close()
+    parser = _build_parser()
+    assert parser.parse_args(["compute", "replace", "work", "--yes"]).yes
+    assert not parser.parse_args(["compute", "replace", "--unfit"]).yes
