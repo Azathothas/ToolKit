@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=2ba2b7a13b11626ce40b40f223eb0bf703aac94cb85d0ee8b88b50e0ad132aa4 -->
+<!-- bridge-sha256: PinnedSha256=ab9a3a4ede6ef781f2e1a2fcbd9741ed74fad87aaf84e24d79986ecf05123d86 -->
 
 # dot-bridge-compute
 
@@ -1014,7 +1014,7 @@ dot_bridge compute save dev
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `[DIR]` | `optional` | `Local recovery directory.` |
 | `--include-outputs` | `optional` | `Include declared outputs under the save limits.` |
-| `--include-credentials` | `optional` | `Include credential-like files in the save.` |
+| `--include-credentials` | `optional` | `Include credential-like files, Git objects without a name and all values of Git settings in the save.` |
 
 After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. Restore leaves those hooks inactive.
 
@@ -1043,7 +1043,7 @@ dot_bridge compute down dev --save
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
-| `--include-credentials` | `optional` | `Include credential-like files in the save.` |
+| `--include-credentials` | `optional` | `Include credential-like files, Git objects without a name and all values of Git settings in the save.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `[LEASE ...]` | `optional` | `More leases to end with it, after one table and one question.` |
 | `--save [DIR]` | `optional` | `Save work and recheck it before retiring. Stop writers before saving because work written after the final check can still be lost.` |

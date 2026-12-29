@@ -3661,7 +3661,7 @@
     "scripts/dot_bridge/src/dot_bridge/compute_switch.py errors": "pzcM+iuNPIMdETblchJbnC0XmVjXXRgGf0oAvWUY7+E=",
     "scripts/dot_bridge/src/dot_bridge/compute_switch.py state": "CNbsBVExkHIxWMGra0sVC0VspA5J05zNKW81rdJNPEA=",
     "scripts/dot_bridge/src/dot_bridge/compute_top.py state": "Z64Gaesl5YAomjmPO+5Mi1L/Q/oumeAR0TNIln8CrwQ=",
-    "scripts/dot_bridge/src/dot_bridge/compute_unsaved.py environment": "8Ep+QN0zETCxc18Hp4tZPiCdriiAVGuDKncA16hxI4s=",
+    "scripts/dot_bridge/src/dot_bridge/compute_unsaved.py environment": "4mA3nkcU1ElaGMYfWroJ9RjlPJYNT4Y0W3QHYns1xXE=",
     "scripts/dot_bridge/src/dot_bridge/compute_unsaved.py errors": "votmCQxph3x/o7hSLik/lH6RXLaQRrg5GW2Y5lyo2uE=",
     "scripts/dot_bridge/src/dot_bridge/compute_unsaved.py names": "6jN5Qt9LDML6Z/uKkjktve0yUyeuAD2ZTCztM8M3w7I=",
     "scripts/dot_bridge/src/dot_bridge/container_lock.py errors": "/8weOYfuHMBxiy6BfUwTwKp8rXoGqaZAPe71+W2KfRY=",
@@ -3957,7 +3957,7 @@
     "scripts/dot_bridge/src/dot_bridge/compute_fleet.py names": "Pi/9fs5U03jkrs8tZbpzlRSP61XD8dHxRpz7aGpEJJs=",
     "scripts/dot_bridge/src/dot_bridge/runtime_env.py state": "K+4OMiH6Pr/pUwMdMe6ZvLD3qRQ+5ScDN1Gb44dL+uA=",
     "scripts/dot_bridge/src/dot_bridge/codex_limits.py errors": "MLFy4oFwJmewW4c13+OXNQMJPv0Ar7OB3YjC1NJr2+0=",
-    "scripts/dot_bridge/src/dot_bridge/codex_limits.py state": "TxTGfIGrAAp8Q4i36HgvkYREzf2u+dxStqZ54N2PbUE=",
+    "scripts/dot_bridge/src/dot_bridge/codex_limits.py state": "pq0zd+TYiJqknHT1L0sR4xS1EY1HzrZUsA2k4EsZ9/k=",
     "scripts/dot_bridge/src/dot_bridge/machines.py routes": "pPzQhAdXprWNtAlhNl8VLtFu7ggwxL3o2W8hq1pdoO8="
   },
   "tool_list_bytes": {
