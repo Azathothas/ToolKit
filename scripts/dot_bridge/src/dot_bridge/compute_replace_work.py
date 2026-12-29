@@ -17,15 +17,38 @@ def candidate(item):
     return item["candidates"][item["winner"]]["handle"]
 
 
-def remote(manager, item, handle, verb, *args):
-    row = manager.record(handle)
-    kind, mark = compute_job.disk_mark(row["compute"])
-    expected = item["disk"] if handle == item["handle"] else item["candidates"][item["winner"]]["disk"]
-    if mark != expected or not mark or row["compute"].get("replaced"):
+def recorded_disk(manager, item, handle):
+    row = manager.record(handle) or {}
+    member = row.get("compute") or {}
+    kind, mark = compute_job.disk_mark(member)
+    old = handle == item["handle"]
+    expected = item["disk"] if old else item["candidates"][item["winner"]]["disk"]
+    if (
+        member.get("generation") != handle
+        or not expected
+        or mark != expected
+        or member.get("replaced")
+        or row.get("state") != "running"
+        and not (old and member.get("replacement_retire") == item["id"])
+    ):
         raise BridgeError(
             "The recorded disk changed. Inspect both leases with dot_bridge compute list.",
             code="replacement_disk_changed",
         )
+    if not old and (
+        member.get("replacement_id") != item["id"]
+        or item["id"] not in (member.get("fleet"), member.get("replacement_receipt"))
+    ):
+        raise BridgeError(
+            "The candidate is no longer reserved for this replacement. Inspect it with dot_bridge compute list.",
+            code="conflict",
+        )
+    return row, {kind: expected}
+
+
+def remote(manager, item, handle, verb, *args):
+    row, expected = recorded_disk(manager, item, handle)
+    ((kind, mark),) = expected.items()
     script = Path(replace_files.__file__).read_text(encoding="utf-8")
     argv = ["python3", "-IB", "-c", script, verb, item["id"], kind, mark, *args]
     reply = compute_fleet_look.on_machine(manager, row, argv, 300)
@@ -48,6 +71,7 @@ def setup(manager, item):
             f"The original setup failed on this disk. Inspect it with dot_bridge compute job log {target} setup.",
             code="setup_failed",
         )
+    _, expected = recorded_disk(manager, item, target)
     original = remote(manager, item, item["handle"], "setup", digest)
     name = original.rpartition("/")[2]
     if not name or original != f"/workspace/.dot-bridge-setup/{digest}/{name}" or name in (".", ".."):
@@ -64,7 +88,7 @@ def setup(manager, item):
         raise BridgeError(
             "The original setup contents changed. Restore the original script before resuming.", code="setup_unverified"
         )
-    done = compute_job.setup(manager, target, name, data)
+    done = compute_job.setup(manager, target, name, data, once_on=expected)
     if done.get("exit_code") != 0:
         raise BridgeError(
             f"Setup has no successful exit. Inspect it with dot_bridge compute job log {target} setup.",
@@ -147,6 +171,7 @@ def verify(manager, item):
 
 def trial(manager, item):
     target = candidate(item)
+    _, expected = recorded_disk(manager, item, target)
     program = item.get("trial")
     if program:
         request = item["trial_id"]
@@ -155,7 +180,6 @@ def trial(manager, item):
             raise BridgeError("Trial receipts could not be read. Resume the replacement.", code="trial_unverified")
         job = next((j for j in jobs["jobs"] if j.get("request_id") == request), None)
         if job is None:
-            key, mark = compute_job.disk_mark(manager.record(target)["compute"])
             name = "trial-" + request[:12]
             job, code = compute_job.ask(
                 manager,
@@ -164,7 +188,8 @@ def trial(manager, item):
                 name=name,
                 argv=["/workspace/" + program],
                 request_id=request,
-                expected_disk={key: mark},
+                expected_disk=expected,
+                require_disk=True,
             )
             if code or job.get("request_id") != request:
                 raise BridgeError(

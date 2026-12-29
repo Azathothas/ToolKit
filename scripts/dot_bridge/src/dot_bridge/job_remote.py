@@ -475,7 +475,10 @@ def start(spec):
     with alone(root) as lock:
         # A mark that is there and is another one: a different disk. One that cannot be read says nothing.
         seen = disk() if (expected := spec.get("expected_disk")) else {}
-        if any((seen.get(key) or value) != value for key, value in (expected or {}).items()):
+        if any(
+            (seen.get(key) if spec.get("require_disk") else seen.get(key) or value) != value
+            for key, value in (expected or {}).items()
+        ):
             raise Refused("setup_disk_changed", "The disk changed before the setup could start. It did not run there.")
         name = spec.get("name")
         if name is None:

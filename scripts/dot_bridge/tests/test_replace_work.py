@@ -34,3 +34,29 @@ def test_scan_never_exempts_an_unverified_path(monkeypatch, bad):
     monkeypatch.setattr(work, "remote", lambda *args: bad)
     with pytest.raises(Exception, match="inventory"):
         work.verify(None, dict(handle="old", winner="new", candidates={"new": {"handle": "n"}}, files=bad))
+
+
+def test_selected_disk_cannot_be_taken_before_trial(tmp_path):
+    from dot_bridge import compute_replace_work as work
+
+    row = {
+        "state": "running",
+        "compute": {
+            "generation": "new",
+            "workspace_id": "current",
+            "replacement_id": "batch",
+            "fleet_was": {"why": "assigned"},
+        },
+    }
+    manager = SimpleNamespace(record=lambda w: row)
+    item = dict(
+        id="batch",
+        handle="old",
+        disk="original",
+        winner="candidate",
+        candidates={"candidate": {"handle": "new", "disk": "current"}},
+        trial="work",
+        trial_id="0" * 32,
+    )
+    with pytest.raises(Exception, match="no longer reserved"):
+        work.trial(manager, item)

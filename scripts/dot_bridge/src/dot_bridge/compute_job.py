@@ -702,7 +702,7 @@ def same_disk(member, seen):
     return before == now if before and now else None
 
 
-def setup(manager, lease, name, data, on_output=None, *, fleet=None):
+def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=None):
     """Run it as the job `setup` and stay to its end: what the report of `compute up` says of it.
 
     The PC records the request ID and history identity before dispatch. A missing acknowledgement leaves the
@@ -742,6 +742,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         return {"state": "unknown", "reason": reason, "detail": detail, "next_argv": command}
 
     def prepare(member):
+        if once_on is not None and same_disk(member, once_on) is not True:
+            raise BridgeError("The selected replacement disk changed before setup.", code="setup_disk_changed")
         attempts = member.setdefault("setup_requests", {})
         prior = attempts.get(digest)
         if prior is None and saved_id:
@@ -759,7 +761,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
             # the keeper the same first request for this lease and script.
             first = hashlib.sha256(f"setup:{lease}:{digest}".encode()).hexdigest()[:32]
             attempts[digest] = {"request_id": first, "phase": "prepared"}
-        elif prior.get("failed") and not pending:
+        elif prior.get("failed") and not pending and once_on is None:
             attempts[digest] = {"request_id": secrets.token_hex(16), "phase": "prepared"}
 
     def update(edit):
@@ -814,6 +816,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
             current.update(result=result, failed=result.get("exit_code", 0) != 0 or result["state"] == "not_started")
 
     again = {"expected_history": attempt.get("history")}
+    if once_on is not None:
+        again.update(expected_disk=once_on, require_disk=True)
     try:
         if not starting:
             try:
