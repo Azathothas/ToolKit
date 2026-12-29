@@ -12,8 +12,47 @@ from .fileio import read_shared
 QUICK_S = 15
 
 
-def last_look(manager, worker, *, limit=60):
+def finished_jobs(manager, worker, name):
+    """A line about output that only this machine has, or none. Nobody records whether it was read, so it stops nothing."""
+    from .compute_fleet_end import holdings
+
+    seen, _ = holdings(manager, manager.record(worker))
+    # A replacement runs the setup again on the new machine, with an output of its own.
+    jobs = [printable(job) for job, running in (seen or {}).get("jobs", []) if not running and job != "setup"]
+    if not jobs:
+        return []
+    names = ", ".join(jobs[:5]) + (f" and {len(jobs) - 5} more" if len(jobs) > 5 else "")
+    return [
+        f"{len(jobs)} finished job{'' if len(jobs) == 1 else 's'} ({names}), output only on {name}. Read it with "
+        f"dot_bridge compute job log {name} {jobs[0]}"
+    ]
+
+
+def ways(manager, worker, new, seen):
+    """The copy commands and the end with everything on it, word for word."""
+    from .compute_admission import prefix
+    from .compute_copy import command_text
+
+    note = manager.record(worker)["compute"]["replacement_old"]
+    kept = compute_session.alias_of(manager.record(worker)["compute"]) or worker
+    name = compute_session.alias_of((manager.record(new) or {}).get("compute")) if new else None
+    lines = []
+    if name and seen["raw"]["paths"]:
+        try:
+            path = left.pack(manager, {"id": note["id"], "handle": worker}, seen["raw"])
+        except (BridgeError, OSError, ValueError):
+            path = None
+        lines.append(left.command(manager, kept, name, path, seen["raw"]["home"]))
+    for entry in seen["changed"][:3] if name else ():
+        # Beside the entry of the new machine, which can have changed too.
+        ends = f"{kept}.dbr:/workspace/{entry}", f"{name}.dbr:/workspace/{entry}-from-{kept}"
+        lines.append(command_text([*prefix(manager), "copy", *ends]))
+    return lines, command_text([*prefix(manager), "down", kept, "--yes"])
+
+
+def last_look(manager, worker, *, limit=60, ending=True):
     """What only this previous machine has: (lines for people, whether there is anything, unchanged workspace names)."""
+    from .compute_lifecycle import utc
     from . import compute_replace as replace, compute_replace_work as work
 
     member = manager.record(worker)["compute"]
@@ -27,14 +66,26 @@ def last_look(manager, worker, *, limit=60):
         count=len(seen["paths"]) + seen["more"],
         stopped=len(seen.get("stopped", [])),
         complete=seen["complete"],
+        changed=changed,
+        raw=seen,
     )
     name = compute_session.alias_of(member) or worker
-    lines = replace.left_text(dict(left_behind=found, source_name=name, end_old=True))
+    until = utc(member["grant"]) if member.get("grant") else None
+    lines = replace.left_text(dict(left_behind=found, source_name=name, end_old=ending, source_grant=until))
     if changed:
         names = ", ".join(map(printable, changed[:8])) + (f" and {len(changed) - 8} more" if len(changed) > 8 else "")
         lines.append(f"Changed in /workspace since the replacement, and in this state only on {name}: {names}")
+    lines += finished_jobs(manager, worker, name)
     only = bool(found["count"] or found["stopped"] or changed or not found["complete"])
     return lines, only, [n for n in files if n not in changed], found
+
+
+def public(seen):
+    return {key: value for key, value in seen.items() if key != "raw"}
+
+
+def anything(seen):
+    return bool(seen["count"] or seen["stopped"] or seen["changed"])
 
 
 def before_end(manager, lease, say, *, quick=False):
@@ -47,7 +98,7 @@ def before_end(manager, lease, say, *, quick=False):
     except (BridgeError, AttributeError):
         return None  # The end itself says what is wrong with the lease.
     try:
-        seen = last_look(manager, worker, limit=QUICK_S if quick else 60)
+        seen = last_look(manager, worker, limit=QUICK_S if quick else 60, ending=quick)
     except Exception:  # noqa: BLE001 - the words must never stop an end that the person confirmed
         say(f"What exists only on {lease} could not be read.")
         return None
@@ -105,7 +156,7 @@ def unfinished(plan, target, handles):
 
 
 def report(state, **fields):
-    machine = dict(candidates=[], source_retained=False, end_old=True, **fields)
+    machine = dict(candidates=[], source_retained=state in ("kept", "preview"), end_old=True, **fields)
     return {"schema": "compute-replace/1", "machines": [dict(machine, state=state)]}
 
 
@@ -146,10 +197,16 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         raise BridgeError(replace.silent(kept, member), code="replacement_unverified")
     buys = f"This buys 0 machines. It ends {kept}, the machine before the last replacement of {name}, and deletes its disk."
     if preview_only:
-        lines, _, _, seen = last_look(manager, old) if not begun else ([], False, [], None)
-        text = " ".join([buys, *lines, *([] if dry_run else [f"To end it, repeat with --yes. {name} stays."])])
+        lines, only, _, seen = last_look(manager, old, ending=False) if not begun else ([], False, [], None)
+        after = f"To end it, repeat with --yes. {name} stays."
+        if only:
+            after = (
+                f"With --yes it ends nothing as long as these lie only there, and prints the commands that copy them. "
+                f"dot_bridge compute down {kept} --yes ends it with everything on it."
+            )
+        text = " ".join([buys, *lines, *([after] if only or not dry_run else [])])
         reason = None if dry_run else "confirmation_required"
-        extra = {"left_behind": seen} if seen else {}
+        extra = {"left_behind": public(seen)} if seen else {}
         return report("preview", **fields, **extra, stage="preview", detail=text, reason=reason), int(not dry_run)
     say(buys)
     note = member["replacement_old"]
@@ -160,16 +217,20 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         with compute_writers.activity(manager, old, "inspection", exclusive=True):
             end.holdings(manager, manager.record(old), note["files"], kept=True)
             work.workspace_idle(manager, note, sessions=True)
-            lines, _, _, seen = last_look(manager, old)
+            lines, only, _, seen = last_look(manager, old, ending=False)
+            extra = {"left_behind": public(seen)}
+            if only:
+                copies, down = ways(manager, old, new, seen)
+                first = f"This buys 0 machines, and nothing was ended. {kept} has what no other machine has:"
+                if copies:
+                    lines += [f"To bring it to {name} (choose an unused destination):", *copies]
+                lines += [f"To end {kept} with everything on it:", down]
+                why = "unsaved_unknown" if not seen["complete"] and not anything(seen) else "unsaved_work"
+                text = "\n  ".join([first, *lines])
+                more = dict(copy_commands=copies, end_command=down)
+                return report("kept", **fields, stage="complete", detail=text, reason=why, **extra, **more), 1
             for text in lines:
                 say(text)
-            if not seen["complete"]:
-                raise BridgeError(
-                    f"The last look at {kept} was not complete, so it was not ended. Try again, or end it all the same "
-                    f"with dot_bridge compute down {kept} --yes.",
-                    code="unsaved_unknown",
-                )
-            extra = {"left_behind": seen}
             done, code = compute_lifecycle.down(manager, old, say)
     if code:
         again = [*prefix(manager), "replace", target, "--end-old"]

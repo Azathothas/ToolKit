@@ -43,7 +43,10 @@ def swapped(tmp_path, monkeypatch):
 
     monkeypatch.setattr(compute_lifecycle, "down", end)
     monkeypatch.setattr(left, "look", lambda m, old, new, **k: s.seen if (old, new) == (OLD, NEW) else pytest.fail(new))
-    monkeypatch.setattr(swap.work, "inventory", lambda *a: {"kept": "1", "edited": "2", "late": "1"})
+    s.files, s.jobs = {"kept": "1", "edited": "2", "late": "1"}, [["setup", False], ["build", False]]
+    monkeypatch.setattr(swap.work, "inventory", lambda *a: s.files)
+    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (dict(jobs=s.jobs), None))
+    monkeypatch.setattr(left, "pack", lambda *a: "/home/user/.cache/left.tar")
     monkeypatch.setattr(swap.work, "workspace_idle", lambda *a, **k: None)
     monkeypatch.setattr(swap, "answers", lambda *a: True)
     monkeypatch.setattr(swap.end, "holdings", lambda *a, **k: None)
@@ -53,17 +56,53 @@ def swapped(tmp_path, monkeypatch):
     return s
 
 
+CLEAN = dict(paths=[], more=0, complete=True, home="/home/user", stopped=[])
+
+
 @pytest.mark.parametrize("target", ["dev", "dev.dbr", "dev-old", OLD])
-def test_it_looks_says_what_is_lost_ends_and_buys_nothing(swapped, target):
+def test_it_ends_a_machine_that_has_nothing_of_its_own(swapped, target):
+    swapped.seen, swapped.files = CLEAN, {"kept": "1"}
     report, code = swap.command(swapped.manager, target, yes=True, end_old=True, say=swapped.order.append)
     machine = report["machines"][0]
     assert code == 0 and machine["state"] == "replaced" and not machine["candidates"]
     assert machine["source"] == OLD and OLD not in swapped.rows and NEW in swapped.rows
     assert swapped.order[0].startswith("This buys 0 machines.") and swapped.order[-1] == "ended " + OLD
-    said = "\n".join(swapped.order[:-1])
-    for part in ("~/notes.txt", "stopped container box", "on dev-old: edited, late"):
-        assert part in said
+    # Nobody records whether the output of a job was read, so it is named and stops nothing. The setup ran again.
+    said = "\n".join(swapped.order)
+    assert "1 finished job (build), output only on dev-old" in said and "compute job log dev-old build" in said
     assert "dev-old ended. dev stays, and nothing was bought." in swap.display(report)
+
+
+@pytest.mark.parametrize(
+    "outside,files,word,copies",
+    [
+        (
+            dict(paths=["/home/user/notes.txt"]),
+            {},
+            "~/notes.txt",
+            ["left.tar dev.dbr:/home/user/left-on-dev-old.tar"],
+        ),
+        (dict(paths=["/etc/app.conf"]), {}, "/etc/app.conf", ["left-on-dev-old.tar"]),
+        (dict(stopped=["box (alpine:3)"]), {}, "stopped container box", []),
+        ({}, {"edited": "2"}, "only on dev-old: edited", ["/workspace/edited dev.dbr:/workspace/edited-from-dev-old"]),
+        (dict(complete=False), {}, "not complete", []),
+    ],
+)
+def test_with_yes_it_ends_nothing_that_exists_only_there(swapped, outside, files, word, copies):
+    swapped.seen, swapped.files = {**CLEAN, **outside}, {"kept": "1", **files}
+    report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True, say=swapped.order.append)
+    machine = report["machines"][0]
+    text = swap.display(report)
+    assert code == 1 and machine["state"] == "kept" and machine["source_retained"]
+    assert OLD in swapped.rows and not any(line.startswith("ended") for line in swapped.order)
+    assert machine["reason"] == ("unsaved_unknown" if outside == dict(complete=False) else "unsaved_work")
+    assert "nothing was ended" in text and word in text and "ends now" not in text
+    assert len(machine["copy_commands"]) == len(copies) and all(
+        part.replace('"', "") in text.replace('"', "") for part in copies
+    )
+    assert machine["end_command"].endswith("down dev-old --yes") and machine["end_command"] in text
+    assert text.count("Only on dev-old") <= 1 and "raw" not in machine["left_behind"]
+    json.dumps(report)
 
 
 def test_the_preview_ends_nothing(swapped):
@@ -72,7 +111,10 @@ def test_the_preview_ends_nothing(swapped):
         machine = report["machines"][0]
         assert code == int(not dry_run) and machine["detail"].startswith("This buys 0 machines. It ends dev-old")
         assert "~/notes.txt" in machine["detail"] and not swapped.order
-        assert ("repeat with --yes" in machine["detail"]) == (not dry_run)
+        assert "With --yes it ends nothing" in machine["detail"] and "ends now" not in machine["detail"]
+    swapped.seen, swapped.files = CLEAN, {"kept": "1"}
+    report, _ = swap.command(swapped.manager, "dev", end_old=True)
+    assert "To end it, repeat with --yes" in report["machines"][0]["detail"]
 
 
 def test_without_a_previous_machine_one_sentence_and_exit_0(swapped):
@@ -102,15 +144,13 @@ def test_an_unfinished_replacement_goes_on_as_before(swapped):
         assert finish.unfinished(plan, "dev", {OLD, NEW}) == expected
 
 
-@pytest.mark.parametrize("problem", ["job", "incomplete", "silent"])
-def test_running_work_or_an_incomplete_look_keeps_it(swapped, monkeypatch, problem):
+@pytest.mark.parametrize("problem", ["job", "silent"])
+def test_running_work_keeps_it(swapped, monkeypatch, problem):
     def busy(*a, **k):
         raise BridgeError("These jobs still run: build.", code="job_runs")
 
     if problem == "job":
         monkeypatch.setattr(swap.end, "holdings", busy)
-    elif problem == "incomplete":
-        swapped.seen["complete"] = False
     else:
         monkeypatch.setattr(swap, "answers", lambda *a: False)
     with pytest.raises(BridgeError):
@@ -119,6 +159,7 @@ def test_running_work_or_an_incomplete_look_keeps_it(swapped, monkeypatch, probl
 
 
 def test_an_interrupted_end_is_taken_up_again(swapped):
+    swapped.seen, swapped.files = CLEAN, {"kept": "1"}
     swapped.code = 1
     report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
     assert code == 1 and report["machines"][0]["next_argv"][-3:] == ["replace", "dev", "--end-old"]
