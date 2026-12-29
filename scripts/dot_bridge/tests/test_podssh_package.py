@@ -163,9 +163,8 @@ def test_reason_for_no_client(tmp_path, server, monkeypatch):
     assert "removed" in why()
     for path in (exe.parent / "installed", exe.parent):  # What the line tells the user to do.
         path.unlink() if path.is_file() else path.rmdir()
-    assert package.install(tmp_path) == exe
     monkeypatch.setattr(package.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 1, b""))
-    assert "does not start" in why()
+    assert "does not start" in why() and "does not start" in why()
     monkeypatch.setattr(package, "pin", lambda: None)
     assert "no client for this computer" in why()
 
@@ -208,3 +207,18 @@ def test_use_keeps_a_version_young(tmp_path, monkeypatch):
     os.utime(marker, (past, past))
     assert package.install(tmp_path) == exe
     assert time.time() - marker.stat().st_mtime < 60
+
+
+def test_an_unchanged_client_is_checked_once(tmp_path, monkeypatch):
+    """The checksum and a start of the client cost each command 60 ms."""
+    release(monkeypatch)
+    run, started = package.subprocess.run, []
+    monkeypatch.setattr(package.subprocess, "run", lambda *a, **kw: started.append(a) or run(*a, **kw))
+    exe = package.install(tmp_path)
+    assert package.install(tmp_path) == exe and len(started) == 1
+    info = exe.stat()
+    exe.write_bytes(b"best executable")  # As long as before.
+    os.utime(exe, ns=(info.st_atime_ns, info.st_mtime_ns + 100))
+    assert package.install(tmp_path) is None
+    exe.write_bytes(b"test executable")
+    assert package.install(tmp_path) == exe and len(started) == 2

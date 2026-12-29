@@ -41,7 +41,10 @@ def alive(owner):
         return False
     try:
         proc = psutil.Process(owner[0])
-        return proc.create_time() == owner[1] and proc.status() != psutil.STATUS_ZOMBIE
+        if proc.create_time() != owner[1]:
+            return False
+        # Windows has no zombies, and there the question takes 17 ms, three times for each command.
+        return os.name == "nt" or proc.status() != psutil.STATUS_ZOMBIE
     except psutil.Error:
         return False
 

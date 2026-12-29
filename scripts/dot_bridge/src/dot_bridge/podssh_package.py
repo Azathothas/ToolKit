@@ -145,12 +145,21 @@ def install(home):
         if not exe.exists():
             return none(gone)
         with exe.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            # The checksum of 59 MB and a start take 60 ms, so a file that has not changed since is not checked again.
+            # The folder belongs to the user alone, and the marker holds nothing until the client has started once.
+            info = os.fstat(stream.fileno())
+            same = json.dumps([info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]).encode()
+            known = marker.read_bytes() == same
+            if not known and hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 return none(gone)
-        check = subprocess.run(
-            [str(exe), "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=5, creationflags=HIDDEN
-        )
-        if check.returncode == 0 and check.stdout.split()[:2] == [b"podssh", version.encode()]:
+        if not known:
+            check = subprocess.run(
+                [str(exe), "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=5, creationflags=HIDDEN
+            )
+            known = check.returncode == 0 and check.stdout.split()[:2] == [b"podssh", version.encode()]
+            if known:
+                atomic_write_bytes(marker, same, require_private=True)
+        if known:
             with suppress(OSError, ValueError, KeyError, TypeError):
                 if time.time() - used(folder) > 3600:
                     os.utime(marker)
