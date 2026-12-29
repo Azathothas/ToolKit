@@ -511,8 +511,7 @@ def receive(channels, target, manifest, event):
         raise ValueError("Invalid source manifest root")
     with contextlib.ExitStack() as stack:
         parent, name = stack.enter_context(parent_of(target))
-        if tree:
-            parent.mkdir(name)
+        existing_tree = tree and not parent.mkdir(name)
         info = parent.existing(name)
         if info and redirects(info):
             # A link to a directory used to be rejected before appending the source name.
@@ -521,10 +520,33 @@ def receive(channels, target, manifest, event):
         if tree or (info and stat.S_ISDIR(info.st_mode)):
             parent = stack.enter_context(parent.subdir(name))
             name = "." if tree else child(Path(), [manifest["name"]]).name
-        receive_at(channels, parent, name, rows, event)
+        receive_at(channels, parent, name, rows, event, existing_tree=existing_tree)
 
 
-def receive_at(channels, root, name, rows, event):
+def destination_files(directory, progress):
+    """Count leaf entries, including links. Reopen children without following links if a name changes mid-scan."""
+    total = 0
+    with contextlib.ExitStack() as stack:
+        location = directory.path
+        if os.name != "nt":
+            # An O_PATH descriptor anchors lookup but cannot enumerate a directory.
+            location = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=directory.fd)
+            stack.callback(os.close, location)
+        entries = stack.enter_context(os.scandir(location))
+        for number, item in enumerate(entries):
+            if number % 512 == 0:
+                progress()
+            if item.is_dir(follow_symlinks=False) and not (
+                os.name == "nt" and redirects(item.stat(follow_symlinks=False))
+            ):
+                with directory.subdir(item.name) as subdir:
+                    total += destination_files(subdir, progress)
+            else:
+                total += 1
+    return total
+
+
+def receive_at(channels, root, name, rows, event, *, existing_tree=False):
     """Fetch all files over all channels. Each channel takes the next piece of work as soon as it is free, so many files
     of a middle size are as fast as one large file."""
     total = sum(size or 0 for _, size in rows)
@@ -537,6 +559,9 @@ def receive_at(channels, root, name, rows, event):
     sums = Sums([size for _, size in rows])
     failed = threading.Event()
 
+    extra_files = 0
+    count_error = None
+
     def progress(final=False):
         nonlocal last
         now = time.monotonic()
@@ -544,6 +569,10 @@ def receive_at(channels, root, name, rows, event):
             report = {"bytes": done, "total": total, "sent": moved, "rate": moved / max(0.001, now - started)}
             if final:
                 report["published"] = True
+                if extra_files:
+                    report["extra_files"] = extra_files
+                if count_error:
+                    report["extra_files_error"] = count_error
             event(report)
             last = now
 
@@ -813,6 +842,14 @@ def receive_at(channels, root, name, rows, event):
         channels[0].send(REQUEST.pack(0, VERIFY, sums.total()))
         if channels[0].recv() != b"verified":
             raise OSError("Source tree verification failed")
+    if existing_tree:
+        try:
+            # All manifest files are published now. Subtracting their count avoids a second name index
+            # and handles filesystems with case-insensitive names. The receipt checks their identities below.
+            extra_files = max(0, destination_files(root, progress) - sum(size is not None for _, size in rows))
+        except (OSError, RecursionError) as exc:
+            # The user can copy into a writable directory without permission to list every existing subtree.
+            count_error = f"Could not count additional destination files: {exc}"
     # A tree can take minutes to finish after its first file was published.
     # Check its names from the requested root before issuing the receipt.
     with parent_of(root.path) as (ancestor, leaf):

@@ -1252,3 +1252,75 @@ def test_legacy_lock_with_another_owner_or_link_is_preserved(tmp_path, monkeypat
     with pytest.raises(OSError) as failure, copy_files.staging(target):
         pass
     assert str(guard) in str(failure.value) and guard.samefile(tmp_path / "other")
+
+
+@pytest.mark.parametrize("existing,count", [(True, 0), (True, 1), (True, 3), (False, 0)])
+def test_tree_receipt_counts_only_extra_files(folders, existing, count):
+    source, parent = folders
+    target = parent / "target"
+    (source / "nested").mkdir()
+    (source / "nested" / "copied").write_bytes(b"data")
+    if existing:
+        target.mkdir()
+        (target / "empty").mkdir()
+        (target / "nested").mkdir()
+    if count:
+        (target / "nested" / "kept").write_bytes(b"one")
+    if count == 3:
+        extra = target / "elsewhere"
+        extra.mkdir()
+        (extra / "kept").write_bytes(b"two")
+        outside = parent / "outside"
+        outside.mkdir()
+        for leaf in ("a", "b"):
+            (outside / leaf).touch()
+        try:
+            (extra / "link").symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"directory symlinks unavailable: {exc}")
+    with relay() as (_, grant):
+        result = run_pair(source, target, grant)
+    receipt = copy.told_end({**result, "seconds": 1, "via": "ssh"})
+    if count:
+        assert result["extra_files"] == count
+        line = "1 file there is not in the source." if count == 1 else "3 files there are not in the source."
+        assert receipt.splitlines().count(line) == 1
+        assert (target / "nested" / "kept").read_bytes() == b"one"
+    else:
+        assert "extra_files" not in result and "in the source" not in receipt
+    if count == 3:
+        assert (extra / "link").is_symlink() and (extra / "kept").read_bytes() == b"two"
+    assert (target / "nested" / "copied").read_bytes() == b"data"
+
+
+def test_single_file_receipt_ignores_neighbors(folders):
+    source, target = folders
+    item = source / "item"
+    item.write_bytes(b"copied")
+    (target / "neighbor").write_bytes(b"kept")
+    with relay() as (_, grant):
+        result = run_pair(item, target, grant)
+    assert "extra_files" not in result and "extra_files_error" not in result
+    assert (target / "item").read_bytes() == b"copied"
+    assert (target / "neighbor").read_bytes() == b"kept"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX directory permissions")
+def test_tree_receipt_reports_unreadable_destination_subtree(folders):
+    source, target = folders
+    (source / "item").write_bytes(b"copied")
+    hidden = target / "private"
+    hidden.mkdir()
+    (hidden / "kept").write_bytes(b"kept")
+    hidden.chmod(0)
+    try:
+        if os.access(hidden, os.R_OK):
+            pytest.skip("requires an account without a directory-read override")
+        with relay() as (_, grant):
+            result = run_pair(source, target, grant)
+        receipt = copy.told_end({**result, "via": "ssh", "seconds": 1})
+        assert "extra_files" not in result and "Could not count additional destination files" in receipt
+        assert (target / "item").read_bytes() == b"copied"
+    finally:
+        hidden.chmod(0o700)
+    assert (hidden / "kept").read_bytes() == b"kept"

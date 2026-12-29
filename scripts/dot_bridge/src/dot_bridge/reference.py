@@ -2803,6 +2803,7 @@ A file goes to the named path, or into an existing directory under its source na
 the named directory. Copy handles regular files and directories and refuses source symlinks and special files.
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
 older files.
+Copy keeps files found only at the destination and reports their count when copying a tree into an existing directory.
 
 A file that a program writes at the moment can arrive in a mixed state, for example a database. Stop the program first.
 

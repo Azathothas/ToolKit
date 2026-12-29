@@ -666,7 +666,13 @@ def told_end(result):
         text += f". It went on after {count} interruption{'s' * (count > 1)}"
     elif result.get("sent", result["bytes"]) < result["bytes"]:
         text += f". {result['sent'] / 1e6:.1f} MB had to be sent"
-    return text + ". SHA-256 is equal at both ends."
+    text += ". SHA-256 is equal at both ends."
+    if count := result.get("extra_files"):
+        noun = "file there is" if count == 1 else "files there are"
+        text += f"\n{count} {noun} not in the source."
+    elif error := result.get("extra_files_error"):
+        text += f"\n{error}"
+    return text
 
 
 def command_text(words, *, powershell=None):
