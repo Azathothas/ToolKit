@@ -1488,9 +1488,6 @@ class LiveStream:
 
 @contextmanager
 def live_stream(home, key, handler, *, req=None, principal=None, account=None, plane=None):
-    if not key:
-        yield True
-        return
     scope = (home.resolve(), key)
     conversation = None
     if req and req.conv_id and req.conv_source != "cache_key":
@@ -1504,11 +1501,23 @@ def live_stream(home, key, handler, *, req=None, principal=None, account=None, p
             with stream.changed:
                 if (
                     not stream.readers
-                    and len(req.items) > stream.length
+                    and (
+                        len(req.items) > stream.length
+                        or (
+                            req.turn_id
+                            and stream.turn_id
+                            and req.turn_id != stream.turn_id
+                            and req.items[-1] != stream.last_item
+                        )
+                    )
                     and (stream.owner_gone or stream.disconnected())
                 ):
                     stream.given_up = True
                     stream.changed.wait_for(lambda: stream.closed, timeout=2)
+    # A non-streaming successor can stop the old producer but cannot join it.
+    if not key:
+        yield True
+        return
     while True:
         with _stream_lock:
             current = _streams.get(scope)
@@ -1516,6 +1525,8 @@ def live_stream(home, key, handler, *, req=None, principal=None, account=None, p
                 handler._live = current = _streams[scope] = LiveStream()
                 current.conversation = conversation
                 current.length = len(req.items) if req else 0
+                current.turn_id = req.turn_id if req else None
+                current.last_item = req.items[-1] if req and req.items else None
                 current.disconnected = handler._disconnected if conversation else None
                 break
             with current.changed:
