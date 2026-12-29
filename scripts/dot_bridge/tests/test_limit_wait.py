@@ -1142,3 +1142,27 @@ def test_an_account_that_opens_between_two_looks_is_untried(monkeypatch, tmp_pat
     assert not waits._step(wait.homes)  # It serves, but it refused this request. Not again at once.
     state.update(state="refused", probe_due=True, retry_after="2026-12-29T03:00:00+00:00")
     assert waits._step(wait.homes) and wait.go.is_set()
+
+
+def test_share_status_advances_to_the_next_poll_after_the_first_check(tmp_path, clock, monkeypatch):
+    from dot_bridge import limit_wait
+
+    timer = Mock()
+    timer.monotonic.return_value = 10.0
+    monkeypatch.setattr(limit_wait, "time", timer)
+    clock.return_value = START
+    manager = limit_wait.LimitWaits(60, None)
+    wait = limit_wait.Wait([Mock(codex_home=tmp_path)], 60)
+    wait.not_before = 10.2
+    manager._waiting.append(wait)
+    timer.monotonic.return_value = 15.0
+    snapshots = []
+
+    def sleeping(seconds):
+        snapshots.append((seconds, manager.snapshot()))
+        manager.close()
+
+    timer.sleep.side_effect = sleeping
+    manager._run()
+    [(seconds, status)] = snapshots
+    assert datetime.fromisoformat(status["next_try"]).timestamp() == START + 5 + seconds

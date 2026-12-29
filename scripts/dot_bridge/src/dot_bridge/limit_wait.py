@@ -95,6 +95,7 @@ class LimitWaits:
         self._thread = None
         self._closed = False
         self._next = None
+        self._poll_at = 0.0
         # The due time that a test turn already used, and the test turn that runs, for each account.
         self._tested = {}
         self._testing = {}
@@ -152,7 +153,8 @@ class LimitWaits:
                 return None
             since = min(w.since for w in self._waiting)
             # Quota probes run on the account clock. Share rechecks use a monotonic deadline.
-            checks = [w.since + (w.not_before - w.started) for w in self._waiting if w.not_before]
+            poll = max(time.monotonic(), self._poll_at)
+            checks = [w.since + (max(w.not_before, poll) - w.started) for w in self._waiting if w.not_before]
             if self._next:
                 checks.append(_seconds(self._next))
             return dict(
@@ -199,6 +201,8 @@ class LimitWaits:
             except Exception as exc:  # noqa: BLE001 - one unreadable account file must not strand the others
                 _log.warning("limit wait check failed: %s", type(exc).__name__)
                 pause = POLL_S
+            with self._changed:
+                self._poll_at = time.monotonic() + pause
             time.sleep(pause)
 
     def _step(self, homes: dict[Path, Any]) -> bool:
