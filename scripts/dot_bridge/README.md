@@ -6804,6 +6804,11 @@ MCP ownership stays separate. Environments, unanswered calls and scoped files st
 A continuation can move when its member is blocked and another has room.
 Send the complete portable history, including the call and its result.
 
+A conversation keeps the context window that it began with. A member that offers the model with a smaller window
+is passed over while another one can serve. If only smaller ones are free, a history that fits goes on there. The
+header `x-dot-bridge-context-window-reduced` then names both sizes, for example `872000-to-272000`, and so does
+`context_window_reduced` in the access log. A longer history waits for its own account, as `--limit-wait` allows.
+
 The gateway skips members with a recorded worker block when work can move.
 A portable turn can move after a confirmed quota rejection or a proven empty model refusal before output.
 Once answer content has streamed, a quota refusal closes that stream. Retry with full history.
@@ -8058,7 +8063,7 @@ Save unfinished work with `dot_bridge compute save dev`, or save and end the lea
 
 Save prints its current step, transferred bytes, total bytes to fetch and transfer rate on stderr. The JSON receipt goes to stdout.
 After an interruption, repeat the command with the same directory to reuse verified blocks.
-Create an empty directory and run the receipt's `restore_argv` with that directory in place of EMPTY_DIRECTORY.
+Run the receipt's `restore_argv` with an empty directory in place of EMPTY_DIRECTORY. The program makes it if it is not there.
 It selects the saved snapshot even after a later save. For Windows path conversion and a WSL restore, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
 
 Names containing a colon or backslash need a POSIX filesystem on restore. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
@@ -8085,14 +8090,20 @@ In a bare clone with worktrees beside it, only what Git itself made there is lef
 such as `logs` and `info`.
 
 Hooks, additional local settings and your own files in a working repository's `.git` directory, for example an edited
-`info/exclude` or a changed sample hook, are kept to be read below `patches/REPOSITORY/.saved`. The restore never puts them into
-force. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
+`info/exclude`, a changed sample hook or the message of a commit that a hook refused, are kept to be read below
+`patches/REPOSITORY/.saved`. The restore never puts them into force. A password or token in a setting is replaced by `(taken out)`
+there, and makes the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
 
 Git objects that no reference, reflog or index reaches, for example a file that you staged and then dropped, or a dropped stash,
 come back in the restored repository: `git cat-file -p NAME` and `git fsck --lost-found` find them. A save takes up to 20,000 of
 them and 16 MiB for each repository, the small ones first. The receipt gives the number and size of the rest. They do not make the
-save partial, because Git itself deletes them after some time. Such an object has no file name. It counts as a credential only if
-a directory among the objects gives it such a name, or if it equals a credential file that was left out.
+save partial, because Git itself deletes them after some time. Such an object has no file name, so its content decides: one that looks like a private key, a token
+or a password is not saved, is named with number and size, and makes the save partial.
+
+A commit that is on no branch of a remote is searched for credentials, files over the limit and LFS files. What a remote has
+already is saved as it is there. If the history does not fit into the limits of a save, it begins at the commits that the remote has.
+The receipt says so, your own commits are complete, and `git fetch --unshallow` brings the rest back. New and changed files are
+saved before any history. LFS payloads are never saved: those of commits that no remote has make the save partial.
 
 A save takes /workspace, the home directory and, after all that, your new files in `/tmp`, `/var/tmp` and `/dev/shm`. Files of
 the platform, links, sockets and empty lock files there are left out. It names what it finds elsewhere and does not take it:
