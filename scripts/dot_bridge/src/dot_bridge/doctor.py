@@ -73,12 +73,17 @@ def source_discovery(home: Path, live: dict[str, Any] | None) -> dict[str, Any]:
     now = time.time()
     try:
         pool = WorkerPool(home, None, None, diagnostics_only=True)
-        cached = pool._load_source_cache(now, allow_stale=True)
+        cached = pool._read_source_cache()
     except (BridgeError, OSError, TypeError, ValueError, OverflowError):
         cached = None
     if not cached:
         return {"source": "cache", "state": "invalid", "severity": "warning"}
-    sources, stamp = cached
+    sources, stamp, originators = cached
+    if originators != pool.source_originators:
+        from . import wire
+
+        if originators != tuple(wire.value("worker.source_originators")):
+            return {"source": "cache", "state": "different_originators", "severity": "info"}
     age = now - stamp
     state = "fresh" if 0 <= age < SOURCE_TTL_S else "stale"
     if not sources:

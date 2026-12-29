@@ -57,6 +57,25 @@ def test_doctor_requires_managed_lease_without_gateway(tmp_path, capsys, monkeyp
         assert "gateway stop" not in issues()
 
 
+def test_doctor_recognizes_a_cache_from_another_source_selection(tmp_path, monkeypatch):
+    now = time.time()
+    writer = WorkerPool(tmp_path, None, None, source_originators=("orbit_cca",), diagnostics_only=True)
+    writer._save_source_cache([WorkerSource("source", "orbit_cca", 1, None)], now)
+    reader = WorkerPool(tmp_path, None, None, diagnostics_only=True)
+    assert reader._load_source_cache(now, allow_stale=True) is None
+    status = source_discovery(tmp_path, None)
+    assert (status["state"], status["severity"]) == ("different_originators", "info")
+
+    monkeypatch.setattr("dot_bridge.wire.value", lambda _: ["orbit_cca"])
+    assert source_discovery(tmp_path, None)["state"] == "fresh"
+
+    path = writer._source_cache_path()
+    data = json.loads(path.read_bytes())
+    data["sources"] = [{"turn_count": "broken"}]
+    path.write_text(json.dumps(data))
+    assert source_discovery(tmp_path, None)["state"] == "invalid"
+
+
 def test_profile_source_cache_and_scan_severity(tmp_path, capsys):
     assert source_discovery(tmp_path, None)["state"] == "missing"
     pool = WorkerPool(tmp_path, None, None, diagnostics_only=True)
