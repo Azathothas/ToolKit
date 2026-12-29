@@ -53,3 +53,23 @@ def test_family_uses_member_catalog_without_gateway_offer(h, monkeypatch, tmp_pa
     assert reply.status_code == 200, reply.text
     assert reply.headers["x-dot-bridge-model-alias"].endswith("->" + CATALOG[1]["slug"])
     assert bool(served) == (path == MESSAGES)
+
+
+@pytest.mark.parametrize("ineligible", ["refused", "changed_identity"])
+def test_unavailable_member_offer_cannot_choose_the_family_target(h, monkeypatch, tmp_path, ineligible):
+    from dot_bridge import dot_limits, model_health
+
+    pooled(h, monkeypatch, tmp_path)
+    members = h.server.state.dot_pool.config.members
+    for member, rows in zip(members, (CATALOG[:1], CATALOG[1:]), strict=True):
+        bundle = h.dispatcher._get_clients(member.profile)
+        bundle.backend.get_wham_models = Mock(return_value={"models": rows})
+    h.bundle.backend.get_wham_models.return_value = {"models": []}
+    first = members[0].profile
+    if ineligible == "changed_identity":
+        h.dispatcher._get_clients(first).backend.auth.read.return_value.account_id = "different-fixture"
+    else:
+        model_health.observe(first.codex_home, dot_limits.scope(first.codex_home), CATALOG[0]["slug"], accepted=False)
+    count = h.post(COUNT, dict(BODY, model="claude-sonnet"), VERSION)
+    assert count.status_code == 200
+    assert count.headers["x-dot-bridge-effective-model"] == CATALOG[1]["slug"]

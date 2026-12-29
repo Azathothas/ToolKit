@@ -3523,6 +3523,26 @@ def create_http_server(
                 row_sets.append(cached_models(pctx.codex_home))
             return row_sets
 
+        def _pool_family_rows(self, principal, model):
+            from .analytics import model_hidden
+            from .auth import revoked_sign_in
+            from .model_health import refused_models
+
+            offers = []
+            for member in state.dot_pool.config.members:
+                ctx = member.profile
+                if self._artifact_account not in (None, member.account) or revoked_sign_in(ctx.codex_home):
+                    continue
+                try:
+                    bundle = dispatcher._get_clients(ctx)
+                    member.verify_account(_account_id(bundle, member))
+                except (AuthError, ProfileIsolationError):
+                    continue
+                blocked = refused_models(ctx.codex_home)
+                for rows in self._catalog_rows(principal, ctx, bundle, model, live_only=True):
+                    offers.append([row for row in rows if row.get("slug") not in blocked and not model_hidden(row)])
+            return offers
+
         def _validate_generation(self, row_sets, req, aliases, home=None):
             from .analytics import model_hidden
             from .asb import _validate_context_window
@@ -3929,6 +3949,7 @@ def create_http_server(
                 row_sets = None
                 families = {}
                 builtin_catalog = None
+                family_home = pctx.codex_home
                 if req.model.startswith("claude-"):
                     families = managed_families(pctx.codex_home)
                     preset = state.config.claude_aliases == "recommended"
@@ -3940,9 +3961,8 @@ def create_http_server(
                         read_rows = partial(self._catalog_rows, live_only=True) if automatic else self._catalog_rows
                         row_sets = read_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
                         if automatic and state.dot_pool and not any(row_sets):
-                            for member in state.dot_pool.config.members:
-                                own = state.dispatcher._get_clients(member.profile)
-                                row_sets.extend(read_rows(principal, member.profile, own, req.model))
+                            row_sets = self._pool_family_rows(principal, req.model)
+                            family_home = None  # Each offer was checked against its own profile's refusals.
                         catalog = merged_rows(row_sets)
                         if preset:
                             families = recommended_aliases(catalog, default=state.config.default_model)
@@ -3964,9 +3984,7 @@ def create_http_server(
                     and not any(row["slug"] == req.model for row in builtin_catalog)
                     and not resolve_model(aliases, req.model, req.effort, req.context_window)[3]
                 ):
-                    families = builtin_families(
-                        builtin_catalog, default=state.config.default_model, home=pctx.codex_home
-                    )
+                    families = builtin_families(builtin_catalog, default=state.config.default_model, home=family_home)
                 if families:
                     aliases = family_aliases(aliases, families, builtin=builtin_catalog is not None)
                 req.model, req.effort, req.context_window, self._model_alias = resolve_model(
