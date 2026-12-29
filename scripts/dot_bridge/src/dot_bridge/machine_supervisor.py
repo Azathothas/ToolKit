@@ -78,6 +78,8 @@ MINUTE_S = 60
 # What one standing connection may send in ten seconds before it counts as a flood.
 FLOOD_BYTES = 64 << 20
 FLOOD_LINES = 20000
+REFUSAL_WAIT_S = 1.0
+REFUSAL_BYTES = 1 << 18
 MAX_BODY = 256 << 20
 MAX_NOTES = 64
 # The whole language of a machine: two requests and the question whether the way is open. Nothing else is forwarded.
@@ -563,9 +565,12 @@ class Supervisor:
                 kept.append(f"content-length: {asked['size']}")
             head = f"{asked['method']} {asked['target']} HTTP/1.1\r\n" + "\r\n".join(kept) + "\r\n\r\n"
             out.write(head.encode("latin-1"))
-            body = asyncio.create_task(self.upload(reader, out, asked["size"]))
+            reading_refusal = asyncio.Event()
+            body = asyncio.create_task(self.upload(reader, out, asked["size"], reading_refusal))
             try:
-                await self.download(far, writer, name, asked["turn"] if asked["method"] == "POST" else None)
+                await self.download(
+                    far, writer, name, asked["turn"] if asked["method"] == "POST" else None, reading_refusal
+                )
             finally:
                 self.admitted(writer)
                 body.cancel()
@@ -585,19 +590,20 @@ class Supervisor:
         await writer.drain()
 
     @staticmethod
-    async def upload(reader, out, size):
-        while size:
-            data = await reader.read(min(size, 1 << 16))
-            if not data:
-                out.close()  # The machine went away inside its request. Never complete it for the gateway.
-                return
-            size -= len(data)
-            out.write(data)
-            await out.drain()
-
-        # One request per TLS connection. Propagate a departure even while the gateway is quiet.
+    async def upload(reader, out, size, reading_refusal=None):
         try:
-            await reader.read(1)
+            while size:
+                data = await reader.read(min(size, 1 << 16))
+                if not data:
+                    break  # An incomplete upload must never be completed for the gateway.
+                size -= len(data)
+                out.write(data)
+                await out.drain()
+            else:
+                # One request per connection. A departure also ends a quiet gateway request.
+                await reader.read(1)
+            if reading_refusal and reading_refusal.is_set():
+                await asyncio.sleep(REFUSAL_WAIT_S)
         finally:
             out.close()
 
@@ -606,7 +612,7 @@ class Supervisor:
             name, turn, _ = prior
             self.tell(name, turn, read_json(outcome_path(self.root, name, turn)) or None)
 
-    async def download(self, far, writer, name, turn):
+    async def download(self, far, writer, name, turn, reading_refusal=None):
         """Copy the answer. One request per connection keeps the two sides in step."""
         start, pairs = await read_head(far)
         headers = dict(pairs)
@@ -616,16 +622,32 @@ class Supervisor:
         failure, line = None, b""
         if status >= 400:
             # A client can leave at the status, which closes this side too. Read the reason before it sees anything.
-            while len(line) < 1 << 18 and (data := await far.read(1 << 16)):
-                line += data
-                if failure := self.failure(line, whole=True):
-                    break
+            if reading_refusal is not None:
+                reading_refusal.set()
+            length = headers.get("content-length", "")
+            size = int(length) if re.fullmatch("[0-9]{1,12}", length) else None
+            limit = min(size, REFUSAL_BYTES) if size is not None else REFUSAL_BYTES
+            with contextlib.suppress(TimeoutError, ConnectionError):
+                async with asyncio.timeout(REFUSAL_WAIT_S):
+                    while len(line) < limit and (data := await far.read(min(1 << 16, limit - len(line)))):
+                        line += data
+                        if failure := self.failure(line, whole=True):
+                            break
             self.admitted(writer)
             code, message, retry_at = failure or (f"http_{status}", None, None)
             self.note(name, turn, status, code, headers.get("retry-after"), message, retry_at)
             writer.write(head + line)
             await writer.drain()
-            while data := await far.read(1 << 16):
+            sent = len(line)
+            while size is None or sent < size:
+                data = await far.read(1 << 16 if size is None else min(1 << 16, size - sent))
+                if not data:
+                    break
+                sent += len(data)
+                if not failure and len(line) < limit:
+                    line += data[: limit - len(line)]
+                    if failure := self.failure(line, whole=True):
+                        self.note(name, turn, status, failure[0], headers.get("retry-after"), *failure[1:])
                 writer.write(data)
                 await writer.drain()
             return
@@ -678,7 +700,7 @@ class Supervisor:
                     with contextlib.suppress(ValueError, OverflowError, OSError):
                         retry = datetime.fromtimestamp(reset, UTC).isoformat()
             return (code if isinstance(code, str) and re.fullmatch("[a-z0-9_]{1,64}", code) else "unknown"), None, retry
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):
             return None
 
     def note(self, name, turn, status, code, retry_after, message=None, retry_at=None):

@@ -16,11 +16,13 @@ from dot_bridge import machines
 from dot_bridge.env_access import Environments
 
 
-def test_four_machine_assignments_and_replay(farm, monkeypatch):
+def test_four_machine_assignments_and_replay(farm):
     # Start at the record returned by compute up. The SSH stand-in locates the
     # simulated guest relative to the config file supplied by machine add --lease.
     handle = "env-" + "a" * 32
-    monkeypatch.setattr(Environments, "records", lambda self: {handle: {"compute": {"alias": "dev"}}})
+    manager = Environments(farm.home, None, None)
+    manager.path.parent.mkdir(parents=True, exist_ok=True)
+    manager._save({handle: {"mode": "draft", "compute": {"alias": "dev"}}})
     registered = machines.add(farm.home, "m1", lease="dev")
     assert registered["host"] == handle + ".dbr"
     make_host(Path(registered["ssh_config"]).parent, registered["host"])

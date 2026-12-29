@@ -201,14 +201,14 @@ def label(report):
 def assess(manager, records, *, measured=None, now=None):
     """One snapshot for the comparison. Ignore a decision superseded by a newer measurement."""
     from . import fitness_delivery
-    from .compute_draft import service_time
+    from .compute_draft import other_build, service_time
 
     fitness_delivery.recover(manager)
     now = time.time() if now is None else now
     members = {
         key: row["compute"]
         for key, row in records.items()
-        if row.get("state") == "running" and isinstance(row.get("compute"), dict)
+        if row.get("state") == "running" and isinstance(row.get("compute"), dict) and not other_build(row)
     }
     samples = {key: recent(member, now) for key, member in members.items()}
     series = {k: trials.Series(m.get("network_trials"), boot_of(m, now), now) for k, m in members.items()}

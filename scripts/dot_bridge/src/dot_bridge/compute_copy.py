@@ -104,7 +104,7 @@ def endpoint(value, manager=None):
         if manager is not None and value[2:].startswith("/"):
             letter, path = value[0].lower(), value[2:]
             drive = windows_drive_present(letter)
-            lease = letter in compute_session.guest_aliases(manager.records())
+            lease = letter in compute_session.guest_aliases(manager.records(alias=letter))
             if lease and not drive:
                 return Endpoint("lease", path, letter + ".dbr")
             if lease or not drive:
@@ -128,7 +128,7 @@ def is_lease(name, manager):
         return True
     if re.fullmatch(r"env-[a-f0-9]{32}", name) or compute_session.GUEST_NAME.fullmatch(name):
         return True
-    return name in compute_session.guest_aliases(manager.records())
+    return name in compute_session.guest_aliases(manager.records(alias=name))
 
 
 def bundle(way):

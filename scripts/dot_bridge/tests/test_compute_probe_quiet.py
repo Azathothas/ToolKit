@@ -125,3 +125,60 @@ def test_quiet_window_uses_the_service_clock_on_a_fast_computer(monkeypatch):
     assert 590 < float(sent[0][4]) <= 600
     monkeypatch.setattr(compute_maintenance, "_in_timer", True)
     assert compute_machine.look(None, {"compute": {"quiet_until": end}}) == {"probe_quiet": True}
+
+
+@pytest.mark.parametrize("offset", [-10800, 10800, None])
+def test_quiet_probe_tracks_elapsed_service_time(monkeypatch, offset):
+    from types import SimpleNamespace
+    from dot_bridge import runtime_env, compute_draft, compute_probe_quiet
+
+    wall, elapsed = 1800000000, 0
+    clock = SimpleNamespace(time=lambda: wall, monotonic=lambda: elapsed)
+    monkeypatch.setattr(runtime_env, "time", clock)
+    monkeypatch.setattr(compute_draft, "time", clock)
+    monkeypatch.setattr(runtime_env, "_SKEW", {})
+    if offset is not None:
+        runtime_env.note_clock_offset(offset, "date_header")
+    end = wall + (offset or 0) + 600
+
+    def execute(manager, row, argv, limit, **kwargs):
+        nonlocal wall, elapsed
+        assert float(argv[4]) == 600
+        elapsed += 30
+        wall += 30 + (offset or 0)
+        assert compute_draft.service_time() == end - 570
+        return {"exit_code": 0, "stdout": json.dumps({"state": "drained", "id": "token", "wait_s": 0})}
+
+    monkeypatch.setattr(look, "on_machine", execute)
+    assert compute_probe_quiet.drain(None, {}, "box", end, [], "token", "later") == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="lease-side clock and marker")
+def test_first_service_sample_corrects_the_guest_window_before_acknowledgement(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from dot_bridge import runtime_env, compute_draft, compute_probe_quiet
+
+    wall = 1800000000 - 10800
+    clock = SimpleNamespace(time=lambda: wall, monotonic=time.monotonic)
+    monkeypatch.setattr(runtime_env, "time", clock)
+    monkeypatch.setattr(compute_draft, "time", clock)
+    monkeypatch.setattr(runtime_env, "_SKEW", {})
+    durations = []
+
+    def execute(manager, row, argv, limit, **kwargs):
+        durations.append(float(argv[4]))
+        result = subprocess.check_output(
+            [sys.executable, *argv[1:]], env={**os.environ, "HOME": str(tmp_path)}, timeout=limit
+        )
+        if len(durations) == 1:
+            runtime_env.note_clock_offset(10800, "date_header")
+        return {"exit_code": 0, "stdout": result}
+
+    monkeypatch.setattr(look, "on_machine", execute)
+    end = wall + 10800 + 600
+    compute_probe_quiet.drain(None, {}, "box", end, [], "token", "later")
+    remaining = (
+        json.loads((tmp_path / ".cache/dot-bridge/network-quiet").read_text())["monotonic_end"] - time.monotonic()
+    )
+    assert 595 < remaining <= 600
+    assert len(durations) == 2

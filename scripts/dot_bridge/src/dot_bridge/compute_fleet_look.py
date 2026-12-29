@@ -419,7 +419,7 @@ def measure_command(manager, args):
 
     verdicts = assess(
         manager,
-        manager.records(),
+        manager.records(errors={}),
         measured={value[0]: value[1] for value in done.values() if not isinstance(value, Exception)},
     )
     ratio, rows = compare(speeds), []

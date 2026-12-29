@@ -1013,3 +1013,59 @@ def test_machine_registration_advice_writes_the_selected_profile(tmp_path, monke
     row = machines.machine(home, "dev")
     if copied:
         assert row["dir"].startswith("~/") and row["dir"] != machines.machine(original, "dev")["dir"]
+
+
+@pytest.mark.parametrize("status,body", [(503, b""), (429, b"busy"), (500, b"?" * 300000)])
+def test_error_status_precedes_close_on_a_slow_connection(status, body):
+    async def run():
+        far = asyncio.StreamReader()
+        far.feed_data(f"HTTP/1.1 {status} -\r\nRetry-After: 15\r\nContent-Length: {len(body)}\r\n\r\n".encode())
+        chunks, notes = [], []
+
+        class Client:
+            def write(self, data):
+                chunks.append(data)
+                if len(chunks) == 1:
+                    far.feed_data(body)
+                    far.feed_eof()
+
+            async def drain(self):
+                pass
+
+        server = object.__new__(machine_supervisor.Supervisor)
+        server.waiting = {}
+        server.note = lambda *args: notes.append(args)
+        await asyncio.wait_for(server.download(far, Client(), "a", "b"), 3)
+        assert notes[0][2:5] == (status, f"http_{status}", "15")
+        assert b"".join(chunks).split(b"\r\n\r\n", 1)[1] == body
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("pending_upload", [0, 100])
+def test_departure_during_refusal_body_keeps_the_reason(pending_upload):
+    from unittest.mock import AsyncMock, Mock
+
+    async def run():
+        far, client = asyncio.StreamReader(), asyncio.StreamReader()
+        far.feed_data(b"HTTP/1.1 429 -\r\nRetry-After: 15\r\n\r\n")
+        out = Mock(drain=AsyncMock(), close=far.feed_eof)
+        asked = dict(headers={}, method="POST", target="/v1/responses", size=pending_upload, turn="b")
+        server = object.__new__(machine_supervisor.Supervisor)
+        server.waiting = {}
+        server.note = Mock()
+        task = asyncio.create_task(
+            server.relay(
+                "a", asked, (far, out, {"port": 1}, "token"), client, Mock(drain=AsyncMock(side_effect=BrokenPipeError))
+            )
+        )
+        await asyncio.sleep(0)
+        client.feed_eof()
+        await asyncio.sleep(0.01)
+        far.feed_data(b'{"error":{"code":"dot_worker_limit"}}')
+        far.feed_eof()
+        with pytest.raises(BrokenPipeError):
+            await task
+        server.note.assert_called_once_with("a", "b", 429, "dot_worker_limit", "15", None, None)
+
+    asyncio.run(run())

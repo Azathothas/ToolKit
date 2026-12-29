@@ -1640,7 +1640,13 @@ class Environments:
 
     @staticmethod
     def _validate_record(worker, row):
-        if not _HANDLE.fullmatch(worker) or not isinstance(row, dict) or row.get("mode") not in ("fork", "draft"):
+        if (
+            not _HANDLE.fullmatch(worker)
+            or not isinstance(row, dict)
+            or row.get("mode") not in ("fork", "draft")
+            or "compute" in row
+            and not isinstance(row["compute"], dict)
+        ):
             raise BridgeError(
                 "Invalid environment lease record. Preserve the registry and restore a verified backup.",
                 code="invalid_registry",
@@ -1650,9 +1656,13 @@ class Environments:
             return dict(row, state="cleanup_pending", release_pending=True)
         return LeaseRow(recorded_settings(row)) if isinstance(row.get("compute"), dict) else row
 
-    def records(self, *, errors=None):
+    def records(self, *, errors=None, alias=None):
+        from .compute_session import lease_names
+
         rows = {}
         for worker, value in self._read_lease_map().items():
+            if alias is not None and alias not in lease_names(value):
+                continue
             try:
                 rows[worker] = self._validate_record(worker, value)
             except BridgeError as exc:
@@ -1684,7 +1694,7 @@ class Environments:
 
     def _ask_stop(self, worker, owner):
         """Another operation holds the lease of this owner. Write the stop down for whoever comes next."""
-        row = self.records().get(worker)
+        row = self.record(worker)
         if not row or row.get("owner") != (_sha(owner, 64) if owner is not None else None):
             return False
         if "compute" in row and row.get("state") == "running":
@@ -2072,7 +2082,7 @@ class Environments:
 
         worker = held.get("worker")
         config_id = cfg.get("id")
-        row = self.records().get(worker, {})
+        row = self.record(worker) or {}
         if (
             not row.get("closed")
             or row.get("discard_ack")
@@ -2089,7 +2099,7 @@ class Environments:
             return
         with self._operation(worker):
             slot = self._reservation(row)
-            if not slot.owns(worker) or self.records().get(worker) != row:
+            if not slot.owns(worker) or self.record(worker) != row:
                 return
             request = {"environment_config_id": config_id, "draft_id": row["draft_id"]}
             res = ConfigService(self.asb)._call("READ_ONBOARDING", request)
@@ -2114,10 +2124,10 @@ class Environments:
 
     def retiring(self, held, config_id, root):
         """Keep earlier receipts reserved while the service decides on a new snapshot."""
-        rows = self.records()
+        rows = self._read_lease_map()
         for entry in (held, *held.get("retiring", [])):
             worker = entry.get("worker")
-            row = rows.get(worker, {})
+            row = self._validate_record(worker, rows[worker]) if worker in rows else {}
             if (
                 not worker
                 or worker != entry.get("session")
@@ -2158,7 +2168,7 @@ class Environments:
                 # A live creator holds the operation lock across claim and dispatch.
                 try:
                     with self._operation(handle):
-                        if self.records().get(handle) == prior:
+                        if self.record(handle) == prior:
                             self._stop(handle, prior)
                 except (Timeout, BridgeError):
                     pass
@@ -2375,7 +2385,7 @@ class Environments:
         """A failed delivery must not stop the existing environment."""
         try:
             with self._operation(worker):
-                row = self.records().get(worker)
+                row = self.record(worker)
                 if row and row.get("owner") == _sha(owner, 64) and row.get("state") == "running":
                     self._store(worker, {**row, "owner": self.previous_owner})
         finally:
@@ -2386,7 +2396,7 @@ class Environments:
         unavailable = "No matching running lease. Run dot_bridge env gc in the original profile."
         try:
             with self._operation(worker):
-                row = self.records().get(worker)
+                row = self.record(worker)
                 if not row or row.get("state") != "running" or not row.get("account") or not owner:
                     raise BridgeError(unavailable, code="unknown_id")
                 if not row.get("transferable"):
@@ -2597,7 +2607,8 @@ class Environments:
         operation's own error: it is attached to that error as details.cleanup, and the lease stays in
         cleanup_pending for env gc. Without an operation error the cleanup failure is raised."""
         try:
-            if worker not in self.records():
+            stored = self.record(worker)
+            if stored is None:
                 return None
             if "compute" in row and failure is not None:
                 from .compute_draft import DispatchAuthorityChanged
@@ -2605,7 +2616,7 @@ class Environments:
                 if isinstance(failure, DispatchAuthorityChanged):
                     return None
                 # Recover from the durable row only. A response write may have failed.
-                row = self.records()[worker]
+                row = stored
                 row["state"] = "cleanup_pending"
                 self._store(worker, row)
             if failure is not None:
@@ -2837,7 +2848,7 @@ class Environments:
         """Observe a pending target without constructing an executable Target."""
         if not isinstance(worker, str) or not _HANDLE.fullmatch(worker):
             return None
-        if self.records().get(worker, {}).get("state") not in ("cleanup_pending", "unverified_stopped"):
+        if (self.record(worker) or {}).get("state") not in ("cleanup_pending", "unverified_stopped"):
             return None
         try:
             with self._operation(worker):
@@ -2846,7 +2857,7 @@ class Environments:
             raise BridgeError("Cleanup is in progress. Retry environment status.", code="cleanup_pending") from exc
 
     def _pending_observation(self, worker, owner):
-        row = self.records().get(worker)
+        row = self.record(worker)
         if not row or row.get("state") not in ("cleanup_pending", "unverified_stopped"):
             return None
         if owner is not None and row.get("owner") != _sha(owner, 64):
@@ -2898,7 +2909,7 @@ class Environments:
             raise
         finally:
             with self.lock:
-                if expected is not None and self.records().get(worker) != expected:
+                if expected is not None and self.record(worker) != expected:
                     raise BridgeError("Cleanup generation changed.", code="environment_unverified")
                 self._store(worker, row)
 
@@ -3261,7 +3272,7 @@ class Environments:
             )
         self._hold_owner(worker)
         try:
-            if not self._reservation(row).owns(worker) or self.records().get(worker) != row:
+            if not self._reservation(row).owns(worker) or self.record(worker) != row:
                 raise BridgeError("Lease ownership changed. Check dot_bridge env gc.", code="environment_unverified")
             status = self.service.status(row["environment_id"])
             if status.get("phase") == "deleted":
@@ -3301,7 +3312,7 @@ class Environments:
         lock.timeout = STOP_WAIT_S["close" if session_close else "stop"]
         try:
             with lock:
-                row = self.records().get(worker)
+                row = self.record(worker)
                 if recover and owner is None and not pending_only:
                     if row is None and (released := self.released_status(worker)):
                         return released
@@ -3482,11 +3493,7 @@ class Environments:
                 if status.get("phase") != "deleted" or row.get("identity_conflict"):
                     return False
                 with self.lock.acquire(timeout=0), slot.mutex.acquire(timeout=0):
-                    if (
-                        self.records().get(worker) != row
-                        or slot.holder() != held
-                        or self._reservation(row).dir != slot.dir
-                    ):
+                    if self.record(worker) != row or slot.holder() != held or self._reservation(row).dir != slot.dir:
                         return False
                     if slot.release(session=worker, worker=worker, stopped=True) != "released":
                         return False
@@ -3599,7 +3606,7 @@ class Environments:
                 continue
             try:
                 if self._recheck(scope, key, record, force=True):
-                    if scope == "lease" and (row := self.records().get(key, {})).get("reservation_released"):
+                    if scope == "lease" and (row := self.record(key) or {}).get("reservation_released"):
                         return dict(
                             released=[],
                             pending=[],
@@ -3669,7 +3676,7 @@ class Environments:
 
     def _forget(self, worker, dry_run):
         with self._operation(worker):
-            row = self.records().get(worker, {})
+            row = self.record(worker) or {}
             if "compute" in row:
                 from .compute_draft import require, retirement_proof
 
@@ -3798,7 +3805,7 @@ class Environments:
             return self._recheck_ref(recheck)
         released, pending, active = [], [], []
         try:
-            rows = self.records()
+            rows = {recheck: self.record(recheck) or {}} if isinstance(recheck, str) else self.records()
         except BridgeError as exc:
             result = {"released": [], "pending": ["leases"], "active": [], "error_code": exc.code}
             self._check_fork(result, inspect_only=True)
@@ -3831,7 +3838,7 @@ class Environments:
                 continue
             try:
                 with self._operation(worker):
-                    row = self.records().get(worker)
+                    row = self.record(worker)
                     if alias_slot and (row != alias_row or alias_slot.holder() != held):
                         return dict(status="owner_unverified", recovery="Draft reservation changed. List it again.")
                     if not row:
@@ -3864,13 +3871,13 @@ class Environments:
                     else:
                         released.append(worker)
             except (Timeout, BridgeError, OSError) as exc:
-                at_work = recheck is None and self._at_work(worker, self.records().get(worker, {}), exc)
+                at_work = recheck is None and self._at_work(worker, (self.record(worker) or {}), exc)
                 (active if at_work else pending).append(worker)
         result = {"released": released, "pending": pending, "active": sorted(active)}
         if stopped:
             result["unverified_stopped"] = stopped
         if pending:
-            current = self.records()
+            current = {recheck: self.record(recheck) or {}} if isinstance(recheck, str) else self.records()
             result["status"] = "cleanup_pending"
             result["cleanup"] = {w: cleanup_report(current.get(w, {}), w, home=self.home) for w in pending}
             result["recovery"] = next(iter(result["cleanup"].values()))["recovery"]

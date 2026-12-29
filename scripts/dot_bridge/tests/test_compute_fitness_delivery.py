@@ -128,7 +128,7 @@ def test_an_intent_of_a_damaged_lease_does_not_stop_the_other_leases(tmp_path):
     create(tmp_path)
     m = manager(tmp_path)
     other = "env-" + "9" * 32
-    for damaged in ([], {"compute": []}, {"compute": {"event_state": "x"}}):
+    for damaged in ([], None, 42, {"compute": []}, {"compute": {"event_state": "x"}}):
         rows = json.loads(m.path.read_text())
         rows[other] = damaged
         m.path.write_text(json.dumps(rows))
@@ -154,3 +154,41 @@ def test_damaged_items_stop_neither_a_lease_write_nor_later_transitions(tmp_path
         events._flush(5)
         assert not list(folder.glob("*.ready")) and not (folder / "prepare.json").exists()
     assert kinds(tmp_path) == ["machine.unfit", "machine.fit"] * 5
+
+
+def test_single_lease_operations_preserve_unrelated_records(tmp_path):
+    import json
+    import pytest
+    from dot_bridge.errors import BridgeError
+
+    create(tmp_path)
+    m = manager(tmp_path)
+    other = "env-" + "9" * 32
+    for damaged in ([], None, 7, {"mode": "draft", "compute": {"schema": "future", "extra": [1]}}):
+        rows = json.loads(m.path.read_text())
+        rows[other] = damaged
+        m.path.write_text(json.dumps(rows))
+        assert m._ask_stop(HANDLE, "unrelated owner") is False
+        assert HANDLE in m.records(errors={})
+        m._store(HANDLE, m.record(HANDLE))
+        assert json.loads(m.path.read_text())[other] == damaged
+    partial = '{"unfinished":'
+    m.path.write_text(partial)
+    for operation in (lambda: m.record(HANDLE), lambda: m.records(errors={}), lambda: m._store(HANDLE, None)):
+        with pytest.raises(BridgeError) as caught:
+            operation()
+        assert caught.value.code == "invalid_registry"
+        assert m.path.read_text() == partial
+
+
+def test_fitness_skips_a_newer_receipt(tmp_path):
+    import json
+
+    create(tmp_path)
+    m = manager(tmp_path)
+    other = "env-" + "9" * 32
+    future = dict(state="running", mode="draft", compute=dict(schema="future", machine=[1]))
+    rows = {**m._read_lease_map(), other: future}
+    m.path.write_text(json.dumps(rows))
+    assert compute_fitness.assess(m, m.records(errors={})) == {HANDLE: None}
+    assert m._read_lease_map()[other] == future

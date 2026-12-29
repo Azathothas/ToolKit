@@ -118,7 +118,7 @@ def take_exclusive(fd, deadline):
             time.sleep(0.05)
 
 def install():
-    seconds, requested, previous, token = sys.argv[1:5]
+    seconds, requested, previous, *options, token = sys.argv[1:]
     previous = json.loads(previous)
     cache = probe_cache()
     start = time.monotonic()
@@ -130,14 +130,15 @@ def install():
         mark = read_quiet()
         if mark and quiet_remaining(mark)>0 and mark["id"] not in [*previous,token] and float(requested)<mark["requested"]:
             return {"state":"longer"}
-        if not mark or mark["id"] != token:
+        corrected = "service-clock" in options and mark and abs(quiet_remaining(mark)-float(seconds)) > 5
+        if not mark or mark["id"] != token or corrected:
             left = float(seconds)
-            value = dict(id=token, boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            mark = dict(id=token, boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                          requested=float(requested), monotonic_end=time.monotonic()+left, wall_end=time.time()+left)
             with tempfile.NamedTemporaryFile(mode="w",dir=cache,delete=False) as f:
                 temp=f.name
                 try:
-                    json.dump(value,f)
+                    json.dump(mark,f)
                     f.flush()
                     os.fsync(f.fileno())
                     os.replace(temp,cache/"network-quiet")
@@ -151,7 +152,7 @@ def install():
                     return {"state":"busy"}
             finally:
                 os.close(fd)
-        return {"state":"drained","id":token,"wait_s":round(time.monotonic()-start,3)}
+        return {"state":"drained","id":token,"wait_s":round(time.monotonic()-start,3), "remaining_s":quiet_remaining(mark)}
     finally:
         os.close(config)
 print(json.dumps(install()))
@@ -159,50 +160,68 @@ print(json.dumps(install()))
 )
 
 
+def sampled_service_clock():
+    from .runtime_env import CLOCK_SKEW_TTL_SECONDS, clock_skew_report
+
+    return clock_skew_report().get("age_s", float("inf")) <= CLOCK_SKEW_TTL_SECONDS
+
+
 def drain(manager, row, worker, end, previous, token, until):
     from .compute_draft import service_time
     from .compute_fleet_look import on_machine
 
     again = f"Repeat dot_bridge compute quiet {worker} --until {until}."
-    try:
-        reply = on_machine(
-            manager,
-            row,
-            [
-                "/usr/bin/python3",
-                "-IB",
-                "-c",
-                INSTALL,
-                str(max(0, end - service_time())),
-                str(end),
-                json.dumps(previous),
-                token,
-            ],
-            5,
-            strict=True,
-        )
-        result = json.loads(reply["stdout"]) if reply.get("exit_code") == 0 else {}
-    except (OSError, ValueError, TypeError, KeyError, BridgeError):
-        result = {}
-    if not isinstance(result, dict):
-        result = {}
-    if result.get("state") == "longer":
-        raise BridgeError(
-            "Another controller has a longer quiet window. Use that controller to shorten it.", code="conflict"
-        )
-    waited = result.get("wait_s")
-    if (
-        result.get("state") != "drained"
-        or result.get("id") != token
-        or type(waited) not in (int, float)
-        or not 0 <= waited <= 5
-    ):
-        raise BridgeError(
-            f"The local timer is paused. The guest did not confirm its three-second probe drain. {again}",
-            code="lease_busy",
-        )
-    if service_time() >= end:
-        raise BridgeError(
-            "The requested quiet window ended during the drain. Choose a later --until.", code="invalid_input"
-        )
-    return waited
+    # The first response itself can supply a service clock sample. Correct that same
+    # guest marker before acknowledging the window, including on a retry after a lost reply.
+    for attempt in range(2):
+        try:
+            reply = on_machine(
+                manager,
+                row,
+                [
+                    "/usr/bin/python3",
+                    "-IB",
+                    "-c",
+                    INSTALL,
+                    str(max(0, end - service_time())),
+                    str(end),
+                    json.dumps(previous),
+                    *(["service-clock"] if sampled_service_clock() else []),
+                    token,
+                ],
+                5,
+                strict=True,
+            )
+            result = json.loads(reply["stdout"]) if reply.get("exit_code") == 0 else {}
+        except (OSError, ValueError, TypeError, KeyError, BridgeError):
+            result = {}
+        if not isinstance(result, dict):
+            result = {}
+        if result.get("state") == "longer":
+            raise BridgeError(
+                "Another controller has a longer quiet window. Use that controller to shorten it.", code="conflict"
+            )
+        waited = result.get("wait_s")
+        if (
+            result.get("state") != "drained"
+            or result.get("id") != token
+            or type(waited) not in (int, float)
+            or not 0 <= waited <= 5
+        ):
+            raise BridgeError(
+                f"The local timer is paused. The guest did not confirm its three-second probe drain. {again}",
+                code="lease_busy",
+            )
+        left = end - service_time()
+        guest_left = result.get("remaining_s")
+        if type(guest_left) in (int, float) and sampled_service_clock() and abs(guest_left - max(left, 0)) > 5:
+            if attempt == 0:
+                continue
+            raise BridgeError(
+                f"The local timer is paused. The guest and service deadlines still differ. {again}", code="lease_busy"
+            )
+        if left <= 0:
+            raise BridgeError(
+                "The requested quiet window ended during the drain. Choose a later --until.", code="invalid_input"
+            )
+        return waited

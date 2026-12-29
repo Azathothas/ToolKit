@@ -611,8 +611,8 @@ def render_cli(command, expect=0):
             handle = argv[argv.index("--forget") + 1]
             stack.enter_context(
                 patch(
-                    "dot_bridge.env_access.Environments.records",
-                    return_value={handle: {"state": "cleanup_pending", "environment_id": "old-1"}},
+                    "dot_bridge.env_access.Environments._read_lease_map",
+                    return_value={handle: {"mode": "draft", "state": "cleanup_pending", "environment_id": "old-1"}},
                 )
             )
             stack.enter_context(patch("dot_bridge.env_access.Environments._reservation", return_value=None))

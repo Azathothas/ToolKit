@@ -2813,7 +2813,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 raise
             # Failed starts never entered the standalone map. Only stop can use this fallback.
             manager = environments(ctx)
-            record = manager.records().get(worker, {})
+            record = manager.record(worker) or {}
             if record.get("state") != "cleanup_pending":
                 raise
             return manager.stop(

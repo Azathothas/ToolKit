@@ -878,6 +878,9 @@ def quiet(manager, lease, until):
             probe_drain_seconds=waited,
             detail=f"Guest probes drained in {waited:.2f} s. Lease renewal continues.",
         )
+        if not compute_probe_quiet.sampled_service_clock():
+            out["clock_check_scope"] = CLOCK_CHECK_SCOPE
+            out["detail"] += " No fresh service time was available. The deadline uses the PC clock."
         return out, 0
     except Exception as exc:
         return _refused(out, exc), 1

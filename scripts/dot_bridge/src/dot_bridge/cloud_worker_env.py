@@ -1988,7 +1988,7 @@ def _publication_exit(record, home):
     from .env_access import Environments
 
     if record.get("generation") and not record.get("operation"):
-        lease = Environments(home, None, None).records().get(str(record.get("worker")))
+        lease = Environments(home, None, None).record(str(record.get("worker")))
         if not lease or not Environments._bound_onboarding(lease):
             return "Approval proof is missing. Ask cloud support to check the original approval.", None
     if record.get("approval_failed") or record.get("approval_conflict"):
@@ -2187,7 +2187,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
                 "Approval lacks a lease receipt. Ask cloud support to check the original approval."
             )
         manager = Environments(home, None, service.asb)
-        if manager.records().get(record["worker"]) != lease or not manager._reservation(lease).owns(record["worker"]):
+        if manager.record(record["worker"]) != lease or not manager._reservation(lease).owns(record["worker"]):
             raise CloudEnvConfigError("Snapshot ownership changed. Ask cloud support to check the original approval.")
         # A lost reply can only be retried with the identical request and idempotency key.
         if "authorized_source" in record:
@@ -2264,7 +2264,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
         from .env_access import Environments
 
         manager = Environments(home, None, service.asb)
-        if manager.records().get(record["worker"]) != lease or not manager._reservation(lease).owns(record["worker"]):
+        if manager.record(record["worker"]) != lease or not manager._reservation(lease).owns(record["worker"]):
             raise CloudEnvConfigError("Snapshot reservation changed. Run dot_bridge env gc.")
     # A crash at either write leaves the same operation available for reconciliation.
     committed = {**record, "published_version": version}
@@ -2420,7 +2420,7 @@ def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
     manager = Environments(pending.parent.parent, None, service.asb)
     worker = record["worker"]
     with manager._operation(worker):
-        lease = manager.records().get(worker)
+        lease = manager.record(worker)
         if lease is None:
             from .container_lock import ContainerLock, compute_root
 
@@ -3004,7 +3004,7 @@ def _publish(service, config_id, spec, pending, timeout_s):
         root = compute_root(home, service.asb)
         held = ContainerLock.compute(root, config_id).holder()
         if held and not Environments(home, None, service.asb).retiring(held, config_id, root):
-            row = Environments(home, None, None).records().get(held.get("session"), {})
+            row = Environments(home, None, None).record(held.get("session")) or {}
             busy = CloudEnvBusyError("The draft slot is occupied. Run dot_bridge env gc.", retry_after=120)
             if create_unknown(row):
                 # The next step of this spawn is the open request of an earlier one.

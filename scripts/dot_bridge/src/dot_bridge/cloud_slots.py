@@ -271,7 +271,7 @@ def _container_on(manager, root, home, ident):
     held = ContainerLock.compute(root).holder()
     if not held:
         return False
-    if row := manager.records().get(held.get("worker")):
+    if row := manager.record(held.get("worker")):
         used = row.get("fork_config_id")
         return used is None or used == ident
     registry = WorkerRegistry(home / ".dot_bridge" / "workers")

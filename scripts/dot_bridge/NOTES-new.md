@@ -2,6 +2,7 @@
 
 ## Machines
 
+- A damaged neighbouring lease no longer blocks operations that address one valid lease.
 - `dot_bridge compute replace NAME` compares four candidates, copies the workspace with checks and gives your name to the best one.
 - The machine before the replacement stays as `NAME-old` until its lease ends, and `--end-old` ends it at once.
 - `dot_bridge events --until machine.replaced_has_changes` tells when work on `NAME-old` was found shortly before its end.
@@ -35,6 +36,7 @@
 - A job start with a lost reply keeps the lease open until the machine accounts for it or you cancel it with `compute down LEASE --yes`.
 - A job started after a save requires a fresh save before retirement.
 - A wrong clock on your PC no longer makes the lease timer miss a renewal.
+- A quiet window corrects its guest deadline if the first service clock sample arrives during the drain.
 - `dot_bridge env docker start --worker HANDLE` starts a second Docker daemon with overlay storage for large builds.
 - Interrupting a daemon start before readiness stops the daemon created by that attempt.
 - `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` passes the password through the guest environment and a pipe to Docker.
@@ -42,6 +44,8 @@
 - `dot_bridge usage --managed` shows the last recorded capacity refusal even after later activity fills the audit tail.
 
 ## Workers on machines
+
+- A slow refusal body no longer holds back the gateway status indefinitely.
 
 - A worker whose lead died ends after one hour without a sign of that lead, and its status shows the deadline.
 - A worker on a machine names the Dot limit and its reset time also when its client leaves before it read the whole answer.

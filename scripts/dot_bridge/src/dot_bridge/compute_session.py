@@ -824,7 +824,8 @@ def valid_alias(value):
 def alias_of(member):
     """The name that the user gave a lease, or None. Earlier builds kept it among the guest options."""
     member = member if isinstance(member, dict) else {}
-    return member.get("alias") or (member.get("guest_options") or {}).get("alias")
+    options = member.get("guest_options")
+    return member.get("alias") or (options.get("alias") if isinstance(options, dict) else None)
 
 
 def lease_name(*given):
@@ -839,19 +840,24 @@ def lease_name(*given):
 
 
 def guest_ssh_name(member):
-    name = member.get("replacement_ssh_name") or (member.get("uml_identity") or {}).get("name")
+    identity = member.get("uml_identity")
+    name = member.get("replacement_ssh_name") or (identity.get("name") if isinstance(identity, dict) else None)
     return name if isinstance(name, str) and len(name) <= 63 and GUEST_NAME.fullmatch(name) else None
+
+
+def lease_names(row):
+    member = row.get("compute") if isinstance(row, dict) else None
+    return alias_of(member), guest_ssh_name(member) if isinstance(member, dict) else None
 
 
 def guest_aliases(rows):
     result = {}
     for handle, row in rows.items():
-        member = row.get("compute") or {}
-        alias = alias_of(member)
+        alias, name = lease_names(row)
         if alias is not None:
             require(valid_alias(alias) and alias not in result, "Invalid or ambiguous compute alias.")
             result[alias] = handle_of(handle)
-        if name := guest_ssh_name(member):
+        if name:
             require(name not in result, "Ambiguous guest name.")
             result[name] = handle_of(handle)
     return result
@@ -873,7 +879,7 @@ def missing_lease(name, *, for_login=False):
 def resolve_handle(manager, host, *, records=None):
     value = host.removesuffix(SUFFIX) if isinstance(host, str) else ""
     if GUEST_NAME.fullmatch(value) or valid_alias(value):
-        worker = guest_aliases(manager.records() if records is None else records).get(value)
+        worker = guest_aliases(manager.records(alias=value) if records is None else records).get(value)
         if not worker:
             raise missing_lease(value, for_login=True)
         return worker
