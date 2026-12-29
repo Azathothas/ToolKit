@@ -58,6 +58,7 @@ class Endpoint:
     path: str
     host: str = ""
     port: int | None = None
+    missing: bool = field(default=False, compare=False, init=False)
     copy: str = field(default="", compare=False)  # The same in all tries of one copy.
 
 
@@ -310,6 +311,8 @@ def reason_of(word, end):
 
 def no_start(end):
     text = "Endpoint ended during setup. "
+    if end.missing:
+        return text + compute_session.missing_lease_text(end.host.removesuffix(".dbr"))
     if end.kind == "local":
         return f"This PC: {text}Read the lines above and repeat the copy."
     if end.kind == "ssh":
@@ -522,7 +525,7 @@ def routes(manager):
             if end.kind == "local":
                 return [sys.executable, "-I", "-m", "dot_bridge.copy_peer"]
             if end.kind == "lease":
-                same_disk(manager, end.host)
+                end.missing = same_disk(manager, end.host) is False
             return [*reach(end, forward), end.host, launch]
 
         yield argv, forward
@@ -532,9 +535,10 @@ def same_disk(manager, host):
     """Before each start and before each reconnection: on an empty disk nothing is there that a copy could go on with."""
     try:
         row = manager.record(compute_session.resolve_handle(manager, host))
-    except BridgeError:
-        return  # The login says what is wrong with the name.
+    except BridgeError as exc:
+        return False if exc.code == compute_session.NO_ACTIVE_RECORD else None
     compute_session.require_same_disk((row or {}).get("compute") or {})
+    return row is not None
 
 
 def outside(end):
@@ -826,13 +830,16 @@ def command(manager, args):
             raise ValidationError(
                 "--via chooses the way between two other machines. A copy from or to this PC has only one way. Omit --via."
             )
-        if manager is not None:
-            leases = {end.host.removesuffix(".dbr") for _, ends in pairs for end in ends if end.kind == "lease"}
-            if leases:
-                rows = manager.records()
-                aliases = compute_session.guest_aliases(rows)
-                for name in sorted(leases):
-                    if name not in aliases and not rows.get(name, {}).get("compute"):
+        # A syntactically valid name may be known only to the configured SSH route.
+        for _, ends in pairs:
+            for end in ends:
+                if end.kind == "lease" and manager is not None:
+                    name = end.host.removesuffix(".dbr")
+                    if not (
+                        compute_session.valid_alias(name)
+                        or compute_session.GUEST_NAME.fullmatch(name)
+                        or re.fullmatch(r"env-[a-f0-9]{32}", name)
+                    ):
                         raise compute_session.missing_lease(name)
         with routes(manager) as (argv, forward):
             if len(pairs) > 1:

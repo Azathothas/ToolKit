@@ -52,18 +52,54 @@ def start(manager, args, script):
     return report, code
 
 
-def command(manager, args):
-    if not (args.resume or args.continue_fleet or args.cancel_fleet):
-        try:
-            require_sign_in(manager.backend, manager.home)
-        except SignInMissing as exc:
-            from .compute_lifecycle import result
+def check_start(manager, args):
+    """Validate local options before asking for sign-in, enrollment or a forecast."""
+    from . import compute_admission, compute_group, compute_session, direct_tailnet
+    from .compute_checkpoint import paths
+    from .compute_lifecycle import keep_request
 
-            if not args.as_json:
-                return str(exc), 1
+    if args.keep is not None:
+        keep_request(None if args.keep is True else args.keep)
+    if args.count is None:
+        given = [name for name in (args.lease_name, args.name) if name is not None]
+        if given:
+            compute_session.lease_name(*given)
+        for name in args.more_names:
+            compute_session.lease_name(name)
+        compute_group.asked(manager.home, args.group)
+    compute_admission.validate_options(args, None)
+    compute_admission.selection(manager, args.config_name)
+    compute_admission.seconds(args.ttl)
+    paths(args.output or ["outputs"])
+    direct_tailnet.asked(manager.home, args.direct_tailnet, args.net)
+    require_sign_in(manager.backend, manager.home)
+
+
+def command(manager, args):
+    try:
+        return _command(manager, args)
+    except SignInMissing as exc:
+        from .compute_lifecycle import result
+
+        if not args.as_json:
+            print(str(exc), file=sys.stderr)
+            return None, 1
+        if args.count is not None:
+            report = dict(
+                schema="compute-fleet/1", wanted=args.count, machines=[], given_out=[], state="refused", reason=exc.code
+            )
+        else:
             report = result(manager.home, state="refused", reason=exc.code)
-            report.update(detail=str(exc), next_argv=exc.details["next_argv"], error_class="local_precondition")
-            return report, 1
+        report.update(detail=str(exc), next_argv=exc.details["next_argv"], error_class="local_precondition")
+        if args.more_names:
+            report["machines"] = [
+                dict(name=name, state="refused", reason=exc.code, exit_code=1, detail=str(exc))
+                for name in [args.lease_name, *args.more_names]
+            ]
+        return report, 1
+
+
+def _command(manager, args):
     if args.count is not None or args.continue_fleet or args.cancel_fleet:
         from .compute_fleet import command as fleet_command
 
@@ -71,6 +107,16 @@ def command(manager, args):
     if alone := [flag for flag in ("over", "cpu", "tools") if getattr(args, flag) is not None]:
         raise ValidationError(f"--{alone[0]} belongs to compute up --count, --continue or --cancel.")
     script = compute_job.setup_script(args.setup_file) if args.setup_file else None
+    names = [args.lease_name, *args.more_names]
+    if args.more_names and (args.resume or args.name or args.config_name):
+        raise ValidationError(
+            "For several new leases, supply positional names and leave out --resume, --name and --compute-configuration."
+        )
+    if len(names) != len(set(names)):
+        raise ValidationError("Each requested lease needs a distinct name.")
+
+    if not args.resume:
+        check_start(manager, args)
     if not args.more_names:
         args.progress = lambda text: print(f"dot_bridge compute up: {text}", file=sys.stderr, flush=True)
         report, code = start(manager, args, script)
@@ -80,14 +126,6 @@ def command(manager, args):
             print(ready_line(report), flush=True)
             report = None
         return report, code
-
-    names = [args.lease_name, *args.more_names]
-    if args.resume or args.name or args.config_name:
-        raise ValidationError(
-            "For several new leases, supply positional names and leave out --resume, --name and --compute-configuration."
-        )
-    if len(names) != len(set(names)):
-        raise ValidationError("Each requested lease needs a distinct name.")
 
     def one(name):
         member = copy(args)

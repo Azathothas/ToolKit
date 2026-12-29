@@ -341,6 +341,13 @@ def _render(plan: dict) -> None:
         _render_document(key, row)
     print("MCP detach" if plan["uninstall"] else "MCP setup", plan["mcp"]["status"])
     _render_entries(plan)
+    if plan.get("still_connected"):
+        print("Before you remove the tool, end what still needs it:")
+        for line in plan["still_connected"]:
+            print(line)
+    if plan["uninstall"] and (own := private_codex()).is_file():
+        size = own.stat().st_size // 1_000_000
+        print(f"The private Codex CLI stays for other profiles: {own} ({size} MB). Delete it if none uses it.")
 
 
 def post_install(
@@ -382,7 +389,10 @@ def post_install(
             else:
                 print(message, file=sys.stderr)
             return INCOMPLETE_DETACH
-        plan["exit_code"] = 0
+        from .client_entries import still_connected
+        from .install_mcp import launcher_command
+
+        plan.update(exit_code=0, still_connected=still_connected(home, launcher_command()))
         if as_json:
             emit(plan)
         else:
@@ -529,19 +539,42 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
     return SETUP_FAILED if offer["status"] == "failed" else 0
 
 
+def uses_powershell():
+    from .msys_paths import in_git_bash
+
+    return os.name == "nt" and not in_git_bash()
+
+
+def _ps_quoted(text) -> str:
+    # PowerShell also takes the typographic single quotes for a quote.
+    return "'" + re.sub(r"['\u2018-\u201b]", r"\g<0>\g<0>", str(text)) + "'"
+
+
 def _shell_path(path: Path) -> str:
-    if os.name == "nt":
-        return "'" + str(path).replace("'", "''") + "'"
+    """In double quotes a path is right in Command Prompt, PowerShell and Git Bash. Command Prompt knows no others."""
+    if uses_powershell():
+        return _ps_quoted(path) if re.search(r"[$`]", str(path)) else f'"{path}"'
     return shlex.quote(str(path))
 
 
-def _login_command(home: Path, codex: Path, *, powershell=os.name == "nt") -> str:
+def _login_script(home, codex) -> str:
+    program = codex if codex == "codex" else f"& {_ps_quoted(codex)}"
+    return f"Set-Item Env:CODEX_HOME {_ps_quoted(home)}; {program} login"
+
+
+def windows_login(home, codex) -> str:
+    """One line for Command Prompt, both PowerShells and Git Bash. It has no `$`, which some of them would replace."""
+    script = _login_script(home, codex)
+    if re.search(r'[$`"]', script):  # Such a path is only safe in PowerShell.
+        return f"& {{ $oldHome=$env:CODEX_HOME; try {{ {script} }} finally {{ $env:CODEX_HOME=$oldHome }} }}"
+    return f'powershell -NoProfile -Command "{script}"'
+
+
+def _login_command(home: Path, codex: Path, *, powershell=None) -> str:
+    if powershell is None:
+        powershell = uses_powershell()
     if powershell:
-        folder, binary = _shell_path(home), _shell_path(codex)
-        return (
-            f"& {{ $oldHome=$env:CODEX_HOME; try {{ $env:CODEX_HOME={folder}; & {binary} login }} "
-            "finally { $env:CODEX_HOME=$oldHome } }"
-        )
+        return windows_login(home, codex)
     return f"CODEX_HOME={shlex.quote(str(home))} {shlex.quote(str(codex))} login"
 
 
@@ -565,17 +598,24 @@ def sign_in_step(home: Path, binary=...) -> SignInStep:
         return SignInStep(f"dot_bridge --codex-home {_shell_path(home)} post-install", argv, shlex.join(argv))
     command = _login_command(home, Path(binary))
     sh = _login_command(home, Path(binary), powershell=False)
-    argv = ["powershell.exe", "-NoProfile", "-Command", command] if os.name == "nt" else ["env", *shlex.split(sh)]
+    if os.name == "nt":
+        script = ["powershell.exe", "-NoProfile", "-Command", _login_script(home, binary)]
+        argv = script if uses_powershell() else ["bash", "-c", sh]
+    else:
+        argv = ["env", *shlex.split(sh)]
     return SignInStep(command, argv, sh)
 
 
-def partial_sign_in(profile, home, report, *, as_json, stream=None):
+def partial_sign_in(profile, home, report, *, as_json, stream=None, command=None):
     """Keep local evidence and tell the person which profile needs attention."""
-    step = sign_in_step(home)
+    command = command or sign_in_step(home).command
     if as_json:
-        report["next_command"] = step.command
+        report["next_command"] = command
     else:
-        print(f"Partial result: no sign-in for {profile}\nRun `{step.command}`.", file=stream)
+        print(
+            f"Partial result: no sign-in for {profile}\nRun `{command}`.",
+            file=sys.stderr if stream is None else stream,
+        )
 
 
 def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
@@ -615,7 +655,8 @@ def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
         return SETUP_FAILED
     plan["doctor"] = {"exit_code": status, "issues": len(issues)}
     if error or expired:
-        detail = f"Sign-in expired or unavailable. Run `{sign_in_step(home, codex).command}`."
+        step = sign_in_step(home, codex).command
+        detail = f"Sign-in expired or unavailable. Run `{step}`. Then run `{bridge} post-install` again."
         action = "sign_in"
         code = 10 if len(issues) == 1 and not pending else 5
     elif issues or pending:

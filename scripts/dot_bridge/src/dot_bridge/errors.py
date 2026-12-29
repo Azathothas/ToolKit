@@ -523,6 +523,7 @@ class SignInMissing(BridgeError):
     """This profile has no usable sign-in on disk. Found before anything is sent."""
 
     code = AuthError.code
+    next_command: str | None = None
 
 
 def require_sign_in(client: Any, home: Any, *, local: bool = True) -> None:
@@ -547,7 +548,9 @@ def require_sign_in(client: Any, home: Any, *, local: bool = True) -> None:
         text = "Cannot read the sign-in of this profile. " if unread else "Nobody is signed in to this profile. "
         step = sign_in_step(home)
         action = f"Run `{step.command}`."
-        raise SignInMissing(text + action, details={"suggested_action": action, "next_argv": step.argv}) from exc
+        missing = SignInMissing(text + action, details={"suggested_action": action, "next_argv": step.argv})
+        missing.next_command = step.command
+        raise missing from exc
 
 
 class BackendError(BridgeError):

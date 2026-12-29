@@ -359,6 +359,9 @@ def test_a_pc_that_cannot_do_it_still_gets_its_lease(desk, monkeypatch, problem)
 
 
 def test_compute_up_registers_once_the_lease_exists(desk, monkeypatch, capsys):
+    from conftest import write_auth_json
+
+    write_auth_json(desk.home)
     seen = []
 
     def launch(manager, args):

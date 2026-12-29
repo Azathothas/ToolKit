@@ -380,7 +380,7 @@ def test_the_timer_waits_for_the_sign_in_says_since_when_and_goes_on(lease, monk
     assert timer["failed"]["reason"] == "reauth_required" and timer["failed"]["since"] == since
     text = maintenance.problem_text(timer)
     assert text.startswith(f"signed out since {since}") and "was revoked. Sign in again: " in text, text
-    assert text.endswith("codex login") and "Trying again" not in text
+    assert text.rstrip('"').endswith("codex login") and "Trying again" not in text
     assert "signed out since" in machine.silent_timer(
         {"timer": {**timer, "last_tick": time.time() - 5}} | {"timer": timer}
     )

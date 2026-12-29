@@ -71,7 +71,7 @@ def test_the_sign_in_command_names_a_program_that_exists(tmp_path, monkeypatch, 
     monkeypatch.setattr(model_cli.shutil, "which", lambda name: "codex" if found else None)
     said = [model_cli.login_command(tmp_path), *map(str, model_cli.login_hints(tmp_path).values())]
     commands = [text for text in said if "login" in text]
-    assert commands and all((f"'{own}'" in text) != found and text.endswith(" login") for text in commands)
+    assert commands and all((f"'{own}'" in text) != found and text.rstrip('"').endswith(" login") for text in commands)
 
 
 def test_another_account_is_not_a_missing_sign_in(tmp_path):
@@ -166,7 +166,7 @@ def test_quota_without_a_sign_in_fails_with_the_command(tmp_path, capsys):
 
 def test_usage_without_a_sign_in_says_so_on_one_line(tmp_path, capsys):
     assert cli.main(["--codex-home", str(tmp_path), "usage", "--no-color"]) == 0
-    assert sign_in_step(tmp_path).command in capsys.readouterr().out.splitlines()[1]
+    assert sign_in_step(tmp_path).command in capsys.readouterr().err.splitlines()[1]
 
 
 def test_the_doctor_invents_no_cleanup(tmp_path, monkeypatch, capsys):

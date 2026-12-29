@@ -274,6 +274,23 @@ def _refresh_cached(name: str, compute, owner) -> None:
                 _REFRESHING.pop(name, None)
 
 
+_PACKAGE_REPOSITORY = (
+    r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+)
+
+
+def _package_repository_readable() -> bool:
+    if os.name != "nt":
+        return True
+    import winreg  # type: ignore[import-not-found]
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _PACKAGE_REPOSITORY) as root:
+            return winreg.QueryInfoKey(root)[0] > 0
+    except OSError:
+        return False
+
+
 def _scan_hkcu_codex_packages() -> list[tuple[tuple[int, ...], str, Path | None]]:
     """Read HKCU AppModel Repository Packages for OpenAI.Codex_* (works without admin ACL on WindowsApps)."""
     if os.name != "nt":
@@ -282,10 +299,7 @@ def _scan_hkcu_codex_packages() -> list[tuple[tuple[int, ...], str, Path | None]
     try:
         import winreg  # type: ignore[import-not-found]
 
-        reg_path = (
-            r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
-        )
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path) as root:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _PACKAGE_REPOSITORY) as root:
             idx = 0
             while True:
                 try:
@@ -615,9 +629,13 @@ def _appx_install_locations() -> list[Path]:
 
 
 def codex_package_roots() -> list[Path]:
-    """Newest-first OpenAI.Codex package roots: HKCU repository, then the Appx query (cached)."""
-    roots = [root for _v, _s, root in reversed(_scan_hkcu_codex_packages()) if root is not None]
-    if roots:
+    """Newest-first OpenAI.Codex package roots: HKCU repository, then the Appx query (cached).
+
+    The query starts a PowerShell and takes two seconds. The repository names every package of the user, so the query
+    is only for a package without its folder there, or for a repository that nobody can read."""
+    packages = _scan_hkcu_codex_packages()
+    roots = [root for _v, _s, root in reversed(packages) if root is not None]
+    if roots or (not packages and _package_repository_readable()):
         return roots
     cached = _ttl_cached("appx", lambda: {"roots": [str(p) for p in _appx_install_locations()]})
     return [Path(p) for p in cached["roots"]]

@@ -800,7 +800,7 @@ SUFFIX = ".dbr"
 
 
 def handle_of(host):
-    """A lease handle from `env-Ã¢â‚¬Â¦` or `env-Ã¢â‚¬Â¦.dbr` (the ssh_config host form)."""
+    """A lease handle from `env-...` or `env-....dbr` (the ssh_config host form)."""
     name = host[: -len(SUFFIX)] if isinstance(host, str) and host.endswith(SUFFIX) else host
     require(
         isinstance(name, str) and re.fullmatch(r"env-[a-f0-9]{32}", name),

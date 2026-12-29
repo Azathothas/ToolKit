@@ -207,7 +207,7 @@ def places(manager):
         return None
 
 
-def plan(manager, args, say):
+def plan(manager, args, say, options=None):
     """How many machines to lease, or a refusal before anything starts."""
     count, most = args.count, args.over
     if not 1 <= count <= MOST:
@@ -215,6 +215,11 @@ def plan(manager, args, say):
     most = math.ceil(count * OVER) if most is None else most
     if not count <= most <= 2 * MOST:
         raise ValidationError(f"--over is the number of machines to lease in all: {count} to {2 * MOST}.")
+    if options is not None:
+        from .compute_up import check_start
+
+        check_start(manager, args)
+        check_key(manager, options)
     if (seen := places(manager)) is None:
         say(f"The free configurations could not be counted. Leasing {count_text(most)} to give out the best {count}.")
         return most
@@ -857,8 +862,7 @@ def begin(manager, args, say):
     options = {name: getattr(args, name, None) for name in OPTIONS}
     if path := options["tailscale_credential_file"]:
         options["tailscale_credential_file"] = str(Path(path).expanduser().resolve())
-    check_key(manager, options)
-    total = plan(manager, args, say)
+    total = plan(manager, args, say, options)
     fleet = Fleet.new(
         manager.home,
         prefix,

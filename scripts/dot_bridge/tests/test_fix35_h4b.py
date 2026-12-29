@@ -69,6 +69,7 @@ def test_alias_and_expired_observation(tmp_path, services, capsys, monkeypatch):
 
 
 def test_catalog_unavailable_preserves_profile(tmp_path, services, capsys):
+    from dot_bridge.post_install import sign_in_step
     from dot_bridge.errors import AuthError
 
     config = tmp_path / "config.toml"
@@ -76,7 +77,7 @@ def test_catalog_unavailable_preserves_profile(tmp_path, services, capsys):
     original = config.read_bytes()
     services[0].get_wham_models.side_effect = services[1].list_models.side_effect = AuthError("signed out")
     code, result = invoke(tmp_path, capsys, "models", "defaults", "--model", "missing")
-    assert code and "verify" in result["error"] and config.read_bytes() == original
+    assert code and sign_in_step(tmp_path).command in result["error"] and config.read_bytes() == original
 
 
 def test_probe_standard(tmp_path, services, capsys, monkeypatch):
