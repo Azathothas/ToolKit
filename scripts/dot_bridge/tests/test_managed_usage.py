@@ -2,6 +2,7 @@ import datetime as dt
 import json
 
 import pytest
+from test_compute_draft import lease as lease
 from test_fix26_l4 import manager as manager
 
 from dot_bridge import cli
@@ -185,3 +186,21 @@ def test_interrupted_slot_settlement_does_not_extend_lease(manager, monkeypatch)
     now = utc("2026-06-02T01:00")
     manager._settle_stopped(handle, manager.record(handle))
     assert managed_usage.report(manager.home, now=now)["days_utc"] == {"2026-06-01": 3600}
+
+
+def test_renewed_compute_grant_is_outside_standalone_totals(lease):
+    from test_compute_draft import HANDLE
+    from test_compute_lifecycle import spec
+    from dot_bridge import compute_lifecycle, managed_usage
+
+    row = lease.row
+    start = row["created"]
+    row["create_at"] = start
+    row["compute"]["ttl_seconds"] = 7200
+    lease.m._store(HANDLE, row)
+    lease.m._store("env-" + "1" * 32, dict(mode="fork", state="running", created=start))
+    lease.m.asb.unary.return_value = spec(row, start + 5000)
+    assert compute_lifecycle.renew_if_due(lease.m, HANDLE, row, start + 1000, start + 500) == start + 5000
+    report = managed_usage.report(lease.m.home, now=dt.datetime.fromtimestamp(start + 600, dt.UTC))
+    assert report["total_s"] == 600
+    assert [item["mode"] for item in report["leases"]] == ["fork"]
