@@ -692,6 +692,7 @@ def draft_ended(manager, row, status):
 
 
 def stop(manager, worker, row):
+    from . import compute_writers
     from .compute_admission import authority_check
     from .compute_session import is_surely_empty
     from .env_access import lifecycle
@@ -736,7 +737,7 @@ def stop(manager, worker, row):
         )  # The end was decided before.
         terminal_loss = observed.get("phase") in PHASE_STOPPED
         if terminal_loss and not ended and not skip and final_copy_open(manager, worker, row):
-            row["state"] = "cleanup_pending"
+            compute_writers.begin_cleanup(row)
             row["compute"]["final_copy"] = False
             for name in ("final_copy_failures", "final_copy_first_failure"):
                 row["compute"].pop(name, None)  # Nothing is known yet about the machine that comes back.
@@ -769,7 +770,7 @@ def stop(manager, worker, row):
 
         local(manager, worker, row, retiring=True)
         if not verified_final_copy(manager, worker, row):
-            row.update(state="cleanup_pending")
+            compute_writers.begin_cleanup(row)
             row["compute"]["final_copy"] = False
             manager._store(worker, row)
             if lost:
@@ -782,6 +783,7 @@ def stop(manager, worker, row):
                     raise BridgeError(
                         "The lease timer copies the outputs and then ends the lease.", code="cleanup_pending"
                     )
+                compute_writers.check_final_copy(manager, worker, row)
                 step("copying the declared outputs")
                 before = row["compute"].get("checkpoint") or {}
                 try:
@@ -823,7 +825,7 @@ def stop(manager, worker, row):
         with authority_check(manager, worker, row):
             retire(manager, worker, row, **({"terminal": True} if terminal_loss else {}))
     row["draft_id"], row["environment_id"] = identities(row)
-    row["state"] = "cleanup_pending"
+    compute_writers.begin_cleanup(row)
     # Without a draft nothing can be discarded, and a stopped machine can come back until its grant is over.
     unproven = (
         rev is None
@@ -852,6 +854,8 @@ def stop(manager, worker, row):
             from .cloud_worker_env import ConfigService
 
             confirm(manager, worker, row)
+            if status["phase"] == "running" and "discard_revision" not in row:
+                compute_writers.check_final_copy(manager, worker, row)
             if guarded:
                 from .compute_save import check_before_discard
 

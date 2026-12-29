@@ -4461,7 +4461,10 @@ def main(argv: list[str] | None = None) -> int:
                     def say(message):
                         print(message, file=sys.stderr, flush=True)
 
-                    report, code = down_several(manager, args, ask=terminal_question(), say=say)
+                    from .compute_writers import end_sessions
+
+                    with end_sessions() if args.yes else nullcontext():
+                        report, code = down_several(manager, args, ask=terminal_question(), say=say)
                     settle_quietly(manager.home)
                 elif args.compute_action == "down":
                     from .compute_fleet_end import handle_of, look_at, lost_text

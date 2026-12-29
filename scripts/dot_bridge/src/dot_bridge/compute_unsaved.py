@@ -440,6 +440,10 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
     from .compute_session import is_surely_empty, resolve_handle
 
     if yes:
+        if until_end is not None:
+            from .compute_writers import end_sessions
+
+            until_end.enter_context(end_sessions())
         return None
     worker = row = None
     seen = {} if seen is None else seen  # Takes what was found, for the words after the stop (lost_text).
@@ -462,7 +466,10 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
         try:
             until_end.enter_context(activity(manager, worker, "inspection"))
         except BridgeError as exc:
-            return refusal(manager, row, worker, exc.code, str(exc), "down")
+            report, code = refusal(manager, row, worker, exc.code, str(exc), "down")
+            if exc.code == "ssh_command_active":
+                report["next_argv"].extend((["--skip-copy"] if skip_copy else []) + ["--yes"])
+            return report, code
     try:
         local(manager, worker, row)
     except BridgeError as exc:

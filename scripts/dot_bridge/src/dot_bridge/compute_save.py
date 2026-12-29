@@ -870,6 +870,8 @@ def save(
                 sync_directory(dest)
                 if keep_check:
                     retirement["saved_source"] = {"token": token, "sha256": digest}
+                    if allow_job_loss:
+                        retirement["saved_source"]["allow_ssh_loss"] = True
                 done("publish")
             finally:
                 with suppress(Exception):
@@ -1000,6 +1002,7 @@ def check_before_discard(manager, worker, row):
         row["state"] = "running"
         for key in (
             "saved_source",
+            "allow_ssh_loss",
             "final_copy",
             "skip_final_copy",
             "incomplete_copy",

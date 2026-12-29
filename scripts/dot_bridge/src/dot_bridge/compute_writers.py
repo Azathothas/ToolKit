@@ -1,5 +1,6 @@
 """Local writers and retirement share the short lease state lock at admission."""
 
+import json
 import os
 import re
 import uuid
@@ -18,12 +19,96 @@ from .errors import BridgeError
 _inspections = ContextVar("lease_inspections", default=())
 
 
+_end_sessions = ContextVar("end_ssh_sessions", default=False)
+SSH = {"SSH", "SSH-container"}
+
+
 @contextmanager
-def activity(manager, worker, action):
+def end_sessions():
+    token = _end_sessions.set(True)
+    try:
+        yield
+    finally:
+        _end_sessions.reset(token)
+
+
+def check_sessions(manager, worker, row, sessions):
+    from .compute_draft import proof
+    from . import compute_ssh_work
+    from .compute_guest import direct
+    from .compute_errors import printable
+
+    try:
+        proof(manager, worker, row, running=True)
+    except BridgeError as exc:
+        if exc.details.get("reason") == "machine_deleted":
+            return
+        raise
+    source = Path(compute_ssh_work.__file__).read_text(encoding="utf-8")
+    for action in sessions:
+        member = row["compute"]
+        host = action == "SSH-container" and "guest_options" in member
+        endpoint = member.get("host_ssh" if host else "ssh") or {}
+        argv = ["python3", "-IB", "-c", source, str(endpoint.get("pid") or 0), str(endpoint.get("birth", ""))]
+        try:
+            if "guest_options" in member and not host:
+                reply = direct(manager, row, argv, timeout_ms=10000)
+            else:
+                reply = manager.service.execute(row["environment_id"], argv, timeout_ms=10000)
+            labels = json.loads(reply["stdout"])
+            if (
+                reply.get("exit_code") != 0
+                or not isinstance(labels, list)
+                or not all(isinstance(s, str) for s in labels)
+            ):
+                raise ValueError
+        except Exception as exc:
+            raise BridgeError(
+                f"Could not inspect the open SSH session. The lease stays open. Check dot_bridge compute status {worker}.",
+                code="unsaved_unknown",
+            ) from exc
+        if labels:
+            raise BridgeError(
+                f"SSH is running {', '.join(printable(s) for s in labels)}. Repeat retirement with --yes to end it.",
+                code="ssh_command_active",
+            )
+
+
+def may_end_sessions(row):
+    return _end_sessions.get() or bool((row["compute"].get("saved_source") or {}).get("allow_ssh_loss"))
+
+
+def begin_cleanup(row):
+    allowed = may_end_sessions(row)
+    if row["state"] == "running":
+        row["compute"].pop("allow_ssh_loss", None)
+    row["state"] = "cleanup_pending"
+    if allowed:
+        row["compute"]["allow_ssh_loss"] = True
+
+
+def check_final_copy(manager, worker, row):
+    if row["compute"].get("allow_ssh_loss") or may_end_sessions(row):
+        return
+    with state(manager, worker):
+        sessions = [action for action in SSH if active(manager, worker, "writer", only=action)]
+    if sessions:
+        try:
+            check_sessions(manager, worker, row, sessions)
+        except Exception:
+            if row["compute"].get("final_copy"):
+                row["compute"]["final_copy"] = False
+                manager._store(worker, row)
+            raise
+
+
+@contextmanager
+def activity(manager, worker, action, *, allow_ssh_loss=False):
     """One kernel lock per writer, so independent copies and sessions run concurrently."""
     group = "inspection" if action == "inspection" else "writer"
     kind = f"{group}-{action}-{os.getpid()}-{uuid.uuid4().hex}"
     lock = manager._lease_lock(worker, kind)
+    sessions = []
     with state(manager, worker):
         row = manager.record(worker)
         if not row:
@@ -36,6 +121,8 @@ def activity(manager, worker, action):
             )
         if group == "inspection":
             require_idle(manager, worker)
+            if not (allow_ssh_loss or _end_sessions.get()):
+                sessions = [action for action in SSH if active(manager, worker, "writer", only=action)]
         elif active(manager, worker, "inspection"):
             raise BridgeError(
                 f"Retirement is inspecting this lease. Check dot_bridge compute status {worker}.", code="lease_closing"
@@ -46,6 +133,8 @@ def activity(manager, worker, action):
         if group == "inspection":
             identity = (os.getpid(), lock.lock_file)
             token = _inspections.set((*_inspections.get(), identity))
+        if sessions:
+            check_sessions(manager, worker, row, sessions)
         yield
     finally:
         if token is not None:
@@ -56,7 +145,7 @@ def activity(manager, worker, action):
             Path(lock.lock_file).unlink(missing_ok=True)
 
 
-def active(manager, worker, group, *, except_own=False):
+def active(manager, worker, group, *, except_own=False, only=None):
     """Probe while holding the state lock. A killed process leaves at most an unlocked file."""
     prefix = f"{worker}.{group}-"
     for path in manager.path.parent.iterdir():
@@ -64,6 +153,10 @@ def active(manager, worker, group, *, except_own=False):
             continue
         marker = re.fullmatch(r"(.+)-([1-9][0-9]*)-[0-9a-f]{32}\.lock", path.name[len(prefix) :], flags=re.DOTALL)
         if marker is None:
+            continue
+        if only is not None and marker[1] != only:
+            continue
+        if group == "writer" and only is None and marker[1] in SSH:
             continue
         kind = path.stem.removeprefix(worker + ".")
         lock = manager._lease_lock(worker, kind)

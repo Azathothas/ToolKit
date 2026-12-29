@@ -365,3 +365,77 @@ def test_env_stop_preserves_a_renewal_while_service_proof_is_pending(lease, monk
             stop.result()
     current = lease.m.record(HANDLE)
     assert current["state"] == "running" and current["compute"]["grant"] == grant + 21600
+
+
+@pytest.mark.parametrize("action", ["SSH", "SSH-container"])
+def test_idle_ssh_can_stay_connected_through_the_final_copy(lease, monkeypatch, action):  # noqa: F811
+    from dot_bridge import compute_writers
+
+    monkeypatch.setattr(lease.m.service, "execute", lambda *a, **kw: {"exit_code": 0, "stdout": "[]"})
+    with compute_writers.activity(lease.m, HANDLE, action):
+        compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+    assert lease.m.record(HANDLE)["compute"]["checkpoint_required"]
+
+
+def test_session_command_is_rechecked_after_copy_and_can_be_ended(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_writers, compute_checkpoint
+    from dot_bridge.compute_unsaved import guard
+    from contextlib import ExitStack
+
+    manager = lease.m
+    replies = iter(["[]", '["sleep 30"]'])
+    original = manager.service.execute.side_effect
+
+    def execute(env, argv, **kwargs):
+        if "Report commands in SSH" in " ".join(argv):
+            return {"exit_code": 0, "stdout": next(replies)}
+        return original(env, argv, **kwargs)
+
+    manager.service.execute.side_effect = execute
+    monkeypatch.setattr(compute_checkpoint, "verified_final_copy", lambda *a: True)
+    manager._wait = lambda *args, **kwargs: {"phase": "deleted"}
+    with compute_writers.activity(manager, HANDLE, "SSH"):
+        compute_lifecycle.request_retirement(manager, HANDLE, False)
+        row = manager.record(HANDLE)
+        row["compute"]["final_copy"] = True
+        manager._store(HANDLE, row)
+        with pytest.raises(BridgeError, match="sleep 30") as busy:
+            manager._stop(HANDLE, row)
+        assert busy.value.code == "ssh_command_active"
+        row = manager.record(HANDLE)
+        assert not row["compute"]["final_copy"] and "discard_revision" not in row
+        with ExitStack() as end:
+            assert guard(manager, HANDLE, yes=True, until_end=end) is None
+            compute_lifecycle.request_retirement(manager, HANDLE, False)
+        assert manager._stop(HANDLE, manager.record(HANDLE))["phase"] == "deleted"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux guest process inventory")
+def test_session_inventory_distinguishes_idle_shell_and_editor_from_commands(tmp_path):
+    from dot_bridge.compute_ssh_work import commands
+
+    def proc(pid, parent, name, exe, *argv):
+        path = tmp_path / str(pid)
+        path.mkdir()
+        (path / "stat").write_text(f"{pid} ({name}) S {parent} " + "0 " * 17 + "99")
+        (path / "exe").symlink_to(exe)
+        (path / "cmdline").write_bytes(b"\0".join(s.encode() for s in argv) + b"\0")
+
+    proc(1, 0, "sshd", "/usr/sbin/sshd", "sshd")
+    proc(2, 1, "sshd-session", "/usr/lib/sshd-session", "session")
+    proc(3, 2, "bash", "/bin/bash", "-bash")
+    proc(4, 2, "node", "/work/.vscode-server/bin/node", "node", "/work/out/server-main.js")
+    proc(5, 2, "python3", "/bin/python3", "python3", "-c", "self inspection")
+    assert commands(tmp_path, 1, "99", 5) == []
+    proc(6, 3, "sleep", "/bin/sleep", "sleep", "30")
+    proc(7, 4, "python3", "/bin/python3", "python3", "--password", "sensitive-value")
+    assert commands(tmp_path, 1, "99", 5) == ["python3 [arguments hidden]", "sleep 30"]
+    proc(8, 0, "node", "/work/.vscode-server/bin/node", "node", "/work/out/server-main.js")
+    proc(9, 8, "bash", "/bin/bash", "-bash")
+    proc(10, 9, "python3", "/bin/python3", "python3", "-m", "pytest", "--token=private")
+    proc(11, 0, "unrelated", "/bin/unrelated", "unrelated")
+    assert commands(tmp_path, 1, "99", 5) == [
+        "python3 -m pytest [arguments hidden]",
+        "python3 [arguments hidden]",
+        "sleep 30",
+    ]

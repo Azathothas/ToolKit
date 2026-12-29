@@ -1218,7 +1218,7 @@ def proxy(manager, host, route="auto", *, host_plane=False):
             row = manager.record(worker)
 
     caller_ticket = bridge_env.get(TICKET_ENV)
-    with activity(manager, worker, "SSH") if not caller_ticket else nullcontext():
+    with activity(manager, worker, "SSH-container" if host_plane else "SSH") if not caller_ticket else nullcontext():
         return _authorized_proxy(manager, worker, row, route, host_plane, deadline, caller_ticket)
 
 

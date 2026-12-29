@@ -1730,6 +1730,11 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             error_class=classify_failure(exc).value,
             cleanup_wait=getattr(exc, "details", {}).get("cleanup_wait", False),
         )
+        if out["reason"] == "ssh_command_active":
+            out["next_argv"] = (
+                out["next_argv"][:-2] + ["down", worker] + (["--save"] if saved_source else []) + ["--yes"]
+            )
+            return out, 1
         if out["reason"] == "lease_writer_active":
             out["next_argv"] = out["next_argv"][:-2] + ["down", worker] + (["--save"] if saved_source else [])
             return out, 1
@@ -1756,6 +1761,20 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
 
 def request_retirement(manager, worker, skip_copy, *, saved_source=None):
     """The owner ends this lease. From now on others read `closing` in list and top, and the feed says it once."""
+    from .compute_writers import activity
+    from contextlib import nullcontext
+
+    current = manager.record(worker)
+    inspect = current and current.get("state") == "running"
+    with (
+        activity(manager, worker, "inspection", allow_ssh_loss=bool((saved_source or {}).get("allow_ssh_loss")))
+        if inspect
+        else nullcontext()
+    ):
+        _commit_retirement(manager, worker, skip_copy, saved_source)
+
+
+def _commit_retirement(manager, worker, skip_copy, saved_source):
     from .compute_draft import state
     from .compute_session import alias_of
     from .events import publish
@@ -1764,7 +1783,7 @@ def request_retirement(manager, worker, skip_copy, *, saved_source=None):
         row = manager.record(worker)
         if row is None:
             return
-        from .compute_writers import require_idle
+        from .compute_writers import may_end_sessions, require_idle
 
         check_row(manager, worker, row)
         require_idle(manager, worker)
@@ -1780,6 +1799,8 @@ def request_retirement(manager, worker, skip_copy, *, saved_source=None):
             if "admission" not in row["compute"]:
                 row["compute"]["checkpoint_required"] = True
             row["state"] = "cleanup_pending"
+        if may_end_sessions(row):
+            row["compute"]["allow_ssh_loss"] = True
         if skip_copy:
             row["compute"]["skip_final_copy"] = True
         if not told:

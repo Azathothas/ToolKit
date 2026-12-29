@@ -2379,7 +2379,7 @@ def connect_host(manager, worker, args):
         )
         from .compute_writers import activity
 
-        with activity(manager, worker, "command"), compute_lifecycle.warn_during_command(manager, worker):
+        with activity(manager, worker, "SSH-container"), compute_lifecycle.warn_during_command(manager, worker):
             proc = compute_session.ssh(
                 manager,
                 worker,
@@ -2575,7 +2575,7 @@ def attach_or_run(manager, worker, member, grant, route, args):
     from .compute_writers import activity
 
     with (
-        activity(manager, worker, getattr(capture, "activity", "command")),
+        activity(manager, worker, getattr(capture, "activity", "command") if capture is not None else "SSH"),
         authority,
         compute_lifecycle.warn_during_command(manager, worker),
     ):
