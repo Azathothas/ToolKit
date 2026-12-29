@@ -605,6 +605,14 @@ def test_the_note_of_the_last_reader_is_private_and_bounded(tmp_path):
     assert compute_job.seen(tmp_path, "00000008") == 0
 
 
+def test_a_lost_job_is_one_sentence_with_one_full_stop(lease, capsys):
+    lost = dict(JOB, state="lost", reason="The keeper of the job was ended.")
+    for job, end in ((lost, "job was ended."), ({**lost, "still_runs": True}, "end them with compute job stop.")):
+        lease.answers = [[{"job": job}]]
+        assert lease.job("wait", "dev", "build") == (None, 70)
+        assert capsys.readouterr().err.endswith(f"{end}\n") and ".." not in compute_job.verdict(job) + "."
+
+
 LOG_CALLS = {"page": ("--since-last",), "follow": ("--since-last", "--follow")}
 
 

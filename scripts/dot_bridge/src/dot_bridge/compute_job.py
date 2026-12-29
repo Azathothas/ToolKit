@@ -305,8 +305,9 @@ def verdict(job, now=None):
             return job["phase"]
         return f"running for {span(now - job['started'])}"
     if job["state"] == "lost":
-        more = " Its processes still run: end them with compute job stop." if job.get("still_runs") else ""
-        return f"lost: {printable(job['reason'])}{more}"
+        more = " Its processes still run: end them with compute job stop" if job.get("still_runs") else ""
+        reason = printable(job["reason"])
+        return f"lost: {reason}{more}" if more else f"lost: {reason.removesuffix('.')}"  # The caller ends the sentence.
     after = span(job.get("elapsed", job["ended"] - job["started"]))
     if job["state"] == "stopped":
         return f"stopped after {after}"
