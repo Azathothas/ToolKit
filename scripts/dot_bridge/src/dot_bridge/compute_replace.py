@@ -216,7 +216,14 @@ def machine(item, rows):
         candidates=candidates,
         **{
             k: item[k]
-            for k in ("copy_seconds", "trial_seconds", "tailnet_handover_seconds", "measurements", "trial_receipt")
+            for k in (
+                "copy_seconds",
+                "trial_seconds",
+                "tailnet_handover_seconds",
+                "measurements",
+                "trial_receipt",
+                "left_behind",
+            )
             if k in item
         },
     )
@@ -545,6 +552,9 @@ def display(report):
         lines.append(f"{m['source_name']} ({m['source']}), {m['stage']}: {m['detail']}")
         if m.get("old_notice"):
             lines.append("  " + m["old_notice"])
+        if m.get("left_behind") and m.get("source_retained"):
+            lines.append(f"  Only on {m['source_name']}, beside its settings, packages and cron:")
+            lines += ["    " + text for text in m["left_behind"]]
         if "tailnet_handover_seconds" in m:
             lines.append(
                 f"  Tailnet handover took {m['tailnet_handover_seconds']} seconds from the first rename to confirmation."

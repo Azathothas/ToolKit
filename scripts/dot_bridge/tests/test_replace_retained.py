@@ -289,3 +289,34 @@ def test_expiry_between_alias_commit_and_journal_ack(tmp_path, monkeypatch, matc
     assert code == int(not matching)
     assert (report["machines"][0]["state"] == "replaced") == matching
     assert (rows["new"]["compute"]["schema"] == end.compute_draft.SCHEMA) == matching
+
+
+@pytest.mark.parametrize("end_old", [False, True])
+def test_home_files_and_the_enrollment_stop_only_an_immediate_end(monkeypatch, end_old):
+    """Seen live: each enrolled guest has the programs of its enrollment and its group in the home folder, and a user
+    has files there. The previous disk stays, so they are named and the handover goes on."""
+    from dot_bridge import compute_replace as swap
+
+    rows, item = records(), receipt()
+    item.update(files={"work": "a" * 64}, end_old=end_old, winner="slot")
+    podnet = "/home/agent/.local/state/dot-bridge-group/podnet"
+    seen = dict(jobs=[], containers=[], volumes=[], files=[[podnet, 55]], large_files=1, missed=[])
+    data = [dict(path="/home/agent/" + name, files=1, bytes=7) for name in (".dtn", "notes")]
+    found = dict(looked_in=[], complete=True, repositories=[], data=data, data_entries=2)
+    manager = SimpleNamespace(record=rows.get)
+    monkeypatch.setattr(end.compute_fleet_end, "holdings", lambda *a: (seen, None))
+    monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: found)
+    monkeypatch.setattr(end.compute_unsaved, "guard", lambda *a, **kw: ({"reason": "unsaved_work", "next_argv": []}, 1))
+    monkeypatch.setattr(end, "setup_digest", lambda member: None)
+    monkeypatch.setattr(end, "identity", lambda *a, **kw: {})
+    for step in ("workspace_idle", "verify"):
+        monkeypatch.setattr(end.work, step, lambda *a: None)
+    if end_old:
+        with pytest.raises(BridgeError) as caught:
+            end.inspect(manager, item)
+        assert caught.value.code == "unsaved_work"
+        return
+    end.inspect(manager, item)
+    assert item["left_behind"] == ["/home/agent/notes: 1 file, 7 bytes, outside the copy"]
+    report = dict(source_name="dev-old", source="old", stage="complete", detail="", candidates=[], source_retained=True)
+    assert "/home/agent/notes" in swap.display({"machines": [dict(report, left_behind=item["left_behind"])]})

@@ -206,7 +206,7 @@ def exclusion(manager, item):
         yield
 
 
-def holdings(manager, row, files):
+def holdings(manager, row, files, *, kept=False):
     seen, why = compute_fleet_end.holdings(manager, row)
     if why or seen is None or seen.get("missed"):
         refuse(
@@ -231,11 +231,30 @@ def holdings(manager, row, files):
         parts = PurePosixPath(path).parts
         if len(parts) < 3 or parts[:2] != ("/", "workspace") or parts[2] not in files:
             extra.append(path)
-    if extra or seen["large_files"] > len(seen["files"]) or seen["containers"] or seen["volumes"]:
+    # The previous disk stays, and with it every file outside the copy. inspect() names those.
+    elsewhere = not kept and (extra or seen["large_files"] > len(seen["files"]))
+    if elsewhere or seen["containers"] or seen["volumes"]:
         refuse(
             "unsaved_work",
             "The source has holdings outside the verified copy. Inspect them with dot_bridge compute unsaved.",
         )
+
+
+def left_behind(manager, row, item):
+    """What stays only on the previous disk, for the report. Its loss is not at stake here, so it refuses nothing."""
+    try:
+        found = compute_unsaved.look(manager, row, list(item["files"]))
+    except compute_unsaved.Undecided as exc:
+        raise BridgeError(
+            f"What stays on the previous machine is unknown, because {exc}. Resume the replacement.",
+            code="unsaved_unknown",
+        ) from exc
+    if jobs := found.get("unfinished_jobs"):
+        refuse("job_runs", f"Still running on the source: {', '.join(jobs)}. Wait for the end and repeat.")
+    own = (".dtn", ".dtn-k", ".dtn-tailbridge")  # The enrollment of that one machine. Nobody misses it here.
+    data = [entry for entry in found["data"] if PurePosixPath(entry["path"]).name not in own]
+    more = found.get("data_entries", 0) - len(found["data"]) + len(data)
+    return compute_unsaved.lines(dict(found, data=data, data_entries=more), "outside the copy")[:20]
 
 
 def inspect(manager, item):
@@ -244,9 +263,13 @@ def inspect(manager, item):
     identity(row, old, item["disk"])
     if setup_digest(row["compute"]) != item.get("setup"):
         refuse("setup_unverified", "The source setup changed. Inspect the setup job before resuming.")
-    holdings(manager, row, item["files"])
+    kept = not item.get("end_old")
+    holdings(manager, row, item["files"], kept=kept)
     work.workspace_idle(manager, item)
     work.verify(manager, item)
+    if kept:
+        item["left_behind"] = left_behind(manager, row, item)
+        return
     refused = compute_unsaved.guard(manager, old, verified_outputs=list(item["files"]))
     if refused:
         report, _ = refused
