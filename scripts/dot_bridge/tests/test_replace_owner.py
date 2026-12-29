@@ -83,11 +83,49 @@ def test_owners_from_a_stand_in(tmp_path, monkeypatch):
     assert [Path(top).name for top in found["tops"]] == ["app"]  # A chown of the database folder would break it.
 
 
+@linux
+@pytest.mark.parametrize("top", ["root", "ours"])
+def test_no_chown_goes_over_the_data_of_a_service(tmp_path, monkeypatch, top):
+    """Docker makes volumes and volumes/db as root, and the database takes volumes/db/data for its own user."""
+    for name in ("volumes/db/data", "volumes/logs", "plain"):
+        (tmp_path / name).mkdir(parents=True)
+        (tmp_path / name / "file").write_text("x")
+    real, ours = Path.lstat, tmp_path.stat()
+
+    def lstat(path):
+        info = real(path)
+        name = path.relative_to(tmp_path).as_posix() if path.is_relative_to(tmp_path) else ""
+        uid = 999 if name.startswith("volumes/db/data") else 0 if name.startswith("volumes") else ours.st_uid
+        if name == "volumes" and top == "ours":
+            uid = ours.st_uid
+        return SimpleNamespace(
+            st_mode=info.st_mode, st_uid=uid, st_gid=ours.st_gid if uid == ours.st_uid else uid, st_size=info.st_size
+        )
+
+    fake = SimpleNamespace(**{n: getattr(os, n) for n in ("access", "R_OK", "W_OK", "X_OK")})
+    fake.getuid, fake.getgid, fake.listxattr = lambda: ours.st_uid, lambda: ours.st_gid, lambda *a, **k: []
+    monkeypatch.setattr(files, "os", fake)
+    monkeypatch.setattr(Path, "lstat", lstat)
+    found = files.survey(tmp_path)
+    data = str(tmp_path / "volumes/db/data")
+    assert found["services"] == [data] and data in [e["path"] for e in found["entries"]]
+    monkeypatch.setattr(work, "remote", lambda m, i, h, verb: found)
+    manager = SimpleNamespace(record=lambda h: {"compute": {"guest_options": {}}})
+    lines = work.movable(manager, {"handle": "old"})["lines"]
+    advice = [line for line in lines if "sudo chown" in line]
+    assert any("pg_dump" in line and "volumes/db/data" in line for line in lines)
+    assert not any(name in line for line in advice for name in ("volumes ", "volumes/db")) and len(advice) == (
+        top == "ours"
+    )
+
+
 FOUND = dict(
     owner="user:user",
     count=7,
     listed=2,
     tops=["/workspace/db", "/workspace/my app"],
+    services=["/workspace/db"],
+    services_left=0,
     entries=[
         dict(path="/workspace/db", kinds=["service"], why="belongs to 999:999"),
         dict(path="/workspace/my app/x", kinds=["owner"], why="belongs to user:root"),
@@ -106,7 +144,10 @@ def test_the_words_name_the_paths_and_what_to_do(monkeypatch, guest):
     assert "pg_dump" in text and not any("chown" in l and "/workspace/db" in l for l in text.splitlines())
     assert (command in text) == guest and ("no sudo" in text) == (not guest)
     many = dict(
-        FOUND, listed=900, entries=[dict(FOUND["entries"][1], path=f"/workspace/my app/{n}") for n in range(20)]
+        FOUND,
+        services=[],
+        listed=900,
+        entries=[dict(FOUND["entries"][1], path=f"/workspace/my app/{n}") for n in range(20)],
     )
     monkeypatch.setattr(work, "remote", lambda m, i, h, verb: many)
     found = work.movable(manager, {"handle": "old"})

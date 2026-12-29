@@ -183,7 +183,7 @@ def movable(manager, item):
         return " ".join(printable(shlex.quote(name)) for name in names[:5]) + (" ..." if len(names) > 5 else "")
 
     foreign = [e["path"] for e in entries if "owner" in e["kinds"]]
-    service = [e["path"] for e in entries if "service" in e["kinds"]]
+    service = found["services"]
     if foreign or service:
         lines.append(f"The new machine makes every file for {owner}. It cannot give one to somebody else.")
     if service:
@@ -195,10 +195,15 @@ def movable(manager, item):
     if foreign:
         if "guest_options" in (manager.record(worker) or {}).get("compute", {}):  # Only a guest has sudo.
             few = found["listed"] <= len(entries) and len(foreign) <= 5 or not found["tops"]
-            # -h: a link itself changes, never the file that it points to.
-            lines.append(
-                f"If no container needs that owner: sudo chown -hR {owner} {paths(foreign if few or service else found['tops'])}"
-            )
+            # -R goes on into every folder, so none with the data of a service below it is named here.
+            whole = not found["services_left"]
+            safe = [
+                name
+                for name in (foreign if few or service else found["tops"])
+                if whole and not any(place.startswith(name + "/") for place in service)
+            ]
+            if safe:  # -h: a link itself changes, never the file that it points to.
+                lines.append(f"If no container needs that owner: sudo chown -hR {owner} {paths(safe)}")
         else:
             lines.append(
                 "This machine has no sudo. Copy the folder under another name, then let the container that made it remove it."

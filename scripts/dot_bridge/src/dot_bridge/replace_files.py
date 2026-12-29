@@ -58,12 +58,13 @@ def named(uid, gid):
 
 
 def survey(root, exclude=(), *, whole=True):
-    """Every entry that a copy would not bring over as it is: {"owner", "count", "entries", "tops"}. No content is read.
+    """Every entry that a copy would not bring over as it is: {"owner", "count", "entries", "tops", "services"}. No content is read.
 
     The new machine unpacks as the login user, so another owner or group can never arrive. `whole`: `root` is the
-    workspace, else one entry of it. Below a folder with another owner the entries are counted and not listed."""
+    workspace, else one entry of it. Below a folder with another owner the entries are counted and not listed, but the folder of a
+    service is: Docker makes the folders above the data of a database as root, and a chown of those would break it."""
     me = os.getuid(), os.getgid()
-    entries, tops, count = [], [], 0
+    entries, tops, services, count = [], [], [], 0
     stack = (
         [(p, False) for p in sorted(root.iterdir(), reverse=True) if p.name not in exclude]
         if whole
@@ -91,6 +92,9 @@ def survey(root, exclude=(), *, whole=True):
             # A program of its own user, such as a database in a container, needs its owner. Root's files mostly do not.
             kind = "owner" if info.st_uid in (0, me[0]) else "service"
             why.append((kind, "belongs to " + named(info.st_uid, info.st_gid)))
+            if kind == "service" and inside != kind:
+                services.append(str(path))
+                inside = False
         elif (
             folder
             and not os.access(path, os.R_OK | os.X_OK)
@@ -111,10 +115,19 @@ def survey(root, exclude=(), *, whole=True):
                 tops.append(top)
         if folder:
             try:
-                stack += [(child, inside or foreign) for child in sorted(path.iterdir(), reverse=True)]
+                below = kind if foreign else inside
+                stack += [(child, below) for child in sorted(path.iterdir(), reverse=True)]
             except OSError:
                 pass  # Named above: such a folder has another owner or cannot be read.
-    return dict(owner=named(*me), count=count, entries=entries[:20], listed=len(entries), tops=tops[:20])
+    return dict(
+        owner=named(*me),
+        count=count,
+        entries=entries[:20],
+        listed=len(entries),
+        tops=tops[:20],
+        services=services[:200],
+        services_left=len(services[200:]),
+    )
 
 
 def digest(root, observed=None, *, ignored=()):
