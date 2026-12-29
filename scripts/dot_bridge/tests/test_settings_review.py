@@ -140,3 +140,14 @@ def test_null_diagnostic(tmp_path, existing_only):
     path.write_bytes(b'{"mcpServers":{"dot_bridge":null}}')
     with pytest.raises(ValidationError, match="null.*Review"):
         install_json(tmp_path, existing_only=existing_only)
+
+
+def test_subtable_only(tmp_path):
+    path = tmp_path / "config.toml"
+    original = b"# before\n[mcp_servers.dot_bridge.env] # header\nX='x' # end"
+    path.write_bytes(original)
+    install_mcp.update_codex_config(tmp_path, command="dot_bridge")
+    result = path.read_bytes()
+    start = result.index(b"[mcp_servers.dot_bridge]")
+    end = result.index(b"[mcp_servers.dot_bridge.env]")
+    assert result[:start] + result[end:] == original

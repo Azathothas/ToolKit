@@ -243,11 +243,19 @@ class Toml:
             else:
                 # Policy-only dotted entries need not have a command yet.
                 # Use the first assignment, before any nested inline members.
-                (start, first, _, inline), depth = min(
-                    (span, len(path) - len(key)) for path, span in self.fields.items() if path[: len(key)] == key
-                )
+                anchors = []
+                for path, (start, first, _, inline) in self.fields.items():
+                    if path[: len(key)] == key:
+                        field = first - 2 * (len(path) - len(key))
+                        if field >= start:
+                            anchors.append((start, field, inline))
+                if not anchors:
+                    # Only child headers exist. Define the implicit parent separately.
+                    block = tomli_w.dumps({key[0]: {key[1]: extra}}).replace("\n", nl)
+                    return self.insert_server(key[1], extra, block, nl)
+                start, field, inline = min(anchors)
                 pos = self.tokens[start].start()
-                prefix = self.text[pos : self.tokens[first - 2 * depth].start()]
+                prefix = self.text[pos : self.tokens[field].start()]
                 sep = ", " if inline else nl
                 addition = "".join(f"{prefix}{k} = {literal(v)}{sep}" for k, v in extra.items())
             edits.append((pos, pos, addition))
