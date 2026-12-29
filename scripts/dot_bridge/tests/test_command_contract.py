@@ -329,6 +329,7 @@ def test_interrupted_setup_keeps_the_ready_report(run, monkeypatch, tmp_path):
     report, code = run("compute", "up", "--resume", HANDLE, "--plain", "--no-autostart", "--setup", str(file))
     assert code == 130 and report["handle"] == HANDLE
     assert report["setup"]["reason"] == "interrupted" and report["setup"]["next_argv"][-2:] == [HANDLE, "setup"]
+    assert report["setup"]["next_argv"] == [*admission.prefix(m), "job", "wait", HANDLE, "setup"]
 
 
 def test_setup_busy_is_a_structured_result_on_resume(run, monkeypatch, tmp_path):
@@ -347,6 +348,7 @@ def test_setup_busy_is_a_structured_result_on_resume(run, monkeypatch, tmp_path)
     result, code = run("compute", "up", "--resume", HANDLE, "--setup", str(file))
     assert code == 1 and result["setup"]["state"] == "not_started"
     assert result["setup"]["reason"] == "job_runs" and result["setup"]["next_argv"][-2:] == [HANDLE, "setup"]
+    assert result["setup"]["next_argv"] == [*admission.prefix(m), "job", "wait", HANDLE, "setup"]
 
 
 def test_json_log_cursor_waits_for_delivered_output(run, monkeypatch):

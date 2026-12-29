@@ -14,7 +14,7 @@ from .work_placement import manager_for
 
 
 def start(manager, args, script):
-    from .compute_admission import launch
+    from .compute_admission import launch, prefix
 
     args.on_lease = lambda: register(
         manager.home, getattr(args, "announce", None) or args.progress, off=args.no_autostart
@@ -32,7 +32,7 @@ def start(manager, args, script):
                 "state": "unknown",
                 "reason": "interrupted",
                 "detail": "Setup was interrupted on this PC. Check the job on the machine.",
-                "next_argv": ["dot_bridge", "compute", "job", "wait", report["handle"], "setup"],
+                "next_argv": [*prefix(manager), "job", "wait", report["handle"], "setup"],
             }
             code = 130
         except BridgeError as exc:  # The machine is there. Its report must not get lost.
@@ -40,7 +40,7 @@ def start(manager, args, script):
                 "state": "not_started" if exc.code == "job_runs" else "unknown",
                 "reason": exc.code,
                 "detail": f"{exc.code}: {exc}",
-                "next_argv": ["dot_bridge", "compute", "job", "wait", report["handle"], "setup"],
+                "next_argv": [*prefix(manager), "job", "wait", report["handle"], "setup"],
             }
         if show:
             show(b"", 0)
