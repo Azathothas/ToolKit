@@ -3010,13 +3010,18 @@ $names = ($reply | ConvertFrom-Json).given_out
    The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
    Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
 
-   The report names files outside `/workspace` that only `NAME-old` has, and one command that copies them.
-   That copy holds at most 2,000 files and 2 GB. Containers and installed packages are not in it.
+   The report lists files that it found only on `NAME-old`, and a copy command when they fit into one archive.
+   Name an unused destination, because the copy replaces a file that is already there.
+   The archive holds at most 2,000 files and about 2 GB, without containers and installed packages.
+
+   The look has limits: caches, files under 20 MB in `/tmp`, data in `/dev/shm` and everything written after it.
+   Back these up yourself. In `/workspace`, hard links arrive as separate files.
 
    The timer extends once below 90 minutes at handover and once for changes or an incomplete check with 30 minutes left.
    Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
 
    With `--end-old`, retirement follows final checks and a file saved in the last seconds can be lost.
+   It refuses while a stopped container remains or when files outside `/workspace` changed after the handover.
    Repeat the original command after interruption, use the reported job wait command, or select the replacement's handle for a fresh batch.
    Add `--json` for handles and timings. With MCP call `compute_replace` and review the preview before setting `yes=true`.
 
