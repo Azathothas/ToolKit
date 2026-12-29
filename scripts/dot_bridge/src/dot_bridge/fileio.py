@@ -202,29 +202,21 @@ def _replace_open(src: Path | str, dst: Path | str) -> bool:
 
 
 def _half_row(fd: int, path: Path) -> bool:
-    """If the file ends within a row: a full disk took the rest of it. The next row must not become a part of it.
-
-    Another process can be in the middle of its write, so the same end counts only when it is still there a moment
-    later. A pipe or a file that cannot be read has no answer here."""
-    import stat
-
-    with suppress(OSError):
-        ends = []
-        for pause in (0, 0.005):
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or not info.st_size:
-                return False
-            if pause:
-                time.sleep(pause)
-            reader = open_shared(path)
+    """Called under the append lock. Rotation can change which generation has this name."""
+    if not os.fstat(fd).st_size:
+        return False
+    for candidate in (path, _access_archive(path)):
+        if candidate is None:
+            continue
+        with suppress(OSError):
+            reader = open_shared(candidate)
             try:
-                ends.append(os.lseek(reader, -1, os.SEEK_END))
-                if os.read(reader, 1) == b"\n":
-                    return False
+                if os.path.sameopenfile(reader, fd):
+                    os.lseek(reader, -1, os.SEEK_END)
+                    return os.read(reader, 1) != b"\n"
             finally:
                 os.close(reader)
-        return ends[0] == ends[1]
-    return False
+    return True  # A separator preserves the new row even if this generation cannot be read.
 
 
 def append_shared(path: Path, data: bytes) -> None:
@@ -256,10 +248,29 @@ def append_shared(path: Path, data: bytes) -> None:
             raise ctypes.WinError(ctypes.get_last_error())
         fd = msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
     try:
-        if _half_row(fd, path):
-            data = b"\n" + data
-        if os.write(fd, data) != len(data):
-            raise OSError(errno.ENOSPC, "Short append", str(path))
+        import stat
+
+        with ExitStack() as held:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode):
+                # The check and append must agree even if another writer runs out of space.
+                if os.name == "nt":
+                    import hashlib
+
+                    key = (
+                        f"{info.st_dev:x}-{info.st_ino:x}"
+                        if info.st_ino
+                        else hashlib.sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()
+                    )
+                    held.enter_context(_windows_mutex("append-" + key))
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX)  # Released by close, including on process exit.
+                if _half_row(fd, path):
+                    data = b"\n" + data
+            if os.write(fd, data) != len(data):
+                raise OSError(errno.ENOSPC, "Short append", str(path))
     finally:
         os.close(fd)
 
@@ -279,8 +290,7 @@ def append_access(path: Path, data: bytes) -> None:
 
     archive = _access_archive(path)
     if archive:
-        # Ordinary appends need no lock. Even if another process is appending during a
-        # rename, its open handle still points to the retained generation.
+        # An append during rotation still addresses the retained generation through its open handle.
         with suppress(OSError, Timeout):
             if path.stat().st_size >= ACCESS_ROTATE_BYTES:
                 with FileLock(str(path) + ".rotate.lock", timeout=0):
@@ -566,8 +576,8 @@ def _settings_directory_lock(target, *, shared):
 
 
 @contextmanager
-def _windows_settings_mutex(key):
-    """Coordinate writers even when the home lock folder cannot be written."""
+def _windows_mutex(name):
+    """A named writer lock released by the OS when its holder exits."""
     import ctypes
     from ctypes import wintypes
 
@@ -577,13 +587,13 @@ def _windows_settings_mutex(key):
     kernel.CreateMutexW.restype = wintypes.HANDLE
     kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     kernel.ReleaseMutex.argtypes = kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = kernel.CreateMutexW(None, False, "Global\\dot-bridge-settings-" + key)
+    handle = kernel.CreateMutexW(None, False, "Global\\dot-bridge-" + name)
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         result = kernel.WaitForSingleObject(handle, 10_000)
         if result == 258:  # WAIT_TIMEOUT
-            raise Timeout("settings lock")
+            raise Timeout(name)
         if result not in (0, 128):  # A dead writer releases its abandoned mutex to the waiter.
             raise ctypes.WinError(ctypes.get_last_error())
         try:
@@ -644,7 +654,7 @@ class SettingsFile:
                 pass  # The destination guard below must then serialize the entire write.
             try:
                 if os.name == "nt":
-                    held.enter_context(_windows_settings_mutex(key))
+                    held.enter_context(_windows_mutex("settings-" + key))
                 else:
                     self.target.parent.mkdir(parents=True, exist_ok=True)
                     held.enter_context(_settings_directory_lock(self.target, shared=home_locked))

@@ -546,3 +546,38 @@ def test_no_restart_target_identifies_profile_lookup(tmp_path):
     (tmp_path / ".dot_bridge").mkdir()
     with pytest.raises(gateway.BridgeError, match="this profile.*doctor --local-only"):
         request_restart(tmp_path, free_port())
+
+
+def test_concurrent_short_append_cannot_swallow_a_complete_access_row(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from dot_bridge.fileio import append_access
+
+    log = tmp_path / "access.jsonl"
+    append_access(log, b"[1]\n")
+    before_write, short_attempted, short_done = Event(), Event(), Event()
+    write = os.write
+
+    def delayed_write(fd, data):
+        if data == b"[2]\n":
+            before_write.set()
+            assert short_attempted.wait(5)
+            short_done.wait(0.5)
+        if data.endswith(b"[333]\n"):
+            return write(fd, data[:2])
+        return write(fd, data)
+
+    monkeypatch.setattr(os, "write", delayed_write)
+    with ThreadPoolExecutor(1) as pool:
+        whole = pool.submit(append_access, log, b"[2]\n")
+        assert before_write.wait(5)
+        short_attempted.set()
+        try:
+            with pytest.raises(OSError, match="Short append"):
+                append_access(log, b"[333]\n")
+        finally:
+            short_done.set()
+        whole.result(timeout=5)
+    append_access(log, b"[4]\n")
+    rows = log.read_bytes().splitlines()
+    assert b"[2]" in rows and b"[4]" in rows
