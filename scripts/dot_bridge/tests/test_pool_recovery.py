@@ -2518,3 +2518,19 @@ def test_recovery_grace_subtracts_outages_before_rounding(tmp_path, monkeypatch)
     remaining = 1.0 - receipt.uncertain_age()
     now.return_value += remaining + 0.001
     assert receipt.uncertain_age() >= 1.0
+
+
+def test_backward_clock_step_does_not_retire_an_admitted_turn(tmp_path, monkeypatch):
+    key = "a" * 64
+    now = time.time()
+    with replay.claim(tmp_path, key) as receipt:
+        receipt.save(state="active", phase="admitted", turn_id="original", created_at=now)
+    clock = Mock(wraps=time)
+    clock.time.return_value = now - replay.PENDING_TTL - 60
+    monkeypatch.setattr(replay, "time", clock)
+    with replay.claim(tmp_path, key) as receipt:
+        assert receipt.data["state"] == "active" and receipt.data["turn_id"] == "original"
+    clock.time.return_value = now + replay.PENDING_TTL + 60
+    with pytest.raises(BridgeError) as expired, replay.claim(tmp_path, key):
+        pytest.fail("an expired receipt was admitted")
+    assert expired.value.reason == "receipt_closed"
