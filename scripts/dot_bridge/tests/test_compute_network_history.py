@@ -133,6 +133,8 @@ def test_guide_accounts_for_automatic_traffic_on_metered_connections():
 
     visits = 86400 // compute_machine.OBSERVE_S
     heads = visits * network.TIMER_REQUESTS
+    ten_minute_samples = network.TIMER_REQUESTS * 600 // compute_machine.OBSERVE_S
+    assert f"about {ten_minute_samples} HEAD requests in ten minutes" in reference.COMPUTE
     assert f"{heads:,} HEAD requests" in reference.COMPUTE
     assert "4 MB of measured download bodies" in reference.COMPUTE and "metered" in reference.COMPUTE
 

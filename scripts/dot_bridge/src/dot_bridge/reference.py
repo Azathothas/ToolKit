@@ -2907,14 +2907,18 @@ $names = ($reply | ConvertFrom-Json).given_out
    When more than 40 percent of participating leases have failed or slow HEAD requests, the endpoint cannot identify a single lease.
    The download comparison similarly excludes looks with failures or body timeouts on more than 40 percent of participants.
    Measurements during the first thirty seconds after admission or a recorded restart remain visible and are excluded from fitness comparisons.
-   Repeated corroborated failures can flag a lease, including a failure rate of at least three percent over ten minutes.
+   Manual measurements can flag repeated corroborated failures, including a failure rate of at least three percent over ten minutes.
    On timer visits, a lease is compared with peers that bracket a failed request on the same endpoint with successful
    probes at most 24 seconds apart. This allows leases to sample at different seconds. A similarly degraded peer rate
    makes that address inconclusive. With only one lease, failures must span two addresses, with another address
    answering in the same round. The verdict identifies this as lower confidence.
    Timer evidence accumulates over up to six hours of hourly buckets. Its sequential likelihood compares a 1.5% fault
    rate with the healthy upper bound of about 0.11% (zero failures in 2,700 requests). Clean requests reduce the score.
-   These percentages describe the sampled probe requests. Intermittent application failures can fall between probes.
+   The default timer sends about 150 HEAD requests in ten minutes. A brief fault can clear before enough failures
+   have been seen to name the lease. Read the daily request and failure counts with `dot_bridge compute status LEASE --json`.
+   For sparse faults, the timer also checks that most comparison leases have a low recent error rate. A failed request
+   needs a peer sampling the same endpoint around that time. A sustained fault gives staggered peers more chances
+   to supply this evidence. These percentages describe the sampled probe requests.
    The day rule also detects corroborated faults across six four-minute periods affecting at least one percent of requests.
    CPU comparisons use the median of idle measurements for the same processor and expire at the next comparable measurement or boot.
 
