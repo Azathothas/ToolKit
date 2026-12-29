@@ -22,6 +22,8 @@ STAGES = (
     "inspect",
     "handover",
     "publish",
+    "doors",
+    "withdraw",
     "retire",
     "complete",
 )

@@ -16,24 +16,34 @@ def refuse(reason, detail):
 
 def eligible(member):
     note = member.get("group") or {}
-    # Group sync stores its revision before sending keys to any machine. Without
-    # a revision or a published key there is only a local membership request.
-    unpublished = not note or (
-        note.get("name")
-        and not note.get("leaving")
-        and not note.get("failed")
-        and note.keys() <= {"name", "since", "by", "leaving", "failed"}
-    )
     from .compute_share import shares, is_open
 
     shared = any(
         not isinstance(entry, dict) or not entry.get("cleared") or is_open(entry) for entry in shares(member).values()
     )
-    if not unpublished or shared or member.get("guest_node") or "direct_tailnet" in member:
+    if shared:
+        refuse(
+            "replacement_access_in_use",
+            "Close the share with dot_bridge compute share NAME --off, replace the lease, then share it again.",
+        )
+    if note and (not note.get("name") or note.get("leaving")):
+        refuse(
+            "replacement_access_in_use", "The group is changing membership. Finish leaving before replacing this lease."
+        )
+    if "direct_tailnet" in member:
+        refuse(
+            "replacement_access_in_use",
+            "The service binds its direct tailnet node to one container start and provides no name transfer. Keep this lease.",
+        )
+    if member.get("guest_node"):
         refuse(
             "replacement_access_in_use",
             "This lease has a group door, share or tailnet binding. Its access cannot be transferred atomically. Inspect its compute status.",
         )
+
+
+def group_intent(note):
+    return {k: note[k] for k in ("name", "since", "by", "leaving") if k in note} if note else None
 
 
 def setup_digest(member):
@@ -88,7 +98,7 @@ def transfer(rows, item):
         or dest.get("assigned_to")
         or dest.get("group")
         or dest.get("shares")
-        or source.get("group") != item.get("group")
+        or group_intent(source.get("group")) != group_intent(item.get("group"))
         or dest.get("keep")
         or setup_digest(source) != item.get("setup")
     ):
@@ -100,7 +110,11 @@ def transfer(rows, item):
     duration = max(1, math.floor(deadline - compute_lifecycle.allocation_time(rows[new])))
     dest["replacement_lifetime"] = {"until": deadline, "ttl_seconds": duration}
     # Every write until this point was only to the journal. These two rows enter one atomic registry replacement.
-    for key in ("group", "assigned_to", "quiet_until", "keep", "probe_urls", "download_url"):
+    if note := source.pop("group", None):
+        dest["group"] = group_intent(note)
+        if note.get("revision") or note.get("client"):
+            source["replacement_door"] = {"expires": note.get("expires"), "others": note.get("others", [])}
+    for key in ("assigned_to", "quiet_until", "keep", "probe_urls", "download_url"):
         if key in source:
             dest[key] = source[key]
             if key in ("assigned_to", "group"):
@@ -217,23 +231,48 @@ def confirm_group(manager, item, *, publish=False):
     notes = {(place, h): r.get("compute", {}).get("group") or {} for place, h, r in rows}
     own = crew.get(item.get("alias") or item["winner"]) or {}
     wanted = compute_group.digest(crew)
+    import time
+
+    door = ((manager.record(item["handle"]) or {}).get("compute") or {}).get("replacement_door", {})
+    expired = bool(door.get("expires") and time.time() >= door["expires"])
     if not (
         whole
         and read
         and own.get("worker") == worker
         and own.get("host")
-        and all(
-            (n := notes.get((one["place"], one["worker"]), {})).get("told") == wanted
-            and n.get("host") == one["host"]
-            and not n.get("failed")
-            and not n.get("why")
-            for one in crew.values()
+        and note.get("told") == wanted
+        and not note.get("why")
+        and not note.get("failed")
+        and (
+            expired
+            or set(door.get("others", [])) <= set(crew)
+            and all(
+                (n := notes.get((one["place"], one["worker"]), {})).get("told") == wanted
+                and n.get("host") == one["host"]
+                and not n.get("failed")
+                and not n.get("why")
+                for one in crew.values()
+            )
         )
     ):
         refuse(
             "replacement_unverified",
             "The group has not confirmed its list with the new host key. Resume the replacement after the group syncs.",
         )
+
+
+def withdraw(manager, item):
+    old = item["handle"]
+    row = manager.record(old)
+    member = identity(row, old, item["disk"])
+    if member.get("replacement_retire") != item["id"] or member.get("group"):
+        refuse("conflict", "The source membership changed. Inspect its group before resuming.")
+    if "replacement_door" in member:
+        confirm_group(manager, item)
+        compute_group.depart(manager, old)
+        from .compute_fleet_look import change
+
+        change(manager, old, lambda m: m["replacement_door"].update(withdrawn=True))
 
 
 def saved_source(item):
@@ -258,6 +297,9 @@ def before_discard(manager, worker, row, item):
     if dest.get("state") != "running" or dest.get("compute", {}).get("replacement_receipt") != item["id"]:
         refuse("replacement_disk_changed", "The candidate is no longer the recorded replacement.")
     eligible(row["compute"])
+    door = row["compute"].get("replacement_door")
+    if row["compute"].get("group") or door is not None and not door.get("withdrawn"):
+        refuse("replacement_unverified", "The old door has no withdrawal receipt. Resume the replacement.")
     confirm_group(manager, item)
     if setup_digest(row["compute"]) != item.get("setup"):
         refuse("setup_unverified", "The source setup changed during retirement.")

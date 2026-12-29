@@ -258,6 +258,8 @@ def heard(manager, worker, said, name, number=None, **told):
 
     row = edit(manager, worker, store)
     if left:
+        if row["compute"].get("replacement_door"):
+            return row  # The replacement owns withdrawal after the peers have learned the new keys.
         current = row["compute"].get("group")
         if current and not current.get("leaving"):
             # An old application may have arrived after the new one. Restore the current group.
@@ -437,6 +439,7 @@ def enter(manager, worker, name):
     foreign = []
 
     def store(member):
+        require(not member.get("replacement_retire"), "The source is retiring. Join the replacement to the group.")
         alone(member)
         old = member.get("group") or {}
         if old.get("name", name) != name:

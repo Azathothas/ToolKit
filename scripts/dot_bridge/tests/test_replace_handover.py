@@ -130,13 +130,13 @@ def test_unpublished_group_intent_moves_in_the_registry_transaction():
     assert not transfer(rows, item)
 
 
-def test_published_group_does_not_partly_move():
+def test_group_changed_since_reserve_keeps_both_names():
     from dot_bridge.compute_replace_end import transfer
 
     rows, item = records(), receipt()
     rows["old"]["compute"]["group"] = {"name": "team", "revision": 2, "client": "published"}
     before = deepcopy(rows)
-    with pytest.raises(Exception, match="atomically"):
+    with pytest.raises(Exception, match="changed"):
         transfer(rows, item)
     assert rows == before
 
@@ -171,3 +171,16 @@ def test_missing_source_row_does_not_confirm_a_release(monkeypatch):
     with pytest.raises(BridgeError, match="release receipt"):
         end.finish_target(manager, item)
     assert not writes
+
+
+def test_published_group_transfers_intent_and_keeps_source_pair_until_ack():
+    from dot_bridge.compute_replace_end import transfer
+
+    rows, item = records(), receipt()
+    intent = {"name": "team", "since": 10, "by": "owner"}
+    rows["old"]["compute"]["group"] = dict(intent, revision=8, client="old-key", pair="old-pair", expires=100)
+    item["group"] = intent.copy()
+    assert transfer(rows, item)
+    assert rows["new"]["compute"]["group"] == intent
+    assert rows["old"]["compute"]["replacement_door"]["expires"] == 100
+    assert not transfer(rows, item)
