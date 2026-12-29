@@ -616,7 +616,7 @@ class Progress:
 
     def here(self, name, size):
         try:
-            return (self.dest / "objects" / name).stat().st_size == size
+            return complete(self.dest / "objects" / name, size)
         except OSError:
             return False
 

@@ -639,3 +639,21 @@ def test_save_missing_alias_lists_available_leases(lease):  # noqa: F811
     report, code = compute_save.save(lease.m, "absent")
     assert code == 1 and report["reason"] == "no_active_record"
     assert "compute list --offline" in report["recovery"]
+
+
+def test_transfer_timeout_counts_only_reusable_bytes(pc, monkeypatch):
+    assert pc.command()[0] == 0
+    digest = hashlib.sha256(b"note").hexdigest()
+    (pc.dest / "objects" / digest).write_bytes(b"oops")
+    read = pc.read
+
+    def timeout(path):
+        if path.endswith("/" + digest):
+            raise TimeoutError()
+        return read(path)
+
+    pc.read = timeout
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
+    code, receipt = pc.command("down")
+    assert code == 1 and receipt["step"] == compute_save.TRANSFER
+    assert receipt["saved"]["of"] - receipt["saved"]["bytes"] == len(b"note")
