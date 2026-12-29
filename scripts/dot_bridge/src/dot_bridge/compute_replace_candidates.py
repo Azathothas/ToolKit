@@ -171,6 +171,8 @@ def unavailable(manager, item):
 
 
 def admit(manager, item, save, say=lambda text: None):
+    if item.get("outcome"):
+        return  # A sibling saved the refusal before the stage advanced. Only cleanup remains.
     row = manager.record(item["handle"])
     if row is None:
         item["outcome"] = "source_gone"

@@ -306,3 +306,14 @@ def test_unavailable_candidate_still_settles_the_paid_batch(monkeypatch, stage, 
     assert item.get("outcome") and ended == ["other"]
     if taken:
         assert item["candidates"]["a"]["kept"]
+
+
+def test_saved_refusal_never_pays_for_missing_slots(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as c
+
+    item = dict(handle="old", id="op", names=["a"], candidates={"a": {}}, deadline=10**10, outcome="no_capacity")
+    m = SimpleNamespace(record=lambda h: dict(compute={}), records=lambda: {})
+    monkeypatch.setattr(c.compute_admission, "launch", lambda *a: pytest.fail("restarted a refused batch"))
+    c.admit(m, item, lambda: None)
+    assert item["outcome"] == "no_capacity"
