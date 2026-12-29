@@ -1215,3 +1215,44 @@ def test_transfer_path_guidance_stays_relative_over_http(lease, monkeypatch, too
             assert (str(lease.m.home) in result["error"]) is not http
     finally:
         d.close()
+
+
+@pytest.mark.parametrize("http", [False, True])
+@pytest.mark.parametrize("action", ["keep", "extend", "resume", "checkpoint", "grow"])
+def test_lease_warning_names_the_tool_and_arguments(http, action):
+    from dot_bridge import compute_machine
+
+    row = {"compute": {"admission": "admitted"}}
+    if action == "extend":
+        row["compute"]["keep"] = {"until": 5000}
+    if action == "resume":
+        row["compute"]["admission"] = "incomplete"
+    if action == "grow":
+        warning = compute_machine.more_disk(dict(disk_bytes=40 * 10**9, disk_can_grow_to_bytes=80 * 10**9), "dev")
+    elif action == "checkpoint":
+        seen = dict(observed_seconds_ago=0, missed_looks=5, disk_used_percent=0, process_percent=0, cpus=1)
+        warning = compute_machine.warnings(seen, "dev")[0]
+    else:
+        warning = compute_lifecycle.expiry_warning(row, 1600, 1100, HANDLE)
+    expected = {
+        "keep": f'compute_extend(lease="{HANDLE}", keep="1h")',
+        "extend": f'compute_extend(lease="{HANDLE}", ttl="1h")',
+        "resume": f'compute_up(resume="{HANDLE}")',
+        "grow": 'compute_extend(lease="dev", disk="60")',
+        "checkpoint": 'compute_checkpoint(lease="dev")',
+    }[action]
+    report = dict(handle=HANDLE, name="dev", warning=warning)
+    shown = mcp_compute.compact(report, 0, http=http)["warning"]
+    assert expected in shown and "dot_bridge" not in shown
+    assert report["warning"] == warning
+    if http:
+        assert mcp_compute._http_project(report)["warning"] == shown
+
+
+def test_http_connections_warning_refers_to_operator():
+    from dot_bridge.compute_switch import TEXT
+
+    report = dict(warning=TEXT)
+    message = mcp_compute.compact(report, 0, http=True)["warning"]
+    assert "operator" in message and "dot_bridge" not in message
+    assert TEXT in mcp_compute.compact(report, 0)["warning"]

@@ -20,6 +20,7 @@ explicit field list at every level: no profile paths, command lines, audit rows 
 
 import hashlib
 import json
+import re
 import shlex
 
 from . import compute_calls, compute_job, compute_lifecycle
@@ -379,6 +380,27 @@ def _verdicts(group, nested=False):
     }
 
 
+def _tool_warning(report):
+    """Render the CLI's lease warnings for display only. Structured steps still come from next_argv."""
+    text = report["warning"]
+    if "dot_bridge compute " not in text:
+        return text
+    for lease in (report.get("handle"), report.get("name")):
+        if not lease:
+            continue
+        quoted = json.dumps(lease)
+        text = text.replace(f"dot_bridge compute up --resume {lease}", f"compute_up(resume={quoted})")
+        text = text.replace(f"dot_bridge compute checkpoint {lease}", f"compute_checkpoint(lease={quoted})")
+        for verb, option, field in (("extend", "--ttl ", "ttl"), ("keep", "--for ", "keep"), ("grow", "", "disk")):
+            prefix = f"dot_bridge compute {verb} {lease} {option}"
+            text = re.sub(
+                re.escape(prefix) + r"([0-9]+[smhd]?)\b",
+                lambda m: f'compute_extend(lease={quoted}, {field}="{m[1]}")',
+                text,
+            )
+    return text
+
+
 def _http_project(out):
     """Explicit HTTP fields at every level."""
     kept = {}
@@ -386,7 +408,11 @@ def _http_project(out):
         value = out.get(key)
         if value in (None, {}, [], ""):
             continue
-        if key in VERDICT_FIELDS:
+        if key == "warning" and isinstance(value, str):
+            from .compute_switch import TEXT
+
+            value = _tool_warning(out).replace(TEXT, "Connections are off. Ask the gateway operator to enable them.")
+        elif key in VERDICT_FIELDS:
             value = _verdicts(value)
         elif key in HTTP_NESTED:
             value = {k: value[k] for k in HTTP_NESTED[key] if isinstance(value, dict) and k in value} or None
@@ -418,6 +444,8 @@ def compact(report, code, *, verbose=False, http=False, operation=False):
             out["detail"] = GATEWAY_SIGN_IN_TEXT[out["reason"]]
     else:
         out = dict(report)
+        if isinstance(out.get("warning"), str):
+            out["warning"] = _tool_warning(report)
         if not verbose:
             out.pop("profile", None)
             for key in ARGV_KEYS:
