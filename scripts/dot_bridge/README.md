@@ -1323,12 +1323,13 @@ The provider controls the default daemon.
 
 With rootless Docker and user namespaces, `dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon.
 Add `--driver fuse-overlayfs` if the guest supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
-`--data-dir DIR` names an existing, exclusively mounted volume that outlives the container.
+`--data-dir DIR` selects an existing guest directory. To keep layers after the container ends, mount persistent storage there exclusively.
 Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
 In the guest, build with `docker --context dot-bridge build .`.
 
 Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
-To pipe a short-lived token, add `--password-stdin`. Docker stores the credential in the guest until logout.
+Use `--password-stdin` to pipe a short-lived token. The guest process environment carries the password to the login command.
+Docker may save reversible credentials in its Docker configuration file unless you configure a credential helper.
 
 Check `command -v rootbox` first. Each call starts a fresh inner container with a shared `/workspace`.
 Run the update, install and tool together. Read the output in the guest shell.
