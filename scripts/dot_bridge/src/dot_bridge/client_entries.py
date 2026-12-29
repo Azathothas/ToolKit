@@ -141,6 +141,7 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
 
     from .fileio import atomic_write_text
     from .hosts import _config
+    from .settings_text import json_text
     from .install_mcp import _backup_file
 
     if path.is_symlink():
@@ -152,7 +153,7 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
         return rows
     with nullcontext() if locked else FileLock(str(path) + ".bridge.lock", timeout=10):
         raw = read_shared_bytes(path)
-        doc = _config(path)
+        doc = _config(path, raw)
         rows, changes = _plan(_groups(doc), launcher, managed)
         if not changes:
             return rows
@@ -165,8 +166,7 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
 
         check_original()
         _backup_file(path)
-        ending = "\n" if raw.endswith(b"\n") else ""
-        atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + ending, before_replace=check_original)
+        atomic_write_text(path, json_text(raw, doc), before_replace=check_original)
         if _config(path) != doc:
             raise ValidationError(f"The repair of {path} could not be verified. Its backup is beside it.")
         return _done(rows, apply)

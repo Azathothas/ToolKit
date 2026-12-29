@@ -59,3 +59,69 @@ def test_fallback_names_backup_and_checks_values(tmp_path, monkeypatch, capsys):
     assert "format" in message and "section" in message and out["backup_path"] in message
     assert tomllib.loads(path.read_bytes().decode())["mcp_servers"]["dot_bridge"]["required"] is True
     assert install_mcp._verified_splice("a=1", {"a": True}, "") == "a = true\n"
+
+
+def desktop(folder, **kwargs):
+    from dot_bridge.hosts import install_claude
+    from dot_bridge.profiles import ProfileContext
+
+    return install_claude(
+        ProfileContext("work", folder, "test"),
+        "claude-desktop",
+        folder,
+        "user",
+        None,
+        kwargs.pop("uninstall", False),
+        False,
+        command=str(folder / "dot_bridge.exe"),
+        **kwargs,
+    )
+
+
+def test_insert_json(tmp_path):
+    path = tmp_path / "claude_desktop_config.json"
+    prefix = BOM + b'{\r\n\t"theme" : "\\u00ef",\r\n\t"mcpServers": {\r\n\t\t"x": {}'
+    suffix = b"\r\n\t}\r\n}"
+    path.write_bytes(prefix + suffix)
+    desktop(tmp_path)
+    result = path.read_bytes()
+    assert result.startswith(prefix + b',\r\n\t\t"dot_bridge": {\r\n\t\t\t"type"')
+    assert result.endswith(suffix)
+    assert b"\n" not in result.replace(b"\r\n", b"")
+
+
+@pytest.mark.parametrize("project", [False, True])
+def test_saved_json(tmp_path, project):
+    path = tmp_path / ".claude.json"
+    launcher = str(tmp_path / "dot_bridge.exe")
+    entry = {
+        "command": launcher,
+        "args": ["--codex-home", str(tmp_path), "mcp", "--tool-set", "agents"],
+        "env": {"x": "é"},
+    }
+    doc = {"mcpServers": {"work": entry}}
+    if project:
+        doc = {"projects": {"a.b": doc}}
+    raw = BOM + json.dumps(doc, indent="\t").replace("\n", "\r\n").encode()
+    path.write_bytes(raw)
+    client_entries.repair_claude_file(path, launcher, apply=True)
+    assert path.read_bytes() == raw.replace(b'"mcp",', b'"mcp"').replace(b'"--tool-set",', b"").replace(
+        b'"agents"', b""
+    )
+
+
+def test_update_json_launcher(tmp_path):
+    path = tmp_path / "claude_desktop_config.json"
+    old = str(tmp_path / "old" / "dot_bridge.exe")
+    entry = {
+        "args": ["--codex-home", str(tmp_path), "mcp", "--tool-set=agents"],
+        "command": old,
+        "type": "stdio",
+        "env": {"extra": "é"},
+    }
+    raw = BOM + json.dumps({"mcpServers": {"dot_bridge": entry}}, separators=(",", ":")).encode()
+    path.write_bytes(raw)
+    desktop(tmp_path, existing_only=True)
+    assert path.read_bytes() == raw.replace(
+        json.dumps(old).encode(), json.dumps(str(tmp_path / "dot_bridge.exe")).encode()
+    ).replace(b',"--tool-set=agents"', b"")

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Locate edits in already parsed settings. Callers verify the entire result before writing."""
 
+import json
 import re
 import tomllib
 from difflib import SequenceMatcher
@@ -171,3 +172,72 @@ def literal(value):
     if isinstance(value, list):
         return "[" + ", ".join(map(literal, value)) + "]"
     return tomli_w.dumps({"x": value}).split("=", 1)[1].strip()
+
+
+def json_text(raw, expected):
+    """Reuse original member text, including escapes, wherever its value stays the same."""
+    from .errors import ValidationError
+
+    text = raw.decode("utf-8-sig") if raw else "{}\n"
+    decoder = json.JSONDecoder()
+    nl = "\r\n" if "\r\n" in text else "\n"
+    match = re.search(r'\n([ \t]+)"', text)
+    unit = match[1] if match else "  " if "\n" in text else None
+
+    def skip(pos):
+        return json.decoder.WHITESPACE.match(text, pos).end()
+
+    def encode(value, indent):
+        if unit is None:
+            return json.dumps(value, separators=(",", ":"))
+        return json.dumps(value, indent=unit).replace("\n", nl + indent)
+
+    def edit(start, end, old, new, indent):
+        if same(old, new):
+            return text[start:end]
+        if isinstance(old, list) and old and isinstance(new, list) and all(isinstance(x, str) for x in old + new):
+            spans, commas = [], []
+            pos = skip(start + 1)
+            for _ in old:
+                _, stop = decoder.raw_decode(text, pos)
+                spans.append((pos - start, stop - start))
+                pos = skip(stop)
+                if text[pos] == ",":
+                    commas.append((pos - start, pos - start + 1))
+                    pos = skip(pos + 1)
+            return splice(text[start:end], array_edits(old, new, spans, commas, json.dumps, trailing=False))
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            return encode(new, indent)
+
+        parts = []
+        pos = start + 1
+        child = indent + (unit or "")
+        gap = nl + child if unit else ""
+        colon = ": " if unit else ":"
+        for key, value in old.items():
+            first = skip(pos)
+            _, after = decoder.raw_decode(text, first)
+            begin = skip(skip(after) + 1)
+            _, stop = decoder.raw_decode(text, begin)
+            gap = text[pos:first]
+            if "\n" in gap:
+                child = gap.rsplit("\n", 1)[1]
+            colon = text[after:begin]
+            comma = skip(stop)
+            if key in new:
+                member = text[pos:begin] + edit(begin, stop, value, new[key], child)
+                if text[comma] == ",":
+                    member += text[stop:comma]
+                parts.append(member)
+            pos = comma + 1 if text[comma] == "," else stop
+        for key in new:
+            if key not in old:
+                parts.append(gap + json.dumps(key) + colon + encode(new[key], child))
+        return "{" + ",".join(parts) + text[pos:end]
+
+    start = skip(0)
+    old, end = decoder.raw_decode(text, start)
+    result = text[:start] + edit(start, end, old, expected, "") + text[end:]
+    if not same(json.loads(result), expected):
+        raise ValidationError("Cannot preserve the settings values. Check the JSON before retrying.")
+    return ("\ufeff" if raw.startswith(b"\xef\xbb\xbf") else "") + result

@@ -16,6 +16,7 @@ from .fileio import read_shared, read_shared_bytes
 from .agent_spec import SKILL_PATH as SKILL
 from .distribution import CHECKOUT
 from .errors import ValidationError
+from .settings_text import json_text, same
 from .install_mcp import (
     MCP_SERVER_NAME,
     _atomic_write_bytes,
@@ -102,7 +103,7 @@ def claude_path(target, directory, scope="user"):
     return Path.home() / ".claude.json"
 
 
-def _config(path):
+def _config(path, raw=None):
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
@@ -110,7 +111,9 @@ def _config(path):
         return result
 
     try:
-        doc = json.loads(read_shared(path, encoding="utf-8-sig"), object_pairs_hook=unique)
+        doc = json.loads(
+            (read_shared_bytes(path) if raw is None else raw).decode("utf-8-sig"), object_pairs_hook=unique
+        )
         if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers", {}), dict):
             raise ValueError
         return doc
@@ -328,7 +331,7 @@ def install_claude(
             raise ValidationError(f"Configuration is a link. Review {path} before installing.")
         existed = path.is_file()
         raw = read_shared_bytes(path) if existed else b""
-        doc = _config(path)
+        doc = _config(path, raw) if existed else {}
         servers = read_servers(doc)
         current = servers.get(MCP_SERVER_NAME)
         if existing_only and current is None:
@@ -416,6 +419,14 @@ def install_claude(
                 "final_newline": raw.endswith(b"\n") if existed else True,
                 "pre_install_backup": backup.name if backup else None,
             }
+        host = doc
+        if scope == "local":
+            host = doc.setdefault("projects", {}).setdefault(Path.cwd().as_posix(), {})
+        if entry:
+            host.setdefault("mcpServers", {})[MCP_SERVER_NAME] = entry
+        else:
+            servers.pop(MCP_SERVER_NAME, None)
+        rendered = json_text(raw, doc)
         if cli and (not current or uninstall):
             cli_command = [cli["path"], "mcp", "remove" if uninstall else "add-json", "--scope", scope, MCP_SERVER_NAME]
             if not uninstall:
@@ -432,21 +443,20 @@ def install_claude(
                 subprocess.run(cli_command, env=env, check=True, capture_output=True, timeout=30)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise ValidationError("Claude MCP command failed. Check the selected scope and backup.") from exc
-        else:
-            if entry:
-                doc.setdefault("mcpServers", {})[MCP_SERVER_NAME] = entry
-            else:
-                servers.pop(MCP_SERVER_NAME, None)
-            newline = "\n" if not existed or raw.endswith(b"\n") else ""
-            from .fileio import atomic_write_text
+            # The CLI may reformat the file. Restore the original layout only
+            # if it made exactly the requested change.
+            raw = read_shared_bytes(path)
+            existed = True
+            if not same(_config(path, raw), doc):
+                raise ValidationError("Claude entry verification failed. Review the configuration before retrying.")
 
-            def check_original():
-                if path.is_symlink() or path.is_file() != existed or (existed and read_shared_bytes(path) != raw):
-                    raise ValidationError(f"Claude configuration changed during repair: {path}")
+        from .fileio import atomic_write_text
 
-            atomic_write_text(
-                path, json.dumps(doc, ensure_ascii=False, indent=2) + newline, before_replace=check_original
-            )
+        def check_original():
+            if path.is_symlink() or path.is_file() != existed or (existed and read_shared_bytes(path) != raw):
+                raise ValidationError(f"Claude configuration changed during repair: {path}")
+
+        atomic_write_text(path, rendered, before_replace=check_original)
         applied = read_servers(_config(path))
         if MCP_SERVER_NAME in applied if uninstall else applied.get(MCP_SERVER_NAME) != entry:
             raise ValidationError(
