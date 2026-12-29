@@ -108,6 +108,14 @@ def _fitness_evidence(causes):
     return evidence
 
 
+def _fitness_fields(data):
+    fields = _fitness_evidence(data)
+    handle = data.get("handle")
+    if isinstance(handle, str) and re.fullmatch(r"env-[0-9a-f]{32}", handle):
+        fields["handle"] = handle
+    return fields
+
+
 def _decode(line):
     if len(line) > MAX_LINE:
         raise ValidationError("Event journal record is too long.")
@@ -132,7 +140,7 @@ def _decode(line):
     row["subject"] = _label(row["subject"])
     result = {key: row[key] for key in ("seq", "at", "kind", "subject", "value") if key in row}
     if row["kind"] == "machine.unfit":
-        result.update(_fitness_evidence(row))
+        result.update(_fitness_fields(row))
     return result
 
 
@@ -216,7 +224,7 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
             if since is not None:
                 row["period_through"] = max(start.timestamp(), row["at"])
             if kind == "machine.unfit" and isinstance(value, dict):
-                row.update(_fitness_evidence(value))
+                row.update(_fitness_fields(value))
             elif value is not None:
                 row["value"] = value
             if once is not None:
@@ -487,8 +495,7 @@ def _run(args):
                         "--codex-home",
                         str(homes[key][1]),
                         "compute",
-                        "check",
-                        row["subject"],
+                        *(["check", row["handle"]] if "handle" in row else ["list"]),
                     ]
                 if args.as_json:
                     print(json.dumps(dict(row, profile=profile, cursor=cursor)), flush=True)

@@ -234,7 +234,7 @@ def test_status_list_top_check_doctor_and_event_share_the_verdict(cloud, monkeyp
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     [alarm] = [r for r in rows if r["kind"] == "machine.unfit"]
     assert alarm["slow"] == {"since": now, "at": now, "ratio": 2.0, "seconds": 4.5}
-    assert alarm["next_argv"][-2:] == ["check", "box"]
+    assert alarm["next_argv"][-2:] == ["check", name]
     cli._build_parser().parse_args(alarm["next_argv"][1:])
     assert "machine.unfit" not in [r["kind"] for r in events.read(cloud.home, None)]  # Legacy journal
     look.change(cloud.manager, name, lambda m: m.update(test_field=1))
@@ -396,3 +396,21 @@ def test_custom_endpoint_transport_errors_keep_retry_type_and_hide_the_address(c
         assert code == 1 and report["machines"][0]["reason"] == "ConnectionError"
         assert len(attempts) == 2 and len(notices) == 1
         assert marker not in json.dumps([report, notices])
+
+
+def test_event_check_still_identifies_the_same_lease_after_alias_reuse(cloud, capsys):  # noqa: F811
+    import time
+    from dot_bridge import events
+    from dot_bridge.compute_session import resolve_handle
+
+    first = cloud.lease("sample")
+    look.change(cloud.manager, first, lambda m: m.update(speed=dict(at=time.time(), boot="b", seconds=5, ratio=2)))
+    look.change(cloud.manager, first, lambda m: m.update(alias="renamed"))
+    cloud.lease("sample")
+    events._flush(1)
+    assert cli.main(["events", "--codex-home", str(cloud.home), "--json"]) == 0
+    [alarm] = [
+        row for line in capsys.readouterr().out.splitlines() if (row := json.loads(line))["kind"] == "machine.unfit"
+    ]
+    assert alarm["subject"] == "sample"
+    assert resolve_handle(cloud.manager, alarm["next_argv"][-1]) == first
