@@ -430,3 +430,25 @@ def test_account_with_an_unread_history_does_not_look_unused(base, monkeypatch):
         lambda m, *_: (None if m == a else [placement.Window(2e9, 0.8, None)], [500]),
     )
     assert run(pool, request(), waited=True).member == b
+
+
+def test_new_conversations_leave_the_used_account_after_each_append(base, monkeypatch):  # noqa: F811
+    """The whole way, with the real reader and ledgers that grow, as at a gateway that runs."""
+    from dot_bridge.pool import DotPool
+    from test_w3_f import request, run
+
+    pool = DotPool(configure(base))
+    monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="served", count=0))
+    now = time.time()
+    ledgers = []
+    for member in pool.config.members:
+        ledger = analytics.AnalyticsLedger(member.profile.codex_home)
+        ledger.state_dir.mkdir(exist_ok=True)
+        ledger.ledger_path.write_bytes(row(now - 90, 1))
+        ledgers.append(ledger.ledger_path)
+    chosen = []
+    for step, used in enumerate((0, 1)):
+        with ledgers[used].open("ab") as out:
+            out.write(row(now - 60 + step, 10**9 * (step + 1)))
+        chosen.append(pool.config.members.index(run(pool, request(f"new-{step}"), waited=True).member))
+    assert chosen == [1, 0]
