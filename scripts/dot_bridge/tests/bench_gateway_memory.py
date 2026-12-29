@@ -107,6 +107,7 @@ def sample(h, label, count):
         python_threads=collections.Counter(t.name.split("-")[0] for t in threading.enumerate()),
         trace_overhead=tracemalloc.get_tracemalloc_memory(),
         fds=process.num_fds(),
+        regular_files=len(process.open_files()),
         objects=objects,
         maps=maps,
         disk=disk,
