@@ -466,3 +466,21 @@ def test_missing_machine_offers_a_worker_step(tmp_path, monkeypatch, known):
     if known:
         assert "Registered: dev" in str(exc.value)
         machine_workers.MachineWorkers._check_spawn(workers, dict(args, machine="dev"))
+
+
+def test_terminal_gateway_conflict_keeps_the_worker_conversation(farm):
+    farm.add("fixture")
+    farm.gateway.mode = lambda handler: handler.send(
+        409, {"error": {"code": "conversation_conflict", "message": "Check the original turn."}}
+    )
+    worker = farm.spawn(machine="fixture", prompt="MODEL check\nFAIL transport ended")
+    page = farm.one()
+    assert (page["status"], page["error_code"], page["reason"]) == (
+        "failed",
+        "conversation_conflict",
+        "gateway_refused",
+    )
+    farm.gateway.mode = "ok"
+    farm.good("send", name="w", message="MODEL continue")
+    resumed = farm.one()
+    assert resumed["status"] == "completed" and resumed["generation_id"] == worker["generation_id"]

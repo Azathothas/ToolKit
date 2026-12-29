@@ -813,7 +813,7 @@ class MachineWorkers:
             new="Call worker_close, then worker_spawn.",
             place=f"{row['workdir']} on {row['machine']}",
             refusal=refusal,
-            known=agent_spec.ERROR_CODES.keys() | set(machine_rules.TOO_LARGE),
+            known=agent_spec.ERROR_CODES.keys() | set(machine_rules.TOO_LARGE) | {"conversation_conflict"},
         )
         turn["reason"] = reason
         self._finish(turn, status, code, redact_text(text) if text else None, now.get("ended_at"))
