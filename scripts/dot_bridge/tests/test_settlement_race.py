@@ -41,6 +41,8 @@ def test_completion_racing_interruption_remains_readable(h, monkeypatch, stream)
 
     client = lost(h, Client(h, stream=stream).say(), silent=True)
     original = dict(client.body), dict(client.headers)
+    (intent,) = intents(h).values()
+    path = h.members[0].profile.codex_home / ".dot_bridge" / "replay" / (intent["receipt_key"] + ".json")
     (turn,) = h.service.running()
     h.service.steps = 0
     h.service.unlisted = h.service.silent = False
@@ -64,6 +66,10 @@ def test_completion_racing_interruption_remains_readable(h, monkeypatch, stream)
     clock.monotonic.return_value += 2
     later = client.post()
     assert finished and later
+    # A previous-version gateway must be able to replay it before a new one reads it.
+    stored = replay.Receipt(path)
+    assert stored.data["state"] == "complete"
+    assert stored.response_items()
     again = client.post(*original)
     assert again and again["output_text"] == "finished before interruption"
     assert len(h.asb.added) == 2

@@ -711,6 +711,77 @@ def _check_responses(frames, identity):
     _require(next(events, None) is None)
 
 
+def text_format(req, messages):
+    """Only the options needed to render recovered text. The prompt and credentials stay out."""
+    fmt = dict(wire=req.wire, model=req.model, stream=req.stream)
+    if req.wire == "chat":
+        fmt.update(artifacts=req.artifacts, include_usage=req.include_usage)
+    if req.wire == "messages":
+        fmt.update(
+            max_tokens=messages.max_tokens,
+            stops=messages.stops,
+            input_tokens=messages.count_tokens()["input_tokens"],
+            tool_choice=messages.body["tool_choice"],
+        )
+    return fmt
+
+
+def _completed_fields(identity, headers, events, result, items):
+    return dict(
+        state="complete",
+        response_id=identity,
+        headers=headers,
+        result=result,
+        events=events,
+        event_count=len(events),
+        event_digest=_digest(events),
+        output_items=items,
+    )
+
+
+def _render_text(identity, text, fmt):
+    from . import anthropic
+    from .provider_bridge import Out, chat_to_responses
+    from .responses import ChatEncoder, ResponsesEncoder
+
+    model = fmt["model"]
+    if fmt["wire"] == "messages":
+        # Only text is projected. No reasoning block is signed and no tool call is synthesized.
+        body = dict(model=model, tool_choice=fmt["tool_choice"], tools=[], parallel_tool_calls=False)
+        request = anthropic.MessagesRequest(
+            body, {}, fmt["max_tokens"], tuple(fmt["stops"]), False, b"", fmt["input_tokens"]
+        )
+        enc = anthropic.MessagesEncoder(request, identity, reasoning=False)
+        events = [
+            (e["type"], json.dumps(e)) for e in enc.events([Out("text", text=text), Out("end", status="completed")])
+        ]
+        if enc.error:
+            raise BridgeError(
+                "Recovered text could not satisfy the original message request. Check the original result.",
+                code="conversation_conflict",
+            )
+        items, result = enc.output_items, enc.message
+    elif fmt["wire"] == "responses":
+        enc = ResponsesEncoder(identity, model, reasoning=False)
+        frames = [(kind, {"response": enc.base()}) for kind in ("response.created", "response.in_progress")]
+        frames.extend(enc.text("answer", text))
+        final, result = enc.completed({})
+        result["usage"] = None
+        events = [
+            (kind, json.dumps({"type": kind, "sequence_number": i, **frame}))
+            for i, (kind, frame) in enumerate(frames + final)
+        ]
+        items = enc.output
+    else:
+        enc = ChatEncoder(identity, model, artifacts=fmt["artifacts"])
+        chunks = enc.text(text) + enc.finish({}, include_usage=fmt["include_usage"])
+        result = enc.result({})
+        result["usage"] = None
+        items = chat_to_responses({"messages": [result["choices"][0]["message"]], "model": model})["input"]
+        events = [(None, json.dumps(chunk)) for chunk in chunks] + [(None, "[DONE]")]
+    return _completed_fields(identity, {}, events if fmt["stream"] else [], None if fmt["stream"] else result, items)
+
+
 class Receipt:
     def __init__(self, path):
         self.path = path
@@ -718,6 +789,7 @@ class Receipt:
         self.events = []
         self.disconnected = False
         self.response_id = None
+        self.output_format = None
         self.pooled = False
         self.model_selection = None
         self.attempt_id = None
@@ -738,6 +810,8 @@ class Receipt:
 
     def save(self, **data):
         if data.get("state") in ("active", "submitting"):
+            if fmt := self.data.get("output_format") or self.output_format:
+                data.setdefault("output_format", fmt)
             if self.model_selection:
                 data["preferred_model"], data["selected_model"] = self.model_selection
             for key in ("rebuilt", "safe", *_CLOCK_FIELDS):
@@ -1099,7 +1173,7 @@ class Receipt:
         """Close this receipt if the service proves that its turn is over. Otherwise return the last lookup."""
         from .upstream import request_deadline
 
-        if self.data.get("state") == "retired" and self.data.get("phase") in ("terminal", "not_admitted"):
+        if self.data.get("state") in ("complete", "retired") and self.data.get("phase") in ("terminal", "not_admitted"):
             return None
         saved = self.data.copy()
         if saved.get("phase") == "expired":
@@ -1168,7 +1242,11 @@ class Receipt:
             answer = asb._try_recover_completed_turn(thread, result.turn_id, verify_history=True)
             if not answer or answer[0] != "completed":
                 raise self.prior_error("ended but its answer could not be verified")
-            fence.update(settled_text=answer[1], response_id=saved.get("response_id"))
+            if saved.get("output_format") and saved.get("response_id"):
+                fence.update(_render_text(saved["response_id"], answer[1], saved["output_format"]))
+            else:
+                # Earlier writers did not save the wire options. Complete rendering on the original POST.
+                fence.update(settled_text=answer[1], response_id=saved.get("response_id"))
         if "reader_timeout" in saved:
             fence["reader_timeout"] = saved["reader_timeout"]
         if phase == "expired":
@@ -1181,19 +1259,14 @@ class Receipt:
         self.save(**fence)
         return True
 
+    def render_settled(self, req, messages):
+        identity = self.data.get("response_id") or ("chatcmpl-" if req.wire == "chat" else "resp_") + uuid.uuid4().hex
+        self.save(**_render_text(identity, self.data["settled_text"], text_format(req, messages)))
+
     def publish(self, headers, result=None, *, output_items=None):
         if self.before_publish:
             self.before_publish()
-        self.save(
-            state="complete",
-            headers=headers,
-            result=result,
-            events=self.events,
-            event_count=len(self.events),
-            event_digest=_digest(self.events),
-            response_id=self.response_id,
-            output_items=output_items,
-        )
+        self.save(**_completed_fields(self.response_id, headers, self.events, result, output_items))
         if self.after_publish:
             self.after_publish()
 
