@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=b45d4695d14e7b0732e3eb28c1fd943cf067d8ebf0ac4ce18eebcdc5e05d15d2 -->
+<!-- bridge-sha256: PinnedSha256=231b17bee5fc4f39d63f8b2f23df1f18927d925dbb8651cc5091bd93ff6ac41e -->
 
 # dot-bridge-remote
 
@@ -429,14 +429,14 @@ dot_bridge serve --token-file FILE
 | `--allow-older-release` | `optional` | `Start although a newer dot_bridge served this home last. Its newer settings and limits then do not apply.` |
 | `--pool-slots N` | `optional, default 8` | `Concurrent requests per Dot pool member.` |
 | `--dot-pool DOT_POOL` | `at most one in group 2` | `Profile pool this gateway may use to create Dot workers.` |
-| `--pool-profiles A,B` | `at most one in group 2` | `Serve a Dot pool from these profiles with --share-history and one unbound bearer.` |
+| `--pool-profiles A,B` | `at most one in group 2` | `Serve these profiles with --share-history and one unbound bearer. For separate client bearers use --dot-pool NAME.` |
 | `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
 | `--codex-model MODEL` | `optional, repeatable` | `In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed until gateway share set --codex --max N. Every other model uses Dot credits, and neither replaces the other.` |
 | `--hedge-first-output N` | `optional` | `Reserve a spare after N silent seconds. Submit only after a confirmed terminal overload.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
 | `--host HOST` | `optional, default 127.0.0.1` | `host` |
 | `--port N` | `optional, default 18426` | `port` |
-| `--token-file TOKEN_FILE` | `optional, repeatable` | `File containing newline-separated bearer tokens or sha256:HEX.` |
+| `--token-file TOKEN_FILE` | `optional, repeatable` | `File containing newline-separated bearer tokens or sha256:HEX. For client limits, repeat this option with one unbound bearer per file. The filename stem is the client name.` |
 | `--token TOKEN` | `optional, repeatable` | `Bearer token (or PROFILE=TOKEN). Prefer --token-file.` |
 | `--token-sha256 TOKEN_SHA256` | `optional, repeatable` | `Pre-hashed SHA-256 token (or PROFILE=HASH).` |
 | `--allowed-host ALLOWED_HOST` | `optional, repeatable` | `Additional Host header allowlist entry.` |

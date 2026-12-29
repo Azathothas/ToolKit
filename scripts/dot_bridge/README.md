@@ -23,7 +23,7 @@ A lease is a temporary cloud computer. Before copying from a lease, check its na
 | Read messages in a Dot room | `dot_bridge dot read` |
 | [Watch for changes across my profiles](#follow-changes) | `dot_bridge events --all-profiles --follow` |
 | [Your first gateway](#your-first-gateway) | `dot_bridge serve --token-file client.token` |
-| Share a gateway across profiles | `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE` |
+| [Share a gateway across profiles](#pool-consent-and-cost) | `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE` |
 | Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
 | Bring a file back from a lease | `dot_bridge compute copy dev.dbr:/workspace/result.txt ./result.txt` |
@@ -4543,14 +4543,14 @@ dot_bridge serve --token-file FILE
 | `--allow-older-release` | `optional` | `Start although a newer dot_bridge served this home last. Its newer settings and limits then do not apply.` |
 | `--pool-slots N` | `optional, default 8` | `Concurrent requests per Dot pool member.` |
 | `--dot-pool DOT_POOL` | `at most one in group 2` | `Profile pool this gateway may use to create Dot workers.` |
-| `--pool-profiles A,B` | `at most one in group 2` | `Serve a Dot pool from these profiles with --share-history and one unbound bearer.` |
+| `--pool-profiles A,B` | `at most one in group 2` | `Serve these profiles with --share-history and one unbound bearer. For separate client bearers use --dot-pool NAME.` |
 | `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
 | `--codex-model MODEL` | `optional, repeatable` | `In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed until gateway share set --codex --max N. Every other model uses Dot credits, and neither replaces the other.` |
 | `--hedge-first-output N` | `optional` | `Reserve a spare after N silent seconds. Submit only after a confirmed terminal overload.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
 | `--host HOST` | `optional, default 127.0.0.1` | `host` |
 | `--port N` | `optional, default 18426` | `port` |
-| `--token-file TOKEN_FILE` | `optional, repeatable` | `File containing newline-separated bearer tokens or sha256:HEX.` |
+| `--token-file TOKEN_FILE` | `optional, repeatable` | `File containing newline-separated bearer tokens or sha256:HEX. For client limits, repeat this option with one unbound bearer per file. The filename stem is the client name.` |
 | `--token TOKEN` | `optional, repeatable` | `Bearer token (or PROFILE=TOKEN). Prefer --token-file.` |
 | `--token-sha256 TOKEN_SHA256` | `optional, repeatable` | `Pre-hashed SHA-256 token (or PROFILE=HASH).` |
 | `--allowed-host ALLOWED_HOST` | `optional, repeatable` | `Additional Host header allowlist entry.` |
@@ -6813,6 +6813,8 @@ transport upgrade gives no evidence of free generation.
 
 Keep provider dot_bridge. Pooling is off by default. For distinct users of one Business workspace, use profile names
 or aliases from CG_PROFILES_CONFIG or ~/.cg_profiles.json. Each must resolve to one distinct signed-in home.
+Check the resolved names, homes and auth_exists with `dot_bridge profiles --json`. In a custom registry,
+`profiles` is an object keyed by name. Each entry can set `codexHomeDir` to its home.
 On failover dot_bridge sends conversation history to the other account as that user's private thread.
 The bridge does not publish a shared thread to the workspace.
 
@@ -6842,7 +6844,27 @@ For users of one workspace, set `member_key` to `workspace_user` in the standalo
   "member_key":"workspace_user","share_history":true,"probe":false}]
 ```
 
-Replace local with the exact unbound principal ID. Use a distinct signed-in home for each member.
+For separate client limits, add this entry to the array in the gateway home's `.dot_bridge/dot-pools.json`.
+List all four profile names in `members`. In `principals`, replace `"local"` with the three IDs for the clients.
+With one raw bearer per private UTF-8 file, this prints the JSON array of IDs without printing the bearers:
+
+```sh
+python -c "
+import hashlib, json, sys
+from pathlib import Path
+ids = []
+for filename in sys.argv[1:]:
+    bearer = Path(filename).read_text(encoding='utf-8-sig').strip()
+    digest = hashlib.sha256(bearer.encode()).hexdigest()
+    ids.append('tok:' + digest[:12] + ':default')
+print(json.dumps(ids))
+" a.token b.token c.token
+```
+
+Start it with `dot_bridge serve --dot-pool dev --pool-slots 2 --token-file a.token --token-file b.token --token-file c.token`.
+The pool grant uses the token IDs. Share limits use the filename stems. When rotating a raw bearer, replace
+its ID in the grant and its private token file before the graceful restart. Give the client the new bearer privately.
+Use a distinct signed-in home for each member.
 If some members share a workspace and others do not, set `member_key` to `user`. `--pool-profiles` chooses the key by itself.
 
 Consent shares instructions, history, tools, results and portable media.
@@ -7011,6 +7033,8 @@ Try `dot_bridge serve --force-plane echo --port 0 --token-file FILE --echo-fixtu
 Use dedicated unbound credentials on loopback, including health. Echo reports route echo and billing none.
 
 It has no profile, live fallback, tools executor, file API or MCP.
+Use echo to check client wiring. It skips pool admission, client share limits and the gateway access log.
+To load a changed token file in echo mode, stop the foreground listener and start it again.
 
 Text returns ECHO_OK. Tool accepts only dot_bridge_echo_fixture with empty arguments. Never bind a real action.
 
@@ -7067,13 +7091,21 @@ On POSIX the bridge creates access logs with mode 0600. Check permissions on exi
 Managed `gateway status` searches the last 256 KiB across both files. It shows up to 10 requests for the current pool revision.
 Live acceptance checks search the last 2 MiB for the requested model and effort.
 
+To investigate a friend's failure yesterday, ask for the response's `X-Request-Id` and approximate time.
+Run `dot_bridge logs review --since 2d` in the gateway profile for counts by status and cause.
+For the individual request, search for that ID as `req_id` in `gateway-access.jsonl` and, if present,
+`gateway-access.jsonl.previous` in the gateway home's `.dot_bridge` directory. With a custom
+`--log-file`, search that file and its retained archives. Read the matching timestamp, `status`,
+`error_code` and `reason` when recorded. Rotation can remove records before yesterday.
+
 If a listener exits during a stream, a listener using the same log can record `stream_lost` with reason `listener_exited`.
 Check the prior turn result before submitting again.
 
 ### Restart a gateway without a pause
 
 A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
-It works for a managed gateway and for `serve`. Use another terminal and the same profile.
+Use another terminal and the same profile as the managed gateway or foreground `serve`.
+The offline echo listener runs separately. Stop and relaunch it to reload tokens or code.
 
 With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
 The successor takes the existing listening socket. It also takes the pending connection queue.
@@ -7104,7 +7136,10 @@ Give each client a bearer of its own. Put it alone in a token file with its own 
 `dot_bridge serve --token-file client.token` names that bearer `client`. Repeat `--token-file` for more clients.
 
 The bearer of a managed gateway has the name `managed-token`.
-Raw tokens and files with several entries work as before. Entries for a profile do too. None of these has a name.
+Raw tokens and multi-entry files still work without a file-based client name.
+For per-client limits, use separate single-entry files with distinct stems and distinct bearers.
+A managed gateway's clients all present the same managed token. To distinguish friends on a pool,
+use the named standalone pool and token files in the bridge manual’s “Pool consent and cost” section.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
@@ -7118,6 +7153,19 @@ Either name has 1 to 128 ASCII characters. Use letters, digits, underscores, per
 Choose a whole number from 0 to 9223372036854775807 for `--max`.
 By default the limit lasts until you change or remove it.
 Use a future ISO 8601 time with a UTC offset for `--until`.
+
+For four members with two Dot slots each, a maximum of four conversations caps one client at half the
+nominal slot count. It limits new admissions without reserving capacity. Member availability and active visits can reduce
+what the client can start. To give another client two and close a third to new conversations until tomorrow,
+replace MIDNIGHT with tomorrow's date and time including your UTC offset, then run in the gateway profile:
+
+```sh
+dot_bridge gateway share set --client a --max 4
+dot_bridge gateway share set --client b --max 2
+dot_bridge gateway share set --client c --max 0 --until MIDNIGHT
+```
+
+Expiry removes the client cap. To give that client a positive cap instead, set the desired maximum.
 
 See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
@@ -7139,8 +7187,35 @@ Some requests get an immediate share refusal. These are nonstreaming requests an
 The oldest waiting conversation gets that account's next place. This holds across gateways in the same profile.
 Later requests cannot jump the queue. Disconnecting normally removes the request.
 
+For a standalone listener on the gateway computer, run `curl -sS http://localhost:18426/healthz`
+using the listener's port. While streams wait on a limit, `limit_wait` gives the count, earliest wait,
+reasons and next check. A managed gateway reports this in `dot_bridge gateway status`.
+The counts do not identify friends by name. Look for `event=limit_wait` in the access log for individual
+waits. For an account share, `reason=account_full` and `waits_for` can identify the member indexes.
+A waiting client can leave the stream open. The next check is an estimate of when the gateway can try again.
+
 After gateway loss, retry the same conversation soon. Within 10 seconds of its last queue update, it keeps priority.
 In `/mcp`, each session counts as one conversation of its client.
+
+### Connect a client to a shared listener
+
+Give each friend only their own bearer through a private channel. In the client's environment, load it
+from private storage. These examples use port 18426. Choose the port of the listener or its SSH forward.
+
+- For Codex, load the bearer into `FRIEND_TOKEN`. In the friend's client profile run
+  `dot_bridge install-provider --port 18426 --env-key FRIEND_TOKEN --set-default`. It connects to the Responses API.
+- For Claude Code or a Messages SDK, set `ANTHROPIC_BASE_URL=http://localhost:18426` and load the bearer
+  into `ANTHROPIC_API_KEY` in a clean client environment. Select a model offered by the pool.
+- With curl in a POSIX shell, read the raw token from the friend's single-line file and list the models:
+
+```sh
+sed 's/^/Authorization: Bearer /' c.token | curl -sS -i -H @- http://localhost:18426/v1/models
+```
+
+From a second computer with authorized SSH forwarding access to the gateway host, run
+`ssh -N -o ExitOnForwardFailure=yes -L localhost:18426:localhost:18426 GATEWAY_HOST` there.
+Keep that terminal open and use the same localhost URLs on the friend's computer. If its port is busy,
+change the first port in the forward and in the client URL. Close the forward with Ctrl-C.
 
 ### Two gateways or two releases on one profile
 
@@ -8990,6 +9065,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/backup-index.good.json` | `Setup and client` | `install_mcp` | `Checksummed backup index for verified repair` |
 | `D/backup-index.json` | `Setup and client` | `install_mcp` | `Ownership of config and catalog backups` |
 | `D/bindings/links/{sha256}.json` | `Workers and cloud` | `provider_bridge` | `Private response and paused tool lookup` |
+| `D/bindings/{hash3}.lock` | `Workers and cloud` | `provider_bridge` | `Conversation mapping writes and cleaning` |
 | `D/bindings/{hash40}.json` | `Workers and cloud` | `provider_bridge` | `Conversation mapping` |
 | `D/catalog.json or config model_catalog_json path` | `Setup and client` | `catalog install_mcp` | `Picker catalog` |
 | `D/circuit-*.json` | `Setup and client` | `upstream` | `Open circuit expiry` |
@@ -9374,7 +9450,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `internal_error` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
 | `interrupted` | `agent_spec` | `The worker lost contact. Call worker_list to reconcile the existing turn before repeating work.` |
 | `invalid_argument` | `asb` | `Correct the input or enable the required server feature.` |
-| `invalid_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
+| `invalid_bearer_token` | `http_server` | `Check the authentication headers. If the gateway rejected the token, ask its operator for your current client token.` |
 | `invalid_binding` | `provider_bridge replay` | `The binding or turn receipt is invalid. Verify the original result before retrying.` |
 | `invalid_command` | `compute` | `Put the program and its arguments after --.` |
 | `invalid_compressed_body` | `http_server` | `Correct the input or enable the required server feature.` |
@@ -9406,7 +9482,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `media_unavailable` | `media` | `Check encoding and format or convert the attachment locally.` |
 | `media_url_refused` | `media` | `Use inline data or a file reference.` |
 | `method_not_allowed` | `http_server` | `Read the Allow header and select a supported HTTP method.` |
-| `missing_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
+| `missing_bearer_token` | `http_server` | `Configure your client to send its gateway token.` |
 | `missing_host` | `http_server` | `Correct the input or enable the required server feature.` |
 | `model_not_found` | `catalog http_server` | `The selected route cannot resolve this model. Check the profile catalog and aliases.` |
 | `model_unavailable` | `agent_spec` | `Dot refused this model for the account. Choose another model in bridge_capabilities. refused_since and age_s remain visible for one hour after the latest refusal. A successful turn on that model clears the observation.` |
