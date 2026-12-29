@@ -73,10 +73,12 @@ def protect_scheduled_checks(root):
     hook = site / "_dot_bridge_scheduled_selection.pth"
     # Both bridge spellings use run(); only the underscore spelling enters the released autostart special case.
     text = (
-        "import sys; 'autostart' in sys.argv[1:] and 'check' in sys.argv[1:] and "
+        "import sys; {'gateway', 'autostart', 'check'}.issubset(sys.argv[1:]) and "
         "(m := __import__('dot_bridge.release_layout', fromlist=['forward'])) and "
         "setattr(m, 'forward', lambda entry, forward=m.forward: "
-        "forward('dot-bridge' if entry == 'dot_bridge' else entry))\n"
+        "forward('dot-bridge' if entry == 'dot_bridge' and "
+        "(opts := __import__('dot_bridge.cli', fromlist=['_build_parser'])._build_parser().parse_known_args()[0])"
+        ".command == 'gateway' and opts.action == 'autostart' and opts.registration == 'check' else entry))\n"
     )
     if hook.is_symlink():
         raise ValueError("Cannot replace a linked scheduled check.")

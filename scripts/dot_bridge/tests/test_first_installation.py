@@ -44,7 +44,8 @@ def test_gateway_advice_matches_released_dispatch(tmp_path, monkeypatch, version
         assert advice is None
 
 
-def test_existing_scheduler_helper_reaches_selection_after_update(tmp_path, monkeypatch):
+@pytest.mark.parametrize("action", ["check", "status", "disable"])
+def test_existing_scheduler_helper_reaches_selection_after_update(tmp_path, monkeypatch, action):
     from types import ModuleType
     from dot_bridge import release_layout
     import dot_bridge
@@ -70,13 +71,18 @@ def test_existing_scheduler_helper_reaches_selection_after_update(tmp_path, monk
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
     monkeypatch.setattr(released, "reconcile_releases", lambda _: None)
     monkeypatch.setattr(released, "public_launcher", lambda _: tmp_path / "dot_bridge")
-    argv = ["dot_bridge", "--codex-home", str(tmp_path), "gateway", "autostart", "check", "--json"]
+    profile = ["--codex-home", str(tmp_path)] if action == "check" else ["--profile", "check"]
+    argv = ["dot_bridge", *profile, "gateway", "autostart", action, "--json"]
     monkeypatch.setattr(sys, "argv", argv)
     release_layout.protect_scheduled_checks(tmp_path)
     for hook in site.glob("*.pth"):
         exec(hook.read_text(), {})
     calls = []
     monkeypatch.setattr(subprocess, "call", lambda cmd: calls.append(cmd) or 0)
+    if action != "check":
+        released.forward("dot_bridge")
+        assert not calls
+        return
     with pytest.raises(SystemExit):
         released.forward("dot_bridge")
     assert calls[0][-len(argv[1:]) :] == argv[1:]
