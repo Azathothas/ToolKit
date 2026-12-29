@@ -439,7 +439,7 @@ def test_setup_cancel():
 def test_settlement_primary(tmp_path, lookup):
     leases = Environments(tmp_path, None, None)
     primary = OSError("install")
-    leases.records = Mock(side_effect=OSError("read")) if lookup else lambda: {"test": {}}
+    leases.record = Mock(side_effect=OSError("read")) if lookup else lambda worker: {}
     leases._stop = Mock(side_effect=BridgeError("stop", code="cleanup_pending"))
     leases.settle("test", {}, primary)
     assert "env gc" in primary.__notes__[0]

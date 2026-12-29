@@ -654,7 +654,7 @@ def test_a_disk_that_gives_back_other_bytes_is_refused(tmp_path, monkeypatch):
 
 
 def test_a_name_is_a_lease_or_one_of_the_ssh_configuration():
-    manager = SimpleNamespace(records=lambda: {"env-" + "a" * 32: {"compute": {"alias": "dev"}}})
+    manager = SimpleNamespace(records=lambda **options: {"env-" + "a" * 32: {"compute": {"alias": "dev"}}})
     for value, kind, host in (
         ("dev:/x", "lease", "dev.dbr"),
         ("other.dbr:/x", "lease", "other.dbr"),
@@ -674,7 +674,7 @@ def test_a_copy_does_not_go_on_with_an_empty_disk(tmp_path, monkeypatch, capsys)
 
     handle, tries = "env-" + "a" * 32, []
     row = {"compute": {"alias": "dev"}}
-    manager = SimpleNamespace(records=lambda: {handle: row}, record=lambda worker: row, home=tmp_path)
+    manager = SimpleNamespace(records=lambda **options: {handle: row}, record=lambda worker: row, home=tmp_path)
     monkeypatch.setattr(copy.compute_session, "ssh_config", lambda home: "")
     monkeypatch.setattr(copy, "time", SimpleNamespace(sleep=lambda seconds: None, monotonic=time.monotonic))
 
