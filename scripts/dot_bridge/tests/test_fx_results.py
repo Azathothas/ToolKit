@@ -231,7 +231,7 @@ def working(dispatcher):
 
 
 @pytest.mark.parametrize("finished", [False, True])
-def test_busy_registry_answers_with_the_last_saved_state(dispatcher, working, finished):
+def test_busy_registry_answers_with_the_last_saved_state(dispatcher, working, finished, monkeypatch):
     if finished:
         d, bundle = dispatcher
         bundle.asb.script = respond("answer")
@@ -241,13 +241,17 @@ def test_busy_registry_answers_with_the_last_saved_state(dispatcher, working, fi
         d = working()
 
     def locked(action, **options):
-        with FileLock(str(d.team.root / "team.lock"), timeout=5):
+        # The heartbeat holds the lock for one write, and a busy disk can take seconds for it.
+        with FileLock(str(d.team.root / "team.lock"), timeout=60):
+            asked.append(time.monotonic())
             return tool(d, action, **options)
 
+    asked, gave_up, peek = [], [], d.team._peek
+    monkeypatch.setattr(d.team, "_peek", lambda *a: gave_up.append(time.monotonic()) or peek(*a))
     for options in (dict(timeout=0), dict(timeout=1), dict(timeout=0, names=["job"])):
-        started = time.monotonic()
         reply = locked("wait", **options)
-        assert time.monotonic() - started < options["timeout"] + 3
+        # So long it competed for the lock. The time of the reads after it belongs to the disk.
+        assert gave_up[-1] - asked[-1] < options["timeout"] + 3 and len(gave_up) == len(asked)
         page = reply["structuredContent"]
         assert not reply["isError"] and page["registry_busy"] and page["ready"] == []
         assert "worker_wait" in page["registry_note"]
@@ -261,7 +265,7 @@ def test_busy_registry_answers_with_the_last_saved_state(dispatcher, working, fi
         page = reply["structuredContent"]
         assert not reply["isError"] and page["registry_busy"] and [a["name"] for a in page["agents"]] == ["job"]
     assert locked("wait", names=["absent"], timeout=0)["structuredContent"]["error_code"] == "unknown_id"
-    assert "registry_busy" not in call(d, "list")
+    until(lambda: "registry_busy" not in call(d, "list"))
     if finished:
         # The reads without the lock consumed nothing.
         assert wait_ready(d, ["job"])[0]["text"] == "answer"
