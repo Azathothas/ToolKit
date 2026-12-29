@@ -693,3 +693,25 @@ def test_an_ordinary_job_knows_nothing_of_the_disk_mark(machine, cloud, setup_tr
     machine("start", argv=["sh", "-c", "echo run >> count"], name="build")
     machine.ended("build")
     assert (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+def test_recovery_uses_the_disk_that_answered_the_receipt_lookup(
+    cloud, machine, setup_transport, cut_before_start, monkeypatch
+):
+    from dot_bridge.compute_fleet_look import change
+
+    handle, script = cloud.lease("box"), b"echo run >> count"
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "script", script)
+    upload = compute_calls.push
+
+    def replace_during_upload(*args):
+        setup_transport.mark.write_text("replacement")
+        change(cloud.manager, handle, lambda member: member.update(workspace_id="replacement"))
+        return upload(*args)
+
+    monkeypatch.setattr(compute_calls, "push", replace_during_upload)
+    answer = setup(cloud.manager, handle, "script", script)
+    assert not (machine.home / "count").exists()
+    assert answer["reason"] == "setup_disk_changed"

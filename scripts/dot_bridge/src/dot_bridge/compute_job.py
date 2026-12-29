@@ -548,11 +548,10 @@ def disk_mark(member):
     return "workspace", member.get("workspace_id")
 
 
-def same_disk(manager, lease, seen):
+def same_disk(member, seen):
     """Whether `seen`, the marks that the machine sent, are those of the disk of this lease. None: nobody can say."""
     from .compute_session import has_new_disk
 
-    member = (manager.record(lease) or {}).get("compute") or {}
     if member.get("replaced"):
         return False if has_new_disk(member) else None
     seen = seen if isinstance(seen, dict) else {}
@@ -667,16 +666,16 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
                 job, code = question()
             except BridgeError as exc:
                 never = exc.code == "setup_request_missing" and attempt["phase"] == "sent" and "result" not in attempt
-                if not never or not same_disk(manager, lease, exc.disk):
+                member = (manager.record(lease) or {}).get("compute") or {}
+                if not never or not same_disk(member, exc.disk):
                     raise
                 sent = upload_setup(manager, lease, name, data, digest)
                 if isinstance(sent, dict):
                     return sent
                 starting = True
                 # The disk can change after that answer. A first start needs no check: `up` has just seen the machine.
-                key, mark = disk_mark((manager.record(lease) or {}).get("compute") or {})
-                if mark:
-                    again["expected_disk"] = {key: mark}
+                key, mark = disk_mark(member)
+                again["expected_disk"] = {key: mark}
         if starting:
             try:
                 job, code = ask(manager, lease, "start", argv=sent, name="setup", request_id=request, **again)
@@ -730,7 +729,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
             return uncertain(exc.code, str(exc))
         if attempt["phase"] == "received":
             return uncertain(exc.code, "The machine had started this setup and has no record of it any more.")
-        if same_disk(manager, lease, exc.disk) is False:
+        if same_disk((manager.record(lease) or {}).get("compute") or {}, exc.disk) is False:
             detail = "The machine has no record of this setup, and its disk is not the one that this lease began with."
             return uncertain(exc.code, detail, lost_disk=True)
         detail = "The machine has no record of this setup, and nothing proves that its disk is still the same one."
