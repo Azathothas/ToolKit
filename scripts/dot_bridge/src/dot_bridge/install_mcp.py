@@ -39,6 +39,7 @@ from .catalog import (
 )
 from .distribution import CHECKOUT, installed_command
 from .errors import ValidationError
+from .settings_text import Toml, same
 from .fileio import atomic_write_bytes, read_shared, read_shared_bytes
 from .new_names import TOOL_SETS
 from .profiles import cg_profiles_config_path, discover_profiles, resolve_profile, selected_profiles
@@ -612,22 +613,52 @@ def _matches_header(header: str, table: str, name: str) -> bool:
     return name in parsed.get(table, {})
 
 
-def _verified_splice(candidate: str, expected: dict[str, Any], original: str) -> str:
+def _verified_splice(candidate: str, expected: dict[str, Any], original: str, rewritten=None) -> str:
     # A header-like line inside a multiline string can fool a line-based splice.
     try:
-        if tomllib.loads(candidate) == expected:
+        if same(tomllib.loads(candidate), expected):
             return candidate
     except tomllib.TOMLDecodeError:
         pass
-    return _with_newline(tomli_w.dumps(expected), _dominant_newline(original))
+    if rewritten is not None:
+        rewritten.append("file")
+    rendered = _with_newline(tomli_w.dumps(expected), _dominant_newline(original))
+    if not same(tomllib.loads(rendered), expected):
+        raise ValidationError("Cannot preserve the configuration values. Review the file before retrying.")
+    return rendered
+
+
+def _warn_rewrite(rewritten, backup):
+    if rewritten:
+        print(
+            f"Rewriting the format of this TOML {'file' if 'file' in rewritten else 'section'}. Backup: {backup}",
+            file=sys.stderr,
+        )
 
 
 def _render_server_section(entry: dict[str, Any], name: str) -> str:
     return tomli_w.dumps({"mcp_servers": {name: entry}}).strip() + "\n"
 
 
-def _splice_toml_section(original_text: str, *, entry: dict[str, Any] | None, name: str = MCP_SERVER_NAME) -> str:
+def _splice_toml_section(
+    original_text: str, *, entry: dict[str, Any] | None, name: str = MCP_SERVER_NAME, rewritten=None
+) -> str:
     """Insert, replace, or remove [mcp_servers.<name>] while preserving comments & formatting."""
+    data = tomllib.loads(original_text)
+    servers = data.get("mcp_servers", {})
+    if entry is not None and name in servers:
+        previous = servers[name]
+        servers[name] = entry
+        try:
+            candidate = Toml(original_text).update(
+                ("mcp_servers", name), previous, entry, _dominant_newline(original_text)
+            )
+            if same(tomllib.loads(candidate), data):
+                return candidate
+        except (KeyError, IndexError, ValueError, TypeError):
+            pass
+        if rewritten is not None:
+            rewritten.append(name)
     lines = original_text.splitlines(keepends=True)
     new_lines: list[str] = []
     skip = False
@@ -917,7 +948,10 @@ def update_codex_config(
         if bootstrap and re.search(r"""(?im)(?:token|api[_-]?key|password|authorization)["']?\s*=""", original_text):
             raise ValidationError("Review possible inline credentials before allowing config backups.")
         # First try comment-preserving section splice; verify round-trip parses to exact expected state.
-        candidate = _splice_toml_section(original_text, entry=desired) if mcp_changed else original_text
+        rewritten = []
+        candidate = (
+            _splice_toml_section(original_text, entry=desired, rewritten=rewritten) if mcp_changed else original_text
+        )
         updated_servers = dict(servers_dict)
         if uninstall:
             del updated_servers[MCP_SERVER_NAME]
@@ -933,11 +967,12 @@ def update_codex_config(
             candidate = _splice_provider_toml(
                 candidate, provider_id=DEFAULT_MODEL_PROVIDER_ID, entry=provider, set_default=False, clear_default=False
             )
-        rendered = _verified_splice(candidate, expected, original_text)
+        rendered = _verified_splice(candidate, expected, original_text, rewritten)
 
     backup_path: Path | None = None
     if changed and not dry_run:
         backup_path = _tracked_backup(resolved_home, config_path)
+        _warn_rewrite(rewritten, backup_path)
         _write_config_text(config_path, rendered, bom=bom, original=original_text if existed else None)
         maintenance = _post_commit_rotation(resolved_home, backup_path)
 

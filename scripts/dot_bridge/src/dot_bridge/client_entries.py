@@ -179,6 +179,7 @@ def repair_codex_file(home, launcher, *, apply, managed=True):
         _splice_toml_section,
         _tracked_backup,
         _verified_splice,
+        _warn_rewrite,
         _write_config_text,
         config_lock,
     )
@@ -210,12 +211,15 @@ def repair_codex_file(home, launcher, *, apply, managed=True):
     with config_lock(home):
         text, bom, data, rows, changes = read()
         candidate = text
+        rewritten = []
         for servers, name, new in changes:
-            candidate = _splice_toml_section(candidate, entry=new, name=name)
+            candidate = _splice_toml_section(candidate, entry=new, name=name, rewritten=rewritten)
             servers[name] = new
         if changes:
-            _tracked_backup(home, path)
-            _write_config_text(path, _verified_splice(candidate, data, text), bom=bom, original=text)
+            candidate = _verified_splice(candidate, data, text, rewritten)
+            backup = _tracked_backup(home, path)
+            _warn_rewrite(rewritten, backup)
+            _write_config_text(path, candidate, bom=bom, original=text)
         return _done(rows, apply)
 
 

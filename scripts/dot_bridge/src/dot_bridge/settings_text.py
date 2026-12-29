@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: 0BSD
+"""Locate edits in already parsed settings. Callers verify the entire result before writing."""
+
+import re
+import tomllib
+from difflib import SequenceMatcher
+
+import tomli_w
+
+
+def same(a, b):
+    """Equality with distinct booleans, integers and floats, including TOML NaNs."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    if isinstance(a, float):
+        return a.hex() == b.hex()
+    return a == b
+
+
+def splice(text, edits):
+    for start, end, value in sorted(edits, reverse=True):
+        text = text[:start] + value + text[end:]
+    return text
+
+
+def array_edits(old, new, spans, commas, encode, *, trailing):
+    """Keep matched strings and their trivia. Remove just the discarded strings and delimiters."""
+    edits = []
+    for op, i, j, a, b in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        if op == "insert":
+            values = ", ".join(encode(x) for x in new[a:b])
+            if i < len(old):
+                pos = spans[i][0]
+                values += ", "
+            else:
+                pos = spans[-1][1]
+                values = ", " + values
+            edits.append((pos, pos, values))
+            continue
+        for k in range(i, j):
+            value = ""
+            if k == i and a < b:
+                value = ", ".join(encode(x) for x in new[a:b])
+            edits.append((*spans[k], value))
+            if not value and k < len(commas):
+                edits.append((*commas[k], ""))
+        if not trailing and j == len(old) and i and a == b:
+            edits.append((*commas[i - 1], ""))
+    return edits
+
+
+# Tokens only, never a replacement for tomllib. Keep strings opaque even when
+# their contents look like table headers or array delimiters.
+_TOKEN = re.compile(
+    r"\"\"\"(?:\\[\s\S]|(?!\"\"\")[^\\])*\"\"\"\"{0,2}|'''[\s\S]*?''''{0,2}"
+    r'|"(?:\\.|[^"\\])*"|\'[^\']*\'|[\w-]+|#[^\n]*|[^ \t\r]'
+)
+
+
+class Toml:
+    def __init__(self, text):
+        self.text = text
+        self.tokens = [m for m in _TOKEN.finditer(text) if not m[0].startswith("#")]
+        self.fields = {}
+        self.headers = {}
+        self.i = 0
+        table = ()
+        while self.peek():
+            if self.peek() == "\n":
+                self.i += 1
+            elif self.peek() == "[":
+                start = self.i
+                self.i += 1
+                array = self.peek() == "["
+                self.i += int(array)
+                table = self.key()
+                self.i += 1 + int(array)
+                self.headers[table] = (start, self.i)
+            else:
+                self.field(table, False)
+
+    def peek(self):
+        return self.tokens[self.i][0] if self.i < len(self.tokens) else ""
+
+    def key(self):
+        parts = []
+        while True:
+            word = self.tokens[self.i][0]
+            parts.append(tomllib.loads("k=" + word)["k"] if word.startswith(("'", '"')) else word)
+            self.i += 1
+            if self.peek() != ".":
+                return tuple(parts)
+            self.i += 1
+
+    def field(self, parent, inline):
+        start = self.i
+        key = parent + self.key()
+        if self.peek() != "=":
+            raise ValueError
+        self.i += 1
+        first = self.i
+        if self.peek() == "{":
+            self.i += 1
+            while self.peek() != "}":
+                if self.peek() in (",", "\n"):
+                    self.i += 1
+                else:
+                    self.field(key, True)
+            self.i += 1
+        elif self.peek() == "[":
+            depth = 1
+            self.i += 1
+            while depth:
+                token = self.tokens[self.i][0]
+                depth += (token == "[") - (token == "]")
+                self.i += 1
+        else:
+            while self.peek() and self.peek() not in ("\n", ",", "}"):
+                self.i += 1
+        self.fields[key] = start, first, self.i, inline
+
+    def update(self, key, old, new, nl):
+        edits = []
+        if old.keys() - new.keys():
+            raise ValueError
+        for name, value in new.items():
+            if name not in old or same(old[name], value):
+                continue
+            _, first, end, _ = self.fields[(*key, name)]
+            tokens = self.tokens[first:end]
+            if isinstance(value, list) and old[name]:
+                items = [m.span() for m in tokens[1:-1] if m[0] not in (",", "\n")]
+                commas = [m.span() for m in tokens if m[0] == ","]
+                edits.extend(array_edits(old[name], value, items, commas, literal, trailing=True))
+            else:
+                replacement = literal(value)
+                if isinstance(value, str) and tokens[0][0].startswith("'") and "'" not in value:
+                    replacement = "'" + value + "'"
+                edits.append((tokens[0].start(), tokens[-1].end(), replacement))
+        extra = {k: v for k, v in new.items() if k not in old}
+        if extra:
+            if key in self.fields:
+                _, first, end, _ = self.fields[key]
+                pos = self.tokens[end - 1].start()
+                addition = (", " if old else "") + ", ".join(f"{k} = {literal(v)}" for k, v in extra.items())
+            elif key in self.headers:
+                _, end = self.headers[key]
+                pos = self.text.find("\n", self.tokens[end - 1].end())
+                addition = tomli_w.dumps(extra).replace("\n", nl)
+                if pos == -1:
+                    pos, addition = len(self.text), nl + addition.rstrip()
+                else:
+                    pos += 1
+            else:
+                start, first, _, inline = self.fields[(*key, "command")]
+                pos = self.tokens[start].start()
+                prefix = self.text[pos : self.tokens[first - 2].start()]
+                sep = ", " if inline else nl
+                addition = "".join(f"{prefix}{k} = {literal(v)}{sep}" for k, v in extra.items())
+            edits.append((pos, pos, addition))
+        return splice(self.text, edits)
+
+
+def literal(value):
+    if isinstance(value, list):
+        return "[" + ", ".join(map(literal, value)) + "]"
+    return tomli_w.dumps({"x": value}).split("=", 1)[1].strip()
