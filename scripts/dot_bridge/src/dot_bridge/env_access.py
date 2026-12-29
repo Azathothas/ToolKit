@@ -3987,7 +3987,7 @@ class ManagedRecovery:
             rows = list(manager.records(errors={}).items())
         except BridgeError:
             return started
-        from .compute_lifecycle import allocation_time
+        from .compute_lifecycle import renewal_target
         from .compute_draft import service_time
 
         now = time.time()
@@ -4000,7 +4000,7 @@ class ManagedRecovery:
                 and "guest_options" in member
                 and not member.get("replaced")
                 and isinstance(grant, (float, int))
-                and current < grant < allocation_time(row) + member["ttl_seconds"]
+                and current < grant < renewal_target(row)
             ):
                 # Leave another ownership-checked attempt before this short grant ends,
                 # including when the current probe is pending or its response was lost.

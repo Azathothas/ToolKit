@@ -668,11 +668,7 @@ def derive(manager, worker, row):
     if "grant" not in member:
         out.update(state="pending", reason="admission_incomplete", next_argv=pre + ["up", "--resume", worker])
         return out
-    out.update(
-        compute_lifecycle.lifetime(
-            compute_lifecycle.allocation_time(row), member["ttl_seconds"], member["grant"], time.time()
-        )
-    )
+    out.update(compute_lifecycle.row_lifetime(row, member["grant"], time.time()))
     if compute_lifecycle.is_kept(row, time.time()):
         out["short_grant"] = False  # The timer renews a kept lease again and again; each grant is short.
     if out["remaining_seconds"] <= compute_lifecycle.checkpoint_margin(row):
@@ -1221,10 +1217,7 @@ def enough_time(row, grant):
     now = time.time()
     if grant > now + compute_lifecycle.checkpoint_margin(row):
         return
-    renews = (
-        compute_lifecycle.is_kept(row, now)
-        or compute_lifecycle.allocation_time(row) + row["compute"]["ttl_seconds"] > grant
-    )
+    renews = compute_lifecycle.is_kept(row, now) or compute_lifecycle.renewal_target(row) > grant
     require(
         False,
         "Lease is nearing expiry" + (", and the lease timer renews it." if renews else "."),
@@ -2152,7 +2145,9 @@ def launched(manager, args):
                 request["replacement_id"] = ident
             network = request.get("guest_options", {}).get("net")
             direct = getattr(args, "direct_tailnet", False)
-            if direct if request.get("replacement_id") else asked(manager.home, direct, network):
+            if not request.get("replacement_id"):
+                direct = asked(manager.home, direct, network)
+            if direct:
                 request["direct_tailnet"] = True
             say("allocating the machine")
             from .compute_configurations import allocate

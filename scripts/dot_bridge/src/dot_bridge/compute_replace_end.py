@@ -77,13 +77,9 @@ def transfer(rows, item):
             "conflict",
             "The source or candidate changed ownership or setup. Inspect both leases with dot_bridge compute list.",
         )
-    deadline = compute_lifecycle.allocation_time(rows[old]) + source["ttl_seconds"]
-    duration = math.floor(deadline - compute_lifecycle.allocation_time(rows[new]))
-    if duration < 1:
-        refuse(
-            "replacement_expired",
-            "The source renewal deadline precedes the candidate allocation. Inspect its lifetime with dot_bridge compute status.",
-        )
+    deadline = compute_lifecycle.renewal_target(rows[old])
+    duration = max(1, math.floor(deadline - compute_lifecycle.allocation_time(rows[new])))
+    dest["replacement_lifetime"] = {"until": deadline, "ttl_seconds": duration}
     # Every write until this point was only to the journal. These two rows enter one atomic registry replacement.
     for key in ("assigned_to", "quiet_until", "keep", "probe_urls", "download_url"):
         if key in source:

@@ -100,3 +100,16 @@ def test_registry_write_sees_both_ssh_identities(tmp_path, monkeypatch):
     monkeypatch.setattr(end.compute_draft, "state", lambda *a: nullcontext())
     monkeypatch.setattr(end.compute_draft, "local", lambda *a: None)
     end.handover(manager, item)
+
+
+def test_a_held_lease_keeps_its_past_renewal_limit_after_handover():
+    from dot_bridge import compute_lifecycle as life, compute_replace_end as end
+
+    rows, item = records(), receipt()
+    rows["old"]["compute"].update(service_allocated_at=1.75, ttl_seconds=3, keep={"until": None})
+    end.transfer(rows, item)
+    assert life.renewal_target(rows["new"]) == 4.75
+    assert life.kept_until(rows["new"]) == life.FOREVER
+    # An older sibling can extend the ordinary TTL and thereby supersede this receipt.
+    rows["new"]["compute"]["ttl_seconds"] = 100
+    assert life.renewal_target(rows["new"]) == 120

@@ -168,10 +168,24 @@ def allocation_time(row):
     return row["compute"].get("service_allocated_at", row.get("create_at"))
 
 
-def lifetime(allocated, ttl, grant, now):
+def renewal_target(row):
+    """The absolute service-clock limit. A later ordinary extend supersedes an inherited limit."""
+    member = row["compute"]
+    ttl = member.get("ttl_seconds") or 0
+    inherited = member.get("replacement_lifetime") or {}
+    if inherited.get("ttl_seconds") == ttl:
+        return inherited["until"]
+    return (allocation_time(row) or 0) + ttl
+
+
+def row_lifetime(row, grant, now):
+    return lifetime(allocation_time(row), row["compute"]["ttl_seconds"], grant, now, requested=renewal_target(row))
+
+
+def lifetime(allocated, ttl, grant, now, *, requested=None):
     require(type(allocated) in (float, int) and math.isfinite(allocated), "Invalid allocation time.")
     require(type(ttl) is int and ttl > 0, "Invalid compute lifetime.")
-    requested = allocated + ttl
+    requested = allocated + ttl if requested is None else requested
     try:
         return dict(
             allocated_at=utc(allocated),
@@ -263,7 +277,7 @@ def lifetime_text(row, grant, now):
     current = service_time(now)
     left = max(0, int(grant - current) // 60)
     text = f"expires in {left // 60} h {left % 60} min" if left >= 60 else f"expires in {left} min"
-    requested = (allocation_time(row) or 0) + (row["compute"].get("ttl_seconds") or 0)
+    requested = renewal_target(row)
     return (
         f"{text}, {RENEWED}{soon_text(requested, current)}"
         if requested > max(current, grant) and was_admitted(row)
@@ -284,7 +298,7 @@ def renewal_due(row, grant, now, ahead=0):
         return False
     if another_machine(member) or ("admission" in member and not was_admitted(row)):
         return False  # A start that never passed its checks. Nobody can use it, so it ends with its first grant.
-    requested = allocation_time(row) + member["ttl_seconds"]
+    requested = renewal_target(row)
     lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
     previous = member.get("renewal", {})
     # Compare the grant and absolute promises on the same clock after a PC clock step.
@@ -1370,7 +1384,7 @@ def projection(home, worker, row):
         if "deadline_warnings" in member:
             out["deadline_warnings"] = member["deadline_warnings"]
         now = time.time()
-        out.update(lifetime(allocation_time(row), member["ttl_seconds"], member["grant"], now))
+        out.update(row_lifetime(row, member["grant"], now))
         out["lifetime"] = lifetime_text(row, deadline, now)
         if (until := promised(row)) is not None and until > service_time(now):
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
@@ -1710,7 +1724,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             local(manager, worker, row)
         out["service_expires_at"] = utc(grant)
         if "ttl_seconds" in row["compute"]:
-            out.update(lifetime(allocation_time(row), row["compute"]["ttl_seconds"], grant, time.time()))
+            out.update(row_lifetime(row, grant, time.time()))
             out["lifetime"] = lifetime_text(row, grant, time.time())
             out.pop("warning", None)
             if warning := expiry_warning(row, grant, time.time(), worker):

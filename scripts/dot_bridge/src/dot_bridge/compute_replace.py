@@ -10,7 +10,7 @@ from . import compute_replace_end as end, compute_replace_work as work, compute_
 from .compute_admission import prefix, was_admitted
 from .compute_calls import scrub
 from .compute_draft import local, other_build
-from .compute_lifecycle import allocation_time
+from .compute_lifecycle import renewal_target
 from .compute_replace_plan import Plan
 from .errors import BridgeError, ValidationError
 from .result_files import check_relative
@@ -46,7 +46,7 @@ def snapshot(manager, target, visible=None):
                 generation=member.get("generation"),
                 disk=compute_job.disk_mark(member)[1],
                 causes=list((fault or {}).get("causes", {})),
-                deadline=allocation_time(row) + member["ttl_seconds"],
+                deadline=renewal_target(row),
             )
         )
     if named and not sources:

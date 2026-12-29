@@ -1561,7 +1561,6 @@ FAILURES = {
     "replacement_disk_changed": Failure("other", "compute", "Inspect both recorded lease handles."),
     "replacement_copy_incomplete": Failure("other", "compute", "Repeat the replacement to resume its verified copy."),
     "replacement_conflict": Failure("other", "compute", "Inspect the conflicting workspace entries on both disks."),
-    "replacement_expired": Failure("other", "compute", "Check the source renewal deadline with compute status LEASE."),
     "setup_unverified": Failure("other", "compute", "Inspect the original setup receipt before resuming."),
     "setup_failed": Failure("other", "compute", "Inspect the candidate with compute job log LEASE setup."),
     "trial_unverified": Failure("other", "compute", "Inspect the recorded trial with compute job list LEASE."),
