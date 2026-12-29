@@ -138,3 +138,23 @@ def test_builtin_needs_a_target_in_the_live_catalog(gateway, live, cache):
         reply = gateway.post(path, dict(BODY, model="claude-haiku-4-5"), VERSION)
         assert reply.status_code == 400, (reply.headers.get("x-dot-bridge-model-alias"), reply.text)
         assert not gateway.asb.added
+
+
+@pytest.mark.parametrize("path", ["/v1/models", COUNT, MESSAGES])
+def test_builtin_skips_a_recorded_refusal(gateway, path):
+    from conftest import write_auth_json
+
+    from dot_bridge import dot_limits, model_health
+
+    main, alternate = (row["slug"] for row in CATALOG)
+    write_auth_json(gateway.home)
+    model_health.observe(gateway.home, dot_limits.scope(gateway.home), main, accepted=False)
+    if path == "/v1/models":
+        patterns = gateway.get(path).json()["alias_patterns"]
+        assert patterns["claude-sonnet*"]["model"] == alternate
+        assert "claude-haiku*" not in patterns
+    else:
+        reply = gateway.post(path, dict(BODY, model="claude-sonnet-4"), VERSION)
+        assert reply.status_code == 200 and reply.headers["x-dot-bridge-model-alias"].endswith("->" + alternate)
+        if path == MESSAGES:
+            assert gateway.asb.added[-1]["model"] == alternate

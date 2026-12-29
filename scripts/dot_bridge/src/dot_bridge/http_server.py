@@ -3938,7 +3938,9 @@ def create_http_server(
                                 code="model_not_found",
                             )
                         elif not any(row["slug"] == base for row in catalog):
-                            families = builtin_families(catalog, default=state.config.default_model)
+                            families = builtin_families(
+                                catalog, default=state.config.default_model, home=pctx.codex_home
+                            )
                     aliases = family_aliases(aliases, families)
                 if (
                     row_sets is None

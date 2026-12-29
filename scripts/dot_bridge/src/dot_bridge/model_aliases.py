@@ -218,11 +218,16 @@ def is_builtin_family(name):
     return any(name.startswith(prefixes) for prefixes in _BUILTIN_PREFIXES.values())
 
 
-def builtin_families(rows, default=None):
+def builtin_families(rows, default=None, *, home=None):
     """Use supported effort levels to rank models when the catalog has no performance ranking."""
     from .agent_spec import DEFAULT_MODEL
 
+    from .model_health import refused_models
+
     offered = _family_targets(rows, "slug")
+    if home is not None:
+        for slug in refused_models(home):
+            offered.pop(slug, None)
     if not offered:
         return {}
     fast_model = "gpt-6.2-sol"
@@ -269,7 +274,7 @@ def project_aliases(
         families = recommended_aliases(rows, key, default)
     use_builtin = builtin and builtin_rows is not None and not families and preset != "recommended"
     if use_builtin:
-        families = builtin_families(builtin_rows, default)
+        families = builtin_families(builtin_rows, default, home=home)
     aliases = family_aliases(aliases, families)
     offered = rows if normalized is None else normalized
     if not aliases:
