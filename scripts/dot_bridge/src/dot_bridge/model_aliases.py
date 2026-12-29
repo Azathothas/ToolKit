@@ -202,9 +202,14 @@ def claude_preset(home, preset=None):
     return preset == "recommended" if preset else bool(managed_families(home))
 
 
-def family_aliases(aliases, families):
+def family_aliases(aliases, families, *, builtin=False):
     prefixes = tuple(name[:-1] for name in aliases if name.endswith("*"))
-    return {**{name: target for name, target in families.items() if not name.startswith(prefixes)}, **aliases}
+    rules = {
+        name: target
+        for name, target in families.items()
+        if (builtin or name[:-1] not in aliases) and not name.startswith(prefixes)
+    }
+    return {**rules, **aliases}
 
 
 _BUILTIN_PREFIXES = {
@@ -276,7 +281,7 @@ def project_aliases(
     use_builtin = builtin and builtin_rows is not None and not families and preset != "recommended"
     if use_builtin:
         families = builtin_families(builtin_rows, default, home=home)
-    aliases = family_aliases(aliases, families)
+    aliases = family_aliases(aliases, families, builtin=use_builtin)
     offered = rows if normalized is None else normalized
     if not aliases:
         return offered, {}

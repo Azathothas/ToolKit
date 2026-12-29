@@ -3924,7 +3924,9 @@ def create_http_server(
                     families = managed_families(pctx.codex_home)
                     preset = state.config.claude_aliases == "recommended"
                     base = req.model.partition("@")[0]
-                    automatic = wire == "messages" and builtin and is_builtin_family(base) and not preset
+                    automatic = (
+                        not families and not preset and wire == "messages" and builtin and is_builtin_family(base)
+                    )
                     if not families and (preset or (automatic and not resolve_model(aliases, base, None, None)[3])):
                         row_sets = self._catalog_rows(
                             principal, pctx, state.dispatcher._get_clients(pctx), req.model, live_only=automatic
@@ -3941,7 +3943,7 @@ def create_http_server(
                             families = builtin_families(
                                 catalog, default=state.config.default_model, home=pctx.codex_home
                             )
-                    aliases = family_aliases(aliases, families)
+                    aliases = family_aliases(aliases, families, builtin=automatic)
                 if (
                     row_sets is None
                     and title is None

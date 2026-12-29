@@ -171,3 +171,15 @@ def test_pinned_family_effort_requires_catalog_evidence(gateway, family):
         reply = gateway.post(path, dict(BODY, model=f"claude-{family}-4"), VERSION)
         assert reply.status_code == 400
     assert not gateway.asb.added
+
+
+def test_existing_preset_keeps_exact_family_override(gateway):
+    gateway.config["claude_aliases"] = "recommended"
+    gateway.restart()
+    configure(gateway, {"claude-haiku": CATALOG[0]["slug"]})
+    rules = gateway.get("/v1/models").json()["alias_patterns"]
+    assert "claude-haiku*" not in rules
+    reply = gateway.post("/v1/responses", {"model": "claude-haiku-4", "input": "hello"})
+    assert reply.status_code == 400 and not gateway.asb.added
+    exact = gateway.post(COUNT, dict(BODY, model="claude-haiku"), VERSION)
+    assert exact.headers["x-dot-bridge-model-alias"].endswith("->" + CATALOG[0]["slug"])
