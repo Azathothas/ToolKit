@@ -4,6 +4,7 @@
 import hashlib
 import heapq
 import json
+import logging
 import math
 import os
 import re
@@ -24,6 +25,8 @@ from .profile_locks import FileLock
 from .agent_spec import ERROR_CODES
 from .errors import redact_text
 from .fileio import atomic_write_text, read_shared
+
+log = logging.getLogger(__name__)
 
 DAILY = "orbit_daily_limit"
 DAILY_MESSAGE = ERROR_CODES[DAILY]
@@ -1287,6 +1290,21 @@ def repeated_estimate(home):
         return worker_estimate(home)
 
 
+# About 0.1 s of reading. No answer waits for more than that.
+BACKGROUND_BYTES = 2 * 2**20
+
+
+def _much_unread(home):
+    import sqlite3
+
+    from .placement import unread_usage
+
+    try:
+        return unread_usage(home) > BACKGROUND_BYTES
+    except (OSError, sqlite3.Error):
+        return True  # The plain read reads everything.
+
+
 class _Turnstile:
     """One estimate at a time for each home, and one that waits."""
 
@@ -1309,10 +1327,12 @@ if hasattr(os, "register_at_fork"):
 
 
 def warn_after_turn(home, entry, quota_log=None):
+    """Warn at the levels that the estimate passes now, or soon after if the ledger has to be read first.
+
+    A process can end before it warned. The levels already given are on disk, so the next turn gives the others.
+    """
     if entry["plane"] not in WORKER_PLANES or not entry["total_tokens"]:
         return
-    from .events import publish
-
     with _turnstiles_lock:
         # Only a gateway gives a log, and it has many turns to come. Another process may end after this one.
         repeated = quota_log is not None or home in _turnstiles
@@ -1320,6 +1340,27 @@ def warn_after_turn(home, entry, quota_log=None):
         if turnstile.waiting:
             return  # The estimate that waits has not read yet: it counts this turn too.
         turnstile.waiting = True
+    if repeated and _much_unread(home):
+        try:
+            threading.Thread(
+                target=_warn_quietly, args=(home, turnstile, quota_log), name="quota-estimate", daemon=True
+            ).start()
+            return
+        except RuntimeError:
+            pass  # No thread is left, or the process ends.
+    _warn(home, turnstile, repeated, quota_log)
+
+
+def _warn_quietly(home, turnstile, quota_log):
+    try:
+        _warn(home, turnstile, True, quota_log)
+    except Exception:
+        log.debug("Could not update Dot quota warnings", exc_info=True)
+
+
+def _warn(home, turnstile, repeated, quota_log):
+    from .events import publish
+
     with turnstile.lock:
         turnstile.waiting = False
         usage = repeated_estimate(home) if repeated else worker_estimate(home)

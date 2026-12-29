@@ -20,7 +20,8 @@ TURNS = 12
 
 
 @pytest.fixture
-def ledger(tmp_path):
+def ledger(tmp_path, monkeypatch):
+    monkeypatch.setattr(dot_limits, "BACKGROUND_BYTES", float("inf"))
     ledger = AnalyticsLedger(tmp_path)
     entry = ledger.record_turn(
         profile="default", plane="worker", status="completed", response_id="old", usage={"total_tokens": 1000}
@@ -134,6 +135,67 @@ def test_one_estimate_runs_and_one_waits(ledger, monkeypatch):
     assert reads[-1] == ROWS + TURNS
     assert [row["estimated_threshold"] for row in calls] == [80, 95]
     assert [row["kind"] for row in events.read(ledger.codex_home, None)] == ["quota.estimate80", "quota.estimate95"]
+
+
+def background():
+    return [t for t in threading.enumerate() if t.name == "quota-estimate"]
+
+
+def test_no_turn_waits_for_the_first_read_and_no_level_is_lost(ledger, parsed, monkeypatch):
+    monkeypatch.setattr(dot_limits, "BACKGROUND_BYTES", 2**20)
+    read, release, calls = placement.worker_usage, threading.Event(), []
+
+    def held(home):
+        assert release.wait(20)
+        return read(home)
+
+    monkeypatch.setattr(placement, "worker_usage", held)
+    # Each of these would hang if it waited for the read.
+    for n in range(TURNS):
+        end(ledger, n, 40_000_000, quota_log=calls.append)
+    assert not calls and 1 <= len(background()) <= 2
+    release.set()
+    [t.join(20) for t in background()]
+    assert not background()
+    assert [row["estimated_threshold"] for row in calls] == [80, 95]
+    assert len(parsed) <= ROWS
+    # Now the index is there, and the warning comes with its turn again.
+    monkeypatch.setattr(threading, "Thread", None)
+    end(ledger, TURNS, quota_log=calls.append)
+
+
+def test_a_process_ends_without_waiting_and_the_next_one_warns(ledger, tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    code = """
+import sys, threading, time
+from pathlib import Path
+from dot_bridge import dot_limits, placement
+from dot_bridge.analytics import AnalyticsLedger
+dot_limits.BACKGROUND_BYTES = 0
+if sys.argv[2] == "hang":
+    placement.worker_usage = lambda home: time.sleep(60)
+AnalyticsLedger(Path(sys.argv[1])).record_turn(
+    profile="default", plane="worker", status="completed", response_id=sys.argv[2],
+    usage={"total_tokens": 240_000_000}, quota_log=lambda row: print(row["estimated_threshold"], flush=True))
+if sys.argv[2] != "hang":
+    [t.join() for t in threading.enumerate() if t.name == "quota-estimate"]
+"""
+    env = dict(os.environ, TMPDIR=str(tmp_path / "t"), TEMP=str(tmp_path / "t"), TMP=str(tmp_path / "t"))
+    (tmp_path / "t").mkdir()
+
+    def run(name):
+        return subprocess.run(
+            [sys.executable, "-P", "-c", code, str(ledger.codex_home), name],
+            env=env, capture_output=True, text=True, timeout=30,
+        )  # fmt: skip
+
+    first, second = run("hang"), run("next")
+    assert (first.returncode, first.stdout, first.stderr) == (0, "", "")
+    assert (second.returncode, second.stdout.split(), second.stderr) == (0, ["80", "95"], "")
+    assert not list((tmp_path / "t").iterdir())
 
 
 def test_a_new_segment_during_the_first_read_does_not_begin_it_again(ledger, parsed, monkeypatch, clock):

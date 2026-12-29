@@ -254,14 +254,24 @@ class Observations:
 _worker_histories = Observations()  # For the whole process: the next turn reads only what is new.
 
 
-def worker_usage(home):
-    """dot_limits.worker_estimate from the index that the pools use. Raises what a failed read raises."""
+def _worker_history(home):
     if os.getpid() != _worker_histories.pid:
         _worker_histories.__init__()
     with _worker_histories.lock:
         history = _worker_histories.histories.get(home)
         if history is None:
             history = _worker_histories.histories[home] = local_history(home, False)
+        return history
+
+
+def unread_usage(home):
+    """The bytes of the ledger that worker_usage has not read yet."""
+    return _worker_history(home).index.unread()
+
+
+def worker_usage(home):
+    """dot_limits.worker_estimate from the index that the pools use. Raises what a failed read raises."""
+    history = _worker_history(home)
     with history.index.lock:
         try:
             _worker_histories._read(history, False, None, None)

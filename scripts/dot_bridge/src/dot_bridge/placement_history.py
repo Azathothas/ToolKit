@@ -198,6 +198,14 @@ class LedgerIndex:
                 manifest.append((path, _metadata(stream)))
         return manifest
 
+    def unread(self):
+        """The bytes that the next refresh has to parse."""
+        cursors = self.cursors
+        return sum(
+            max(0, path.stat().st_size - (cursors[path].end if path in cursors else 0))
+            for path in self.ledger._paths()[1]
+        )
+
     def refresh(self, capped):
         # A new segment during the read makes this pass incomplete. What it read stays, and the next pass is short.
         if not any(self._pass(capped) for _ in range(3)):
