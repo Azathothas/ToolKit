@@ -142,6 +142,8 @@ def proceed(manager, plan, data, item):
                 if stage == "inspect":
                     tailnet.prepare(manager, item)
                 if stage == "handover":
+                    if not item.get("end_old"):
+                        compute_replace_old.refresh_grant(manager, item)
                     end.handover(manager, item)
         elif stage == "publish":
             compute_session.write_ssh_names(manager.home, manager.records)

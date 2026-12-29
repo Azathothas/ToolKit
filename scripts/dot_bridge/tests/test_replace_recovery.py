@@ -217,6 +217,23 @@ def emulate(folder, stop):
         mp.setattr(Plan, "save", save)
         mp.setattr(replace, "local", lambda *a: None)
         mp.setattr(replace.end.compute_draft, "local", lambda m, h, r, **kw: r["compute"])
+        deadline = (
+            time.time() + 600
+            if stop == "short"
+            else manager.record(old)["compute"]["grant"]
+            if manager.record(old)
+            else None
+        )
+        extensions = []
+
+        def extend(m, h, r, grant, now):
+            assert h == old and grant == deadline
+            extensions.append(h)
+            return deadline + 18000
+
+        mp.setattr(replace.end.compute_lifecycle, "grant_deadline", lambda m, r: deadline)
+        mp.setattr(replace.end.compute_lifecycle, "resume_grant", extend)
+        mp.setattr(replace.candidates.compute_admission, "local", lambda m, h, r: r["compute"])
         mp.setattr(replace.candidates.compute_admission, "launch", launch)
         mp.setattr(replace.compute_configurations, "places", lambda m: {"free": 4})
         mp.setattr(replace.candidates.look, "measure", probe)
@@ -256,6 +273,9 @@ def emulate(folder, stop):
             expect=["first/trial-result"],
             inputs=["first"],
         )
+        if stop == "short":
+            assert extensions == [old]
+            assert manager.record(old)["compute"]["grant"] == deadline + 18000
         if timer:
             assert code == 0, report
             check_timer(manager, old, disk, mp, die, report["machines"][0])
@@ -414,6 +434,10 @@ def test_refused_replacement_keeps_original_name(tmp_path, outcome):
 @pytest.mark.parametrize("failure", ["missing-credential", "lost-credential"])
 def test_access_failure_preserves_the_current_alias_and_disks(tmp_path, failure):
     emulate(tmp_path, "access-" + failure)
+
+
+def test_handover_rechecks_shortened_service_grant(tmp_path):
+    emulate(tmp_path, "retain-short")
 
 
 def test_replacement_keeps_both_leases(tmp_path):

@@ -18,6 +18,25 @@ def old_name(rows, item):
     raise BridgeError("No valid source alias is available. Inspect compute list.", code="conflict")
 
 
+def refresh_grant(manager, item):
+    """The stored end may be older than a long copy or a service-side change."""
+    from .compute_admission import AdmissionEvidence, authority_check
+    from .compute_lifecycle import grant_deadline
+
+    worker = item["handle"]
+    row = manager.record(worker)
+    if not row or row.get("state") != "running":
+        raise BridgeError("The source is no longer running. Inspect compute list.", code="lease_closing")
+    member = compute_draft.local(manager, worker, row)
+    with authority_check(manager, worker, row):
+        grant = grant_deadline(manager, row)
+    observed = AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
+    if observed <= compute_draft.service_time():
+        raise BridgeError(
+            "The source grant is no longer current. Check compute status before resuming.", code="lease_expired"
+        )
+
+
 def retain(rows, item, source):
     """Commit the manifest and stop normal renewal in the same write as both aliases."""
     source["alias"] = old_name(rows, item)

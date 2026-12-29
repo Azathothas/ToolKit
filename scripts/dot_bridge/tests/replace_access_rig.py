@@ -98,7 +98,7 @@ class Rig:
 
         mp.setattr(slot_holders, "_profiles", lambda: {self.home: "one", self.foreign: "two"})
         mp.setattr(group, "local", lambda *a: None)
-        mp.setattr(compute_draft, "local", lambda *a, **kw: None)
+        mp.setattr(compute_draft, "local", lambda m, h, row, **kw: row["compute"])
         mp.setattr(guest, "workers", self.service)
         mp.setattr(compute_guest, "direct", self.rename)
 
