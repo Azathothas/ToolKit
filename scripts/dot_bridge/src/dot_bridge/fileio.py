@@ -90,7 +90,13 @@ def read_shared_bytes(path: Path) -> bytes:
     """The contents of a file that another process may replace at this moment."""
 
     def read() -> bytes:
-        with open(open_shared(path), "rb") as stream:
+        descriptor = open_shared(path)
+        try:
+            stream = open(descriptor, "rb")
+        except OSError:  # A folder has this name. open() leaves a descriptor that it was given open.
+            os.close(descriptor)
+            raise
+        with stream:
             return stream.read()
 
     if sys.platform != "win32":
