@@ -850,3 +850,43 @@ def test_keep_reports_a_live_foreground_listener_with_a_compatible_start_line(up
             )
         ]
     assert not updater.update_release(args).get("foreground_gateways")
+
+
+@pytest.mark.parametrize("state", ["base", "cached", "installing"])
+def test_preview_counts_only_required_package_installs(update, monkeypatch, state):
+    args, root, _, _ = update
+    monkeypatch.setattr(updater, "release", lambda pin: pin)
+    versions = root / VERSIONS
+    previous = "dot-bridge-v1.0.0"
+    (versions / previous).mkdir(parents=True)
+    (versions / previous / "lease").touch()
+    updater.point(versions, previous)
+    if state == "base":
+        args.to = "dot-bridge-v" + updater.__version__
+    else:
+        folder = versions / args.to
+        folder.mkdir()
+        (folder / "lease").touch()
+        if state == "installing":
+            (folder / "installing").touch()
+        else:
+            (folder / "inactive-since").write_text("1")
+
+    installed = []
+
+    def install(folder, _command):
+        installed.append(folder)
+        folder.mkdir()
+        (folder / "lease").touch()
+
+    monkeypatch.setattr(updater, "install_version", install)
+    for preview in (True, False):
+        args.dry_run = preview
+        installed.clear()
+        result = updater.update_release(args)
+        assert "error" not in result
+        assert result["install_required"] == (state == "installing")
+        assert bool(installed) == result["install_required"]
+        if preview and state == "installing":
+            assert installed[0] != versions / args.to
+            assert (versions / args.to / "installing").exists()

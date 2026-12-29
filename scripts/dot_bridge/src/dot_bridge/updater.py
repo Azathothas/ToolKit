@@ -289,7 +289,7 @@ def writer(root, *, wait=False, diagnose=True):
         yield
 
 
-def clean(versions):
+def clean(versions, *, keep=None):
     if versions.resolve() != versions.parent.resolve() / VERSIONS:
         raise ValueError(f"Refusing linked version directory {versions}")
     active = selected(versions)
@@ -306,6 +306,8 @@ def clean(versions):
             (path / "installing").unlink(missing_ok=True)
             path.rmdir()
             continue
+        if path.name == keep and not (path / "installing").exists():
+            continue  # The writer is about to verify and select this cached release.
         retired = path.with_suffix(path.suffix + ".retired") if not path.name.endswith(".retired") else path
         try:
             if path == retired or (path / "installing").exists() or retirement_due(path / "inactive-since"):
@@ -354,7 +356,7 @@ def point(versions, tag):
         (versions / "current").unlink(missing_ok=True)
 
 
-def recover(versions, *, retry=None):
+def recover(versions, *, retry=None, keep=None):
     idle_at = 0.0
     journal = versions / "previous"
     pending = {}
@@ -404,7 +406,7 @@ def recover(versions, *, retry=None):
                 atomic_write_text(journal, json.dumps(record))
         if not record["stops"]:
             journal.unlink()
-    clean(versions)
+    clean(versions, keep=keep)
     if not pending and idle_at and (delay := idle_at - time.monotonic()) > 0:
         time.sleep(delay)
     return pending
@@ -902,6 +904,13 @@ def update_release(args, *, ask=None):
         active = selected(versions)
         target = None if tag == base_tag and not base_commit else tag
         folder = versions / tag
+        if target and folder.is_symlink():
+            raise ValueError(f"Unexpected linked release directory {folder}")
+        needs_install = (
+            target is not None
+            and target != active
+            and (not (folder / "lease").is_file() or (folder / "installing").exists())
+        )
         uv = find_uv()
         command = [
             uv or "uv",
@@ -915,7 +924,7 @@ def update_release(args, *, ask=None):
             tag=tag,
             launcher=str(launcher),
             install=command,
-            install_required=target != active,
+            install_required=needs_install,
             tool_dir=str(folder / "tools" if target else root.parent),
             bin_dir=str(folder / "bin" if target else launcher.parent),
             previous_version=active or base_tag,
@@ -946,7 +955,7 @@ def update_release(args, *, ask=None):
                 "uv tool list fails while dot_bridge is in the uv tools folder. Close its clients and "
                 "run install.ps1 once to move it."
             )
-        if not uv and target and target != active and not folder.exists():
+        if not uv and needs_install:
             raise ValueError("The update needs uv. Install it from https://docs.astral.sh/uv/, then retry.")
 
         if versions.is_dir():
@@ -1013,7 +1022,7 @@ def update_release(args, *, ask=None):
 
         if args.dry_run:
             with tempfile.TemporaryDirectory() as tmp:
-                if target and not folder.exists():
+                if needs_install:
                     preview = Path(tmp) / tag
                     install_version(preview, command)
                     verify(preview / "bin" / launcher.name, tag)
@@ -1031,7 +1040,7 @@ def update_release(args, *, ask=None):
             check_recovery(versions)
             versions.mkdir(exist_ok=True)
             candidate_python = python_for(folder / "tools/dot-bridge" if target else root)
-            pending = recover(versions, retry=(TAG.fullmatch(tag)[1], candidate_python))
+            pending = recover(versions, retry=(TAG.fullmatch(tag)[1], candidate_python), keep=target)
             if pending:
                 return dict(report, restart_pending=pending, error="Gateway recovery requires attention.")
             active = selected(versions)
@@ -1049,7 +1058,10 @@ def update_release(args, *, ask=None):
                 atomic_write_text(journal, json.dumps(record))
 
             try:
-                if target and target != active and not folder.exists():
+                if target and (folder / "installing").exists():
+                    raise ValueError("The target installation is still in use or incomplete. Retry dot_bridge update.")
+                report["install_required"] = target is not None and target != active and not folder.exists()
+                if report["install_required"]:
                     if "first_installation" not in report:
                         check_windows_locks(versions / active / "tools/dot-bridge" if active else root)
                     install_version(folder, command)
