@@ -45,7 +45,7 @@ GIT_PASSING = re.compile(
 )
 # What may come and go in a store without any work of the user: those, and objects, which its maintenance packs anew.
 GIT_MOVES = re.compile(
-    rf"(worktrees/[^/]+/)?({GIT_PASSING.pattern}|info/refs|objects/[0-9a-f]{{2}}|(?=objects/)({GIT_FORM.pattern}))"
+    rf"(worktrees/[^/]+/)?({GIT_PASSING.pattern}|info/refs|objects/[0-9a-f][0-9a-f]|(?=objects/)({GIT_FORM.pattern}))"
 )
 GIT_LINE = re.compile(rb"ref: |[0-9a-f]{40}([0-9a-f]{24})?(\s|$)")
 CHANGED = "changed while it was read"
