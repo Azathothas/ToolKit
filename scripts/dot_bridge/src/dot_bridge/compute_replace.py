@@ -199,6 +199,11 @@ def proceed(manager, plan, data, item, say=lambda text: None):
                     "This older retirement has no --end-old decision. Inspect both handles with compute list.",
                     code="conflict",
                 )
+            shown = dict(
+                left_behind=item.get("left_behind"), source_name=item.get("alias") or item["handle"], end_old=True
+            )
+            for text in left_text(shown):
+                say(text)
             end.retire(manager, item)
         else:
             raise ValidationError("Unrecognized replacement stage. Preserve the replacement receipt.")
@@ -209,7 +214,17 @@ def proceed(manager, plan, data, item, say=lambda text: None):
             plan.advance(data, item)
 
 
-def machine(item, rows):
+def copy_left(manager, item, source, candidates):
+    from . import compute_replace_left as left
+
+    found = item.get("left_behind")
+    if not manager or not found or not found["count"] or item.get("end_old") or not source.get("replacement_old"):
+        return {}
+    old, new = compute_session.alias_of(source), item.get("alias") or work.candidate(item)
+    return {"copy_left": left.command(manager, old, new, found["archive"], found["home"])}
+
+
+def machine(item, rows, manager=None):
     source = rows.get(item["handle"], {}).get("compute", {})
     candidates = []
     claims = {
@@ -233,6 +248,7 @@ def machine(item, rows):
         source_retained=bool(source.get("replacement_old")),
         **compute_replace_old.status(source),
         end_old=bool(item.get("end_old")),
+        **copy_left(manager, item, source, candidates),
         stage=item["stage"],
         replacement=work.candidate(item) if item.get("winner") else None,
         candidates=candidates,
@@ -360,8 +376,20 @@ def preview(manager, sources, *, confirmation=False):
                 )
             lines.append(WARNING)
         lines += blocked
+        found = None
+        if stage in (None, "reserve") and row.get("state") == "running":
+            from . import compute_replace_left as left
+
+            try:
+                seen = left.look(manager, worker)
+                found = dict(paths=left.short(seen), count=len(seen["paths"]) + seen["more"], complete=seen["complete"])
+            except Exception:  # noqa: BLE001 - a preview without an answer says so
+                lines.append("What exists only outside /workspace could not be read now.")
+        previous = item.get("alias") and compute_replace_old.old_name(rows, item)
         machines.append(
             dict(
+                **({"left_behind": found} if found else {}),
+                **({"previous_name": name if item.get("end_old") else previous} if previous else {}),
                 source=worker,
                 source_name=compute_session.alias_of(member) or name,
                 replacement=replacement,
@@ -472,7 +500,7 @@ def command(
                 if pause_admission and item["stage"] in ("reserve", "admit"):
                     machines.append(
                         dict(
-                            machine(item, manager.records()),
+                            machine(item, manager.records(), manager),
                             state="waiting",
                             reason="replacement_pending",
                             detail="An earlier paid batch is unsettled. Resolve its reported step before more candidates start.",
@@ -494,7 +522,7 @@ def command(
                     rows = manager.records()
                     machines.append(
                         dict(
-                            machine(item, rows),
+                            machine(item, rows, manager),
                             state="pending",
                             reason="interrupted",
                             detail="Replacement was interrupted. Repeat the command to recover its recorded step.",
@@ -532,7 +560,9 @@ def command(
                         item.update(outcome="conflict", detail=text, stage="complete")
                         plan.save(data)
                         machines.append(
-                            dict(machine(item, manager.records()), state="kept", reason="conflict", detail=text)
+                            dict(
+                                machine(item, manager.records(), manager), state="kept", reason="conflict", detail=text
+                            )
                         )
                         continue
                     unspent = item["stage"] == "reserve" and not item["candidates"]
@@ -541,7 +571,7 @@ def command(
                         plan.save(data)
                     machines.append(
                         dict(
-                            machine(item, manager.records()),
+                            machine(item, manager.records(), manager),
                             state="kept" if unspent else "pending",
                             reason=why,
                             detail=(
@@ -555,7 +585,7 @@ def command(
                     )
                     continue
                 outcome = item.get("outcome")
-                result = machine(item, manager.records())
+                result = machine(item, manager.records(), manager)
                 success = (
                     f"The replacement holds the name. The source remains as {result['source_name']}."
                     if result["source_retained"]
@@ -577,6 +607,28 @@ def command(
     return dict(schema="compute-replace/1", machines=machines), code
 
 
+def left_text(m):
+    """What only the previous machine has, when that ends, and the one command that saves it."""
+    found = m.get("left_behind")
+    if not found or m.get("reason") and m.get("stage") == "complete":
+        return []
+    old = m.get("previous_name") or m["source_name"]
+    if not found["count"] and found["complete"]:
+        return ["Nothing outside /workspace exists only on the previous machine. Installed packages are not compared."]
+    until = m.get("old_expires_at") or m.get("source_grant")
+    when = "that ends now" if m.get("end_old") else f"that ends at {until}" if until else "that ends with its grant"
+    lines = [f"Only on {old}, {when} ({found['count']} files outside /workspace; packages are not compared):"]
+    lines += ["  " + text for text in found["paths"]]
+    if not found["complete"]:
+        lines.append("  and perhaps more, the look was not complete")
+    if m.get("copy_left"):
+        lines.append(
+            "One command brings them to the new machine as an archive in the home folder. It overwrites nothing:"
+        )
+        lines.append("  " + m["copy_left"])
+    return lines
+
+
 def display(report):
     if not report["machines"]:
         return "No running lease in this selection is unfit."
@@ -585,9 +637,7 @@ def display(report):
         lines.append(f"{m['source_name']} ({m['source']}), {m['stage']}: {m['detail']}")
         if m.get("old_notice"):
             lines.append("  " + m["old_notice"])
-        if m.get("left_behind") and m.get("source_retained"):
-            lines.append(f"  Only on {m['source_name']}, beside its settings, packages and cron:")
-            lines += ["    " + text for text in m["left_behind"]]
+        lines += ["  " + text for text in left_text(m)]
         if "tailnet_handover_seconds" in m:
             lines.append(
                 f"  Tailnet handover took {m['tailnet_handover_seconds']} seconds from the first rename to confirmation."

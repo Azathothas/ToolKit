@@ -17,7 +17,7 @@ import pytest
 from guest_files import linux_files
 
 from dot_bridge import compute_replace as replace
-from dot_bridge import compute_save, compute_unsaved, replace_files
+from dot_bridge import compute_replace_left, compute_save, compute_unsaved, replace_files
 from dot_bridge.compute_replace_plan import Plan, STAGES
 from dot_bridge.env_access import Environments
 
@@ -265,6 +265,8 @@ def _emulate(folder, stop):
         mp.setattr(replace.end.compute_lifecycle, "down", down)
         mp.setattr(replace.end.compute_fleet_end, "holdings", lambda *a: (empty, None))
         mp.setattr(replace.end.compute_fleet_end, "remains", lambda *a, **kw: {"state": "empty", "holdings": empty})
+        outside = dict(paths=[], more=0, complete=True, home="/home/agent")
+        mp.setattr(compute_replace_left, "look", lambda *a: outside)
         mp.setattr(compute_unsaved, "local", lambda *a: None)
         mp.setattr(compute_unsaved, "gone", lambda *a: False)
         mp.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[], looked_in=[]))

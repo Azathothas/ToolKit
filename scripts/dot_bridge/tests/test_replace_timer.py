@@ -7,7 +7,9 @@ from guest_files import guest_files  # noqa: F401
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import spec
 from test_replace_handover import records, receipt
-from dot_bridge import compute_lifecycle as life, compute_replace_end as end, runtime_env
+from dot_bridge import compute_lifecycle as life, compute_replace_end as end, compute_replace_left, runtime_env
+
+OUTSIDE = dict(paths=[], more=0, complete=True, home="/home/agent")
 
 
 @pytest.fixture
@@ -88,8 +90,9 @@ def quiet_checks(monkeypatch):
 
     monkeypatch.setattr(end.work, "workspace_idle", lambda *a, **k: None)
     monkeypatch.setattr(end.work, "inventory", lambda m, i, w: dict(i["files"]))
-    monkeypatch.setattr(end, "holdings", lambda *a: None)
+    monkeypatch.setattr(end, "holdings", lambda *a, **k: None)
     monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[]))
+    monkeypatch.setattr(compute_replace_left, "look", lambda *a: OUTSIDE)
 
 
 @pytest.mark.parametrize(
@@ -119,7 +122,7 @@ def test_last_opportunity(previous, monkeypatch, problem):
         if problem == "writer" or problem == "session" and kw.get("sessions"):
             raise BridgeError("busy", code="lease_writer_active")
 
-    def holdings(*a):
+    def holdings(*a, **k):
         if problem in ("job", "container"):
             raise BridgeError("busy", code="job_runs" if problem == "job" else "unsaved_work")
 
@@ -398,7 +401,7 @@ def test_timer_thread_handles_unreachable_guest_while_work_lock_is_busy(previous
     s = previous()
     m = s.manager
 
-    def no_answer(*a):
+    def no_answer(*a, **k):
         raise TimeoutError
 
     monkeypatch.setattr(end, "holdings", no_answer)
@@ -431,3 +434,32 @@ def test_previous_machine_does_not_suggest_another_batch(previous, monkeypatch):
     monkeypatch.setattr(compute_autostart, "leases", lambda home: {HANDLE: {"compute": member, "state": "running"}})
     health = compute_autostart.timer_health(s.manager.home)
     assert health["leases"] == 1 and "unfit" not in health
+
+
+@pytest.mark.parametrize(
+    "outside,said",
+    [
+        (dict(paths=["/home/agent/notes.txt", "/etc/app.conf"]), "~/notes.txt, /etc/app.conf"),
+        (dict(complete=False), "incomplete inspection"),
+        ({}, None),
+    ],
+)
+def test_the_last_look_compares_the_home_folder_and_etc(previous, monkeypatch, outside, said):
+    """A file that only the previous machine has earns the one extension, and the text names it."""
+    from dot_bridge import compute_replace_old as old
+
+    s = previous()
+    quiet_checks(monkeypatch)
+    asked = []
+
+    def look(manager, before, after):
+        asked.append((before, after))
+        return {**OUTSIDE, **outside}
+
+    monkeypatch.setattr(compute_replace_left, "look", look)
+    assert life.renew(s.manager, HANDLE, s.grant - 1800, 5400) == bool(said)
+    assert asked == [(HANDLE, "new")] and s.resumes == int(bool(said))
+    member = s.manager.record(HANDLE)["compute"]
+    if said:
+        assert said in old.status(member)["old_notice"]
+        assert not life.renew(s.manager, HANDLE, s.grant - 100, 5400) and s.resumes == 1

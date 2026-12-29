@@ -242,19 +242,17 @@ def holdings(manager, row, files, *, kept=False):
 
 def left_behind(manager, row, item):
     """What stays only on the previous disk, for the report. Its loss is not at stake here, so it refuses nothing."""
-    try:
-        found = compute_unsaved.look(manager, row, list(item["files"]))
-    except compute_unsaved.Undecided as exc:
-        raise BridgeError(
-            f"What stays on the previous machine is unknown, because {exc}. Resume the replacement.",
-            code="unsaved_unknown",
-        ) from exc
-    if jobs := found.get("unfinished_jobs"):
-        refuse("job_runs", f"Still running on the source: {', '.join(jobs)}. Wait for the end and repeat.")
-    own = (".dtn", ".dtn-k", ".dtn-tailbridge")  # The enrollment of that one machine. Nobody misses it here.
-    data = [entry for entry in found["data"] if PurePosixPath(entry["path"]).name not in own]
-    more = found.get("data_entries", 0) - len(found["data"]) + len(data)
-    return compute_unsaved.lines(dict(found, data=data, data_entries=more), "outside the copy")[:20]
+    from . import compute_replace_left as left
+
+    found = left.look(manager, item["handle"], work.candidate(item))
+    path = None if item.get("end_old") or not found["paths"] else left.pack(manager, item, found)
+    return dict(
+        paths=left.short(found),
+        count=len(found["paths"]) + found["more"],
+        complete=found["complete"],
+        home=found["home"],
+        archive=path,
+    )
 
 
 def inspect(manager, item):
@@ -267,8 +265,8 @@ def inspect(manager, item):
     holdings(manager, row, item["files"], kept=kept)
     work.workspace_idle(manager, item)
     work.verify(manager, item)
+    item["left_behind"] = left_behind(manager, row, item)
     if kept:
-        item["left_behind"] = left_behind(manager, row, item)
         return
     refused = compute_unsaved.guard(manager, old, verified_outputs=list(item["files"]))
     if refused:

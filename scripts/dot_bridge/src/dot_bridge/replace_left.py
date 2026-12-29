@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: 0BSD
+"""Run on a Linux lease. What changed outside /workspace since the lease began, by content."""
+
+import hashlib
+import json
+import os
+import stat
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+MOST = 2000
+BIG = 256 * 10**6  # A larger file counts by its size and time. Its content is not read.
+ARCHIVE = 2 * 10**9
+# State of the bridge, of one machine or of a cache. Everything else counts, and content decides on the other side.
+HOME = {".cache", ".dtn", ".dtn-k", ".dtn-tailbridge", ".codex/auth.json", ".codex/tmp"}
+HOME |= {".npm/_cacache", ".npm/_logs", ".cargo/registry", ".cargo/git"}
+HOME |= {".local/state/dot-bridge", ".local/state/dot-bridge-group", ".local/state/dot-bridge-cloud-worker"}
+HOME |= {".local/share/dot-bridge-cloud-worker", ".local/share/containers", ".ssh/authorized_keys"}
+ETC = {"machine-id", "hostname", "hosts", "resolv.conf", "mtab", "ld.so.cache", "adjtime", ".pwd.lock"}
+OTHERS = ("/srv", "/opt", "/mnt", "/usr/local", "/root", "/var/spool/cron", "/var/www")
+OTHERS += ("/var/lib/postgresql", "/var/lib/mysql", "/var/lib/redis")
+
+
+def digest(path):
+    try:
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            return "link:" + os.fsencode(os.readlink(path)).hex()
+        if not stat.S_ISREG(info.st_mode):
+            return "special"
+        if info.st_size > BIG:
+            return f"size:{info.st_size}:{info.st_mtime_ns}"
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "unreadable"
+
+
+def began(home, lease):
+    for key in (home / ".local/state/dot-bridge-cloud-worker/leases" / lease / "host",):
+        try:
+            return key.stat().st_mtime
+        except OSError:
+            pass
+    try:
+        return Path("/etc/ssh/ssh_host_ed25519_key").stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def changed(roots, since, until):
+    """`roots`: {folder: (relative names left out, the smallest size that counts)}."""
+    found, complete = [], True
+
+    def missed(error):
+        nonlocal complete
+        complete = complete and isinstance(error, FileNotFoundError)
+
+    for root, (omit, least) in roots.items():
+        for folder, inner, names in os.walk(root, onerror=missed):
+            if time.monotonic() > until:
+                return found, False
+            place = Path(folder)
+            relative = place.relative_to(root)
+            inner[:] = [n for n in inner if str(relative / n) not in omit and n not in ("node_modules", "__pycache__")]
+            for name in [*names, *(n for n in inner if (place / n).is_symlink())]:
+                path = place / name
+                try:
+                    info = path.lstat()
+                except OSError:
+                    continue
+                if str(relative / name) in omit or info.st_size < least or name.startswith("ssh_host_"):
+                    continue
+                if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                    if max(info.st_mtime, info.st_ctime) > since:
+                        found.append(path)
+    return found, complete
+
+
+def main(verb, *args):
+    import pwd  # The PC reads this file too, and Windows has no such module.
+
+    owner = pwd.getpwuid(int(os.environ.get("SUDO_UID", os.getuid())))
+    home = Path(owner.pw_dir)
+    if verb == "list":
+        roots = {home: (HOME, 0), Path("/etc"): (ETC, 0), Path("/tmp"): ((), 20 * 10**6)}
+        roots.update({Path(name): ((), 0) for name in OTHERS})
+        paths, complete = changed(roots, began(home, args[0]), time.monotonic() + 25)
+        chosen = sorted(paths)[:MOST]
+        return dict(
+            files={str(p): digest(p) for p in chosen}, more=len(paths) - len(chosen), complete=complete, home=str(home)
+        )
+    if verb == "digests":
+        return {name: digest(Path(name)) for name in json.loads(args[0])}
+    if verb == "archive":
+        names, first = json.loads(args[1]), args[2] == "first"
+        target = home / ".cache/dot-bridge" / ("replace-" + args[0]) / "left.tar"
+        if first:
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            target.unlink(missing_ok=True)
+        size = sum(Path(name).lstat().st_size for name in names)
+        if size + (0 if first else target.stat().st_size) > ARCHIVE:
+            return None
+        with os.fdopen(os.open(target, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as stream:
+            with tarfile.open(fileobj=stream, mode="w" if first else "a") as tar:
+                for name in names:
+                    tar.add(name, recursive=False)
+        for path in (target, target.parent):
+            os.chown(path, owner.pw_uid, owner.pw_gid)
+        return str(target)
+    raise ValueError("Unknown step.")
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(*sys.argv[1:])))

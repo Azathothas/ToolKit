@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: 0BSD
+"""What stays only on the previous machine: files outside /workspace that changed since its lease began.
+
+The other machine is asked for the same paths. Equal content is no loss, so what the setup made on both sides does not
+count. A setup file with other content, for example a time in it, cannot be told from the user's own: it is named."""
+
+import json
+from pathlib import Path, PurePosixPath
+
+from . import compute_fleet_look, replace_left
+from .errors import BridgeError
+
+CHUNK = 90_000  # Bytes of names in one command. Linux takes 128 KiB for one argument.
+SHOWN = 12
+
+
+def ask(manager, handle, verb, *args):
+    row = manager.record(handle)
+    if not row:
+        raise BridgeError("The other machine is gone.", code="replacement_unverified")
+    script = Path(replace_left.__file__).read_text(encoding="utf-8")
+    argv = ["/usr/bin/python3", "-IB", "-c", script, verb, *args]
+    if "guest_options" in row["compute"]:  # A plain lease has no sudo.
+        argv = ["sudo", "-n", "--", *argv]
+    reply = compute_fleet_look.on_machine(manager, row, argv, 60)
+    if reply.get("exit_code") != 0:
+        raise BridgeError("The files outside /workspace could not be read.", code="replacement_unverified")
+    return json.loads(reply["stdout"])
+
+
+def chunks(names):
+    part, size = [], 0
+    for name in names:
+        size += len(json.dumps(name)) + 2
+        if part and size > CHUNK:
+            yield part
+            part, size = [], len(json.dumps(name)) + 2
+        part.append(name)
+    if part:
+        yield part
+
+
+def look(manager, old, new=None):
+    """{"paths", "more", "complete", "home"}. Without `new` nothing is compared: every changed file is named."""
+    seen = ask(manager, old, "list", old)
+    files = seen["files"]
+    other = {}
+    if new:
+        for part in chunks(files):
+            other.update(ask(manager, new, "digests", json.dumps(part)))
+    paths = [name for name, value in files.items() if value in ("unreadable", "special") or other.get(name) != value]
+    return dict(paths=paths, more=seen["more"], complete=seen["complete"], home=seen["home"])
+
+
+def pack(manager, item, found):
+    """One archive on the previous machine, so that one command brings everything over and overwrites nothing."""
+    path = None
+    for n, part in enumerate(chunks(found["paths"])):
+        path = ask(manager, item["handle"], "archive", item["id"], json.dumps(part), "first" if n == 0 else "more")
+        if path is None:
+            return None
+    return path
+
+
+def short(found):
+    """Lines for people. A folder with many files is one line."""
+    home, groups = found["home"], {}
+    for name in found["paths"]:
+        path = PurePosixPath(name)
+        depth = len(PurePosixPath(home).parts) + 1 if path.is_relative_to(home) else 3
+        groups.setdefault("/".join(path.parts[:depth]).replace("//", "/"), []).append(name)
+    lines = []
+    for top, names in groups.items():
+        lines += names if len(names) <= 3 else [f"{top}/ ({len(names)} files)"]
+    lines = ["~" + line[len(home) :] if line.startswith(home + "/") else line for line in lines]
+    rest = found["more"] + sum(1 for _ in lines[SHOWN:])
+    return lines[:SHOWN] + ([f"and {rest} more"] if rest else [])
+
+
+def named(found):
+    lines = short(found)
+    return ", ".join(lines[:4]) + (f" and {len(lines) - 4} more" if len(lines) > 4 else "")
+
+
+def command(manager, old, new, path, home):
+    from .compute_admission import prefix
+    from .compute_copy import command_text
+
+    if path is None:
+        return command_text([*prefix(manager), "save", old])
+    return command_text([*prefix(manager), "copy", f"{old}.dbr:{path}", f"{new}.dbr:{home}/left-on-{old}.tar"])

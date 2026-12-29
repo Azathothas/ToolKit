@@ -294,31 +294,76 @@ def test_expiry_between_alias_commit_and_journal_ack(tmp_path, monkeypatch, matc
 
 
 @pytest.mark.parametrize("end_old", [False, True])
-def test_home_files_and_the_enrollment_stop_only_an_immediate_end(monkeypatch, end_old):
-    """Seen live: each enrolled guest has the programs of its enrollment and its group in the home folder, and a user
-    has files there. The previous disk stays, so they are named and the handover goes on."""
-    from dot_bridge import compute_replace as swap
+def test_the_result_names_what_only_the_previous_machine_has(monkeypatch, tmp_path, end_old):
+    from dot_bridge import compute_replace as swap, compute_replace_left as left
 
     rows, item = records(), receipt()
-    item.update(files={"work": "a" * 64}, end_old=end_old, winner="slot")
+    item.update(files={"work": "a" * 64}, end_old=end_old, alias="dev", names=[])
+    new = end.work.candidate(item)
     podnet = "/home/agent/.local/state/dot-bridge-group/podnet"
     seen = dict(jobs=[], containers=[], volumes=[], files=[[podnet, 55]], large_files=1, missed=[])
-    data = [dict(path="/home/agent/" + name, files=1, bytes=7) for name in (".dtn", "notes")]
-    found = dict(looked_in=[], complete=True, repositories=[], data=data, data_entries=2)
-    manager = SimpleNamespace(record=rows.get)
-    monkeypatch.setattr(end.compute_fleet_end, "holdings", lambda *a: (seen, None))
-    monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: found)
-    monkeypatch.setattr(end.compute_unsaved, "guard", lambda *a, **kw: ({"reason": "unsaved_work", "next_argv": []}, 1))
+    monkeypatch.setattr(
+        end.compute_fleet_end, "holdings", lambda *a: (dict(seen, files=[], large_files=0) if end_old else seen, None)
+    )
+    monkeypatch.setattr(end.compute_unsaved, "guard", lambda *a, **kw: None)
     monkeypatch.setattr(end, "setup_digest", lambda member: None)
     monkeypatch.setattr(end, "identity", lambda *a, **kw: {})
     for step in ("workspace_idle", "verify"):
         monkeypatch.setattr(end.work, step, lambda *a: None)
-    if end_old:
-        with pytest.raises(BridgeError) as caught:
-            end.inspect(manager, item)
-        assert caught.value.code == "unsaved_work"
-        return
+    mine = [f"/home/agent/notes{n}/a.txt" for n in range(20)]
+
+    def ask(manager, handle, verb, *args):
+        if verb == "list":
+            files = {name: "1" for name in [*mine, "/etc/from-setup.conf"]}
+            return dict(files=files, more=3, complete=True, home="/home/agent")
+        if verb == "digests":
+            assert handle == new
+            return {"/etc/from-setup.conf": "1", mine[0]: "2"}
+        assert verb == "archive" and handle == item["handle"] and not end_old
+        return "/home/agent/.cache/left.tar"
+
+    monkeypatch.setattr(left, "ask", ask)
+    manager = SimpleNamespace(home=tmp_path, record=rows.get)
     end.inspect(manager, item)
-    assert item["left_behind"] == ["/home/agent/notes: 1 file, 7 bytes, outside the copy"]
-    report = dict(source_name="dev-old", source="old", stage="complete", detail="", candidates=[], source_retained=True)
-    assert "/home/agent/notes" in swap.display({"machines": [dict(report, left_behind=item["left_behind"])]})
+    found = item["left_behind"]
+    assert found["count"] == 23 and found["paths"][-1] == "and 11 more" and "from-setup" not in str(found)
+    source = dict(alias="dev-old", replacement_old={"handle": "old"}, grant=2_000_000_000)
+    report = swap.machine(dict(item, stage="complete"), {item["handle"]: {"compute": source}}, manager)
+    text = swap.left_text(report)
+    if end_old:
+        assert "ends now" in text[0] and "copy_left" not in report
+        return
+    assert "dev-old" in text[0] and "2033-05-18" in text[0] and "~/notes0/a.txt" in text[1]
+    assert report["copy_left"].endswith("dev.dbr:/home/agent/left-on-dev-old.tar") and report["copy_left"] in text[-1]
+
+
+def test_an_immediate_end_says_first_what_is_lost(monkeypatch, tmp_path):
+    from dot_bridge import compute_replace as swap
+
+    said = []
+    monkeypatch.setattr(swap.end, "retire", lambda *a: said.append("ended"))
+    found = dict(paths=["~/notes.txt"], count=1, complete=True, home="/home/agent")
+    item = dict(handle="old", alias="dev", stage="retire", end_old=True, left_behind=found)
+    swap.proceed(None, SimpleNamespace(advance=lambda d, i: i.update(stage="complete")), {}, item, said.append)
+    assert said.index("  ~/notes.txt") < said.index("ended") and any("ends now" in text for text in said)
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_the_preview_names_the_files_or_says_that_nobody_knows(monkeypatch, tmp_path, answers):
+    from dot_bridge import compute_replace as swap, compute_replace_left as left
+
+    def look(*a):
+        if not answers:
+            raise TimeoutError
+        return dict(paths=["/home/agent/notes.txt"], more=0, complete=True, home="/home/agent")
+
+    monkeypatch.setattr(left, "look", look)
+    row = dict(state="running", compute=dict(alias="dev", grant=2_000_000_000))
+    manager = SimpleNamespace(home=tmp_path, record=lambda h: row, records=lambda: {"old": row})
+    for end_old in (False, True):
+        report, _ = swap.preview(manager, [dict(handle="old", alias="dev", end_old=end_old)])
+        text = swap.display(report)
+        if answers:
+            assert "~/notes.txt" in text and ("ends now" if end_old else "Only on dev-old, that ends at 2033") in text
+        else:
+            assert "could not be read now" in text

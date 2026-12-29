@@ -45,6 +45,7 @@ def retain(rows, item, source):
         handle=item["handle"],
         disk=item["disk"],
         files=item.get("files", {}),
+        new=(item.get("candidates", {}).get(item.get("winner")) or {}).get("handle"),
         grant=source.get("grant"),
     )
     grant = source.get("grant")
@@ -107,11 +108,23 @@ def check(manager, worker, row, note):
         return "visits paused"
     try:
         with compute_writers.activity(manager, worker, "inspection", exclusive=True):
-            end.holdings(manager, row, note["files"])
+            from . import compute_replace_left as left
+
+            end.holdings(manager, row, note["files"], kept=True)
+            outside = left.look(manager, worker, note.get("new"))
+            if outside["paths"] or outside["more"]:
+                return "files that exist only there: " + left.named(outside)
+            if not outside["complete"]:
+                return "incomplete inspection"
             found = compute_unsaved.look(manager, row, list(note["files"]))
             if not found["complete"]:
                 return "incomplete inspection"
-            if found["repositories"] or found["data"] or found.get("unfinished_jobs"):
+            # The home folder was compared above, by content.
+            data = [d for d in found["data"] if not str(d.get("path")).startswith(outside["home"] + "/")]
+            repositories = [
+                r for r in found["repositories"] if not str(r.get("path")).startswith(outside["home"] + "/")
+            ]
+            if repositories or data or found.get("unfinished_jobs"):
                 return "additional work"
             if work.inventory(manager, note, worker) != note["files"]:
                 return "workspace changed"
