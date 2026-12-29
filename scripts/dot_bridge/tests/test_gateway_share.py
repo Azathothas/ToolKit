@@ -164,3 +164,21 @@ def test_a_busy_file_delays_a_request_and_does_not_end_it(tmp_path):
     assert not errors
     with shares.transaction() as db:
         assert db.execute("SELECT count(*) FROM queue").fetchone() == (12,)
+
+
+def test_oldest_waiter_keeps_rank_across_client_and_account_admission(tmp_path):
+    from time import monotonic
+
+    from dot_bridge.gateway_share import Shares
+
+    shares = Shares(tmp_path)
+    account = ("account", "member")
+    client = ("client", "first")
+    shares.set(*account, 1, None)
+    since = monotonic()
+    shares.wait([account], "first", since - 2)
+    shares.wait([account], "second", since - 1)
+
+    shares.admit([client, account], "first")
+    with shares.transaction() as db:
+        assert db.execute("SELECT conversation FROM queue").fetchall() == [("second",)]

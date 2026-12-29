@@ -10,7 +10,8 @@ import os
 import re
 import shutil
 import tomllib
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 from .fileio import read_shared_bytes
@@ -54,7 +55,8 @@ def _refusal(words):
     from .cli import _build_parser
 
     try:
-        options = _build_parser(json_errors=True).parse_args(words)
+        with redirect_stdout(StringIO()):
+            options = _build_parser(json_errors=True).parse_args(words)
     except ValidationError as exc:
         return False, str(exc).removesuffix(" No work was admitted.")
     except SystemExit:
@@ -141,6 +143,8 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
     from .hosts import _config
     from .install_mcp import _backup_file
 
+    if path.is_symlink():
+        raise ValidationError(f"Configuration is a link. Review {path} before repairing it.")
     if not path.is_file():
         return []
     rows, changes = _plan(_groups(_config(path)), launcher, managed)
@@ -156,7 +160,7 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
             servers[name] = new
 
         def check_original():
-            if read_shared_bytes(path) != raw:
+            if path.is_symlink() or read_shared_bytes(path) != raw:
                 raise ValidationError(f"Claude configuration changed during repair: {path}")
 
         check_original()
@@ -211,7 +215,7 @@ def repair_codex_file(home, launcher, *, apply, managed=True):
             servers[name] = new
         if changes:
             _tracked_backup(home, path)
-            _write_config_text(path, _verified_splice(candidate, data, text), bom=bom)
+            _write_config_text(path, _verified_splice(candidate, data, text), bom=bom, original=text)
         return _done(rows, apply)
 
 
@@ -229,7 +233,7 @@ def claude_files(homes):
             recorded.append(folder)
     default = Path.home() / ".claude"
     folders = claude_code_dirs(recorded, all_profiles=True)
-    return list(dict.fromkeys(claude_path("claude-code", d or default).resolve() for d in folders))
+    return list(dict.fromkeys(claude_path("claude-code", d or default) for d in folders))
 
 
 def repair_known(homes, launcher, *, apply, skip=()):
@@ -252,12 +256,40 @@ def repair_known(homes, launcher, *, apply, skip=()):
     return out
 
 
+def still_connected(home, launcher):
+    """What starts this program also after the detach of this home: one line each, with the way to end it."""
+    from .install_mcp import DEFAULT_MODEL_PROVIDER_ID, MCP_SERVER_NAME
+    from .post_install import _shell_path
+
+    bridge, config = f"dot_bridge --codex-home {_shell_path(home)}", Path(home) / "config.toml"
+    lines = []
+    try:
+        providers = tomllib.loads(read_shared_bytes(config).decode("utf-8-sig")).get("model_providers")
+    except (OSError, ValueError):
+        providers = None
+    if isinstance(providers, dict) and DEFAULT_MODEL_PROVIDER_ID in providers:
+        lines.append(f"The model provider in {config} starts it. Run `{bridge} install-provider --uninstall`.")
+    for path, rows in repair_known([home], launcher, apply=False).items():
+        for row in rows:
+            own = row["name"] == MCP_SERVER_NAME and not row.get("project")
+            if row["name"] is None or row.get("skipped") or (own and _same(path, config)):
+                continue  # The detach itself removes the entry of this home.
+            if row["codex_home"] and not _same(row["codex_home"], home):
+                continue
+            end = f"Run `{bridge} install-mcp --target claude-code --uninstall`." if own else "Remove that entry."
+            lines.append(f"The client entry {row['name']} in {path} starts it. {end}")
+    return lines
+
+
 def advice(files):
     """One line for each entry that would not start now."""
     lines = []
     for path, rows in files.items():
         for row in rows:
-            what = f"The client entry {row['name']} in {path}" if row["name"] else f"The client file {path}"
+            if row["name"] is None:
+                lines.append(f"Could not inspect the client file {path}. {row['problem']}")
+                continue
+            what = f"The client entry {row['name']} in {path}"
             if row["action"] == "repair":
                 lines.append(f"{what} does not start. {row['change']} Run dot_bridge update to repair it.")
             if row["problem"]:

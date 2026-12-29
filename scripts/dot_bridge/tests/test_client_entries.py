@@ -206,3 +206,92 @@ def test_a_repaired_entry_answers_and_the_saved_one_does_not(accounts):
 
     assert start(entry).returncode == 2
     assert json.loads(start(new).stdout)["result"]["serverInfo"]
+
+
+def test_doctor_keeps_json_valid_for_a_help_entry(accounts, isolated_env, capsys):
+    launcher, homes = accounts
+    write(isolated_env / ".claude.json", {"manual": {"command": str(launcher), "args": ["mcp", "--help"]}})
+    cli.main(["--codex-home", str(homes["work"]), "--json", "doctor", "--local-only"])
+    notes = json.loads(capsys.readouterr().out)["advisories"]
+    assert any("manual" in note and "does not start" in note for note in notes if note)
+
+
+@pytest.mark.parametrize("client", ["toml", "json"])
+def test_install_preserves_linked_client_file(accounts, isolated_env, client):
+    from dot_bridge.errors import ValidationError
+
+    launcher, homes = accounts
+    home = homes["work"]
+    target = isolated_env / "custom-config"
+    path = home / "config.toml" if client == "toml" else isolated_env / ".claude.json"
+    original = b"# hand written\n" if client == "toml" else b'{"mcpServers":{}}\r\n'
+    target.write_bytes(original)
+    try:
+        path.symlink_to(target)
+    except OSError:
+        pytest.skip("creating symlinks requires platform support")
+    with pytest.raises(ValidationError, match="(?i)link"):
+        if client == "toml":
+            install_mcp.update_codex_config(home, command=str(launcher))
+        else:
+            ctx = ProfileContext("work", home, "test")
+            hosts.install_claude(ctx, "claude-code", None, "user", None, False, False, command=str(launcher))
+    assert path.is_symlink() and target.read_bytes() == original
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_external_edit_survives_config_backup(accounts, monkeypatch, managed):
+    from dot_bridge.errors import ValidationError
+
+    launcher, homes = accounts
+    home = homes["work"]
+    path = home / "config.toml"
+    path.write_text(tomli_w.dumps({"mcp_servers": {"work": saved(launcher, homes, "0.1.20")["work"]}}))
+    backup = install_mcp._tracked_backup
+    edit = b"# newly saved by editor\r\n"
+
+    def backup_and_edit(*args):
+        copy = backup(*args)
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(bytes.fromhex(sys.argv[2]))",
+                str(path),
+                edit.hex(),
+            ],
+            check=True,
+        )
+        return copy
+
+    monkeypatch.setattr(install_mcp, "_tracked_backup", backup_and_edit)
+    with pytest.raises(ValidationError, match="changed"):
+        if managed:
+            install_mcp.update_codex_config(home, command=str(launcher))
+        else:
+            client_entries.repair_codex_file(home, str(launcher), apply=True)
+    assert path.read_bytes() == edit
+
+
+@pytest.mark.parametrize("uninstall", [False, True])
+def test_manual_server_using_reserved_name_survives_setup(accounts, uninstall):
+    from dot_bridge.errors import ValidationError
+
+    launcher, homes = accounts
+    home = homes["work"]
+    path = home / "config.toml"
+    before = b'[mcp_servers.dot_bridge]\ncommand = "manual-server"\nargs = ["serve"]\n'
+    path.write_bytes(before)
+    with pytest.raises(ValidationError, match="Another command"):
+        install_mcp.update_codex_config(home, command=str(launcher), uninstall=uninstall)
+    assert path.read_bytes() == before
+
+
+def test_inspection_error_never_recommends_removing_the_file(accounts, isolated_env):
+    launcher, _ = accounts
+    path = isolated_env / ".claude.json"
+    path.write_bytes(b"{")
+    rows = client_entries.repair_known([], launcher, apply=False)
+    (note,) = client_entries.advice(rows)
+    assert "Cannot read" in note and str(path) in note
+    assert "remove" not in note and "does not start" not in note

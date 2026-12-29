@@ -13,6 +13,7 @@ import argparse
 import copy
 import json
 import math
+import os
 import re
 import sys
 import tomllib
@@ -36,7 +37,7 @@ from .backend import DotsBackendClient, dot_display_label
 from .credits import describe as describe_codex_credits
 from .credits import refuse_codex_fallback, require_codex_credits
 from .delegate import DelegationManager
-from .errors import BridgeError, ValidationError, redact_text, require_sign_in
+from .errors import BridgeError, SignInMissing, ValidationError, redact_text, require_sign_in
 from .exec_proxy import ExecWsProxy
 from .exec_recorder import ExecPolicyGuard, default_exec_log_dir
 from .exec_store import (
@@ -72,7 +73,7 @@ from .install_mcp import (
     validate_worker_model,
 )
 from .mcp_stdio import McpDispatcher, run_stdio_server
-from .profiles import ProfileContext, discover_profiles, has_auth_file, resolve_profile, selected_profiles
+from .profiles import ProfileContext, discover_profiles, resolve_profile, selected_profiles
 from .provider_bridge import DEFAULT_TRANSCRIPT_WINDOW_SHARE
 from .registry import process as bridge_env
 from .runtime_env import (
@@ -224,6 +225,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "dot_bridge compute keep",
             ):
                 parser.compute_request = True
+                parser.fleet_request = self.prog == "dot_bridge compute up" and any(
+                    word.partition("=")[0] == "--count" for word in self._tokens
+                )
             remote = None
             if self.prog == "dot_bridge compute ssh":
                 remote = []
@@ -2431,6 +2435,7 @@ def _profile_quotas(pctx, args):
     profiles[pctx.name] = pctx.codex_home
     rows = []
     for name, home in profiles.items():
+        next_command = None
         auth = AuthManager(home, allow_direct_refresh=args.allow_direct_refresh)
         try:
             with (
@@ -2442,13 +2447,15 @@ def _profile_quotas(pctx, args):
                     include_history=args.history, include_breakdown=args.breakdown, include_flags=args.flags
                 )
         except (BridgeError, OSError) as exc:
+            if isinstance(exc, SignInMissing):
+                next_command = exc.next_command
             report = {"dot": dot_limits.snapshot(home), "codex_error": getattr(exc, "code", "unavailable")}
         usage = report["dot"]["worker_usage"]
         usage["new_warnings"] = dot_limits.new_warnings(home, usage, "quota")
         if report.get("codex_error") == "auth_error":
             from .post_install import partial_sign_in
 
-            partial_sign_in(name, home, report, as_json=args.as_json)
+            partial_sign_in(name, home, report, as_json=args.as_json, command=next_command)
         rows.append({"profile": name, **report})
         if not args.as_json:
             dot = report["dot"]
@@ -2583,6 +2590,17 @@ def _requested_checks(args, checks, issues):
 
 
 def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any]:
+    from .auth import doctor_snapshot
+    from .runtime_env import codex_cli_version_info
+
+    cli_info = codex_cli_version_info()
+    binary = find_codex_binary() if cli_info["source"] == "env" else cli_info["path"]
+    local = not args.live and not getattr(args, "contract", False)
+    with doctor_snapshot(pctx.codex_home, binary) if local else nullcontext():
+        return _doctor_report(args, pctx, cli_info, binary)
+
+
+def _doctor_report(args, pctx, cli_info, binary):
     advisories: list[str] = []
     if pctx.allow_cross_profile:
         advisories.append(
@@ -2601,9 +2619,8 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
     from .auth import load_refresh_report
     from .distribution import build_commit
-    from .runtime_env import clock_skew_report, codex_cli_version_info, codex_desktop_version_info, version_advisories
+    from .runtime_env import clock_skew_report, codex_desktop_version_info, version_advisories
 
-    cli_info = codex_cli_version_info()
     desktop_info = codex_desktop_version_info()
 
     def shown(data):
@@ -2629,7 +2646,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             "iana_timezone": resolve_iana_timezone(),
         },
         "discovered_profiles": shown([p.to_dict() for p in pctx.discovered]),
-        "codex_binary": find_codex_binary() if cli_info["source"] == "env" else cli_info["path"],
+        "codex_binary": binary,
     }
     from .dot_limits import snapshot as dot_snapshot
     from .errors import FORBIDDEN_MESSAGES
@@ -2678,7 +2695,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         checks["auth"] = shown(creds.to_safe_dict())
         advisories.append(creds.last_refresh_advisory)
         if creds.claims.is_expired():
-            issues.append("access_token is expired (run `codex login` or let refresh run)")
+            from .post_install import sign_in_step
+
+            step = sign_in_step(pctx.codex_home, binary)
+            issues.append(f"access_token is expired. Run `{step.command}` or let refresh run.")
         days_left = creds.claims.plan_days_remaining()
         if days_left is not None and days_left <= 7.0:
             if days_left < 0:
@@ -3239,7 +3259,10 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(parser, "compute_request", False):
             from .compute_lifecycle import input_failure
 
-            _emit(input_failure(raw_args, exc), as_json=True)
+            failure = input_failure(raw_args, exc)
+            if parser.fleet_request:
+                failure.update(schema="compute-fleet/1", machines=[], given_out=[])
+            _emit(failure, as_json=True)
             return 2
         _emit({"error": str(exc), "code": exc.code, **exc.details}, as_json=True)
         return 2
@@ -3900,11 +3923,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "doctor":
             report = _run_doctor(args, pctx)
-            if not args.as_json and report.get("auth", {}).get("error") and not has_auth_file(pctx.codex_home):
+            if not args.as_json and report.get("auth", {}).get("error"):
                 from .post_install import sign_in_step
 
                 step = sign_in_step(pctx.codex_home, report.get("codex_binary")).command
-                print(f"No sign-in found for this profile. Run `{step}`.")
+                print(f"No usable sign-in found for this profile. Run `{step}`.", file=sys.stderr)
             _emit_quota_report(report, args.as_json)
             return 0 if report["ok"] else 1
 
@@ -4492,7 +4515,7 @@ def main(argv: list[str] | None = None) -> int:
 
                     report["next_command"] = sign_in_step(pctx.codex_home).command
                     if not args.as_json:
-                        print(f"No sign-in for {pctx.name}. Run `{report['next_command']}`.")
+                        print(f"No sign-in for {pctx.name}. Run `{report['next_command']}`.", file=sys.stderr)
                 _emit(report, as_json=args.as_json)
                 return 0 if report["ok"] else 1
             if args.command == "env":
@@ -4825,16 +4848,18 @@ def main(argv: list[str] | None = None) -> int:
                     worker_rows=worker_rows,
                 )
                 if view.get("next_command"):
-                    from os import name as os_name
+                    from .post_install import uses_powershell
 
                     step = sign_in_step(pctx.codex_home)
-                    view.update(next_command=step.command, next_command_shell="powershell" if os_name == "nt" else "sh")
-                    if os_name == "nt":
+                    view.update(
+                        next_command=step.command, next_command_shell="powershell" if uses_powershell() else "sh"
+                    )
+                    if os.name == "nt":
                         view["next_command_sh"] = step.sh
                 view["models"] = refused_last(pctx.codex_home, view["models"], lambda row: row["id"])
                 if args.workers:
                     view = worker_view(pctx.codex_home, view, worker_rows)
-                _emit(view if args.as_json else render_models(view), as_json=args.as_json)
+                _emit(view if args.as_json else render_models(view, guidance=sys.stderr), as_json=args.as_json)
                 return int(view["status"] == "failed")
 
             if args.command == "quota":
@@ -5046,7 +5071,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.as_json and getattr(parser, "compute_request", False):
             from .compute_lifecycle import input_failure
 
-            _emit(input_failure(raw_args, exc), as_json=True)
+            failure = input_failure(raw_args, exc)
+            if args.compute_action == "up" and args.count is not None:
+                failure.update(schema="compute-fleet/1", wanted=args.count, machines=[], given_out=[])
+            _emit(failure, as_json=True)
             return NEW_DISK_EXIT if exc.code == "new_disk" else 1
         from .errors import classify_upstream
 

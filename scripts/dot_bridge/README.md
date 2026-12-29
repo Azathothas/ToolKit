@@ -266,12 +266,14 @@ Use `--yes` for local changes only. To accept a cloud upgrade, run `dot_bridge p
 For a manual review, check `dot_bridge configuration verify --json` and inspect any custom changes.
 Use `dot_bridge configuration update --if-release REVISION` with the reported `upgrade_revision` to guard the update.
 
+In Windows PowerShell 5.1, `>` can write wrong letters for names such as Jürgen. Run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first, or use PowerShell 7.
+
 Use `post-install --no-agents-md` or `setup-profile --no-agents-md` to remove the managed guidance and keep the skills.
 The installer remembers this choice. Resolve conflicts in edited guidance separately.
 
 For removal, preview each CLI home with `dot_bridge post-install --uninstall --dry-run`. Run `dot_bridge post-install --uninstall` in each home. Exit 6 means detach is incomplete. Resolve document conflicts and repeat the preview before removing the tool.
 
-Check other clients, shortcuts and provider commands before `uv tool uninstall dot-bridge`. The bootstrap's `--uninstall` or `-Uninstall` combines the last home's detach and tool removal. It verifies the selected receipt and bin directory before detach and removal. Shared prerequisites stay installed.
+Stop `serve` with Ctrl-C and close every client before `uv tool uninstall dot-bridge`. On Windows a running program leaves half of the tool behind. The uninstall preview names the clients that still need it. Check shortcuts too. The bootstrap's `--uninstall` or `-Uninstall` combines the last home's detach and tool removal. It verifies the selected receipt and bin directory before detach and removal. Shared prerequisites stay installed.
 
 ### Developer checkout
 
@@ -4852,7 +4854,7 @@ Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (an
 
 ### compute_job
 
-`Persistent jobs. Follow next for the same run.`
+`Lease jobs: start, list, log, wait, stop. Follow next for the same run.`
 
 `compute_job({"action": "start", "argv": ["make", "test"], "lease": "LEASE"})`
 
@@ -4861,13 +4863,13 @@ Required inputs are `lease, action`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Persistent jobs. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Start directory.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"type":"string"},"request_id":{"description":"Reuse for start retries.","pattern":"^[0-9a-f]{32}$","type":"string"},"since":{"description":"Log offset. Default: tail.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Lease jobs: start, list, log, wait, stop. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"description":"For start.","items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"For start.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"description":"Job.","type":"string"},"request_id":{"description":"For start retries.","pattern":"^[0-9a-f]{32}$","type":"string"},"since":{"description":"Log: next_since.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{},"description":"Persistent jobs. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Start directory.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"request_id":{"description":"Reuse for start retries.","pattern":"^[0-9a-f]{32}$","type":"string"},"since":{"description":"Log offset. Default: tail.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
+{"annotations":{},"description":"Lease jobs: start, list, log, wait, stop. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"description":"For start.","items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"For start.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"description":"Job.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"request_id":{"description":"For start retries.","pattern":"^[0-9a-f]{32}$","type":"string"},"since":{"description":"Log: next_since.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
 ```
 
 ### compute_list

@@ -78,3 +78,29 @@ def open_fd(path: Path, flags, *, directory=False, share_delete=False):
         os.close(fd)
         raise
     return fd
+
+
+def owned_by_user(fd):
+    """Check the owner of the held file against TokenUser of this process."""
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    pointer, ref = ctypes.c_void_p, ctypes.byref
+    token, owner, descriptor = pointer(), pointer(), pointer()
+    if not advapi.OpenProcessToken(pointer(-1), 0x0008, ref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wintypes.DWORD()
+        advapi.GetTokenInformation(token, 1, None, 0, ref(size))
+        user = ctypes.create_string_buffer(size.value)
+        if not advapi.GetTokenInformation(token, 1, user, size, ref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        handle = pointer(msvcrt.get_osfhandle(fd))
+        error = advapi.GetSecurityInfo(handle, 1, 1, ref(owner), None, None, None, ref(descriptor))
+        if error:
+            raise ctypes.WinError(error)
+        try:
+            sid = ctypes.cast(user, ctypes.POINTER(pointer))[0]
+            return bool(advapi.EqualSid(owner, pointer(sid)))
+        finally:
+            kernel.LocalFree(descriptor)
+    finally:
+        close(token)

@@ -327,7 +327,7 @@ def staging_name(name):
 
 
 @contextlib.contextmanager
-def stage_at(parent, name, on_publish=None):
+def stage_at(parent, name, on_publish=None, notice=None):
     original = parent.existing(name)
     if original and not (stat.S_ISREG(original.st_mode) or stat.S_ISLNK(original.st_mode)):
         raise OSError("Expected a regular file at the destination")
@@ -345,7 +345,7 @@ def stage_at(parent, name, on_publish=None):
             raise OSError("Unsafe copy staging directory")
         if created:
             cleanup.callback(remove_directory, info)
-        with staged_file(name, folder, created) as (file, remove):
+        with staged_file(name, folder, created, notice) as (file, remove):
             if remove and not created:
                 cleanup.callback(remove_directory, info)
             yield file
@@ -366,61 +366,125 @@ def stage_at(parent, name, on_publish=None):
                 on_publish(os.fstat(file.fileno()))
 
 
-@contextlib.contextmanager
-def staged_file(name, folder, created):
-    def private(entry, flags=os.O_CREAT):
-        fd = folder.open(entry, os.O_RDWR | flags, share_delete=(entry == "data"))
-        file = os.fdopen(fd, "r+b", buffering=0)
-        try:
-            st = os.fstat(fd)
-            entry_stat = folder.stat(entry)
-            if (
-                redirects(entry_stat)
-                or not stat.S_ISREG(st.st_mode)
-                or st.st_nlink != 1
-                or not os.path.samestat(st, entry_stat)
-            ):
-                raise OSError("Unsafe copy staging file")
-        except BaseException:
-            file.close()
-            raise
-        return file
+def staging_conflict(path):
+    return OSError(f"Destination staging name is already in use: {path}. Choose a different destination.")
 
+
+@contextlib.contextmanager
+def private_file(folder, entry, flags):
     try:
-        guard_file = private("lock", os.O_CREAT | os.O_EXCL)
-        fresh = True
-    except FileExistsError:
-        guard_file = private("lock", 0)
-        fresh = False
-    with guard_file as held:
-        lock(held)
-        if not os.path.samestat(folder.stat("lock"), os.fstat(held.fileno())):
-            raise OSError("Concurrent copy to destination")
-        marker = b"dot_bridge compute copy v1\n" + os.fsencode(name)
-        keep_dir = marker + b"\x00keep directory"
-        stored = held.read(len(keep_dir) + 1)
-        if fresh:
-            try:
-                if folder.existing("data") is not None:
-                    raise OSError("Destination staging name is already in use")
-                stored = marker if created else keep_dir
-                if held.write(stored) != len(stored):
-                    raise OSError("Short write of copy staging marker")
-                os.fsync(held.fileno())
-            except OSError:
-                # This attempt created the guard and has not opened any data file.
-                held.close()
-                folder.unlink("lock")
-                raise
-        elif stored not in (marker, keep_dir):
-            raise OSError("Destination staging name is already in use")
-        with private("data") as file:
-            yield file, stored == marker
-        if os.name != "nt":
-            folder.unlink("lock")
+        fd = folder.open(entry, os.O_RDWR | flags, share_delete=True)
+    except (FileNotFoundError, FileExistsError):
+        raise
+    except OSError as exc:
+        raise OSError(f"Cannot open copy staging file {folder.path / entry}: {exc}") from exc
+    with os.fdopen(fd, "r+b", buffering=0) as file:
+        info = os.fstat(fd)
+        current = folder.stat(entry)
+        if redirects(current) or not stat.S_ISREG(info.st_mode) or not os.path.samestat(info, current):
+            raise staging_conflict(folder.path / entry)
+        yield file
+
+
+def owned(file):
     if os.name == "nt":
-        with contextlib.suppress(PermissionError, FileNotFoundError):
+        return copy_windows.owned_by_user(file.fileno())
+    return os.fstat(file.fileno()).st_uid == os.getuid()
+
+
+@contextlib.contextmanager
+def guard(name, folder, created, notice):
+    marker = b"dot_bridge compute copy v1\n" + os.fsencode(name)
+    keep = marker + b"\x00keep directory"
+    path = folder.path / "lock"
+    # Bind the temporary name to this directory, including when it was renamed.
+    directory = os.fstat(folder.fd)
+    pending = f".marker-{directory.st_dev:x}-{directory.st_ino:x}"
+
+    def hold(file, entry):
+        try:
+            lock(file)
+        except OSError as exc:
+            raise OSError(f"{exc}: {folder.path / entry}") from exc
+        info = os.fstat(file.fileno())
+        current = folder.existing(entry)
+        if current is None or not os.path.samestat(info, current):
+            raise staging_conflict(folder.path / entry)
+        return info
+
+    if folder.existing("lock") is not None:
+        with private_file(folder, "lock", 0) as file:
+            info = hold(file, "lock")
+            stored = file.read(len(keep) + 1)
+            if stored in (marker, keep):
+                if info.st_nlink != 1:
+                    # A kill between link and unlink left both names on the same complete marker.
+                    alias = folder.existing(pending)
+                    if info.st_nlink != 2 or not alias or not os.path.samestat(info, alias) or not owned(file):
+                        raise staging_conflict(path)
+                    folder.unlink(pending)
+                yield stored == marker
+                remove_guard(folder)
+                return
+            if stored or info.st_nlink != 1 or not owned(file) or folder.existing("data") is not None:
+                raise staging_conflict(path)
+            # All legacy receivers take this same lock before using the data file.
             folder.unlink("lock")
+        if notice is not None:
+            notice(f"Recovered an empty copy lock at {path}")
+
+    if folder.existing("data") is not None:
+        raise staging_conflict(folder.path / "data")
+    with contextlib.ExitStack() as stack:
+        try:
+            file = stack.enter_context(private_file(folder, pending, os.O_CREAT | os.O_EXCL))
+            fresh = True
+        except FileExistsError:
+            file = stack.enter_context(private_file(folder, pending, 0))
+            fresh = False
+        info = hold(file, pending)
+        stored = file.read(len(keep) + 1)
+        if info.st_nlink != 1 or (not fresh and not owned(file)) or not keep.startswith(stored):
+            raise staging_conflict(folder.path / pending)
+        # If the creator died before recording whether it made the directory, preserve it.
+        stored = marker if created else keep
+        try:
+            file.seek(0)
+            if file.write(stored) != len(stored):
+                raise OSError("Short write of copy staging marker")
+            os.fsync(file.fileno())
+            if os.name == "nt":
+                os.rename(folder.at(pending), folder.at("lock"))  # Exclusive on Windows.
+            else:
+                os.link(pending, "lock", src_dir_fd=folder.fd, dst_dir_fd=folder.fd, follow_symlinks=False)
+        except FileExistsError:
+            folder.unlink(pending)
+            raise staging_conflict(path) from None
+        except BaseException:
+            folder.unlink(pending)
+            raise
+        if os.name != "nt":
+            folder.unlink(pending)
+        yield stored == marker
+        remove_guard(folder)
+
+
+def remove_guard(folder):
+    if os.name == "nt":
+        # An older peer can have opened the guard without FILE_SHARE_DELETE.
+        with contextlib.suppress(PermissionError):
+            folder.unlink("lock")
+    else:
+        folder.unlink("lock")
+
+
+@contextlib.contextmanager
+def staged_file(name, folder, created, notice):
+    with guard(name, folder, created, notice) as remove:
+        with private_file(folder, "data", os.O_CREAT) as file:
+            if os.fstat(file.fileno()).st_nlink != 1:
+                raise staging_conflict(folder.path / "data")
+            yield file, remove
 
 
 def windows_reserved(name):
@@ -482,6 +546,10 @@ def receive_at(channels, root, name, rows, event):
                 report["published"] = True
             event(report)
             last = now
+
+    def notice(text):
+        with mutex:
+            event({"notice": text})
 
     def count(length, sent):
         nonlocal done, moved
@@ -582,7 +650,7 @@ def receive_at(channels, root, name, rows, event):
                     ):
                         publish(index, current)
                     else:
-                        with stage_at(parent, leaf, lambda info: publish(index, info)) as file:
+                        with stage_at(parent, leaf, lambda info: publish(index, info), notice) as file:
                             file.truncate(0)
                             file.truncate(size)
                             if content:
@@ -605,7 +673,7 @@ def receive_at(channels, root, name, rows, event):
                 parent, leaf = stack.enter_context(entry(self.parts))
                 current = parent.existing(leaf)
                 distinct(current)
-                self.file = stack.enter_context(stage_at(parent, leaf, lambda info: publish(index, info)))
+                self.file = stack.enter_context(stage_at(parent, leaf, lambda info: publish(index, info), notice))
                 self.basis = stack.enter_context(open_basis(parent, leaf, current, self.size))
                 self.file.truncate(self.size)
                 self.stack = stack.pop_all()

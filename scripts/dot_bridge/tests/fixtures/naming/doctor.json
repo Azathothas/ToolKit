@@ -134,7 +134,7 @@
   },
   "auth": {
     "ok": false,
-    "error": "No ChatGPT login in profile/auth.json. Run `codex login` for this profile."
+    "error": "No ChatGPT login in profile/auth.json. Run `CODEX_HOME=profile codex login`."
   },
   "user_skills": {
     "skills/dot-bridge/SKILL.md": {
@@ -466,7 +466,7 @@
   "mcp_log_file": "profile/.dot_bridge/logs/bridge.log",
   "ok": false,
   "issues": [
-    "No ChatGPT login in profile/auth.json. Run `codex login` for this profile."
+    "No ChatGPT login in profile/auth.json. Run `CODEX_HOME=profile codex login`."
   ],
   "advisories": [
     "This home has no dot_bridge provider. Remove unused model_providers.dot_bridge overrides or include -c model_providers.dot_bridge.name=\"Dot_Bridge\" with any partial overrides."
