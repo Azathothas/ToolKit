@@ -496,8 +496,9 @@ class AuthError(BridgeError):
 GATEWAY_SIGN_IN = "The sign-in of this gateway was revoked. Ask the person who runs it to sign in again."
 GATEWAY_SIGN_IN_FAILED = "This gateway cannot use its sign-in. Ask the person who runs it to check the sign-in."
 MEMBER_SIGN_IN = (
-    "The account of this conversation has lost its sign-in, and the conversation cannot leave it now. Ask the person who "
-    "runs this gateway to sign in again. Then send the same request again. A new conversation can use another account."
+    "Pool member {position} has lost its sign-in. Ask the gateway operator to run "
+    "`dot_bridge --profile PROFILE doctor --local-only`, replacing PROFILE with member {position} "
+    "in the configured pool order. Follow its command to sign in again, then resend this request."
 )
 GATEWAY_SIGN_IN_TEXT = {
     "reauth_required": GATEWAY_SIGN_IN,
