@@ -309,3 +309,14 @@ def test_historical_fast_peers_cannot_identify_the_lease_during_an_endpoint_slow
     compared = download.compare("subject", histories, {})
     assert compared[-1]["comparison"]["median_mb_s"] == 5
     assert download.fault(compared, 810) is None
+
+
+def test_backward_controller_clock_defers_to_the_guest_download_budget(cloud):  # noqa: F811
+    from dot_bridge import compute_download as download
+
+    handle = cloud.lease("box")
+    row = cloud.manager.record(handle)
+    assert download.reserve(cloud.manager, row, 200000)
+    row = cloud.manager.record(handle)
+    assert download.reserve(cloud.manager, row, 100000)
+    assert not download.reserve(cloud.manager, row, 100001)

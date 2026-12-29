@@ -194,7 +194,7 @@ def reserve(manager, row, now):
 
     def due(member):
         last = member.get("download_attempt_at")
-        return (last is None or now - last >= 21600) and quiet_deadline(member) <= now
+        return (last is None or last > now or now - last >= 21600) and quiet_deadline(member) <= now
 
     worker = row["compute"].get("generation")
     if not worker or not due(row["compute"]):
