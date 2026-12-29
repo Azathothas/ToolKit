@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Registration, the guarded way to the gateway and the supervisor of all tunnels."""
 
+import asyncio
 import contextlib
 import http.client
 import json
@@ -13,6 +14,8 @@ import sys
 import tarfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -478,28 +481,65 @@ def test_requests_of_one_machine_leave_room_for_others(place, monkeypatch):
     """One gateway with 32 slots and 600 requests a minute serves every machine and the user's own client."""
     assert machine_supervisor.MAX_REQUESTS <= 16 and machine_supervisor.MAX_PER_MINUTE <= 300
     monkeypatch.setattr(machine_supervisor, "MAX_REQUESTS", 2)
-    monkeypatch.setattr(machine_supervisor, "MAX_PER_MINUTE", 6)
-    monkeypatch.setattr(machine_supervisor, "MINUTE_S", 3)
     register(place, "a", "a" * 64)
     register(place, "b", "b" * 64)
     place.supervisor = LocalSupervisor(place.home)
-    place.gateway.hold = 0.3
-    done = []
+    supervisor = place.supervisor.value
+    release = threading.Event()
 
-    def run():
-        done.append((ask(place, "POST", "/v1/responses", "a" * 64, b"a")[0], time.monotonic()))
+    def respond(handler):
+        if handler.headers["Session-Id"] == "a":
+            release.wait()
+        handler.send(200, b"ok")
 
-    threads = [threading.Thread(target=run) for _ in range(8)]
-    begun = time.monotonic()
-    for thread in threads:
-        thread.start()
-    until(lambda: place.gateway.seen)
-    assert ask(place, "POST", "/v1/responses", "b" * 64, b"b", machine="b")[0] == 200
-    assert time.monotonic() - begun < 1.5
-    for thread in threads:
-        thread.join(20)
-    assert [status for status, _ in done] == [200] * 8 and max(end for _, end in done) - begun > 2.5
-    assert place.gateway.most <= 3  # two of the one machine, one of the other
+    def post(machine):
+        return ask(place, "POST", "/v1/responses", machine * 64, machine=machine, **{"Session-Id": machine})[0]
+
+    place.gateway.mode = respond
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        pending = [pool.submit(post, "a") for _ in range(2)]
+        try:
+            until(lambda: len(place.gateway.seen) == 2)
+            checked = threading.Event()
+            authorize = supervisor.authorize
+
+            def authorized(name, token):
+                authorize(name, token)
+                if name == "a":
+                    asyncio.get_running_loop().call_soon(checked.set)
+
+            monkeypatch.setattr(supervisor, "authorize", authorized)
+            pending.append(pool.submit(post, "a"))
+            assert checked.wait(20)
+            assert post("b") == 200
+            assert len(supervisor.recent["a"]) == 2
+            assert [headers["session-id"] for _, headers, _ in place.gateway.seen] == ["a", "a", "b"]
+        finally:
+            release.set()
+        assert [request.result() for request in pending] == [200] * 3
+
+
+def test_request_rate_windows_are_per_machine(tmp_path, monkeypatch):
+    supervisor = machine_supervisor.Supervisor(tmp_path, "test", "test")
+    now, delays = 100.0, []
+    monkeypatch.setattr(machine_supervisor, "MAX_PER_MINUTE", 2)
+
+    async def advance(seconds):
+        nonlocal now
+        delays.append(seconds)
+        now += seconds
+
+    monkeypatch.setattr(machine_supervisor, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(machine_supervisor, "asyncio", SimpleNamespace(sleep=advance))
+
+    async def requests():
+        for name in ("a", "a", "b"):
+            await supervisor.pace(name)
+        assert delays == []
+        await supervisor.pace("a")
+        assert delays == [machine_supervisor.MINUTE_S]
+
+    asyncio.run(requests())
 
 
 def test_a_note_of_one_machine_is_not_read_for_another(place):
