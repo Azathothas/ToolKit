@@ -266,14 +266,16 @@ Use `--yes` for local changes only. To accept a cloud upgrade, run `dot_bridge p
 For a manual review, check `dot_bridge configuration verify --json` and inspect any custom changes.
 Use `dot_bridge configuration update --if-release REVISION` with the reported `upgrade_revision` to guard the update.
 
-In Windows PowerShell 5.1, `>` can write wrong letters for names such as Jürgen. Run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first, or use PowerShell 7.
+In Windows PowerShell 5.1, `>` can write wrong letters for names with an umlaut. Run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first, or use PowerShell 7.
 
 Use `post-install --no-agents-md` or `setup-profile --no-agents-md` to remove the managed guidance and keep the skills.
 The installer remembers this choice. Resolve conflicts in edited guidance separately.
 
 For removal, preview each CLI home with `dot_bridge post-install --uninstall --dry-run`. Run `dot_bridge post-install --uninstall` in each home. Exit 6 means detach is incomplete. Resolve document conflicts and repeat the preview before removing the tool.
 
-Stop `serve` with Ctrl-C and close every client before `uv tool uninstall dot-bridge`. On Windows a running program leaves half of the tool behind. The uninstall preview names the clients that still need it. Check shortcuts too. The bootstrap's `--uninstall` or `-Uninstall` combines the last home's detach and tool removal. It verifies the selected receipt and bin directory before detach and removal. Shared prerequisites stay installed.
+Stop `serve` with Ctrl-C and close every client before `uv tool uninstall dot-bridge`. On Windows a running program leaves half of the tool behind. The uninstall preview names the clients that still need it. Check shortcuts too.
+
+The bootstrap's `--uninstall` or `-Uninstall` combines the last home's detach and tool removal. It verifies the selected receipt and bin directory before detach and removal. Shared prerequisites stay installed.
 
 ### Developer checkout
 
