@@ -185,6 +185,7 @@ WORKER_TOOL_DEADLINE_S = 7200.0
 WORKER_TURN_TIMEOUT_S = DEFAULT_TURN_TIMEOUT_S
 # Bounds for both operator settings: a minute to a week.
 DEFAULT_MAX_CONCURRENT = 32
+CANCEL_SLOT_WAIT_S = 5
 SHARE_WAIT_S = 10
 # A held request says in the access log why it waits: at the start, at a new reason, and again after this time.
 WAIT_NOTE_S = 600
@@ -2456,8 +2457,10 @@ def create_http_server(
                 slot = generation_slots
             if not slot.acquire(blocking=False):
                 # HTTP already supplies a thread per connection. Reserve one bounded
-                # control slot so active requests can still be cancelled at capacity.
-                if self.command == "POST" and self._path == "/mcp" and state.cancel_slot.acquire(False):
+                # control slot so active requests can still be cancelled at capacity. Its holder can be a
+                # refused request that has its answer already. A cancellation is not sent again: wait for the slot.
+                control = self.command == "POST" and self._path == "/mcp"
+                if control and state.cancel_slot.acquire(timeout=CANCEL_SLOT_WAIT_S):
                     self._slot = state.cancel_slot
                     try:
                         self._do_post_inner(cancel_only=True)

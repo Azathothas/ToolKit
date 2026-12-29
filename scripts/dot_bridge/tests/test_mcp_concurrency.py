@@ -108,6 +108,7 @@ def http_client(dispatcher, limit, *, rate=600):
             timeout=12,
             headers={"Authorization": "Bearer " + TOKEN},
         ) as client:
+            client.gateway = server
             yield client
     finally:
         server.shutdown()
@@ -270,6 +271,47 @@ def test_http_cancel_scoped_at_capacity(tmp_path, monkeypatch):
         assert not a.done()
         assert client.post("/mcp", headers=first, json=cancel(1)).status_code == 202
         assert a.result(2).json()["error"]["code"] == -32800
+
+
+class LateSlot:
+    """The control slot. Its first holder gives it back only after another request has found it taken."""
+
+    def __init__(self, slot):
+        self.slot, self.found_taken = slot, threading.Event()
+
+    def acquire(self, blocking=True, timeout=None):
+        if self.slot.acquire(False):
+            return True
+        self.found_taken.set()
+        return blocking and self.slot.acquire(timeout=timeout)
+
+    def release(self):
+        self.found_taken.wait(4)
+        self.slot.release()
+
+
+def test_http_cancel_waits_for_a_refused_request(tmp_path, monkeypatch):
+    dispatcher = McpDispatcher(resolve_profile(codex_home=tmp_path), tool_set="workers")
+    entered = threading.Event()
+
+    def observe(self, action, args, ctx):
+        entered.set()
+        if ctx.cancel_event.wait(8):
+            raise mcp_stdio.CancelledError
+        return {"ready": []}
+
+    monkeypatch.setattr(mcp_stdio.AgentTeam, "_observe", observe)
+    with http_client(dispatcher, limit=1) as client, ThreadPoolExecutor(1) as executor:
+        session = initialize(client)
+        state = client.gateway.state
+        state.cancel_slot = slot = LateSlot(state.cancel_slot)
+        waiting = executor.submit(client.post, "/mcp", headers=session, json=tool(1, "wait", timeout_s=8))
+        assert entered.wait(4)
+        # The refused request still holds the slot when its client has the answer.
+        assert client.post("/mcp", headers=session, json=tool(2, "list")).status_code == 503
+        assert client.post("/mcp", headers=session, json=cancel(1)).status_code == 202
+        assert slot.found_taken.is_set()
+        assert waiting.result(4).json()["error"]["code"] == -32800
 
 
 def test_cancel_wait_and_reuse_id(transport, monkeypatch):
