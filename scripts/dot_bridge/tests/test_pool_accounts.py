@@ -462,7 +462,7 @@ def test_voluntary_move_needs_no_catalog_fetch(h, clock, monkeypatch, tmp_path, 
     monkeypatch.setattr(dot_limits, "member_evidence", lambda home: dict(state="served", count=0))
     catalog = state.catalog
     if warm:
-        for path, version in list(catalog._rows):
+        for path, _, version in list(catalog._rows):
             if path == str(tmp_path / "a"):
                 catalog.rows(h.bundle.backend, tmp_path / "b", version)
     fetches = []

@@ -295,8 +295,9 @@ class ModelCatalog:
 
     def fresh_rows(self, home: Path, client_version: str) -> list[dict[str, Any]]:
         """Use observed model availability for an optional move without scheduling a refresh."""
+        key = (str(home), dot_limits.scope(home), client_version or "")
         with self._lock:
-            hit = self._rows.get((str(home), client_version))
+            hit = self._rows.get(key)
             if hit and hit[2] == "live" and self.clock() - hit[0] < self.ttl_s:
                 return list(hit[1])
         return []
