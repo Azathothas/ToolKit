@@ -13,6 +13,7 @@ def test_conflict_stops_copy_before_write(monkeypatch):
         assert verb == "inventory"
         return {"file": ("a" if worker == "old" else "b") * 64}
 
+    monkeypatch.setattr(work, "require_movable", lambda *a: None)
     monkeypatch.setattr(work, "remote", remote)
     with pytest.raises(Exception, match="conflict"):
         work.copy(None, item, lambda: None)
@@ -85,6 +86,7 @@ def test_trial_inputs_arrive_before_other_work(monkeypatch):
             dst[name] = digest
         return f"/stage/.cache/dot-bridge/replace-{item['id']}/{digest}.tar"
 
+    monkeypatch.setattr(work, "require_movable", lambda *a: None)
     monkeypatch.setattr(work, "remote", remote)
     monkeypatch.setattr(work.compute_copy, "command", lambda *a: ({}, 0))
     work.copy(None, item, lambda: None)

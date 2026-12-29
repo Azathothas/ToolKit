@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: 0BSD
+"""What a copy cannot bring over is found and named before a machine is bought, all of it at once."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from dot_bridge import compute_replace as swap, compute_replace_work as work, replace_files as files
+from dot_bridge.errors import BridgeError
+
+linux = pytest.mark.skipif(sys.platform == "win32", reason="Runs on a Linux lease")
+
+
+@linux
+def test_a_real_second_owner_is_counted_and_named_once():
+    """The system folders of the test machine belong to root and this user does not: a real second owner."""
+    root = Path("/usr/share")
+    if os.getuid() == 0 or (root / "doc").stat().st_uid != 0:
+        pytest.skip("needs a user that is not root")
+    found = files.survey(root, exclude=[p.name for p in root.iterdir() if p.name != "doc"])
+    assert (
+        found["count"] > 10 and found["listed"] == 1
+    )  # Only the top folder is listed, everything below it is counted.
+    assert found["entries"][0]["path"] == "/usr/share/doc" and "belongs to root:root" in found["entries"][0]["why"]
+    assert found["tops"] == ["/usr/share/doc"] and found["owner"] == files.named(os.getuid(), os.getgid())
+    with pytest.raises(files.Unmovable, match="belongs to root:root"):
+        files.pack(root / "doc", Path("/nowhere/x.tar"), "0" * 64)
+
+
+@linux
+def test_every_other_kind_is_found_in_one_look(tmp_path):
+    root = tmp_path / "workspace"
+    (root / "app" / "deep").mkdir(parents=True)
+    (root / "fixed").mkdir()
+    for name in ("plain", "bits", "closed", "list"):
+        (root / "app" / name).write_text(name)
+    os.mkfifo(root / "app/deep/pipe")
+    os.symlink("/etc/passwd", root / "app/link")  # Its target belongs to root. The link itself does not.
+    os.chmod(root / "app/bits", 0o4755)
+    os.chmod(root / "app/closed", 0)
+    os.chmod(root / "fixed", 0o555)
+    kinds = {"bits": ["bits"], "closed": ["unreadable"], "pipe": ["special"], "fixed": ["fixed"]}
+    try:
+        os.setxattr(root / "app/list", "user.note", b"1")
+        kinds["list"] = ["lists"]
+    except OSError:
+        pass  # This file system has none.
+    try:
+        found = files.survey(root)
+        assert {Path(e["path"]).name: e["kinds"] for e in found["entries"]} == kinds and found["count"] == len(kinds)
+        assert files.survey(root / "app/link", whole=False)["count"] == 0
+    finally:
+        os.chmod(root / "fixed", 0o755)
+
+
+def test_owners_from_a_stand_in(tmp_path, monkeypatch):
+    """This machine cannot make files of others, so lstat tells of some: the folder of a database, and one file."""
+    for name in ("db/data", "app/out"):
+        (tmp_path / name).mkdir(parents=True)
+        (tmp_path / name / "file").write_text("x")
+    real = Path.lstat
+    ours = tmp_path.stat()
+
+    def lstat(path):
+        info = real(path)
+        name = path.relative_to(tmp_path).as_posix() if path.is_relative_to(tmp_path) else ""
+        other = (999, 999) if name.startswith("db/data") else (ours.st_uid, 0x7FFF) if name == "app/out/file" else None
+        if not other:
+            return info
+        return SimpleNamespace(st_mode=info.st_mode, st_uid=other[0], st_gid=other[1], st_size=info.st_size)
+
+    fake = SimpleNamespace(**{n: getattr(os, n) for n in ("access", "R_OK", "W_OK", "X_OK")})
+    fake.getuid, fake.getgid, fake.listxattr = lambda: ours.st_uid, lambda: ours.st_gid, lambda *a, **k: []
+    monkeypatch.setattr(files, "os", fake)
+    monkeypatch.setattr(Path, "lstat", lstat)
+    found = files.survey(tmp_path)
+    assert found["count"] == 3 and [Path(e["path"]).name for e in found["entries"]] == ["file", "data"]
+    assert [Path(top).name for top in found["tops"]] == ["app", "db"]
+
+
+FOUND = dict(
+    owner="user:user",
+    count=7,
+    listed=2,
+    tops=["/workspace/db", "/workspace/my app"],
+    entries=[
+        dict(path="/workspace/db", kinds=["owner"], why="belongs to 999:999"),
+        dict(path="/workspace/my app/x", kinds=["owner"], why="belongs to user:root"),
+    ],
+)
+
+
+@pytest.mark.parametrize("guest", [True, False])
+def test_the_words_name_the_paths_and_what_to_do(monkeypatch, guest):
+    row = {"compute": {"guest_options": {}} if guest else {}}
+    manager = SimpleNamespace(record=lambda h: row)
+    monkeypatch.setattr(work, "remote", lambda m, i, h, verb: FOUND)
+    text = "\n".join(work.movable(manager, {"handle": "old"})["lines"])
+    assert "/workspace/db belongs to 999:999" in text and "database" in text and "yourself" in text
+    command = "sudo chown -hR user:user /workspace/db '/workspace/my app/x'"
+    assert (command in text) == guest and ("no sudo" in text) == (not guest)
+    many = dict(
+        FOUND, listed=900, entries=[dict(FOUND["entries"][1], path=f"/workspace/my app/{n}") for n in range(20)]
+    )
+    monkeypatch.setattr(work, "remote", lambda m, i, h, verb: many)
+    found = work.movable(manager, {"handle": "old"})
+    assert "and 892 more" in found["lines"] and ("'/workspace/my app'" in "\n".join(found["lines"])) == guest
+
+
+@pytest.mark.parametrize("yes", [False, True])
+def test_preview_and_preflight_refuse_before_a_purchase(tmp_path, monkeypatch, yes):
+    """Seen live: one file of agent:root. Four machines were bought and it failed after 13 minutes without a name."""
+    from contextlib import nullcontext
+
+    row = dict(state="running", compute=dict(alias="dev", admission="admitted", guest_options={}))
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "l", record=lambda h: row, records=lambda: {"old": row})
+    monkeypatch.setattr(swap, "snapshot", lambda *a: [dict(handle="old", alias="dev", generation="old", disk="d")])
+    monkeypatch.setattr(swap, "local", lambda *a: None)
+    monkeypatch.setattr(swap, "was_admitted", lambda row: True)
+    monkeypatch.setattr(swap, "answers", lambda *a: True)
+    monkeypatch.setattr(swap.end, "identity", lambda *a: row["compute"])
+    monkeypatch.setattr(swap.end, "holdings", lambda *a: None)
+    monkeypatch.setattr(swap.end.compute_writers, "activity", lambda *a, **k: nullcontext())
+    monkeypatch.setattr(work, "workspace_idle", lambda *a: None)
+    monkeypatch.setattr(work, "remote", lambda m, i, h, verb: FOUND if len(i["id"]) == 24 else pytest.fail(verb))
+    monkeypatch.setattr(swap.candidates, "admit", lambda *a: pytest.fail("bought a batch"))
+    report, code = swap.command(manager, "dev", yes=yes)
+    machine = report["machines"][0]
+    assert code == 1 and machine["reason"] == "replacement_unverified" and machine["unmovable"]["count"] == 7
+    assert machine["state"] == ("kept" if yes else "blocked")
+    text = swap.display(report)
+    assert "7 entries in /workspace cannot be moved" in text and "Nothing was leased" in text and "sudo chown" in text
+    assert yes or "This buys 0 machines." in text
+    json.dumps(report)
+
+
+def test_later_in_the_swap_the_paid_machine_is_named(monkeypatch):
+    monkeypatch.setattr(work, "remote", lambda m, i, h, verb: FOUND)
+    manager = SimpleNamespace(record=lambda h: {"compute": {}})
+    item = dict(handle="old", winner="slot", candidates={"slot": {"handle": "new"}})
+    with pytest.raises(BridgeError) as caught:
+        work.copy(manager, item, lambda: None)
+    text = str(caught.value)
+    assert "/workspace/db belongs to 999:999" in text and "Nothing on the source was changed" in text
+    assert (
+        "slot waits for the same command and costs" in text and "compute down slot ends it" in text and len(text) < 500
+    )

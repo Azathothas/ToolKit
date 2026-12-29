@@ -137,6 +137,8 @@ def _emulate(folder, stop):
             result = replace_files.git_receipt(root)
         elif verb == "inventory":
             result = replace_files.inventory(root)
+        elif verb == "survey":
+            result = replace_files.survey(root)
         else:
             name, digest = args
             stage = root.parent / ".cache" / "dot-bridge" / ("replace-" + ident) / (digest + ".tar")

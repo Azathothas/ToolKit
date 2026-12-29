@@ -4,6 +4,7 @@
 import hashlib
 import json
 import re
+import shlex
 import tempfile
 import time
 from pathlib import Path
@@ -114,6 +115,70 @@ def setup(manager, item):
         )
 
 
+ADVICE = {
+    "special": "Stop the program that made {paths} and remove it.",
+    "bits": "Take the bits away: chmod a-s,-t {paths}",
+    "lists": "Take the lists away: setfacl -b {paths}. For other attributes use setfattr -x.",
+    "unreadable": "Make it readable: chmod u+rX {paths}",
+    "fixed": "Make it writable: chmod u+w {paths}",
+}
+
+
+def movable(manager, item):
+    """None, or what in the workspace a copy cannot bring over: {"count", "first", "lines"}, in words for everybody."""
+    from .compute_errors import printable
+
+    worker = item["handle"]
+    found = remote(manager, item, worker, "survey")
+    if not found["count"]:
+        return None
+    entries, owner = found["entries"], found["owner"]
+    lines = [f"{printable(e['path'])} {printable(e['why'])}" for e in entries[:8]]
+    if (more := found["listed"] - len(lines)) > 0:
+        lines.append(f"and {more} more")
+
+    def paths(names):
+        return " ".join(printable(shlex.quote(name)) for name in names[:5]) + (" ..." if len(names) > 5 else "")
+
+    foreign = [e["path"] for e in entries if "owner" in e["kinds"]]
+    if found["tops"]:
+        lines.append(f"The new machine makes every file for {owner}. It cannot give one to somebody else.")
+        if "guest_options" in (manager.record(worker) or {}).get("compute", {}):  # Only a guest has sudo.
+            few = found["listed"] <= len(entries) and len(foreign) <= 5
+            # -h: a link itself changes, never the file that it points to.
+            lines.append(
+                f"If no container needs that owner: sudo chown -hR {owner} {paths(foreign if few else found['tops'])}"
+            )
+        else:
+            lines.append(
+                "This machine has no sudo. Copy the folder under another name, then let the container that made it remove it."
+            )
+        lines.append(
+            "If a container needs it, for example a database: stop it, move its folder out of /workspace and copy that "
+            "yourself afterwards. With another owner it would not start any more."
+        )
+    for kind, text in ADVICE.items():
+        if names := [e["path"] for e in entries if kind in e["kinds"]]:
+            lines.append(text.format(paths=paths(names)))
+    return dict(count=found["count"], first=lines[0], lines=lines)
+
+
+def require_movable(manager, item):
+    if not (found := movable(manager, item)):
+        return
+    many = "1 entry" if found["count"] == 1 else f"{found['count']} entries"
+    text = f"{many} in /workspace cannot be moved as they are. {found['first'][:200]}. "
+    if item.get("winner"):
+        name = item["winner"]
+        text += (
+            f"Nothing on the source was changed. The new machine {name} waits for the same command and costs until then. "
+            f"dot_bridge compute down {name} ends it."
+        )
+    else:
+        text += "Nothing was leased."
+    raise BridgeError(text, code="replacement_unverified", details={"unmovable": found})
+
+
 def inventory(manager, item, worker, names=()):
     if worker != item["handle"] and item.get("trial_additions"):
         found = remote(manager, item, worker, "recovered", *item["trial_additions"])
@@ -141,6 +206,7 @@ def inventory(manager, item, worker, names=()):
 
 def copy(manager, item, save, *, remaining=False):
     old, new = item["handle"], candidate(item)
+    require_movable(manager, item)  # Once more: a container can have made a file since the first look.
     first = set(item.get("inputs") or [])
     if first:
         first.add(item["trial"].split("/")[0])

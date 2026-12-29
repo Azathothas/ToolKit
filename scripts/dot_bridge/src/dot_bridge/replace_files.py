@@ -33,6 +33,80 @@ class Unmovable(ValueError):
         self.path, self.why = str(path), why
 
 
+def named(uid, gid):
+    try:
+        import grp
+        import pwd
+    except ImportError:  # A test on Windows. A lease has both.
+        return f"{uid}:{gid}"
+    try:
+        user = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        user = str(uid)
+    try:
+        return user + ":" + grp.getgrgid(gid).gr_name
+    except KeyError:
+        return f"{user}:{gid}"
+
+
+def survey(root, exclude=(), *, whole=True):
+    """Every entry that a copy would not bring over as it is: {"owner", "count", "entries", "tops"}. No content is read.
+
+    The new machine unpacks as the login user, so another owner or group can never arrive. `whole`: `root` is the
+    workspace, else one entry of it. Below a folder with another owner the entries are counted and not listed."""
+    me = os.getuid(), os.getgid()
+    entries, tops, count = [], [], 0
+    stack = (
+        [(p, False) for p in sorted(root.iterdir(), reverse=True) if p.name not in exclude]
+        if whole
+        else [(root, False)]
+    )
+    while stack:
+        path, inside = stack.pop()
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue  # The sums tell about a change of that moment.
+        folder, link = stat.S_ISDIR(info.st_mode), stat.S_ISLNK(info.st_mode)
+        why = []
+        if not (folder or link or stat.S_ISREG(info.st_mode)):
+            why.append(("special", "is a socket, a pipe or a device"))
+        if not link and info.st_mode & 0o7000:
+            why.append(("bits", "has a setuid, setgid or sticky bit"))
+        try:
+            if os.listxattr(path, follow_symlinks=False):
+                why.append(("lists", "has an access list or extended attributes"))
+        except OSError:
+            pass  # The file system knows none, or the entry is gone.
+        foreign = (info.st_uid, info.st_gid) != me
+        if foreign:
+            why.append(("owner", "belongs to " + named(info.st_uid, info.st_gid)))
+        elif (
+            folder
+            and not os.access(path, os.R_OK | os.X_OK)
+            or stat.S_ISREG(info.st_mode)
+            and not os.access(path, os.R_OK)
+        ):
+            why.append(("unreadable", "cannot be read"))
+        elif folder and (path.parent == root or not whole and path == root) and not os.access(path, os.W_OK):
+            why.append(("fixed", "is a read-only folder directly in /workspace, which cannot be put in place"))
+        if why:
+            count += 1
+            if not inside or any(kind != "owner" for kind, _ in why):
+                entries.append(
+                    dict(path=str(path), kinds=[kind for kind, _ in why], why=" and ".join(text for _, text in why))
+                )
+            top = str(path if not whole else root / path.relative_to(root).parts[0])
+            if foreign and top not in tops:
+                tops.append(top)
+        if folder:
+            try:
+                stack += [(child, inside or foreign) for child in sorted(path.iterdir(), reverse=True)]
+            except OSError:
+                pass  # Named above: such a folder has another owner or cannot be read.
+    return dict(owner=named(*me), count=count, entries=entries[:20], listed=len(entries), tops=tops[:20])
+
+
 def digest(root, observed=None, *, ignored=()):
     """Content, mode and owner of a tree. A symbolic link counts by its text and is never followed. Names of one file
     that are hard links count as files of their own, which is what the copy makes of them."""
@@ -85,6 +159,8 @@ class Archive(tarfile.TarFile):
 
 
 def pack(root, archive, expected):
+    if found := survey(root, whole=False)["entries"]:
+        raise Unmovable(found[0]["path"], found[0]["why"])
     if digest(root) != expected:
         raise ValueError("The source changed before copy.")
     with tempfile.TemporaryDirectory(dir=archive.parent) as folder:
@@ -289,12 +365,14 @@ def main(verb, ident, disk_kind, disk, *args):
     if marker.is_symlink() or marker.read_text().strip() != disk or not disk:
         raise ValueError("Disk identity changed.")
     # A bind mount can have the same device number as the files it hides.
-    if verb in ("inventory", "recovered", "pack", "install"):
+    if verb in ("survey", "inventory", "recovered", "pack", "install"):
         mounts = Path("/proc/self/mountinfo").read_bytes().splitlines()
         if not mounts or any(len(line.split()) < 6 for line in mounts):
             raise ValueError("Incomplete mount inventory.")
         if root.is_symlink() or any(line.split()[4].startswith(b"/workspace/") for line in mounts):
             raise NestedMount("A workspace mount or redirect can hide local files.")
+    if verb == "survey":
+        return survey(root, OWN)
     if verb == "empty_outputs":
         return empty_outputs(root / "outputs")
     if verb == "repos":

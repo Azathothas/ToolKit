@@ -322,6 +322,7 @@ def test_non_utf8_top_level_name_stops_before_journal_encoding(tmp_path, monkeyp
     data = plan.open("work", lambda: [dict(handle="old", alias="work")])
     item = data["sources"][0]
     item.update(winner="spare", candidates={"spare": dict(handle="new")})
+    monkeypatch.setattr(swap.work, "require_movable", lambda *a: None)
     monkeypatch.setattr(swap.work, "remote", lambda m, i, h, *a: {raw: "a" * 64} if h == "old" else {})
     with pytest.raises(BridgeError, match="UTF-8"):
         swap.work.copy(None, item, lambda: plan.save(data))

@@ -11,7 +11,7 @@ from dot_bridge import replace_files
 
 
 class LinuxOs:
-    """The module `os` with the two calls that Windows does not have."""
+    """The module `os` with the three calls that Windows does not have."""
 
     def __getattr__(self, name):
         return getattr(os, name)
@@ -23,6 +23,8 @@ class LinuxOs:
     @staticmethod
     def getuid():
         return 0  # Windows reports this owner for each file.
+
+    getgid = getuid
 
 
 @contextmanager

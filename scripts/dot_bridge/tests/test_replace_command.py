@@ -244,7 +244,7 @@ def test_an_editor_or_a_special_file_is_found_before_any_purchase(monkeypatch, s
     monkeypatch.setattr(r.end.compute_writers, "activity", lambda *a, **k: nullcontext())
     monkeypatch.setattr(r.compute_configurations, "places", lambda m: pytest.fail("went on to the purchase"))
     monkeypatch.setattr(r, "answers", lambda *a: True)
-    for name in ("workspace_idle", "inventory"):
+    for name in ("workspace_idle", "require_movable", "inventory"):
         monkeypatch.setattr(r.work, name, lambda *a: None)
 
     def refuse(manager, item, *rest):

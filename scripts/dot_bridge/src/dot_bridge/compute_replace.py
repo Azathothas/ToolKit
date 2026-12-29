@@ -126,6 +126,7 @@ def reserve(manager, item):
             end.check_stopped(manager, item["handle"])
         # What would stop the copy or the handover is told before anything is paid.
         work.workspace_idle(manager, item)
+        work.require_movable(manager, item)
         work.inventory(manager, item, item["handle"])
         item["setup"] = end.setup_digest(member)
         item["group"] = end.group_intent(member.get("group"))
@@ -452,7 +453,7 @@ def preview(manager, sources, *, confirmation=False):
                 )
             lines.append(WARNING)
         lines += blocked
-        found = None
+        found = unmovable = None
         if stage != "complete" and not (stage and stage_after_handover(item)) and row.get("state") == "running":
             from . import compute_replace_left as left
 
@@ -470,10 +471,22 @@ def preview(manager, sources, *, confirmation=False):
                 else:
                     blocked.append(silent(name, member, pending=stage not in (None, "reserve")))
                     lines = [lines[0], blocked[-1]]
+            try:
+                work.require_movable(manager, {**item, "id": item.get("id") or "0" * 24})  # A preview has no operation.
+            except BridgeError as exc:
+                if unmovable := exc.details.get("unmovable"):
+                    blocked.append(str(exc))
+                    lines.append(blocked[-1])
+                elif not blocked:
+                    lines.append("Whether everything in /workspace can be moved could not be checked now.")
+            except Exception:  # noqa: BLE001 - a machine without an answer is named above
+                if not blocked:
+                    lines.append("Whether everything in /workspace can be moved could not be checked now.")
         previous = item.get("alias") and compute_replace_old.old_name(rows, item)
         machines.append(
             dict(
                 **({"left_behind": found} if found else {}),
+                **({"unmovable": unmovable} if unmovable else {}),
                 **({"previous_name": name if item.get("end_old") else previous} if previous else {}),
                 source=worker,
                 source_name=compute_session.alias_of(member) or name,
@@ -689,6 +702,7 @@ def command(
                     machines.append(
                         dict(
                             machine(item, manager.records(), manager),
+                            **({"unmovable": details["unmovable"]} if details.get("unmovable") else {}),
                             state="kept" if unspent else "pending",
                             reason=why,
                             detail=(
@@ -770,6 +784,7 @@ def display(report):
         lines.append(f"{m['source_name']} ({m['source']}), {m['stage']}: {m['detail']}")
         if m.get("old_notice"):
             lines.append("  " + m["old_notice"])
+        lines += ["  " + text for text in (m.get("unmovable") or {}).get("lines", [])]
         lines += ["  " + text for text in left_text(m)]
         if "tailnet_handover_seconds" in m:
             lines.append(
