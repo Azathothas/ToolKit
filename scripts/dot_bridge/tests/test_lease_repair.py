@@ -2188,7 +2188,7 @@ def test_guest_visit_does_not_repeat_a_renewal_already_in_flight(running, monkey
         if "Resume" in method:
             dispatches.append(now[0])
             return {}
-        return spec(row, int(now[0] + 21600))
+        return spec(row, int(now[0] + 21600 if dispatches else grant))
 
     manager.asb.unary.side_effect = answer
     monkeypatch.setattr(manager, "_check_lease", check)
@@ -2255,6 +2255,6 @@ def test_kept_lease_renews_with_a_damaged_quiet_deadline(running, quiet):
     row = m.record(HANDLE)
     row["compute"].update(quiet_until=quiet, keep={"set_at": running.now[0]}, grant=running.now[0] + 90)
     m._store(HANDLE, row)
-    m.asb.unary.side_effect = [{}, spec(row, 31_600)]
+    m.asb.unary.side_effect = [spec(row, int(row["compute"]["grant"])), {}, spec(row, 31_600)]
     assert lifecycle.renew(m, HANDLE, ahead=maintenance.VISIT_WORK_S)
     assert m.record(HANDLE)["compute"]["grant"] == 31_600

@@ -57,7 +57,8 @@ def test_full_journal_near_expiry_reads_service_before_repeating(tmp_path, monke
         assert "Free space" in capsys.readouterr().err
 
 
-def test_timer_reconciles_the_journal_after_disk_space_returns(lease, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("marker_full", [False, True])
+def test_timer_reconciles_the_journal_after_disk_space_returns(lease, monkeypatch, marker_full):  # noqa: F811
     from test_compute_lifecycle import spec
     from test_lease_repair import admitted_row
 
@@ -69,6 +70,17 @@ def test_timer_reconciles_the_journal_after_disk_space_returns(lease, monkeypatc
     manager._store(HANDLE, row)
     save = manager._save
     monkeypatch.setattr(manager, "_save", Mock(side_effect=OSError(errno.ENOSPC, "full")))
+    if marker_full:
+        from pathlib import Path
+
+        touch = Path.touch
+
+        def touch_marker(path, *args, **kwargs):
+            if path.suffix == ".renewal-warning":
+                raise OSError(errno.ENOSPC, "no free inodes")
+            return touch(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "touch", touch_marker)
     resumes = []
     observed = grant
 

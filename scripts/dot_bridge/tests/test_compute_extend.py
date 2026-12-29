@@ -219,7 +219,7 @@ def test_quiet_lease_skips_visit_and_renews_beyond_original_lifetime(running, mo
     assert lifecycle.command(m, "status", HANDLE)[0]["quiet_until"] == lifecycle.utc(5000)
     assert "lease.quiet" in [event["kind"] for event in events.read(m.home, None)]
     m.asb.unary.assert_not_called()
-    m.asb.unary.side_effect = [{}, spec(row, 6000)]
+    m.asb.unary.side_effect = [spec(row, int(row["compute"]["grant"])), {}, spec(row, 6000)]
     assert lifecycle.renew(m, HANDLE, 1100, 1)
     assert m.record(HANDLE)["compute"]["grant"] == 6000
     monkeypatch.setattr(lifecycle.time, "time", lambda: 5001)

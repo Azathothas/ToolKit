@@ -408,6 +408,8 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
         attempt["dispatched"] = True
         member["renewal"] = attempt
         warning = lease_space.marker(manager.home, worker)
+        # A full volume can also refuse the empty warning file. A timer cannot
+        # infer from its absence that the journal contains the last dispatch.
         check_grant = warning.exists()
         try:
             manager._store(worker, row)
@@ -417,6 +419,8 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
             lease_space.failed(manager.home, worker)
             if automatic_ahead is None or not 0 < grant - service_time(now + time.time() - wall) <= 600:
                 raise
+            check_grant = True
+        if automatic_ahead is not None and 0 < grant - service_time(now + time.time() - wall) <= 600:
             check_grant = True
         with authority_check(manager, worker, row):
             observed = grant
