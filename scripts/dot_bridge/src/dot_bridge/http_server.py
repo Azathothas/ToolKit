@@ -4270,7 +4270,10 @@ def create_http_server(
                         self._log_join(log, started)
                         return
                     waiting = partial(self._await_same_request, req, started)
-                    with replay.claim_after_same_request(pctx.codex_home, key, waiting) as receipt:
+                    with (
+                        replay.claim_after_same_request(pctx.codex_home, key, waiting) as receipt,
+                        ExitStack() as exchanges,
+                    ):
                         # The claim may have waited for another request to publish.
                         if receipt:
                             self._refusals.check_request()
@@ -4286,7 +4289,18 @@ def create_http_server(
                         if plane == "worker" and not (receipt and receipt.data):
                             dot_limits.admit(pctx.codex_home)
                         self._serve_worker(
-                            principal, body, req, plane, log, started, row_sets, aliases, pctx, bundle, account
+                            principal,
+                            body,
+                            req,
+                            plane,
+                            log,
+                            started,
+                            row_sets,
+                            aliases,
+                            pctx,
+                            bundle,
+                            account,
+                            exchanges=exchanges,
                         )
             except BridgeError as exc:
                 self._generation_error(exc, log, started)
@@ -4404,9 +4418,15 @@ def create_http_server(
                 done.set()
                 thread.join()
 
-        def _open_attempt(self, log, reason, pctx, bundle, req, *, queue_ms=None, **kwargs):
+        def _open_attempt(self, log, reason, pctx, bundle, req, *, exchanges, queue_ms=None, **kwargs):
             def open_worker():
-                return state.bridge.open(pctx, bundle, req, **kwargs)
+                ex = state.bridge.open(pctx, bundle, req, **kwargs)
+                try:
+                    exchanges.callback(ex.close)
+                except BaseException:
+                    ex.close()
+                    raise
+                return ex
 
             with worker_timings() as timings:
                 log.setdefault("_attempts", []).append((reason, timings))
@@ -4682,6 +4702,7 @@ def create_http_server(
                             request,
                             principal_id=attempt.principal_id,
                             plane=plane,
+                            exchanges=claim,
                             pool_admission=not saved,
                             resume_only=bool(saved),
                         )
@@ -4707,8 +4728,6 @@ def create_http_server(
                             refused.append((ctx, bundle, fields, exc))
                         raise
                     claims.enter_context(claim.pop_all())
-                    # Admission owns the binding before delivery starts. Setup can still fail after this return.
-                    claims.callback(ex.close)
                     return ex
 
             with ExitStack() as claims:
@@ -4894,6 +4913,7 @@ def create_http_server(
             bundle: Any,
             account: str,
             *,
+            exchanges: ExitStack,
             model_retry: bool = False,
         ) -> None:
             requested_window = req.context_window
@@ -4981,6 +5001,7 @@ def create_http_server(
                     principal_id=principal.principal_id,
                     plane=plane,
                     queue_ms=queue_ms,
+                    exchanges=exchanges,
                 )
 
             wait_until = min(started + min(2.0, state.config.worker_turn_timeout_s), current_deadline() or float("inf"))
@@ -5068,7 +5089,14 @@ def create_http_server(
                     return
                 try:
                     ex = self._open_attempt(
-                        log, "failover", pctx, bundle, req, principal_id=principal.principal_id, plane=target
+                        log,
+                        "failover",
+                        pctx,
+                        bundle,
+                        req,
+                        principal_id=principal.principal_id,
+                        plane=target,
+                        exchanges=exchanges,
                     )
                 except BridgeError as exc2:
                     self._generation_error(exc2, log, started, on_refusal=refused)
@@ -5112,6 +5140,7 @@ def create_http_server(
                     pctx,
                     bundle,
                     account,
+                    exchanges=exchanges,
                     model_retry=True,
                 )
 

@@ -2263,3 +2263,39 @@ def test_stuck_client_reports_its_prior_owner(h, monkeypatch):
     assert "still owns the conversation" in message
     for field in ("'locked': True", "'phase': 'dispatching'", "'pause': None"):
         assert field in message
+
+
+@pytest.mark.parametrize("route", ["pool", "dot", "codex"])
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+def test_failed_admission_timing_releases_owner(h, monkeypatch, route, stream):
+    from contextlib import contextmanager
+
+    if route != "pool":
+        without_pool(h, route)
+    h.service.steps = 0
+    client = Client(h, stream=stream).say()
+    opened = []
+    original_open = h.server.bridge.open
+    timings = http_server.worker_timings
+
+    def remember(*args, **kwargs):
+        ex = original_open(*args, **kwargs)
+        opened.append(ex)
+        return ex
+
+    @contextmanager
+    def interrupted():
+        with timings() as fields:
+            yield fields
+        if opened:
+            raise MemoryError("admission timing interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(h.server.bridge, "open", remember)
+        patch.setattr(http_server, "worker_timings", interrupted)
+        assert client.post() is None
+    (ex,) = opened
+    assert not ex.binding.lock.locked()
+    assert ex.binding.owner is None
+    assert client.work() == "finished after 0"
+    assert len(h.asb.added) == 1
