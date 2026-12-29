@@ -2940,10 +2940,11 @@ class WorkerBridge:
         Refuse for a bounded time. Then stop the turn: the next complete request continues from the history."""
         # Work with effects may finish. A service that does not answer can come back.
         wait = (effects and result.status == "in_progress") or result.outcome == "unreachable"
-        if waited < (replay.MAX_OUTAGE_S if wait else UNCERTAIN_S):
+        if result.outcome == "unreachable" or waited < (replay.MAX_OUTAGE_S if wait else UNCERTAIN_S):
             cause = "is still running" if result.status == "in_progress" else "cannot be verified"
             error = prior.prior_error(f"lost its client and {cause}", waited=waited)
-            error.reason = "prior_request_open"
+            if error.reason != "recovery_wait_expired":
+                error.reason = "prior_request_open"
             raise error
         if effects and binding.handle:
             binding.handle._driver.detach()
@@ -3016,7 +3017,7 @@ class WorkerBridge:
                 try:
                     self._leave_prior(st, binding, receipt, left, waited, effects, _whole_history(req), thread)
                 except BridgeError as exc:
-                    if exc.reason != "prior_request_open":
+                    if exc.reason not in ("prior_request_open", "recovery_wait_expired"):
                         exc.turn_closed = "refused"
                         receipt.retire(stopped)
                     raise

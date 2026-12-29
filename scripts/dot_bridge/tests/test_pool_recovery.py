@@ -2299,3 +2299,31 @@ def test_failed_admission_timing_releases_owner(h, monkeypatch, route, stream):
     assert ex.binding.owner is None
     assert client.work() == "finished after 0"
     assert len(h.asb.added) == 1
+
+
+def test_outage_expiry_preserves_prior_submission(h, monkeypatch):
+    client = lost(h, Client(h, stream=False).say())
+    (intent,) = intents(h).values()
+    path = h.members[0].profile.codex_home / ".dot_bridge" / "replay" / (intent["receipt_key"] + ".json")
+    message = replay.Receipt(path).data["client_message_id"]
+    original = dict(client.body), dict(client.headers)
+    h.service.down = True
+    client.say()
+    clock = Mock(wraps=time)
+    clock.time.return_value = time.time()
+    for module in (pool, replay):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 900)
+    for seconds in (0, 600, 600):
+        clock.time.return_value += seconds
+        assert client.post() is None
+    saved = replay.Receipt(path).data
+    assert saved["state"] == "submitting" and saved["client_message_id"] == message
+    assert len(h.asb.added) == 1 and not h.asb.interrupts
+    assert client.failures[-1][0] == 409 and "replay resolve" in client.message
+    h.service.down = h.service.unlisted = False
+    response = client.post(*original)
+    client.body, client.headers = original
+    assert response and client.take(response)
+    assert client.work() == "finished after 1"
+    assert len(h.asb.added) == len(h.service.taken) == len(client.ran) == 1
