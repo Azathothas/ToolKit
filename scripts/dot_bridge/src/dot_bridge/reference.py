@@ -2894,7 +2894,9 @@ $names = ($reply | ConvertFrom-Json).given_out
    four-minute interval, each background visit sends up to 60 small HEAD requests over roughly 224 seconds.
    The default two endpoints receive 30 each. Fresh connections exercise proxy setup. This is up to 21,600 HEAD requests
    per lease per day. At 1 KiB of headers per exchange, headers alone would be about 21 MiB per day on the lease.
-   TLS and proxy overhead depend on the route. The PC sends the timer command and receives timing and status data.
+   Read the measured HTTP request and response-header bytes in `compute status LEASE --json` under
+   `network_day.http_bytes`; `byte_samples` counts requests with byte measurements. TLS and proxy overhead depend
+   on the route. The PC sends the timer command and receives timing and status data.
    The timer reserves one download every six hours, including failed attempts, for up to 4 MB of measured download bodies
    per lease per day. Headers, TLS and controller traffic add to that total. Manual measurements use additional traffic.
    Quiet leases skip timer visits. Controllers observing the same running lease share its probe budget.

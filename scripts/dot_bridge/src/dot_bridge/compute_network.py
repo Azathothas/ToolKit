@@ -38,15 +38,21 @@ def saturated(before):
         return False
     elapsed = after[0] - before[0]
     return elapsed >= 0.1 and after[1] - before[1] >= 0.9 * elapsed * after[2]
-def probe_one(url):
+def probe_one(url, count_bytes=False):
+    fmt = "%{http_code} %{http_connect} %{time_total}"
+    if count_bytes:
+        fmt += " %{size_request} %{size_header}"
     try:
         done = run_request(
             ["curl", "--disable", "--noproxy", "", "--globoff", "--head", "--silent", "--max-time", "6",
-             "--output", "/dev/null", "--write-out", "%{http_code} %{http_connect} %{time_total}", "--", url],
+             "--output", "/dev/null", "--write-out", fmt, "--", url],
             timeout=7)
-        http, tunnel, elapsed = done.stdout.decode("ascii").split()
+        http, tunnel, elapsed, *sizes = done.stdout.decode("ascii").split()
         code = tunnel if int(tunnel) >= 400 else ("curl_%d" % done.returncode if done.returncode else http)
-        return [code, round(float(elapsed) * 1000)]
+        result = [code, round(float(elapsed) * 1000)]
+        if count_bytes and len(sizes)==2 and all(n.isdigit() for n in sizes):
+            result.append(sum(map(int,sizes)))
+        return result
     except (OSError, ValueError, OverflowError, subprocess.TimeoutExpired):
         return ["unavailable", 0]
 def probe_rounds(urls, count):
@@ -61,7 +67,7 @@ def probe_rounds(urls, count):
                 break
             stamp = time.monotonic()
             before = cpu_snapshot()
-            answers = list(pool.map(probe_one, urls))
+            answers = list(pool.map(probe_one, urls, [True]*len(urls))) if count > 3 else list(pool.map(probe_one, urls))
             rows.append((stamp, answers, True) if saturated(before) else (stamp, answers))
     return rows
 def probe_ages(rows):
@@ -126,7 +132,8 @@ def observations(rows, urls, now, *, max_age=300, timing_error_s=0, probe_ids=No
         if not 0 <= age <= max_age or len(answers) != len(urls):
             raise ValueError("invalid probe round")
         samples = {}
-        for url, (code, ms) in zip(urls, answers, strict=True):
+        measured_bytes = []
+        for url, (code, ms, *sizes) in zip(urls, answers, strict=True):
             if (
                 not re.fullmatch(r"[1-5][0-9]{2}|curl_[1-9][0-9]?|unavailable", code)
                 or type(ms) is not int
@@ -135,8 +142,12 @@ def observations(rows, urls, now, *, max_age=300, timing_error_s=0, probe_ids=No
                 raise ValueError("invalid probe observation")
             if code != "unavailable":
                 samples[target_id(url)] = [code, ms]
+                if len(sizes) == 1 and type(sizes[0]) is int and 0 <= sizes[0] <= 2**40:
+                    measured_bytes.append(sizes[0])
         if samples:
             row = {"at": now - age, "targets": samples}
+            if measured_bytes:
+                row.update(http_bytes=sum(measured_bytes), byte_samples=len(measured_bytes))
             if probe_ids is not None:
                 row["guest_at"] = probe_ids[index]
             if flags:
@@ -155,6 +166,11 @@ def failed(code):
     return code.startswith(("curl_", "5")) or code in ("407", "429")
 
 
+def byte_counts(rows):
+    samples = sum(r.get("byte_samples", 0) for r in rows)
+    return dict(http_bytes=sum(r.get("http_bytes", 0) for r in rows), byte_samples=samples) if samples else {}
+
+
 def summary(rounds):
     answers = [answer for row in rounds for answer in row["targets"].values()]
     return dict(
@@ -164,6 +180,7 @@ def summary(rounds):
         worst_ms=max((ms for _, ms in answers), default=None),
         codes=dict(Counter(code for code, _ in answers)),
         rounds=rounds,
+        **byte_counts(rounds),
     )
 
 
@@ -296,6 +313,7 @@ def combined(periods):
         slow=sum(p["slow"] for p in periods),
         worst_ms=max(p["worst_ms"] for p in periods),
         codes=dict(codes),
+        **byte_counts(periods),
     )
 
 

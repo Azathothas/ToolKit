@@ -152,3 +152,15 @@ def test_controller_collects_all_sixty_timer_answers(monkeypatch):
     manager = SimpleNamespace(service=SimpleNamespace(execute=execute))
     facts = compute_machine.look(manager, {"compute": {}, "environment_id": "test"})
     assert network.summary(facts["network_rounds"])["asked"] == 60
+
+
+def test_daily_report_accounts_for_observed_http_bytes_and_old_samples():
+    urls = list(network.DEFAULT)
+    member = {}
+    # Two newer curl observations with byte counters, beside two older status-only observations.
+    rows = network.observations(
+        [[2, [["204", 50, 310], ["503", 5000, 191]]], [0, [["204", 50], ["204", 40]]]], urls, 120
+    )
+    network.remember(member, rows, "boot", 120, timer=True)
+    report = network.day_report(member, 120)
+    assert report["asked"] == 4 and report["http_bytes"] == 501 and report["byte_samples"] == 2

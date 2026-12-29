@@ -126,7 +126,7 @@ HTTP_FIELDS = (
     "disk",
 )
 HTTP_NESTED = {
-    "network_day": ("since", "at", "asked", "failed", "slow", "worst_ms", "codes"),
+    "network_day": ("since", "at", "asked", "failed", "slow", "worst_ms", "codes", "http_bytes", "byte_samples"),
     "timer": ("last_tick", "next_due", "live"),
     "checkpoint": ("sha256", "bytes", "files", "copied_at"),
     "retirement": ("phase", "lease_absent"),
