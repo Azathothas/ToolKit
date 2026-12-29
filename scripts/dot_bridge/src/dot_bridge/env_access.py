@@ -3128,6 +3128,12 @@ class Environments:
                 if not row.get("environment_id"):
                     raise BridgeError("Missing termination target.", code="environment_unverified")
                 status = self._wait(row["environment_id"], starting=False)
+            # The guest has stopped. A slow or failed local retirement must not extend its interval.
+            if row.get("managed_started_at") is not None and row.get("managed_ended_at") is None:
+                from .managed_usage import clock
+
+                row["managed_ended_at"] = clock()
+                self._store(worker, row)
             with self.lock:
                 if slot.release(session=worker, worker=worker, stopped=True, provisioned=provisioned) != "released":
                     raise BridgeError(

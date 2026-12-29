@@ -80,3 +80,26 @@ def test_legacy_release_without_running_observation(manager):
         {"owner": "digest", "released_at": 1000, "lifecycle": {"mode": "draft", "age_s": 60}},
     )
     assert managed_usage.report(manager.home)["total_s"] == 0
+
+
+def test_stop_retry_preserves_observed_end(manager, monkeypatch):
+    from dot_bridge import managed_usage
+    from dot_bridge.errors import BridgeError
+
+    now = utc("2026-06-01T22:00")
+    monkeypatch.setattr(managed_usage, "clock", lambda: now.timestamp())
+    handle = manager.start()["worker"]
+    now = utc("2026-06-01T23:00")
+
+    def full(path, row):
+        raise OSError("no room for receipt")
+
+    with monkeypatch.context() as failed_disk:
+        failed_disk.setattr(managed_usage, "_atomic_write_json", full)
+        with pytest.raises(BridgeError) as error:
+            manager.stop(handle)
+        assert error.value.code == "cleanup_pending"
+    now = utc("2026-06-02T01:00")
+    assert managed_usage.report(manager.home, now=now)["days_utc"] == {"2026-06-01": 3600}
+    manager.stop(handle)
+    assert managed_usage.report(manager.home, now=now)["total_s"] == 3600
