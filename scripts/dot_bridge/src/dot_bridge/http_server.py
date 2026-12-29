@@ -3936,9 +3936,8 @@ def create_http_server(
                         not families and not preset and wire == "messages" and builtin and is_builtin_family(base)
                     )
                     if not families and (preset or (automatic and not resolve_model(aliases, base, None, None)[3])):
-                        row_sets = self._catalog_rows(
-                            principal, pctx, state.dispatcher._get_clients(pctx), req.model, live_only=automatic
-                        )
+                        read_rows = partial(self._catalog_rows, live_only=True) if automatic else self._catalog_rows
+                        row_sets = read_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
                         catalog = merged_rows(row_sets)
                         if preset:
                             families = recommended_aliases(catalog, default=state.config.default_model)
@@ -4357,6 +4356,8 @@ def create_http_server(
 
             from .auth import revoked_sign_in
 
+            read_rows = partial(self._catalog_rows, live_only=True) if req.builtin_family else self._catalog_rows
+
             def compatible(member, candidate):
                 from .model_health import refused_models
 
@@ -4368,9 +4369,7 @@ def create_http_server(
                     member.verify_account(_account_id(bundle, member))
                     if not codex and candidate.model in refused_models(ctx.codex_home):
                         return False
-                    rows = self._catalog_rows(
-                        principal, ctx, bundle, candidate.model, live_only=candidate.builtin_family
-                    )
+                    rows = read_rows(principal, ctx, bundle, candidate.model)
                     aliases = profile_aliases(ctx.codex_home)
                     model, effort, size, _ = resolve_model(
                         aliases, candidate.model, candidate.effort, candidate.context_window
@@ -4395,10 +4394,7 @@ def create_http_server(
                     return False
 
             def member_window(ctx, bundle, model, effort, first=None):
-                rows = [
-                    base_rows(r)
-                    for r in self._catalog_rows(principal, ctx, bundle, model, live_only=req.builtin_family)
-                ]
+                rows = [base_rows(r) for r in read_rows(principal, ctx, bundle, model)]
                 row = ModelCatalog.validate_any(rows, model, effort)
                 window = row and worker_window(row, standard=not first and config.default_context_window == "default")
                 if window and first:
