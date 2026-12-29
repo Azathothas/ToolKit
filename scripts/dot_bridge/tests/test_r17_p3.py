@@ -6,6 +6,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from test_agent_tools import long_waits
 from test_fix_f import adopt, server, tool, wait_ready
 
 from dot_bridge.agent_spec import worker_tool
@@ -468,7 +469,8 @@ def test_a10_corrupt_sibling(tmp_path, dots):
             d.team._path(name).write_text(json.dumps({**original, "name": name, **changes}))
         roster = tool(d, "list")["structuredContent"]
         assert roster["registry_incomplete"] and [r["name"] for r in roster["agents"]] == ["good"]
-        result = tool(d, "wait", names=["good"], timeout=30)["structuredContent"]
+        with long_waits(d):
+            result = tool(d, "wait", names=["good"], timeout=30)["structuredContent"]
         assert result["registry_incomplete"] and result["ready"]
         assert not tool(d, "result", name="good")["isError"]
         assert not tool(d, "send", name="good", message="more")["isError"]
