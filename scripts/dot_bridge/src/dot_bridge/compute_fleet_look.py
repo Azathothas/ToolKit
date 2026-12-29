@@ -392,11 +392,17 @@ def network_text(net):
 
 
 def measure_table(report):
+    from .compute_copy import command_text
+    from .compute_fitness import description
+
     rows, notes = [("NAME", *SPEED_COLUMNS)], [SPEED_NOTE] * any("seconds" in one for one in report["machines"])
     for one in sorted(report["machines"], key=lambda row: row.get("seconds", float("inf"))):
         rows.append((one["name"], *speed_cells(one if "seconds" in one else None, one.get("ratio"))))
         if net := one.get("network"):
             notes.append(f"{one['name']}: {network_text(net)}")
+        if fault := one.get("unfit"):
+            check = command_text(["dot_bridge", "compute", "check", one["name"]])
+            notes.append(f"{one['name']}: {description(fault)}. Run {check}.")
         if "reason" in one:
             notes.append(f"{one['name']}: not measured: {one['reason']}: {one['detail']}")
         elif busy(one):

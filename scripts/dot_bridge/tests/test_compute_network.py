@@ -297,3 +297,23 @@ def test_guest_probe_cache_keeps_only_endpoint_digests(tmp_path):
     assert visit() == []
     assert urls[0] not in cache.read_text()
     assert visit()[0][1] == [["204", 5]]
+
+
+def test_measure_table_explains_the_network_verdict_and_next_command(cloud, monkeypatch):  # noqa: F811
+    names = ["subject", "peer-a", "peer-b"]
+    for name in names:
+        cloud.lease(name)
+    original = look.on_machine
+
+    def execute(manager, row, argv, limit):
+        reply = original(manager, row, argv, limit)
+        speed = json.loads(reply["stdout"])
+        code = "503" if row["compute"]["alias"] == "subject" else "204"
+        speed["probes"] = [[age, [[code, 50]] * 2] for age in (16, 9, 2)]
+        return {**reply, "stdout": json.dumps(speed)}
+
+    monkeypatch.setattr(look, "on_machine", execute)
+    args = cli._build_parser().parse_args(["compute", "measure", *names])
+    table, code = look.measure_command(cloud.manager, args)
+    assert code == 0 and "Unfit since" in table
+    assert "healthy controls" in table and "compute check subject" in table
