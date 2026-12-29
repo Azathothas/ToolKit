@@ -19,7 +19,7 @@ from test_fix29_m4b import typed
 from test_provider_bridge import EXEC_INPUT, completed, fixture, follow_up
 from test_worker_plane import done, notif, tool_req
 
-from dot_bridge import dot_limits, gateway, limit_wait
+from dot_bridge import dot_limits, gateway, limit_wait, replay
 from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
 from dot_bridge.errors import ThreadNotFoundError, UsageLimitExceededError
 
@@ -462,6 +462,28 @@ def test_repeat_of_a_held_request_joins_the_same_turn(h, clock):
         clock.return_value = START + 601
         assert all("DONE" in r.result(15).text for r in replies)
     assert h.service.count("turn", limited=False) == 1
+
+
+@pytest.mark.parametrize("pool_of_two", [False, True], ids=["one-account", "pool"])
+def test_hours_in_the_queue_are_no_refusal_of_the_owner(h, clock, monkeypatch, tmp_path, pool_of_two):
+    """The budget for an owner that does not answer runs only while a request holds its key, never in the queue."""
+    limited, _ = pooled(h, monkeypatch, tmp_path) if pool_of_two else ({}, None)
+    limited.update(dict.fromkeys(limited, True))
+    h.service.limited = True
+    later = Mock(wraps=time)
+    monkeypatch.setattr(replay, "time", later)
+    with clients(h, 2) as pool:
+        replies = [pool.submit(h.post, PATH, CAP["body"], person(1)) for _ in range(2)]
+        held(h, *replies)
+        until(lambda: not [*tmp_path.rglob("*.wait"), *tmp_path.rglob("*.owner*.lock")])
+        later.monotonic.side_effect = lambda: time.monotonic() + 7200
+        later.time.side_effect = lambda: time.time() + 7200
+        limited.update(dict.fromkeys(limited, False))
+        h.service.limited = False
+        h.asb.added.clear()
+        clock.return_value = START + 7201
+        assert [completed(r.result(15))["output_text"] for r in replies] == ["DONE"] * 2
+    assert len([a for a in h.asb.added if not str(a["text"]).startswith("Synthetic probe")]) == 1
 
 
 # --- the time ---
