@@ -1113,7 +1113,7 @@ def test_unacknowledged_unnamed_start_can_be_found_by_request_id(machine, monkey
         return {"exit_code": 255, "stderr": "connection closed", "transport_failure": True}, 0
 
     monkeypatch.setattr(compute_calls, "run", disconnected)
-    reports = [compute_job.tool(None, "dev", "start", argv=["true"])[0] for _ in range(2)]
+    reports = [compute_job.tool(SimpleNamespace(home=machine.home), "dev", "start", argv=["true"])[0] for _ in range(2)]
     jobs = machine("list")["jobs"]
     assert len({r["request_id"] for r in reports}) == 2
     for report in reports:
