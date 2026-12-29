@@ -493,10 +493,14 @@ def command(
                         *prefix(manager),
                         *(details.get("wait") or resume),
                     ]
+                    unspent = item["stage"] == "reserve" and not item["candidates"]
+                    if unspent:  # Nothing to resume. An open receipt would block every other replacement.
+                        item.update(outcome=why, detail=scrub(str(exc)), stage="complete")
+                        plan.save(data)
                     machines.append(
                         dict(
                             machine(item, manager.records()),
-                            state="pending",
+                            state="kept" if unspent else "pending",
                             reason=why,
                             detail=(
                                 f"{item['alias'] or item['winner']}.dbr serves the replacement. The source is kept. "

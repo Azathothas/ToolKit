@@ -207,3 +207,23 @@ def test_preview_after_alias_move_reads_the_saved_step_without_reselecting(tmp_p
     )
     assert all(word in machine["detail"] for word in ("already", "public", "team"))
     assert plan.path.read_bytes() == before
+
+
+def test_a_refusal_before_any_purchase_frees_the_journal(monkeypatch, tmp_path):
+    from dot_bridge import compute_replace as r
+    from dot_bridge.errors import BridgeError
+
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases.json", records=lambda: {}, record=lambda h: None)
+    monkeypatch.setattr(r, "snapshot", lambda m, target, v: [dict(handle="old", alias=target, generation="old")])
+    wait = ["job", "wait", "old", "build"]
+
+    def busy(m, item):
+        raise BridgeError("These jobs still run: build.", code="job_runs", details={"wait": wait})
+
+    monkeypatch.setattr(r, "reserve", busy)
+    report, code = r.command(manager, "first", yes=True)
+    machine = report["machines"][0]
+    assert code == 1 and machine["state"] == "kept" and machine["reason"] == "job_runs"
+    assert machine["next_argv"][-4:] == wait
+    report, code = r.command(manager, "second", yes=True)
+    assert report["machines"][0]["name"] == "second"
