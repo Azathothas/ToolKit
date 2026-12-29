@@ -169,6 +169,17 @@ def survey(scan, until):
                     re.fullmatch("[0-9a-f]{38}([0-9a-f]{24})?", item.name) and item.is_file(follow_symlinks=False)
                     for item in items
                 )
+            elif mode == "search" and not home_of:
+                # The totals already include ordinary files. Only links, directories and repository markers
+                # can lead to additional work in a tree that the package manager can reproduce.
+                with os.scandir(folder) as contents:
+                    names = sorted(
+                        item.name
+                        for item in contents
+                        if item.name in (".git", "HEAD", "objects", "refs")
+                        or item.is_symlink()
+                        or item.is_dir(follow_symlinks=False)
+                    )
             else:
                 names = sorted(os.listdir(folder))
         except OSError as exc:

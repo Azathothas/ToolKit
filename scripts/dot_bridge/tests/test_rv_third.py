@@ -269,3 +269,20 @@ def test_stays_a_large_node_modules(machine, project, end, count):
         for item in range(15):
             os.close(os.open(folder / f"f{item}.js", os.O_CREAT | os.O_WRONLY))
     assert end()[0]
+
+
+def test_searching_a_dependency_tree_does_not_stat_counted_files_again(machine, project, end, tmp_path):
+    leaf = project() / "node_modules/x/index.js"
+    reads = tmp_path / "metadata-reads"
+    machine.instrument.program = f"""
+def count_stat(original):
+    def counted(path, *args, **kwargs):
+        if str(path) == {str(leaf)!r}:
+            with open({str(reads)!r}, "a") as log: log.write("x")
+        return original(path, *args, **kwargs)
+    return counted
+os.stat = count_stat(os.stat)
+os.lstat = count_stat(os.lstat)
+"""
+    assert end()[0]
+    assert reads.read_text() == "x"
