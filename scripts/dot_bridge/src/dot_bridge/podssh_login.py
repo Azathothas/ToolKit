@@ -243,7 +243,8 @@ def execute(mux, argv, capture, fence):
     with ExitStack() as stack:
         with fence:
             if capture is None:
-                child = stack.enter_context(subprocess.Popen(argv, env=environment(), creationflags=HIDDEN))
+                # In the caller's own console, as OpenSSH: a hidden one would swallow all three streams.
+                child = stack.enter_context(subprocess.Popen(argv, env=environment()))
             else:
                 from .compute_calls import _spawn
 

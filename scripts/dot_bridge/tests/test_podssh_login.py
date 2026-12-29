@@ -335,6 +335,19 @@ def test_windows_arguments_and_hidden_child(tmp_path, monkeypatch):
         assert run.call_args.kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
 
 
+def test_foreground_keeps_the_streams_of_the_caller():
+    """Without a console of the caller a Windows child loses stdin, stdout and stderr, and the command looks empty."""
+    code = """if 1:
+        import contextlib, sys
+        from dot_bridge import podssh_login as login
+        class Mux: launched = False
+        echo = "import sys; sys.stderr.write('told'); sys.stdout.write(sys.stdin.read()); sys.exit(7)"
+        sys.exit(login.execute(Mux(), [sys.executable, "-c", echo], None, contextlib.nullcontext()).returncode)
+    """
+    proc = subprocess.run([sys.executable, "-c", code], input=b"data", capture_output=True, timeout=60)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (7, b"data", b"told")
+
+
 def test_json_plan_keeps_override(admitted):
     from test_compute_routes import args_for
 
