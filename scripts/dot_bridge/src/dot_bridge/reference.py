@@ -2892,7 +2892,8 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    On a metered connection, allow for automatic probes even without a manual measurement. At the default
    four-minute interval, each background visit sends up to 60 small HEAD requests over roughly 224 seconds.
-   The default two endpoints receive 30 each. Fresh connections exercise proxy setup. This is up to 21,600 HEAD requests
+   The default two endpoints receive up to 30 each. The low-priority worker skips rounds while the lease uses
+   at least 90% of its CPU capacity. Fresh connections exercise proxy setup. This is up to 21,600 HEAD requests
    per lease per day. At 1 KiB of headers per exchange, headers alone would be about 21 MiB per day on the lease.
    Read the measured HTTP request and response-header bytes in `compute status LEASE --json` under
    `network_day.http_bytes`; `byte_samples` counts requests with byte measurements. TLS and proxy overhead depend

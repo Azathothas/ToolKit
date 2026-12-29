@@ -33,12 +33,13 @@ def cpu_snapshot():
         return time.monotonic(), usage, capacity
     except (OSError, ValueError, KeyError, ZeroDivisionError, AttributeError):
         return None
-def saturated(before):
-    after = cpu_snapshot()
+def saturated_between(before, after):
     if not before or not after or before[2] != after[2]:
         return False
     elapsed = after[0] - before[0]
     return elapsed >= 0.1 and after[1] - before[1] >= 0.9 * elapsed * after[2]
+def saturated(before):
+    return saturated_between(before,cpu_snapshot())
 def probe_one(url, count_bytes=False):
     fmt = "%{http_code} %{http_connect} %{time_total}"
     if count_bytes:
@@ -60,6 +61,7 @@ def probe_rounds(urls, count):
     first = time.monotonic()
     spacing = 224 / (count - 1) if count > 3 else 7
     rows = []
+    previous = None
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(urls)) as pool:
         for index in range(count):
             if not probe_wait(first + index * spacing):
@@ -68,6 +70,10 @@ def probe_rounds(urls, count):
                 break
             stamp = time.monotonic()
             before = cpu_snapshot()
+            skip = count > 3 and saturated_between(previous, before)
+            previous = before
+            if skip:
+                continue
             answers = list(pool.map(probe_one, urls, [True]*len(urls))) if count > 3 else list(pool.map(probe_one, urls))
             rows.append((stamp, answers, True) if saturated(before) else (stamp, answers))
     return rows

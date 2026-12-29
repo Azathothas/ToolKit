@@ -203,3 +203,28 @@ def probe_rounds(urls,count):
         with (tmp_path / ".cache/dot-bridge/network-probe").open() as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
     assert (tmp_path / "starts").read_text().splitlines() == ["100.0", "340.0", "580.0"]
+
+
+def test_background_batch_yields_rounds_to_a_saturated_lease():
+    from types import SimpleNamespace
+
+    guest = {}
+    exec(network.PROBE, guest)
+    clock = [0.0]
+    guest["time"] = SimpleNamespace(monotonic=lambda: clock[0])
+
+    def wait(stamp):
+        clock[0] = stamp
+        return True
+
+    guest["probe_wait"] = wait
+    guest["cpu_snapshot"] = lambda: (clock[0], 4 * clock[0], 4)
+    calls = []
+
+    def probe(url, count_bytes=False):
+        calls.append(url)
+        return ["200", 25]
+
+    guest["probe_one"] = probe
+    guest["probe_rounds"](network.DEFAULT, 30)
+    assert len(calls) == 2
