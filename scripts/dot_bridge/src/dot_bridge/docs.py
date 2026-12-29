@@ -426,10 +426,30 @@ def cli_text(spec, owner=None):
                 "A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions. "
                 "Local refusals before dispatch report `x-dot-bridge-billing: none`."
             )
+        if key == "pool create":
+            out.append(
+                "To move a conversation to another account, send both sides of the history and each tool call and result. "
+                "If the client resends user messages without assistant replies, it stays on the original account. "
+                "Responses clients can continue there with `previous_response_id`."
+            )
+        if key == "compute up":
+            out.append(
+                "After an interrupted setup, repeat the command with `--resume LEASE --setup FILE` "
+                "or use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. "
+                "If the outcome is unknown, inspect the lease before changing the script for a new run."
+            )
+        if key == "compute copy":
+            out.append(
+                "When copying into an existing directory, the bridge keeps files found only at the destination. "
+                "A tree copy reports their count when it finds any. If the count fails, "
+                "check `extra_files_error` in the JSON receipt."
+            )
         if key == "compute save":
             out.append(
                 "On `save_step_timeout` or `save_step_failed`, the report names the step and the time spent. "
-                "Check how many bytes reached this computer. Repeat the command in `next_argv` to reuse them. "
+                "Check how many bytes reached this computer. Repeat your original command to reuse them. "
+                "If you use `next_argv`, restore `--include-outputs` for a save or `--skip-copy` for retirement "
+                "if you supplied that option originally.\n\n"
                 "On `no_active_record`, check the lease name with `dot_bridge compute list --offline`.\n\n"
                 "After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. "
                 "Restore leaves those hooks inactive.\n\n"

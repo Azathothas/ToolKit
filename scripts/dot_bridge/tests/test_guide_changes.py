@@ -158,3 +158,28 @@ def test_managed_pool_requires_both_consent_flags():
 
 def test_job_start_requires_a_command():
     assert "| `ARG ...` | `required`" in command_text("compute job start")
+
+
+def test_compute_skill_explains_uncertain_setup_and_extra_files():
+    spec = SimpleNamespace(cli=doc_spec.commands())
+    guide = docs.cli_text(spec, owner="dot-bridge-compute")
+    setup = guide.split("### compute up\n", 1)[1].split("\n### ", 1)[0]
+    copy = guide.split("### compute copy\n", 1)[1].split("\n### ", 1)[0]
+    assert "request ID" in setup and "inspect the lease" in setup
+    assert "extra_files_error" in copy
+
+
+def test_save_retry_keeps_the_selected_outputs():
+    guide = command_text("compute save")
+    assert "--include-outputs" in guide.split("next_argv", 1)[1]
+    assert "--skip-copy" in guide.split("next_argv", 1)[1]
+
+
+def test_pool_creation_guide_explains_account_bound_replies():
+    guide = command_text("pool create")
+    assert "assistant replies" in guide and "previous_response_id" in guide
+
+
+def test_gateway_guide_distinguishes_recent_requests_from_log_review():
+    guide = reference.GATEWAY_RUN
+    assert "256 KiB" in guide and "2 MiB" in guide and "10" in guide.split("256 KiB")[1][:120]

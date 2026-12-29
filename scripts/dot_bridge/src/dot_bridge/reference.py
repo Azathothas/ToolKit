@@ -1650,6 +1650,9 @@ The default access log rotates at 32 MiB and keeps one previous file. Log review
 Choose a different filename with `serve --log-file` to manage rotation yourself.
 On POSIX the bridge creates access logs with mode 0600. Check permissions on existing logs separately.
 
+Managed `gateway status` searches the last 256 KiB across both files. It shows up to 10 requests for the current pool revision.
+Live acceptance checks search the last 2 MiB for the requested model and effort.
+
 If a listener exits during a stream, a listener using the same log can record `stream_lost` with reason `listener_exited`.
 Check the prior turn result before submitting again.
 
@@ -2954,8 +2957,11 @@ dot_bridge compute up dev --setup ./setup-tools.sh
 ```
 
 When the lease is ready, the bridge runs the script as the job `setup`. It uses the `#!` interpreter of the script, or `sh`.
-It shows the output and waits for the exit code. On failure, the command exits with 1 and keeps the lease.
-Repeat `dot_bridge compute up --resume LEASE --setup FILE` or `dot_bridge compute up --continue LIST` to recover the same run, or start a fresh one after a confirmed failure.
+It shows the output and waits for the exit code. If the script fails on a single lease, the command exits with 1 and keeps the lease.
+
+When you recover a run, the bridge can report its saved exit code even after the machine removes the output.
+Use `dot_bridge compute up --resume LEASE --setup FILE` for one lease or `dot_bridge compute up --continue LIST` for a fleet.
+After a confirmed failure, the next attempt can start a fresh run.
 
 If the PC stopped before the script started, the same command starts it now. The machine starts each request only once.
 If the result is unknown, the report says what happened and names one command that goes on.
