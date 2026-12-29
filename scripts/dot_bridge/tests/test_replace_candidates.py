@@ -113,3 +113,21 @@ def test_a_spare_taken_by_name_is_reported_and_kept(monkeypatch):
     monkeypatch.setattr(c.compute_fleet, "end_one", lambda *a: pytest.fail("attempted retirement"))
     c.spares(m, item, lambda: None)
     assert item["candidates"]["unused"].get("kept") and not item["candidates"]["unused"].get("ended")
+
+
+def test_unconfirmed_create_enters_guarded_cleanup_without_another_start(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as c
+
+    row = dict(
+        state="starting",
+        create_intent=True,
+        compute={"request": {"start_thread": False}, "alias": "spare", "replacement_id": "op", "fleet": "op"},
+    )
+    item = dict(handle="old", id="op", candidates={"spare": {"handle": "candidate"}}, names=["spare"], deadline=10**10)
+    m = SimpleNamespace(
+        records=lambda: {"candidate": row}, record=lambda h: row if h == "candidate" else dict(compute={})
+    )
+    monkeypatch.setattr(c.compute_admission, "launch", lambda *a: pytest.fail("another create"))
+    c.admit(m, item, lambda: None)
+    assert item["outcome"] == "candidate_unconfirmed"

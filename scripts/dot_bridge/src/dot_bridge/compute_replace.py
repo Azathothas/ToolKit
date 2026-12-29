@@ -18,6 +18,7 @@ from .result_files import check_relative
 
 OUTCOMES = {
     "no_free_configuration": "Fewer than four configurations are free. The source stays in place.",
+    "candidate_unconfirmed": "A candidate start or release could not be confirmed. The source kept its name. Inspect the reported leases with dot_bridge compute list.",
     "no_capacity": "The service has no capacity for the batch. The source stays in place.",
     "replacement_access_in_use": "Existing external access cannot be transferred atomically. The source kept its names and no candidate was leased.",
     "no_better_machine": "No clean candidate measured clearly better. The source stays in place.",
@@ -136,7 +137,7 @@ def machine(item, rows):
         record = {"name": compute_session.alias_of(member) or reserved, "reserved_name": reserved}
         if handle:
             record["handle"] = handle
-        record.update({k: slot[k] for k in ("ended", "kept") if k in slot})
+        record.update({k: slot[k] for k in ("ended", "kept", "unconfirmed") if k in slot})
         candidates.append(record)
     return dict(
         name=item["alias"] or item["handle"],
@@ -241,7 +242,15 @@ def display(report):
         for c in m["candidates"]:
             lines.append(
                 f"  {c['name']}  {c.get('handle', 'not allocated')}"
-                + ("  ended" if c.get("ended") else "  kept" if c.get("kept") else "")
+                + (
+                    "  ended"
+                    if c.get("ended")
+                    else "  kept"
+                    if c.get("kept")
+                    else "  unconfirmed"
+                    if c.get("unconfirmed")
+                    else ""
+                )
             )
         if m.get("next_argv"):
             from .compute_copy import command_text

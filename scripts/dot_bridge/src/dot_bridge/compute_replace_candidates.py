@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from . import compute_admission, compute_fitness, compute_fleet, compute_fleet_look as look
 from .compute_network import targets
-from .compute_draft import service_time
+from .compute_draft import create_unconfirmed, service_time
 from .compute_job import disk_mark
 from .compute_session import alias_of
 from .errors import BridgeError
@@ -104,11 +104,20 @@ def admit(manager, item, save):
     for name in item["names"]:
         slot = item["candidates"].setdefault(name, {})
         handle = owned(manager.records(), name, item["id"])
+        if slot.get("handle") and not handle and manager.record(slot["handle"]) is None:
+            slot["unconfirmed"] = True
+            item["outcome"] = "candidate_unconfirmed"
+            return
         if slot.get("handle") and slot["handle"] != handle:
             raise BridgeError(
                 f"The recorded candidate {name} changed. Inspect it with dot_bridge compute list.", code="conflict"
             )
-        if handle and manager.record(handle).get("state") == "starting":
+        row = manager.record(handle) if handle else None
+        if row and (create_unconfirmed(row) or row.get("state") == "cleanup_pending"):
+            slot["handle"] = handle
+            item["outcome"] = "candidate_unconfirmed"
+            return
+        if row and row.get("state") == "starting":
             slot["handle"] = handle
             save()
             resume_start(manager, handle, name, item["id"])
@@ -211,7 +220,7 @@ def measure(manager, item):
 def spares(manager, item, save):
     for name, slot in item["candidates"].items():
         handle = slot.get("handle")
-        if not handle or name == item.get("winner") or slot.get("ended") or slot.get("kept"):
+        if not handle or name == item.get("winner") or slot.get("ended") or slot.get("kept") or slot.get("unconfirmed"):
             continue
 
         def taken():
