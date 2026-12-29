@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -17,6 +18,9 @@ from .compute_draft import local, require, state
 from .errors import BridgeError
 from .podssh_package import HIDDEN, install
 from .registry import process as bridge_env
+
+
+SIGNALLED = 255
 
 
 class Unavailable(OSError):
@@ -61,12 +65,17 @@ def plan(manager, args, out):
 
 
 def outcome(path, code):
+    """remote, unsent, unknown, or the name of the signal that surely ended the command, for example KILL."""
     try:
         result = json.loads(path.read_bytes())
         if result.get("sent") is False and not result.get("lost") and result.get("exit_code") is None:
             return "unsent"
         if result.get("sent") is True and not result.get("lost") and result.get("exit_code") == code:
             return "remote"
+        signal = result.get("signal")
+        if result.get("sent") is True and result.get("lost") is False and result.get("exit_code") is None:
+            if isinstance(signal, str) and re.fullmatch(r"[A-Z][A-Z0-9]{0,15}", signal):
+                return signal
     except (ValueError, AttributeError, OSError):
         pass
     return "unknown"
@@ -344,6 +353,15 @@ def run(manager, worker, row, route, args, *, container=False):
                 status = outcome(result, proc.returncode)
                 if status == "remote":
                     proc.remote_exit = True
+                    return proc
+                if status.isupper():
+                    # OpenSSH ends with 255 here and says nothing (-1 on Windows).
+                    proc.remote_exit, proc.returncode = True, SIGNALLED
+                    note = f"The signal {status} ended the command on the machine."
+                    if capture is None:
+                        print(note, file=sys.stderr)
+                    else:
+                        capture.ssh_note = note
                     return proc
                 if status == "unsent":
                     mux.launched = False

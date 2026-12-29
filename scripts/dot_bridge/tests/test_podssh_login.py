@@ -238,6 +238,44 @@ def test_dispatch_once(admitted, monkeypatch, case, capsys):
     assert calls == ["add", "start", "exec", "stop"]
 
 
+@pytest.mark.parametrize(
+    "signal, certain", [("KILL", True), ("TERM", True), (None, False), ("odd\x1b[2J", False), (9, False)]
+)
+@pytest.mark.parametrize("captured", [False, True])
+def test_signal_is_no_uncertain_result(admitted, monkeypatch, capsys, signal, certain, captured):
+    """The client knows that the command ran and what ended it. That is an exit code, not a "may have run"."""
+    import json
+    from contextlib import contextmanager
+
+    from test_compute_routes import args_for
+
+    from dot_bridge.compute_calls import Capture
+
+    manager, worker, row = admitted
+    args = args_for()
+    args.ssh_backend = "podssh"
+    if captured:
+        args.capture = Capture(20)
+    mux = login.Mux(sys.executable, manager.home)
+    mux.machine = "test"
+
+    def stand_in(name, path, command):
+        path.write_text(json.dumps(dict(sent=True, lost=False, exit_code=None, signal=signal)))
+        return [sys.executable, "-c", "import sys;sys.exit(137)"]
+
+    mux.exec = stand_in
+    monkeypatch.setattr(login, "install", lambda home: home / "test")
+    monkeypatch.setattr(login, "connection", contextmanager(lambda *a: iter([mux])))
+    if not certain:
+        with pytest.raises(login.BridgeError, match="may have run"):
+            login.run(manager, worker, row, "auto", args)
+        return
+    proc = login.run(manager, worker, row, "auto", args)
+    assert proc.returncode == 255 and proc.remote_exit
+    said = args.capture.ssh_note if captured else capsys.readouterr().err
+    assert said.strip() == f"The signal {signal} ended the command on the machine."
+
+
 def test_scanner_fallback_and_terminal(admitted, monkeypatch, capsys):
     from test_compute_routes import args_for
 
