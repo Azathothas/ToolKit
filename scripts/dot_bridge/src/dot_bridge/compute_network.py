@@ -14,7 +14,26 @@ SLOW_MS = 4000
 # The guest uses its normal egress route, including a transparent proxy. Disable curl startup files,
 # URL globbing, redirects and response bodies. A refused CONNECT has its own HTTP code.
 PROBE = r"""
-import concurrent.futures, json, subprocess, sys, time
+import concurrent.futures, json, os, subprocess, sys, time
+def cpu_snapshot():
+    # Compare cgroup CPU usage with this lease's effective capacity, including fractional quotas.
+    try:
+        with open("/sys/fs/cgroup/cpu.max") as f:
+            quota, period = f.read().split()
+        capacity = len(os.sched_getaffinity(0))
+        if quota != "max":
+            capacity = min(capacity, int(quota) / int(period))
+        with open("/sys/fs/cgroup/cpu.stat") as f:
+            usage = int(dict(line.split() for line in f)["usage_usec"]) / 1000000
+        return time.monotonic(), usage, capacity
+    except (OSError, ValueError, KeyError, ZeroDivisionError, AttributeError):
+        return None
+def saturated(before):
+    after = cpu_snapshot()
+    if not before or not after or before[2] != after[2]:
+        return False
+    elapsed = after[0] - before[0]
+    return elapsed >= 0.1 and after[1] - before[1] >= 0.9 * elapsed * after[2]
 def probe_one(url):
     try:
         done = subprocess.run(
@@ -33,11 +52,13 @@ def probe_rounds(urls, count):
         for index in range(count):
             time.sleep(max(0, first + index * 7 - time.monotonic()))
             stamp = time.monotonic()
-            rows.append((stamp, list(pool.map(probe_one, urls))))
+            before = cpu_snapshot()
+            answers = list(pool.map(probe_one, urls))
+            rows.append((stamp, answers, True) if saturated(before) else (stamp, answers))
     return rows
 def probe_ages(rows):
     now = time.monotonic()
-    return [[round(now - stamp, 2), results] for stamp, results in rows]
+    return [[round(now - stamp, 2), *data] for stamp, *data in rows]
 """
 
 
@@ -78,7 +99,9 @@ def observations(rows, urls, now, *, max_age=300, timing_error_s=0):
     if not isinstance(rows, list) or len(rows) > 3:
         raise ValueError("invalid probe rounds")
     result = []
-    for age, answers in rows:
+    for age, answers, *flags in rows:
+        if flags and (len(flags) != 1 or flags[0] is not True):
+            raise ValueError("invalid probe load indicator")
         if not 0 <= age <= max_age or len(answers) != len(urls):
             raise ValueError("invalid probe round")
         samples = {}
@@ -93,6 +116,8 @@ def observations(rows, urls, now, *, max_age=300, timing_error_s=0):
                 samples[target_id(url)] = [code, ms]
         if samples:
             row = {"at": now - age, "targets": samples}
+            if flags:
+                row["busy"] = True
             if timing_error_s:
                 row["timing_error_s"] = timing_error_s
             result.append(row)

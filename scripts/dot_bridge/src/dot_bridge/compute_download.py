@@ -69,12 +69,15 @@ REMOTE = (
     + r"""
 def fetch_download(url):
     stamp = time.monotonic()
+    before = cpu_snapshot()
     try:
         reply = subprocess.run([sys.executable, "-IB", "-c", DOWNLOAD_PROGRAM, url, str(DOWNLOAD_SIZE)],
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
         result = json.loads(reply.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         result = dict(code="transport", bytes=0, seconds=0, state="unavailable")
+    if saturated(before):
+        result["busy"] = True
     return stamp, result
 """
 )
@@ -115,6 +118,7 @@ def observation(raw, url, now, *, timing_error_s=0):
         rate = round(count / seconds / 1_000_000, 4)
     return dict(
         at=now - age,
+        **({"busy": True} if result.get("busy") is True else {}),
         **({"timing_error_s": timing_error_s} if timing_error_s else {}),
         target=compute_network.target_id(url),
         bytes=count,
