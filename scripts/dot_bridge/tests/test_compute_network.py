@@ -261,3 +261,39 @@ def test_fleet_leaves_out_the_fast_candidate_with_repeated_proxy_failures(cloud,
     assert skipped["unfit"]["causes"]["network"]["failed"] == 6
     assert "6 failed" in skipped["detail"] and "batch-1" in compute_fleet.table(report)
     assert cloud.checked == ["batch-2"] and sorted(cloud.ended) == ["batch-1", "batch-3"]
+
+
+def test_guest_probe_cache_keeps_only_endpoint_digests(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    import pytest
+    from dot_bridge import compute_network as network
+
+    if sys.platform != "linux":
+        pytest.skip("lease-side cache")
+    import fcntl
+
+    urls = ["https://example.invalid/private-object-marker"]
+    source = (
+        network.PROBE
+        + '\ndef probe_rounds(urls, count): return [(time.monotonic(), [["204", 5]])]\n'
+        + network.TIMER_PROBE
+        + "\nprint(json.dumps(previous_probes))"
+    )
+    cache = tmp_path / ".cache/dot-bridge/network-probe"
+
+    def visit():
+        answer = subprocess.check_output(
+            [sys.executable, "-IB", "-c", source, json.dumps(urls)],
+            env={**os.environ, "HOME": str(tmp_path)},
+            timeout=3,
+        )
+        with cache.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return json.loads(answer)
+
+    assert visit() == []
+    assert urls[0] not in cache.read_text()
+    assert visit()[0][1] == [["204", 5]]

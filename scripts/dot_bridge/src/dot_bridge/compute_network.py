@@ -114,7 +114,7 @@ def summary(rounds):
 
 # The next visit collects the answer. The timer never waits for slow HTTPS or opens another control connection.
 TIMER_PROBE = r"""
-import fcntl, os, stat
+import fcntl, hashlib, os, stat
 from pathlib import Path
 def timer_probe(urls):
     global previous_download
@@ -127,12 +127,13 @@ def timer_probe(urls):
             return []
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        digests = [hashlib.sha256(url.encode()).hexdigest() for url in urls]
         prior = []
         if len(sys.argv) > 2:
             previous_download = collect_download(cache / "network-download", boot, sys.argv[2])
         try:
             saved_boot, saved_urls, samples = json.loads(os.read(fd, 4096))
-            if saved_boot == boot and saved_urls == urls:
+            if saved_boot == boot and saved_urls in (digests, urls):
                 prior = [row for row in probe_ages(samples) if 0 <= row[0] < 86400]
         except (ValueError, TypeError):
             pass
@@ -150,7 +151,7 @@ def timer_probe(urls):
                     if len(sys.argv) > 3 and sys.argv[3] == "1":
                         downloads.submit(save_download, cache / "network-download", boot, sys.argv[2])
                     samples = probe_rounds(urls, 2)
-                    os.write(3, json.dumps([boot, urls, samples]).encode())
+                    os.write(3, json.dumps([boot, digests, samples]).encode())
             finally:
                 os._exit(0)
         return prior
