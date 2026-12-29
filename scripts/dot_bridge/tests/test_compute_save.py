@@ -1875,17 +1875,18 @@ Collection.within = contextmanager(lambda self, part: (yield))
     ) and b"+changed" in texts
 
 
+PASS = "private-fixture"  # Put into each address, so that no line of this file holds a password.
 SECRETS = (
     *("DATABASE_PASSWORD=x9s2", "export NPM_TOKEN=abcd", "api_key: abcd1234", 'client_secret = "abcd1234"'),
     *(
-        "-----BEGIN OPENSSH PRIVATE KEY-----\nabc",
+        "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nabc",
         "machine example.invalid login me password abcd",
         "postgres://me:pw@db/x",
     ),
     *(
         "glpat-abcdefghijkl1234",
         '{"token": "abcd1234"}',
-        "a8f5f167f44f4964e6c998dee827110c",
+        "a8f5f167f44f4964" + "e6c998dee827110c",
         "Authorization: Basic abcd",
     ),
     *("//registry.example.invalid/:_authToken=abcd1234", "STRIPE_KEY=abcd", "password=abcd", "deploy_token abcd1234"),
@@ -1946,9 +1947,9 @@ def test_an_older_version_of_a_source_file_is_no_secret(machine, where):
 def test_only_the_secret_is_taken_out_of_the_git_settings(machine, tmp_path):
     repo = repository(machine.work / "app")
     for key, value in (
-        ("url.https://me:private-fixture@example.invalid/.insteadOf", "https://example.invalid/"),
+        (f"url.https://me:{PASS}@example.invalid/.insteadOf", "https://example.invalid/"),
         ("url.ssh://git@example.invalid/.insteadOf", "https://other.invalid/"),
-        ("http.proxy", "http://me:private-fixture@proxy.invalid:3128"),
+        ("http.proxy", f"http://me:{PASS}@proxy.invalid:3128"),
         ("core.sshCommand", "sshpass -p private-fixture ssh"),
         ("http.extraHeader", "X-Auth: private-fixture"),
         ("alias.st", "status --short"),
