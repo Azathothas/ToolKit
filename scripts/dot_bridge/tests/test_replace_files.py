@@ -51,3 +51,19 @@ def test_cleanup_only_removes_the_verified_staging_file(tmp_path):
     with pytest.raises(ValueError, match="staging"):
         files.release_archive(archive)
     assert archive.read_bytes() == b"user edit"
+
+
+def test_repository_verification_uses_an_isolated_environment(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import replace_files as files
+
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("REPLACE_TEST_SETTING", "unexpected")
+
+    def run(argv, **kwargs):
+        inherited = "REPLACE_TEST_SETTING" in kwargs["env"]
+        assert not inherited
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(files.subprocess, "run", run)
+    files.git_receipt(tmp_path)

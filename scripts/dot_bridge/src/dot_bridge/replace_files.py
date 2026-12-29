@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -124,7 +125,7 @@ def release_archive(path):
 
 def git_receipt(root):
     """Check every repository against its own object database. Only reference digests leave the lease."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = {"PATH": os.defpath, "LC_ALL": "C"}
     env.update(
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL=os.devnull,
@@ -164,7 +165,7 @@ def git_receipt(root):
         ):
             raise ValueError("A repository depends on another worktree or object database.")
         git = [
-            "git",
+            shutil.which("git") or "git",
             "--no-replace-objects",
             "--git-dir=" + str(db),
             "-c",
