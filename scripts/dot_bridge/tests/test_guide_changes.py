@@ -191,3 +191,12 @@ def test_setup_guide_distinguishes_missing_receipts_from_missing_results():
     for fact in ("setup_request_missing", "/workspace/.dot-bridge-lease", "/etc/machine-id", "setup_disk_changed"):
         assert fact in guide
     assert "receipt" in guide.split("setup_result_missing", 1)[1][:160]
+
+
+def test_docker_storage_decision_points_to_the_guest_commands():
+    from pathlib import Path
+
+    guide = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf8")
+    row = next(line for line in guide.splitlines() if line.startswith("| Inspect Docker or choose its storage"))
+    assert "env docker start" in row and "env docker configure" in row
+    assert "no managed overlay switch" not in row
