@@ -132,7 +132,14 @@ class LimitWaits:
                 wait.order = next(self._order)
             wait.go.clear()
             self._waiting.append(wait)
-            self._waiting.sort(key=lambda w: (w.rank, w.order))
+            # The database reserves places by arrival time. Rotate unsuccessful share checks so
+            # one full client cannot spend every scheduler tick while another has a free place.
+            self._waiting.sort(
+                key=lambda w: (
+                    max(w.rank, w.released) if w.reason in ("client_full", "account_full", "codex_full") else w.rank,
+                    w.order,
+                )
+            )
             if self._thread is None and not self._closed:
                 self._thread = threading.Thread(target=self._run, name="dot-bridge-limit-wait", daemon=True)
                 self._thread.start()

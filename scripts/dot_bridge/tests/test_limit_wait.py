@@ -1168,3 +1168,31 @@ def test_share_status_advances_to_the_next_poll_after_the_first_check(tmp_path, 
     manager._run()
     [(seconds, status)] = snapshots
     assert datetime.fromisoformat(status["next_try"]).timestamp() == START + 5 + clock_adjustment + seconds
+
+
+def test_full_client_cannot_monopolize_share_rechecks(monkeypatch):
+    from dot_bridge import http_server
+
+    now = 100.0
+    monkeypatch.setattr(limit_wait, "time", SimpleNamespace(monotonic=lambda: now))
+    waits = limit_wait.LimitWaits(600, None)
+    waits._thread = object()  # Drive one real scheduler step per simulated second.
+    busy = []
+    for _ in range(12):
+        waiter = limit_wait.Wait((), 600)
+        waiter.reason = "client_full"
+        busy.append(waiter)
+        waits.join(waiter)
+        now += 0.01
+    available = limit_wait.Wait((), 600)
+    available.reason = "client_full"
+    waits.join(available)
+    for _ in range(60):
+        assert waits._step({})
+        if available.go.is_set():
+            return
+        released = next(w for w in busy if w.go.is_set())
+        released.not_before = now + http_server.SHARE_WAIT_S
+        waits.join(released)
+        now += limit_wait.SPACING_S
+    pytest.fail("One client's full share used every recheck after the other client's share opened")
