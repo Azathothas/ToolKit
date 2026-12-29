@@ -6,9 +6,19 @@ from types import SimpleNamespace
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Runs on a Linux lease")
+
+def test_an_installed_program_never_hides_a_note():
+    """Seen live: 4,500 files of a Python installation came first in the alphabet, and ~/notes.txt was cut off."""
+    from pathlib import PurePosixPath
+    from dot_bridge import replace_left as files
+
+    home = PurePosixPath("/home/agent")
+    paths = [home / f".local/share/uv/f{n}" for n in range(3000)]
+    paths += [home / "notes.txt", PurePosixPath("/etc/app.conf")]
+    assert set(map(str, files.ranked(paths, home)[:2])) == {"/etc/app.conf", "/home/agent/notes.txt"}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Runs on a Linux lease")
 def test_content_decides_and_the_archive_has_every_named_file(tmp_path, monkeypatch):
     import pwd
     from dot_bridge import replace_left as files

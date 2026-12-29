@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: 0BSD
 """Run on a Linux lease. What changed outside /workspace since the lease began, by content."""
 
+import collections
 import hashlib
 import json
 import os
+import shutil
 import stat
 import sys
 import tarfile
@@ -56,9 +58,13 @@ def changed(roots, since, until):
     """`roots`: {folder: (relative names left out, the smallest size that counts)}."""
     found, complete = [], True
 
+    alone = os.getuid() != 0 and shutil.which("sudo") is None
+
     def missed(error):
         nonlocal complete
-        complete = complete and isinstance(error, FileNotFoundError)
+        # Without sudo this user cannot have written into a folder that it cannot even read.
+        fine = isinstance(error, FileNotFoundError) or alone and isinstance(error, PermissionError)
+        complete = complete and fine
 
     for root, (omit, least) in roots.items():
         for folder, inner, names in os.walk(root, onerror=missed):
@@ -81,6 +87,14 @@ def changed(roots, since, until):
     return found, complete
 
 
+def ranked(paths, home):
+    """Folders with few changes first. An installed program has thousands, and must not hide one note of the user."""
+    depth = len(home.parts) + 1
+    tops = {path: path.parts[: depth if path.is_relative_to(home) else 3] for path in paths}
+    sizes = collections.Counter(tops.values())
+    return sorted(paths, key=lambda path: (sizes[tops[path]] > 3, sizes[tops[path]], str(path)))
+
+
 def main(verb, *args):
     import pwd  # The PC reads this file too, and Windows has no such module.
 
@@ -90,7 +104,7 @@ def main(verb, *args):
         roots = {home: (HOME, 0), Path("/etc"): (ETC, 0), Path("/tmp"): ((), 20 * 10**6)}
         roots.update({Path(name): ((), 0) for name in OTHERS})
         paths, complete = changed(roots, began(home, args[0]), time.monotonic() + 25)
-        chosen = sorted(paths)[:MOST]
+        chosen = ranked(paths, home)[:MOST]
         return dict(
             files={str(p): digest(p) for p in chosen}, more=len(paths) - len(chosen), complete=complete, home=str(home)
         )

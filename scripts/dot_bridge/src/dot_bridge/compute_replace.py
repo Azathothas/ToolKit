@@ -377,7 +377,7 @@ def preview(manager, sources, *, confirmation=False):
             lines.append(WARNING)
         lines += blocked
         found = None
-        if stage in (None, "reserve") and row.get("state") == "running":
+        if stage != "complete" and not (stage and stage_after_handover(item)) and row.get("state") == "running":
             from . import compute_replace_left as left
 
             try:
