@@ -85,3 +85,42 @@ with activity(Environments(Path(sys.argv[1]), None, None), sys.argv[2], "SSH"):
     compute_lifecycle.request_retirement(lease.m, HANDLE, False)
     assert lease.m.record(HANDLE)["state"] == "cleanup_pending"
     assert not list(lease.m.path.parent.glob("*.writer-SSH-*.lock"))
+
+
+def test_retry_after_discard_intent_checks_for_new_ssh_work(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_checkpoint, compute_lifecycle
+
+    manager = lease.m
+    original = manager.service.execute.side_effect
+    busy = False
+
+    def execute(env, argv, **options):
+        if "Report commands in SSH" in " ".join(argv):
+            return {"exit_code": 0, "stdout": '["vim"]' if busy else "[]"}
+        return original(env, argv, **options)
+
+    manager.service.execute.side_effect = execute
+    monkeypatch.setattr(compute_checkpoint, "verified_final_copy", lambda *a: True)
+    manager._wait = lambda *a, **kw: {"phase": "deleted"}
+    with compute_writers.activity(manager, HANDLE, "SSH"):
+        compute_lifecycle.request_retirement(manager, HANDLE, False)
+        row = manager.record(HANDLE)
+        row["compute"]["final_copy"] = True
+        manager._store(HANDLE, row)
+        call = lease.service._call.side_effect
+
+        def interrupt(name, request):
+            if name == "DISCARD_ONBOARDING":
+                raise TimeoutError
+            return call(name, request)
+
+        lease.service._call.side_effect = interrupt
+        with pytest.raises(TimeoutError):
+            manager._stop(HANDLE, row)
+        assert "discard_revision" in manager.record(HANDLE)
+        lease.service._call.side_effect = call
+        busy = True
+        with pytest.raises(BridgeError, match="vim"):
+            manager._stop(HANDLE, manager.record(HANDLE))
+        stored = manager.record(HANDLE)
+        assert not stored.get("discard_ack") and not stored["compute"]["final_copy"]

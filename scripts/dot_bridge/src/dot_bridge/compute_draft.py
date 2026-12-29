@@ -854,7 +854,7 @@ def stop(manager, worker, row):
             from .cloud_worker_env import ConfigService
 
             confirm(manager, worker, row)
-            if status["phase"] == "running" and "discard_revision" not in row:
+            if status["phase"] == "running":
                 compute_writers.check_final_copy(manager, worker, row)
             if guarded:
                 from .compute_save import check_before_discard
