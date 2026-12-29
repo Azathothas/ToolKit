@@ -78,3 +78,26 @@ def test_settings_denied_names_destination(tmp_path, monkeypatch):
     with pytest.raises(ValidationError, match=r"config.toml.*write access"):
         fileio.SettingsFile(path).write(b"# changed", b"# original")
     assert path.read_bytes() == b"# original"
+
+
+def test_mode_change_before_rename(tmp_path, monkeypatch):
+    import os
+    from dot_bridge import fileio
+
+    if os.name == "nt":
+        pytest.skip("POSIX permissions")
+    path = tmp_path / "config.toml"
+    path.write_bytes(b"# original")
+    path.chmod(0o640)
+    replace = fileio.atomic_replace
+
+    def restrict(*args, **kwargs):
+        path.chmod(0o600)
+        return replace(*args, **kwargs)
+
+    monkeypatch.setattr(fileio, "atomic_replace", restrict)
+    with pytest.raises(ValidationError, match="changed"):
+        fileio.SettingsFile(path).write(b"# changed", b"# original")
+    assert path.read_bytes() == b"# original"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not list(tmp_path.glob("*.tmp"))

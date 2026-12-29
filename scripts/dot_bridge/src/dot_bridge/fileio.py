@@ -536,7 +536,9 @@ class SettingsFile:
             ) from exc
         raise ValidationError(f"Settings link {self.path} needs a regular file owned by you. Check its target.")
 
-    def check(self, original):
+    def check(self, original, *, mode=None):
+        import stat
+
         from .errors import ValidationError
 
         if self.target != self.resolve():
@@ -545,7 +547,7 @@ class SettingsFile:
             current = read_shared_bytes(self.target)
         except FileNotFoundError:
             current = None
-        if current != original:
+        if current != original or (mode is not None and stat.S_IMODE(self.target.stat().st_mode) != mode):
             raise ValidationError(f"Configuration changed during repair. Review {self.path} and retry.")
 
     def write(self, data: bytes, original: bytes | None):
@@ -554,7 +556,7 @@ class SettingsFile:
         self.check(original)
         mode = stat.S_IMODE(self.target.stat().st_mode) if original is not None else None
         try:
-            atomic_write_bytes(self.target, data, mode=mode, before_replace=lambda: self.check(original))
+            atomic_write_bytes(self.target, data, mode=mode, before_replace=lambda: self.check(original, mode=mode))
         except PermissionError as exc:
             if in_use(exc):
                 raise
