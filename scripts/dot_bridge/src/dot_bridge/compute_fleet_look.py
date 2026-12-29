@@ -621,7 +621,7 @@ def check(manager, lease, tools, *, urls=None):
         if reply["exit_code"] == 0:
             return {
                 **out,
-                "faults": [f"The guest returned unusable check data. Run dot_bridge compute check {worker}."],
+                "faults": [f"The check did not finish with usable guest data. Run dot_bridge compute check {worker}."],
             }
         why = "python3 is missing" if reply["exit_code"] == 127 else f"exit {reply['exit_code']}"
         return {**out, "faults": [f"the check itself did not finish: {why}"]}
