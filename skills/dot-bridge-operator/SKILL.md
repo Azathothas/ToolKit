@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=688821a10411b425baf4838ac4fb070bac25aa5a6cd691887402fbcc77eaa485 -->
+<!-- bridge-sha256: PinnedSha256=e19a24a94290842e926c0c9f6e39d3e798311afb8153be7d9ea821589e635945 -->
 
 # dot-bridge-operator
 
@@ -156,7 +156,7 @@ If the CLI rejects the directory, try a trusted repository. Use `--skip-git-repo
 For Claude Code on Dot credits, preview `dot_bridge claude --dry-run`. Start with `dot_bridge claude`.
 For a manual SDK client, set ANTHROPIC_BASE_URL to the origin. Supply ANTHROPIC_API_KEY privately.
 
-Use `--claude-aliases recommended` on `serve` for family aliases. Check `alias_patterns` in `/v1/models`.
+Messages accepts family aliases by default. Use `--claude-aliases recommended` on `serve` to select the preset for Messages, Responses and Chat Completions. Check `alias_patterns` in `/v1/models`.
 Send `Idempotency-Key` from the first call. Without a retry identity, identical requests can run twice.
 
 During a quiet continuation after a tool call, the gateway keeps the started turn attached.
@@ -1295,6 +1295,7 @@ dot_bridge usage
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--managed` | `optional` | `Show locally recorded standalone managed lease time by UTC day. Filter with --since and --until.` |
 | `--by {model,day,hour,month,session,effort,status,source,route,payer,window,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
 | `--view {overview,activity,health}` | `at most one in group 1` | `Select a report (default: overview).` |
 | `--then-by {window,payer,model,profile,account}` | `optional, repeatable` | `Add a grouping level to one of these keys (repeatable).` |
@@ -1399,7 +1400,7 @@ dot_bridge stats
 
 ### models
 
-`List the models advertised in the ASB API and model catalog, with their context windows.`
+`List the models advertised in the ASB API and model catalog, their context windows and Messages family aliases.`
 
 ```sh
 dot_bridge models --workers
@@ -2884,6 +2885,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/backup-index.json` | `Setup and client` | `install_mcp` | `Ownership of config and catalog backups` |
 | `D/bindings/links/{sha256}.json` | `Workers and cloud` | `provider_bridge` | `Private response and paused tool lookup` |
 | `D/bindings/{hash3}.lock` | `Workers and cloud` | `provider_bridge` | `Conversation mapping writes and cleaning` |
+| `D/bindings/{hash3}.publish.lock` | `Workers and cloud` | `provider_bridge` | `Conversation mapping publication and final removal` |
 | `D/bindings/{hash40}.json` | `Workers and cloud` | `provider_bridge` | `Conversation mapping` |
 | `D/catalog.json or config model_catalog_json path` | `Setup and client` | `catalog install_mcp` | `Picker catalog` |
 | `D/circuit-*.json` | `Setup and client` | `upstream` | `Open circuit expiry` |
@@ -2926,7 +2928,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
-| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
+| `D/env/managed-usage/{digest}.json` | `Sessions and reporting` | `managed_usage` | `Completed standalone managed lease intervals, keyed by a digest.` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 keep unfit notices readable alongside older versions. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
 | `D/fleet/{name}/state.json` | `Fleet` | `fleet` | `Private session, activity and watchdog state` |
@@ -3286,6 +3289,8 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `job_refused` | `compute` | `The machine refused the request without a specific code. Check the recorded jobs with dot_bridge compute job list LEASE.` |
 | `job_runs` | `compute` | `Stop the job that runs, or start the new one under another name.` |
 | `lease_busy` | `compute` | `Check the reported holder or timer and retry when idle.` |
+| `lease_closing` | `compute` | `Check the lease with dot_bridge compute status HANDLE.` |
+| `lease_writer_active` | `compute` | `Retry retirement after the local operation finishes.` |
 | `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
 | `local_io` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
 | `lookup_failed` | `capability_cache` | `Inspect the redacted cause and operation status before retrying.` |

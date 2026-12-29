@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=8eef4f94e76cd52c2d635bc1caa1ed2635a4d7b016fc4ce9bdb89728b49f87da -->
+<!-- bridge-sha256: PinnedSha256=2c6d0bdc8dde6804bddf4377a9929340269ef67416babd9353e2788d6a9f3cf5 -->
 
 # dot-bridge-remote
 
@@ -123,7 +123,14 @@ Check user, project and local overrides together. After an interrupted write, re
 
 Use `--model` for a visible Dot model or configured alias.
 Use `--haiku-model` for a separate model that supports low effort. Omit the effort suffix.
-Opt in with `dot_bridge use claude --claude-aliases recommended` or add the same flag to `serve`.
+
+On a configured gateway, run `claude -p "Say OK"` with its normal family name.
+Messages and token counting use catalog-backed family aliases by default, after profile aliases.
+Inspect `alias_patterns` with `dot_bridge models --json`, `GET /v1/models` or `bridge_capabilities`.
+Set `{"builtin": false}` in the profile's `model-aliases.json` to disable the built-in rules.
+Use `dot_bridge use claude --claude-aliases recommended` to pin the preset in client settings.
+With `serve --claude-aliases recommended`, Messages, Responses and Chat Completions use the selected preset.
+For worker token counts, `x-dot-bridge-effective-model` names the model that passed validation. The answer names the model reported by the worker when available.
 
 Sonnet uses the selected profile default when available. Opus requests high effort if supported.
 Haiku uses a distinct low-effort model when available. Explicit profile aliases win.
@@ -362,7 +369,7 @@ dot_bridge use status
 | `--dry-run` | `optional` | `dry run` |
 | `--no-max-models` | `optional` | `no max models` |
 | `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
-| `--claude-aliases {recommended}` | `optional` | `Opt in to catalog-backed Claude family aliases.` |
+| `--claude-aliases {recommended}` | `optional` | `Pin the catalog-backed family preset in client settings for use claude.` |
 
 ### claude
 
@@ -422,7 +429,7 @@ dot_bridge serve --token-file FILE
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--claude-aliases {recommended}` | `optional` | `Opt in to catalog-backed Claude family aliases.` |
+| `--claude-aliases {recommended}` | `optional` | `Use the family preset for Messages, Responses and Chat Completions. Messages has built-in family aliases by default.` |
 | `--log-model-name LOG_MODEL_NAME` | `optional, repeatable` | `Allow this exact diagnostic label in access logs. Other unknown models retain only a SHA-256 prefix.` |
 | `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |

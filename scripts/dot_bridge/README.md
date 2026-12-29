@@ -451,7 +451,7 @@ Targets resolve once and must pass catalog validation. Use visible models and su
 
 `GET /v1/models` and `GET /v1/codex/models` identify aliases with `dot_bridge_alias` and `alias_of`. Responses and Chat report `x-dot-bridge-model-alias: requested->resolved` and log `model_alias`. The lists and `bridge_capabilities` publish wildcard rules under `alias_patterns`. Send a concrete matching name.
 
-<!--fact:agents.alias_rule-->For a client that still names a refused model, you can map it, for example `{"gpt-6.3-astra":"gpt-6.2-astra"}`. Results give `requested_model` and `effective_model`. The gateway sends `x-dot-bridge-model-alias`. An alias also applies to Codex workers. An `effort` in the alias replaces the effort of the caller. Without such a file, no name changes.<!--/fact-->
+<!--fact:agents.alias_rule-->For a client that still names a refused model, you can map it, for example `{"gpt-6.3-astra":"gpt-6.2-astra"}`. Results give `requested_model` and `effective_model`. The gateway sends `x-dot-bridge-model-alias`. An alias also applies to Codex workers. An `effort` in the alias replaces the effort of the caller. Messages also has built-in family aliases.<!--/fact-->
 
 Check `helper_settings` on spawn and `settings.confirmed.<name>.model_alias` on the completed worker. The room route carries its own Dot label and has no selectable worker model.
 
@@ -761,7 +761,9 @@ dot_bridge events --until machine.back=NAME
 | Gateway | `gateway.started`, `gateway.stopped`, `gateway.limited`, `gateway.open` |
 | Signin | `signin.ending`, `signin.ended` |
 
-Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first. Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each profile retains the current 512 KiB journal and its previous generation for each stream. Unfit notices have their own sequence in the `fitness` stream. The cursor resumes both streams.
+Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first.
+
+Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each profile retains the current 512 KiB journal and its previous generation for each stream. Unfit notices have their own sequence in the `fitness` stream. The cursor resumes both streams.
 
 An expired cursor returns `validation_error` and exits 1. With `--json`, stderr carries `code` and `error`. Run `dot_bridge events` to read the history still available. For automation, pipe `--json` output to your program.
 
@@ -1317,7 +1319,16 @@ The guest used an overlay filesystem, but Docker used `vfs`. It copies whole lay
 ASSUMED for planning. A 119 MB image used 419 MB. The sample lacks a verified date and call.
 
 Check image and build cache usage with `docker system df`. Check guest space with `df -h /workspace`.
-The provider controls the daemon. The bridge cannot switch its driver or guarantee cache persistence.
+The provider controls the default daemon.
+
+With rootless Docker tools and user namespaces, `dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon.
+Add `--driver fuse-overlayfs` if the guest supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
+`--data-dir DIR` names an existing, exclusively mounted volume that outlives the container.
+Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
+In the guest, build with `docker --context dot-bridge build .`.
+
+Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
+To pipe a short-lived token, add `--password-stdin`. Docker stores the credential in the guest until logout.
 
 Check `command -v rootbox` first. Each call starts a fresh inner container with a shared `/workspace`.
 Run the update, install and tool together. Read the output in the guest shell.
@@ -1384,6 +1395,10 @@ The bridge stores short-lived verification digests in `.dot_bridge/env/attachmen
 For `environment_unverified`, check `env status` and the original worker binding.
 Run `dot_bridge env info --worker HANDLE --docker` for the driver, Docker usage and free workspace bytes.
 Commands can reuse an inventory check for 20 seconds. Forks still check the live thread on each attachment.
+
+Run `dot_bridge usage --managed --since 7d` for standalone fork and draft lease hours recorded by this profile.
+Days use UTC, open leases accrue until their release is observed, and older running leases use their recorded creation time.
+The service allowance, remaining hours and reset are unknown. A capacity refusal records the retry delay at that time.
 
 A legacy lease can lack the original thread. Never substitute a fork.
 After new evidence, use `dot_bridge env gc --recheck HANDLE`. Verify the original binding.
@@ -2788,6 +2803,7 @@ dot_bridge usage
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--managed` | `optional` | `Show locally recorded standalone managed lease time by UTC day. Filter with --since and --until.` |
 | `--by {model,day,hour,month,session,effort,status,source,route,payer,window,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
 | `--view {overview,activity,health}` | `at most one in group 1` | `Select a report (default: overview).` |
 | `--then-by {window,payer,model,profile,account}` | `optional, repeatable` | `Add a grouping level to one of these keys (repeatable).` |
@@ -2935,6 +2951,8 @@ dot_bridge compute up dev --ttl 2h --json
 | `--continue LIST` | `at most one in group 2` | `Go on with an unfinished --count, by the name of its list.` |
 | `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with anything on it stays and is named.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
+| `--download-url HTTPS_URL` | `optional` | `Measure the first 1 MB of an HTTPS object. On up, use with --count.` |
+| `--probe-url HTTPS_URL` | `optional, repeatable` | `Choose an HTTPS endpoint without credentials, query or fragment. Repeat for up to four endpoints. On up, use with --count.` |
 
 A setup can be interrupted. Then repeat the command with `--resume LEASE --setup FILE`. Use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. 
 
@@ -3093,7 +3111,7 @@ dot_bridge compute each -- uptime
 
 ### compute measure
 
-`Measure the speed of machines at the same time: seconds for one fixed task on all processors.`
+`Measure CPU speed, disk writes and HTTPS responses on the named leases at the same time.`
 
 ```sh
 dot_bridge compute measure dev
@@ -3101,6 +3119,8 @@ dot_bridge compute measure dev
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--download-url HTTPS_URL` | `optional` | `Measure the first 1 MB of an HTTPS object. On up, use with --count.` |
+| `--probe-url HTTPS_URL` | `optional, repeatable` | `Choose an HTTPS endpoint without credentials, query or fragment. Repeat for up to four endpoints. On up, use with --count.` |
 | `LEASE ...` | `required` | `The name or the handle of a compute lease.` |
 
 ### compute check
@@ -3441,7 +3461,7 @@ dot_bridge compute keep LEASE --for 48h --json
 
 ### models
 
-`List the models advertised in the ASB API and model catalog, with their context windows.`
+`List the models advertised in the ASB API and model catalog, their context windows and Messages family aliases.`
 
 ```sh
 dot_bridge models --workers
@@ -3695,6 +3715,44 @@ dot_bridge contract
 dot_bridge env --help
 ```
 
+### env docker
+
+`Start a separate rootless daemon or sign in to a registry.`
+
+```sh
+dot_bridge env docker --help
+```
+
+### env docker start
+
+`Start a separate overlay daemon and create the dot-bridge Docker context.`
+
+```sh
+dot_bridge env docker start --worker HANDLE
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--worker WORKER` | `required` | `Lease handle or container Dot worker.` |
+| `--driver {overlay2,fuse-overlayfs}` | `optional, default overlay2` | `Storage driver for the separate rootless daemon.` |
+| `--data-dir DATA_DIR` | `optional` | `Existing guest directory on exclusive storage for this daemon.` |
+| `--mirror-url MIRROR_URL` | `optional` | `HTTPS Docker Hub pull-through cache.` |
+
+### env docker configure
+
+`Configure private registry access inside the guest with an operator-supplied password.`
+
+```sh
+dot_bridge env docker configure REGISTRY --username USER --worker HANDLE
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--worker WORKER` | `required` | `Lease handle or container Dot worker.` |
+| `REGISTRY` | `required` | `Registry hostname with optional port.` |
+| `--username USERNAME` | `required` | `Username for the selected registry.` |
+| `--password-stdin` | `optional` | `Read one password from standard input.` |
+
 ### env start
 
 `Start a lease without a model turn. A fork needs a source thread and holds the container fork slot. Use --draft for a draft. Container quota usage is unmeasured. Inspect with compute list or env status and stop with env stop.`
@@ -3778,6 +3836,7 @@ dot_bridge env info --worker NAME
 | `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's worker_spawn name, worker key or key-hash prefix from dot-worker list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `--docker` | `optional` | `Probe daemon driver, disk usage and available workspace space.` |
+| `--docker-context {dot-bridge}` | `optional` | `Probe the separate rootless daemon.` |
 
 ### env exec
 
@@ -4282,7 +4341,7 @@ dot_bridge use status
 | `--dry-run` | `optional` | `dry run` |
 | `--no-max-models` | `optional` | `no max models` |
 | `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
-| `--claude-aliases {recommended}` | `optional` | `Opt in to catalog-backed Claude family aliases.` |
+| `--claude-aliases {recommended}` | `optional` | `Pin the catalog-backed family preset in client settings for use claude.` |
 
 ### claude
 
@@ -4540,7 +4599,7 @@ dot_bridge serve --token-file FILE
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--claude-aliases {recommended}` | `optional` | `Opt in to catalog-backed Claude family aliases.` |
+| `--claude-aliases {recommended}` | `optional` | `Use the family preset for Messages, Responses and Chat Completions. Messages has built-in family aliases by default.` |
 | `--log-model-name LOG_MODEL_NAME` | `optional, repeatable` | `Allow this exact diagnostic label in access logs. Other unknown models retain only a SHA-256 prefix.` |
 | `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
@@ -5901,7 +5960,7 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 ### env_info
 
-`Shell and working directory (docker=true adds daemon and disk use).`
+`Shell, working directory and optional Docker storage.`
 
 `env_info({"worker": "review"})`
 
@@ -5910,13 +5969,13 @@ Required inputs are `none`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Shell and working directory (docker=true adds daemon and disk use).","inputSchema":{"additionalProperties":false,"properties":{"docker":{"type":"boolean"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_info"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Shell, working directory and optional Docker storage.","inputSchema":{"additionalProperties":false,"properties":{"docker":{"type":"boolean"},"docker_context":{"description":"Probe this daemon.","enum":["dot-bridge"],"type":"string"},"target":{"description":"Opt into the Dot cloud workspace or inspect the linked PC. Docker needs a guest.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_info"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Shell and working directory (docker=true adds daemon and disk use).","inputSchema":{"additionalProperties":false,"properties":{"docker":{"type":"boolean"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. PC status only, to preserve the desktop guard and recorder.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_info"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Shell, working directory and optional Docker storage.","inputSchema":{"additionalProperties":false,"properties":{"docker":{"type":"boolean"},"docker_context":{"description":"Probe this daemon.","enum":["dot-bridge"],"type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. PC status only, to preserve the desktop guard and recorder.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_info"}
 ```
 
 ### env_ls
@@ -7647,6 +7706,10 @@ Create nightly.sh on the PC first. In PowerShell, use
 Run `dot_bridge machine status` to list workers and jobs in this profile. Copy selectors from the WORK column.
 Use `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m` to wait for the first selected item to end.
 
+A child started by a lead has one hour from its start or the last confirmation of its lead. It checks the lead every
+five minutes. A restarted lead can continue following the child during that hour. While the child runs, status shows
+the UTC deadline and JSON includes `lead_deadline`. An explicit turn timeout can end it sooner.
+
 For a worker waiting for a gateway place, status reports `waiting_since`. A quota refusal can include
 `error_code`, `retry_at` and `suggested_action`.
 
@@ -7657,6 +7720,9 @@ Exit codes 0, 1 and 75 mean success, failure and no end yet.
 A reported worker outcome includes the corresponding `verdict` string in JSON.
 Without selectors, `dot_bridge machine wait` reports each newly ended worker once, including workers started by a lead.
 When all ends were reported and no worker runs, it returns exit code 0 and an empty `ended` list in JSON.
+
+On a lead machine, overlapping waits for the same end give it to one reader. If that reader dies before printing,
+the next wait can report the end. A later wait with an explicit selector can still read the outcome again.
 
 TOKENS shows the current request size. For a LONG conversation, use `dot_bridge machine send HOST NAME next.md --handover` after the worker ends.
 The new worker uses the same folder and receives the old answer path and Git state.
@@ -7672,6 +7738,10 @@ Job lists, worker polls and program repair also skip the quiet machine. A machin
 Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. If the end does not move, the reason is `lease_at_most` with exit 0, or `lease_not_extended` with exit 1. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
 
 The timer spreads the renewals of many leases over the hours before their ends. With enough time left it begins one each 10 seconds. The most urgent ones go first.
+
+If the PC cannot save a renewal because its disk is full, commands warn on standard error. In the last ten minutes the
+timer rechecks the service grant and can resume the same environment even while the journal is full. Free space on the
+PC so the timer can record the verified expiry.
 
 `compute down` puts a lease into the state `closing` at once, and `events` says `lease.closing`. A program that watches your machines then raises no alarm.
 
@@ -7791,6 +7861,21 @@ $names = ($reply | ConvertFrom-Json).given_out
    only if all are good. After a restart by the service a machine can be on another host, so
    `dot_bridge compute measure work-1 work-2` measures again. Its time compares only machines of one call.
    Run measurements while timed jobs are idle.
+
+   Measurements send HTTPS HEAD requests and time up to one megabyte of response data through the lease's proxy.
+   Use `--download-url HTTPS_URL` to choose a small object or a server supporting byte ranges.
+   Repeat `--probe-url HTTPS_URL` to choose up to four HEAD endpoints on `measure` or `up --count`.
+   The timer reserves one download every six hours, including failed attempts, and skips quiet visits.
+
+   Each lease contributes one rate to the same-target median, using the measured group or peers sampled in the past day.
+   Two looks at or below one-third of the median across at least three leases mark the download slow.
+   A look with failures on more than 40 percent of participating leases is excluded for that endpoint.
+   More than three percent failed in two corroborated looks can flag a lease.
+   The day rule also detects corroborated faults across six four-minute periods affecting at least one percent of requests.
+   CPU comparisons use the median for the same processor and expire at the next comparable measurement or boot.
+
+   Read transfer rates, medians and verdicts with `compute list`, `compute top`, `compute check` or `compute status NAME --json`.
+   `dot_bridge events --until machine.unfit` waits for a transition.
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.
@@ -8406,6 +8491,10 @@ Use `--include-credentials` to include credential-like files, Git objects withou
 to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if they changed.
 Stop writers before saving because work written after the final check can still be lost.
 
+A copy to or from the lease, an upload, or a foreground command started by this version in the same profile keeps the lease open. Repeat retirement after it finishes.
+Finish commands started by older versions before retiring the lease.
+Stop writers on the machine and transfers from other computers before saving because this PC cannot see them.
+
 If work would be lost, `compute down` lists it and asks whether to continue. Without a terminal it returns
 `unsaved_work` and exit 1. A clean scan lets retirement proceed without a prompt. If the scan cannot finish,
 `unsaved_unknown` gives the cause. Fix it and retry while the lease is available.
@@ -8413,7 +8502,6 @@ If work would be lost, `compute down` lists it and asks whether to continue. Wit
 A job that still runs also counts as work. The answer names it and the command that waits for it, for example
 `dot_bridge compute job wait dev train`. `down --save` saves the files first and then keeps the machine for the job.
 Repeat either command with `--yes` to end the job with the machine. A job that has ended does not hold the machine.
-Let copies to the machine end before you run `compute down`. A file that arrives after the last look is lost.
 
 To keep the work, stop writers and run `dot_bridge compute down dev --save`, using your lease name in place of dev.
 Use `--yes` on ordinary retirement only when you have saved what you need or intend to discard it. `env stop` checks compute leases too. Its `--yes` skips that check entirely.
@@ -9089,6 +9177,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/backup-index.json` | `Setup and client` | `install_mcp` | `Ownership of config and catalog backups` |
 | `D/bindings/links/{sha256}.json` | `Workers and cloud` | `provider_bridge` | `Private response and paused tool lookup` |
 | `D/bindings/{hash3}.lock` | `Workers and cloud` | `provider_bridge` | `Conversation mapping writes and cleaning` |
+| `D/bindings/{hash3}.publish.lock` | `Workers and cloud` | `provider_bridge` | `Conversation mapping publication and final removal` |
 | `D/bindings/{hash40}.json` | `Workers and cloud` | `provider_bridge` | `Conversation mapping` |
 | `D/catalog.json or config model_catalog_json path` | `Setup and client` | `catalog install_mcp` | `Picker catalog` |
 | `D/circuit-*.json` | `Setup and client` | `upstream` | `Open circuit expiry` |
@@ -9131,7 +9220,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
-| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
+| `D/env/managed-usage/{digest}.json` | `Sessions and reporting` | `managed_usage` | `Completed standalone managed lease intervals, keyed by a digest.` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 keep unfit notices readable alongside older versions. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
 | `D/fleet/{name}/state.json` | `Fleet` | `fleet` | `Private session, activity and watchdog state` |
@@ -9491,6 +9581,8 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `job_refused` | `compute` | `The machine refused the request without a specific code. Check the recorded jobs with dot_bridge compute job list LEASE.` |
 | `job_runs` | `compute` | `Stop the job that runs, or start the new one under another name.` |
 | `lease_busy` | `compute` | `Check the reported holder or timer and retry when idle.` |
+| `lease_closing` | `compute` | `Check the lease with dot_bridge compute status HANDLE.` |
+| `lease_writer_active` | `compute` | `Retry retirement after the local operation finishes.` |
 | `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
 | `local_io` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
 | `lookup_failed` | `capability_cache` | `Inspect the redacted cause and operation status before retrying.` |

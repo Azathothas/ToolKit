@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=41abc4a8ad133e1e30ce30b46ebf0343bda085f6eb8347ef2cc8f8c2df3c0ee4 -->
+<!-- bridge-sha256: PinnedSha256=7f693855294b63d9264ece6f53c46b94a32c60049cccf07575a49b13f6204deb -->
 
 # dot-bridge-compute
 
@@ -418,6 +418,10 @@ For `environment_unverified`, check `env status` and the original worker binding
 Run `dot_bridge env info --worker HANDLE --docker` for the driver, Docker usage and free workspace bytes.
 Commands can reuse an inventory check for 20 seconds. Forks still check the live thread on each attachment.
 
+Run `dot_bridge usage --managed --since 7d` for standalone fork and draft lease hours recorded by this profile.
+Days use UTC, open leases accrue until their release is observed, and older running leases use their recorded creation time.
+The service allowance, remaining hours and reset are unknown. A capacity refusal records the retry delay at that time.
+
 A legacy lease can lack the original thread. Never substitute a fork.
 After new evidence, use `dot_bridge env gc --recheck HANDLE`. Verify the original binding.
 For `cleanup_pending`, follow `next_call`. Without the original binding, ask support to verify deletion.
@@ -449,7 +453,16 @@ The guest used an overlay filesystem, but Docker used `vfs`. It copies whole lay
 ASSUMED for planning. A 119 MB image used 419 MB. The sample lacks a verified date and call.
 
 Check image and build cache usage with `docker system df`. Check guest space with `df -h /workspace`.
-The provider controls the daemon. The bridge cannot switch its driver or guarantee cache persistence.
+The provider controls the default daemon.
+
+With rootless Docker tools and user namespaces, `dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon.
+Add `--driver fuse-overlayfs` if the guest supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
+`--data-dir DIR` names an existing, exclusively mounted volume that outlives the container.
+Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
+In the guest, build with `docker --context dot-bridge build .`.
+
+Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
+To pipe a short-lived token, add `--password-stdin`. Docker stores the credential in the guest until logout.
 
 Check `command -v rootbox` first. Each call starts a fresh inner container with a shared `/workspace`.
 Run the update, install and tool together. Read the output in the guest shell.
@@ -680,6 +693,8 @@ dot_bridge compute up dev --ttl 2h --json
 | `--continue LIST` | `at most one in group 2` | `Go on with an unfinished --count, by the name of its list.` |
 | `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with anything on it stays and is named.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
+| `--download-url HTTPS_URL` | `optional` | `Measure the first 1 MB of an HTTPS object. On up, use with --count.` |
+| `--probe-url HTTPS_URL` | `optional, repeatable` | `Choose an HTTPS endpoint without credentials, query or fragment. Repeat for up to four endpoints. On up, use with --count.` |
 
 A setup can be interrupted. Then repeat the command with `--resume LEASE --setup FILE`. Use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. 
 
@@ -838,7 +853,7 @@ dot_bridge compute each -- uptime
 
 ### compute measure
 
-`Measure the speed of machines at the same time: seconds for one fixed task on all processors.`
+`Measure CPU speed, disk writes and HTTPS responses on the named leases at the same time.`
 
 ```sh
 dot_bridge compute measure dev
@@ -846,6 +861,8 @@ dot_bridge compute measure dev
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--download-url HTTPS_URL` | `optional` | `Measure the first 1 MB of an HTTPS object. On up, use with --count.` |
+| `--probe-url HTTPS_URL` | `optional, repeatable` | `Choose an HTTPS endpoint without credentials, query or fragment. Repeat for up to four endpoints. On up, use with --count.` |
 | `LEASE ...` | `required` | `The name or the handle of a compute lease.` |
 
 ### compute check
@@ -1192,6 +1209,44 @@ dot_bridge compute keep LEASE --for 48h --json
 dot_bridge env --help
 ```
 
+### env docker
+
+`Start a separate rootless daemon or sign in to a registry.`
+
+```sh
+dot_bridge env docker --help
+```
+
+### env docker start
+
+`Start a separate overlay daemon and create the dot-bridge Docker context.`
+
+```sh
+dot_bridge env docker start --worker HANDLE
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--worker WORKER` | `required` | `Lease handle or container Dot worker.` |
+| `--driver {overlay2,fuse-overlayfs}` | `optional, default overlay2` | `Storage driver for the separate rootless daemon.` |
+| `--data-dir DATA_DIR` | `optional` | `Existing guest directory on exclusive storage for this daemon.` |
+| `--mirror-url MIRROR_URL` | `optional` | `HTTPS Docker Hub pull-through cache.` |
+
+### env docker configure
+
+`Configure private registry access inside the guest with an operator-supplied password.`
+
+```sh
+dot_bridge env docker configure REGISTRY --username USER --worker HANDLE
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--worker WORKER` | `required` | `Lease handle or container Dot worker.` |
+| `REGISTRY` | `required` | `Registry hostname with optional port.` |
+| `--username USERNAME` | `required` | `Username for the selected registry.` |
+| `--password-stdin` | `optional` | `Read one password from standard input.` |
+
 ### env start
 
 `Start a lease without a model turn. A fork needs a source thread and holds the container fork slot. Use --draft for a draft. Container quota usage is unmeasured. Inspect with compute list or env status and stop with env stop.`
@@ -1275,6 +1330,7 @@ dot_bridge env info --worker NAME
 | `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's worker_spawn name, worker key or key-hash prefix from dot-worker list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `--docker` | `optional` | `Probe daemon driver, disk usage and available workspace space.` |
+| `--docker-context {dot-bridge}` | `optional` | `Probe the separate rootless daemon.` |
 
 ### env exec
 
@@ -1828,13 +1884,13 @@ Check availability for `limit, profile`.
 
 ### env_info
 
-`Shell and working directory (docker=true adds daemon and disk use).`
+`Shell, working directory and optional Docker storage.`
 
 `env_info({"worker": "review"})`
 
 Required inputs are `none`.
 
-Check availability for `docker, profile, target, worker`.
+Check availability for `docker, docker_context, profile, target, worker`.
 
 ### env_ls
 

@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=d1b4919193abcdd4d2d9596fc5f2373830666082449e8d3b999d64789a1c288b -->
+<!-- bridge-sha256: PinnedSha256=522102ae5a3a9f43987ccfb234ff92339830affec48100a2a41ef5bd91f5f9ef -->
 
 # dot-bridge
 
@@ -101,7 +101,7 @@ Supply `name` and `prompt` for one worker or `assignments` for a batch. Each ass
 
 The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names or trailing `*` patterns to a catalog model, for example `{"claude-*":{"model":"gpt-6.2-astra","effort":"high","context_window":128000}}`. The longest matching prefix wins after exact names. Alias settings override defaults. See `bridge_capabilities(refresh=true)` for all models and `alias_patterns` for prefixes. Check each worker's `settings.confirmed` for `model_alias`.
 
-For a client that still names a refused model, you can map it, for example `{"gpt-6.3-astra":"gpt-6.2-astra"}`. Results give `requested_model` and `effective_model`. The gateway sends `x-dot-bridge-model-alias`. An alias also applies to Codex workers. An `effort` in the alias replaces the effort of the caller. Without such a file, no name changes.
+For a client that still names a refused model, you can map it, for example `{"gpt-6.3-astra":"gpt-6.2-astra"}`. Results give `requested_model` and `effective_model`. The gateway sends `x-dot-bridge-model-alias`. An alias also applies to Codex workers. An `effort` in the alias replaces the effort of the caller. Messages also has built-in family aliases.
 
 A `request_key` covers one submission within a spawn generation, shared across spawn, batch sends and assignment sends. Matching normalized arguments and input hashes return `replayed: true`. Changed arguments return `request_key_conflict` with field names. Keys survive adoption. Closed workers retire keys with `request_key_retired`.
 
@@ -532,7 +532,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `584e0d26327d`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `86c9de544e20`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `worker_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `worker_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
