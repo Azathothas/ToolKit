@@ -1060,3 +1060,37 @@ def test_update_names_an_unowned_requested_directory_once(update):
     rows = [report["error"], *report.get("installation_advisories", [])]
     assert sum(command in row for row in rows) == 1
     assert (folder / "keep").exists()
+
+
+def test_pin_to_the_cloud_skill_keeps_the_receipt_for_the_compute_skill(tmp_path, monkeypatch):
+    from dot_bridge import documentation, update_clients
+
+    home = tmp_path / "profile"
+    home.mkdir()
+    launcher = tmp_path / "dot_bridge"
+    launcher.touch()
+    name = "skills/dot-bridge-compute/SKILL.md"
+    old_name = "skills/dot-bridge-cloud/SKILL.md"
+    docs = documentation.bundle()
+    documentation.refresh(home)
+    manifest = home / ".dot_bridge/docs.json"
+    original = json.loads(manifest.read_bytes())[name]
+    earlier = {k: v for k, v in docs.items() if k != name}
+    earlier[old_name] = docs[name]
+    import history
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    source = "src/dot_bridge/documentation.py"
+    history.unpack(tmp_path, "dot-bridge-v0.1.20", source)
+    spec = spec_from_file_location("dot_bridge._earlier_documentation", tmp_path / source)
+    released = module_from_spec(spec)
+    spec.loader.exec_module(released)
+    with monkeypatch.context() as patch:
+        patch.setattr(documentation, "reconcile", released.reconcile)
+        patch.setattr(documentation, "bundle", lambda *_: earlier)
+        update_clients.repair([str(home)], str(launcher), True, False, False)
+    assert json.loads(manifest.read_bytes())[name] == original
+    assert (home / name).read_text() == docs[name]
+    assert documentation.refresh(home, preview=True)[name]["status"] == "current"
+    (home / name).write_text(docs[name] + "a local edit")
+    assert documentation.refresh(home, preview=True)[name]["status"] == "modified"

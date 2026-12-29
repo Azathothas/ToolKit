@@ -164,9 +164,14 @@ def verify_documents(rows, checked, assets=None):
             row["verified_sha256"] = check["actual"]
 
 
+def uses_earlier_skill_name(documents):
+    # The released cloud skill writer cannot update the compute skill that stays on disk.
+    return "skills/dot-bridge-cloud/SKILL.md" in documents and "skills/dot-bridge-compute/SKILL.md" not in documents
+
+
 def repair(homes, launcher, apply, force, unattended, documents=None):
     from dot_bridge import install_mcp
-    from dot_bridge.documentation import refresh
+    from dot_bridge.documentation import reconcile as reconcile_documents, refresh
     from dot_bridge.install_mcp import config_lock, update_codex_config
 
     # Older pinned releases also build provider auth entries from their public command.
@@ -194,7 +199,13 @@ def repair(homes, launcher, apply, force, unattended, documents=None):
                 raise ValueError(f"Review modified skills in {home} before updating.")
             mcp = update_codex_config(home, command=launcher, bootstrap=True, dry_run=not apply)
             if apply:
-                rows = refresh(home, force=force)
+                options = {}
+                if (
+                    uses_earlier_skill_name(rows)
+                    and "preserve_other_receipts" in inspect.signature(reconcile_documents).parameters
+                ):
+                    options["preserve_other_receipts"] = True
+                rows = refresh(home, force=force, **options)
                 checked = refresh(home, inspect_only=True)
                 verify_documents(rows, checked)
                 if update_codex_config(home, command=launcher, bootstrap=True, dry_run=True)["changed"]:
@@ -284,7 +295,7 @@ def _repair_claude(root, home, config, shared, launcher, apply, force, unattende
     reconcile = partial(
         reconcile_docs, root, local, documentation.LEGACY, documentation.LEGACY_HINT, keep_removed_claude_hint=True
     )
-    options = {"preserve_other_receipts": True} if linked or blocked else {}
+    options = {"preserve_other_receipts": True} if linked or blocked or uses_earlier_skill_name(assets) else {}
     rows = reconcile(preview=True, force=force)
     for key, row in rows.items():
         if row["status"] == "imported":
