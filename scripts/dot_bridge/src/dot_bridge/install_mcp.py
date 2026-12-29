@@ -413,9 +413,13 @@ def _backup_file(path: Path) -> Path | None:
             counter += 1
         else:
             break
-    with dest, path.open("rb") as source:
-        shutil.copyfileobj(source, dest)
-    shutil.copystat(path, backup)
+    try:
+        with dest, path.open("rb") as source:
+            shutil.copyfileobj(source, dest)
+        shutil.copystat(path, backup)
+    except BaseException:
+        backup.unlink(missing_ok=True)
+        raise
     return backup
 
 

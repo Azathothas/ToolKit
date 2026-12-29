@@ -177,3 +177,22 @@ def test_cli_install_preserves_integral_json_float(tmp_path, monkeypatch):
         command=str(tmp_path / "dot_bridge.exe"),
     )
     assert result["changed"] and original[:-2] in path.read_bytes()
+
+
+def test_incomplete_settings_backup_is_removed(tmp_path, monkeypatch):
+    import errno
+
+    path = tmp_path / "config.toml"
+    original = b"# keep this whole file\n"
+    path.write_bytes(original)
+
+    def full(source, destination):
+        destination.write(source.read(2))
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(install_mcp.shutil, "copyfileobj", full)
+    with pytest.raises(OSError) as caught:
+        install_mcp.update_codex_config(tmp_path, command="dot_bridge")
+    assert caught.value.errno == errno.ENOSPC
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob("config.toml.dot_bridge-backup-*"))
