@@ -920,6 +920,19 @@ class Receipt:
             details={"operator_action": MANUAL_ACTION},
         )
 
+    def held(self, holder):
+        """Another gateway of this home has the worker. Name it, and let the client ask less and less often."""
+        tries = min(5, self.data.get("held", 0) + 1)
+        self.save(**(self.data | {"held": tries}))
+        delay = 2**tries
+        error = BridgeError(
+            f"{holder} Retry the same request after {delay} seconds.",
+            code="upstream_unavailable",
+            details={"reconcile_after": delay, "operator_action": self.command()},
+        )
+        error.retry_after = delay
+        return error
+
     def unresolved(self, *, schedule=True):
         if schedule and self.due():
             return self.blocked()
@@ -1508,6 +1521,8 @@ class LiveStream:
 
 @contextmanager
 def live_stream(home, key, handler, *, req=None, principal=None, account=None, plane=None):
+    from .provider_bridge import item_hash
+
     scope = (home.resolve(), key)
     conversation = None
     if req and req.conv_id and req.conv_source != "cache_key":
@@ -1523,12 +1538,8 @@ def live_stream(home, key, handler, *, req=None, principal=None, account=None, p
                     not stream.readers
                     and (
                         len(req.items) > stream.length
-                        or (
-                            req.turn_id
-                            and stream.turn_id
-                            and req.turn_id != stream.turn_id
-                            and req.items[-1] != stream.last_item
-                        )
+                        # An edited message has the same length. A repeat ends with a message that the stream knows.
+                        or item_hash(req.items[-1]) not in stream.items
                     )
                     and (stream.owner_gone or stream.disconnected())
                 ):
@@ -1545,8 +1556,7 @@ def live_stream(home, key, handler, *, req=None, principal=None, account=None, p
                 handler._live = current = _streams[scope] = LiveStream()
                 current.conversation = conversation
                 current.length = len(req.items) if req else 0
-                current.turn_id = req.turn_id if req else None
-                current.last_item = req.items[-1] if req and req.items else None
+                current.items = {item_hash(item) for item in req.items} if conversation else set()
                 current.disconnected = handler._disconnected if conversation else None
                 break
             with current.changed:

@@ -372,3 +372,43 @@ def test_an_entry_without_a_reader_to_miss_goes_away(tmp_path):
     marker.write_text(key)
     replay.expire_readers(tmp_path, lambda account: pytest.fail("nothing to stop"))
     assert not marker.exists() and (root / (key + ".json")).exists()
+
+
+def test_a_repeat_at_another_gateway_of_the_home(gateway):
+    """The first gateway kept the worker of a turn that nobody read. A repeat at the other one got 503 for ever."""
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    h.asb.listed_turns[thread] = [dict(id=turn, status="TURN_STATUS_IN_PROGRESS")]
+    other = object.__new__(Harness)
+    other.__dict__.update(h.__dict__)
+    other.server, other.pools, other.config = None, [], dict(h.config)
+    other.start()
+    try:
+
+        def reattach(t, **kwargs):
+            assert t == thread
+            kwargs["on_connected"]()
+            yield delta(t, turn, "writing the end")
+            yield done(t, turn)
+
+        h.asb.attach = reattach
+        for _ in range(4):
+            reply = other.post(PATH, request(PATH, True), HEADERS)
+            if reply.status_code == 200:
+                break
+            time.sleep(0.3)
+        assert reply.status_code == 200, reply.text
+        assert streamed_text(reply, PATH) == "writing the end"
+        assert len(h.asb.added) == 1 and not h.asb.interrupts
+    finally:
+        other.stop()
+
+
+def test_a_worker_that_stays_elsewhere_is_named(tmp_path):
+    """It asks less and less often, and the user learns which process has the work."""
+    with replay.claim(tmp_path, "a" * 64) as receipt:
+        receipt.save(state="active", phase="admitted", turn_id="t", key="k", created_at=time.time(), abandoned=True)
+        errors = [receipt.held("This worker key is held by another live process (PID 7).") for _ in range(6)]
+    assert [e.retry_after for e in errors] == [2, 4, 8, 16, 32, 32]
+    assert all("PID 7" in str(e) and e.code == "upstream_unavailable" for e in errors)

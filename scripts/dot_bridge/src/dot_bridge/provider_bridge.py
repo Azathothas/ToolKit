@@ -34,9 +34,12 @@ import threading
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+
+from filelock import Timeout
 
 from .fileio import read_shared
 from . import dot_limits, replay, rpc_log
@@ -1938,6 +1941,7 @@ class Exchange:
         self._images: set[str] = set()
         self._input: WorkerInput | None = None
         self.fresh = False
+        self._left = False
         self.left_out = 0  # Older entries of the history that this new worker did not get.
         self._spare_of: Exchange | None = None
         self.spare_submitted = False
@@ -2312,6 +2316,7 @@ class Exchange:
             # A repeat needs a fresh replay from the beginning, including already consumed events.
             receipt.leave_reader(self.req.account_scope, elapsed)
             self.handle._driver.detach()
+            self._left = True
         else:
             _stop_reader(self.handle)
 
@@ -2543,6 +2548,10 @@ class Exchange:
             if not self._committed:
                 self.commit(required=False)
         finally:
+            if self._left:
+                # Nobody reads this turn here. The client can come back at any gateway of this home.
+                with suppress(BridgeError, Timeout, OSError):
+                    self.state.pool.hand_over([self.binding.worker_key or self.binding.key])
             with self.binding.owner_guard:
                 self.binding.owner = None
                 self.binding.lock.release()
@@ -3095,6 +3104,8 @@ class WorkerBridge:
                 try:
                     session = self._saved_worker(st, binding, req, plane, environment, saved)
                 except BridgeError as exc:
+                    if detached and getattr(exc, "idle", None) is not None:
+                        raise receipt.held(str(exc)) from exc
                     if detached and exc.code in ("busy", "worker_lost"):
                         raise receipt.unresolved(schedule=False) from exc
                     if exc.code != "worker_lost":
