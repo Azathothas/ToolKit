@@ -2961,7 +2961,7 @@ It shows the output and waits for the exit code. If the script fails on a single
 
 When you recover a run, the bridge can report its saved exit code even after the machine removes the output.
 Use `dot_bridge compute up --resume LEASE --setup FILE` for one lease or `dot_bridge compute up --continue LIST` for a fleet.
-After a confirmed failure, the next attempt can start a fresh run.
+After a confirmed failure, the same command runs the script again. An end by a signal is a confirmed failure too.
 
 If the PC stopped before the script started, the same command starts it now. The machine starts each request only once.
 If the result is unknown, the report says what happened and names one command that goes on.

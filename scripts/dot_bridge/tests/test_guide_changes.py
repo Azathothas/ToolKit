@@ -127,6 +127,7 @@ def test_save_step_recovery_in_command_guide():
 def test_setup_recovery_with_an_older_fleet_list():
     guide = reference.COMPUTE.split("When the lease is ready, the bridge runs the script", 1)[1].split("**HTTPS", 1)[0]
     assert "older fleet list" in guide and "exit code" in guide and "--continue LIST" in guide
+    assert "An end by a signal is a confirmed failure too." in guide
 
 
 def test_copy_receipt_with_an_unreadable_directory():
