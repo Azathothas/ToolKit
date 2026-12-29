@@ -314,6 +314,33 @@ def test_scanner_fallback_and_terminal(admitted, monkeypatch, capsys):
     assert "Using OpenSSH" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "failure, reason",
+    [
+        (login.Unavailable(75, "Connection unavailable"), "the connection was lost and is being opened again"),
+        (login.Unavailable(69, "Master ended"), "its background process had ended"),
+        (login.Unavailable("Previous version draining"), "commands of the previous podssh version still run"),
+        (login.Unavailable("Connection limit"), "connection limit"),
+        (subprocess.TimeoutExpired("podssh", 8), "the client did not answer in time"),
+        (PermissionError(13, "secret path"), "the client did not run (PermissionError)"),
+    ],
+)
+def test_fallback_names_its_reason(admitted, monkeypatch, capsys, failure, reason):
+    from test_compute_routes import args_for
+
+    def broken(*args):
+        raise failure
+
+    manager, worker, row = admitted
+    args = args_for()
+    args.ssh_backend = "podssh"
+    monkeypatch.setattr(login, "install", lambda home: home / "test")
+    monkeypatch.setattr(login, "connection", broken)
+    assert login.run(manager, worker, row, "auto", args) is None
+    line = f"podssh unavailable on auto: {reason}. Nothing sent. Using OpenSSH (--ssh-backend openssh).\n"
+    assert capsys.readouterr().err == line
+
+
 def test_connect_admission_and_fallback(admitted, monkeypatch):
     from unittest.mock import Mock
 

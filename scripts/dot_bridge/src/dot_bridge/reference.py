@@ -2539,11 +2539,13 @@ keys of the lease for at most an hour, readable by you alone.
 OpenSSH is the default. To try a shared login for commands, run
 `dot_bridge compute ssh LEASE --ssh-backend podssh -- id -un`.
 For CLI and MCP commands, set `ssh_backend = "podssh"` under `[dot_bridge.compute]` in the profile's config.toml.
-The first use downloads the pinned client when a release provides one.
+The first use downloads the pinned client when a release provides one, and says how large it is.
+A version that no command used for a day is removed.
 Set `podssh_reuse = false` in the same section for a fresh login per command.
 Each command checks the lease and host key again.
-If the client is unavailable before dispatch, the bridge tells you and uses OpenSSH.
-If a command may have run, check its result before repeating it.
+If the client is unavailable before dispatch, the bridge tells you why and uses OpenSSH.
+If a command may have run, check its result before repeating it. A command that a signal ended gives exit code 255 and the
+name of the signal on stderr.
 Shells, tmux, forwards, direct tailnet sessions, file transfers and saved SSH configurations keep using OpenSSH.
 Choose `--ssh-backend openssh` for one command or set `ssh_backend = "openssh"` to switch back.
 

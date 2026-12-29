@@ -90,3 +90,121 @@ def test_private_install_lock(tmp_path, monkeypatch, mask):
     finally:
         os.umask(previous)
     assert (tmp_path / ".dot_bridge" / "podssh" / "install.lock").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.fixture
+def server(monkeypatch):
+    """Its answer goes through the real download."""
+    import threading
+    from contextlib import contextmanager
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    data = b"x" * 3_000_000
+    asked = []
+
+    class Answer(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(200 if self.path == "/podssh" else 503)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    fetch = package.download
+    pin = release(monkeypatch)
+    pin["sha256"] = hashlib.sha256(data).hexdigest()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Answer) as service:
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        stream = package.httpx.stream
+
+        @contextmanager
+        def local(method, url, **kwargs):  # The pin needs https. The words do not depend on it.
+            with stream(method, url.replace("https://invalid", f"http://127.0.0.1:{service.server_port}")) as answer:
+                yield answer
+
+        monkeypatch.setattr(package.httpx, "stream", local)
+        monkeypatch.setattr(package, "download", fetch)
+        yield pin, asked
+        service.shutdown()
+
+
+def test_first_installation_says_what_and_how_large_once(tmp_path, server):
+    pin, asked = server
+    said = []
+    for _ in range(3):
+        with package.telling(said.append):
+            assert package.install(tmp_path)
+    assert len(asked) == 1 and len(said) == 2
+    assert said[0].startswith("Downloading podssh (3 MB)") and "once" in said[0]
+    assert said[1].startswith("Installed podssh 1.1.0 in ")
+
+
+def test_reason_for_no_client(tmp_path, server, monkeypatch):
+    pin, asked = server
+
+    def why():
+        with package.telling() as told:
+            assert package.install(tmp_path) is None
+        return told.reason
+
+    pin["url"] = "https://invalid/broken"
+    assert why() == "the download failed (HTTPStatusError)"
+    pin["url"], right = "https://invalid/podssh", pin["sha256"]
+    pin["sha256"] = "0" * 64
+    assert "checksum" in why()
+    pin["sha256"] = right
+    exe = package.install(tmp_path)
+    exe.write_bytes(b"other")
+    assert "changed" in why() and why().endswith(str(exe.parent))
+    exe.unlink()
+    assert "removed" in why()
+    for path in (exe.parent / "installed", exe.parent):  # What the line tells the user to do.
+        path.unlink() if path.is_file() else path.rmdir()
+    assert package.install(tmp_path) == exe
+    monkeypatch.setattr(package.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 1, b""))
+    assert "does not start" in why()
+    monkeypatch.setattr(package, "pin", lambda: None)
+    assert "no client for this computer" in why()
+
+
+def test_old_versions_go_when_nobody_uses_them(tmp_path, monkeypatch):
+    import json
+    import time
+
+    pin = release(monkeypatch)
+    old = package.install(tmp_path)
+    pin["sha256"] = hashlib.sha256(b"second").hexdigest()
+    monkeypatch.setattr(package, "download", lambda url: b"second")
+    new = package.install(tmp_path)
+    root = old.parents[1]
+    other = root / "not-a-version"
+    other.mkdir()
+    assert old.exists(), "another release of the bridge can still use it today"
+    past = time.time() - package.KEEP_S - 60
+    os.utime(old.parent / "installed", (past, past))
+    os.utime(other, (past, past))
+    (root / "active.json").write_text(json.dumps({"version": str(old)}))
+    package.install(tmp_path)
+    assert old.exists(), "its mux still runs"
+    (root / "active.json").unlink()
+    if os.name == "nt":  # A running program cannot be removed. Then the version stays whole.
+        with old.open("rb"):
+            package.install(tmp_path)
+            assert old.exists() and (old.parent / "installed").exists()
+    assert package.install(tmp_path) == new
+    assert not old.parent.exists() and new.exists() and other.exists()
+
+
+def test_use_keeps_a_version_young(tmp_path, monkeypatch):
+    import time
+
+    release(monkeypatch)
+    exe = package.install(tmp_path)
+    marker = exe.parent / "installed"
+    past = time.time() - package.KEEP_S - 60
+    os.utime(marker, (past, past))
+    assert package.install(tmp_path) == exe
+    assert time.time() - marker.stat().st_mtime < 60

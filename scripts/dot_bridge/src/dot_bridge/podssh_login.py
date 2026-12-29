@@ -16,7 +16,7 @@ from pathlib import Path
 from . import compute_keys, compute_switch
 from .compute_draft import local, require, state
 from .errors import BridgeError
-from .podssh_package import HIDDEN, install
+from .podssh_package import HIDDEN, install, telling
 from .registry import process as bridge_env
 
 
@@ -315,6 +315,22 @@ def update_missing_notice(home, exe):
     return True
 
 
+def fallback_reason(exc):
+    """Why this command goes by OpenSSH, in words of the user."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "the client did not answer in time"
+    if not isinstance(exc, Unavailable):
+        return f"the client did not run ({type(exc).__name__})"
+    if exc.errno == 75:
+        return "the connection was lost and is being opened again"
+    if exc.errno == 69:
+        return "its background process had ended"
+    text = exc.strerror or str(exc)
+    if text == "Previous version draining":
+        return "commands of the previous podssh version still run"
+    return text[:1].lower() + text[1:]
+
+
 def run(manager, worker, row, route, args, *, container=False):
     from .compute_session import forwarding
 
@@ -344,7 +360,8 @@ def run(manager, worker, row, route, args, *, container=False):
         capture.deadline = time.monotonic() + capture.timeout_s
     login = binding(home, worker, row, route, container)
     name = login[0]
-    exe = install(home)
+    with telling(None if capture is not None else lambda text: print(text, file=sys.stderr, flush=True)) as told:
+        exe = install(home)
     authorize(manager, worker, route, container, name)
     mux = None
     try:
@@ -385,7 +402,8 @@ def run(manager, worker, row, route, args, *, container=False):
                 capture.check_deadline()
             if exe is None and not update_missing_notice(home, exe):
                 return None
-            note = f"podssh unavailable on {route}. Nothing sent. Using OpenSSH (--ssh-backend openssh)."
+            reason = told.reason if exe is None else fallback_reason(exc)
+            note = f"podssh unavailable on {route}: {reason}. Nothing sent. Using OpenSSH (--ssh-backend openssh)."
             if capture is None:
                 print(note, file=sys.stderr)
             else:
