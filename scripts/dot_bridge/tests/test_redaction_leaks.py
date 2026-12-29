@@ -310,3 +310,8 @@ def test_header_masks_prose_word_credentials_even_with_wide_spacing(gap):
 )
 def test_synthetic_bearer_on_diagnostic_surfaces(form):
     assert "DUMMY_123" not in redact_text(form)
+
+
+def test_bearer_bond_sentence_stays_readable():
+    sentence = "The holder presented a bearer bond."
+    assert redact_text(sentence) == sentence

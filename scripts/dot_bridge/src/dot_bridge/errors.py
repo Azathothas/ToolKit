@@ -310,7 +310,7 @@ def _redact_pairs(text: str) -> str:
 _BEARER_PROSE = (
     r"token|tokens|auth|authentication|authorization|scheme|header|headers|credential|credentials|realm|error|"
     r"is|was|the|a|an|and|or|of|for|to|in|value|string|prefix|"
-    r"also|before|by|can|cannot|from|into|matching|on|only|per|privately|that|through|with"
+    r"also|before|bond|bonds|by|can|cannot|from|into|matching|on|only|per|privately|that|through|with"
 )
 _BEARER_CHAR = r"[A-Za-z0-9._~+/=-]"
 _HEADER_BEARER = re.compile(_BEARER_CHAR + "+")
