@@ -91,6 +91,8 @@ def test_remote_visit_collects_last_probe_without_waiting_for_the_next(tmp_path)
     curl.chmod(0o755)
     source = (
         network.PROBE.replace("index * spacing", "index * 0.01")
+        # This is the idle-lease case. The busy fixture supplies its own cgroup samples.
+        + "\ndef cpu_snapshot(): return time.monotonic(), 0.0, 1\n"
         + network.TIMER_PROBE
         + "\nprint(json.dumps(previous_probes))"
     )
@@ -115,7 +117,7 @@ def test_remote_visit_collects_last_probe_without_waiting_for_the_next(tmp_path)
     import fcntl
 
     with (tmp_path / ".cache/dot-bridge/network-probe").open() as pending:
-        fcntl.flock(pending, fcntl.LOCK_EX)  # Let the final visitor finish its own two requests.
+        fcntl.flock(pending, fcntl.LOCK_EX)  # Wait until the completed guest batch is readable.
     assert sum(len(row[1]) for row in answer) == 60
     assert all([code for code, _ in row[1]] == ["503", "503"] for row in answer)
 
