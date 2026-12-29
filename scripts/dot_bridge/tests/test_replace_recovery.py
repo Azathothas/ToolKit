@@ -34,6 +34,9 @@ def emulate(folder, stop):
                 os.kill(os.getpid(), signal.SIGKILL)
             os._exit(73)
 
+    if stop.startswith("retain-timer-"):
+        (folder / "timer-test").touch()
+    timer = (folder / "timer-test").exists()
     if stop.startswith("retain-"):
         (folder / "retain-test").touch()
         stop = stop.removeprefix("retain-")
@@ -189,6 +192,11 @@ def emulate(folder, stop):
         return {}, 0
 
     def advance(p, data, item):
+        if timer and item["stage"] == "handover":
+            # Both registry aliases and the manifest have committed. No open
+            # descriptor survives this late save before the journal advances.
+            (disk(old) / "first" / "untracked").write_text("late write")
+            die("timer-alias")
         die("before-" + item["stage"])
         advance_original(p, data, item)
         die("after-" + item["stage"])
@@ -208,7 +216,7 @@ def emulate(folder, stop):
         mp.setattr(Plan, "advance", advance)
         mp.setattr(Plan, "save", save)
         mp.setattr(replace, "local", lambda *a: None)
-        mp.setattr(replace.end.compute_draft, "local", lambda *a: None)
+        mp.setattr(replace.end.compute_draft, "local", lambda m, h, r, **kw: r["compute"])
         mp.setattr(replace.candidates.compute_admission, "launch", launch)
         mp.setattr(replace.compute_configurations, "places", lambda m: {"free": 4})
         mp.setattr(replace.candidates.look, "measure", probe)
@@ -248,6 +256,10 @@ def emulate(folder, stop):
             expect=["first/trial-result"],
             inputs=["first"],
         )
+        if timer:
+            assert code == 0, report
+            check_timer(manager, old, disk, mp, die, report["machines"][0])
+            return
         if access and stop == "missing-credential":
             found = report["machines"][0]
             assert code == 1 and found["reason"] == "replacement_access_in_use" and "credential" in found["detail"]
@@ -308,12 +320,68 @@ def emulate(folder, stop):
     assert len(list((dest.parent / "jobs").iterdir())) == 2
 
 
+def check_timer(manager, old, disk, mp, die, machine):
+    from dot_bridge import compute_lifecycle as life, events
+    from dot_bridge.compute_session import resolve_handle
+
+    assert resolve_handle(manager, "work-old") == old
+    member = manager.record(old)["compute"]
+    note = member["replacement_old"]
+    assert not life.renewal_due(manager.record(old), member["grant"], member["grant"] - 60)
+    assert note["files"] == replace_files.inventory(disk(machine["replacement"]), additions=["first/trial-result"])
+    assert (disk(old) / "first" / "untracked").read_text() == "late write"
+    initial = note["grant"]
+    ledger = manager.home / "extended"
+
+    def resume(m, w, row, grant, now):
+        assert w == old and grant == initial
+        ledger.touch(exist_ok=False)
+        die("timer-reply")
+        return initial + 18000
+
+    mp.setattr(life, "resume_grant", resume)
+    mp.setattr(life, "grant_deadline", lambda *a: initial + 18000 if ledger.exists() else initial)
+    inventory = replace.work.inventory
+
+    def scan(*args):
+        die("timer-scan")
+        return inventory(*args)
+
+    mp.setattr(replace.work, "inventory", scan)
+    append = events._append
+
+    def notice(*args, **kwargs):
+        result = append(*args, **kwargs)
+        if args[1] == "machine.replaced_has_changes":
+            die("timer-notice")
+        return result
+
+    mp.setattr(events, "_append", notice)
+    store = manager._store
+
+    def persist(worker, row, **kw):
+        store(worker, row, **kw)
+        saved = row["compute"]["replacement_old"]
+        if saved.get("finding") == "workspace changed":
+            die("timer-confirmed" if saved.get("guard") else "timer-decision")
+
+    mp.setattr(manager, "_store", persist)
+    life.renew(manager, old, initial - 1800)
+    life.renew(manager, old, initial + 18000 - 1800)
+    assert ledger.exists() and manager.record(old)["compute"]["grant"] == initial + 18000
+    assert (
+        len([e for e in events.read(manager.home, None, fitness=True) if e["kind"] == "machine.replaced_has_changes"])
+        == 1
+    )
+
+
 @pytest.mark.parametrize(
     "border",
     [
         *(("retain-" if s == "retain" else "") + "before-" + s for s in STAGES[:-1]),
         *(("retain-" if s == "retain" else "") + "after-" + s for s in STAGES[1:]),
         "claim",
+        *("retain-timer-" + step for step in ("alias", "scan", "decision", "reply", "confirmed", "notice")),
         "retain-before-handover",
         "retain-after-publish",
         "retain-final-reply",
