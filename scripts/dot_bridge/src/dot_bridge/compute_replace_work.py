@@ -50,7 +50,36 @@ def recorded_disk(manager, item, handle):
     return row, {kind: expected}
 
 
+def source_name(item):
+    return item.get("alias") or item["handle"]
+
+
+def on_source(item, *names):
+    """Where a person looks and corrects: always the source. The new machine belongs to the replacement."""
+    from .compute_errors import printable
+
+    name = source_name(item)
+    places = " ".join(printable(shlex.quote("/workspace/" + n)) for n in names[:5]) or "/workspace"
+    return f"Look on {name}: dot_bridge compute ssh {name} -- ls -la {places}"
+
+
+def named_entries(names):
+    from .compute_errors import printable
+
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return ", ".join("/workspace/" + printable(n) for n in names[:5]) + more
+
+
+def go_on(item):
+    if not item.get("winner"):
+        return "Then repeat."
+    new = item["winner"]
+    return f"Then repeat: the new machine {new} is paid and waits. dot_bridge compute down {new} ends it instead."
+
+
 def remote(manager, item, handle, verb, *args):
+    from .compute_errors import printable
+
     row, expected = recorded_disk(manager, item, handle)
     ((kind, mark),) = expected.items()
     script = Path(replace_files.__file__).read_text(encoding="utf-8")
@@ -58,21 +87,25 @@ def remote(manager, item, handle, verb, *args):
     reply = compute_fleet_look.on_machine(manager, row, argv, 300)
     if reply.get("exit_code") == replace_files.NESTED_MOUNT:
         raise BridgeError(
-            f"A mount or redirect on {handle} can hide workspace files. Both leases remain. Inspect the mounts before resuming.",
+            f"A mount or a redirect below /workspace can hide files, so nothing was moved. {on_source(item)}. "
+            f"Take the mount away there. {go_on(item)}",
             code="replacement_unverified",
         )
     if reply.get("exit_code") == replace_files.CANNOT_MOVE:
-        from .compute_errors import printable
-
         found = json.loads(reply["stdout"])
         raise BridgeError(
-            f"{printable(found['path'])} on {handle} {printable(found['why'])}, which a copy cannot carry over. "
-            "Move it out of /workspace or remove it, then repeat the replacement.",
+            f"{printable(found['path'])} on {source_name(item)} {printable(found['why'])}, which a copy cannot carry over. "
+            f"Move it out of /workspace there or remove it. {go_on(item)}",
             code="replacement_unverified",
         )
     if reply.get("exit_code") != 0:
         raise BridgeError(
-            f"The disk could not complete {verb}. Inspect the workspace on {handle} before resuming.",
+            (
+                f"/workspace of {source_name(item)} could not be read completely ({verb}). "
+                if handle == item["handle"]
+                else f"The new machine could not take over /workspace/{printable(args[0]) if args else ''} ({verb}). "
+            )
+            + f"The source is unchanged. {on_source(item, *args[:1] if verb in ('pack', 'install') else ())}. {go_on(item)}",
             code="replacement_unverified",
         )
     return json.loads(reply["stdout"])
@@ -199,11 +232,12 @@ def inventory(manager, item, worker, names=()):
         for name, value in found.items()
     ):
         raise BridgeError(
-            "The workspace inventory was invalid. Inspect the lease before resuming.", code="replacement_unverified"
+            f"The inventory of /workspace could not be read. {on_source(item)}. {go_on(item)}",
+            code="replacement_unverified",
         )
     if any(re.search(r"[\ud800-\udfff]", name) for name in found):
         raise BridgeError(
-            f"A top-level workspace name on {worker} is not valid UTF-8. Both leases remain. Rename the entry before resuming.",
+            f"A name directly in /workspace is not valid UTF-8. {on_source(item)}. Rename it there. {go_on(item)}",
             code="replacement_unverified",
         )
     return {n: d for n, d in found.items() if not names or n in names}
@@ -225,9 +259,10 @@ def copy(manager, item, save, *, remaining=False):
     if "outputs" in current and "outputs" in dest and dest["outputs"] != current["outputs"]:
         if remote(manager, item, new, "empty_outputs") is True:
             del dest["outputs"]
-    if any(dest[name] != value for name, value in current.items() if name in dest):
+    if other := [name for name, value in current.items() if name in dest and dest[name] != value]:
         raise BridgeError(
-            "Workspace conflict. Both disks were kept. Inspect the differing files before resuming.",
+            f"Workspace conflict: the new machine already has {named_entries(other)} with other content, from its setup or "
+            f"from an earlier copy. Nothing was overwritten. {on_source(item, *other)}. Rename it there. {go_on(item)}",
             code="replacement_conflict",
         )
     receipt = "trial_inputs" if selected else "files"
@@ -238,7 +273,9 @@ def copy(manager, item, save, *, remaining=False):
         current.get(n) != d for n, d in item.get("trial_inputs", {}).items()
     ):
         raise BridgeError(
-            "Source files changed during replacement. Inspect both disks before resuming.", code="saved_source_changed"
+            f"Files on {source_name(item)} that had arrived were removed or changed during the replacement. "
+            f"{on_source(item)}. Put them back. {go_on(item)}",
+            code="saved_source_changed",
         )
     begun = item.get("transferring")
     if begun in known and known[begun] != current.get(begun):
@@ -332,9 +369,9 @@ def verify(manager, item):
     old, new = item["handle"], candidate(item)
     before = item["files"]
     other = inventory(manager, item, new)
-    if any(other.get(n) != d for n, d in before.items()):
+    if differs := [n for n, d in before.items() if other.get(n) != d]:
         raise BridgeError(
-            "Files changed after the copy. Both disks were kept. Inspect both workspaces before resuming.",
+            f"{named_entries(differs)} on the new machine differs from what was copied. The source is unchanged. {go_on(item)}",
             code="saved_source_changed",
         )
     repos = remote(manager, item, old, "repos")
@@ -348,7 +385,7 @@ def verify(manager, item):
         )
     ):
         raise BridgeError(
-            "Repository objects or references could not be verified. Both disks were kept.",
+            f"The Git repositories could not be verified. Run git fsck in them on {source_name(item)}. {go_on(item)}",
             code="replacement_unverified",
         )
     for path, expected in item.get("trial_outputs", {}).items():
@@ -356,9 +393,12 @@ def verify(manager, item):
             raise BridgeError(
                 "A required trial output changed after verification. Inspect the candidate.", code="trial_unverified"
             )
-    if inventory(manager, item, old) != before:
+    if (now := inventory(manager, item, old)) != before:
+        late = sorted(n for n in now.keys() | before.keys() if now.get(n) != before.get(n))
         raise BridgeError(
-            "Source files changed after the copy. Both disks were kept. Inspect both workspaces before resuming.",
+            f"{named_entries(late)} on {source_name(item)} changed after the copy, so nothing was handed over. "
+            f"Stop what writes there. {on_source(item, *late)}. If the change has to stay, end the new machine with "
+            f"dot_bridge compute down {item['winner']} and start again.",
             code="saved_source_changed",
         )
 

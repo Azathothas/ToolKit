@@ -75,7 +75,7 @@ def test_a_special_file_is_refused_by_its_name(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(work, "recorded_disk", lambda *a: ({}, {"workspace": "d"}))
     monkeypatch.setattr(work.compute_fleet_look, "on_machine", lambda *a: {"exit_code": 43, "stdout": said})
     with pytest.raises(BridgeError, match="/workspace/pipe on old is a socket, a pipe"):
-        work.remote(SimpleNamespace(), {"id": "op"}, "old", "inventory")
+        work.remote(SimpleNamespace(), {"id": "op", "handle": "old"}, "old", "inventory")
 
 
 def test_cleanup_only_removes_the_verified_staging_file(tmp_path):

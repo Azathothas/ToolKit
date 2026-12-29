@@ -275,3 +275,44 @@ def test_no_use_by_name_takes_a_paid_machine_out_of_an_open_replacement(tmp_path
         assert mark.open_replacement(manager, member) is None
     mark.take(manager, used)
     assert "fleet" not in member
+
+
+@pytest.mark.parametrize("broken", ["install", "pack", "conflict", "mount", "late", "removed"])
+def test_no_message_sends_a_person_to_the_new_machine(monkeypatch, broken):
+    """Seen live: "Inspect the workspace on HANDLE" named the winner, and the login cost the whole replacement."""
+    from dot_bridge import compute_fleet_look
+
+    old, new = ("env-" + c * 32 for c in "ab")
+    source, dest = {"db": "b" * 64}, {}
+    item = dict(id="op", alias="dev", handle=old, winner="swap-1", candidates={"swap-1": {"handle": new}})
+    monkeypatch.setattr(work, "require_movable", lambda *a: None)
+    monkeypatch.setattr(work, "recorded_disk", lambda m, i, handle: (handle, {"machine_id": "d"}))
+
+    def on_machine(manager, handle, argv, limit):
+        verb = argv[4]
+        if verb == broken:
+            return {"exit_code": 1}
+        if verb == "inventory":
+            return (
+                {"exit_code": 42}
+                if broken == "mount"
+                else {"exit_code": 0, "stdout": json.dumps(source if handle == old else dest)}
+            )
+        if verb == "repos":
+            return {"exit_code": 0, "stdout": "{}"}
+        return {"exit_code": 0, "stdout": json.dumps(f"/home/user/.cache/dot-bridge/replace-op/{argv[-1]}.tar")}
+
+    monkeypatch.setattr(compute_fleet_look, "on_machine", on_machine)
+    monkeypatch.setattr(work.compute_copy, "command", lambda *a: ({}, 0))
+    if broken == "conflict":
+        dest["db"] = "c" * 64
+    if broken == "removed":
+        dest["db"], item["files"] = source.pop("db"), {"db": "b" * 64}
+    if broken == "late":
+        dest["db"], item["files"], source["db"] = "b" * 64, {"db": "b" * 64}, "c" * 64
+    with pytest.raises(BridgeError) as caught:
+        (work.verify if broken == "late" else work.copy)(None, item, *([] if broken == "late" else [lambda: None]))
+    text = str(caught.value)
+    assert "compute ssh dev -- ls -la /workspace" in text and "compute ssh swap-1" not in text and new not in text
+    assert "swap-1" in text and "compute down swap-1" in text and len(text) < 500
+    assert broken in ("mount", "removed") or "/workspace/db" in text

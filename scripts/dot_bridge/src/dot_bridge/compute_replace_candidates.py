@@ -119,7 +119,7 @@ def resume_start(manager, worker, name, ident):
         member = row["compute"]
         if "direct_tailnet" in member:
             raise BridgeError(
-                "A direct tailnet request is unsettled. Inspect the candidate before resuming.",
+                "A direct tailnet request is unsettled. See dot_bridge compute list.",
                 code="replacement_access_in_use",
             )
         if not member.get("response"):

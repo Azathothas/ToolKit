@@ -503,7 +503,7 @@ def release_target(manager, item):
             compute_draft.SCHEMA,
             compute_draft.REPLACEMENT_DESTINATION,
         ):
-            refuse("conflict", "The replacement receipt changed. Inspect the candidate before resuming.")
+            refuse("conflict", "The replacement receipt changed. See dot_bridge compute list.")
         member["schema"] = compute_draft.SCHEMA
 
     change(manager, work.candidate(item), release)
