@@ -372,7 +372,7 @@ def exit_codes_text():
     return f"""### Exit codes
 
 Read the code with the command. `env exec` and `compute job wait` can pass through the
-program’s own code (0–255). SSH, client wrappers and installers can also pass through child exits.
+program's own code (0 to 255). SSH, client wrappers and installers can also pass through child exits.
 A timeout or a disconnected terminal does not prove that remote work stopped.
 
 | Exit | Meaning and next step |
@@ -418,7 +418,7 @@ def cli_text(spec, owner=None):
                 "Only those models spend the selected member's Codex credits. There is no automatic switch.\n\n"
                 "Open places across those models with `dot_bridge gateway share set --codex --max 3`. "
                 "Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new admissions. "
-                "Running turns keep their places through tool calls and for one minute after completion.\n\n"
+                "Running turns keep their places through tool calls. A place also stays one minute after completion.\n\n"
                 "A full cap returns HTTP 429 `gateway_share_limit` even for streams. "
                 "Retry after `Retry-After` (at most 60 seconds). Local refusals before dispatch report `x-dot-bridge-billing: none`."
             )
@@ -426,18 +426,21 @@ def cli_text(spec, owner=None):
             out.append(
                 "After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. "
                 "Restore leaves those hooks inactive.\n\n"
-                "Save also tries to recover unreachable Git objects, up to 20,000 objects and 16 MiB uncompressed per store. "
-                "It takes commits, trees and tags before blobs, smallest first within each group. "
+                "Save also tries to recover unreachable Git objects. "
+                "Each store allows 20,000 objects and 16 MiB uncompressed. "
+                "It takes commits, trees and tags before blobs. Each group goes smallest first. "
                 "Check the receipt before retirement. Excess objects alone leave the save complete."
             )
         if key == "compute down":
             out.append(
-                "The single-lease scan allows 30 seconds for searching and 45 seconds for a reply. "
+                "The single-lease scan allows 30 seconds for searching. It allows 45 seconds for a reply. "
                 "It checks unmarked disks and searches dependency folders for nested repositories. "
                 "A confirmed empty replacement disk needs no scan.\n\n"
-                "A clean scan can miss ignored files, private `.git` files and unreachable objects. "
+                "A clean scan can miss ignored and private `.git` files. "
+                "It can miss unreachable objects too. "
                 "Stop writers and use `--save` for one lease at a time. "
-                "Without `--save`, `--yes` allows 15 seconds for a report across all named leases and proceeds without confirmation."
+                "Without `--save`, `--yes` allows 15 seconds for one report. "
+                "The report covers all named leases. It proceeds without confirmation."
             )
         if key == "quota":
             out.append(
@@ -456,19 +459,22 @@ def cli_text(spec, owner=None):
         if key == "machine check":
             out.append(
                 "The bridge asks the gateway for `GET /v1/codex/models`. "
-                "If the machine answers but the gateway has no model list within 8 seconds, run `dot_bridge doctor --network`. "
+                "The machine can answer while the gateway has no model list. "
+                "If that lasts 8 seconds, run `dot_bridge doctor --network`. "
                 "On `gateway_busy`, check `dot_bridge gateway status`. "
-                "If the pool home lacks a sign-in and a listener, repeat the original `dot_bridge serve` command."
+                "A pool home can lack a sign-in and a listener. "
+                "Then repeat the original `dot_bridge serve` command."
             )
         if key == "compute list":
             out.append(
-                "A `busy` lease list can mean another command is storing the first lease. "
+                "A lease list can answer `busy`. "
+                "Another command may be storing the first lease then. "
                 "The bridge waits up to 15 seconds for that first write. "
                 "Wait for the reported holder to finish, then repeat `dot_bridge compute list`."
             )
         if key == "machine run":
             out.append(
-                "Use up to 64 ASCII characters for a machine or worker name. "
+                "Use up to 64 ASCII characters for a machine name. The same holds for a worker name. "
                 "Start with a letter or digit. Later characters may also include periods, underscores and hyphens.\n\n"
                 "Save a nonempty UTF-8 prompt file on this computer. "
                 "Use an absolute remote path or a path starting with `~/` for `--dir`. "
@@ -478,16 +484,19 @@ def cli_text(spec, owner=None):
         if key == "update":
             out.append(
                 "Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. "
-                "The updater checks saved MCP entries with custom names in known client files. "
+                "The updater also checks saved MCP entries with custom names. It reads the known client files. "
                 "It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. "
                 "Run `dot_bridge doctor` for the reason a saved entry cannot start.\n\n"
-                "Offline upgrade checks read worker, lease and checkpoint records from saved 0.1.20 and 0.2.0 homes. "
+                "Offline upgrade checks read old homes. These are 0.1.20 and 0.2.0 homes. "
+                "The checks cover worker, lease and checkpoint records. "
                 "To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.0`."
             )
         if key == "events":
             out.append(
-                "For `--since`, use a cursor from the same profiles or one to ten digits followed by `s`, `m`, `h` or `d`. "
-                "If the requested period begins before retained history, the command can still succeed. "
+                "For `--since`, use a cursor from the same profiles. "
+                "It can also be one to ten digits with `s`, `m`, `h` or `d`. "
+                "The requested period can begin before the retained history. "
+                "The command can still succeed then. "
                 "After rotation it reports the oldest retained event on standard error. "
                 "Without `--since`, both `--follow` and `--until` start with new events."
             )
@@ -555,8 +564,10 @@ def cli_text(spec, owner=None):
             )
         if key == "replay":
             out.append(
-                "After a cut stream, repeat the identical keyed request to recover the original worker turn. "
-                "The gateway tries to stop an unfinished turn after 5 minutes without a reader, even across restarts. "
+                "A stream can be cut. Then repeat the identical keyed request. "
+                "That recovers the original worker turn. "
+                "\n\nAn unfinished turn can have no reader for 5 minutes. "
+                "The gateway then tries to stop it. This also holds across restarts. "
                 "A new message in that conversation stops the disconnected turn sooner. "
                 "An answer completed before cleanup remains available on retry.\n\n"
                 "HTTP 410 `reader_timeout` means the gateway stopped the turn. Send a new message in the same conversation.\n\n"
@@ -591,7 +602,8 @@ def cli_text(spec, owner=None):
                 "\n\n"
                 "For `submission_unresolved`, the original start has no confirmed receipt. Inspect the named profile before starting again.\n\n"
                 "For `compute_name_taken`, the requested lease name belongs to another profile. Select its owning profile. "
-                "For `missing_home`, check that the configured profile directory exists before repeating the read."
+                "For `missing_home`, check that the configured profile directory exists. "
+                "Then repeat the read."
                 "\n\n"
                 "A lease stays in that account for its lifetime. Use its name or handle for later calls. "
                 "That includes resume and adoption. If two profiles have the same name or handle, supply `profile`."
@@ -1189,11 +1201,13 @@ def state_text(spec):
             "The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals and recheck times. "
             "`codex_limit.json.lock` serializes writes. Pool routing files for these models live under `D/pools/*/codex/`.\n\n"
             "On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. "
-            "If another installer holds it, wait for that run to finish before retrying.",
+            "Another installer can hold it. Then wait for that run to finish. Retry after that.",
             "## Failure reference",
-            "HTTP 410 `reader_timeout` means the gateway stopped a turn after five minutes without a reader. "
+            "HTTP 410 `reader_timeout` means the gateway stopped a turn. "
+            "That turn had no reader for five minutes. "
             "Send a new message in the same conversation. Do not retry that request.\n\n"
-            "For a keyed gateway request with `stream_lost`, repeat the original request with its identity and full history. "
+            "A keyed gateway request can end with `stream_lost`. "
+            "Then repeat the original request. Keep its identity and full history. "
             "For `invalid_binding`, check the original result and `dot_bridge replay status` before sending more.",
             "Follow the turn-specific `next_call` before generic advice. Check admission before repeating an upload.",
             table(
@@ -1292,15 +1306,15 @@ def release_install(known):
         "This includes Codex and Claude profiles. "
         "Forwarding PATH wrappers identify their launcher with `version --json`.\n\n"
         f"Use the current Windows installer to select a release with `install.ps1 -Ref {tag}`. "
-        "For a Windows user folder with non-ASCII letters, use the installer from 0.2.1 or later. "
+        "A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. "
         "For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.\n\n"
         "0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. "
         "Sessionless calls get `session_not_found`. Call `initialize` first. "
         "Then send its Mcp-Session-Id header. Stdio is unchanged.\n\n"
         "On Windows, `install.ps1` prepares the new version alongside the old one. "
         "It leaves open programs running. Restart clients to load the new version. "
-        "Cleanup waits at least 24 hours and can leave files in use. "
-        "Run the installer again after closing the listed programs to retry cleanup.\n\n"
+        "\n\nCleanup waits at least 24 hours. It can leave files in use. "
+        "Close the listed programs. Then run the installer again to retry cleanup.\n\n"
         "On `publication_deferred`, a program blocked launcher replacement. "
         "Close the programs listed and rerun the installer or `dot_bridge update`. "
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
@@ -1469,6 +1483,7 @@ use the credits of your Dot, not your Codex credits.
 Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
 **New here?** Start with [First success in five steps](#first-success-in-five-steps). The table lists separate tasks.
+
 A profile keeps one sign-in and its settings. A gateway lets other programs connect to the bridge.
 A lease is a temporary cloud computer. Before copying from a lease, check its name with
 `dot_bridge compute list --offline`. Use the `.dbr` suffix to require a lease. Without it, an unknown name can select an SSH host.
@@ -1551,8 +1566,8 @@ For terminal commands, substitute your own names and create a file named next.md
 | What you started | Look | Message | Stop | Who pays |
 | --- | --- | --- | --- | --- |
 | First worker in your client | `worker_list`, then `worker_result` | `worker_send` | `worker_close` also archives the thread | Dot credits by default |
-| Fleet session | `dot_bridge fleet watch review --once` | `dot_bridge fleet send review --message next.md` | `dot_bridge fleet stop review` | Gateway account’s Dot credits |
-| Worker on a Linux machine | `dot_bridge machine status HOST` | `dot_bridge machine send HOST review next.md` | `dot_bridge machine kill HOST review` stops the turn | Gateway profile’s Dot credits by default |
+| Fleet session | `dot_bridge fleet watch review --once` | `dot_bridge fleet send review --message next.md` | `dot_bridge fleet stop review` | Gateway account's Dot credits |
+| Worker on a Linux machine | `dot_bridge machine status HOST` | `dot_bridge machine send HOST review next.md` | `dot_bridge machine kill HOST review` stops the turn | Gateway profile's Dot credits by default |
 | Shell job on a lease | `dot_bridge compute job log dev check` | No chat | `dot_bridge compute job stop dev check` leaves the lease running | No model turn for the job itself |
 
 Check `dot_bridge quota` for available credit information. The list-price estimates in

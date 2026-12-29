@@ -22,7 +22,7 @@ from test_lease_locks import live  # noqa: F401
 from dot_bridge.guest_kit import save_rules, trust
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="runs the programs of the machine")
-STEP = Path(__file__).with_name("fixtures") / "podos-vm-seed-authorities.sh"
+STEP = Path(__file__).with_name("fixtures") / "podos-vm-seed-authorities.bash"
 
 
 def certificate(folder, name):
@@ -54,9 +54,7 @@ def guest(machine, live, tmp_path, monkeypatch):  # noqa: F811
     seed.mkdir(parents=True)
     (seed / "compute-proxy.crt").write_text(pem)
     step = STEP.read_text().replace("to=/usr/local", f"to={tree}/usr/local")
-    script = (
-        f'update-ca-certificates() {{ :; }}; problem() {{ echo "$*" >&2; exit 9; }}; {step}\nauthorities {seed.parent}'
-    )
+    script = f'update-ca-certificates() {{ true; }}; problem() {{ echo "$*" >&2; exit 9; }}; {step}\nauthorities {seed.parent}'
     subprocess.run(["bash", "-c", script], check=True)
     (tree / "root/.ssh/authorized_keys").write_text("ssh-ed25519 AAAAgiven dot-bridge-guest\n")
     # Then the setup of the bridge.

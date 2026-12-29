@@ -1995,7 +1995,7 @@ def manage(
             if port is None:
                 configured = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/v1", profile.get("base_url") or "")
                 if not configured:
-                    raise ValidationError("No saved gateway port. See “Your first gateway” in the README for --port.")
+                    raise ValidationError("No saved gateway port. See 'Your first gateway' in the README for --port.")
                 port = int(configured[1])
             saved_mode = saved.pop("mode", DEFAULT_MODE)
             if mode is None:

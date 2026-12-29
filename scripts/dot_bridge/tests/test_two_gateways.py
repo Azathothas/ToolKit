@@ -188,7 +188,8 @@ def moved_once(gateways, one, answer):
 
 @pytest.mark.parametrize("old_process", ["hands over", "keeps the call", "keeps the call, then killed"])
 def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_process):
-    gateways = two()
+    deadline = 25  # The restart takes some seconds on a busy computer. The move must come before the deadline.
+    gateways = two(deadline=deadline)
     # An old request keeps the first process alive.
     slow = client(gateways, 2).say()
     gateways.service.silent = True
@@ -201,6 +202,7 @@ def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_proce
     first = [name for name in "ab" if gateways.turns(name)]
     gateways.shares.set("account", "b", 0, None)
     one = client(gateways, 1).say()
+    called = time.monotonic()
     assert one.take(one.send(30))
     [turn] = [t for t in gateways.turns("a") if t["task"] == "task-1-1"]
     gateways.shares.remove("account", "b")
@@ -214,9 +216,10 @@ def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_proce
         old.kill()
         old.wait(10)
     answer = one.work(60)
+    assert time.monotonic() - called < deadline, "too slow: the deadline was over before the move"
     assert answer == "finished after 1" and one.ran == ["task-1-1 step 0"]
     assert old_process.endswith("killed") or old.is_running()
-    time.sleep(DEADLINE + 1.5)
+    time.sleep(max(0, called + deadline + 3 - time.monotonic()))
     turns = [t for name in "ab" for t in gateways.turns(name) if t["task"] == "task-1-1"]
     assert [gateways.service.owner[t["thread"]] for t in turns] == ["a", "b"]
     assert not [row for row in gateways.service.offered if row[0].startswith(turn["row"]["id"] + "-")]

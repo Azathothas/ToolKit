@@ -28,7 +28,7 @@ dot_bridge compute job wait dev check
 - A new message stops a disconnected worker turn. After five minutes without readers, a stopped turn returns HTTP 410 `reader_timeout` on retry. Send a new message.
 - Use `dot_bridge gateway restart --graceful` to keep the listener. Set `--drain-seconds` for old requests (default four hours). Separate ports can serve different releases. Keep each conversation on one listener.
 - A new worker message accepts up to 32 attachments. Repeated images can reuse verified decodes. A replacement thread can take over after two consecutive confirmed turn failures.
-- A policy refusal stops parallel attempts and appears in quota and doctor reports. Responses streams pass through reported token counts.
+- A policy refusal stops parallel tries and appears in quota and doctor reports. Responses streams pass through reported token counts.
 - An HTTP session with the same bearer can adopt a finished, idle worker. Gateway workers inherit model and effort defaults.
 
 ## Manage machines together

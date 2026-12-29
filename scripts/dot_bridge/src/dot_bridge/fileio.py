@@ -70,7 +70,7 @@ def open_shared(path: Path) -> int:
     open() on Windows does not share deletion. Several programs that read one file again and again then keep its
     writer out until that gives up."""
     if sys.platform != "win32":
-        return os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        return os.open(path, os.O_RDONLY)
     import ctypes
     import msvcrt
     from ctypes import wintypes
@@ -90,7 +90,13 @@ def read_shared_bytes(path: Path) -> bytes:
     """The contents of a file that another process may replace at this moment."""
 
     def read() -> bytes:
-        with open(open_shared(path), "rb") as stream:
+        descriptor = open_shared(path)
+        try:
+            stream = open(descriptor, "rb")
+        except OSError:  # A folder has this name. open() leaves a descriptor that it was given open.
+            os.close(descriptor)
+            raise
+        with stream:
             return stream.read()
 
     if sys.platform != "win32":
