@@ -475,6 +475,36 @@ def test_ended_lease_returns_with_empty_queue(admitted, monkeypatch, how):  # no
     assert not pool.registered(mux, name) and not pool.read(fake.service.path)["machines"]
 
 
+def test_a_waiting_command_hears_that_nothing_was_sent(admitted, monkeypatch):  # noqa: F811
+    """Nothing runs on the machine yet, so `compute down` goes on. The command in the queue must not start after it."""
+    from pathlib import Path
+    from test_compute_routes import args_for
+    from dot_bridge import compute_lifecycle, compute_session, compute_writers
+
+    manager, worker, row = admitted
+    fake = StandIn(monkeypatch, manager.home)
+    mux, name = fake.warm(manager, worker, row)
+    monkeypatch.setattr(login, "install", lambda home: fake.service.exe)
+    monkeypatch.setattr(compute_writers, "check_sessions", lambda *args: None)  # The machine: no command runs.
+    monkeypatch.setattr(compute_session, "ssh", lambda *a, **k: pytest.fail("sent by OpenSSH after the end"))
+
+    def execute(client, argv, capture, fence):
+        with fence:
+            client.launched = True
+        compute_lifecycle.request_retirement(manager, worker, True)
+        assert not pool.registered(client, name)
+        Path(argv[argv.index("--result") + 1]).write_text('{"sent": false, "reason_code": "not_running"}')
+        return login.subprocess.CompletedProcess(argv, 69)
+
+    monkeypatch.setattr(login, "execute", execute)
+    args = args_for()
+    args.ssh_backend = "podssh"
+    with compute_writers.activity(manager, worker, "SSH"):
+        with pytest.raises(login.BridgeError, match="Nothing sent"):
+            login.run(manager, worker, row, "auto", args)
+    assert manager.record(worker)["state"] == "cleanup_pending"
+
+
 def test_queue_ends_while_an_installation_holds_the_lock(admitted, monkeypatch):  # noqa: F811
     from filelock import FileLock
 

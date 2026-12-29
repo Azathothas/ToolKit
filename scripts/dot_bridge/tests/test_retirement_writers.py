@@ -1,5 +1,6 @@
 """A transfer and a retirement in independent clients of the same profile."""
 
+import json
 import subprocess
 import sys
 
@@ -486,6 +487,55 @@ def test_late_job_start_cannot_run_after_retirement(lease, monkeypatch, tmp_path
     )
     assert json.loads(reply.stdout)["code"] == "request_used"
     assert not (tmp_path / "outcome").exists()
+
+
+@pytest.mark.parametrize("way", ["openssh", "podssh", "podssh falls back", "podssh sends nothing"])
+def test_a_job_start_is_booked_before_it_can_leave(lease, monkeypatch, way):  # noqa: F811
+    """`compute down` must know of a start whose answer got lost, whichever client carried it."""
+    from test_mcp_compute import ready_lease
+    from dot_bridge import compute_job, podssh_login
+
+    guest, _ = ready_lease(lease, monkeypatch)
+    seen = []
+
+    def booked():
+        return lease.m.record(HANDLE)["compute"].get("pending_job_starts")
+
+    def lost(command, data):
+        seen.append(booked())
+        return 255, b"", b""
+
+    def run(manager, worker, row, route, args, **options):
+        seen.append(booked())
+        if way == "podssh":
+            raise BridgeError("The command may have run.", code="command_outcome_unknown")
+        if way == "podssh sends nothing":
+            raise BridgeError("SSH login refused. Nothing sent.", code="environment_unverified")
+        return None
+
+    guest.extra = lost
+    if way != "openssh":
+        (lease.m.home / "config.toml").write_text('[dot_bridge.compute]\nssh_backend = "podssh"\n')
+        monkeypatch.setattr(podssh_login, "run", run)
+    _, code = compute_job.ask(lease.m, HANDLE, "start", name="late", argv=["true"])
+    assert code and len(seen) == (2 if way == "podssh falls back" else 1)
+    assert all(requests and requests == seen[0] for requests in seen)
+    assert lease.m.record(HANDLE)["compute"]["job_generation"] == 1
+    if way == "podssh sends nothing":
+        assert not booked()
+        return
+    original = lease.m.service.execute.side_effect
+
+    def execute(env, argv, **options):
+        if argv[0] == "/usr/bin/python3":
+            answer = {"requests": booked(), "missing": [], "running": ["late"]}
+            return {"exit_code": 0, "stdout": json.dumps(answer)}
+        return original(env, argv, **options)
+
+    lease.m.service.execute.side_effect = execute
+    with pytest.raises(BridgeError, match="still runs"):
+        compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+    assert lease.m.record(HANDLE)["state"] == "running"
 
 
 def test_open_session_gives_the_same_override_over_mcp(lease, monkeypatch):  # noqa: F811

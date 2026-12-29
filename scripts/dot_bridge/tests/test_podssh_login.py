@@ -32,7 +32,7 @@ def daemon(tmp_path):
     sshd = shutil.which("sshd")
     if not sshd or os.name == "nt" or not CANDIDATE.is_file():
         pytest.skip("needs the local candidate and sshd")
-    folder = tmp_path / "ü space"
+    folder = tmp_path / "\u00fc space"
     folder.mkdir()
     host = folder / "host"
     client = folder / "client"
@@ -85,7 +85,7 @@ def ssh_client(request, tmp_path, monkeypatch):
     """(executable, `daemon`): podssh and a local sshd where they are at hand, else the stand-in with real processes."""
     if os.name != "nt" and shutil.which("sshd") and CANDIDATE.is_file():
         return CANDIDATE, request.getfixturevalue("daemon")
-    folder = tmp_path / "ü space"
+    folder = tmp_path / "\u00fc space"
     folder.mkdir()
     shutil.copy(Path(__file__).with_name("fixtures") / "podssh_standin.py", folder / "mux")
     monkeypatch.chdir(folder)  # The first argument of the client is the name of the file there.
@@ -124,7 +124,7 @@ def test_commands_go_over_one_login(shared):
     manager, worker, row, service = shared
     seen = []
     for number in range(3):
-        args = args_for(command=[sys.executable, "-c", f"import sys;print('ü', {number});sys.exit({number})"])
+        args = args_for(command=[sys.executable, "-c", f"import sys;print('\u00fc', {number});sys.exit({number})"])
         args.capture = Capture(30)
         proc = login.run(manager, worker, row, "auto", args)
         assert proc is not None, args.capture.ssh_note
@@ -186,7 +186,7 @@ def test_local_parity(daemon):
         mux.start("test")
         for words, data, code, want in [
             (["cat"], bytes(range(256)) * 512, 0, bytes(range(256)) * 512),
-            (["printf", "%s", "a b ' $ ü"], b"", 0, "a b ' $ ü".encode()),
+            (["printf", "%s", "a b ' $ \u00fc"], b"", 0, "a b ' $ \u00fc".encode()),
             (["sh", "-c", "echo err >&2; exit 75"], b"", 75, b""),
             (["sh", "-c", "exit 255"], b"", 255, b""),
         ]:
@@ -523,14 +523,14 @@ def test_terminal_resize_interrupt(daemon, admitted, backend):
 def test_windows_arguments_and_hidden_child(tmp_path, monkeypatch):
     from unittest.mock import Mock
 
-    exe = tmp_path / "ü space" / "podssh.exe"
-    mux = login.Mux(exe, tmp_path / "ü mux")
+    exe = tmp_path / "\u00fc space" / "podssh.exe"
+    mux = login.Mux(exe, tmp_path / "\u00fc mux")
     run = Mock(return_value=subprocess.CompletedProcess([], 0, b""))
     monkeypatch.setattr(login.subprocess, "run", run)
-    mux.add("test", tmp_path / "ü client", "public", [str(exe), "ü space"], "target")
+    mux.add("test", tmp_path / "\u00fc client", "public", [str(exe), "\u00fc space"], "target")
     argv = run.call_args.args[0]
     assert argv[0] == str(exe) and argv[3] == str(mux.home)
-    assert 'ProxyCommand=exec:"' + exe.as_posix() + '" "ü space"' in argv
+    assert 'ProxyCommand=exec:"' + exe.as_posix() + '" "\u00fc space"' in argv
     if os.name == "nt":
         assert run.call_args.kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
 
@@ -609,7 +609,7 @@ def test_hidden_capture_pipes_and_arguments(tmp_path):
     from contextlib import nullcontext
     from dot_bridge.compute_calls import Capture
 
-    folder = tmp_path / "ü space"
+    folder = tmp_path / "\u00fc space"
     folder.mkdir()
     helper = folder / "child.py"
     helper.write_text(
@@ -619,7 +619,7 @@ if os.name == 'nt':
     import ctypes
     assert not ctypes.windll.kernel32.GetConsoleWindow()
 assert sys.stdin.buffer.read() == b''
-assert sys.argv[1:] == ['ü space', '', 'a"b']
+assert sys.argv[1:] == ['\u00fc space', '', 'a"b']
 for _ in range(1024):
     sys.stdout.buffer.write(bytes(range(256)))
     sys.stderr.buffer.write(bytes(reversed(range(256))))
@@ -627,7 +627,7 @@ for _ in range(1024):
         encoding="utf-8",
     )
     mux = login.Mux(sys.executable, folder)
-    argv = [sys.executable, "-I", str(helper), "ü space", "", 'a"b']
+    argv = [sys.executable, "-I", str(helper), "\u00fc space", "", 'a"b']
     proc = login.execute(mux, argv, Capture(15, stdout_cap=256, stderr_cap=256), nullcontext())
     assert proc.returncode == 0
     assert proc.stdout == bytes(range(256)) and proc.stderr == proc.stdout[::-1]
@@ -636,7 +636,7 @@ for _ in range(1024):
 
 def test_inherited_binary_pipes(tmp_path):
     """Exercise the CLI launch with real redirected standard handles on both platforms."""
-    script = tmp_path / "ü space.py"
+    script = tmp_path / "\u00fc space.py"
     script.write_text(
         """
 import sys

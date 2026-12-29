@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=d9af8e1cf327eddee885d8f8efd37e761733980be9e99ffaea641311d03c94e2 -->
+<!-- bridge-sha256: PinnedSha256=41d468272ad96dcde3f96180d79597be370785f05c24dda10586950650e63679 -->
 
 # dot-bridge-operator
 
@@ -2980,6 +2980,11 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/network-health.json` | `Gateway` | `network_health` | `Latest credential-free TCP/TLS sample` |
 | `D/orbit_daily_limit.json` | `Setup and client` | `dot_limits` | `Per-account room outcomes and daily notices` |
 | `D/orbit_daily_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes room outcome updates` |
+| `D/podssh/active.json` | `Workers and cloud` | `podssh_pool` | `Process identities and lease bindings for cleanup` |
+| `D/podssh/install.lock` | `Workers and cloud` | `podssh_package` | `Serialize installation and mux registry changes` |
+| `D/podssh/missing.warned` | `Workers and cloud` | `podssh_login` | `Suppress repeated missing-client notices` |
+| `D/podssh/{generation}/` | `Workers and cloud` | `podssh_pool` | `Private mux state and temporary command results` |
+| `D/podssh/{version-digest}/` | `Workers and cloud` | `podssh_package` | `Verified client and installation marker` |
 | `D/pools/*/*.lock` | `Gateway` | `pool` | `Conversation, retry and probe locks` |
 | `D/pools/*/affinity.sqlite3*` | `Gateway` | `affinity` | `Private routing state and journals. Codex routes use the codex subdirectory.` |
 | `D/pricing-cache.json` | `Sessions and reporting` | `pricing` | `Fetched pricing` |
@@ -3212,6 +3217,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `cloud_env_expired` | `agent_spec` | `The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set workers --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |
+| `command_outcome_unknown` | `compute` | `The command may have run. Check lease status and verify the result before repeating it.` |
 | `command_too_long` | `cloud_env compute_admission` | `Send long data as a file, for example with dot_bridge env push.` |
 | `completion_mismatch` | `agent_spec` | `The completion does not match this worker and turn. Check worker_wait.` |
 | `compute_slot_held` | `compute_configurations` | `Use another configuration or wait for the current holder to finish.` |

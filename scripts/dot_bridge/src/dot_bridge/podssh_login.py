@@ -217,11 +217,11 @@ def dispatch(manager, worker, route, container, expected):
     with state(manager, worker):
         compute_switch.refuse(manager.home)
         row = manager.record(worker)
-        require(row and row.get("state") == "running", "Lease ended before dispatch.")
+        require(row and row.get("state") == "running", "The lease ended first. Nothing sent.")
         member = local(manager, worker, row)
         require(
             not member.get("replaced") and binding(manager.home, worker, row, route, container)[0] == expected,
-            "Lease changed before dispatch.",
+            "The lease changed first. Nothing sent.",
         )
         if container:
             require(member.get("host_route", {}).get("ok"), "Container route changed.")
@@ -230,7 +230,7 @@ def dispatch(manager, worker, route, container, expected):
                 session_admitted(member)
                 and recent(member, worker, time.time(), time.monotonic())
                 and not member.get("restart"),
-                "Lease proof expired before dispatch.",
+                "The proof of the lease expired first. Nothing sent.",
             )
         enough_time(row, member["grant"])
         yield

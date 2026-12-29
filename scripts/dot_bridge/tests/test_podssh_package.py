@@ -21,7 +21,7 @@ def release(monkeypatch):
 
 
 def test_parallel_offline_and_quarantine(tmp_path, monkeypatch):
-    home = tmp_path / "ü space"
+    home = tmp_path / "\u00fc space"
     pin = release(monkeypatch)
     calls = []
     fetch = package.download
@@ -62,7 +62,7 @@ def test_windows_scanner_holds_executable(tmp_path, monkeypatch):
     import ctypes
     from ctypes import wintypes
 
-    home = tmp_path / "ü space"
+    home = tmp_path / "\u00fc space"
     release(monkeypatch)
     exe = package.install(home)
     assert exe is not None

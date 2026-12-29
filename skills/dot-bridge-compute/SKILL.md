@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=b6a71adf4f649fcf9bbdeecda9ce3d80f1ef39f0f2def7c624630930360b536b -->
+<!-- bridge-sha256: PinnedSha256=26587a25921300c52fbaf8074c0d490539c1cbf308d057e8c659ec19f9bd75ed -->
 
 # dot-bridge-compute
 
@@ -747,6 +747,7 @@ dot_bridge compute ssh LEASE -- id -un
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--ssh-target {guest,container}` | `optional, default guest` | `The SSH server to reach: the guest (default), or the container that runs it.` |
+| `--ssh-backend {openssh,podssh}` | `optional` | `Choose the SSH client for this command.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `-L SPEC` | `optional, repeatable` | `Forward a local port to the lease, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
