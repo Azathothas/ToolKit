@@ -2244,6 +2244,8 @@ Then the gateway interrupts it and starts anew from the full history on a free m
 The access log shows this as `isolated_rebuild` in replay_outcome.
 
 Work that can change files at the service never starts anew by itself. Its request gets one final 409.
+If such work still runs after 15 minutes, one refusal says so. The next message then goes on with a new worker.
+Both can then write in the same place, so check the files first. A repeat of the refused message counts as the next one.
 
 Run `dot_bridge replay status` in the gateway home. It lists each open turn with its member and the next command.
 
