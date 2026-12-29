@@ -23,3 +23,19 @@ def test_open_workspace_writer_keeps_even_unchanged_bytes(tmp_path):
         finally:
             child.communicate("\n")
     assert replace_writers.inspect(tmp_path, [child.pid]) == {"pids": [], "complete": True}
+
+
+@pytest.mark.parametrize(
+    "uid,alone,complete", [(0, True, True), (0, False, False), (None, True, False), ("own", True, False)]
+)
+def test_a_machine_without_sudo_can_finish_its_look(tmp_path, monkeypatch, uid, alone, complete):
+    """Seen live: a plain lease has no sudo and runs processes of the platform. The look never ended there."""
+    from dot_bridge import replace_writers
+
+    def hidden(process, prefix):
+        raise PermissionError(13, "hidden")
+
+    monkeypatch.setattr(replace_writers.os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(replace_writers, "writing", hidden)
+    monkeypatch.setattr(replace_writers, "owner", lambda process: 1000 if uid == "own" else uid)
+    assert replace_writers.inspect(tmp_path, [7], alone=alone) == {"pids": [], "complete": complete}

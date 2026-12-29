@@ -32,7 +32,17 @@ def writing(process, prefix):
     return False
 
 
-def inspect(root, pids):
+def owner(process):
+    """The user who really started it. /proc shows root as the owner of a process that hides its files."""
+    for line in (process / "status").read_text().splitlines():
+        if line.startswith("Uid:"):
+            return int(line.split()[1])
+    return None
+
+
+def inspect(root, pids, *, alone=False):
+    """`alone`: this machine has no sudo. Then no process of another user is the work of this one: the platform runs it,
+    and containers are asked for separately."""
     prefix = str(root).rstrip("/") + "/"
     found = []
     complete = True
@@ -47,8 +57,15 @@ def inspect(root, pids):
                 if len(found) == 20:
                     break
         except OSError as exc:
-            if exc.errno not in (errno.ENOENT, errno.ESRCH):
-                complete = False
+            if exc.errno in (errno.ENOENT, errno.ESRCH):
+                continue
+            try:
+                if alone and owner(Path("/proc") / str(pid)) not in (None, os.getuid()):
+                    continue
+            except OSError as gone:
+                if gone.errno in (errno.ENOENT, errno.ESRCH):
+                    continue
+            complete = False
     return {"pids": found, "complete": complete}
 
 
@@ -67,7 +84,8 @@ def session_work():
 
 
 if __name__ == "__main__":
-    result = inspect(Path("/workspace"), (int(p) for p in os.listdir("/proc") if p.isdigit()))
+    everyone = (int(p) for p in os.listdir("/proc") if p.isdigit())
+    result = inspect(Path("/workspace"), everyone, alone=shutil.which("sudo") is None)
     if sys.argv[1:] == ["sessions"]:
         result["sessions"] = session_work()
     print(json.dumps(result))
