@@ -89,20 +89,27 @@ def test_a_wait_says_when_a_machine_goes_away_and_comes_back(crew):
     farm = crew.farm
     farm.spawn("own", "m2", f"UNTIL {farm.folder / 'go'}")
     farm.away("m2")
+    began = time.time()
     out, err = pc_process(farm, "wait", "worker/m2/own", "--timeout", "6s").communicate(timeout=90)
     said = json.loads(out)
     away = said["away"]["worker/m2"]
     assert "m2 is away since 20" in away["detail"] and "I go on waiting" in away["detail"]
-    assert abs(away["since"] - time.time()) < 60 and "m2 is away since" in err
+    assert began <= away["since"] <= time.time() and "m2 is away since" in err
     child = pc_process(farm, "wait", "worker/m2/own", "--timeout", "90s")
-    time.sleep(4)
-    farm.back("m2")
-    farm.up("m2")
-    time.sleep(4)
-    (farm.folder / "go").touch()
-    out, err = child.communicate(timeout=120)
+    try:
+        away_line = child.stderr.readline()
+        assert "m2 is away since" in away_line
+        farm.back("m2")
+        farm.up("m2")
+        back_line = child.stderr.readline()
+        assert "m2 answers again" in back_line
+        (farm.folder / "go").touch()
+        out, err = child.communicate(timeout=120)
+    finally:
+        child.kill()
+        child.wait()
     assert child.returncode == 0 and json.loads(out)["verdict"] == "finished" and "away" not in json.loads(out)
-    assert err.count("m2 is away since") == 1 and "m2 answers again" in err
+    assert (away_line + back_line + err).count("m2 is away since") == 1
     farm.away("m2")
     farm.spawn("other", "m1", f"UNTIL {farm.folder / 'never'}")
     out, err = pc_process(farm, "wait", "--timeout", "8s").communicate(timeout=90)
