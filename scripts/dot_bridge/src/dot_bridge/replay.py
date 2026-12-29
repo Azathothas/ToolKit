@@ -13,6 +13,7 @@ import ssl
 import threading
 import time
 import uuid
+import weakref
 from collections import deque
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
@@ -1162,13 +1163,15 @@ class Receipt:
                 handler._write_sse(data, event=kind)
 
 
-_guard_queues = {}
+_guard_queues = weakref.WeakValueDictionary()
+_guard_queues_lock = threading.Lock()
 
 
 @contextmanager
 def _guarded(guard, timeout):
     """Threads queue for the guard. Only processes poll for its file, else many threads starve each other."""
-    queue = _guard_queues.setdefault(guard.lock_file, threading.Lock())
+    with _guard_queues_lock:
+        queue = _guard_queues.setdefault(guard.lock_file, threading.Lock())
     if not queue.acquire(timeout=timeout):
         raise Timeout(guard.lock_file)
     try:

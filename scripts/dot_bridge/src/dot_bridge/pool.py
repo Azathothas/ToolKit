@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from typing import Any
@@ -23,7 +23,14 @@ from . import dot_limits, model_health, replay
 from .gateway_share import ShareLimit
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
-from .errors import BridgeError, PolicyRefusal, ProfileIsolationError, ValidationError, refusal_reason
+from .errors import (
+    MEMBER_SIGN_IN,
+    BridgeError,
+    PolicyRefusal,
+    ProfileIsolationError,
+    ValidationError,
+    refusal_reason,
+)
 from .profiles import Member, PoolConfig
 from .provider_bridge import (
     CALL_TYPES,
@@ -660,6 +667,8 @@ class DotPool:
         refusal_history=None,
         admit_member=None,
         leave: Callable[[Attempt, str], None] | None = None,
+        starts_anew: Callable[[Attempt], bool] | None = None,
+        signed_out: Callable[[Member], bool] | None = None,
         windows: Windows | None = None,
     ) -> Iterator[Turn]:
         self._validate(req, principal_id, pinned_profile, environment)
@@ -768,15 +777,27 @@ class DotPool:
             matched = bool(conv.prefix and conv.prefix in tips)
             if not previous and not matched and not whole and set(outputs).intersection(route.pending):
                 raise PoolError("pool_replay_required")
-            # The client shortened or edited its history. Its own account would start a new worker from this request too.
-            # But one that arrived before the latest request of the conversation is an old one that waited, and no rewrite.
-            rewritten = bool(
+            # The client shortened or edited its history. If its own account would start a new worker from exactly this
+            # request, another account can do the same. Else its worker goes on, and it can know more than the request
+            # says: a client may leave out the answers, and that history must not move.
+            # A request that arrived before the latest one of the conversation is an old one that waited, and no rewrite.
+            rewritten = False
+            if (
                 whole
                 and not previous
                 and conv.prefix
                 and not matched
+                and starts_anew
+                and route.account
+                and not route.intent
                 and (not req.received or req.received >= conv.newest)
-            )
+            ):
+                holder = next(m for m in self.config.members if m.account == route.account)
+                old = Intent(route.account, route.binding, "", "", False, False, False)
+                with suppress(
+                    BridgeError, OSError
+                ):  # Without its sign-in nobody can ask it. The request then stays bound.
+                    rewritten = starts_anew(_attempt(holder, req, seed, old))
             complete = (
                 full_history is True
                 and not previous
@@ -833,7 +854,14 @@ class DotPool:
                 return size if size and size < first else 0
 
             def takes(m):
-                return not (size := room(m, req)) or windows.fits(req, size)
+                candidate = copy.deepcopy(req)
+                if not compatible(m, candidate):
+                    if not rule:
+                        return False
+                    candidate.model, candidate.effort = rule.model, rule.effort
+                    if not compatible(m, candidate):
+                        return False
+                return not (size := room(m, candidate)) or windows.fits(candidate, size)
 
             def leave_open_call():
                 """The turn waits for this tool result at an account that does not take it now. The history holds the
@@ -904,6 +932,8 @@ class DotPool:
                         # The small test turn of the gateway decides about this member, not the request.
                         self._wait_for_limit_probe(current, TEST_WAIT_S, deadline)
                         evidence = self._limits.health(current.profile.codex_home)
+                        if self._limits.blocked(evidence):
+                            leave_open_call()
                     if owner not in skipped and self._limits.blocked(evidence):
                         if not can_move or not _portable(req):
                             raise self._limits.refusal(evidence)
@@ -955,6 +985,19 @@ class DotPool:
                             small[m.account] = size
                         if evidence.get("probe_due"):
                             due.append(m)
+                    if not ready and owner and owner not in skipped and can_move and _portable(req):
+                        # The bound member failed compatibility, including verification of its sign-in.
+                        # A complete idle conversation can still go to another eligible member.
+                        if any(m.account != owner for m in self.config.members):
+                            skipped.add(owner)
+                            failover = True
+                            continue
+                    if not ready and owner and owner not in skipped and signed_out:
+                        if signed_out(next(m for m in self.config.members if m.account == owner)):
+                            # A person has to act. "Retry shortly" would only let the client use up its tries.
+                            error = PoolError(message=MEMBER_SIGN_IN, retry_after=60)
+                            error.reason = "owner_signed_out"
+                            raise error
                     if self._test_limit and due:
                         spare = any(m not in due and self._signed_in(m) for m in ready)
                         for m in due:
@@ -993,8 +1036,11 @@ class DotPool:
                         rejected_models
                         or any(req.model in self._refused_models(m.profile.codex_home) for m in candidates)
                     ):
+                        if owner and owner not in skipped:
+                            leave_open_call()
                         raise BridgeError(
-                            "No eligible pool member accepts the model with the requested settings.",
+                            "No eligible pool member accepts the model with the requested settings. "
+                            "Choose another model offered by the pool.",
                             code="model_unavailable",
                         )
                     candidates = ready

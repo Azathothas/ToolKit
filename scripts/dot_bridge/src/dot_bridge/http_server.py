@@ -3591,7 +3591,8 @@ def create_http_server(
             ):
                 self._retrying_pool = True
                 raise _RetryPoolMember
-            crossed = exc.code in ("pool_unavailable", "pool_limited")
+            # A lost sign-in does not come back by waiting. Its answer says who has to act.
+            crossed = exc.code in ("pool_unavailable", "pool_limited") and exc.reason != "owner_signed_out"
             if crossed:
                 # A member can reach its limit, or start its test turn, between its choice and its reservation.
                 exc = limit_wait.member_limit(contexts) or exc
@@ -3626,6 +3627,7 @@ def create_http_server(
                     ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
                 )
                 self._limit = wait
+            wait.reason = f"{exc.kind}_{'full' if exc.fields['max'] else 'closed'}" if full else "limit"
             if full:
                 # Every place is taken. Ask again soon, for places end at any time.
                 self._limit.not_before = time.monotonic() + min(exc.retry_after, SHARE_WAIT_S)
@@ -3656,7 +3658,7 @@ def create_http_server(
             wait = self._limit
             entry = {"event": "limit_wait", "conv": self._limit_request[2].get("conv"), "error_code": exc.code}
             if isinstance(exc, gateway_share.ShareLimit):
-                entry["reason"] = f"{exc.kind}_{'full' if exc.fields['max'] else 'closed'}"
+                entry["reason"] = wait.reason
                 names = exc.accounts or {exc.fields.get("account")}
                 if members := state.dot_pool and state.dot_pool.config.members:
                     entry["waits_for"] = [i for i, m in enumerate(members) if m.profile.name in names]
@@ -3666,7 +3668,7 @@ def create_http_server(
             if wait.noted == (entry["error_code"], entry["reason"]) and now - wait.noted_at < WAIT_NOTE_S:
                 return
             wait.noted, wait.noted_at = (entry["error_code"], entry["reason"]), now
-            retry = _limit_fields(exc, {}).get("retry_after") or getattr(exc, "fields", {}).get("until")
+            retry = _limit_fields(exc, {}).get("retry_after") or getattr(exc, "fields", {}).get("retry_at")
             entry.update(retry_at=retry, attempts=wait.attempts, limit_wait_ms=int((now - wait.started) * 1000))
             state.emit_access_log({k: v for k, v in entry.items() if v not in (None, [])})
 
@@ -4560,6 +4562,19 @@ def create_http_server(
                     attempt.request.account_scope = _account_id(bundle, attempt.member)
                     return state.bridge.worker_window(ctx, bundle, attempt.request, attempt.principal_id)
 
+                def starts_anew(attempt):
+                    ctx = attempt.member.profile
+                    bundle = dispatcher._get_clients(ctx)
+                    attempt.request.account_scope = _account_id(bundle, attempt.member)
+                    return state.bridge.starts_anew(ctx, bundle, attempt.request, attempt.principal_id)
+
+                def signed_out(member):
+                    try:
+                        _account_id(dispatcher._get_clients(member.profile), member)
+                    except AuthError:
+                        return True
+                    return False
+
                 def largest_window(member, candidate):
                     key = member.account, candidate.model
                     if key not in largest:
@@ -4582,6 +4597,8 @@ def create_http_server(
                     admit_member=admit_member,
                     leave=leave,
                     windows=pool.Windows(first_window, largest_window, fits),
+                    starts_anew=starts_anew,
+                    signed_out=signed_out,
                     refusal_history=self._refusals,
                     principal_id=principal.principal_id,
                     submit=attempt_once,

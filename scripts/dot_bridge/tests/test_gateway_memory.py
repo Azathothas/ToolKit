@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: 0BSD
+import json
+from types import SimpleNamespace
+
+from test_worker_plane import FakeAsb, FakeBackend, make_pool
+
+from dot_bridge import catalog
+
+
+def test_worker_key_lock_lives_as_long_as_its_callers(tmp_path):
+    pool = make_pool(tmp_path, FakeBackend(), FakeAsb())
+    try:
+        with pool._key_lock("active"):
+            assert not pool._key_lock("active").acquire(blocking=False)
+            for n in range(100):
+                with pool._key_lock(str(n)):
+                    pass
+            assert len(pool._key_locks) == 1
+        assert not pool._key_locks
+    finally:
+        pool.close()
+
+
+def test_catalog_versions_evict_oldest(tmp_path):
+    cache = catalog.ModelCatalog()
+    backend = SimpleNamespace(get_wham_models=lambda **_: {"models": []})
+    for version in range(130):
+        cache.rows(backend, tmp_path, str(version))
+    assert len(cache._rows) == 128
+    assert {v for home, v in cache._rows} == {str(v) for v in range(2, 130)}
+    cache.rows(backend, tmp_path, "0")
+    assert cache.fetches == 131
+
+
+def test_local_catalogs_can_reload_after_eviction(tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "_cached_files", {})
+    for n in range(130):
+        home = tmp_path / str(n)
+        home.mkdir()
+        (home / "models_cache.json").write_text(json.dumps({"models": [{"slug": str(n)}]}))
+        assert catalog.cached_models(home) == [{"slug": str(n)}]
+    assert len(catalog._cached_files) == 128
+    assert catalog.cached_models(tmp_path / "0") == [{"slug": "0"}]
+
+
+def test_finished_receipt_guards_release_their_local_queues(tmp_path):
+    from dot_bridge import replay
+
+    for n in range(100):
+        with replay.owned(tmp_path, f"{n:03x}-receipt"):
+            pass
+    assert not any(str(tmp_path) in key for key in replay._guard_queues)
+
+
+def test_janitor_drains_expired_bindings_without_rescanning(tmp_path):
+    from unittest.mock import Mock
+    from dot_bridge import provider_bridge as pb
+
+    bridge = pb.WorkerBridge(lambda *_: Mock(), clock=lambda: 1e9, janitor=False)
+    states = [bridge.state(SimpleNamespace(codex_home=tmp_path / str(i)), None) for i in range(2)]
+    for state in states:
+        for i in range(20):
+            state.store.create(str(i), "prefix", "s").updated_at = 0
+        state.store.create("current", "prefix", "s")
+        state.store.idle = Mock(wraps=state.store.idle)
+
+    intervals = []
+
+    def wait(seconds):
+        intervals.append(seconds)
+        return intervals.count(pb.SWEEP_INTERVAL_S) > 1
+
+    bridge._janitor_stop.wait = wait
+    bridge._janitor_loop()
+    assert [len(state.store.known()) for state in states] == [1, 1]
+    assert all(state.store.idle.call_count == 1 for state in states)
+    assert all(state.pool.release.call_count == 20 for state in states)
+
+
+def test_long_conversation_keeps_bounded_tool_display_history(tmp_path):
+    from dot_bridge import provider_bridge as pb
+    from dot_bridge.asb import ToolCall
+
+    b = pb.Binding("key", "header", "scope")
+    store = pb.BindingStore(tmp_path)
+    ex = SimpleNamespace(binding=b, response_id="response", tool_calls=0)
+    for n in range(pb.MAX_EMITTED_CALLS + 3):
+        call = ToolCall(request_id=str(n), name="test", namespace="", arguments={})
+        item = pb.Exchange._call_item(ex, call)
+        b.remember_answers({item["call_id"]: "digest"})
+        b.calls.clear()
+    store.save(b, required=True)
+    assert len(b.emitted_calls) == pb.MAX_EMITTED_CALLS
+    assert len(b.answer_proofs) == pb.MAX_EMITTED_CALLS + 3
+    assert not b.incomplete_call_history
+
+
+def test_saved_binding_keeps_pending_calls_and_flags_unknown_old_echoes(tmp_path):
+    from dot_bridge import provider_bridge as pb
+
+    binding = pb.Binding("key", "header", "scope")
+    binding.emitted_calls = {str(n): {"name": "test"} for n in range(pb.MAX_EMITTED_CALLS + 2)}
+    binding.calls = {"0": "open"}
+    binding.paused = {"calls": {"0": "open"}}
+    store = pb.BindingStore(tmp_path)
+    store.save(binding, required=True)
+    assert "0" in binding.emitted_calls
+    assert "1" not in binding.emitted_calls
+    assert binding.incomplete_call_history

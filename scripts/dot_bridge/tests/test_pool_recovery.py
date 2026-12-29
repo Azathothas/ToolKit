@@ -38,6 +38,7 @@ from dot_bridge import (
     worker_plane,
 )
 from dot_bridge.asb import ADMISSION_STARTED, RPC_METHODS, _unwrap_asb_error
+from dot_bridge.gateway_share import CODEX
 from dot_bridge.errors import AsbRpcError, AuthError, BridgeError, ThreadNotFoundError
 from dot_bridge.worker_plane import DotWorkerLimitError
 
@@ -1367,7 +1368,9 @@ def test_history_above_the_window_is_one_named_failure(h):
     h.service.unlisted = False
     for _ in range(4):
         assert client.post() is None and client.failures[-1][1] == "response.failed", client.failures
-        assert "CONTEXTWINDOWEXCEEDED" in client.last["response"]["error"]["message"]
+        message = client.last["response"]["error"]["message"]
+        assert "CONTEXTWINDOWEXCEEDED" in message
+        assert "shorten" in message.lower()
     assert len(h.asb.added) == 3 and not intents(h)
 
 
@@ -1755,3 +1758,106 @@ def test_hot_member_share_skips_closed_member(h):
     result = h.post(PATH, client.body, client.headers)
     assert result.status_code == 429 and "account" in result.json()["error"]
     assert h.where() == ["b"]
+
+
+def test_open_result_moves_after_a_due_probe_confirms_the_limit(h, clock):
+    client = paused(h)
+    home = h.members[0].profile.codex_home
+    dot_limits.remember_worker(home, typed("limit"), turn="earlier")
+    clock.return_value += 601
+    assert dot_limits.member_evidence(home)["probe_due"]
+    h.service.limited.add("a")
+    client.headers["X-Dot-Bridge-Limit-Wait"] = "0"
+    answer = client.post()
+    assert answer and answer["output_text"] == "finished after 1", client.failures
+    assert h.where() == ["a", "a", "b"]
+    assert [row["test"] for row in h.asb.added] == [False, True, False]
+    assert not h.service.offered
+    assert sum("result of task-1-1 step 0" in row["text"] for row in h.asb.added) == 1
+
+
+@pytest.mark.parametrize("refused", ["owner", "peer"])
+def test_pending_result_moves_only_to_a_member_that_accepts_its_model(h, refused):
+    from dot_bridge import model_health
+
+    client = paused(h)
+    client.headers["X-Dot-Bridge-Limit-Wait"] = "0"
+    owner, peer = [m.profile.codex_home for m in h.members]
+    home = owner if refused == "owner" else peer
+    model_health.observe(home, dot_limits.scope(home), client.body["model"], accepted=False)
+    if refused == "peer":
+        dot_limits.remember_worker(owner, typed("limit"), turn="earlier")
+        assert client.post() is None and h.where() == ["a"]
+        assert len(h.service.running()) == 1, "the peer cannot take the result yet"
+        dot_limits._record(owner, dot_limits.WORKER, dot_limits.scope(owner), time.time(), success=True)
+    answer = client.post()
+    assert answer and answer["output_text"] == "finished after 1", client.failures
+    if refused == "owner":
+        assert h.where() == ["a", "b"] and not h.service.offered
+        assert sum("result of task-1-1 step 0" in r["text"] for r in h.asb.added) == 1
+    else:
+        assert h.where() == ["a"] and len(h.service.taken) == 1
+
+
+def test_idle_conversation_moves_when_its_owner_loses_its_sign_in(h):
+    client = Client(h).say()
+    assert client.work() == "finished after 1"
+    member = h.members[0]
+    (member.profile.codex_home / "auth.json").unlink()
+    h.dispatcher._get_clients(member.profile).backend.auth.read.side_effect = AuthError("signed out")
+    client.say()
+    answer = client.post()
+    assert answer and client.take(answer), client.failures
+    assert client.work() == "finished after 1"
+    assert h.where() == ["a", "b"]
+    assert client.ran == ["task-1-1 step 0", "task-1-2 step 0"]
+
+
+def test_no_member_accepts_the_model_names_the_next_step(h):
+    from dot_bridge import model_health
+
+    client = Client(h).say()
+    for member in h.members:
+        home = member.profile.codex_home
+        model_health.observe(home, dot_limits.scope(home), client.body["model"], accepted=False)
+    assert client.post() is None
+    assert client.failures[-1][:2] == (400, "model_unavailable")
+    assert not h.asb.added
+    assert "choose another model" in client.message.lower()
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["dot", "codex"])
+@pytest.mark.parametrize("ended", ["completed", "at once"])
+def test_a_result_after_the_tool_deadline_goes_on(tmp_path, monkeypatch, codex, ended):
+    """A command ran longer than the deadline. On Codex credits the client got a final 409, also for each repeat."""
+
+    class Short(Gateway):
+        def _pool(self, *args):
+            pool = super()._pool(*args)
+            pool.tool_deadline_s = 0.4
+            return pool
+
+    gateway = Short(tmp_path, monkeypatch)
+    try:
+        gateway.stop()
+        if codex:
+            gateway.config.update(allow_codex_credits=True, codex_models=("gpt-6.3-astra",), force_plane=None)
+        gateway.start()
+        if codex:
+            gateway.server.state.shares.set(*CODEX, 8, None)
+        client = Client(gateway).say()
+        client.patience = 20
+        if codex:
+            client.body["model"] = "gpt-6.3-astra"
+        assert client.take(client.send())
+        time.sleep(0.5)
+        if ended == "completed":
+            until(lambda: not gateway.service.running(), 10)
+        assert client.work(20) == "finished after 1"
+        assert client.ran == ["task-1-1 step 0"] and not [f for f in client.failures if f[0] == 409]
+        assert client.say().work(20) == "finished after 1"
+        told = [m["text"] for m in gateway.asb.added if "result of task-1-1 step 0" in m["text"]]
+        told += [text for _, text in gateway.service.taken if "result of task-1-1 step 0" in text]
+        assert len(told) == 1
+    finally:
+        gateway.stop()

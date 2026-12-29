@@ -9,6 +9,7 @@ import itertools
 import logging
 import threading
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,7 @@ class Wait:
         self.released = 0.0
         self.attempts = 0
         self.not_before = 0.0
+        self.reason = "limit"
         self.noted, self.noted_at = None, 0.0  # The reason in the access log, and when it was written.
 
     def over(self):
@@ -93,6 +95,7 @@ class LimitWaits:
         self._thread = None
         self._closed = False
         self._next = None
+        self._poll_at = 0.0
         # The due time that a test turn already used, and the test turn that runs, for each account.
         self._tested = {}
         self._testing = {}
@@ -149,7 +152,17 @@ class LimitWaits:
             if not self._waiting:
                 return None
             since = min(w.since for w in self._waiting)
-            return dict(waiting=len(self._waiting), since=dot_limits._stamp(since), next_try=self._next)
+            # Quota probes run on the account clock. Share rechecks use a monotonic deadline.
+            poll = max(time.monotonic(), self._poll_at)
+            checks = [w.since + (max(w.not_before, poll) - w.started) for w in self._waiting if w.not_before]
+            if self._next:
+                checks.append(_seconds(self._next))
+            return dict(
+                waiting=len(self._waiting),
+                since=dot_limits._stamp(since),
+                next_try=dot_limits._stamp(min(checks)) if checks else None,
+                reasons=dict(Counter(w.reason for w in self._waiting)),
+            )
 
     def test(self, ctx, wait):
         """One test turn for each due time of an account. Wait for its end. True: it is over, or none is due."""
@@ -188,6 +201,8 @@ class LimitWaits:
             except Exception as exc:  # noqa: BLE001 - one unreadable account file must not strand the others
                 _log.warning("limit wait check failed: %s", type(exc).__name__)
                 pause = POLL_S
+            with self._changed:
+                self._poll_at = time.monotonic() + pause
             time.sleep(pause)
 
     def _step(self, homes: dict[Path, Any]) -> bool:

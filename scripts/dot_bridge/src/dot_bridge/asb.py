@@ -755,9 +755,12 @@ def _turn_failure(method: str, error: dict[str, Any]) -> BridgeError:
     details = {"turn_failed": True, **_service_details(cause.codex_error_info, text)}
     rpc_log.service_error("turn_failed", method, None, details)
     # The service text can quote the conversation. The client gets the code only.
+    action = "Check the original result before retrying."
+    if details["service_code"] in {"CONTEXTWINDOWEXCEEDED", "CONTEXT_WINDOW_EXCEEDED"}:
+        action = "Shorten the conversation history before sending it again."
     return TurnFailedError(
         f"The service ended the turn with an error ({details['service_code'] or 'no service code'}, reported by "
-        f"{method.rsplit('/', 1)[-1]}). Check the original result before retrying.",
+        f"{method.rsplit('/', 1)[-1]}). {action}",
         details=details,
     )
 
