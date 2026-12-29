@@ -272,6 +272,9 @@ def first_missing(root, relative):
 
 NESTED_MOUNT = 42  # Only the PC reads it, never a user.
 
+# The bridge keeps these for one machine (guest_kit/save_rules.py, RUNTIME_WORK). Two machines never have the same.
+OWN = (".dot-bridge-lease", ".dot-bridge-setup.json", ".dot-bridge-setup", "compute-guest-in")
+
 
 class NestedMount(ValueError):
     pass
@@ -300,11 +303,11 @@ def main(verb, ident, disk_kind, disk, *args):
             if any(Path(n).name != n or n in ("", ".", "..", ".dot-bridge-lease") for n in args):
                 raise ValueError("Invalid trial input.")
             return inventory(root, selected=args)
-        return inventory(root, exclude=(".dot-bridge-lease",) if disk_kind == "workspace" else ())
+        return inventory(root, exclude=OWN)
     if verb == "recovered":
         if any(not n or n.startswith("/") or ".." in PurePosixPath(n).parts for n in args):
             raise ValueError("Invalid trial output.")
-        return inventory(root, exclude=(".dot-bridge-lease",) if disk_kind == "workspace" else (), additions=args)
+        return inventory(root, exclude=OWN, additions=args)
     if verb == "missing":
         return first_missing(root, args[0])
     if verb == "expect":

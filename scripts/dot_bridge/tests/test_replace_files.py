@@ -126,3 +126,26 @@ def test_late_write_to_an_already_hashed_entry_never_earns_a_receipt(tmp_path, m
     monkeypatch.setattr(files.hashlib, "file_digest", observed)
     with pytest.raises(ValueError, match="changed"):
         files.inventory(tmp_path)
+
+
+def test_the_state_of_the_bridge_is_no_part_of_the_work(tmp_path, monkeypatch):
+    """Seen live: .dot-bridge-setup.json differs between two configurations, so each plain lease ended in a conflict."""
+    from dot_bridge import replace_files as files
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (tmp_path / "id").write_text("disk")
+    for name in files.OWN:
+        (root / name).write_text("disk" if name == ".dot-bridge-lease" else "of one machine")
+    (root / "work").write_text("mine")
+    places = {"/workspace": root, "/etc/machine-id": tmp_path / "id"}
+    real = files.Path
+
+    class Proc:
+        def read_bytes(self):
+            return b"1 2 0:1 / / rw"
+
+    monkeypatch.setattr(files, "Path", lambda p: Proc() if p == "/proc/self/mountinfo" else places.get(p) or real(p))
+    monkeypatch.setattr(files.os, "listxattr", lambda *a, **k: [], raising=False)
+    for kind in ("workspace", "machine_id"):
+        assert set(files.main("inventory", "a" * 24, kind, "disk")) == {"work"}
