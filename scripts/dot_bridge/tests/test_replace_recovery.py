@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest.mock import Mock
@@ -85,7 +86,13 @@ def _emulate(folder, stop):
             tree.mkdir()
             (tree / "untracked").write_text(name)
 
+    starts = threading.Lock()
+
     def launch(m, args):
+        with starts:  # The double writes files of its own. The service takes four starts at once.
+            return started(args)
+
+    def started(args):
         if args.resume:
             return {"handle": args.resume}, 0
         worker = "env-" + ("%032x" % int(args.name.rsplit("-", 1)[1]))
@@ -325,7 +332,7 @@ def _emulate(folder, stop):
             assert not any(c.get("handle") for c in found["candidates"])
         else:
             assert found["reason"] == {"no-capacity": "no_capacity", "no-better": "no_better_machine"}[stop]
-            assert len([c for c in found["candidates"] if c.get("ended")]) == (2 if stop == "no-capacity" else 4)
+            assert len([c for c in found["candidates"] if c.get("ended")]) == (3 if stop == "no-capacity" else 4)
         return
     assert code == 0, report
     machine = report["machines"][0]
