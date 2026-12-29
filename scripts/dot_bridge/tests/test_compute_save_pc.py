@@ -592,6 +592,25 @@ def test_many_tips_are_checked_with_few_processes(tmp_path, monkeypatch):
             compute_save.verify_repos({"repositories": [{**row, **bad}]}, objects)
 
 
+@pytest.mark.parametrize(
+    ("address", "outside"),
+    [
+        *((x, True) for x in ("https://example.invalid/a", "git@example.invalid:a", "ssh://git@example.invalid:22/a")),
+        *((x, True) for x in ("https://me:p@w@example.invalid/a", "example.invalid:a", "git://[2001:db8::1]/a")),
+        *((x, False) for x in ("/srv/a", "../a", "a", "file:///srv/a", "file://example.invalid/a", "ext::sh -c x")),
+        *(
+            (x, False)
+            for x in ("http://localhost:3000/a", "ssh://git@127.0.0.1/a", "me@[::1]:a", "http://a.localhost/x")
+        ),
+        *((x, False) for x in ("https://me@LOCALHOST/a", "", "./a:b")),
+    ],
+)
+def test_a_remote_lies_outside_of_the_machine(address, outside):
+    from dot_bridge.guest_kit.save_rules import outside_address
+
+    assert outside_address(address) == outside
+
+
 def test_the_two_texts_make_one_program(pc):
     """The rules stand before what uses them, and neither asks for a file that is not on the machine."""
     import ast

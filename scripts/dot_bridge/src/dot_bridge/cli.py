@@ -1008,7 +1008,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             )
         if verb in ("save", "down"):
             action.add_argument(
-                "--include-credentials", action="store_true", help="Include credential-like files in the save."
+                "--include-credentials",
+                action="store_true",
+                help="Include credential-like files, Git objects without a name and all values of Git settings in the save.",
             )
         if verb == "status":
             action.add_argument("--show-ids", action="store_true", help=raw_id_help)

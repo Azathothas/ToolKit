@@ -3244,15 +3244,16 @@ such as `logs` and `info`.
 
 Hooks, more local settings and your own files in a working repository's `.git` directory, for example an edited
 `info/exclude`, a changed sample hook or the message of a commit that a hook refused, are kept to be read below
-`patches/REPOSITORY/.saved`. The restore never puts them into force. A password or token in a setting is replaced by `(taken out)`
-there, and makes the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
+`patches/REPOSITORY/.saved`. The restore never puts them into force. A setting that can hold a password or run a program, such as
+an alias, a filter or a credential helper, is there with its name and `(not saved)` in place of its value. A login in an address is
+`(taken out)`. The receipt counts these values, and they do not make the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
 
-Git objects that no reference, reflog or index reaches, for example a file that you staged and then dropped, or a dropped stash,
-come back in the restored repository: `git cat-file -p NAME` and `git fsck --lost-found` find them. A save takes up to 20,000 of
+Git objects that no reference, reflog or index reaches, for example a dropped stash, come back in the restored repository: `git cat-file -p NAME` and `git fsck --lost-found` find them. A save takes up to 20,000 of
 them and 16 MiB for each repository, the small ones first. The receipt gives the number and size of the rest. They do not make the
-save partial, because Git itself deletes them after some time. Such an object has no file name, so its content decides: one that looks like a private key, a token
-or a password is not saved, is named with number and size, and makes the save partial.
+save partial, because Git itself deletes them after some time. A file that you staged once and dropped has no name, so nobody can tell whether it is a credential.
+The receipt gives the number and size of such files, and only `--include-credentials` saves them.
 
+A remote is one that lies outside this machine: a directory, `file://` or `localhost` is none.
 A commit that is on no branch of a remote is searched for credentials, files over the limit and LFS files. What a remote has
 already is saved as it is there. If the history does not fit into the limits of a save, it begins at the commits that the remote has.
 The receipt says so, your own commits are complete, and `git fetch --unshallow` brings the rest back. New and changed files are
@@ -3278,7 +3279,7 @@ A completed save with routine exclusions reports
 to put them in the offline save. Credential screening uses filename patterns. File contents and Git history can contain
 secrets.
 
-Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
+Use `--include-credentials` to include credential-like files, Git objects without a name and all values of Git settings. Choose a fresh directory when switching back
 to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if they changed.
 Stop writers before saving because work written after the final check can still be lost.
 

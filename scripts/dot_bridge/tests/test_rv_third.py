@@ -26,6 +26,7 @@ def end(machine, live, monkeypatch, capsys):  # noqa: F811
         done = lambda m, handle, say, **o: (ended.append(1), ({"state": "released", "handle": handle}, 0))[1]  # noqa: E731
         monkeypatch.setattr(compute_lifecycle, "down", done)
         argv = ["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest), *more]
+        capsys.readouterr()  # What this printed the last time.
         code = cli.main(argv)
         report = json.loads(capsys.readouterr().out)
         report = report.get("save", report)
@@ -44,6 +45,7 @@ def end(machine, live, monkeypatch, capsys):  # noqa: F811
 def pushed(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     repo = repository(path)
+    git(repo, "config", "remote.origin.url", "https://example.invalid/app.git")
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     return repo
 

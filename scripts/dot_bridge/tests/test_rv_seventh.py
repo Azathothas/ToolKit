@@ -56,15 +56,13 @@ def lost(app, text):
 # --- (1) contents without a name --------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "kind", marked(SECRETS, ("json one line", "kubeconfig key", "yaml with comment", "maven", "azure", "stripe"), "Y1")
-)
+@pytest.mark.parametrize("kind", list(SECRETS))
 def test_a_secret_without_a_name_is_named_and_not_saved(machine, end, tmp_path, kind):
     app = pushed(machine.work / "app")
     lost(app, SECRETS[kind])
     ended, saved, rows = end()
-    assert MARK not in everything(restored(machine, tmp_path)) and not ended
-    assert any("credential" in reason and partial for _, reason, partial in rows)
+    assert MARK not in everything(restored(machine, tmp_path)) and ended
+    assert any("without a name" in reason and not partial for _, reason, partial in rows)
 
 
 def test_with_the_word_of_the_user_all_of_it_is_saved(machine, end, tmp_path):
@@ -110,7 +108,6 @@ def test_a_named_credential_that_only_git_still_has(machine, end, tmp_path, how)
     assert any("credential" in reason and partial for _, reason, partial in rows)
 
 
-@pytest.mark.xfail(strict=True, reason="known fault Y5")
 def test_a_credential_that_only_another_folder_of_this_machine_has(machine, end, tmp_path):
     """The remote is a clone on the same machine. "What a remote has is saved as it is there" gives it away."""
     origin = repository(machine.work / "origin")
@@ -142,15 +139,14 @@ ORDINARY = {
 }
 
 
-@pytest.mark.parametrize(
-    "kind", marked(ORDINARY, ("go struct", "typescript", "sql", "package lock", "fetch", "hash alone", "i18n"), "Y3")
-)
+@pytest.mark.parametrize("kind", list(ORDINARY))
 def test_ordinary_text_without_a_name_keeps_no_machine(machine, end, tmp_path, kind):
     """An earlier version of a source file, staged once and written anew since."""
     app = pushed(machine.work / "app")
     oid = lost(app, ORDINARY[kind])
     ended, saved, rows = end()
     assert ended, [row for row in rows if row[2]]
+    ended, saved, rows = end("--include-credentials")
     assert out(restored(machine, tmp_path) / "workspace/app", "cat-file", "-p", oid).decode() == ORDINARY[kind]
 
 
@@ -160,22 +156,18 @@ def test_ordinary_text_without_a_name_keeps_no_machine(machine, end, tmp_path, k
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        pytest.param("sendemail.smtpPass", "Xk29vTqLm", marks=pytest.mark.xfail(strict=True, reason="known fault Y2")),
-        pytest.param("imap.pass", "Xk29vTqLm", marks=pytest.mark.xfail(strict=True, reason="known fault Y2")),
-        pytest.param(
-            "sendemail.work.smtpPass", "Xk29vTqLm", marks=pytest.mark.xfail(strict=True, reason="known fault Y2")
-        ),
+        pytest.param("sendemail.smtpPass", "Xk29vTqLm"),
+        pytest.param("imap.pass", "Xk29vTqLm"),
+        pytest.param("sendemail.work.smtpPass", "Xk29vTqLm"),
         ("url.ssh://me:Xk29vTqLm@example.invalid/.pushInsteadOf", "https://example.invalid/"),
         ("remote.origin.proxy", "socks5://me:Xk29vTqLm@proxy.invalid"),
         pytest.param(
             "alias.up",
             "!curl -u me:Xk29vTqLm https://example.invalid",
-            marks=pytest.mark.xfail(strict=True, reason="known fault Y2"),
         ),
         pytest.param(
             "filter.crypt.clean",
             "openssl enc -aes-256-cbc -pass pass:Xk29vTqLm",
-            marks=pytest.mark.xfail(strict=True, reason="known fault Y2"),
         ),
         ("credential.helper", "!echo password=Xk29vTqLm #"),
         ("github.oauthtoken", "Xk29vTqLm"),
@@ -191,9 +183,9 @@ def test_every_place_for_a_secret_in_the_settings(machine, end, tmp_path, key, v
     git(app, "config", "pull.rebase", "true")
     ended, saved, rows = end()
     after = restored(machine, tmp_path)
-    assert MARK not in everything(after) and not ended
+    assert MARK not in everything(after) and ended
     kept = (after / "patches/workspace/app/.saved/git-config").read_bytes()
-    assert b"alias.st\nstatus -sb" in kept and b"(taken out)" in kept
+    assert b"alias.st\n(not saved)" in kept and (b"(taken out)" in kept or kept.count(b"(not saved)") == 2)
     assert out(after / "workspace/app", "config", "pull.rebase") == b"true\n"
 
 
@@ -210,12 +202,10 @@ def test_every_place_for_a_secret_in_the_settings(machine, end, tmp_path, key, v
         pytest.param(
             "alias.graph",
             "log --graph --format='%h %an: %s @%ar'",
-            marks=pytest.mark.xfail(strict=True, reason="known fault Y3"),
         ),
         pytest.param(
             "branch.main.description",
             "waits for the token service",
-            marks=pytest.mark.xfail(strict=True, reason="known fault Y3"),
         ),
         ("lfs.https://example.invalid/a.git/info/lfs.access", "basic"),
     ],
@@ -293,7 +283,6 @@ EXCLUDE = (
 )
 
 
-@pytest.mark.xfail(strict=True, reason="known fault Y4")
 def test_a_git_dependency_that_cargo_made(machine, end):
     """Cargo makes its clones with libgit2 1.9, which has other templates than git: info/exclude and hooks/README.sample.
     A checkout has no branch of a remote, its folder has the name of the commit, and .cargo-ok lies in it."""

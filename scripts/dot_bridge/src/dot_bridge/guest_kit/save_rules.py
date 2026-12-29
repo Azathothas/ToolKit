@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import shutil
 import ssl
 import stat
@@ -90,47 +91,50 @@ SETTING = re.compile(
 
 TAKEN_OUT = "(taken out)"
 # A login in an address: with a password, or one for a web address, where a token can stand in place of the name.
-LOGIN = re.compile(r"((?:\bhttps?://(?=[^/\s@]+@)|\b[a-z][a-z0-9+.-]*://(?=[^/\s@]*:[^/\s@]*@)))[^/\s@]+@", re.I)
-SECRET_SETTING = re.compile(r"token|secret|passw|private|extraheader|api-?key|cookie|auth$", re.I)
-
-
-# What a text looks like that holds a password, a token or a private key. Only for contents that have no name.
-_WORDS = rb"(?:pass(?:w(?:or)?d|phrase)?|token|secret|credential|bearer|pwd|(?:api|access|private|secret|auth|account)[_.-]?key)"
-LOOKS_SECRET = re.compile(
-    rb"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY|openssh-key-v1|PuTTY-User-Key-File|\A0[\x81\x82]|\A\xfe\xed\xfe\xed"
-    rb"|\b(?:gh[pousr]_|github_pat_|glpat-|xox[a-z]-|sk-|sess-|npm_|hf_|AIza|AKIA|ASIA|eyJ)[\w-]{12,}"
-    rb"|://[^/\s:@\"']*:[^/\s@\"']+@|(?i:authorization\s*[:=]|bearer\s+[\w.~+/=-]{8,})"
-    rb"|^[ \t]*(?:export[ \t]+)?[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS|PASSWORD|PASSWD|PWD|AUTH|CREDENTIALS?|DSN)[ \t]*=[ \t]*[\"']?[^\s\"'$({<]{2}"
-    rb"|\blogin\s+\S+\s+password\s+\S"
-    rb"|(?i:" + _WORDS + rb"[\w.-]*[\"']?[ \t]*(?::=|=>|[:=])[ \t]*[\"'][^\"'\s]{4,}[\"'])"
-    rb"|(?i:^[ \t]*(?:export[ \t]+)?[\w./:-]*" + _WORDS + rb"[\w.-]*[ \t]*[:= ][ \t]*[^\s\"'(){}\[\]$<>;,]{4,}[ \t]*$)",
-    re.M,
+LOGIN = re.compile(r"((?:\bhttps?://(?=[^/\s@]+@)|\b[a-z][a-z0-9+.-]*://(?=[^/\s@]*:[^/\s@]*@)))[^/\s]+@", re.I)
+# What is still one after that: a password with a slash in it.
+REST = re.compile(r"https?://[^\s]*@|://[^\s@]*:[^\s@]*@", re.I)
+SECRET_SETTING = re.compile(r"token|secret|pass|private|extraheader|api-?key|cookie|auth$", re.I)
+NOT_SAVED = "(not saved)"
+# Settings that hold no password and run no program. Of every other one only the name is kept.
+HARMLESS = re.compile(
+    r"core\.(?!(sshcommand|askpass|gitproxy|hookspath|fsmonitor|editor|pager)$).+"
+    r"|remote\..+\.(url|pushurl|fetch|push|tagopt|prune|prunetags|mirror|promisor|partialclonefilter)"
+    r"|(merge|diff)\.(?!(.+\.)?(driver|command|textconv|external|guitool|tool)$).+"
+    r"|lfs\.(?!customtransfer|extension).+|submodule\.(?!.+\.update$).+"
+    r"|(user|branch|pull|push|rebase|fetch|init|color|gui|commit|tag|log|status|index|pack|gc|extensions|advice|rerere|i18n)\..+",
+    re.I | re.S,
 )
-# A file with nothing but one long word in it. In a setting that is a path, so this is asked for files only.
-ONE_WORD = re.compile(rb"\A\s*(?=\S*\d)(?=\S*[A-Za-z])[\w.+/=:~-]{16,512}\s*\Z")
 
 
-def secret_setting(key, value):
-    """If a Git setting can hold a password or a token. The key can hold an address too: url.ADDRESS.insteadOf."""
-    if SECRET_SETTING.search(key) or re.search(r"authorization|bearer |basic |sshpass", value, re.I):
-        return True
-    if any(LOGIN.search(text) for text in (key, value)) or LOOKS_SECRET.search(os.fsencode(value)):
-        return True
-    if re.search(r"(passw|token|secret|api-?key)[\w-]*[ =:]+\S", value, re.I):
-        return True
-    scheme, found, rest = value.partition("://")
-    login = (rest.split("/", 1)[0] if found else value).rpartition("@")[0]
-    if found and scheme.lower() in ("http", "https"):
-        return bool(login) or "?" in rest  # A token can stand in place of the name.
-    return ":" in login
+def kept_setting(key, value):
+    """(the name, the value or None if only the user can say that it may leave the machine). Logins are taken out."""
+    name, bare = (LOGIN.sub(lambda found: found[1] + TAKEN_OUT + "@", text) for text in (key, value))
+    last = key.rpartition(".")[2]
+    if REST.search(name.replace(TAKEN_OUT + "@", "")):
+        name = f"{key.partition('.')[0]}.{TAKEN_OUT}.{last}"
+    web = re.match(r"https?://", value, re.I)
+    login = "" if "://" in value else re.split(r"\s", value)[0].rpartition("@")[0]
+    if not HARMLESS.fullmatch(key) or SECRET_SETTING.search(last) or value.startswith("!"):
+        return name, None
+    if REST.search(bare.replace(TAKEN_OUT + "@", "")):
+        return name, None
+    if web and "?" in value or last.lower() in ("url", "pushurl", "remote") and (":" in login or "::" in value):
+        return name, None
+    return name, bare
 
 
-def without_secret(key, value):
-    """The same setting to be read, with every login taken out, and the whole value if more than that is secret."""
-    key, bare = (LOGIN.sub(lambda found: found[1] + TAKEN_OUT + "@", text) for text in (key, value))
-    if SECRET_SETTING.search(key) or secret_setting("", bare.replace(TAKEN_OUT + "@", "")):
-        bare = TAKEN_OUT
-    return key, bare
+def outside_address(url):
+    """If the address of a remote leads out of this machine. A folder, file:// and localhost do not."""
+    if "::" in url.partition("[")[0]:
+        return False  # A helper program: nobody knows where it leads.
+    found = re.match(r"([a-z][a-z0-9+.-]*)://(?:[^/]*@)?(\[[^]]*\]|[^/:]*)", url, re.I)
+    host = found[2] if found else (re.match(r"(?:[^/:]*@)?(\[[^]]*\]|[^/:]+):", url) or ("", ""))[1]
+    host = host.strip("[]").lower().rstrip(".")
+    if not host or found and found[1].lower() == "file":
+        return False
+    own = {socket.gethostname().lower(), "localhost", "::1", "0.0.0.0", "::"}
+    return host not in own and not host.endswith(".localhost") and not re.fullmatch(r"127(\.\d+){1,3}", host)
 
 
 def safe_setting(key, value):
@@ -372,6 +376,14 @@ def made_by_git(scan, path, base=None):
         return False
 
 
+# The names that git, libgit2 (Cargo) and JGit give to the files of a new repository. Their texts differ by version.
+TEMPLATE = re.compile(
+    r"description|info/exclude|hooks/(README|applypatch-msg|commit-msg|fsmonitor-watchman|post-update|pre-applypatch"
+    r"|pre-commit|pre-merge-commit|pre-push|pre-rebase|pre-receive|prepare-commit-msg|push-to-checkout"
+    r"|sendemail-validate|update)\.sample"
+)
+
+
 def private_file(scan, store):
     """If the user keeps anything in the folder of Git of a clone that would else be left out."""
     for folder, names, files in os.walk(store):
@@ -379,6 +391,8 @@ def private_file(scan, store):
         if place.parent.name == "objects" and re.fullmatch("[0-9a-f]{2}", place.name):
             continue
         for name in [*files, *(name for name in names if (place / name).is_symlink())]:
+            if TEMPLATE.fullmatch((place / name).relative_to(store).as_posix()):
+                continue
             hook = place == store / "hooks" and not name.endswith(".sample")
             if hook or not made_by_git(scan, place / name, store):
                 return True

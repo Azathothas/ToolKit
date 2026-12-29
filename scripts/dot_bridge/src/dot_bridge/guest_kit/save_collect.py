@@ -25,11 +25,12 @@ from .save_rules import (
     BROUGHT_BY,
     CHANGED,
     GIT_MOVES,
-    LOOKS_SECRET,
-    ONE_WORD,
     IGNORE,
     inside,
     inside_remade,
+    kept_setting,
+    LOGIN,
+    NOT_SAVED,
     job_files,
     JOBS,
     LEFT,
@@ -38,20 +39,19 @@ from .save_rules import (
     NAME,
     newer,
     outside,
+    outside_address,
     private_file,
     own_work,
     parent_directory,
     safe_setting,
     SAVE,
     secret_path,
-    secret_setting,
     SETUP,
     signature,
     stopped,
     store_of,
     TEMPORARY,
     verdict,
-    without_secret,
 )
 
 FILE_LIMIT = 128 * 1024 * 1024
@@ -60,9 +60,16 @@ BLOCK = 512 * 1024
 # Git objects that no name leads to: so many of them, the small ones first, and so many bytes go into a save.
 UNREACHED_COUNT, UNREACHED_BYTES = 20_000, 16 * 1024 * 1024
 UNREACHED = "Git objects that nothing reaches"
-LIKE_SECRETS = "credential, by its content: Git objects without a name that look like one"
+NAMELESS = (
+    "Git objects without a name, for example a file that was staged and dropped. Nobody can tell whether one is a "
+    "credential, so only --include-credentials saves them"
+)
 TOO_LONG = (
     f"larger than the {FILE_LIMIT // 1024**2} MiB for one file, and no remote has it. Push it, or copy the folder"
+)
+WITHHELD = (
+    "values and comments of Git settings that can hold a login or run a program. Their names are in the save, only "
+    "--include-credentials saves them"
 )
 CUT = "older history, which is on the remote"
 LFS_LINE = re.compile(rb"^version https://git-lfs\.github\.com/spec/v1\r?$", re.M)
@@ -332,7 +339,7 @@ class Collection:
         self.untracked, self.ignored, self.looked = [], [], set()
         self.hardlinks, self.tracked = {}, set()
         self.stores, self.commons, self.private = [], {}, {}
-        self.histories, self.screened = {}, set()
+        self.histories, self.screened, self.withheld = {}, set(), 0
         self.manifest = dict(
             version=1, roots=list(map(str, scan["roots"])), repositories=[], files=[], skipped=scan["skipped"]
         )
@@ -551,7 +558,9 @@ class Collection:
         if not tips:
             return
         # A commit that no branch of a remote has is only here. The others are kept too, if they fit.
-        listed = git("rev-list", "--boundary", "--stdin", "--not", "--remotes", data=lines(tips)).decode().split()
+        remotes = self.remote_refs(git)
+        without = lines("^" + oid for oid in sorted(set(remotes.values())))
+        listed = git("rev-list", "--boundary", "--stdin", data=lines(tips) + without).decode().split()
         local = [oid for oid in listed if oid[0] != "-"]
         edge = {oid[1:] for oid in listed if oid[0] == "-"}
         self.screen(repo, scratch, isolated, local)
@@ -577,10 +586,6 @@ class Collection:
         shared = set()
         if base:
             shared = set(git("rev-list", "--stdin", data=lines(sorted(base))).decode().split())
-        remotes = {}
-        for entry in git("for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes").splitlines():
-            ref, oid = os.fsdecode(entry).split(" ")
-            remotes[ref] = oid
         row["refs"].update({ref: oid for ref, oid in remotes.items() if oid in shared})
         total = self.total
         try:
@@ -604,6 +609,19 @@ class Collection:
         row["refs"] = {**mine, **{ref: oid for ref, oid in remotes.items() if oid in kept}}
         row["bundles"].append(bundle("short", tips))
         self.omit(repo, CUT, False)
+
+    def remote_refs(self, git):
+        """{ref: commit} of the branches of remotes that lie outside of this machine."""
+        names = []
+        for name in os.fsdecode(git("remote")).splitlines():
+            try:
+                address = os.fsdecode(git("remote", "get-url", name)).strip()  # With url.X.insteadOf applied.
+            except ValueError:
+                continue
+            if outside_address(address):
+                names.append(f"refs/remotes/{name}/")
+        refs = os.fsdecode(git("for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes")).splitlines()
+        return dict(line.split(" ") for line in refs if line.startswith(tuple(names)))
 
     def screen(self, repo, scratch, git, commits):
         """The rules for the files of commits that only this machine has: one stream for all of them."""
@@ -755,19 +773,23 @@ class Collection:
         others = []
         for entry in filter(None, self.git(repo, "config", "--file", str(source), "--list", "-z").split(b"\0")):
             key, _, value = os.fsdecode(entry).partition("\n")
-            if safe is not None and safe_setting(key, value):
-                safe.append([key, value])
-            elif secret_setting(key, value) and not self.scan["credentials"]:
-                # Never include such a value in the inventory.
-                self.omit(source, "credential in the local Git settings, taken out")
-                others.append(os.fsencode("\n".join(without_secret(key, value))))
-            elif key not in defaults:
-                others.append(entry)
+            if key in defaults:
+                continue
+            name_kept, kept = (key, value) if self.scan["credentials"] else kept_setting(key, value)
+            if (name_kept, kept) != (key, value):
+                self.withheld += 1
+            # An address works without its login: whoever restores it has one.
+            usable = value if kept == value else LOGIN.sub(r"\1", value) if kept else None
+            if safe is not None and usable is not None and safe_setting(key, usable):
+                safe.append([key, usable])
+                if usable == value:
+                    continue
+            others.append(os.fsencode(f"{name_kept}\n{NOT_SAVED if kept is None else kept}"))
         notes = [line for line in source.read_bytes().splitlines() if line.lstrip()[:1] in (b"#", b";")]
-        if notes and (self.scan["credentials"] or not LOOKS_SECRET.search(b"\n".join(notes))):
+        if notes and self.scan["credentials"]:
             self.extra(repo, name + "-comments", b"\n".join(notes) + b"\n")  # git config --list leaves them out.
-        elif notes:
-            self.omit(source, "credential in a comment of the local Git settings")
+        else:
+            self.withheld += len(notes)
         if others:  # They can run programs, so the restore does not put them into force.
             self.extra(repo, name, b"\0".join(others) + b"\0")
 
@@ -831,7 +853,8 @@ class Collection:
                 self.git_folder(repo, store, under)
                 self.settings(repo, store / "config", under + "git-config")
                 git = functools.partial(self.git, "/", f"--git-dir={store}", "--work-tree=/")
-                own = git("rev-list", "-n1", "HEAD", "--branches", "--tags", "--reflog", "--not", "--remotes")
+                without = lines("^" + oid for oid in set(self.remote_refs(git).values()))
+                own = git("rev-list", "-n1", "HEAD", "--branches", "--tags", "--reflog", "--stdin", data=without)
                 own = own or git("for-each-ref", "refs/stash")
                 if not own:
                     lost = git("rev-list", "--objects", "--no-object-names", "--all", "--reflog").split()
@@ -860,9 +883,9 @@ class Collection:
                     found.pop(name, None)
         return found
 
-    def credentials_in(self, git, repo, found):
-        """(which of these objects have the name of a credential in one of the folders among them, or are the same as a
-        credential that the save leaves out, the files that have a name there)."""
+    def credentials_in(self, git, repo, store, found):
+        """(which of these objects have the name of a credential, in one of the folders among them or in the index of a
+        work folder that is gone, all that have a name there)."""
         if self.scan["credentials"]:
             return set(), found
         trees = [name for name, (kind, _) in found.items() if kind == b"tree"]
@@ -883,18 +906,19 @@ class Collection:
                 if judged[entry]:
                     secret.add(child)
             at = end + 1
+        for index in store.glob("worktrees/*/index"):
+            env = dict(os.environ, GIT_INDEX_FILE=str(index))
+            for line in filter(None, git("ls-files", "-s", "-z", env=env).split(b"\0")):
+                head, entry = line.split(b"\t", 1)
+                child = head.split()[1]
+                inner.setdefault(index, []).append(child)
+                if secret_path(self.scan, repo / os.fsdecode(entry)):
+                    secret.add(child)
         stack = list(secret)
         while stack:
             more = [child for child in inner.get(stack.pop(), ()) if child not in secret]
             secret.update(more)
             stack += more
-        sizes = {size for kind, size in found.values() if kind == b"blob"}
-        for row in self.scan["skipped"]:
-            path = Path(row["path"])
-            if row["reason"].startswith("credential") and path.is_file() and path.stat().st_size in sizes:
-                data = path.read_bytes()
-                kind = "sha1" if len(next(iter(found))) == 40 else "sha256"
-                secret.add(hashlib.new(kind, b"blob %d\0" % len(data) + data).hexdigest().encode())
         return secret & found.keys(), {child for children in inner.values() for child in children}
 
     def keep_unreached(self):
@@ -914,30 +938,23 @@ class Collection:
                     reached.update(self.git(folder, *walk, "--stdin", data=data).split())
                     sign = "^"
                 found = self.unreached(git, reached)
-                secret, named = self.credentials_in(git, repo, found)
+                secret, named = self.credentials_in(git, repo, store, found)
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 self.omit(store / "objects", f"{UNREACHED}: {self.problem(exc)}", True)
                 continue
             if secret:
                 self.omit(store / "objects", "credential in " + UNREACHED, True, sum(found[x][1] for x in secret))
-            left = sorted(found.keys() - secret, key=lambda name: (found[name][0] == b"blob", found[name][1], name))
+            nameless = {name for name, (kind, _) in found.items() if kind == b"blob" and name not in named} - secret
+            self.name_unreached(store, [found[name][1] for name in nameless], NAMELESS)
+            left = sorted(
+                found.keys() - secret - nameless, key=lambda name: (found[name][0] == b"blob", found[name][1], name)
+            )
             taken, size = [], 0
             for name in left[:UNREACHED_COUNT]:
                 size += found[name][1]
                 if size > UNREACHED_BYTES:
                     break
                 taken.append(name)
-            try:  # Without a name only the content can tell.
-                like = self.like_secrets(
-                    git, repo, row["head"], [x for x in taken if found[x][0] == b"blob" and x not in named]
-                )
-            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-                self.omit(store / "objects", f"{UNREACHED}: {self.problem(exc)}", True)
-                continue
-            if like:
-                self.omit(store / "objects", LIKE_SECRETS, True, sum(found[x][1] for x in like))
-                self.scan["skipped"][-1]["files"] = len(like)
-                taken, left = ([x for x in some if x not in like] for some in (taken, left))
             if taken:
                 try:
                     pack = git("pack-objects", "--stdout", "-q", data=b"".join(name + b"\n" for name in taken))
@@ -946,42 +963,9 @@ class Collection:
                     taken = []
             self.name_unreached(store, [found[name][1] for name in left[len(taken) :]])
 
-    def like_secrets(self, git, repo, head, names):
-        """The ones with a line that looks like a secret, and that no file has which the save takes anyway: most of these
-        objects are earlier versions of a source file."""
-        suspects = {}
-        for at in range(0, len(names), 5_000):
-            out = git("cat-file", "--batch", data=b"".join(name + b"\n" for name in names[at : at + 5_000]))
-            place = 0
-            while place < len(out):
-                end = out.index(b"\n", place)
-                name, _, size = out[place:end].split()
-                place = end + 2 + int(size)
-                text = out[end + 1 : place - 1]
-                for match in (*LOOKS_SECRET.finditer(text), *filter(None, [ONE_WORD.match(text)])):
-                    first = text.rfind(b"\n", 0, match.start() + 1) + 1
-                    last = text.find(b"\n", match.end())
-                    last = len(text) if last < 0 else last
-                    some = text[first:last].split(b"\n")
-                    if b"PRIVATE KEY" in match[0]:  # This line says nothing, but the one after it does.
-                        some += text[last + 1 :].split(b"\n", 1)[:1]
-                    suspects.setdefault(name, set()).update(line for line in some if line.strip())
-        wanted = set().union(*suspects.values())
-        if not wanted or any(b"\0" in line for line in wanted):
-            return set(suspects)
-        known = set()
-        for tree in ((), *(((head,),) if head else ())):
-            asked = ("grep", "-z", "-I", "-F", "--full-name", "-f", "-", *tree)
-            for line in git(*asked, data=b"\n".join(wanted) + b"\n", optional=True).split(b"\n"):
-                path, _, text = line.partition(b"\0")
-                path = path.removeprefix(os.fsencode("".join(tree)) + b":") if tree else path
-                if text in wanted and text not in known and not secret_path(self.scan, repo / os.fsdecode(path)):
-                    known.add(text)
-        return {name for name, some in suspects.items() if not some <= known}
-
-    def name_unreached(self, store, sizes):
+    def name_unreached(self, store, sizes, reason=UNREACHED):
         if sizes:
-            row = dict(path=str(store / "objects"), reason=UNREACHED, partial=False, files=len(sizes), bytes=sum(sizes))
+            row = dict(path=str(store / "objects"), reason=reason, partial=False, files=len(sizes), bytes=sum(sizes))
             self.scan["skipped"].append(row)
 
     def inside_remade(self, path, repo):
@@ -1164,6 +1148,9 @@ class Collection:
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 self.omit(repo, self.problem(exc), True)
         self.git_folders()
+        if self.withheld:
+            row = dict(path="Git settings", reason=WITHHELD, partial=False, files=self.withheld)
+            self.scan["skipped"].append(row)
         self.manifest["directories"] = []
         for path in self.scan["empty_dirs"]:
             try:
