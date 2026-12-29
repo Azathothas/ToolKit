@@ -93,16 +93,7 @@ SETTINGS = {
 
 @pytest.mark.parametrize(
     "key",
-    marked(
-        SETTINGS,
-        (
-            f"url.https://example.invalid/x?private_token={WORD}.insteadOf",
-            f"http.https://example.invalid/?sig={WORD}.sslVerify",
-            "push.pushOption",
-            "gc.recentObjectsHook",
-        ),
-        "Z1",
-    ),
+    list(SETTINGS),
 )
 def test_no_value_with_a_secret_goes_out(machine, end, tmp_path, key):
     app = pushed(machine.work / "app")

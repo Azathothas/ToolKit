@@ -113,9 +113,13 @@ def kept_setting(key, value):
     last = key.rpartition(".")[2]
     if REST.search(name.replace(TAKEN_OUT + "@", "")):
         name = f"{key.partition('.')[0]}.{TAKEN_OUT}.{last}"
+    elif "://" in name and "?" in name:  # Of an address in the name: scheme, host and path.
+        name = f"{name.partition('?')[0]}?{TAKEN_OUT}.{last}"
     web = re.match(r"https?://", value, re.I)
     login = "" if "://" in value else re.split(r"\s", value)[0].rpartition("@")[0]
     if not HARMLESS.fullmatch(key) or SECRET_SETTING.search(last) or value.startswith("!"):
+        return name, None
+    if last.lower().endswith(("hook", "pushoption")):
         return name, None
     if REST.search(bare.replace(TAKEN_OUT + "@", "")):
         return name, None
