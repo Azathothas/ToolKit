@@ -13,7 +13,6 @@ from dot_bridge import compute_admission, compute_lifecycle as life
 def test_full_journal_near_expiry_reads_service_before_repeating(tmp_path, monkeypatch, capsys):
     now = 1800000000
     grant = now + 90
-    worker = "env-" + "a" * 32
     row = dict(
         environment_id="lease-id",
         state="running",
@@ -45,7 +44,7 @@ def test_full_journal_near_expiry_reads_service_before_repeating(tmp_path, monke
     for _ in range(2):
         row["compute"].pop("renewal", None)  # Next process sees only the old journal.
         try:
-            life.resume_grant(manager, worker, row, grant, now, automatic_ahead=1)
+            life.resume_grant(manager, HANDLE, row, grant, now, automatic_ahead=1)
         except OSError as exc:
             assert exc.errno == errno.ENOSPC
     assert manager.asb.unary.call_count == 1
