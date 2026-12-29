@@ -96,7 +96,7 @@ print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*dis
     disk_free_bytes=disk.f_bavail*disk.f_frsize,processes=sum(n.isdigit() for n in os.listdir("/proc")),
     process_limit=min(limits,default=0),kernel=os.uname().release,portal=portal,load=os.getloadavg()[:2],
     memory_used_bytes=used,memory_largest=largest,busy_us=busy,net_in_bytes=net[0],net_out_bytes=net[1],
-    boot=boot,grows=grows,jobs=jobs,jobs_running=len(running),cpu_model=chip, probes=globals().get("previous_probes", []),
+    boot=boot,grows=grows,jobs=jobs,jobs_running=len(running),cpu_model=chip, probes=globals().get("previous_probes", []), probe_ids=globals().get("previous_probe_ids"),
     download=globals().get("previous_download"))))
 """
 MOST = 2**60  # No machine has more bytes or processes. A larger number would break every report that shows it.
@@ -189,7 +189,7 @@ def look(manager, row, *, read_only=False):
             seen.get("download"), download_url, received, timing_error_s=error
         )
         facts["network_rounds"] = compute_network.observations(
-            seen.get("probes", []), urls, received, max_age=86400, timing_error_s=error
+            seen.get("probes", []), urls, received, max_age=86400, timing_error_s=error, probe_ids=seen.get("probe_ids")
         )
     if not guest or not facts["process_limit"]:
         facts["process_limit"] = PROCESS_LIMIT

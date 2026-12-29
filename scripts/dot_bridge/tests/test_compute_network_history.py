@@ -75,3 +75,53 @@ def test_guest_cpu_saturation_marks_background_samples_at_collection(monkeypatch
     stamp, raw = guest["fetch_download"](dl.DEFAULT_URL)
     rate = dl.observation([0, raw], dl.DEFAULT_URL, 100)
     assert rate["mb_s"] == 1 and rate.get("busy")
+
+
+def test_two_controllers_share_the_head_interval_and_count_each_round_once(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    import pytest
+
+    if sys.platform != "linux":
+        pytest.skip("lease-side timer")
+    import fcntl
+
+    urls = network.DEFAULT[:1]
+    source = (
+        network.PROBE
+        + """
+from types import SimpleNamespace
+from pathlib import Path
+time = SimpleNamespace(monotonic=lambda: float(os.environ["STAMP"]))
+def probe_rounds(urls, count):
+    with (Path.home()/"launches").open("a") as f: f.write("1")
+    return [(time.monotonic(), [["204", 5]])]
+"""
+        + network.TIMER_PROBE
+        + '\nprint(json.dumps([previous_probes, globals().get("previous_probe_ids")]))'
+    )
+
+    def visit(stamp):
+        reply = subprocess.check_output(
+            [sys.executable, "-IB", "-c", source, json.dumps(urls)],
+            env={**os.environ, "HOME": str(tmp_path), "STAMP": str(stamp)},
+            timeout=4,
+        )
+        with (tmp_path / ".cache/dot-bridge/network-probe").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return json.loads(reply)
+
+    visit(100)
+    first, second = visit(110), visit(125)
+    assert (tmp_path / "launches").read_text() == "1"
+    member = {}
+    for (rows, ids), received in ((first, 1010), (second, 1025.2)):
+        assert rows
+        samples = network.observations(rows, urls, received, probe_ids=ids)
+        network.remember(member, samples, "boot", received)
+    assert network.day_report(member, 1026)["asked"] == len(member["network_history"]) == 1
+    visit(340)
+    assert (tmp_path / "launches").read_text() == "11"

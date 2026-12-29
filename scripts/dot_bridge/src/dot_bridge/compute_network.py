@@ -100,12 +100,18 @@ def timing_error(elapsed, wall_elapsed, guest_elapsed=0):
     return elapsed - guest_elapsed + abs(wall_elapsed - elapsed)
 
 
-def observations(rows, urls, now, *, max_age=300, timing_error_s=0):
+def observations(rows, urls, now, *, max_age=300, timing_error_s=0, probe_ids=None):
     """Validate the remote answer and use the PC clock across machines. Keep a digest instead of a URL."""
     if not isinstance(rows, list) or len(rows) > 3:
         raise ValueError("invalid probe rounds")
+    if probe_ids is not None and (
+        not isinstance(probe_ids, list)
+        or len(probe_ids) != len(rows)
+        or any(type(t) not in (int, float) or not 0 <= t < 1e12 for t in probe_ids)
+    ):
+        raise ValueError("invalid probe timestamps")
     result = []
-    for age, answers, *flags in rows:
+    for index, (age, answers, *flags) in enumerate(rows):
         if flags and (len(flags) != 1 or flags[0] is not True):
             raise ValueError("invalid probe load indicator")
         if not 0 <= age <= max_age or len(answers) != len(urls):
@@ -122,6 +128,8 @@ def observations(rows, urls, now, *, max_age=300, timing_error_s=0):
                 samples[target_id(url)] = [code, ms]
         if samples:
             row = {"at": now - age, "targets": samples}
+            if probe_ids is not None:
+                row["guest_at"] = probe_ids[index]
             if flags:
                 row["busy"] = True
             if timing_error_s:
@@ -155,7 +163,7 @@ TIMER_PROBE = r"""
 import fcntl, hashlib, os, stat
 from pathlib import Path
 def timer_probe(urls):
-    global previous_download
+    global previous_download, previous_probe_ids
     cache = Path.home() / ".cache" / "dot-bridge"
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(cache / "network-probe", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
@@ -167,17 +175,36 @@ def timer_probe(urls):
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         digests = [hashlib.sha256(url.encode()).hexdigest() for url in urls]
         prior = []
+        started = time.monotonic()
+        head_due = True
+        body_due = len(sys.argv) > 3 and sys.argv[3] == "1"
         if len(sys.argv) > 2:
             previous_download = collect_download(cache / "network-download", boot, sys.argv[2])
         try:
-            saved_boot, saved_urls, samples = json.loads(os.read(fd, 4096))
-            if saved_boot == boot and saved_urls in (digests, urls):
-                prior = [row for row in probe_ages(samples) if 0 <= row[0] < 86400]
-        except (ValueError, TypeError):
+            saved_boot, saved_urls, samples, *reservation = json.loads(os.read(fd, 4096))
+            if saved_boot == boot:
+                last = reservation[0] if reservation else samples[0][0]
+                head_due = not 0 <= started - last < 240
+                if saved_urls in (digests, urls):
+                    recent = [s for s in samples if 0 <= started - s[0] < 86400]
+                    prior = probe_ages(recent)
+                    previous_probe_ids = [s[0] for s in recent]
+        except (ValueError, TypeError, IndexError):
             pass
-        os.ftruncate(fd, 0)
-        os.lseek(fd, 0, os.SEEK_SET)
-        if os.fork() == 0:
+        if not head_due and not body_due:
+            return prior
+        def save(descriptor, samples):
+            data = json.dumps([boot, digests, samples, started]).encode()
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            os.write(descriptor, data)
+            os.ftruncate(descriptor, len(data))
+        if head_due:
+            save(fd, [])
+        try:
+            child = os.fork()
+        except OSError:
+            return prior
+        if child == 0:
             try:
                 os.setsid()
                 os.dup2(fd, 3)
@@ -186,19 +213,20 @@ def timer_probe(urls):
                     for dest in range(3): os.dup2(sink.fileno(), dest)
                 os.nice(10)
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as downloads:
-                    if len(sys.argv) > 3 and sys.argv[3] == "1":
+                    if body_due:
                         downloads.submit(save_download, cache / "network-download", boot, sys.argv[2])
-                    samples = probe_rounds(urls, 2)
-                    os.write(3, json.dumps([boot, digests, samples]).encode())
+                    if head_due:
+                        save(3, probe_rounds(urls, 2))
             finally:
                 os._exit(0)
         return prior
     finally:
         os.close(fd)
+previous_probe_ids = []
 try:
     previous_probes = timer_probe(json.loads(sys.argv[1]))
 except OSError:
-    previous_probes = []
+    previous_probes, previous_probe_ids = [], []
 """
 
 
@@ -216,9 +244,17 @@ def history(groups, now):
 def remember(member, rounds, boot, now):
     old = member.get("network_history", [])
     existing = {(row["at"], row["boot"]) for row in old}
+    cursor = member.get("network_cursor") or {}
+    last = cursor["guest_at"] if cursor.get("boot") == boot else -1
     added = [
-        dict(row, boot=boot) for row in rounds if (row["at"], boot) not in existing and now - 86400 < row["at"] <= now
+        dict(row, boot=boot)
+        for row in rounds
+        if (row["at"], boot) not in existing
+        and now - 86400 < row["at"] <= now
+        and ("guest_at" not in row or row["guest_at"] > last)
     ]
+    if stamps := [row["guest_at"] for row in added if "guest_at" in row]:
+        member["network_cursor"] = {"boot": boot, "guest_at": max(stamps)}
     hours = {k: v for k, v in member.get("network_hours", {}).items() if now - 86400 < v["at"] <= now}
     # At upgrade, include observations that predate hourly summaries.
     for row in added if "network_hours" in member else [*old, *added]:
