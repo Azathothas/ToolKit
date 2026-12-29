@@ -283,6 +283,7 @@ class Supervisor:
         self.servers, self.ports, self.notes = {}, {}, {}
         self.slots, self.recent = {}, {}
         self.states = {}
+        self.waiting = {}
         self.saved = None
         self.tls = None
         # The control channel is for this user on this PC. No tunnel leads to its port.
@@ -323,6 +324,8 @@ class Supervisor:
 
     async def save(self):
         body = dict(instance=self.instance, pid=os.getpid(), version=self.version, tunnels=self.states)
+        for name, turn, since in self.waiting.values():
+            body.setdefault("waiting", {}).setdefault(name, {}).setdefault(turn, since)
         body.update(control=self.control, secret=self.secret, program=self.program)
         text = json.dumps(body)
         if text != self.saved:
@@ -555,6 +558,7 @@ class Supervisor:
             try:
                 await self.download(far, writer, name, asked["turn"] if asked["method"] == "POST" else None)
             finally:
+                self.admitted(writer)
                 body.cancel()
                 await asyncio.gather(body, return_exceptions=True)
         finally:
@@ -588,6 +592,11 @@ class Supervisor:
         finally:
             out.close()
 
+    def admitted(self, writer):
+        if prior := self.waiting.pop(writer, None):
+            name, turn, _ = prior
+            self.tell(name, turn, read_json(outcome_path(self.root, name, turn)) or None)
+
     async def download(self, far, writer, name, turn):
         """Copy the answer. One request per connection keeps the two sides in step."""
         start, pairs = await read_head(far)
@@ -606,9 +615,17 @@ class Supervisor:
                 *full, line = (line + data).split(b"\n")
                 line = line if len(line) < 1 << 18 else b""
                 for item in full:
-                    if item.startswith(b"data:") and b"error" in item:
+                    # Gateway SSE comments are outside the JSON carrying client and model text.
+                    if turn and item == b": dot-bridge waiting" and writer not in self.waiting:
+                        since = time.time()
+                        self.waiting[writer] = name, turn, since
+                        self.tell(name, turn, dict(waiting_since=since))
+                    elif item == b": dot-bridge admitted":
+                        self.admitted(writer)
+                    elif item.startswith(b"data:") and b"error" in item:
                         failure = self.failure(item[5:]) or failure
             if failure:
+                self.admitted(writer)
                 # Publish before the client sees the refusal and can send another request.
                 self.note(name, turn, status, failure[0], headers.get("retry-after"), failure[1], failure[2])
             writer.write(data)
@@ -685,7 +702,7 @@ class Supervisor:
         """
         if not (link := self.links.get(name)):
             return
-        if refusal and refusal["code"] == "dot_worker_limit" and not refusal.get("retry_at"):
+        if refusal and refusal.get("code") == "dot_worker_limit" and not refusal.get("retry_at"):
             from . import dot_limits
 
             try:

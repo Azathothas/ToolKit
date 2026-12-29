@@ -163,7 +163,7 @@ def test_a_client_that_was_killed_alone_names_the_signal(farm):
     [("gateway_share_limit", "retry_at"), ("usage_limit_exceeded", "reset_at"), ("dot_worker_limit", "retry_after")],
 )
 def test_last_limit_is_reported_by_turn(farm, code, field):
-    from dot_bridge import machine_work
+    from dot_bridge import machine_work, machines
 
     farm.add("m1")
     when = "2030-01-01T00:00:00+00:00"
@@ -176,3 +176,45 @@ def test_last_limit_is_reported_by_turn(farm, code, field):
         assert result["retry_at"] == when
         assert when in result["suggested_action"]
         assert "worker_send" in result["suggested_action"]
+    listed = machines.listing(farm.home)["machines"][0]["worker_status"]["w"]
+    assert (listed["error_code"], listed["retry_at"]) == (code, when)
+    assert "machine send m1 w FILE" in listed["suggested_action"]
+
+
+def test_place_wait_is_live_and_scoped_to_the_request(farm):
+    import threading
+    from dot_bridge import machines, machine_work, machine_rules
+
+    arrived, open_place, finish = threading.Event(), threading.Event(), threading.Event()
+
+    def hold(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        handler.wfile.write(b": dot-bridge waiting\n\n")
+        arrived.set()
+        open_place.wait(30)
+        handler.wfile.write(b": dot-bridge admitted\n\n")
+        finish.wait(30)
+        handler.wfile.write(b'data: {"type":"response.completed"}\n\n')
+
+    farm.add("m1")
+    farm.up()
+    farm.gateway.mode = hold
+    farm.spawn(prompt="MODEL x")
+    try:
+        assert arrived.wait(10)
+        until(lambda: "waiting_since" in shown(farm), 8)
+        view = shown(farm)
+        assert view["status"] == "running"
+        assert view["phase"].startswith("waits for a place since ")
+        assert view["phase"] in machine_rules.table([machine_work.shown("m1", view)])
+        assert machines.listing(farm.home)["machines"][0]["worker_status"]["w"]["phase"] == view["phase"]
+        open_place.set()
+        until(lambda: shown(farm)["phase"] == "working", 8)
+        assert "waiting_since" not in shown(farm)
+    finally:
+        open_place.set()
+        finish.set()
+    assert farm.one()["status"] == "completed"

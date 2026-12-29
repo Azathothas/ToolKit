@@ -774,13 +774,15 @@ def check(home, name, *, install=False, wait=30):
 
 
 def listing(home):
-    from .machine_workers import running_on
+    from .machine_workers import running_on, worker_status
 
     state = supervisor(home)
     rows = []
     for name, row in sorted(load(home).items()):
         tunnel = state.get("tunnels", {}).get(name, dict(state="off" if not state else "starting"))
         shown = {key: row[key] for key in ("host", "ssh_config", "lease", "dir") if row.get(key)}
+        if status := worker_status(home, name, state):
+            shown["worker_status"] = status
         rows.append(dict(shown, name=name, tunnel=tunnel, workers=running_on(home, name)))
     mine = load(home)
     for name, row in sorted(_read_list(home)["machines"].items()):

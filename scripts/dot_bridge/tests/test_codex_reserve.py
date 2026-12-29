@@ -451,7 +451,9 @@ def test_machine_stream_waits_in_order(reserve, monkeypatch):
         assert len(reserve.turns) == 1
         wall.ahead += 70
         assert reserve.ask("late").status_code == 429
-        assert completed(second.result(8))["output_text"] == "OK"
+        reply = second.result(8)
+        assert ": dot-bridge waiting" in reply.text and ": dot-bridge admitted" in reply.text
+        assert completed(reply)["output_text"] == "OK"
         ended(reserve.shares)
         assert len(reserve.turns) == 2 and not third.done()
         wall.ahead += 70

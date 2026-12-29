@@ -3686,6 +3686,8 @@ def create_http_server(
                 elif not check:
                     check = _limit_fields(exc, {}).get("retry_after")
                 self._start_sse({"x-dot-bridge-limit": "waiting; next check " + str(check)})
+            if self.headers.get("X-Dot-Bridge-Limit-Wait") == "1":
+                self._write_frame(b": dot-bridge waiting\n\n")
             if wire == "responses":
                 if self._held_writer is None:
                     if self._opened:
@@ -4977,6 +4979,8 @@ def create_http_server(
                         )
 
                     req.receipt.after_publish = publish_route
+                if self._limit and self.headers.get("X-Dot-Bridge-Limit-Wait") == "1":
+                    self._write_frame(b": dot-bridge admitted\n\n")
                 ex.prime(state.config.confirm_wait_seconds if req.stream else DEFAULT_CONFIRM_WAIT)
                 extra.update(hedge.race_headers(ex))
                 hdrs = {**ex.headers(), **extra}
