@@ -66,3 +66,20 @@ def test_confirmation_in_both_interfaces(tmp_path, monkeypatch):
     parser = _build_parser()
     assert parser.parse_args(["compute", "replace", "work", "--yes"]).yes
     assert not parser.parse_args(["compute", "replace", "--unfit"]).yes
+
+
+@pytest.mark.parametrize(
+    "receipt", [None, {"replacement_id": "other", "status": "released"}, {"replacement_id": "op", "status": "released"}]
+)
+def test_spare_release_needs_matching_receipt(receipt):
+    from dot_bridge.errors import BridgeError
+
+    manager = SimpleNamespace(record=lambda _: None, released_status=lambda _: receipt)
+    item = dict(id="op", candidates={"unused": {"handle": "missing"}})
+    if receipt and receipt["replacement_id"] == "op":
+        swap.candidates.spares(manager, item, lambda: None)
+        assert item["candidates"]["unused"]["ended"]
+    else:
+        with pytest.raises(BridgeError, match="release"):
+            swap.candidates.spares(manager, item, lambda: None)
+        assert not item["candidates"]["unused"].get("ended")

@@ -297,5 +297,11 @@ def spares(manager, item, save):
                     raise
                 slot["kept"] = True
             else:
+                receipt = manager.released_status(handle) or {}
+                if receipt.get("replacement_id") != item["id"] or receipt.get("status") != "released":
+                    raise BridgeError(
+                        f"The spare {handle} has no matching release receipt. Check dot_bridge compute list before resuming.",
+                        code="cleanup_pending",
+                    )
                 slot["ended"] = True
         save()

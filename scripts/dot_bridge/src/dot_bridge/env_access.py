@@ -3216,6 +3216,8 @@ class Environments:
         left = {key: member[key] for key in ("draft_listed", "unseen_until") if member.get(key)}
         if receipt := member.get("replacement_retire"):
             left["replacement_retire"] = receipt
+        if member.get("replacement_id") and member.get("fleet") == member["replacement_id"]:
+            left["replacement_id"] = member["replacement_id"]
         if row and row["mode"] == "draft" and (row.get("owner") or left):
             from .sessions import _atomic_write_json
 
