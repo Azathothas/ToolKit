@@ -137,6 +137,7 @@ def test_builtin_needs_a_target_in_the_live_catalog(gateway, live, cache):
     for path in (COUNT, MESSAGES):
         reply = gateway.post(path, dict(BODY, model="claude-haiku-4-5"), VERSION)
         assert reply.status_code == 400, (reply.headers.get("x-dot-bridge-model-alias"), reply.text)
+        assert "claude-haiku-4-5" in reply.json()["error"]["message"]
         assert not gateway.asb.added
 
 

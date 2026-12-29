@@ -356,6 +356,13 @@ _ENVIRONMENT_FAILURE_STATUS = {
 }
 
 
+def _unknown_model(model, slugs, aliases, home):
+    return ValidationError(
+        f"Unknown model {model!r}. {choices(slugs, aliases, home)} Check /v1/models for available targets.",
+        code="model_not_found",
+    )
+
+
 def _client_error_code(code: str | None) -> str:
     return dot_limits.WORKER if code in _WORKER_QUOTA_CODES else code or "worker_failed"
 
@@ -3522,10 +3529,7 @@ def create_http_server(
             hidden = {r["slug"] for rows in real for r in rows if model_hidden(r)}
             slugs = {r["slug"] for r in merged_rows(real)} - hidden
             if (aliases or slugs or hidden) and req.model not in slugs:
-                raise ValidationError(
-                    f"Unknown model {req.model!r}. {choices(slugs, aliases, home)} Check /v1/models for available targets.",
-                    code="model_not_found",
-                )
+                raise _unknown_model(req.model, slugs, aliases, home)
             if req.model in slugs:
                 self._known_models.add(req.model)
                 if self._model_alias:
@@ -3936,10 +3940,7 @@ def create_http_server(
                         if preset:
                             families = recommended_aliases(catalog, default=state.config.default_model)
                         elif not catalog:
-                            raise ValidationError(
-                                "No profile catalog confirms this Messages family. Check /v1/models.",
-                                code="model_not_found",
-                            )
+                            raise _unknown_model(req.model, (), aliases, pctx.codex_home)
                         elif not any(row["slug"] == base for row in catalog):
                             families = builtin_families(
                                 catalog, default=state.config.default_model, home=pctx.codex_home
