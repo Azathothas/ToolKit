@@ -183,8 +183,14 @@ def look(manager, row, *, read_only=False):
     facts = {name: number(seen[name], name == "cpus") for name in NUMBERS}
     if sample:
         facts["last_network_probe"] = now
-        facts["download"] = compute_download.observation(seen.get("download"), download_url, time.time())
-        facts["network_rounds"] = compute_network.observations(seen.get("probes", []), urls, time.time(), max_age=86400)
+        received = time.time()
+        error = compute_network.timing_error(time.monotonic() - started, received - now)
+        facts["download"] = compute_download.observation(
+            seen.get("download"), download_url, received, timing_error_s=error
+        )
+        facts["network_rounds"] = compute_network.observations(
+            seen.get("probes", []), urls, received, max_age=86400, timing_error_s=error
+        )
     if not guest or not facts["process_limit"]:
         facts["process_limit"] = PROCESS_LIMIT
     facts.update({name: number(seen[name]) for name in COUNTS if seen.get(name) is not None})

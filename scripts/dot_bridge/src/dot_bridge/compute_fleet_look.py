@@ -33,6 +33,7 @@ SPEED = (
     network.PROBE
     + compute_download.REMOTE
     + r"""
+probe_began = time.monotonic()
 probe_rows, download = [], None
 if len(sys.argv) > 2:
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
@@ -81,7 +82,7 @@ rounds,disks=[],[]
 for _ in range(2): rounds.append(everywhere()); disks.append(disk(folder))
 names=[l.split(":",1)[1].strip() for l in text("/proc/cpuinfo").splitlines() if l.startswith("model name")]
 print(json.dumps(dict(rounds=rounds,disks=[d for d in disks if d],cpus=cpus,cpu=names[0] if names else None,load=round(load,2),
-    boot=text("/proc/sys/kernel/random/boot_id").strip(), probes=probe_ages(probe_rows),
+    boot=text("/proc/sys/kernel/random/boot_id").strip(), probe_elapsed=time.monotonic()-probe_began, probes=probe_ages(probe_rows),
     download=probe_ages([download])[0] if download else None)))
 """
 )
@@ -209,7 +210,7 @@ def change(manager, worker, edit, *, wait=30.0):
             time.sleep(0.2)
 
 
-def read_speed(text, urls=None, download_url=None):
+def read_speed(text, urls=None, download_url=None, *, started=None):
     """The answer of SPEED. The machine can be in other hands, so a senseless answer is none."""
     seen = json.loads(text)
     rounds = [float(value) for value in seen["rounds"]]
@@ -217,10 +218,16 @@ def read_speed(text, urls=None, download_url=None):
     if len(rounds) != 2 or not all(0 < value < SPEED_S for value in rounds) or not 0 < int(seen["cpus"]) < 10_000:
         raise ValueError("senseless speed")
     now = time.time()
-    probes = network.observations(seen.get("probes", []), urls or network.DEFAULT, now)
+    error = 0
+    if started:
+        wall, monotonic = started
+        error = network.timing_error(time.monotonic() - monotonic, now - wall, seen.get("probe_elapsed"))
+    probes = network.observations(seen.get("probes", []), urls or network.DEFAULT, now, timing_error_s=error)
     return {
         "network": network.summary(probes),
-        "download": compute_download.observation(seen.get("download"), compute_download.target(download_url), now),
+        "download": compute_download.observation(
+            seen.get("download"), compute_download.target(download_url), now, timing_error_s=error
+        ),
         "seconds": min(rounds),  # A neighbour that was busy for a moment makes one round longer.
         "rounds": rounds,
         "cpus": int(seen["cpus"]),
@@ -250,11 +257,12 @@ def measure(manager, lease, urls=None, download_url=None):
     urls = network.targets(urls)
     download_url = compute_download.target(download_url or row["compute"].get("download_url"))
     argv = ["/usr/bin/python3", "-IB", "-c", SPEED, download_url, json.dumps(urls)]
+    started = time.time(), time.monotonic()
     reply = steady("The speed measurement", lambda: on_machine(manager, row, argv, SPEED_S + 22))
     if reply.get("exit_code") != 0:
         raise BridgeError(f"The speed measurement ended with exit {reply.get('exit_code')}.", code="env_command_failed")
     try:
-        speed = read_speed(reply["stdout"], urls, download_url)
+        speed = read_speed(reply["stdout"], urls, download_url, started=started)
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         raise BridgeError("The speed measurement gave no usable answer.", code="env_bad_response") from exc
     if speed["cpu"] is None and "guest_options" in row["compute"]:

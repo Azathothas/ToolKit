@@ -84,7 +84,7 @@ def target(value):
     return DEFAULT_URL if value is None or value == DEFAULT_URL else compute_network.targets([value])[0]
 
 
-def observation(raw, url, now):
+def observation(raw, url, now, *, timing_error_s=0):
     if not raw:
         return None
     age, result = raw
@@ -115,6 +115,7 @@ def observation(raw, url, now):
         rate = round(count / seconds / 1_000_000, 4)
     return dict(
         at=now - age,
+        **({"timing_error_s": timing_error_s} if timing_error_s else {}),
         target=compute_network.target_id(url),
         bytes=count,
         sample_bytes=expected,
@@ -227,13 +228,17 @@ def histories(members, boots, now):
     }
 
 
+def together(a, b):
+    return abs(a["at"] - b["at"]) + max(a.get("timing_error_s", 0), b.get("timing_error_s", 0)) <= 30
+
+
 def baseline(sample, peers, batch):
     from statistics import median
 
     size = sample.get("sample_bytes", SIZE)
     simultaneous = [sample]
     if batch:
-        simultaneous.extend(s for s in batch if s["target"] == sample["target"] and abs(s["at"] - sample["at"]) <= 30)
+        simultaneous.extend(s for s in batch if s["target"] == sample["target"] and together(s, sample))
     daily = []
     for history in peers:
         eligible = [
@@ -245,7 +250,7 @@ def baseline(sample, peers, batch):
             continue
         if not batch:
             nearest = min(eligible, key=lambda s: abs(sample["at"] - s["at"]))
-            if abs(nearest["at"] - sample["at"]) <= 30:
+            if together(nearest, sample):
                 simultaneous.append(nearest)
         values = [
             s["mb_s"]

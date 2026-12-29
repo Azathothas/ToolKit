@@ -331,3 +331,14 @@ def test_delayed_members_of_one_call_cannot_turn_daily_rates_into_live_controls(
     samples = {"subject": sample(1000, 1), "earlier": sample(900, 5), "first": sample(800, 5)}
     result = download.compare("subject", {k: [v] for k, v in samples.items()}, samples)
     assert result[0]["comparison"] == {"scope": "day", "median_mb_s": 5, "machines": 3}
+
+
+def test_late_download_reply_is_historical_even_in_the_same_call():
+    from dot_bridge import compute_download as download
+
+    samples = {
+        n: dict(at=200, mb_s=rate, timing_error_s=uncertainty, target="blob", boot="b", state="complete")
+        for n, rate, uncertainty in (("subject", 1, 60), ("peer-a", 5, 1), ("peer-b", 5, 1))
+    }
+    [result] = download.compare("subject", {n: [s] for n, s in samples.items()}, samples)
+    assert result["comparison"]["scope"] == "day"

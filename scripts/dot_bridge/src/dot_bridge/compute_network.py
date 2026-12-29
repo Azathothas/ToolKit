@@ -66,7 +66,14 @@ def target_id(url):
     return hashlib.sha256(url.encode()).hexdigest()[:24]
 
 
-def observations(rows, urls, now, *, max_age=300):
+def timing_error(elapsed, wall_elapsed, guest_elapsed=0):
+    """Upper bound on the uncertainty when anchoring a guest age to the controller clock."""
+    if type(guest_elapsed) not in (int, float) or not 0 <= guest_elapsed <= elapsed:
+        guest_elapsed = 0
+    return elapsed - guest_elapsed + abs(wall_elapsed - elapsed)
+
+
+def observations(rows, urls, now, *, max_age=300, timing_error_s=0):
     """Validate the remote answer and use the PC clock across machines. Keep a digest instead of a URL."""
     if not isinstance(rows, list) or len(rows) > 3:
         raise ValueError("invalid probe rounds")
@@ -85,7 +92,10 @@ def observations(rows, urls, now, *, max_age=300):
             if code != "unavailable":
                 samples[target_id(url)] = [code, ms]
         if samples:
-            result.append({"at": now - age, "targets": samples})
+            row = {"at": now - age, "targets": samples}
+            if timing_error_s:
+                row["timing_error_s"] = timing_error_s
+            result.append(row)
     return result
 
 

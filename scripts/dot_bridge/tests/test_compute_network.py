@@ -324,3 +324,52 @@ def test_measure_table_explains_the_network_verdict_and_next_command(cloud, monk
     assert alarm["network"]["failed"] == alarm["network"]["asked"] == 6
     assert alarm["network"]["since"] < alarm["at"]
     assert "boot" not in alarm["network"]
+
+
+def test_delayed_measure_reply_cannot_corroborate_an_old_outage(cloud, monkeypatch):  # noqa: F811
+    from types import SimpleNamespace
+    from dot_bridge import compute_fitness
+
+    keys = [cloud.lease(n) for n in ("subject", "peer-a", "peer-b")]
+    clock = SimpleNamespace(wall=90000)
+    clock.time = clock.monotonic = lambda: clock.wall
+    monkeypatch.setattr(look, "time", clock)
+
+    def execute(manager, row, argv, limit):
+        bad = row["compute"]["alias"] == "subject"
+        if bad:
+            clock.wall += 60
+        value = ["503", 5000] if bad else ["200", 50]
+        speed = dict(
+            boot="b", rounds=[1, 1], cpus=1, probes=[[a, [value, value]] for a in (16, 9, 2)], probe_elapsed=19
+        )
+        return {"exit_code": 0, "stdout": json.dumps(speed)}
+
+    monkeypatch.setattr(look, "on_machine", execute)
+    for key in keys:
+        look.measure(cloud.manager, key)
+    found = compute_fitness.assess(cloud.manager, cloud.manager.records(), now=clock.wall)
+    assert found[keys[0]] is None
+
+
+def test_timer_reply_delay_keeps_counts_without_supplying_a_time_control(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_fitness, compute_machine, compute_maintenance
+    from test_machine_report import SEEN
+
+    clock = SimpleNamespace(wall=90000)
+    clock.time = clock.monotonic = lambda: clock.wall
+    monkeypatch.setattr(compute_machine, "time", clock)
+    monkeypatch.setattr(compute_maintenance, "_in_timer", True)
+
+    def execute(env, argv, **options):
+        clock.wall += 65
+        seen = {**SEEN, "probes": [[7, [["503", 5000], ["200", 50]]]]}
+        return {"exit_code": 0, "stdout": json.dumps(seen)}
+
+    manager = SimpleNamespace(service=SimpleNamespace(execute=execute))
+    facts = compute_machine.look(manager, {"compute": {}, "environment_id": "env"})
+    [row] = facts["network_rounds"]
+    target = next(iter(row["targets"]))
+    peer = {"at": row["at"], "targets": {target: ["200", 50]}}
+    assert not compute_fitness.controls(target, row, [[peer], [peer]])[0]
