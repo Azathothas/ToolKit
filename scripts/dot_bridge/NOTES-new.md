@@ -42,7 +42,7 @@ dot_bridge compute job wait dev check
 
 Write long options in full. Some prefixes now match two options. A signed-out 0.2.0 client can see `auth_error` first on commands that need a login. Run the printed sign-in line for that profile. On Windows it runs in PowerShell, cmd and Git Bash.
 
-Preview with `dot_bridge update --dry-run`. Inspect `serve_gateways` in `dot_bridge doctor --local-only --json`, then run `dot_bridge update`. Setup, update and uninstall edit their own client entries and follow settings links to regular files you own. If a TOML section needs reformatting, the warning names its backup. Update every gateway before relying on `gateway share` limits. Older gateways ignore them.
+Preview with `dot_bridge update --dry-run`. Inspect `serve_gateways` in `dot_bridge doctor --local-only --json`, then run `dot_bridge update`. Setup, update and uninstall edit their own client entries and follow settings links to regular files you own. If a TOML section needs reformatting, the warning names its backup. Update every gateway before relying on `gateway share` limits. Older gateways ignore them. A pooled conversation that 0.2.0 kept at one account can move after its client shortens the history again.
 
 On Windows use the 0.2.1 installer for non-ASCII paths. On `publication_deferred`, close the listed programs and retry. Before a forced uv reinstall, stop clients, gateways and lease timers. Then run `dot_bridge post-install` and check each timer.
 
@@ -50,6 +50,8 @@ Roll back with `dot_bridge update --to dot-bridge-v0.2.0`. Restart gateways and 
 
 ## Repaired
 
+- A pooled conversation could stay at a full account after its client had shortened the history, or while a tool call was open.
+- A long conversation could lose early entries without notice when it got a new worker.
 - A long pooled conversation could resume with a smaller context window after disconnection.
 - A retry after a broken stream could return a refusal while the original turn still existed.
 - Windows installation could fail under non-ASCII user names.
