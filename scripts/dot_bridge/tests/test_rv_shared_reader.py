@@ -33,7 +33,7 @@ def outcome(read):
         b"\xff\xfe",
         b"\xc3",
         b"a\x1ab\x00c",
-        "ä\u2028b\x85c".encode(),
+        "\u00e4\u2028b\x85c".encode(),
     ],
     ids=repr,
 )
@@ -76,7 +76,7 @@ def test_no_right_to_read(tmp_path):
 
 
 def names(tmp_path):
-    yield tmp_path / "a[1]{x} ä%TEMP%'&.json"
+    yield tmp_path / "a[1]{x} \u00e4%TEMP%'&.json"
     yield tmp_path / ".hidden"
     long = tmp_path
     for _ in range(4):
