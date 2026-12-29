@@ -187,9 +187,11 @@ def test_help_short_circuit(capsys):
 
 
 def test_scoped_login(tmp_path, services, capsys):
+    from dot_bridge.post_install import sign_in_step
+
     services[0].get_wham_models.side_effect = services[1].list_models.side_effect = AuthError("signed out")
     code, data = invoke(tmp_path, capsys, "models")
-    assert code and str(tmp_path) in data["next_command"] and "CODEX_HOME" in data["next_command"]
+    assert code and str(tmp_path) in data["next_command"] and data["next_command"] == sign_in_step(tmp_path).command
     assert cli.main(["--codex-home", str(tmp_path), "models"])
     assert str(tmp_path) in capsys.readouterr().out.splitlines()[0]
 
