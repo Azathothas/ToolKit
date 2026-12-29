@@ -827,3 +827,17 @@ def test_failed_remeasurement_does_not_publish_an_old_speed_as_current(cloud, mo
     assert code == 0 and out["given_out"] == ["work-2"]
     old = next(row for row in out["machines"] if row["name"] == "work-1")
     assert "speed" not in old
+
+
+def test_cancel_between_list_creation_and_first_start(cloud, monkeypatch):
+    begin = compute_fleet.begin
+
+    def cancel_before_start(manager, args, say):
+        fleet = begin(manager, args, say)
+        assert cloud.up("--cancel", fleet.ident)[1] == 0
+        return fleet
+
+    monkeypatch.setattr(compute_fleet, "begin", cancel_before_start)
+    with pytest.raises(BridgeError, match="cancelled"):
+        cloud.up("work", "--count", "1", "--over", "1")
+    assert not cloud.starts and not cloud.names()

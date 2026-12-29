@@ -827,8 +827,8 @@ def command(manager, args):
             report = {"schema": "compute-fleet/1", "state": "refused", "reason": exc.code, "detail": str(exc)}
             return {**report, "wanted": args.count, "free": free, "given_out": [], "machines": []}, 1
     with fleet.alone():
-        if args.continue_fleet:
-            fleet = Fleet.read(manager.home, args.continue_fleet)  # As it is now that nobody else works on it.
+        # Even a new list was published before this lock. A recovery command may already have finished it.
+        fleet = Fleet.read(manager.home, fleet.ident)
         script = setup_script(Path(fleet.data["setup"])) if fleet.data["setup"] else None
         call = Call(manager, args, fleet, script, say)
         try:
