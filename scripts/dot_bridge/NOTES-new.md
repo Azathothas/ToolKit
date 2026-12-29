@@ -17,6 +17,7 @@
 
 - `dot_bridge compute measure work-1 work-2` now also tests HTTPS answers and the download speed, and `--probe-url` and `--download-url` choose the addresses.
 - A lease with a slow processor or a flaky network is marked unfit in `dot_bridge compute top`, and `dot_bridge events --until machine.unfit` waits for such a notice.
+- Measurements compare up to 216 HTTPS answers per machine with peers on the same account, including fast proxy refusals.
 - The lease timer sends up to 60 small HTTPS requests every four minutes from each lease, and `dot_bridge compute status LEASE --json` counts them.
 - The timer needs three leases or more to name a flaky machine soon, and a fault of ten minutes can stay unseen.
 - An unfit notice names the cause, and `machine.fit` tells when the machine is good again.

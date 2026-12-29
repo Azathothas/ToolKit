@@ -32,6 +32,7 @@ WEB = {"github": "https://github.com", "pypi": "https://pypi.org/simple/pip/"}
 SPEED = (
     network.PROBE
     + compute_download.REMOTE
+    + f"\nMEASURE_REQUESTS = {network.MEASURE_REQUESTS}\nMEASURE_SPAN_S = {network.MEASURE_SPAN_S}\n"
     + r"""
 if probe_quiet():
     print(json.dumps({"probe_quiet":True})); raise SystemExit
@@ -40,7 +41,8 @@ probe_rows, download = [], None
 if len(sys.argv) > 2:
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         getting = pool.submit(fetch_download, sys.argv[1])
-        probe_rows = probe_rounds(json.loads(sys.argv[2]), 3)
+        urls = json.loads(sys.argv[2])
+        probe_rows = probe_rounds(urls, MEASURE_REQUESTS // len(urls), MEASURE_SPAN_S)
         download = getting.result()
 import hashlib,json,os,shutil,time
 def text(path):
@@ -241,7 +243,13 @@ def read_speed(text, urls=None, download_url=None, *, started=None):
     if started:
         wall, monotonic = started
         error = network.timing_error(time.monotonic() - monotonic, now - wall, seen.get("probe_elapsed"))
-    probes = network.observations(seen.get("probes", []), urls or network.DEFAULT, now, timing_error_s=error)
+    probes = network.observations(
+        seen.get("probes", []),
+        urls or network.DEFAULT,
+        now,
+        timing_error_s=error,
+        max_rounds=network.MEASURE_REQUESTS // len(urls or network.DEFAULT),
+    )
     return {
         "network": network.summary(probes),
         "download": compute_download.observation(
@@ -280,7 +288,7 @@ def measure(manager, lease, urls=None, download_url=None):
 
     def dispatch():
         try:
-            return on_machine(manager, row, argv, SPEED_S + 22)
+            return on_machine(manager, row, argv, SPEED_S + network.MEASURE_SPAN_S + 8)
         except Exception as exc:
             if tuple(urls) != network.DEFAULT or download_url != compute_download.DEFAULT_URL:
                 # Keep the transport exception itself for retry classification.
@@ -417,9 +425,10 @@ def measure_command(manager, args):
     speeds = {name: None if isinstance(done[name], Exception) else done[name][1] for name in names}
     from .compute_fitness import assess
 
+    records = manager.records(errors={})
     verdicts = assess(
         manager,
-        manager.records(errors={}),
+        records,
         measured={value[0]: value[1] for value in done.values() if not isinstance(value, Exception)},
     )
     ratio, rows = compare(speeds), []
@@ -433,7 +442,11 @@ def measure_command(manager, args):
     report = {
         "schema": "compute-measure/1",
         "machines": rows,
-        "shared_endpoints": network.shared_endpoints(speeds, urls),
+        "shared_endpoints": network.shared_endpoints(
+            speeds,
+            urls,
+            accounts={r["name"]: records.get(r["handle"], {}).get("account") for r in rows if "handle" in r},
+        ),
     }
     code = int(any("reason" in row for row in rows))
     return (report if args.as_json else measure_table(report)), code

@@ -12,6 +12,9 @@ from .errors import ValidationError
 
 DEFAULT = ("https://github.com/", "https://pypi.org/simple/pip/")
 SLOW_MS = 4000
+# Leave a comparison window even when the first 30 seconds follow admission.
+MEASURE_REQUESTS = 216
+MEASURE_SPAN_S = 80
 TIMER_REQUESTS = 60
 EARLY_S = 30
 
@@ -58,16 +61,16 @@ def probe_one(url, count_bytes=False):
         return result
     except (OSError, ValueError, OverflowError, subprocess.TimeoutExpired):
         return ["unavailable", 0]
-def probe_rounds(urls, count):
+def probe_rounds(urls, count, span=224):
     first = time.monotonic()
-    spacing = 224 / (count - 1) if count > 3 else 7
+    spacing = span / (count - 1) if count > 3 else 7
     rows = []
     previous = None
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(urls)) as pool:
         for index in range(count):
             if not probe_wait(first + index * spacing):
                 break
-            if time.monotonic() - first >= 232:
+            if time.monotonic() - first >= span + 8:
                 break
             stamp = time.monotonic()
             before = cpu_snapshot()
@@ -210,7 +213,7 @@ def outage(failed_machines, participants):
 
 
 def failed(code):
-    return code.startswith(("curl_", "5")) or code in ("407", "429")
+    return code.startswith(("curl_", "5")) or code in ("401", "407", "429")
 
 
 def byte_counts(rows):
@@ -343,10 +346,14 @@ def remember(member, rounds, boot, now, *, timer=False):
         stats.update(at=row["at"], since=row["at"])
         hours[key] = combined([hours[key], stats]) if key in hours else stats
     member["network_hours"] = hours
-    if timer:
+    dense = len(rounds) > 3
+    if timer or dense:
         from . import compute_network_trials
 
-        compute_network_trials.remember(member, added, boot, now)
+        captured = compute_network_trials.remember(member, added, boot, now, measurement=not timer)
+        if captured and not timer:
+            for row in added:
+                row["sequential"] = True
     member["network_history"] = history((old, [] if timer else added), now)
 
 
@@ -372,7 +379,22 @@ def day_report(member, now):
     return combined(periods) if periods else None
 
 
-def shared_endpoints(speeds, urls=None):
+def shared_endpoints(speeds, urls=None, *, accounts=None):
+    result = endpoint_incidents(speeds, urls)
+    shared = {r["target"] for r in result}
+    groups = {}
+    for name, account in (accounts or {}).items():
+        if account is not None and name in speeds:
+            groups.setdefault(account, {})[name] = speeds[name]
+    if len(groups) > 1:
+        for group in groups.values():
+            result.extend(
+                dict(row, scope="account") for row in endpoint_incidents(group, urls) if row["target"] not in shared
+            )
+    return result
+
+
+def endpoint_incidents(speeds, urls):
     """An endpoint that failed or was slow for more than forty percent of overlapping participants."""
     looks = {}
     for name, speed in speeds.items():
@@ -412,7 +434,8 @@ def shared_endpoints(speeds, urls=None):
 
 def shared_text(incident):
     endpoint = incident.get("probe", incident["target"])
+    group = " among leases of one account" if incident.get("scope") == "account" else ""
     return (
-        f"Shared HTTPS problem on probe {endpoint}: {incident['machines']} of {incident['participants']} machines were affected, "
+        f"Shared HTTPS problem{group} on probe {endpoint}: {incident['machines']} of {incident['participants']} machines were affected, "
         f"{incident['failed']} failed and {incident['slow']} slow of {incident['asked']} requests. Check the endpoint."
     )

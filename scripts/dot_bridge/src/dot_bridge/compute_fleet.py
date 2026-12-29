@@ -506,6 +506,7 @@ class Call:
     def __init__(self, manager, args, fleet, script, say):
         self.manager, self.args, self.fleet, self.script, self.say = manager, args, fleet, script, say
         self.unfit = dict(fleet.data.get("unfit", {}))
+        self.accounts = {}
         self.steps, self.why, self.speeds, self.checks, self.no_use = {}, {}, {}, {}, []
         self.stop, self.began = threading.Event(), time.monotonic()
 
@@ -635,6 +636,7 @@ class Call:
             options["download_url"] = download_url
         done = self.side(lambda name: look.measure(self.manager, rows[name][0], **options)[1], names, len(names))
         # A failed fresh sample must also supersede any older speed when this call builds its comparison.
+        self.accounts.update({name: rows[name][1].get("account") for name in names})
         self.speeds.update({name: None if isinstance(speed, Exception) else speed for name, speed in done.items()})
         return {name: result for name, result in done.items() if isinstance(result, Exception)}
 
@@ -837,6 +839,7 @@ class Call:
             one = {"name": name, "handle": handle, "state": self.state_of(name, row, out)}
             if row and (speed := row["compute"].get("speed")):
                 self.speeds.setdefault(name, speed)
+                self.accounts.setdefault(name, row.get("account"))
             if row and one["state"] != "ending" and isinstance(grant := row["compute"].get("grant"), (int, float)):
                 one["expires_at"], one["lifetime"] = utc(grant), lifetime_text(row, grant, time.time())
             if name in self.unfit:
@@ -862,7 +865,9 @@ class Call:
             "wanted": data["count"],
             "given_out": out,
             "shared_readiness": data.get("shared_readiness", {}),
-            "shared_endpoints": look.network.shared_endpoints(self.speeds, data.get("probe_urls")),
+            "shared_endpoints": look.network.shared_endpoints(
+                self.speeds, data.get("probe_urls"), accounts=self.accounts
+            ),
             "not_given_out": sorted(rows),
             "kept": sorted(name for name in kept if name not in out),
             "used_by_name": sorted(used),

@@ -426,3 +426,150 @@ def test_event_check_still_identifies_the_same_lease_after_alias_reuse(cloud, ca
     ]
     assert alarm["subject"] == "sample"
     assert resolve_handle(cloud.manager, alarm["next_argv"][-1]) == first
+
+
+def test_staggered_fast_proxy_errors_exclude_the_candidate(cloud, monkeypatch):  # noqa: F811
+    original = look.on_machine
+
+    def execute(manager, row, argv, limit):
+        reply = original(manager, row, argv, limit)
+        speed = json.loads(reply["stdout"])
+        bad = row["compute"]["alias"] == "batch-1"
+        speed["probes"] = [[age, [["401" if bad else "204", 1]] * 2] for age in ((16, 9, 2) if bad else (14, 7, 0))]
+        return {**reply, "stdout": json.dumps(speed)}
+
+    monkeypatch.setattr(look, "on_machine", execute)
+    cloud.seconds = {"batch-1": 0.1, "batch-2": 1.0, "batch-3": 1.1}
+    report, code = cloud.up("batch", "--count", "1", "--over", "3")
+    assert code == 0 and report["given_out"] == ["batch-2"]
+    assert report["machines"][0]["unfit"]["causes"]["network"]["failed"] >= 2
+
+
+def test_seeded_fast_failure_selection_uses_the_measurement_budget(tmp_path, monkeypatch):
+    import random
+    from types import SimpleNamespace
+    from dot_bridge import (
+        compute_draft,
+        compute_fitness as fitness,
+        compute_network as net,
+        compute_network_trials as trials,
+    )
+
+    # Obtain the actual guest schedule without sleeping or making requests.
+    env = {}
+    exec(net.PROBE, env)
+    stamp = 1000.0
+
+    def wait(until):
+        nonlocal stamp
+        stamp = max(stamp, until)
+        return True
+
+    env.update(
+        time=SimpleNamespace(monotonic=lambda: stamp),
+        probe_wait=wait,
+        cpu_snapshot=lambda: None,
+        probe_one=lambda *args: ["204", 1],
+        probe_quiet=lambda: False,
+        fetch_download=lambda url: None,
+        sys=SimpleNamespace(argv=["", "", json.dumps(net.DEFAULT)]),
+    )
+    exec(look.SPEED[look.SPEED.index("MEASURE_REQUESTS =") :].partition("import hashlib,json")[0], env)
+    times = [t for t, *_ in env["probe_rows"]]
+    targets = [net.target_id(url) for url in net.DEFAULT]
+
+    def rounds(rng, rate):
+        phase = rng.uniform(0, 6)
+        return [
+            dict(
+                at=t + phase,
+                timing_error_s=0.25,
+                targets={k: ["503" if rng.random() < rate else "204", 1] for k in targets},
+            )
+            for t in times
+        ]
+
+    manager = SimpleNamespace(home=tmp_path)
+
+    def change(manager, key, edit, **options):
+        edit(records[key]["compute"])
+        return records[key]
+
+    monkeypatch.setattr(fitness, "change", change)
+    found = {0: [0, 0], 1000: [0, 0]}
+    for seed in range(200):
+        rng = random.Random(seed + 94)
+        peers = [rounds(rng, trials.HEALTHY) for _ in range(2)]
+        for i, rate in enumerate((0.1, trials.HEALTHY)):
+            subject = rounds(rng, rate)
+            for admitted, counts in found.items():
+                records, measured = {}, {}
+                for key, rows in enumerate([subject, *peers]):
+                    speed = dict(at=1100, boot="b", seconds=1.0, network=net.summary(rows))
+                    member = dict(speed=speed, admitted_at=admitted, schema=compute_draft.SCHEMA)
+                    net.remember(member, rows, "b", 1100)
+                    records[key] = dict(state="running", compute=member)
+                    measured[key] = speed
+                counts[i] += bool(fitness.assess(manager, records, measured=measured, now=1100)[0])
+    print("200 candidates per rate; exclusions for settled and newly admitted leases:", found)
+    for bad, healthy in found.values():
+        assert bad >= 190 and healthy < 2
+
+
+def test_account_wide_proxy_refusals_leave_all_candidates_eligible(cloud):  # noqa: F811
+    from dot_bridge import compute_fitness as fitness
+
+    # Other accounts are numerous enough to outvote the affected account.
+    keys = [cloud.lease("sample-" + str(i)) for i in range(16)]
+    records = cloud.manager.records()
+    for i, key in enumerate(keys):
+        records[key]["account"] = "group-a" if i < 6 else "group-b"
+        rows = [
+            {"at": 1000 + j + i / 20, "targets": {"a": ["401" if i < 6 and j % 3 == 0 else "204", 2]}}
+            for j in range(60)
+        ]
+        speed = {"boot": "b", "at": 1070, "network": {"rounds": rows}}
+
+        def save(member):
+            member["speed"] = speed
+            look.network.remember(member, rows, "b", 1070)
+
+        records[key]["compute"] = look.change(cloud.manager, key, save)["compute"]
+    assert not any(fitness.assess(cloud.manager, records, now=1070).values())
+
+
+def test_repeated_measurements_keep_their_evidence_across_calls(cloud):  # noqa: F811
+    from dot_bridge import compute_fitness as fitness, compute_network as network
+
+    handles = [cloud.lease(n) for n in ("subject", "first-peer", "second-peer")]
+    for visit in range(5):
+        start = 10000 + 200 * visit
+        for i, key in enumerate(handles):
+            rows = [
+                dict(at=start + j + i / 4, targets={"target": ["503" if i == 0 and j in (10, 30, 55) else "200", 2]})
+                for j in range(80)
+            ]
+
+            def save(member):
+                member["speed"] = {"at": start + 90, "boot": "b", "network": network.summary(rows)}
+                network.remember(member, rows, "b", start + 90)
+
+            look.change(cloud.manager, key, save)
+        found = fitness.assess(cloud.manager, cloud.manager.records(), now=start + 90)
+    assert found[handles[0]]["causes"]["network"]["failed"] >= 9
+    assert not any(found[k] for k in handles[1:])
+
+
+def test_shared_fast_failures_in_different_rounds_do_not_single_out_a_lease(cloud):  # noqa: F811
+    from dot_bridge import compute_fitness as fitness, compute_network as network
+
+    handles = [cloud.lease(name) for name in ("first", "second", "third")]
+    for i, handle in enumerate(handles):
+        rows = [dict(at=1000 + j + i / 4, targets={"a": ["503" if j % 8 == 2 * i else "200", 1]}) for j in range(80)]
+
+        def save(member):
+            member["speed"] = {"at": 1090, "boot": "b", "network": network.summary(rows)}
+            network.remember(member, rows, "b", 1090)
+
+        look.change(cloud.manager, handle, save)
+    assert not any(fitness.assess(cloud.manager, cloud.manager.records(), now=1090).values())

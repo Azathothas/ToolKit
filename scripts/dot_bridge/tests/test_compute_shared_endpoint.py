@@ -84,3 +84,15 @@ def test_one_failing_participant_is_insufficient_to_report_a_shared_endpoint():
 
     assert net.shared_endpoints({"one": speed("503"), "two": speed("200")}) == []
     assert net.shared_endpoints({"one": speed("503"), "two": speed("503")})[0]["machines"] == 2
+
+
+def test_a_minority_account_outage_is_visible_among_healthy_accounts():
+    speeds = {
+        n: {"network": {"rounds": [{"at": 100 + n, "targets": {"a": ["401" if n < 6 else "200", 1]}}]}}
+        for n in range(16)
+    }
+    accounts = {n: "private-group-1" if n < 6 else "private-group-2" for n in speeds}
+    [incident] = net.shared_endpoints(speeds, accounts=accounts)
+    assert incident["scope"] == "account" and incident["machines"] == incident["participants"] == 6
+    assert "one account" in net.shared_text(incident)
+    assert "private-group" not in str(incident)

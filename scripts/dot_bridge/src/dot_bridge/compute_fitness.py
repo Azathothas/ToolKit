@@ -57,20 +57,28 @@ def controls(target, row, peers):
             default=None,
         )
         if closest and abs(closest["at"] - row["at"]) <= TOGETHER:
-            votes.append(closest["targets"][target])
+            votes.append(bad(closest["targets"][target]))
+        elif row.get("timing_error_s", 0) <= trials.BRACKET_S:
+            witness = trials.Witness()
+            for sample in samples:
+                if target in sample["targets"] and abs(sample["at"] - start) <= trials.BRACKET_S:
+                    witness.add(sample["at"], bad(sample["targets"][target]), sample.get("timing_error_s", 0))
+            if (vote := witness.vote(start, row.get("timing_error_s", 0))) is not None:
+                votes.append(vote)
     if votes:
-        affected = sum(bad(value) for value in [row["targets"][target], *votes])
+        affected = sum(votes) + bad(row["targets"][target])
         if compute_network.outage(affected, len(votes) + 1):
             return False, True
-        return 2 * sum(not bad(value) for value in votes) > len(votes), True
+        return 2 * votes.count(False) > len(votes), True
     return False, False
 
 
-def corroborated(rows, peers):
+def corroborated(rows, peers, excluded=None):
+    excluded = excluded or {}
     hits = []
     for row in rows:
         for target, (code, ms) in row["targets"].items():
-            if bad((code, ms)):
+            if bad((code, ms)) and not any(start <= row["at"] <= end for start, end in excluded.get(target, ())):
                 confirmed, peer = controls(target, row, peers)
                 if confirmed:
                     hits.append(dict(at=row["at"], target=target, code=code, ms=ms, peer=peer))
@@ -97,7 +105,9 @@ def burst(rows, hits):
     for hit in hits:
         if compute_network.failed(hit["code"]):
             counts[hit["at"]] = counts.get(hit["at"], 0) + 1
-    high = [r["at"] for r in rows if 100 * counts.get(r["at"], 0) > 3 * len(r["targets"])]
+    # A hundred fast requests give even a healthy machine more chances to have two misses.
+    # Dense batches use the timer score for a short burst. All rows still contribute to the ten-minute and day comparisons.
+    high = [r["at"] for r in rows if not r.get("sequential") and 100 * counts.get(r["at"], 0) > 3 * len(r["targets"])]
     repeated = len(high) >= 2 and high[-1] - high[0] >= (5 if sum(counts.values()) >= 3 else 60)
     slow = [hit["at"] for hit in hits if hit["ms"] >= compute_network.SLOW_MS]
     asked = sum(len(row["targets"]) for row in rows)
@@ -107,7 +117,7 @@ def burst(rows, hits):
     return None
 
 
-def compare_history(member, rows, peers, now):
+def compare_history(member, rows, peers, now, *, excluded=None):
     """Reconsider nearby witnesses as they arrive. Keep only corroborated exceptions after that window."""
     boot = boot_of(member, now)
     if not boot:
@@ -121,7 +131,7 @@ def compare_history(member, rows, peers, now):
         and now - 86400 < hit["at"] <= now - WINDOW
         and hit["at"] >= compute_network.settled_after(member)
     ]
-    hits = corroborated(rows, peers)
+    hits = corroborated(rows, peers, excluded)
     history = (older + hits)[-256:]
     evidence = {"boot": boot, "hits": history} if history else None
     fault = burst(rows, hits)
@@ -212,6 +222,12 @@ def assess(manager, records, *, measured=None, now=None):
     }
     samples = {key: recent(member, now) for key, member in members.items()}
     series = {k: trials.Series(m.get("network_trials"), boot_of(m, now), now) for k, m in members.items()}
+    measurement = {
+        k: trials.Series(
+            m.get("network_measurements"), boot_of(m, now), now, max_rounds=compute_network.MEASURE_REQUESTS
+        )
+        for k, m in members.items()
+    }
     transfers = compute_download.histories(members, {key: boot_of(m, now) for key, m in members.items()}, now)
     batch = {key: value["download"] for key, value in (measured or {}).items() if value and value.get("download")}
     ratios = compare(measured) if measured is not None else {}
@@ -223,9 +239,14 @@ def assess(manager, records, *, measured=None, now=None):
         downloads = compute_download.compare(key, transfers, batch)
         update_download = downloads != (member.get("download_history") or [])
         rows = samples[key]
-        fault, evidence = compare_history(member, rows, [s for k, s in samples.items() if k != key], now)
-        if timed := trials.evaluate(series[key], [v for k, v in series.items() if k != key], now):
-            fault = dict(timed, boot=boot_of(member, now))
+        # An account proxy can refuse every lease while other accounts still succeed.
+        peers = [k for k in members if k != key and records[k].get("account") == records[key].get("account")]
+        excluded = trials.shared_intervals(measurement[key], [measurement[k] for k in peers], now - WINDOW)
+        fault, evidence = compare_history(member, rows, [samples[k] for k in peers], now, excluded=excluded)
+        if peers or len(members) == 1:
+            for books in (series, measurement):
+                if timed := trials.evaluate(books[key], [books[k] for k in peers], now):
+                    fault = dict(timed, boot=boot_of(member, now))
         previous = member.get("network_fault")
         if (
             fault
@@ -243,7 +264,14 @@ def assess(manager, records, *, measured=None, now=None):
             def save(current):
                 if all(
                     current.get(field) == member.get(field)
-                    for field in ("network_history", "network_evidence", "network_fault", "network_trials")
+                    for field in (
+                        "network_history",
+                        "network_evidence",
+                        "network_fault",
+                        "network_trials",
+                        "network_measurements",
+                        "speed",
+                    )
                 ) and boot_of(current, now) == boot_of(member, now):
                     for field, result in (("network_evidence", evidence), ("network_fault", fault)):
                         if result:

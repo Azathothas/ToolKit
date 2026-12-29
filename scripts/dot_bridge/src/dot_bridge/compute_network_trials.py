@@ -59,8 +59,23 @@ def hour_number(key):
     return int(key) if isinstance(key, str) and key.isascii() and key.isdigit() and len(key) <= 12 else -1
 
 
-def remember(member, rows, boot, now):
-    """One guest batch per visit. Keep hour buckets and at most six hours of comparisons."""
+def batch_masks(rows):
+    targets = sorted({target for r in rows for target in r["targets"]})
+    masks = {k: [0, 0, 0] for k in targets}
+    for i, r in enumerate(rows):
+        bit = 1 << i
+        for target, (code, ms) in r["targets"].items():
+            m = masks[target]
+            m[0] |= bit
+            if network.failed(code):
+                m[1] |= bit
+            if ms >= network.SLOW_MS:
+                m[2] |= bit
+    return {target: Masks(*bits) for target, bits in masks.items()}
+
+
+def remember(member, rows, boot, now, *, measurement=False):
+    """One guest batch per visit. Keep concurrent manual and timer histories independently."""
     rows = sorted(
         (
             r
@@ -75,20 +90,13 @@ def remember(member, rows, boot, now):
     if not rows:
         return
     start = rows[0]["at"]
-    if rows[-1]["at"] - start > 240 or len(rows) > network.TIMER_REQUESTS:
+    budget = network.MEASURE_REQUESTS if measurement else network.TIMER_REQUESTS
+    if rows[-1]["at"] - start > 240 or len(rows) > budget:
         return
-    targets = sorted({target for r in rows for target in r["targets"]})
-    masks = {k: [0, 0, 0] for k in targets}
-    for i, r in enumerate(rows):
-        bit = 1 << i
-        for target, (code, ms) in r["targets"].items():
-            m = masks[target]
-            m[0] |= bit
-            if network.failed(code):
-                m[1] |= bit
-            if ms >= network.SLOW_MS:
-                m[2] |= bit
-    prior = member.get("network_trials") or {}
+    masks = batch_masks(rows)
+    targets = list(masks)
+    field = "network_measurements" if measurement else "network_trials"
+    prior = member.get(field) or {}
     hours = {}
     if (
         isinstance(prior, dict)
@@ -106,11 +114,14 @@ def remember(member, rows, boot, now):
     retained = [
         v
         for v in read_hour(hours.get(key))
-        if isinstance(v, list) and len(v) == 4 and type(v[0]) in (int, float) and v[0] < start
+        if isinstance(v, list) and len(v) == 4 and type(v[0]) in (int, float) and v[0] != start
     ]
-    packed = json.dumps([*retained[-15:], entry], separators=(",", ":")).encode()
+    retained.append(entry)
+    retained.sort(key=lambda batch: batch[0])
+    packed = json.dumps(retained[-16:], separators=(",", ":")).encode()
     hours[key] = base64.b64encode(zlib.compress(packed, 1)).decode("ascii")
-    member["network_trials"] = dict(boot=boot, targets=targets, hours=hours)
+    member[field] = dict(boot=boot, targets=targets, hours=hours)
+    return True
 
 
 class Witness:
@@ -143,7 +154,7 @@ class Witness:
 
 
 class Series:
-    def __init__(self, book, boot, now):
+    def __init__(self, book, boot, now, *, max_rounds=network.TIMER_REQUESTS):
         self.looks = []
         self.witnesses = {}
         self.centers = []
@@ -166,7 +177,7 @@ class Series:
                     start, encoded, error, values = item
                     offsets = base64.b64decode(encoded, validate=True)
                     if (
-                        not 1 <= len(offsets) <= network.TIMER_REQUESTS
+                        not 1 <= len(offsets) <= max_rounds
                         or list(offsets) != sorted(offsets)
                         or not 0 <= error <= BRACKET_S
                     ):
@@ -236,6 +247,34 @@ class Series:
         return None
 
 
+def independent(look, target, mask, nearby):
+    """Whether other batches on this endpoint allow attribution to the subject."""
+    controls = [(peer, batch.masks[target]) for peer, batch in nearby if target in batch.masks]
+    peer_bad = sum(v.bad.bit_count() for _, v in controls)
+    peer_asked = sum(v.asked.bit_count() for _, v in controls)
+    elevated = sum(p.elevated(target, look) for p, _ in controls)
+    affected, asked = mask.bad.bit_count(), mask.asked.bit_count()
+    shared = elevated and network.outage(1 + elevated, 1 + len(controls)) and affected < 0.25 * asked
+    return peer_asked and not shared and peer_bad * asked * 2 < affected * peer_asked
+
+
+def shared_intervals(subject, peers, since):
+    """Exclude shared endpoint incidents from the day history as well as the sequential verdict."""
+    intervals = {}
+    for look in subject.looks:
+        if look.times[-1] < since:
+            continue
+        nearby = [(p, batch) for p in peers if (batch := p.nearest(look)) is not None]
+        for target, mask in look.masks.items():
+            if (
+                mask.bad
+                and any(target in batch.masks for _, batch in nearby)
+                and not independent(look, target, mask, nearby)
+            ):
+                intervals.setdefault(target, []).append((look.times[0] - look.error, look.times[-1] + look.error))
+    return intervals
+
+
 def supported(witnesses, times, error, bad):
     confirmed = 0
     while bad:
@@ -273,16 +312,7 @@ class Evidence:
         for k, m in look.masks.items():
             confirmed = m.bad
             if peers and confirmed:
-                controls = [(p, v.masks[k]) for p, v in nearby if k in v.masks]
-                peer_bad = sum(v.bad.bit_count() for _, v in controls)
-                peer_asked = sum(v.asked.bit_count() for _, v in controls)
-                elevated = sum(p.elevated(k, look) for p, _ in controls)
-                shared = (
-                    elevated
-                    and network.outage(1 + elevated, 1 + len(controls))
-                    and confirmed.bit_count() < 0.25 * m.asked.bit_count()
-                )
-                if not peer_asked or shared or peer_bad * m.asked.bit_count() * 2 >= confirmed.bit_count() * peer_asked:
+                if not independent(look, k, m, nearby):
                     confirmed = 0
                 else:
                     witnesses = [p.witnesses[k] for p in peers if k in p.witnesses]

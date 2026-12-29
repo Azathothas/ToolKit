@@ -2904,7 +2904,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    The table names the shared default endpoint or the position of the custom `--probe-url`. Each selected lease
    must pass its login, disk, tools and other readiness checks.
 
-   Measurements send HTTPS HEAD requests and time up to one megabyte of response data through the lease's proxy.
+   Measurements send up to 216 HTTPS HEAD requests over roughly 80 seconds and time a download of up to one megabyte.
    Use `--download-url HTTPS_URL` to choose a small object or a server supporting byte ranges.
    Repeat `--probe-url HTTPS_URL` to choose up to four HEAD endpoints on `measure` or `up --count`.
    Use public URLs. The controller saves custom addresses, including their paths, in lease or fleet records.
@@ -2932,8 +2932,7 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    When more than 40 percent of participating leases have failed or slow HEAD requests, the endpoint cannot identify
    a single lease. Measurements during the first thirty seconds after admission or a recorded restart remain visible.
-   Fitness comparisons exclude them. Manual measurements can flag repeated corroborated failures, including a failure
-   rate of at least three percent over ten minutes.
+   Fitness comparisons exclude them. Manual measurements and timer visits compare fast refusals with successful probes bracketing them on the same account.
 
    Timer visits compare a lease with peers that sampled the same endpoint around a failed request. Successful peer
    probes at most 24 seconds apart must bracket the failure, so leases can sample at different seconds. A similarly
