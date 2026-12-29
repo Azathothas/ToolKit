@@ -9453,6 +9453,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/podssh/{generation}/` | `Workers and cloud` | `podssh_pool` | `Private mux state and temporary command results` |
 | `D/podssh/{version-digest}/` | `Workers and cloud` | `podssh_package` | `Verified client and installation marker` |
 | `D/pools/*/*.lock` | `Gateway` | `pool` | `Conversation, retry and probe locks` |
+| `D/pools/*/*.wait` | `Gateway` | `replay` | `Since when an equal request waits for the one that owns its key` |
 | `D/pools/*/affinity.sqlite3*` | `Gateway` | `affinity` | `Private routing state and journals. Codex routes use the codex subdirectory.` |
 | `D/pricing-cache.json` | `Sessions and reporting` | `pricing` | `Fetched pricing` |
 | `D/pricing.json` | `Sessions and reporting` | `pricing` | `Pricing override` |

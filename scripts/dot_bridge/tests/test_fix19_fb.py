@@ -555,6 +555,7 @@ def test_inventory_and_wording():
         "D/workers/fork-ledger.json.lock",
         "D/fitness-outbox/{prepare.json,*.ready,sender.lock}",
         "D/env/{handle}.renewal-warning",
+        "D/pools/*/*.wait",
         "uv/dot-bridge/.bridge-first/",
         "uv/dot-bridge/.bridge-first-publication.lock",
     } <= registry.FILES.keys()

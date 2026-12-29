@@ -1027,6 +1027,9 @@ FILES = {
         "affinity",
         "Private routing state and journals. Codex routes use the codex subdirectory.",
     ),
+    "D/pools/*/*.wait": FileFamily(
+        "D/pools/*/*.wait", "Gateway", "replay", "Since when an equal request waits for the one that owns its key"
+    ),
     "D/pools/*/*.lock": FileFamily("D/pools/*/*.lock", "Gateway", "pool", "Conversation, retry and probe locks"),
     "D/claude-profiles/{root-hash}.json": FileFamily(
         "D/claude-profiles/{root-hash}.json", "Setup and client", "hosts", "Claude Code user config directory"
