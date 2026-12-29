@@ -326,3 +326,26 @@ def test_copy_proxy_option_has_an_internal_description():
     from dot_bridge.doc_spec import commands
 
     assert "--replacement-copy" in {row[0] for row in commands()["compute proxy"].options}
+
+
+def test_candidate_vanishing_before_setup_returns_disk_refusal():
+    from dot_bridge.errors import BridgeError
+
+    item = dict(
+        id="op", handle="old", winner="spare", setup="a" * 64, candidates={"spare": dict(handle="new", disk="d")}
+    )
+    with pytest.raises(BridgeError) as exc:
+        swap.work.setup(SimpleNamespace(record=lambda _: None), item)
+    assert exc.value.code == "replacement_disk_changed"
+
+
+def test_candidate_vanishing_before_enrollment_returns_refusal():
+    from dot_bridge.errors import BridgeError
+    from test_replace_tailnet import enrolled
+
+    member = enrolled("work", "source")
+    item = dict(
+        id="op", handle="old", winner="spare", tailnet={"device": "source"}, candidates={"spare": dict(handle="new")}
+    )
+    with pytest.raises(BridgeError, match="candidate"):
+        swap.tailnet.prepare(SimpleNamespace(record=lambda h: {"compute": member} if h == "old" else None), item)

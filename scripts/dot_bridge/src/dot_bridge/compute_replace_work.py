@@ -66,7 +66,7 @@ def setup(manager, item):
     if not digest:
         return
     target = candidate(item)
-    prior = manager.record(target)["compute"].get("setup_requests", {}).get(digest, {})
+    prior = (manager.record(target) or {}).get("compute", {}).get("setup_requests", {}).get(digest, {})
     if prior.get("failed"):
         raise BridgeError(
             f"The original setup failed on this disk. Inspect it with dot_bridge compute job log {target} setup.",

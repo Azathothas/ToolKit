@@ -141,13 +141,17 @@ def preflight(manager, member, ident):
 
 
 def prepare(manager, item):
-    source = manager.record(item["handle"])["compute"]
+    source = (manager.record(item["handle"]) or {}).get("compute")
+    if not source:
+        pending("The source lease disappeared. Inspect the recorded handles.")
     old = item.get("tailnet")
     if not old and not source.get("guest_node"):
         return
     if not old or binding(source)["device"] != old["device"]:
         pending("The source enrollment changed during replacement.")
-    dest = manager.record(candidate(item))["compute"]
+    dest = (manager.record(candidate(item)) or {}).get("compute")
+    if not dest:
+        pending("The candidate lease disappeared. Inspect the recorded handles.")
     new = describe(guest.workers(manager, dest), dest)
     if (
         new["tag"] != old["tag"]
