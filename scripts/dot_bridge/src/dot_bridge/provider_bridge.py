@@ -831,6 +831,8 @@ class ProviderRequest:
     new_window: Callable[[], int | None] | None = None
     # The window that the conversation began with, perhaps at another account.
     first_window: int | None = None
+    # When this gateway received the request. It keeps this time while it waits here.
+    received: float = 0.0
     # May a new worker get a history without its oldest entries? None: no pool, so nobody else could take it.
     shorten: bool | None = None
     admit_binding: Callable[[str], None] | None = field(default=None, repr=False, compare=False)

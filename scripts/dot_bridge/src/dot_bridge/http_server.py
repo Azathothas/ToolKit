@@ -3864,6 +3864,8 @@ def create_http_server(
                 )
                 if title is None:
                     self._refusals.check_request()
+                # A request that waited here is built anew. It keeps the time at which it came.
+                req.received = time.time() - (time.monotonic() - self._started)
                 self._limit_request = (
                     req,
                     [m.profile for m in state.dot_pool.config.members] if state.dot_pool else [pctx],
@@ -4546,6 +4548,9 @@ def create_http_server(
                     attempt.request.account_scope = _account_id(bundle, attempt.member)
                     attempt.member.verify_account(attempt.request.account_scope)
                     state.bridge.leave_paused(ctx, bundle, attempt.request, attempt.principal_id)
+                    # Another client can have made this call. Its next request goes on with its whole history.
+                    index = next(i for i, m in enumerate(router.config.members) if m is attempt.member)
+                    state.emit_access_log({"event": "open_call_left", "conv": log.get("conv"), "pool_index": index})
                     if not codex:  # The other number counts over all accounts, and the conversation keeps its place.
                         shares.leave(("account", ctx.name), conversation)
 

@@ -9,7 +9,7 @@ from contextlib import closing
 
 import pytest
 from test_limit_wait import until
-from test_pool_recovery import Client, Gateway
+from test_pool_recovery import Client, Gateway, user
 
 from dot_bridge import dot_limits
 
@@ -246,3 +246,155 @@ def test_a_history_that_nobody_can_hold_goes_on_shortened_and_says_so(pooled, po
     omitted = int(reply.headers["x-dot-bridge-history-entries-omitted"])
     assert omitted > 0 and f"{omitted} " in last_text(gateway) and "omitted for size" in last_text(gateway)
     until(lambda: rows(gateway)[-1].get("history_entries_omitted") == omitted)
+
+
+def shut(gateway, name):
+    """The time of the limit is over, nobody has tested the account, and the operator has closed it."""
+    home = next(m.profile.codex_home for m in gateway.members if m.profile.name == name)
+    at = time.time() - 700
+    row = dict(at=at, first=at, count=1, source="worker", seen=[])
+    dot_limits._update(home, dot_limits.WORKER, dot_limits.scope(home), lambda _: row)
+    gateway.server.state.shares.set("account", name, 0, None)
+
+
+def compact(client, text="Summary of the work so far."):
+    """The client replaces its whole history. An open call is not in it any more."""
+    # Its instructions, its tools and its environment stay at the beginning.
+    start = Client(client.h, client.number).body["input"]
+    client.body["input"] = [*start, user(text), user(f"go on task-{client.number}-{client.turn}")]
+    return client
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["limited", "closed and due"])
+@pytest.mark.parametrize(
+    "when", ["at once", "after an answer", "twice", "with an open call", "twice, with an open call"]
+)
+def test_a_compacted_conversation_leaves_its_account(pooled, when, closed):
+    """After the first compaction of its client a conversation stayed at its account for ever, also at a limit."""
+    gateway = pooled(a=LARGE, b=LARGE)
+    limit(gateway, "b")
+    client = Client(gateway).say("old words")
+    client.patience = 60
+    if "open call" in when:
+        assert client.take(client.send())
+        compact(client, "First summary." if "twice" in when else "Last summary.")
+        if "twice" in when:
+            client.turn += 1  # The service counts the calls of each task.
+            compact(client)
+            client.turn_id(f"turn-{client.turn}")
+            assert client.take(client.send())
+            compact(client, "Last summary.")
+    else:
+        assert client.work(60) == "finished after 1"
+        client.turn += 1
+        client.turn_id(f"turn-{client.turn}")
+        compact(client, "First summary." if when == "twice" else "Last summary.")
+        if when != "at once":
+            assert client.work(60) == "finished after 1"
+        if when == "twice":
+            client.turn += 1
+            client.turn_id(f"turn-{client.turn}")
+            compact(client, "Last summary.")
+        elif when == "after an answer":
+            client.say()
+    limit(gateway, "b", False)
+    shut(gateway, "a") if closed else limit(gateway, "a")
+    client.patience = 20
+    asked = len(gateway.asb.added)
+    client.ran.clear()
+    assert client.work(20) == "finished after 1"
+    new = [row for row in gateway.asb.added[asked:] if not row["test"]]
+    assert {gateway.service.owner[row["thread"]] for row in new} == {"b"} and len({row["thread"] for row in new}) == 1
+    # The new worker got what the client sent, once, and nothing of the history before it.
+    told = "".join(row["text"] for row in new)
+    assert told.count("Last summary.") == 1 and "old words" not in told and "First summary." not in told
+    assert len(client.ran) == len(set(client.ran)) == 1
+    # From now on it is an ordinary conversation again, and it can also go back.
+    limit(gateway, "b")
+    if closed:
+        gateway.server.state.shares.remove("account", "a")
+    limit(gateway, "a", False)
+    assert client.say().work(20) == "finished after 1"
+    assert workers(gateway)[-1][0] == "a"
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("copy", ["comes late", "waited here"])
+def test_an_old_request_does_not_end_the_newer_open_call(pooled, named, copy):
+    """An old request looks like a rewritten history: the present one is not its beginning."""
+    gateway = pooled(a=LARGE, b=LARGE)
+    limit(gateway, "b")
+    gateway.service.steps = 3
+    client = Client(gateway)
+    client.patience = 60
+    if not named:
+        for name in ("x-codex-turn-id", "turn-id"):
+            client.headers.pop(name, None)
+        client.turn_id = lambda name: None
+    client.say()
+    late = dict(client.body), dict(client.headers)
+    copy_, sent = Client(gateway), []
+    copy_.patience = 6
+    if copy == "waited here":
+        # It never got an answer, so no receipt knows it. The client sent a changed one after it.
+        late[0]["input"] = [user("another beginning"), *late[0]["input"]]
+        limit(gateway, "a")
+        copy_.patience = 30
+        threading.Thread(target=lambda: sent.append(copy_.post(*late)), daemon=True).start()
+        until(lambda: gateway.server.state.limit_waits.snapshot(), 10)
+        gateway.server.state.limit_waits._waiting[0].not_before = time.monotonic() + 12
+        limit(gateway, "a", False)
+    for _ in range(2):
+        assert client.take(client.send())
+    limit(gateway, "b", False)
+    limit(gateway, "a")
+    before, turns = list(gateway.asb.interrupts), len([r for r in gateway.asb.added if not r["test"]])
+    if copy == "comes late":
+        copy_.post(*late)
+    else:
+        time.sleep(15)
+    assert gateway.asb.interrupts == before and len([r for r in gateway.asb.added if not r["test"]]) == turns
+    assert client.work(60) == "finished after 3"
+    assert len(client.ran) == len(set(client.ran)) == 3
+
+
+def test_two_clients_of_one_conversation_do_not_lose_work(pooled):
+    """The same thread is open twice. The one asks while the other one runs a command, and the account is full."""
+    gateway = pooled(a=LARGE, b=LARGE)
+    limit(gateway, "b")
+    one, two = Client(gateway).say(), Client(gateway)
+    one.patience = two.patience = 60
+    assert one.take(one.send())
+    limit(gateway, "b", False)
+    limit(gateway, "a")
+    two.turn = 1
+    assert two.say("a fork").work(60) == "finished after 1"
+    assert one.work(60) == "finished after 1"
+    for client in (one, two):
+        assert len(client.ran) == len(set(client.ran)) == 1
+    [left] = [
+        r for r in map(json.loads, gateway.log_path.read_text().splitlines()) if r.get("event") == "open_call_left"
+    ]
+    assert left["conv"] and left["pool_index"] == 0
+
+
+def test_a_compaction_during_the_wait_for_an_account(pooled):
+    """The tool result waited for an account. Its client left, shortened its history and asked again."""
+    gateway = pooled(a=LARGE, b=LARGE)
+    limit(gateway, "b")
+    client = Client(gateway).say("old words")
+    client.patience = 60
+    assert client.take(client.send())
+    limit(gateway, "a")
+    client.patience = 3
+    assert client.post() is None
+    compact(client, "Last summary.").patience = 60
+    answers = []
+    threading.Thread(target=lambda: answers.append(client.work(60)), daemon=True).start()
+    time.sleep(2)
+    assert not answers
+    asked = len(gateway.asb.added)
+    limit(gateway, "b", False)
+    until(lambda: answers, 40)
+    told = "".join(row["text"] for row in gateway.asb.added[asked:] if not row["test"])
+    assert answers == ["finished after 1"] and told.count("Last summary.") == 1 and "old words" not in told

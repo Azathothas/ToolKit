@@ -113,10 +113,20 @@ class Conversation:
             db.execute("DELETE FROM windows WHERE seen<?", (now - WINDOW_TTL_S,))
             db.execute("INSERT OR REPLACE INTO windows VALUES (?,?,?,?)", (self.scope, self.key, tokens, now))
 
+    @property
+    def newest(self) -> float:
+        """When the latest request arrived that went on in this conversation. 0: unknown."""
+        with self.store.transaction() as db:
+            row = db.execute(
+                "SELECT received FROM arrivals WHERE scope=? AND conversation=?", (self.scope, self.key)
+            ).fetchone()
+        return row[0] if row else 0
+
     def save(
         self,
         route: Route,
         *,
+        received: float = 0,
         response: str | None = None,
         prefix: str | None = None,
         detach: bool = False,
@@ -140,6 +150,9 @@ class Conversation:
                 )
                 if not updated.rowcount:
                     raise PoolError("pool_uncertain")
+            if received:
+                db.execute("DELETE FROM arrivals WHERE received<?", (time.time() - WINDOW_TTL_S,))
+                db.execute("INSERT OR REPLACE INTO arrivals VALUES (?,?,?)", (self.scope, self.key, received))
             if completed is not None:
                 # Commit the historical receipt pointer in the same transaction as
                 # the live alias. Neither depends on the other's lifetime.
@@ -218,6 +231,8 @@ class Affinity:
                 CREATE INDEX IF NOT EXISTS previous ON routes(scope, response);
                 CREATE INDEX IF NOT EXISTS history ON routes(scope, prefix);
                 CREATE INDEX IF NOT EXISTS expiry ON routes(expires);
+                CREATE TABLE IF NOT EXISTS arrivals(
+                    scope TEXT, conversation TEXT, received REAL, PRIMARY KEY(scope, conversation));
                 CREATE TABLE IF NOT EXISTS completed(
                     scope TEXT, fingerprint TEXT, intent TEXT, expires REAL,
                     PRIMARY KEY(scope,fingerprint));
