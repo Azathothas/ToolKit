@@ -200,18 +200,23 @@ def copy(manager, item, save, *, remaining=False):
     item["copy_seconds"] = round(item.get("copy_seconds", 0) + time.monotonic() - started, 2)
 
 
-def workspace_idle(manager, item):
+def workspace_idle(manager, item, *, sessions=False):
     from . import replace_writers
 
     worker = item["handle"]
     row, _ = recorded_disk(manager, item, worker)
     script = Path(replace_writers.__file__).read_text(encoding="utf8")
     argv = ["/usr/bin/python3", "-IB", "-c", script]
-    for command in (argv, ["sudo", "-n", "--", *argv]):
+    first = [*argv, "sessions"] if sessions else argv
+    for command in (first, ["sudo", "-n", "--", *argv]):
         reply = compute_fleet_look.on_machine(manager, row, command, 25)
         if reply.get("exit_code") != 0:
             break
         found = json.loads(reply["stdout"])
+        if sessions and command is first and found.get("sessions") is not False:
+            raise BridgeError(
+                "Terminal work could not be ruled out. Inspect the previous machine.", code="lease_writer_active"
+            )
         pids = found.get("pids")
         if not isinstance(pids, list) or not all(type(pid) is int and 0 < pid < 2**31 for pid in pids):
             break

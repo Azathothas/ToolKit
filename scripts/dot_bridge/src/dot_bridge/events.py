@@ -29,6 +29,7 @@ MAX_LINE = 4096
 MESSAGES = {
     "machine.unfit": "machine is unfit",
     "machine.fit": "machine is fit again",
+    "machine.replaced_has_changes": "previous machine renewed once for work or an incomplete check. Inspect it before expiry",
     "machine.lost": "lost contact with the machine",
     "machine.back": "machine answers again",
     "machine.restarted": "machine restarted (count {})",
@@ -61,6 +62,8 @@ MESSAGES = {
     "signin.ending": "sign-in ends within 30 minutes",
     "signin.ended": "the service ended the sign-in",
 }
+# These have a journal of their own: a program of an earlier version reads the other one.
+FITNESS = ("machine.unfit", "machine.fit", "machine.replaced_has_changes")
 
 
 def journal(home, fitness=False):
@@ -188,7 +191,7 @@ def _recorded_period(path, previous, kind, start):
 
 
 def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, on_recorded=None):
-    path = journal(home, fitness=kind in ("machine.unfit", "machine.fit"))
+    path = journal(home, fitness=kind in FITNESS)
     previous = path.with_suffix(".1")
     try:
         make_directory(path.parent, mode=0o700, parents=True, exist_ok=True)
@@ -239,7 +242,7 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
             fd = retry_sharing_violation(lambda: os.open(path, flags, 0o600))
             with os.fdopen(fd, "ab") as out:
                 out.write(line)
-                if once is not None and kind in ("machine.unfit", "machine.fit"):
+                if once is not None and kind in FITNESS:
                     out.flush()
                     os.fsync(out.fileno())
             if on_recorded is not None:
@@ -499,15 +502,21 @@ def _run(args):
                 profile = homes[key][0]
                 stamp = datetime.fromtimestamp(row["at"], UTC).isoformat(timespec="seconds")
                 cursor = _cursor(positions)
-                if row["kind"] in ("machine.unfit", "machine.fit"):
+                if row["kind"] in FITNESS:
                     row["stream"] = "fitness"
-                if row["kind"] == "machine.unfit":
+                if row["kind"] in ("machine.unfit", "machine.replaced_has_changes"):
                     row["next_argv"] = [
                         "dot_bridge",
                         "--codex-home",
                         str(homes[key][1]),
                         "compute",
-                        *(["replace", row["handle"]] if "handle" in row else ["list"]),
+                        *(
+                            ["status", row["subject"]]
+                            if row["kind"] == "machine.replaced_has_changes"
+                            else ["replace", row["handle"]]
+                            if "handle" in row
+                            else ["list"]
+                        ),
                     ]
                 if args.as_json:
                     print(json.dumps(dict(row, profile=profile, cursor=cursor)), flush=True)

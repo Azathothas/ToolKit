@@ -398,7 +398,7 @@ def timer_renewal_due(row, now, ahead):
     if member.get("replacement_old"):
         from . import compute_replace_old
 
-        if compute_replace_old.due(member) and not another_machine(member):
+        if compute_replace_old.due(row, now):
             return True
     grant = member.get("grant")
     if grant is None or another_machine(member):
@@ -424,8 +424,8 @@ def renew(manager, worker, now=None, ahead=0):
     if member.get("replacement_old"):
         from . import compute_replace_old
 
-        if compute_replace_old.due(member):
-            return compute_replace_old.protect(manager, worker, now)
+        if compute_replace_old.due(row, now):
+            return compute_replace_old.timer(manager, worker, now)
     grant = member["grant"]
     observed = renew_if_due(manager, worker, row, grant, now, ahead)
     AdmissionEvidence.partial(member, observed).apply(manager, worker, row, renew_grant=True)

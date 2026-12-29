@@ -4,6 +4,9 @@
 import errno
 import json
 import os
+import shutil
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -47,5 +50,37 @@ def inspect(root, pids):
     return {"pids": found, "complete": complete}
 
 
+def session_work():
+    """Admission starts one detached main shell. Any other terminal activity matters."""
+    idle = None
+    if shutil.which("tmux"):
+        panes = subprocess.run(
+            [
+                "tmux",
+                "list-panes",
+                "-a",
+                "-F",
+                "#{session_name} #{session_attached} #{pane_pid} #{pane_current_command}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if panes.returncode == 0:
+            fields = panes.stdout.split()
+            if (
+                len(fields) != 4
+                or fields[:2] != ["main", "0"]
+                or fields[3] not in ("sh", "bash", "dash", "zsh", "fish")
+            ):
+                return True
+            idle = fields[2]
+    terminals = subprocess.check_output(["ps", "-e", "-o", "pid=,tty="], text=True, timeout=3)
+    return any(tty.startswith("pts/") and pid != idle for pid, tty in (line.split() for line in terminals.splitlines()))
+
+
 if __name__ == "__main__":
-    print(json.dumps(inspect(Path("/workspace"), (int(p) for p in os.listdir("/proc") if p.isdigit()))))
+    result = inspect(Path("/workspace"), (int(p) for p in os.listdir("/proc") if p.isdigit()))
+    if sys.argv[1:] == ["sessions"]:
+        result["sessions"] = session_work()
+    print(json.dumps(result))

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 """The previous disk remains an ordinary addressable lease with a bounded recovery window."""
 
+import time
+
 from . import compute_session, compute_draft
 from .errors import BridgeError
 
@@ -57,9 +59,97 @@ def finish(manager, item):
     release_target(manager, item)
 
 
-def due(member):
+def due(row, now):
+    from . import compute_lifecycle as life
+
+    member = row["compute"]
     note = member.get("replacement_old")
-    return bool(note and note.get("pending"))
+    if not note or life.another_machine(member):
+        return False
+    if note.get("pending") or note.get("guard") and not note.get("announced"):
+        return True
+    grant = member.get("grant")
+    return bool(
+        grant
+        and not note.get("guard")
+        and note.get("clean") != grant
+        and not life.is_kept(row, now)
+        and 0 < grant - life.service_time(now) <= life.LAST_COPY_S
+    )
+
+
+def check(manager, worker, row, note):
+    from . import compute_replace_end as end, compute_replace_work as work, compute_unsaved, compute_writers
+    from .compute_record import quiet_deadline
+
+    if quiet_deadline(row["compute"]) > time.time():
+        return "visits paused"
+    try:
+        with compute_writers.activity(manager, worker, "inspection"):
+            end.holdings(manager, row, note["files"])
+            found = compute_unsaved.look(manager, row, list(note["files"]))
+            if not found["complete"]:
+                return "incomplete inspection"
+            if found["repositories"] or found["data"] or found.get("unfinished_jobs"):
+                return "additional work"
+            if work.inventory(manager, note, worker) != note["files"]:
+                return "workspace changed"
+            work.workspace_idle(manager, note, sessions=True)
+    except BridgeError as exc:
+        return {
+            "job_runs": "running jobs",
+            "lease_writer_active": "writers or sessions",
+            "unsaved_work": "additional work",
+        }.get(exc.code, "incomplete inspection")
+    except Exception:  # An unanswered inspection must preserve the disk.
+        return "incomplete inspection"
+    return None
+
+
+def inspect_before_expiry(manager, worker, row, note, now):
+    from .upstream import own_deadline, extend_deadline
+
+    grant = row["compute"]["grant"]
+    # A killed scan is itself an inconclusive scan. Persist the conservative
+    # decision before contacting the guest, then retract it only on success.
+    note.update(pending="guard", from_grant=grant, finding="interrupted inspection")
+    manager._store(worker, row)
+    left = grant - compute_draft.service_time(now)
+    finding = "too little time to inspect"
+    if left > 120:
+        start = time.monotonic()
+        try:
+            with own_deadline(start + min(450, left - 120)):
+                finding = check(manager, worker, row, note)
+        finally:
+            extend_deadline(time.monotonic() - start)
+    if finding:
+        note["finding"] = finding
+    else:
+        note["clean"] = grant
+        for key in ("pending", "from_grant", "finding"):
+            note.pop(key)
+    manager._store(worker, row)
+
+
+def timer(manager, worker, now):
+    from . import events
+    from .compute_fleet_look import change
+
+    renewed = protect(manager, worker, now)
+    member = (manager.record(worker) or {}).get("compute", {})
+    note = member.get("replacement_old") or {}
+    if note.get("guard") and not note.get("announced"):
+        # Outside the lease locks. A crash after appending but before marking
+        # delivery is recovered by the event journal's existing once key.
+        if events._append(manager.home, "machine.replaced_has_changes", member["alias"], once=note["id"]):
+
+            def delivered(current):
+                if (current.get("replacement_old") or {}).get("id") == note["id"]:
+                    current["replacement_old"]["announced"] = True
+
+            change(manager, worker, delivered)
+    return renewed
 
 
 def protect(manager, worker, now):
@@ -68,12 +158,18 @@ def protect(manager, worker, now):
 
     with compute_draft.side_lock(manager, worker, "replacement-grant"):
         row = manager.record(worker)
-        if not row or row.get("state") != "running" or not due(row["compute"]):
+        if not row or row.get("state") != "running" or not due(row, now):
             return False
         member = compute_draft.local(manager, worker, row)
         note = member["replacement_old"]
         if note["handle"] != worker or life.another_machine(member) or manager._stop_request(worker).exists():
             raise BridgeError("The previous lease changed. Inspect both handles with compute list.", code="conflict")
+        if note.get("guard"):
+            return False
+        if not note.get("pending"):
+            inspect_before_expiry(manager, worker, row, note, now)
+            if not note.get("pending"):
+                return False
         reason = note["pending"]
         before = note["from_grant"]
         # Never repeat a successful dispatch just because the reply was lost.

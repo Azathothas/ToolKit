@@ -80,3 +80,158 @@ def test_publish_grants_time_before_waiting_for_external_names(previous, tmp_pat
     with pytest.raises(KeyboardInterrupt):
         swap.proceed(s.manager, plan, data, item)
     assert item["stage"] == "park"
+
+
+def quiet_checks(monkeypatch):
+    from dot_bridge import compute_unsaved
+
+    monkeypatch.setattr(end.work, "workspace_idle", lambda *a, **k: None)
+    monkeypatch.setattr(end.work, "inventory", lambda m, i, w: dict(i["files"]))
+    monkeypatch.setattr(end, "holdings", lambda *a: None)
+    monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[]))
+
+
+@pytest.mark.parametrize(
+    "problem", ["clean", "new", "missing", "edited", "writer", "session", "job", "container", "timeout", "unknown"]
+)
+def test_last_opportunity(previous, monkeypatch, problem):
+    from dot_bridge import events
+    from dot_bridge.errors import BridgeError
+
+    s = previous()
+    m = s.manager
+    quiet_checks(monkeypatch)
+
+    def inventory(m, i, w):
+        if problem == "timeout":
+            raise TimeoutError
+        found = dict(i["files"])
+        if problem == "new":
+            found["new"] = "b" * 64
+        if problem == "missing":
+            found.clear()
+        if problem == "edited":
+            found["work"] = "b" * 64
+        return found
+
+    def busy(*a, **kw):
+        if problem == "writer" or problem == "session" and kw.get("sessions"):
+            raise BridgeError("busy", code="lease_writer_active")
+
+    def holdings(*a):
+        if problem in ("job", "container"):
+            raise BridgeError("busy", code="job_runs" if problem == "job" else "unsaved_work")
+
+    monkeypatch.setattr(end.work, "workspace_idle", busy)
+    monkeypatch.setattr(end.work, "inventory", inventory)
+    monkeypatch.setattr(end, "holdings", holdings)
+    if problem == "unknown":
+        monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: dict(complete=False))
+    assert not life.timer_renewal_due(m.record(HANDLE), s.grant - 1801, 5400)
+    assert life.timer_renewal_due(m.record(HANDLE), s.grant - 1800, 5400)
+    assert life.renew(m, HANDLE, s.grant - 1800, 5400) == (problem != "clean")
+    for _ in range(2):
+        assert not life.renew(m, HANDLE, s.grant - 100, 5400)
+    assert s.resumes == int(problem != "clean")
+    assert m.record(HANDLE)["state"] == "running"
+    notices = [e for e in events.read(m.home, None, fitness=True) if e["kind"] == "machine.replaced_has_changes"]
+    assert len(notices) == s.resumes
+    if notices:
+        assert notices[0]["subject"] == "dev-old"
+
+
+def test_late_closed_write_on_previous_disk_survives_and_is_found(previous, monkeypatch, tmp_path):
+    from dot_bridge import replace_files
+
+    s = previous()
+    m = s.manager
+    root = tmp_path / "old"
+    root.mkdir()
+    path = root / "work"
+    path.write_text("before")
+    row = m.record(HANDLE)
+    row["compute"]["replacement_old"]["files"] = replace_files.inventory(root)
+    m._store(HANDLE, row)
+    path.write_text("late commit")
+    quiet_checks(monkeypatch)
+    monkeypatch.setattr(end.work, "inventory", lambda *a: replace_files.inventory(root))
+    life.renew(m, HANDLE, s.grant - 1800)
+    assert s.resumes == 1
+    assert m.record(HANDLE)["compute"]["alias"] == "dev-old" and path.read_text() == "late commit"
+
+
+def test_guard_intent_survives_interrupted_inspection(previous, monkeypatch):
+    s = previous()
+    quiet_checks(monkeypatch)
+
+    def interrupted(*a):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(end.work, "inventory", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        life.renew(s.manager, HANDLE, s.grant - 1800)
+    quiet_checks(monkeypatch)
+    life.renew(s.manager, HANDLE, s.grant - 1790)
+    assert s.resumes == 1
+
+
+@pytest.mark.parametrize(
+    "panes,processes,expected",
+    [
+        ("main 0 1 bash", "1 pts/1", False),
+        ("main 1 1 bash", "1 pts/1", True),
+        ("main 0 1 vim", "1 pts/1", True),
+        ("main 0 1 bash", "1 pts/1\n2 pts/1", True),
+        ("main 0 1 bash\nother 0 2 bash", "1 pts/1", True),
+        ("", "3 pts/2", True),
+        ("", "3 ?", False),
+    ],
+)
+def test_session_inventory_exempts_only_idle_default(monkeypatch, panes, processes, expected):
+    from dot_bridge import replace_writers
+
+    monkeypatch.setattr(replace_writers.shutil, "which", lambda name: bool(panes))
+    monkeypatch.setattr(replace_writers.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=panes))
+    monkeypatch.setattr(replace_writers.subprocess, "check_output", lambda *a, **kw: processes)
+    assert replace_writers.session_work() is expected
+
+
+def test_guard_survives_lost_reply_and_event_ack(previous, monkeypatch):
+    from dot_bridge import events
+
+    quiet_checks(monkeypatch)
+    monkeypatch.setattr(end.work, "inventory", lambda *a: {})
+    s = previous()
+    s.fail = True
+    with pytest.raises(KeyboardInterrupt):
+        life.renew(s.manager, HANDLE, s.grant - 1800)
+    original = events._append
+
+    def lost(*a, **kw):
+        original(*a, **kw)
+        if a[1] != "machine.replaced_has_changes":
+            return
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as mp:
+        mp.setattr(events, "_append", lost)
+        with pytest.raises(KeyboardInterrupt):
+            life.renew(s.manager, HANDLE, s.grant - 19000)
+    life.renew(s.manager, HANDLE, s.grant - 1800)
+    assert s.resumes == 1
+    assert (
+        len([e for e in events.read(s.manager.home, None, fitness=True) if e["kind"] == "machine.replaced_has_changes"])
+        == 1
+    )
+    assert not life.timer_renewal_due(s.manager.record(HANDLE), s.grant - 100, 0)
+
+
+def test_grace_and_changed_workspace_each_get_one_extension(previous, monkeypatch):
+    quiet_checks(monkeypatch)
+    s = previous(600)
+    life.renew(s.manager, HANDLE, s.now)
+    assert s.resumes == 1
+    monkeypatch.setattr(end.work, "inventory", lambda *a: {})
+    life.renew(s.manager, HANDLE, s.grant - 1800)
+    life.renew(s.manager, HANDLE, s.grant - 1800)
+    assert s.resumes == 2
