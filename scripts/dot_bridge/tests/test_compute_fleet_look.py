@@ -108,16 +108,21 @@ def test_the_look_before_the_end_names_containers_volumes_and_large_new_files(tm
         (job / "job.json").write_text("{}")
         (job / "end.json").write_text(end)
     path = f"{bin_}:{os.environ['PATH']}"
-    # Walk only the fixture. The host's shared workspace can exhaust the entire scan budget.
+    # Walk only the fixture. Charge scan time at known roots so a scheduler pause cannot consume the budget.
     fixture = """
-import os, time
+import os, subprocess, time
+# subprocess keeps its own real clock for command timeouts.
+elapsed = 0
+time.monotonic = lambda: elapsed
 walk = os.walk
 def local_walk(root):
+    global elapsed
     if root == os.environ["HOME"]:
+        elapsed = 29
         yield from walk(root)
     elif root == "/tmp":
         if os.environ["SLOW"]:
-            time.monotonic = lambda: until + 1
+            elapsed = 31
         yield root, [], []
 os.walk = local_walk
 """
