@@ -240,6 +240,35 @@ def install(target, archive, expected):
             publish(tree, target)
 
 
+def in_use(path, proc=Path("/proc")):
+    """If a program that this user can look into works in the entry: its folder, its program or an open file."""
+    for process in proc.iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            places = [process / "cwd", process / "exe", *(process / "fd").iterdir()]
+        except OSError:
+            continue
+        for place in places:
+            try:
+                if Path(os.readlink(place)).is_relative_to(path):
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def aside(path, folder):
+    """Rename what the setup of a new machine made, so that the entry of the source can take its place."""
+    if in_use(path):
+        return False
+    number = 1
+    while os.path.lexists(target := folder / f"setup-{number}"):
+        number += 1
+    os.rename(path, target)
+    return True
+
+
 def batch_folder(ident):
     folder = Path.home() / ".cache" / "dot-bridge" / ("replace-" + ident)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -409,6 +438,14 @@ def main(verb, ident, disk_kind, disk, *args):
         if len(paths) != 1 or paths[0].is_symlink() or not paths[0].is_file():
             raise ValueError("Cannot identify the original setup script.")
         return str(paths[0])
+    if verb == "aside":  # With sudo on a guest: a setup can make folders as root, and only root moves those.
+        import pwd
+
+        home = Path(pwd.getpwuid(int(os.environ.get("SUDO_UID", os.getuid()))).pw_dir)
+        folder = home / ".cache" / "dot-bridge" / ("replace-" + ident)  # The step before made it, as the login user.
+        if Path(args[0]).name != args[0] or args[0] in ("", ".", "..", *OWN) or not folder.is_dir():
+            raise ValueError("Invalid workspace entry.")
+        return aside(root / args[0], folder)
     name, expected = args
     if Path(name).name != name or name in ("", ".", "..") or not re.fullmatch("[a-f0-9]{64}", expected):
         raise ValueError("Invalid workspace entry.")

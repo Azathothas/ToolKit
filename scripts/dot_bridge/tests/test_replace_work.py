@@ -7,7 +7,7 @@ from guest_files import guest_files  # noqa: F401
 def test_conflict_stops_copy_before_write(monkeypatch):
     from dot_bridge import compute_replace_work as work
 
-    item = dict(handle="old", winner="new", candidates={"new": {"handle": "candidate"}})
+    item = dict(handle="old", winner="new", candidates={"new": {"handle": "candidate"}}, copied={"file": "b" * 64})
 
     def remote(manager, item, worker, verb, *args):
         assert verb == "inventory"

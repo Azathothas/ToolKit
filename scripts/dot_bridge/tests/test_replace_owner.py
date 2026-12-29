@@ -305,7 +305,7 @@ def test_no_message_sends_a_person_to_the_new_machine(monkeypatch, broken):
     monkeypatch.setattr(compute_fleet_look, "on_machine", on_machine)
     monkeypatch.setattr(work.compute_copy, "command", lambda *a: ({}, 0))
     if broken == "conflict":
-        dest["db"] = "c" * 64
+        dest["db"], item["copied"] = "c" * 64, {"db": "c" * 64}
     if broken == "removed":
         dest["db"], item["files"] = source.pop("db"), {"db": "b" * 64}
     if broken == "late":
@@ -316,3 +316,75 @@ def test_no_message_sends_a_person_to_the_new_machine(monkeypatch, broken):
     assert "compute ssh dev -- ls -la /workspace" in text and "compute ssh swap-1" not in text and new not in text
     assert "swap-1" in text and "compute down swap-1" in text and len(text) < 500
     assert broken in ("mount", "removed") or "/workspace/db" in text
+
+
+@pytest.mark.parametrize("case", ["root", "clone", "closed", "refused", "container", "used", "copied", "extra"])
+@pytest.mark.parametrize("guest", [True, False])
+def test_what_the_setup_made_gives_way_to_the_entry_of_the_source(monkeypatch, case, guest):
+    """Our own advice led there: chown on the source, four machines bought, and the setup made the folder as root again."""
+    from dot_bridge import compute_fleet_end, compute_fleet_look
+
+    source, dest, sent = {"app": "a" * 64}, {"app": "c" * 64, "tools": "d" * 64}, []
+    row = {"compute": {"guest_options": {}} if guest else {}}
+    item = dict(id="op", alias="dev", handle="old", winner="swap-1", candidates={"swap-1": {"handle": "new"}})
+    if case == "copied":
+        item["copied"] = {"app": "c" * 64}
+    if case == "extra":
+        source.clear()
+    if case == "closed":
+        item["setup"] = "e" * 64
+    monkeypatch.setattr(work, "require_movable", lambda *a: None)
+    monkeypatch.setattr(work, "recorded_disk", lambda *a: (row, {"machine_id": "d"}))
+    held = dict(containers=["box"] if case == "container" else [], missed=[])
+    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (held, None))
+    monkeypatch.setattr(work.compute_copy, "command", lambda *a: ({}, 0))
+
+    def on_machine(manager, asked, argv, limit):
+        sudo = argv[0] == "sudo"
+        verb, args = (argv[7:] if sudo else argv[4:])[0], (argv[7:] if sudo else argv[4:])[4:]
+        assert sudo == (verb == "aside" and guest)
+        sent.append(verb)
+        out = f"/home/user/.cache/dot-bridge/replace-op/{args[-1] if args else ''}.tar"
+        if verb == "inventory":
+            out = dest if sent.count("inventory") % 2 == 0 else source
+            if case == "closed" and out is dest and "app" in dest:
+                return {"exit_code": 1}  # The login user cannot list it.
+        if verb == "survey":
+            out = dict(entries=[dict(path=f"/workspace/{name}/x") for name in ("app", "tools")])
+        if verb == "aside" and case == "refused":
+            return {"exit_code": 1}
+        if verb == "aside":
+            out = case != "used"
+            if out:
+                del dest[args[0]]
+        if verb == "install":
+            dest[args[0]] = args[1]
+        return {"exit_code": 0, "stdout": json.dumps(out)}
+
+    monkeypatch.setattr(compute_fleet_look, "on_machine", on_machine)
+    manager = SimpleNamespace(record=lambda h: row)
+    if case in ("root", "clone", "closed", "extra"):
+        work.copy(manager, item, lambda: None)
+        assert dest == {**source, "app": source.get("app", "c" * 64), "tools": "d" * 64}  # The rest of the setup stays.
+        assert item.get("set_aside", []) == ([] if case == "extra" else ["app"])
+        return
+    with pytest.raises(BridgeError) as caught:
+        work.copy(manager, item, lambda: None)
+    assert caught.value.code == "replacement_conflict" and dest["app"] == "c" * 64 and "install" not in sent
+
+
+@linux
+def test_a_rename_keeps_what_was_set_aside_and_waits_for_no_program(tmp_path):
+    import subprocess
+
+    for turn in (1, 2):
+        (tmp_path / "app").mkdir()
+        (tmp_path / "app/file").write_text(str(turn))
+        assert files.aside(tmp_path / "app", tmp_path)
+        assert (tmp_path / f"setup-{turn}/file").read_text() == str(turn) and not (tmp_path / "app").exists()
+    (tmp_path / "app").mkdir()
+    with subprocess.Popen(["sleep", "60"], cwd=tmp_path / "app") as child:
+        try:
+            assert not files.aside(tmp_path / "app", tmp_path) and (tmp_path / "app").is_dir()
+        finally:
+            child.kill()

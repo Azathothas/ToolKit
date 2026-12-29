@@ -8,7 +8,7 @@ import shlex
 import tempfile
 import time
 from contextlib import suppress
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 from . import compute_calls, compute_copy, compute_fleet_look, compute_job, replace_files
@@ -84,6 +84,8 @@ def remote(manager, item, handle, verb, *args):
     ((kind, mark),) = expected.items()
     script = Path(replace_files.__file__).read_text(encoding="utf-8")
     argv = ["python3", "-IB", "-c", script, verb, item["id"], kind, mark, *args]
+    if verb == "aside" and "guest_options" in row["compute"]:
+        argv = ["sudo", "-n", "--", *argv]
     reply = compute_fleet_look.on_machine(manager, row, argv, 300)
     if reply.get("exit_code") == replace_files.NESTED_MOUNT:
         raise BridgeError(
@@ -243,6 +245,30 @@ def inventory(manager, item, worker, names=()):
     return {n: d for n, d in found.items() if not names or n in names}
 
 
+def set_aside(manager, item, names):
+    """The names among these whose entry the setup or the image of the new machine made, moved out of the way there.
+
+    Nobody can log in to that machine while the replacement is open, so no user made them. The source ran the same setup
+    and brings the entry with the work in it. What an earlier copy brought is never moved, nor what a program uses."""
+    from .compute_fleet_end import holdings
+
+    new = candidate(item)
+    names = [name for name in names if name not in item.get("copied", {})]
+    if not names or item.get("trial_receipt"):
+        return []
+    seen, why = holdings(manager, manager.record(new))
+    if why or not seen or seen["containers"] or seen["missed"]:
+        return []  # A container could use the folder and go on with the one that was moved.
+    remote(manager, item, new, "stage", names[0], "0" * 64)  # Makes the private folder.
+    done = []
+    for name in names:
+        with suppress(BridgeError):  # Some file systems refuse the rename. Then it is the conflict that it was.
+            if remote(manager, item, new, "aside", name) is True:
+                done.append(name)
+    item.setdefault("set_aside", []).extend(done)
+    return done
+
+
 def copy(manager, item, save, *, remaining=False):
     old, new = item["handle"], candidate(item)
     require_movable(manager, item)  # Once more: a container can have made a file since the first look.
@@ -251,6 +277,10 @@ def copy(manager, item, save, *, remaining=False):
         first.add(item["trial"].split("/")[0])
     selected = sorted(first) if not remaining else []
     current = inventory(manager, item, old, selected)
+    if item.get("setup") and not remaining:
+        # A folder that the setup made as root can be closed for the login user, who then cannot even list it.
+        made = {PurePosixPath(e["path"]).parts[2:3] for e in remote(manager, item, new, "survey")["entries"]}
+        set_aside(manager, item, sorted(name for name in current if (name,) in made))
     dest = inventory(manager, item, new, selected)
     if first - current.keys():
         raise BridgeError(
@@ -259,7 +289,13 @@ def copy(manager, item, save, *, remaining=False):
     if "outputs" in current and "outputs" in dest and dest["outputs"] != current["outputs"]:
         if remote(manager, item, new, "empty_outputs") is True:
             del dest["outputs"]
-    if other := [name for name, value in current.items() if name in dest and dest[name] != value]:
+    other = [name for name, value in current.items() if name in dest and dest[name] != value]
+    if other and not remaining:
+        for name in set_aside(manager, item, other):
+            other.remove(name)
+            del dest[name]
+        save()
+    if other:
         raise BridgeError(
             f"Workspace conflict: the new machine already has {named_entries(other)} with other content, from its setup or "
             f"from an earlier copy. Nothing was overwritten. {on_source(item, *other)}. Rename it there. {go_on(item)}",
