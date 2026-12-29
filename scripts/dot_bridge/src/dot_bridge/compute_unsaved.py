@@ -14,7 +14,7 @@ import json
 import subprocess
 import time
 
-from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, other_build, require
+from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, local, other_build, require
 from .compute_errors import Outcome, printable
 from .compute_record import clock_text
 from .errors import BridgeError
@@ -405,6 +405,11 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
     member = (row or {}).get("compute")
     if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":
         return None  # No compute lease, refused by the stop itself, or its end was decided before.
+    try:
+        local(manager, worker, row)
+    except BridgeError as exc:
+        detail = f"Nothing was stopped. The lease could not be verified: {exc} Check it with dot_bridge compute status {worker}."
+        return refusal(manager, None, worker, exc.code, detail, "status", cause=exc.code)
     if "guest_options" in member and not (member.get("admitted_at") or member.get("admission") == "admitted"):
         return None  # Nobody can log in to a guest before its first admission.
     if is_surely_empty(member):

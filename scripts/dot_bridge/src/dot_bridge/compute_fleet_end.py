@@ -131,7 +131,7 @@ def holdings(manager, row, limit_s=None):
 
 def remains(manager, lease, *, skip_copy=False, quick=False):
     """What only exists on one machine: {"state": found, empty, unknown or gone, "unsaved": the look, ...}."""
-    from .compute_draft import other_build
+    from .compute_draft import local, other_build
 
     worker, row, began = None, None, time.monotonic()
     try:
@@ -142,6 +142,7 @@ def remains(manager, lease, *, skip_copy=False, quick=False):
         member = (row or {}).get("compute")
         if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":
             return {"state": "gone", "handle": worker}  # Ended, or its end was decided before.
+        local(manager, worker, row)
         if is_surely_empty(member):
             return {"state": "gone", "handle": worker}  # Its disk is new and empty.
         outputs = [] if skip_copy else member.get("outputs", ["outputs"])
