@@ -942,6 +942,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             )
             action.add_argument("--name", help="Name of the job (default: job-1, job-2 and so on).")
             action.add_argument(
+                "--request-id",
+                help="With an explicit lease, reuse these 32 lowercase hexadecimal digits for retries of one start.",
+            )
+            action.add_argument(
                 "--cpu",
                 metavar="TEXT",
                 help="Without LEASE: choose only among machines whose processor has this text, for example 9V74.",
@@ -1008,7 +1012,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             )
         if verb in ("save", "down"):
             action.add_argument(
-                "--include-credentials", action="store_true", help="Include credential-like files in the save."
+                "--include-credentials",
+                action="store_true",
+                help="Include credential-like files, Git objects without a name and all values of Git settings in the save.",
             )
         if verb == "status":
             action.add_argument("--show-ids", action="store_true", help=raw_id_help)

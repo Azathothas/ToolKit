@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=cc5ec7b1048c65e841bb096ffd8293a6a343e887f133f7f8e5af039f5e19cf74 -->
+<!-- bridge-sha256: PinnedSha256=008872959d07243e2611fb65210e529c1af8a2c2fdb21f77aa3bb5cdb90d99e3 -->
 
 # dot-bridge-compute
 
@@ -13,7 +13,7 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
@@ -887,6 +887,7 @@ dot_bridge compute job start dev --name check -- uname -s
 | --- | --- | --- |
 | `[LEASE]` | `optional` | `The name or the handle of a compute lease.` |
 | `--name NAME` | `optional` | `Name of the job (default: job-1, job-2 and so on).` |
+| `--request-id REQUEST_ID` | `optional` | `With an explicit lease, reuse these 32 lowercase hexadecimal digits for retries of one start.` |
 | `--cpu TEXT` | `optional` | `Without LEASE: choose only among machines whose processor has this text, for example 9V74.` |
 | `--dir DIR` | `optional` | `Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.` |
 | `[ARG ...]` | `optional` | `Use -- before the command and its arguments.` |
@@ -1014,7 +1015,7 @@ dot_bridge compute save dev
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `[DIR]` | `optional` | `Local recovery directory.` |
 | `--include-outputs` | `optional` | `Include declared outputs under the save limits.` |
-| `--include-credentials` | `optional` | `Include credential-like files in the save.` |
+| `--include-credentials` | `optional` | `Include credential-like files, Git objects without a name and all values of Git settings in the save.` |
 
 After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. Restore leaves those hooks inactive.
 
@@ -1043,7 +1044,7 @@ dot_bridge compute down dev --save
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
-| `--include-credentials` | `optional` | `Include credential-like files in the save.` |
+| `--include-credentials` | `optional` | `Include credential-like files, Git objects without a name and all values of Git settings in the save.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `[LEASE ...]` | `optional` | `More leases to end with it, after one table and one question.` |
 | `--save [DIR]` | `optional` | `Save work and recheck it before retiring. Stop writers before saving because work written after the final check can still be lost.` |
@@ -1723,13 +1724,13 @@ Check availability for `disk, keep, lease, profile, ttl, verbose`.
 
 ### compute_job
 
-`Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.`
+`Persistent jobs. Follow next for the same run.`
 
 `compute_job({"action": "start", "argv": ["make", "test"], "lease": "LEASE"})`
 
 Required inputs are `lease, action`.
 
-Check availability for `action, argv, cwd, id, lease, name, profile, since, timeout_s`.
+Check availability for `action, argv, cwd, id, lease, name, profile, request_id, since, timeout_s`.
 
 ### compute_list
 

@@ -171,6 +171,13 @@ def reconcile(row, stored):
 # --- the work lock ------------------------------------------------------------------------------------------
 
 
+def quiet_deadline(member):
+    """Read an optional quiet deadline from a persisted compute record."""
+    until = member.get("quiet_until")
+    # The status and event paths also render this value as a UTC date.
+    return until if type(until) in (int, float) and 0 < until <= 253402300799 else 0
+
+
 def clock_text(seconds):
     return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 

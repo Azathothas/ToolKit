@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -386,6 +387,26 @@ def work(tmp_path, monkeypatch):
     return SimpleNamespace(home=home, folder=folder, look=look, key=key)
 
 
+def elsewhere(repo):
+    """Its remote does not lie on this machine, and never did. A folder is none: what only that has goes with it."""
+    git(repo, "config", "remote.origin.url", "https://example.invalid/app.git")
+    folder = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo, check=True, capture_output=True
+    )
+    store = Path(os.fsdecode(folder.stdout).rstrip("\n"))
+    (store / "FETCH_HEAD").unlink(missing_ok=True)
+    for log in (store / "logs/HEAD", *store.glob("logs/refs/remotes/*/HEAD")):
+        if log.exists():
+            log.write_bytes(
+                re.sub(rb"clone: from .*", b"clone: from https://example.invalid/app.git", log.read_bytes())
+            )
+
+
+def here(repo, remote):
+    """For a push or fetch without a network. Call elsewhere() after it."""
+    git(repo, "config", "remote.origin.url", str(remote))
+
+
 def repository(folder, remote=None):
     folder.mkdir()
     git(folder, "init", "-q", "-b", "main")
@@ -396,6 +417,7 @@ def repository(folder, remote=None):
         subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
         git(folder, "remote", "add", "origin", str(remote))
         git(folder, "push", "-q", "-u", "origin", "main")
+        elsewhere(folder)
     return folder
 
 
@@ -526,6 +548,7 @@ def test_down_finds_only_repositories_with_work_inside_dependency_trees(work, tr
     dirty = repository(nested / "auth-lib")
     clean = repository(deps / "other")
     git(clean, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(clean)
     found = work.look()
     assert found["complete"] and found["repositories_checked"] == 2
     assert list(by_path(found)) == [str(dirty)] and by_path(found)[str(dirty)]["unpushed"] == 1
@@ -682,3 +705,26 @@ def test_down_save_warns_about_writers_in_help_guide_and_command(box, capsys, tm
     monkeypatch.setattr("dot_bridge.compute_save.save", lambda *a, **kw: ({"state": "partial"}, 2))
     assert box.main("--save", str(tmp_path)) == 2
     assert warning in capsys.readouterr().err
+
+
+def test_small_ignored_result_in_clean_clone_needs_confirmation(work, tmp_path):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    (app / ".git/info/exclude").write_text("result.txt\n")
+    (app / "result.txt").write_text("only copy")
+    found = work.look()
+    assert found["complete"]
+    assert compute_unsaved.summary(found, False)
+
+
+@pytest.mark.parametrize("damage_after_resolving", [True, False])
+def test_unreadable_registry_offers_a_runnable_list_command(box, monkeypatch, damage_after_resolving):
+    def unreadable(*args):
+        raise BridgeError("Cannot read environment leases.", code="invalid_registry")
+
+    if damage_after_resolving:
+        monkeypatch.setattr(box.m, "record", unreadable)
+    else:
+        monkeypatch.setattr("dot_bridge.compute_session.resolve_handle", unreadable)
+    report, code = guard(box.m, HANDLE)
+    assert code == 1
+    assert report["next_argv"][-2:] == ["compute", "list"]

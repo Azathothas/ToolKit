@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=dfa0f4566d79a637053c3ce5b96581e75c86ce33d46fb994fe562c7bfcb47f0f -->
+<!-- bridge-sha256: PinnedSha256=9b8bbd9ccff808c4109aa70519d3f765a7818c1b6ad3b8fe5a5e0c09ca9b9ce8 -->
 
 # dot-bridge-operator
 
@@ -13,7 +13,7 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 

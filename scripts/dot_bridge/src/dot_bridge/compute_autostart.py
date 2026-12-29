@@ -128,13 +128,13 @@ def register(home, say, *, off=False):
     try:
         if off:
             disable(home)
-        if state(home) == OFF:
-            say(
-                f"Lease timer autostart is off. To restart it automatically after sign-in or a crash, run {hint(home, 'enable')}."
-            )
-            return OFF
-        Leases.require_ready(home, autostart.installed_command().absolute())
         with lock(home):
+            if state(home) == OFF:
+                say(
+                    f"Lease timer autostart is off. To restart it automatically after sign-in or a crash, run {hint(home, 'enable')}."
+                )
+                return OFF
+            Leases.require_ready(home, autostart.installed_command().absolute())
             plan = registration(home, "enable", dry_run=True, service=Leases)
             if not plan["registered"] or plan["drift"]:
                 say(announcement(home, plan))

@@ -16,7 +16,7 @@ from test_compute_save import machine as machine
 from test_lease_locks import live  # noqa: F401
 from test_rv_third import end as end
 from test_rv_third import pushed
-from test_safe_stop import git
+from test_safe_stop import elsewhere, git
 
 from dot_bridge import compute_checkpoint, compute_save
 
@@ -78,7 +78,8 @@ def test_a_secret_in_a_git_setting_stays(machine, end, tmp_path, key, value, whe
     app = pushed(machine.work / "app")
     git(app, "config", "--file", str(app / ".git" / where), key, value)
     ended, saved, rows = end()
-    assert b"s3cr3tvalue" not in everything(restored(machine, tmp_path)) and not ended
+    assert b"s3cr3tvalue" not in everything(restored(machine, tmp_path)) and ended
+    assert any(path == "Git settings" for path, _, _ in rows)
 
 
 DRAFT = "Explain why the parser has to look ahead\n\nTwo hours of thinking went into this text.\n"
@@ -110,6 +111,8 @@ def test_a_comment_in_the_config(machine, end, tmp_path):
     with (app / ".git/config").open("a") as config:
         config.write("# ask Kim before changing the mirror\n[mirror]\n\tlist = one\n")
     ended, saved, rows = end()
+    assert any("comments of Git settings" in reason for _, reason, _ in rows)
+    ended, saved, rows = end("--include-credentials")
     assert not ended or b"ask Kim" in everything(restored(machine, tmp_path))
 
 
@@ -198,7 +201,7 @@ def test_a_lost_object_comes_back(machine, end, tmp_path, fmt):
     app.mkdir()
     out(app, "init", "-q", "-b", "main", f"--object-format={fmt}")
     oid = out(app, "hash-object", "-w", "--stdin", data=b"work that was staged once").decode().strip()
-    ended, saved, rows = end()
+    ended, saved, rows = end("--include-credentials")
     assert (
         ended
         and out(restored(machine, tmp_path) / "workspace/app", "cat-file", "-p", oid) == b"work that was staged once"
@@ -223,7 +226,7 @@ def test_five_hundred_thousand_lost_objects(machine, end):
     app = pushed(machine.work / "app")
     many(app, 500_000)
     began = time.monotonic()
-    ended, saved, rows = end()
+    ended, saved, rows = end("--include-credentials")
     print("SPENT", round(time.monotonic() - began), "ENDED", ended)
     (row,) = [row for row in rows if "nothing reaches" in row[1]]
     left = next(row for row in saved["skipped"] if "nothing reaches" in row["reason"])
@@ -239,6 +242,7 @@ def test_a_pushed_project_with_many_commits(machine, end, commits):
     many(app, 0, commits)
     git(app, "reset", "-q", "--hard")
     git(app, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(app)
     began = time.monotonic()
     ended, saved, rows = end()
     print("SPENT", commits, round(time.monotonic() - began), "ENDED", ended)

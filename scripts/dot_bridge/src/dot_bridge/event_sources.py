@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Reduce committed local observations to typed changes. No probes."""
 
+from .compute_record import quiet_deadline
 from .events import publish
 
 
@@ -16,7 +17,7 @@ def lease_changes(worker, old, new, now):
     def add(kind, value=None):
         changes.append((kind, subject, value))
 
-    if new.get("quiet_until", 0) > now:
+    if quiet_deadline(new) > now:
         if new["quiet_until"] != state.get("quiet_until"):
             state["quiet_until"] = new["quiet_until"]
             add("lease.quiet", int(new["quiet_until"]))

@@ -98,7 +98,10 @@ def ask(manager, lease, verb, **spec):
         if handle and (notice := quiet_notice(manager.record(handle))):
             return dict(state="quiet", reason="lease_quiet", detail=notice), 1
     if verb == "start":
-        spec["request_id"] = secrets.token_hex(16)
+        if "request_id" not in spec:
+            spec["request_id"] = secrets.token_hex(16)
+        elif not isinstance(spec["request_id"], str) or not re.fullmatch("[0-9a-f]{32}", spec["request_id"]):
+            raise ValidationError("Use 32 lowercase hexadecimal digits for the start request ID.")
     out, code = compute_calls.run(
         manager, lease, remote_argv(verb, spec), timeout_ms=120_000, output_bytes_cap=compute_calls.MAX_OUTPUT_CAP
     )
@@ -147,7 +150,7 @@ def ask(manager, lease, verb, **spec):
         checked_job(answer)
     if spec.get("id") and (answer["job"] if verb == "log" else answer).get("id") != spec["id"]:
         invalid()
-    return answer, 0
+    return answer, LOST if verb == "stop" and answer.get("stop_unconfirmed") else 0
 
 
 # --- where the last reader stopped ------------------------------------------------------------------------------------
@@ -223,7 +226,8 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
             if (left := until - time.monotonic()) <= 0:
                 return None, STILL_RUNS
             spec["for_s"] = min(FOLLOW_S, left)
-        capture = compute_calls.Capture(spec["for_s"] + 120, sink=sink)
+        deadline = spec["for_s"] + 120
+        capture = compute_calls.Capture(deadline if until is None else min(deadline, left), sink=sink)
         report, code, proc, _ = compute_calls._connect(manager, lease, remote_argv("follow", spec), "auto", capture)
         if proc is not None and proc.sink_error is not None:
             raise proc.sink_error
@@ -336,7 +340,19 @@ def _page(found):
     return {"job": found["job"], "text": text, **binary, **numbers, "left": page["end"] - page["next"]}
 
 
-def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=None, timeout_s=WAIT_S, id=None):
+def tool(
+    manager,
+    lease,
+    action,
+    *,
+    argv=None,
+    name=None,
+    directory=None,
+    since=None,
+    timeout_s=WAIT_S,
+    id=None,
+    request_id=None,
+):
     """One call of the MCP tool compute_job: (report, code). `next` is the call that goes on from here."""
 
     def then(action, name, **more):
@@ -348,7 +364,7 @@ def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=
     if action == "start":
         if not argv:
             raise ValidationError("compute_job start needs argv.")
-        spec = {k: v for k, v in (("name", name), ("dir", directory)) if v is not None}
+        spec = {k: v for k, v in (("name", name), ("dir", directory), ("request_id", request_id)) if v is not None}
         found, code = ask(manager, lease, "start", argv=argv, **spec)
         if found.get("reason") == "start_unconfirmed":
             return {**found, "next": {"tool": "compute_job", "arguments": {"action": "list", "lease": lease}}}, code
@@ -397,7 +413,8 @@ SETUP_BYTES = 1 << 20
 def setup_script(path):
     """The script for a new machine, read before the start so that a wrong name costs no machine."""
     try:
-        data = path.read_bytes()
+        with path.open("rb") as stream:
+            data = stream.read(SETUP_BYTES + 1)
     except OSError as exc:
         raise ValidationError(
             f"--setup cannot read {path}: {exc.strerror or exc}. Choose a readable local script."
@@ -437,7 +454,7 @@ def setup(manager, lease, name, data, on_output=None):
         return {"state": "unknown", "detail": f"Look with: dot_bridge compute job wait {lease} setup"}
     if job["state"] == "lost":
         return {"state": "lost", "id": job["id"], "reason": "job_lost", "detail": job["reason"]}
-    return {"state": job["state"], "exit_code": code_of(job)}
+    return {"state": job["state"], "exit_code": code_of(job), **({"signal": job["signal"]} if "signal" in job else {})}
 
 
 # --- the verbs --------------------------------------------------------------------------------------------------------
@@ -601,6 +618,10 @@ def command(manager, args, *, after_json=None):
     if args.job_action == "start":
         argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
         spec = {k: v for k, v in (("name", args.name), ("dir", args.machine_folder)) if v is not None}
+        if getattr(args, "request_id", None) is not None:
+            if args.lease is None:
+                raise ValidationError("Name the lease when using --request-id so a retry reaches the same machine.")
+            spec["request_id"] = args.request_id
         if args.lease is None:
             from .work_placement import placement
 
@@ -635,4 +656,4 @@ def command(manager, args, *, after_json=None):
     if code or "state" not in found or args.as_json:
         return found, code
     sys.stdout.write(f"{args.name} {verdict(found)}.{' It had ended before.' if found.get('already') else ''}\n")
-    return None, 0
+    return None, code

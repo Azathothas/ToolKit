@@ -2005,6 +2005,7 @@ def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeyp
         records=lambda **kw: rows,
         record=rows.get,
         _store=rows.__setitem__,
+        _stop_request=lambda worker: tmp_path / (worker + ".stop"),
         _check_lease=check,
         asb=SimpleNamespace(unary=unary),
     )
@@ -2210,3 +2211,50 @@ def test_guest_visit_does_not_repeat_a_renewal_already_in_flight(running, monkey
             thread.join(5)
     assert dispatches == [now[0]]
     assert manager.record(HANDLE)["compute"]["grant"] == now[0] + 21600
+
+
+@pytest.mark.parametrize("quiet", [None, "damaged"])
+def test_damaged_quiet_time_does_not_stop_neighbor_visits(tmp_path, quiet):
+    rows = {
+        "first": {"state": "running", "compute": {"quiet_until": quiet}},
+        "next": {"state": "running", "compute": {}},
+    }
+    visits = maintenance.Visits(lambda: SimpleNamespace(home=tmp_path))
+    visits.leases = lambda: rows
+    checked = []
+    visits.visit = lambda worker, *args: checked.append(worker)
+    assert visits.look()
+    for thread in visits.threads.values():
+        thread.join()
+    assert "next" in checked
+
+
+@pytest.mark.parametrize("marker", [True, False], ids=["stored-stop", "closing"])
+def test_quiet_visit_completes_an_interrupted_retirement(running, monkeypatch, marker):
+    m = running.m
+    row = m.record(HANDLE)
+    row["compute"].update(quiet_until=running.now[0] + 7200, keep={"set_at": running.now[0]})
+    m._store(HANDLE, row)
+    if marker:
+        assert m._ask_stop(HANDLE, None)
+    else:
+        lifecycle.request_retirement(m, HANDLE, False)
+    ended = []
+    monkeypatch.setattr(m, "_stop", lambda worker, current: ended.append(current["state"]))
+    visits = maintenance.Visits(lambda: m)
+    assert visits.look()
+    for thread in [*visits.threads.values(), *visits.renewals.values()]:
+        thread.join(5)
+    assert ended == ["cleanup_pending"]
+    assert not any("Resume" in call.args[0] for call in m.asb.unary.call_args_list)
+
+
+@pytest.mark.parametrize("quiet", [None, "damaged"])
+def test_kept_lease_renews_with_a_damaged_quiet_deadline(running, quiet):
+    m = running.m
+    row = m.record(HANDLE)
+    row["compute"].update(quiet_until=quiet, keep={"set_at": running.now[0]}, grant=running.now[0] + 90)
+    m._store(HANDLE, row)
+    m.asb.unary.side_effect = [{}, spec(row, 31_600)]
+    assert lifecycle.renew(m, HANDLE, ahead=maintenance.VISIT_WORK_S)
+    assert m.record(HANDLE)["compute"]["grant"] == 31_600

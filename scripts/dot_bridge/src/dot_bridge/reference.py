@@ -2628,9 +2628,15 @@ gets `DOT_BRIDGE_JOB` set to its original name. Lookup accepts up to 64 characte
 after the first letter or digit for archive suffixes.
 
 The lease login user's home contains `.local/state/dot-bridge/jobs/`. Its `.lock` serializes starts.
+For repeatable starts, generate 32 random lowercase hexadecimal digits before submitting work. Pass the same
+`--request-id ID` and lease on each CLI attempt, or the same `request_id` and lease to MCP. A fresh invocation
+without an ID chooses a new one. The machine reserves each ID in `.requests/` before launching work. A replay
+returns `request_used`; inspect `compute job list LEASE --json` for that ID. A receipt survives output pruning
+and can also identify an attempt interrupted before launch.
 Each run directory contains `job.json` (command, directory, process identities and start time),
 `end.json` (reserved at startup for the exit result), `log-*` (combined output, named by starting byte
-offset) and, after a stop request, a `stop` marker. Temporary dot-prefixed files stage record updates.
+offset), and a reserved `stop.pending` entry. An explicit stop removes that entry. Older jobs use a `stop`
+marker created on request. Temporary dot-prefixed files stage record updates.
 The keeper checks Linux boot and process identities before reporting a job as running. Deleting these
 records can lose output and the ability to stop a job by name.
 
@@ -2643,7 +2649,9 @@ For `compute up --setup FILE`, the PC stages a temporary copy and uploads the sc
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
-a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
+a running job and its descendants, including processes that create a new session. When the job ends on its own,
+a detached server in a separate session stays. If the keeper dies, stop can report `stop_unconfirmed`
+with exit 70. Inspect the process list on the lease for surviving descendants.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
 stays with `systemctl` or `docker run -d`. For a service launched with `setsid`, redirect its input and output and wait
@@ -3246,15 +3254,18 @@ such as `logs` and `info`.
 
 Hooks, more local settings and your own files in a working repository's `.git` directory, for example an edited
 `info/exclude`, a changed sample hook or the message of a commit that a hook refused, are kept to be read below
-`patches/REPOSITORY/.saved`. The restore never puts them into force. A password or token in a setting is replaced by `(taken out)`
-there, and makes the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
+`patches/REPOSITORY/.saved`. The restore never puts them into force. A setting that can hold a password or run a program, such as
+an alias, a filter or a credential helper, is there with its name and `(not saved)` in place of its value. A login in an address is
+`(taken out)`. The receipt counts these values, and they do not make the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
 
-Git objects that no reference, reflog or index reaches, for example a file that you staged and then dropped, or a dropped stash,
-come back in the restored repository: `git cat-file -p NAME` and `git fsck --lost-found` find them. A save takes up to 20,000 of
+Git objects that no reference, reflog or index reaches, for example a dropped stash, come back in the restored repository: `git cat-file -p NAME` and `git fsck --lost-found` find them. A save takes up to 20,000 of
 them and 16 MiB for each repository, the small ones first. The receipt gives the number and size of the rest. They do not make the
-save partial, because Git itself deletes them after some time. Such an object has no file name, so its content decides: one that looks like a private key, a token
-or a password is not saved, is named with number and size, and makes the save partial.
+save partial, because Git itself deletes them after some time. A file that you staged once and dropped has no name, so nobody can tell whether it is a credential.
+The receipt gives the number and size of such files, and only `--include-credentials` saves them.
 
+A remote is one that lies outside this machine. A directory, `file://`, `localhost`, an address or a name of the machine, an SSH
+alias that leads to it and a host name without a dot are none. This holds for `compute down` without `--save` too. After
+`git remote set-url` from a directory to a server, a branch counts as outside once Git has noted a push or fetch.
 A commit that is on no branch of a remote is searched for credentials, files over the limit and LFS files. What a remote has
 already is saved as it is there. If the history does not fit into the limits of a save, it begins at the commits that the remote has.
 The receipt says so, your own commits are complete, and `git fetch --unshallow` brings the rest back. New and changed files are
@@ -3280,7 +3291,7 @@ A completed save with routine exclusions reports
 to put them in the offline save. Credential screening uses filename patterns. File contents and Git history can contain
 secrets.
 
-Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
+Use `--include-credentials` to include credential-like files, Git objects without a name and all values of Git settings. Choose a fresh directory when switching back
 to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if they changed.
 Stop writers before saving because work written after the final check can still be lost.
 

@@ -81,6 +81,18 @@ def check(path,bare=False):
         # The user's own settings can hide new files or changed submodules. They do not count here.
         asked=("status","--porcelain=v1","-z","--no-renames","--untracked-files=normal","--ignore-submodules=none")
         files=[] if bare else [item[3:] for item in run(path,*asked).split("\0") if item]
+        if not bare and not saving:
+            # Git omits ignored files from status. Nested repositories have their own checks.
+            parents={}
+            def nested(folder):
+                if folder==path: return False
+                if folder not in parents: parents[folder]=(folder/".git").exists() or nested(folder.parent)
+                return parents[folder]
+            for name in run(path,"ls-files","-oiz","--exclude-standard").split("\0"):
+                if not name or name.endswith("/"): continue
+                item=path/name
+                if item in declared or any(root in item.parents for root in declared): continue
+                if not nested(item.parent) and not inside_remade(item.parent,(path,),home): files.append(name)
         # Files that the user told git to skip: git status never compares them.
         flags=[] if bare else [item for item in run(path,"ls-files","-v","-z").split("\0") if item]
         quiet=[item[2:] for item in flags if (item[0]=="S" or item[0].islower()) and (path/item[2:]).is_file()]
@@ -96,12 +108,14 @@ def check(path,bare=False):
         linked=len({os.path.realpath(path/name) for name in shared})>1
         tips=[*head_of(path),*([] if linked else ["--branches"])]
         if tips:
-            commits=run(path,"log","--format=%h %s",*tips,"--not","--remotes",*(["--branches"] if linked else []))
+            # Only a remote outside of this machine still has them when it is gone.
+            known=["^"+oid for oid in sorted(set(remote_refs(lambda *argv: run(path,*argv)).values()))]
+            commits=run(path,"log","--format=%h %s",*tips,*known,*(["--not","--branches"] if linked else []))
             commits=commits.splitlines()
             if not linked and run(path,"for-each-ref","--count=1","refs/tags"):
                 # A clone brings tags that are on no branch. Only a commit that was made since the start counts.
                 made=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(since))
-                others=("--not",*tips,"--remotes")
+                others=(*known,"--not",*tips)
                 commits+=run(path,"log","--format=%h %s","--since="+made,"--tags",*others).splitlines()
             if not linked:
                 commits+=run(path,"log","--format=%h %s","--reflog","--not","--all",*head_of(path)).splitlines()
@@ -328,7 +342,10 @@ def refusal(manager, row, worker, reason, detail, step, **fields):
 
     out = projection(manager.home, worker, row) if row else result(manager.home, worker)
     called = out["name"] or worker
-    out.update(state="refused", reason=reason, detail=detail, next_argv=[*prefix(manager), step, called], **fields)
+    next_argv = [*prefix(manager), step]
+    if step != "list":
+        next_argv.append(called)
+    out.update(state="refused", reason=reason, detail=detail, next_argv=next_argv, **fields)
     return out, 1
 
 
@@ -379,7 +396,9 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
     except BridgeError as exc:
         if exc.code != "invalid_registry":
             return None  # There is no such lease. The stop itself says so.
-        detail = "Nothing was stopped, because the leases of this profile could not be read. Try again."
+        detail = (
+            "Nothing was stopped because the lease registry could not be read. Check it with dot_bridge compute list."
+        )
         return refusal(manager, None, worker, UNKNOWN, detail, "list", cause=exc.code)
     member = (row or {}).get("compute")
     if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":

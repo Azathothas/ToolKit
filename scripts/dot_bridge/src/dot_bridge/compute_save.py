@@ -759,6 +759,11 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
             texts = [f"{size_text(row['bytes'])} in {printable(row['path'])}" for row in again[:3]]
             others = f", and {len(again) - 3} more in the receipt" if len(again) > 3 else ""
             say(f"Not saved, can be made again: {', '.join(texts)}{others}")
+        for reason in dict.fromkeys(
+            row["reason"] for row in excluded if "only --include-credentials saves them" in row["reason"]
+        ):
+            count = sum(row.get("files", 1) for row in excluded if row["reason"] == reason)
+            say(f"Not saved: {count:,} {printable(reason)}.")
         if partial:
             more["detail"], more["next_argv"] = go_on(manager, lease, directory, excluded, for_retirement)
             say(more["detail"])

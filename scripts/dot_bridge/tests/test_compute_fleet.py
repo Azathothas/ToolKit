@@ -628,3 +628,202 @@ def test_zero_over_without_a_fleet_is_refused_before_start(monkeypatch):
     monkeypatch.setattr(compute_up, "start", lambda *unused: ({"state": "ready"}, 0))
     with pytest.raises(ValidationError, match="--over"):
         compute_up.command(None, args)
+
+
+def test_two_new_lists_with_the_same_prefix_are_independent(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from datetime import UTC, datetime
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2025, 1, 1, tzinfo=UTC)
+
+    monkeypatch.setattr(compute_fleet, "datetime", FixedTime, raising=False)
+    barrier = threading.Barrier(2)
+
+    def begin(n):
+        barrier.wait(timeout=5)
+        fleet = compute_fleet.Fleet.new(tmp_path, "work", {"state": "open", "count": n})
+        fleet.save()
+        return fleet
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.map(begin, (1, 2))
+    assert a.ident != b.ident
+    assert [json.loads(f.path.read_text())["count"] for f in (a, b)] == [1, 2]
+
+
+def test_list_discovery_and_retention_preserve_unrecognized_files(tmp_path, monkeypatch):
+    folder = compute_fleet.folder(tmp_path)
+    folder.mkdir(parents=True)
+    for name, data in (("a", []), ("b", {}), ("c", {"state": "later"}), ("d", {"state": "open"})):
+        (folder / f"{name}.json").write_text(json.dumps(data))
+    assert compute_fleet.open_lists(tmp_path) == ["d"]
+    monkeypatch.setattr(compute_fleet, "KEEP_LISTS", 1)
+    compute_fleet.Fleet.new(tmp_path, "work", {})
+    assert {p.stem for p in folder.glob("*.json")} == {"a", "b", "c", "d"}
+
+
+def test_cancel_discards_an_unfinished_handover(cloud):
+    cloud.at = ("give", "work-1")
+    out, code = cloud.up("work", "--count", "1", "--over", "1")
+    assert code == 130 and not out["given_out"]
+    out, code = cloud.up("--cancel", out["id"])
+    assert code == 0 and cloud.ended == ["work-1"]
+    assert out["given_out"] == []
+    assert out["machines"][0]["state"] == "ended"
+
+
+def test_cancel_keeps_list_open_on_unreadable_inventory(cloud):
+    cloud.at = ("give", "work-1")
+    out, _ = cloud.up("work", "--count", "1", "--over", "1")
+    path = cloud.manager.path
+    before = path.read_bytes()
+    rows = json.loads(before)
+    rows[next(iter(rows))]["mode"] = "damaged"
+    path.write_text(json.dumps(rows))
+    with pytest.raises(BridgeError) as error:
+        cloud.up("--cancel", out["id"])
+    assert error.value.code == "invalid_registry"
+    assert compute_fleet.Fleet.read(cloud.home, out["id"]).data["state"] == "open"
+    path.write_bytes(before)
+    assert cloud.up("--cancel", out["id"])[1] == 0
+    assert cloud.ended == ["work-1"]
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_configuration_addition_is_only_requested_for_fresh_leases(cloud, monkeypatch, retry):
+    launch = compute_admission.launch
+    calls = []
+
+    def observe(manager, args):
+        calls.append((bool(args.resume), args.add_configuration))
+        return launch(manager, args)
+
+    monkeypatch.setattr(compute_admission, "launch", observe)
+    if retry:
+        cloud.broken["work-1"] = 1
+    else:
+        cloud.at = ("start", "work-1")
+    out, code = cloud.up("work", "--count", "1", "--over", "1", "--add-configuration")
+    if not retry:
+        assert code == 130
+        out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and out["given_out"] == ["work-1"]
+    assert calls == [(False, True), (True, False)]
+
+
+@pytest.mark.parametrize("damage", ["bad-json", "state", "giving", "names", "count", "options"])
+def test_a_damaged_open_list_is_refused_before_touching_leases(cloud, damage):
+    cloud.at = ("give", "work-1")
+    out, _ = cloud.up("work", "--count", "1", "--over", "1")
+    fleet = compute_fleet.Fleet.read(cloud.home, out["id"])
+    data = fleet.data
+    if damage != "bad-json":
+        data[damage] = {"state": "future", "giving": [], "names": "work-1", "count": 0, "options": {}}[damage]
+    fleet.path.write_text("{" if damage == "bad-json" else json.dumps(data))
+    for flag in ("--continue", "--cancel"):
+        with pytest.raises(BridgeError, match="restore a verified copy"):
+            cloud.up(flag, fleet.ident)
+    assert cloud.names(tagged=True) == ["work-1"] and not cloud.ended
+
+
+def test_successful_setup_is_recorded_before_check(cloud, monkeypatch, tmp_path):
+    script = tmp_path / "setup.sh"
+    script.write_text("true")
+    original = look.check
+    checkpoints = []
+
+    def inspect(manager, handle, tools):
+        [ident] = compute_fleet.open_lists(cloud.home)
+        checkpoints.append(compute_fleet.Fleet.read(cloud.home, ident).data["setup_done"].get(handle))
+        return original(manager, handle, tools)
+
+    monkeypatch.setattr(look, "check", inspect)
+    out, code = cloud.up("work", "--count", "3", "--over", "3", "--setup", str(script))
+    assert code == 0 and checkpoints == [0, 0, 0]
+
+
+def test_continue_finishes_group_assignment_after_delivery(cloud, monkeypatch):
+    original = compute_fleet.hand_over
+
+    def stop_after_delivery(manager, fleet, handle):
+        original(manager, fleet, handle)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(compute_fleet, "hand_over", stop_after_delivery)
+    out, code = cloud.up("work", "--count", "1", "--over", "1", "--group", "team")
+    assert code == 130 and not cloud.groups
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and cloud.groups == [(out["machines"][0]["handle"], "team")]
+
+
+def test_overlapping_plans_choose_disjoint_names_before_leasing(cloud):
+    from concurrent.futures import ThreadPoolExecutor
+
+    barrier = threading.Barrier(2)
+
+    def plan_one():
+        args = cli._build_parser().parse_args(["compute", "up", "work", "--count", "2"])
+        barrier.wait(timeout=5)
+        return compute_fleet.begin(cloud.manager, args, lambda text: None)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = [future.result() for future in [pool.submit(plan_one), pool.submit(plan_one)]]
+    assert set(first.data["names"]).isdisjoint(second.data["names"])
+    for plan in (first, second):
+        out, code = cloud.up("--continue", plan.ident)
+        assert code == 0 and len(out["given_out"]) == 2
+    assert len(cloud.names()) == 4
+
+
+def test_a_user_taking_a_lease_during_handover_does_not_fill_the_order(cloud):
+    cloud.seconds.update({"work-1": 1, "work-2": 2})
+    cloud.at = ("give", "work-1")
+    out, code = cloud.up("work", "--count", "1", "--over", "2")
+    assert code == 130
+    compute_fleet_mark.take(cloud.manager, ["work-1"])
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and out["given_out"] == ["work-2"]
+    assert out["kept"] == ["work-1"] and not cloud.ended
+
+
+def test_measurement_retry_uses_the_error_code(cloud, monkeypatch):
+    calls = []
+    real = look.measure
+
+    def measured(manager, handle):
+        name = manager.record(handle)["compute"]["alias"]
+        calls.append(name)
+        if name == "work-1":
+            raise BridgeError("temporarily unavailable", code="invalid_input")
+        if calls.count(name) == 1:
+            raise BridgeError("invalid input", code="upstream_unavailable")
+        return real(manager, handle)
+
+    monkeypatch.setattr(look, "measure", measured)
+    out, code = cloud.up("work", "--count", "1", "--over", "2")
+    assert code == 0 and out["given_out"] == ["work-2"]
+    assert calls.count("work-1") == 1 and calls.count("work-2") == 2
+
+
+def test_failed_remeasurement_does_not_publish_an_old_speed_as_current(cloud, monkeypatch):
+    cloud.seconds.update({"work-1": 1, "work-2": 2})
+    cloud.at = ("check", None)
+    out, code = cloud.up("work", "--count", "1", "--over", "2")
+    assert code == 130
+    original = look.measure
+
+    def measure(manager, handle):
+        if manager.record(handle)["compute"]["alias"] == "work-1":
+            raise TimeoutError("no measurement")
+        return original(manager, handle)
+
+    monkeypatch.setattr(look, "measure", measure)
+    cloud.silent.add("work-1")
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and out["given_out"] == ["work-2"]
+    old = next(row for row in out["machines"] if row["name"] == "work-1")
+    assert "speed" not in old

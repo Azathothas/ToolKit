@@ -34,7 +34,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -3161,17 +3161,19 @@ class WorkerBridge:
             else:
 
                 def admit(rebuild):
-                    return self._admit(
-                        st,
-                        binding,
-                        req,
-                        kind,
-                        hashes,
-                        plane=plane,
-                        environment=environment,
-                        pool_admission=pool_admission,
-                        rebuild=rebuild,
-                    )
+                    with ExitStack() as preparing:
+                        return self._admit(
+                            st,
+                            binding,
+                            req,
+                            kind,
+                            hashes,
+                            plane=plane,
+                            environment=environment,
+                            pool_admission=pool_admission,
+                            rebuild=rebuild,
+                            preparing=preparing,
+                        )
 
                 try:
                     exchange = admit(rebuild)
@@ -3829,7 +3831,14 @@ class WorkerBridge:
         environment: EnvironmentSpec,
         pool_admission: bool = False,
         rebuild: bool = False,
+        preparing: ExitStack | None = None,
     ) -> Exchange:
+        def acquire_worker(key, **options):
+            # The registry and receipt writes between acquire and start can outlast another admission.
+            if preparing is not None and (protect := getattr(st.pool, "preparing_turn", None)):
+                preparing.enter_context(protect(key))
+            return st.pool.acquire(key, **options)
+
         origin = PLANE_ORIGINS[plane]
         live = binding.live_handle()
         if live is not None and (
@@ -3897,7 +3906,7 @@ class WorkerBridge:
             if live is None:
 
                 def take_over():
-                    return st.pool.acquire(
+                    return acquire_worker(
                         binding.worker_key or binding.key,
                         model=req.model,
                         effort=req.effort,
@@ -4165,7 +4174,7 @@ class WorkerBridge:
             return _handed_over(bind, 0 if rebuild else HAND_OVER_WAIT_S)
 
         def bind():
-            return st.pool.acquire(
+            return acquire_worker(
                 binding.worker_key or binding.key,
                 model=req.model,
                 effort=req.effort,

@@ -11,7 +11,7 @@ import pytest
 
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
-from test_safe_stop import git, repository
+from test_safe_stop import elsewhere, git, here, repository
 
 from dot_bridge import cli, compute_checkpoint, compute_fleet_end, compute_guest, compute_save
 
@@ -277,38 +277,61 @@ def test_only_a_reflog_remembers_the_unpushed_commit(machine, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("key", "value", "saved"),
+    ("key", "value", "force", "kept"),
     [
-        ("user.name", "somebody", True),
-        ("remote.origin.url", "https://example.invalid/a.git", True),
-        ("remote.origin.url", "git@example.invalid:a.git", True),
-        ("remote.origin.url", "https://private-fixture@example.invalid/a.git", False),
-        ("remote.origin.url", "ssh://me:" + "private-fixture" + "@example.invalid/a.git", False),
-        ("remote.origin.url", "https://example.invalid/a.git?token=private-fixture", False),
-        ("remote.origin.url", "me:private-fixture@example.invalid:a.git", False),
-        ("remote.origin.url", "ext::private-fixture", None),
-        ("branch.main.remote", "https://private-fixture@example.invalid/a.git", False),
-        ("core.sshcommand", "private-fixture", None),
-        ("http.extraheader", "private-fixture", False),
+        ("user.name", "somebody", "somebody", None),
+        ("remote.origin.url", "https://example.invalid/a.git", "https://example.invalid/a.git", None),
+        ("remote.origin.url", "git@example.invalid:a.git", "git@example.invalid:a.git", None),
+        (
+            "remote.origin.url",
+            "https://private-fixture@example.invalid/a.git",
+            "https://example.invalid/a.git",
+            "https://(taken out)@example.invalid/a.git",
+        ),
+        (
+            "remote.origin.url",
+            "https://me:private@-fixture@example.invalid/a.git",
+            "https://example.invalid/a.git",
+            "https://(taken out)@example.invalid/a.git",
+        ),
+        ("remote.origin.url", "https://me:x/private-fixture@example.invalid/a.git", None, "(not saved)"),
+        ("remote.origin.url", "https://example.invalid/a.git?token=private-fixture", None, "(not saved)"),
+        ("remote.origin.url", "me:private-fixture@example.invalid:a.git", None, "(not saved)"),
+        ("remote.origin.url", "ext::private-fixture", None, "(not saved)"),
+        ("branch.main.description", "waits for the token service", None, "waits for the token service"),
+        ("core.sshcommand", "private-fixture", None, "(not saved)"),
+        ("http.extraheader", "private-fixture", None, "(not saved)"),
+        ("sendemail.smtppass", "private-fixture", None, "(not saved)"),
+        ("user.password", "private-fixture", None, "(not saved)"),
+        ("alias.up", "!curl -u me:private-fixture x", None, "(not saved)"),
+        ("merge.mine.driver", "private-fixture", None, "(not saved)"),
+        ("a.setting-of-mine", "private-fixture", None, "(not saved)"),
     ],
 )
-def test_a_git_setting_is_saved_or_named(machine, tmp_path, key, value, saved):
-    """None: it could run a program, so it is kept as a file to read and is not put into force."""
+def test_a_git_setting_is_restored_kept_or_only_named(machine, tmp_path, key, value, force, kept):
+    """`force`: what the restored repository has. `kept`: what stands in the copy to be read."""
     repo = repository(machine.work / "repo")
     git(repo, "config", key, value)
     code, receipt = machine.save()
-    refused = saved is False
-    assert (
-        code == (2 if refused else 0)
-        and receipt["omissions"].get("credential in the local Git settings, taken out", 0) == refused
-    ), receipt
-    restored = tmp_path / "after"
-    restored.mkdir()
-    subprocess.run([machine.dest / "restore.sh", restored], check=True)
-    config = git_bytes(restored / "workspace/repo", "config", "--local", "--list").decode()
-    assert (value in config) is bool(saved)
-    text = b"".join(p.read_bytes() for p in machine.dest.rglob("*") if p.is_file())
-    assert (b"private-fixture" in text) is (saved is None)
+    left = [row for row in receipt["excluded"] if row["path"] == "Git settings"]
+    assert code == 0 and bool(left) == (kept is not None and kept != value), receipt
+    assert not left or left[0]["files"] == 1 and "--include-credentials" in left[0]["reason"]
+    after = tmp_path / "after"
+    subprocess.run([machine.dest / "restore.sh", after], check=True)
+    now = subprocess.run(
+        ["git", "-C", after / "workspace/repo", "config", "--local", key], capture_output=True, text=True
+    )
+    assert now.stdout.strip() == (force or "")
+    copy = after / "patches/workspace/repo/.saved/git-config"
+    assert (copy.read_text() == f"{key}\n{kept}\0") if kept else not copy.exists()
+    if "private" in value:
+        assert not [p for p in (machine.dest / "objects").iterdir() if b"private" in p.read_bytes()]
+    assert machine.save("--include-credentials")[0] == 0
+    data = [
+        (machine.dest / "manifest.json").read_bytes(),
+        *(p.read_bytes() for p in (machine.dest / "objects").iterdir()),
+    ]
+    assert "private" not in value or any(value.encode() in some for some in data)
 
 
 def test_matching_transport_hash_cannot_certify_a_broken_bundle(machine):
@@ -564,6 +587,7 @@ def test_a_repository_in_any_folder_that_is_left_out_keeps_its_work(machine, nam
     folder.parent.mkdir(exist_ok=True)
     repo = repository(folder)
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(repo)
     if change == "untracked":
         (repo / "draft").write_text("nobody has this")
     elif change != "nothing":
@@ -585,6 +609,7 @@ def test_a_repository_in_a_virtual_environment_comes_back(machine, tmp_path):
     folder.parent.mkdir()
     repo = repository(folder)
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(repo)
     (repo / "a").write_text("the fix that nobody pushed")
     code, receipt = machine.save()
     assert code == 0, receipt
@@ -761,6 +786,7 @@ def test_new_files_for_a_while_are_saved_too(machine, tmp_path):
     clone, edited = (repository(tmp / name) for name in ("clone", "edited"))
     for repo in (clone, edited):
         git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        elsewhere(repo)
     (edited / "a").write_text("the fix that nobody pushed")
     with socket.socket(socket.AF_UNIX) as sock:
         with pytest.MonkeyPatch.context() as patch:
@@ -1355,6 +1381,7 @@ def test_an_ordinary_repository_has_nothing_of_the_user_in_its_own_folder(machin
     git(repo, "worktree", "add", "-q", "-b", "tree", str(machine.work / "tree"))
     git(repo, "pack-refs", "--all")
     git(repo, "gc", "-q")
+    here(repo, tmp_path / "remote")
     git(repo, "fetch", "-q")
     code, receipt = machine.save()
     assert code == 0, receipt
@@ -1424,7 +1451,7 @@ def test_credentials_in_the_folder_of_git_follow_the_rule(machine, tmp_path):
     code, receipt = machine.save()
     assert code == 2, receipt
     lost = {row["path"]: row["reason"] for row in receipt["excluded"] if row["partial"]}
-    names = {repo / ".git" / name for name in ("deploy.pem", "user/.env", "hooks/pre-push", "config.worktree")}
+    names = {repo / ".git" / name for name in ("deploy.pem", "user/.env", "hooks/pre-push")}
     assert set(map(str, names)) <= lost.keys() and lost[str(repo / ".git/hooks/pre-push")] == "credential"
     assert all(b"private fixture" not in p.read_bytes() for p in (machine.dest / "objects").iterdir())
     assert "patches/workspace/app/.saved/git-config-worktree" in saved_paths(machine)
@@ -1447,6 +1474,7 @@ def test_a_deleted_submodule_of_a_bare_clone(machine, tmp_path, own):
     if own:
         (app / "fix/sub/a").write_text("nobody has this")
         git(app / "fix/sub", "commit", "-qam", "own")
+    elsewhere(app / "fix/sub")
     shutil.rmtree(app / "fix/sub")
     (app / "fix/sub").mkdir()
     code, receipt = machine.save()
@@ -1462,6 +1490,7 @@ def test_a_submodule_without_its_work_folder(machine, tmp_path, own):
     if own:
         (app / "sub/a").write_text("nobody has this")
         git(app / "sub", "commit", "-qam", "own")
+    elsewhere(app / "sub")
     git(app, "submodule", "deinit", "-f", "sub")
     code, receipt = machine.save()
     rows = {row["path"]: row for row in receipt["excluded"]}
@@ -1516,7 +1545,7 @@ def test_what_was_staged_and_dropped_comes_back(machine, tmp_path, kind):
         git(repo, "commit", "-qam", "detached")
         texts[git_bytes(repo, "rev-parse", "HEAD:a").decode().strip()] = b"a detached commit"
         shutil.rmtree(repo)
-    code, receipt = machine.save()
+    code, receipt = machine.save("--include-credentials")
     assert code == 0, receipt
     restored = tmp_path / "after"
     restored.mkdir()
@@ -1534,7 +1563,7 @@ def test_too_many_objects_that_nothing_reaches_are_named_and_never_block(machine
     small = [dropped(repo, f"s{i}", f"small {i}") for i in range(3)]
     large = [dropped(repo, f"l{i}", f"{i}" * 500) for i in range(4)]
     machine.instrument.program = limit
-    code, receipt = machine.save()
+    code, receipt = machine.save("--include-credentials")
     assert code == 0, receipt
     (row,) = [row for row in receipt["excluded"] if row["reason"] == "Git objects that nothing reaches"]
     assert row == dict(path=str(repo / ".git/objects"), reason=row["reason"], partial=False, files=4, bytes=2000)
@@ -1589,10 +1618,13 @@ def test_a_dropped_credential_is_not_saved_without_a_word(machine, where):
     (row,) = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
     check = machine.dest.parent / "check"
     subprocess.run(["git", "init", "-q", "--bare", str(check)], check=True)
+    if "unreached" not in row:  # Without a lost commit or folder there is nothing that has a name.
+        assert where == "disk"
+        return
     with (machine.dest / "objects" / row["unreached"]["sha256"]).open("rb") as pack:
         subprocess.run(["git", "-C", check, "index-pack", "--stdin"], stdin=pack, check=True, capture_output=True)
     objects = git_bytes(check, "cat-file", "--batch-all-objects", "--batch")
-    assert keep.encode() in objects and b"private fixture" not in objects
+    assert keep.encode() not in objects and b"private fixture" not in objects
     assert machine.save("--include-credentials")[0] == 0
 
 
@@ -1744,10 +1776,12 @@ subprocess.Popen = Counted
 """
     used = []
     for count in (4, 5, 60):  # The first save has no commit yet that only the reflog knows.
+        here(repo, tmp_path / "remote")
         history(repo, count, start=count * 100)
         if remote != "none":
             git(repo, "push", "-q", "origin", "main~2:refs/heads/main" if remote == "half" else "main")
             git(repo, "fetch", "-q")
+            elsewhere(repo)
         else:
             git(repo, "update-ref", "-d", "refs/remotes/origin/main")
         log.write_text("")
@@ -1762,7 +1796,7 @@ subprocess.Popen = Counted
         assert git_bytes(after / "workspace/app", *args) == git_bytes(repo, *args)
 
 
-@pytest.mark.parametrize("kind", ["twice", "merge", "deleted", "pushed"])
+@pytest.mark.parametrize("kind", ["twice", "merge", "deleted", "pushed", "pushed to a folder"])
 def test_the_name_of_a_credential_in_the_stream_of_the_history(machine, tmp_path, kind):
     repo = repository(machine.work / "app", tmp_path / "remote")
     (repo / "plain.txt").write_text("the same bytes")
@@ -1778,9 +1812,12 @@ def test_the_name_of_a_credential_in_the_stream_of_the_history(machine, tmp_path
     git(repo, "commit", "-qm", "oops")
     git(repo, "rm", "-q", "deep/server.pem")
     git(repo, "commit", "-qm", "gone")
-    if kind == "pushed":
+    if kind.startswith("pushed"):
+        here(repo, tmp_path / "remote")
         git(repo, "push", "-q", "origin", "main")
         git(repo, "fetch", "-q")
+        if kind == "pushed":
+            elsewhere(repo)
         (repo / "plain.txt").write_text("mine")
         git(repo, "commit", "-qam", "mine")
     code, receipt = machine.save()
@@ -1801,8 +1838,10 @@ def test_a_long_history_of_the_remote_is_cut_and_the_own_work_is_saved(machine, 
         git(repo, "commit", "-qm", f"data {n}")
     git(repo, "rm", "-q", "data")
     git(repo, "commit", "-qm", "without")
+    here(repo, tmp_path / "remote")
     git(repo, "push", "-q", "origin", "main", "HEAD~2:refs/heads/old")
     git(repo, "fetch", "-q")
+    elsewhere(repo)
     for n in range(2):
         (repo / "a").write_text(f"own {n}")
         git(repo, "commit", "-qam", f"own {n}")
@@ -1838,6 +1877,7 @@ Collection.git = slow
         assert git_bytes(app, *args) == git_bytes(repo, *args)
     assert (app / "note").read_text() == "work"
     git(app, "fsck")
+    git(app, "remote", "set-url", "origin", str(tmp_path / "remote"))
     git(app, "fetch", "-q", "--unshallow")
     assert git_bytes(app, "rev-list", "HEAD") == git_bytes(repo, "rev-list", "HEAD")
 
@@ -1852,6 +1892,46 @@ def test_a_history_over_the_limit_that_no_remote_has_says_so(machine):
     code, receipt = machine.save()
     (row,) = [row for row in receipt["excluded"] if row["reason"].startswith("Git history")]
     assert code == 2 and "no remote has it. Push it" in row["reason"], receipt
+
+
+def test_a_remote_that_pushes_into_a_folder_here_is_none(machine, tmp_path):
+    Path(machine.places[2]).mkdir()
+    clone = repository(Path(machine.places[2]) / "copy")
+    elsewhere(clone)
+    git(clone, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert machine.save()[0] == 0
+    assert not json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
+    git(clone, "config", "remote.origin.pushurl", str(tmp_path / "remote"))
+    assert machine.save()[0] == 0
+    assert json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
+
+
+@pytest.mark.parametrize("how", ["clone", "fetch"])
+@pytest.mark.parametrize("then", ["nothing", "push"])
+def test_another_address_alone_brings_no_commit_out_of_the_machine(machine, tmp_path, how, then):
+    """Cloned from a folder here, then git remote set-url. The branches look like those of the new remote."""
+    source = repository(tmp_path / "source")
+    clone = Path(machine.places[2]) / "copy"
+    clone.parent.mkdir(exist_ok=True)
+    if how == "clone":
+        subprocess.run(["git", "clone", "-q", str(source), str(clone)], check=True)
+    else:
+        clone.mkdir()
+        git(clone, "init", "-q", "-b", "main")
+        git(clone, "remote", "add", "origin", str(source))
+        git(clone, "fetch", "-q")
+        git(clone, "checkout", "-q", "-B", "main", "origin/main")
+    shutil.rmtree(source)
+    git(clone, "config", "remote.origin.url", "https://example.invalid/app.git")
+    if then == "push":  # What git push notes, without a network.
+        log = clone / ".git/logs/refs/remotes/origin/main"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        os.utime(clone / ".git/config", (1700000000, 1700000000))
+        with log.open("a") as out:
+            out.write(f"{'0' * 40} {'0' * 40} t <t@e.invalid> 1800000000 +0000\tupdate by push\n")
+    code, receipt = machine.save()
+    rows = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
+    assert code == 0 and bool(rows) == (then == "nothing"), receipt
 
 
 def test_new_and_changed_files_come_before_any_history(machine):
@@ -1876,72 +1956,41 @@ Collection.within = contextmanager(lambda self, part: (yield))
 
 
 PW = "private-fixture"  # Put into each address, so that no line of this file holds a password.
-SECRETS = (
-    *("DATABASE_PASSWORD=x9s2", "export NPM_TOKEN=abcd", "api_key: abcd1234", 'client_secret = "abcd1234"'),
-    *(
-        "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nabc",
-        "machine example.invalid login me password abcd",
-        "postgres://me:pw@db/x",
-    ),
-    *(
-        "glpat-abcdefghijkl1234",
-        '{"token": "abcd1234"}',
-        "a8f5f167f44f4964" + "e6c998dee827110c",
-        "Authorization: Basic abcd",
-    ),
-    *("//registry.example.invalid/:_authToken=abcd1234", "STRIPE_KEY=abcd", "password=abcd", "deploy_token abcd1234"),
-)
-PLAIN = (
-    *(
-        "only staged version",
-        "def f(key):\n    return cache[key]\n",
-        "token = response.json()['x']\n",
-        "# Title\n\nA text.",
-    ),
-    *(
-        "for key, value in items:\n    print(key)\n",
-        "secret = os.environ['X']\n",
-        "a,b,c\n1,2,3\n",
-        "The password is not here.",
-    ),
-)
 
 
-def test_a_dropped_file_without_a_name_is_judged_by_its_content(machine, tmp_path):
+def test_a_dropped_file_without_a_name_waits_for_the_word_of_the_user(machine, tmp_path, capsys):
+    """Nobody can tell whether it is a credential. It is named, and never a reason to keep the machine."""
     repo = repository(machine.work / "app")
-    secrets = [dropped(repo, f"x{n}", text) for n, text in enumerate(SECRETS)]
-    plain = [dropped(repo, f"y{n}", text) for n, text in enumerate(PLAIN)]
+    ids = {dropped(repo, f"x{n}", text): text for n, text in enumerate(("PASSWORD=abcd", "work of an hour"))}
     code, receipt = machine.save()
-    (row,) = [row for row in receipt["excluded"] if row["partial"]]
-    assert code == 2 and row["files"] == len(secrets) and "without a name" in row["reason"], receipt
-    assert "--include-credentials" in receipt["next_argv"] and "without a name" in receipt["detail"]
-    for number, found in enumerate((plain, secrets + plain)):
-        after = tmp_path / f"after{number}"
-        subprocess.run([machine.dest / "restore.sh", after], check=True)
-        have = git_bytes(after / "workspace/app", "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
-        assert {oid for oid in secrets + plain if oid.encode() in have} == set(found)
-        assert machine.save("--include-credentials")[0] == 0
+    (row,) = [row for row in receipt["excluded"] if "without a name" in row["reason"]]
+    assert code == 0 and row["files"] == 2 and row["bytes"] == 28 and not row["partial"], receipt
+    assert "only --include-credentials saves them" in row["reason"]
+    assert not [p for p in (machine.dest / "objects").iterdir() if b"PASSWORD=abcd" in p.read_bytes()]
+    assert machine.save("--include-credentials")[0] == 0
+    after = tmp_path / "after"
+    subprocess.run([machine.dest / "restore.sh", after], check=True)
+    for oid, text in ids.items():
+        assert git_bytes(after / "workspace/app", "cat-file", "-p", oid).decode() == text
 
 
-@pytest.mark.parametrize("where", ["code", "work", "env"])
-def test_an_older_version_of_a_source_file_is_no_secret(machine, where):
-    """Its line that looks like one is in the save anyway, unless only a file has it that is left out itself."""
+@pytest.mark.parametrize("name", ["note.txt", ".env"])
+def test_the_index_of_a_deleted_work_folder_still_names_its_files(machine, tmp_path, name):
     repo = repository(machine.work / "app")
-    name, line = ".env" if where == "env" else "client.py", 'API_TOKEN = "abcd1234"\n'
-    (repo / name).write_text("one = 1\n" + line)
-    if where != "work":
-        git(repo, "add", "-f", name)
-        git(repo, "commit", "-qm", "client")
-        if where == "env":  # The history is on the remote, so only the file itself counts here.
-            git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    for n in range(3):
-        (repo / name).write_text(f"n = {n}\n" + line)
-        git(repo, "add", "-f", name)
-    if where == "env":
-        dropped(repo, "other", "m = 1\n" + line)
+    tree = machine.work / "tree"
+    git(repo, "worktree", "add", "-q", "-b", "tree", str(tree))
+    (tree / name).write_text("staged there only")
+    git(tree, "add", "-f", name)
+    oid = git_bytes(tree, "rev-parse", ":" + name).decode().strip()
+    shutil.rmtree(tree)
     code, receipt = machine.save()
-    like = [row for row in receipt["excluded"] if "without a name" in row["reason"]]
-    assert (code == 2 and like[0]["files"] >= 1) if where == "env" else (code == 0 and not like), receipt
+    if name == ".env":
+        assert code == 2 and "--include-credentials" in receipt["next_argv"], receipt
+        return
+    assert code == 0, receipt
+    after = tmp_path / "after"
+    subprocess.run([machine.dest / "restore.sh", after], check=True)
+    assert git_bytes(after / "workspace/app", "cat-file", "-p", oid) == b"staged there only"
 
 
 def test_only_the_secret_is_taken_out_of_the_git_settings(machine, tmp_path):
@@ -1956,17 +2005,18 @@ def test_only_the_secret_is_taken_out_of_the_git_settings(machine, tmp_path):
     ):
         git(repo, "config", key, value)
     code, receipt = machine.save()
-    assert code == 2 and "--include-credentials" in receipt["next_argv"], receipt
+    (row,) = [row for row in receipt["excluded"] if row["path"] == "Git settings"]
+    assert code == 0 and row["files"] == 6 and not row["partial"], receipt
     after = tmp_path / "after"
     subprocess.run([machine.dest / "restore.sh", after], check=True)
     kept = (after / "patches/workspace/app/.saved/git-config").read_text().split("\0")
     assert set(filter(None, kept)) == {
-        "url.https://(taken out)@example.invalid/.insteadof\nhttps://example.invalid/",
-        "url.ssh://git@example.invalid/.insteadof\nhttps://other.invalid/",
-        "http.proxy\nhttp://(taken out)@proxy.invalid:3128",
-        "core.sshcommand\n(taken out)",
-        "http.extraheader\n(taken out)",
-        "alias.st\nstatus --short",
+        "url.https://(taken out)@example.invalid/.insteadof\n(not saved)",
+        "url.ssh://git@example.invalid/.insteadof\n(not saved)",
+        "http.proxy\n(not saved)",
+        "core.sshcommand\n(not saved)",
+        "http.extraheader\n(not saved)",
+        "alias.st\n(not saved)",
     }
 
 
@@ -2098,7 +2148,7 @@ def test_bare_repository_uses_inspected_history(machine, tmp_path):
     manifest = json.loads((machine.dest / "manifest.json").read_bytes())
     # Only the copy of the settings, without the secret.
     assert {row["path"] for row in manifest["files"]} == {"patches/workspace/archive/.saved/git-config"}, receipt
-    assert code == 2 and manifest["repositories"][0]["bare"], receipt
+    assert code == 0 and manifest["repositories"][0]["bare"], receipt
     restored = tmp_path / "after"
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
@@ -2115,6 +2165,7 @@ def test_complete_git_refs_and_unborn_head(machine, tmp_path):
     main = repository(machine.work / "app")
     git(main, "commit", "--allow-empty", "-qm", "remote only")
     git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(main)
     git(main, "reset", "--hard", "HEAD~")
     git(main, "checkout", "--detach", "main")
     assert machine.save()[0] == 0
@@ -2151,7 +2202,7 @@ def test_local_repository_state_is_named(machine, tmp_path):
     assert not (after / ".git/hooks/pre-commit").exists()  # It is kept to read, and it does not run here.
     kept = restored / "patches/workspace/app/.saved"
     assert (kept / "hooks/pre-commit").read_text() == "private hook fixture"
-    assert (kept / "git-config").read_bytes() == b"test.local\nprivate config fixture\0"
+    assert (kept / "git-config").read_bytes() == b"test.local\n(not saved)\0"
 
 
 def test_stash_list_matches_source(machine, tmp_path):
@@ -2216,8 +2267,10 @@ def test_lfs_payload_of_a_pushed_commit_is_named(machine, tmp_path):
     payload.parent.mkdir(parents=True)
     payload.write_text("data")
     assert machine.save()[0] == 2
+    here(repo, tmp_path / "remote")
     git(repo, "push", "-q", "origin", "main")
     git(repo, "fetch", "-q")
+    elsewhere(repo)
     code, receipt = machine.save()
     (row,) = [row for row in receipt["excluded"] if "LFS" in row["reason"]]
     assert code == 0 and row["path"] == str(repo / ".git/lfs/objects") and not row["partial"], receipt

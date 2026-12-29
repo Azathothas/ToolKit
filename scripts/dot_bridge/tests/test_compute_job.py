@@ -1123,3 +1123,203 @@ def test_remote_log_limits_match_the_guide():
 
     assert f"{job_remote.READ_BYTES >> 10} KiB" in reference.COMPUTE
     assert f"{job_remote.PART_BYTES >> 20} MiB" in reference.COMPUTE
+
+
+def test_silent_transport_respects_the_wait_deadline(lease, monkeypatch):
+    deadlines = []
+    clock = [0.0]
+
+    def silent(manager, lease, argv, route, capture):
+        deadlines.append(capture.timeout_s)
+        clock[0] += capture.timeout_s
+        return {"reason": "timeout"}, 1, None, None
+
+    lease.clock.monotonic = lambda: clock[0]
+    monkeypatch.setattr(compute_calls, "_connect", silent)
+    out, _ = compute_job.tool(lease.manager, "dev", "wait", name="build", timeout_s=2)
+    assert out["reason"] == "wait_timeout"
+    assert deadlines == [2]
+
+
+def test_setup_reads_only_enough_to_check_the_size_limit(tmp_path):
+    from tracemalloc import get_traced_memory, start, stop
+
+    path = tmp_path / "large.sh"
+    with path.open("wb") as stream:
+        stream.truncate(16 * compute_job.SETUP_BYTES)
+    start()
+    try:
+        with pytest.raises(ValidationError):
+            compute_job.setup_script(path)
+        _, peak = get_traced_memory()
+    finally:
+        stop()
+    assert peak < 4 * compute_job.SETUP_BYTES
+
+
+@LINUX
+def test_machine_report_counts_running_jobs_beyond_the_details(machine):
+    from dot_bridge.job_remote import birth, boot
+
+    keeper = os.getpid()
+    meta = dict(keeper=keeper, keeper_birth=birth(keeper), boot=boot(), started=1)
+    for index in range(200):
+        path = machine.folder(f"job-{index}")
+        path.mkdir(parents=True)
+        (path / "job.json").write_text(json.dumps(dict(meta, id=f"{index:08x}")))
+
+    def execute(environment, argv, **kwargs):
+        return dict(exit_code=0, stdout=subprocess.check_output(argv, env=machine.env))
+
+    manager = SimpleNamespace(service=SimpleNamespace(execute=execute))
+    facts = compute_machine.look(manager, {"compute": {}, "environment_id": "test"})
+    assert len(facts["jobs"]) == 20
+    assert compute_machine.report({"machine": facts}, facts["at"])["jobs_running"] == 200
+
+
+@LINUX
+def test_replayed_start_runs_once_even_after_log_pruning(machine):
+    request = dict(request_id="a" * 32, argv=["sh", "-c", "echo once >> calls"])
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(lambda _: machine("start", **request), range(2)))
+    assert sum("id" in reply for reply in replies) == 1
+    assert any(reply.get("code") == "request_used" for reply in replies)
+    machine.ended("job-1")
+    machine.change = [("KEPT_JOBS = 50", "KEPT_JOBS = 1")]
+    for name in ("another", "third"):
+        machine.sh("true", name=name)
+        machine.ended(name)
+    assert not machine.folder("job-1").exists()
+    assert machine("start", **request)["code"] == "request_used"
+    assert (machine.home / "calls").read_text() == "once\n"
+
+
+@LINUX
+def test_explicit_stop_collects_children_that_started_new_sessions(machine):
+    script = (
+        """setsid sh -c 'trap "" TERM; echo ready > ready; exec sleep 90' </dev/null >log 2>&1 & """
+        "echo $! > child; exec sleep 90"
+    )
+    with subprocess.Popen(["sleep", "90"]) as unrelated:
+        try:
+            machine.sh(script, name="tree")
+            until(lambda: (machine.home / "ready").exists())
+            child = int((machine.home / "child").read_text())
+            assert machine("stop", name="tree")["state"] == "stopped"
+            assert not Path(f"/proc/{child}").exists()
+            assert unrelated.poll() is None
+        finally:
+            unrelated.terminate()
+
+
+def test_callers_can_repeat_their_own_start_request_id(lease):
+    request = "a" * 32
+    lease.answers = [dict(JOB, state="running")] * 2
+    lease.job("start", "dev", "--request-id", request, "--json", "--", "make")
+    compute_job.tool(lease.manager, "dev", "start", argv=["make"], request_id=request)
+    assert [spec["request_id"] for _, spec in lease.asked] == [request, request]
+
+
+@LINUX
+def test_replay_of_a_pre_receipt_start_survives_pruning(machine):
+    from dot_bridge.job_remote import boot
+
+    path = machine.folder("build")
+    path.mkdir(parents=True)
+    request = "f" * 32
+    record = dict(
+        name="build",
+        id="12345678",
+        started=1,
+        boot=boot(),
+        argv=["true"],
+        dir=str(machine.home),
+        keeper=0,
+        keeper_birth=None,
+        pid=0,
+        pid_birth=None,
+        request_id=request,
+    )
+    (path / "job.json").write_text(json.dumps(record))
+    (path / "end.json").write_text(json.dumps(dict(ended=2, exit_code=0)))
+    machine.change = [("KEPT_JOBS = 50", "KEPT_JOBS = 1")]
+    for name in ("second", "third"):
+        machine.sh("true", name=name)
+        machine.ended(name)
+    assert not path.exists()
+    assert machine("start", argv=["true"], request_id=request)["code"] == "request_used"
+
+
+@LINUX
+def test_stop_collects_detached_children_without_creating_a_disk_entry(machine):
+    machine.sh("setsid sleep 90 </dev/null >log 2>&1 & echo $! > child; exec sleep 90", name="space")
+    until(lambda: (machine.home / "child").exists())
+    child = int((machine.home / "child").read_text())
+    until(lambda: os.getsid(child) == child)
+    machine.change = [
+        (
+            "def main():",
+            """
+original_touch = Path.touch
+def limited_touch(path, *args, **kwargs):
+    if path.name == 'stop':
+        raise OSError(28, 'No space left on device')
+    return original_touch(path, *args, **kwargs)
+Path.touch = limited_touch
+
+
+def main():""",
+        )
+    ]
+    assert machine("stop", name="space")["state"] == "stopped"
+    assert not Path(f"/proc/{child}").exists()
+
+
+@LINUX
+def test_log_page_survives_rotation_between_listing_and_open(tmp_path, monkeypatch):
+    from dot_bridge import job_remote
+
+    monkeypatch.setattr(job_remote, "PART_BYTES", 4)
+    log = job_remote.Log(tmp_path)
+    try:
+        log.write(b"abcd")
+        parts = job_remote.parts
+
+        def rotate(job):
+            files = parts(job)
+            monkeypatch.setattr(job_remote, "parts", parts)
+            log.write(b"efghijkl")
+            return files
+
+        monkeypatch.setattr(job_remote, "parts", rotate)
+        page = job_remote.read(tmp_path, 0)
+        assert (page["dropped"], page["at"], page["next"], page["end"]) == (4, 4, 12, 12)
+        assert base64.b64decode(page["data"]) == b"efghijkl"
+    finally:
+        os.close(log.fd)
+
+
+def test_setup_reports_the_signal_that_ended_the_script(lease, monkeypatch):
+    monkeypatch.setattr(compute_calls, "push", lambda *args: ({"sha256": "ok"}, 0))
+    lease.answers = [dict(JOB, state="running"), [{"job": dict(ENDED, exit_code=143, signal=15)}]]
+    outcome = compute_job.setup(lease.manager, "dev", "setup.sh", b"exec sleep 90")
+    assert outcome == {"state": "ended", "exit_code": 143, "signal": 15}
+
+
+@LINUX
+def test_stop_after_keeper_loss_does_not_confirm_descendants_ended(machine, lease, monkeypatch, capsys):
+    from dot_bridge.job_remote import birth
+
+    machine.sh("sleep 90 & echo $! > child; while test ! -e finish; do sleep .05; done", name="tree")
+    until(lambda: (machine.home / "child").exists())
+    child = int((machine.home / "child").read_text())
+    meta = json.loads((machine.folder("tree") / "job.json").read_text())
+    os.kill(meta["keeper"], signal.SIGKILL)
+    (machine.home / "finish").touch()
+    until(lambda: birth(meta["pid"]) is None)
+    lost = machine("stop", name="tree")
+    assert birth(child) and not lost.get("already")
+    lease.answers = [lost, lost]
+    assert lease.job("stop", "dev", "tree")[1] == compute_job.LOST
+    assert "descendants" in capsys.readouterr().out
+    assert compute_job.tool(lease.manager, "dev", "stop", name="tree")[1] == compute_job.LOST

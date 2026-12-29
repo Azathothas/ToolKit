@@ -258,6 +258,10 @@ def heard(manager, worker, said, name, number=None, **told):
 
     row = edit(manager, worker, store)
     if left:
+        current = row["compute"].get("group")
+        if current and not current.get("leaving"):
+            # An old application may have arrived after the new one. Restore the current group.
+            return sync(manager, worker)
         on_machine(manager, row, ["sh", "-c", RUN, "_", "leave", "0"])
     return row
 
@@ -306,8 +310,16 @@ def look(manager, worker):
 def depart(manager, worker):
     row = manager.record(worker)
     on_machine(manager, row, ["sh", "-c", RUN, "_", "leave", "0"])
-    with suppress(*FAILURES), compute_keys.directory(manager.home, worker) as folder:
-        (folder.path / PAIR).unlink()
+    try:
+        with compute_keys.directory(manager.home, worker) as folder:
+            (folder.path / PAIR).unlink()
+    except FileNotFoundError:
+        pass
+    except FAILURES as exc:
+        raise BridgeError(
+            "The machine confirmed leave. Its local group pair could not be removed. Check the lease directory on the PC.",
+            code="lease_group_local_cleanup",
+        ) from exc
     return edit(manager, worker, lambda member: member.pop("group", None))
 
 
@@ -517,15 +529,17 @@ def leave(manager, lease):
         try:
             attempt(depart, manager, worker)
         except FAILURES as exc:
-            why = stderr_detail(str(exc))[:160]
+            if getattr(exc, "code", None) == "lease_group_local_cleanup":
+                why = str(exc)
+            else:
+                why = "The machine did not confirm deletion of its key (" + stderr_detail(str(exc))[:160] + ")."
         spread(manager, names[0])
         out = projection(manager.home, worker, manager.record(worker))
         if why:
             out.update(
                 state="pending",
                 reason="lease_group_leaving",
-                detail=f"The others in {names[0]} get a list without it. It did not confirm that it deleted its own "
-                f"key ({why}). The lease timer repeats that until it does.",
+                detail=f"The others in {names[0]} get a list without it. {why} The lease timer retries cleanup.",
             )
             return out, 1
         out.update(

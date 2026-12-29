@@ -10,7 +10,7 @@ import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_save import machine as machine
 from test_lease_locks import live  # noqa: F401
-from test_safe_stop import git, repository
+from test_safe_stop import elsewhere, git, repository
 
 from dot_bridge import cli, compute_lifecycle, compute_save
 
@@ -26,6 +26,7 @@ def end(machine, live, monkeypatch, capsys):  # noqa: F811
         done = lambda m, handle, say, **o: (ended.append(1), ({"state": "released", "handle": handle}, 0))[1]  # noqa: E731
         monkeypatch.setattr(compute_lifecycle, "down", done)
         argv = ["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest), *more]
+        capsys.readouterr()  # What this printed the last time.
         code = cli.main(argv)
         report = json.loads(capsys.readouterr().out)
         report = report.get("save", report)
@@ -44,7 +45,9 @@ def end(machine, live, monkeypatch, capsys):  # noqa: F811
 def pushed(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     repo = repository(path)
+    git(repo, "config", "remote.origin.url", "https://example.invalid/app.git")
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(repo)
     return repo
 
 
@@ -139,6 +142,7 @@ def test_lost_other_kinds_of_repositories_in_a_venv(machine, end, tmp_path, kind
         git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(other), "sub")
         git(repo, "commit", "-qm", "sub")
         git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        elsewhere(repo)
         (repo / "sub/a").write_text("work")
     elif kind == "worktree":
         git(repo, "worktree", "add", "-q", "-b", "fix", str(src / "tree"))
@@ -181,6 +185,7 @@ def project(machine, tmp_path):
         git(app, "commit", "-qm", "all")
         git(app, "remote", "add", "origin", "https://example.com/app.git")
         git(app, "update-ref", "refs/remotes/origin/main", "HEAD")
+        elsewhere(app)
         return app
 
     return make
@@ -223,6 +228,7 @@ def test_stays_a_project_with_a_submodule(project, end, tmp_path):
     git(app, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(other), "sub")
     git(app, "commit", "-qm", "sub")
     git(app, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(app)
     assert end("--include-credentials")[0]
 
 
@@ -236,6 +242,7 @@ def test_stays_a_git_dependency_of_cargo(machine, project, end):
     git(dep, "add", "-A")
     git(dep, "commit", "-qm", "dependency")
     git(dep, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(dep)
     (dep / ".cargo-ok").write_text('{"v":1}')
     assert end()[0]
 

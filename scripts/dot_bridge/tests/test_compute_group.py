@@ -477,3 +477,34 @@ def test_group_close_reports_its_configured_capacity(monkeypatch, capsys):
     monkeypatch.setattr(group_door.subprocess, "Popen", lambda *args, **kwargs: child)
     group_door.dial("peer")
     assert f"{group_door.CONNECTIONS} connections" in capsys.readouterr().err
+
+
+def test_leave_retries_a_local_cleanup_failure(owner, monkeypatch):
+    from pathlib import Path
+
+    assert owner.run("group", "dev", "--join", "team")[1] == 0
+    pair = owner.m.home / f".dot_bridge/compute-ssh/{HANDLE}.dbr/group-pair"
+    original = Path.unlink
+
+    def read_only(path, *args, **kwargs):
+        if path == pair:
+            raise PermissionError("read-only directory")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", read_only)
+        result, code = owner.run("group", "dev", "--leave")
+    assert code == 1 and result["reason"] == "lease_group_leaving"
+    assert owner.note()["leaving"] and pair.exists()
+    assert owner.run("group", "dev", "--leave")[1] == 0
+    assert not pair.exists() and owner.note() is None
+
+
+def test_old_reply_leaves_current_group_operational(owner):
+    assert owner.run("group", "dev", "--join", "first")[1] == 0
+    old = json.dumps(owner.machine.says)
+    assert owner.run("group", "dev", "--leave")[1] == 0
+    assert owner.run("group", "dev", "--join", "second")[1] == 0
+    compute_group.heard(owner.m, HANDLE, old, "first")
+    assert owner.machine.list is not None
+    assert owner.note()["name"] == "second"

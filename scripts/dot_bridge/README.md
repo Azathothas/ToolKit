@@ -201,7 +201,7 @@ The server cannot disable its own collaboration tools. The worker thread runs wi
 <!-- bridge-docs:begin requirements -->
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
@@ -3133,6 +3133,7 @@ dot_bridge compute job start dev --name check -- uname -s
 | --- | --- | --- |
 | `[LEASE]` | `optional` | `The name or the handle of a compute lease.` |
 | `--name NAME` | `optional` | `Name of the job (default: job-1, job-2 and so on).` |
+| `--request-id REQUEST_ID` | `optional` | `With an explicit lease, reuse these 32 lowercase hexadecimal digits for retries of one start.` |
 | `--cpu TEXT` | `optional` | `Without LEASE: choose only among machines whose processor has this text, for example 9V74.` |
 | `--dir DIR` | `optional` | `Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.` |
 | `[ARG ...]` | `optional` | `Use -- before the command and its arguments.` |
@@ -3260,7 +3261,7 @@ dot_bridge compute save dev
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `[DIR]` | `optional` | `Local recovery directory.` |
 | `--include-outputs` | `optional` | `Include declared outputs under the save limits.` |
-| `--include-credentials` | `optional` | `Include credential-like files in the save.` |
+| `--include-credentials` | `optional` | `Include credential-like files, Git objects without a name and all values of Git settings in the save.` |
 
 After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. Restore leaves those hooks inactive.
 
@@ -3289,7 +3290,7 @@ dot_bridge compute down dev --save
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
-| `--include-credentials` | `optional` | `Include credential-like files in the save.` |
+| `--include-credentials` | `optional` | `Include credential-like files, Git objects without a name and all values of Git settings in the save.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `[LEASE ...]` | `optional` | `More leases to end with it, after one table and one question.` |
 | `--save [DIR]` | `optional` | `Save work and recheck it before retiring. Stop writers before saving because work written after the final check can still be lost.` |
@@ -4851,7 +4852,7 @@ Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (an
 
 ### compute_job
 
-`Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.`
+`Persistent jobs. Follow next for the same run.`
 
 `compute_job({"action": "start", "argv": ["make", "test"], "lease": "LEASE"})`
 
@@ -4860,13 +4861,13 @@ Required inputs are `lease, action`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"description":"For start.","items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"For start. Default /workspace.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"description":"Job. start picks one.","type":"string"},"since":{"description":"For log: next_since of the last page. Default: the end.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Persistent jobs. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Start directory.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"type":"string"},"request_id":{"description":"Reuse for start retries.","pattern":"^[0-9a-f]{32}$","type":"string"},"since":{"description":"Log offset. Default: tail.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{},"description":"Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"description":"For start.","items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"For start. Default /workspace.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"description":"Job. start picks one.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"since":{"description":"For log: next_since of the last page. Default: the end.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
+{"annotations":{},"description":"Persistent jobs. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Start directory.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"request_id":{"description":"Reuse for start retries.","pattern":"^[0-9a-f]{32}$","type":"string"},"since":{"description":"Log offset. Default: tail.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
 ```
 
 ### compute_list
@@ -7560,9 +7561,15 @@ gets `DOT_BRIDGE_JOB` set to its original name. Lookup accepts up to 64 characte
 after the first letter or digit for archive suffixes.
 
 The lease login user's home contains `.local/state/dot-bridge/jobs/`. Its `.lock` serializes starts.
+For repeatable starts, generate 32 random lowercase hexadecimal digits before submitting work. Pass the same
+`--request-id ID` and lease on each CLI attempt, or the same `request_id` and lease to MCP. A fresh invocation
+without an ID chooses a new one. The machine reserves each ID in `.requests/` before launching work. A replay
+returns `request_used`; inspect `compute job list LEASE --json` for that ID. A receipt survives output pruning
+and can also identify an attempt interrupted before launch.
 Each run directory contains `job.json` (command, directory, process identities and start time),
 `end.json` (reserved at startup for the exit result), `log-*` (combined output, named by starting byte
-offset) and, after a stop request, a `stop` marker. Temporary dot-prefixed files stage record updates.
+offset), and a reserved `stop.pending` entry. An explicit stop removes that entry. Older jobs use a `stop`
+marker created on request. Temporary dot-prefixed files stage record updates.
 The keeper checks Linux boot and process identities before reporting a job as running. Deleting these
 records can lose output and the ability to stop a job by name.
 
@@ -7575,7 +7582,9 @@ For `compute up --setup FILE`, the PC stages a temporary copy and uploads the sc
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
-a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
+a running job and its descendants, including processes that create a new session. When the job ends on its own,
+a detached server in a separate session stays. If the keeper dies, stop can report `stop_unconfirmed`
+with exit 70. Inspect the process list on the lease for surviving descendants.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
 stays with `systemctl` or `docker run -d`. For a service launched with `setsid`, redirect its input and output and wait
@@ -8178,15 +8187,18 @@ such as `logs` and `info`.
 
 Hooks, more local settings and your own files in a working repository's `.git` directory, for example an edited
 `info/exclude`, a changed sample hook or the message of a commit that a hook refused, are kept to be read below
-`patches/REPOSITORY/.saved`. The restore never puts them into force. A password or token in a setting is replaced by `(taken out)`
-there, and makes the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
+`patches/REPOSITORY/.saved`. The restore never puts them into force. A setting that can hold a password or run a program, such as
+an alias, a filter or a credential helper, is there with its name and `(not saved)` in place of its value. A login in an address is
+`(taken out)`. The receipt counts these values, and they do not make the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
 
-Git objects that no reference, reflog or index reaches, for example a file that you staged and then dropped, or a dropped stash,
-come back in the restored repository: `git cat-file -p NAME` and `git fsck --lost-found` find them. A save takes up to 20,000 of
+Git objects that no reference, reflog or index reaches, for example a dropped stash, come back in the restored repository: `git cat-file -p NAME` and `git fsck --lost-found` find them. A save takes up to 20,000 of
 them and 16 MiB for each repository, the small ones first. The receipt gives the number and size of the rest. They do not make the
-save partial, because Git itself deletes them after some time. Such an object has no file name, so its content decides: one that looks like a private key, a token
-or a password is not saved, is named with number and size, and makes the save partial.
+save partial, because Git itself deletes them after some time. A file that you staged once and dropped has no name, so nobody can tell whether it is a credential.
+The receipt gives the number and size of such files, and only `--include-credentials` saves them.
 
+A remote is one that lies outside this machine. A directory, `file://`, `localhost`, an address or a name of the machine, an SSH
+alias that leads to it and a host name without a dot are none. This holds for `compute down` without `--save` too. After
+`git remote set-url` from a directory to a server, a branch counts as outside once Git has noted a push or fetch.
 A commit that is on no branch of a remote is searched for credentials, files over the limit and LFS files. What a remote has
 already is saved as it is there. If the history does not fit into the limits of a save, it begins at the commits that the remote has.
 The receipt says so, your own commits are complete, and `git fetch --unshallow` brings the rest back. New and changed files are
@@ -8212,7 +8224,7 @@ A completed save with routine exclusions reports
 to put them in the offline save. Credential screening uses filename patterns. File contents and Git history can contain
 secrets.
 
-Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
+Use `--include-credentials` to include credential-like files, Git objects without a name and all values of Git settings. Choose a fresh directory when switching back
 to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if they changed.
 Stop writers before saving because work written after the final check can still be lost.
 

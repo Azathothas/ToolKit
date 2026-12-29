@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import shutil
 import ssl
 import stat
@@ -90,47 +91,155 @@ SETTING = re.compile(
 
 TAKEN_OUT = "(taken out)"
 # A login in an address: with a password, or one for a web address, where a token can stand in place of the name.
-LOGIN = re.compile(r"((?:\bhttps?://(?=[^/\s@]+@)|\b[a-z][a-z0-9+.-]*://(?=[^/\s@]*:[^/\s@]*@)))[^/\s@]+@", re.I)
-SECRET_SETTING = re.compile(r"token|secret|passw|private|extraheader|api-?key|cookie|auth$", re.I)
-
-
-# What a text looks like that holds a password, a token or a private key. Only for contents that have no name.
-_WORDS = rb"(?:pass(?:w(?:or)?d|phrase)?|token|secret|credential|bearer|pwd|(?:api|access|private|secret|auth|account)[_.-]?key)"
-LOOKS_SECRET = re.compile(
-    rb"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY|openssh-key-v1|PuTTY-User-Key-File|\A0[\x81\x82]|\A\xfe\xed\xfe\xed"
-    rb"|\b(?:gh[pousr]_|github_pat_|glpat-|xox[a-z]-|sk-|sess-|npm_|hf_|AIza|AKIA|ASIA|eyJ)[\w-]{12,}"
-    rb"|://[^/\s:@\"']*:[^/\s@\"']+@|(?i:authorization\s*[:=]|bearer\s+[\w.~+/=-]{8,})"
-    rb"|^[ \t]*(?:export[ \t]+)?[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS|PASSWORD|PASSWD|PWD|AUTH|CREDENTIALS?|DSN)[ \t]*=[ \t]*[\"']?[^\s\"'$({<]{2}"
-    rb"|\blogin\s+\S+\s+password\s+\S"
-    rb"|(?i:" + _WORDS + rb"[\w.-]*[\"']?[ \t]*(?::=|=>|[:=])[ \t]*[\"'][^\"'\s]{4,}[\"'])"
-    rb"|(?i:^[ \t]*(?:export[ \t]+)?[\w./:-]*" + _WORDS + rb"[\w.-]*[ \t]*[:= ][ \t]*[^\s\"'(){}\[\]$<>;,]{4,}[ \t]*$)",
-    re.M,
+LOGIN = re.compile(r"((?:\bhttps?://(?=[^/\s@]+@)|\b[a-z][a-z0-9+.-]*://(?=[^/\s@]*:[^/\s@]*@)))[^/\s]+@", re.I)
+# What is still one after that: a password with a slash in it.
+REST = re.compile(r"https?://[^\s]*@|://[^\s@]*:[^\s@]*@", re.I)
+SECRET_SETTING = re.compile(r"token|secret|pass|private|extraheader|api-?key|cookie|auth$", re.I)
+NOT_SAVED = "(not saved)"
+# Settings that hold no password and run no program. Of every other one only the name is kept.
+HARMLESS = re.compile(
+    r"core\.(?!(sshcommand|askpass|gitproxy|hookspath|fsmonitor|editor|pager)$).+"
+    r"|remote\..+\.(url|pushurl|fetch|push|tagopt|prune|prunetags|mirror|promisor|partialclonefilter)"
+    r"|(merge|diff)\.(?!(.+\.)?(driver|command|textconv|external|guitool|tool)$).+"
+    r"|lfs\.(?!customtransfer|extension).+|submodule\.(?!.+\.update$).+"
+    r"|(user|branch|pull|push|rebase|fetch|init|color|gui|commit|tag|log|status|index|pack|gc|extensions|advice|rerere|i18n)\..+",
+    re.I | re.S,
 )
-# A file with nothing but one long word in it. In a setting that is a path, so this is asked for files only.
-ONE_WORD = re.compile(rb"\A\s*(?=\S*\d)(?=\S*[A-Za-z])[\w.+/=:~-]{16,512}\s*\Z")
 
 
-def secret_setting(key, value):
-    """If a Git setting can hold a password or a token. The key can hold an address too: url.ADDRESS.insteadOf."""
-    if SECRET_SETTING.search(key) or re.search(r"authorization|bearer |basic |sshpass", value, re.I):
-        return True
-    if any(LOGIN.search(text) for text in (key, value)) or LOOKS_SECRET.search(os.fsencode(value)):
-        return True
-    if re.search(r"(passw|token|secret|api-?key)[\w-]*[ =:]+\S", value, re.I):
-        return True
-    scheme, found, rest = value.partition("://")
-    login = (rest.split("/", 1)[0] if found else value).rpartition("@")[0]
-    if found and scheme.lower() in ("http", "https"):
-        return bool(login) or "?" in rest  # A token can stand in place of the name.
-    return ":" in login
+def kept_setting(key, value):
+    """(the name, the value or None if only the user can say that it may leave the machine). Logins are taken out."""
+    name, bare = (LOGIN.sub(lambda found: found[1] + TAKEN_OUT + "@", text) for text in (key, value))
+    last = key.rpartition(".")[2]
+    if REST.search(name.replace(TAKEN_OUT + "@", "")):
+        name = f"{key.partition('.')[0]}.{TAKEN_OUT}.{last}"
+    elif "://" in name and "?" in name:  # Of an address in the name: scheme, host and path.
+        name = f"{name.partition('?')[0]}?{TAKEN_OUT}.{last}"
+    web = re.match(r"https?://", value, re.I)
+    login = "" if "://" in value else re.split(r"\s", value)[0].rpartition("@")[0]
+    if not HARMLESS.fullmatch(key) or SECRET_SETTING.search(last) or value.startswith("!"):
+        return name, None
+    if last.lower().endswith(("hook", "pushoption")):
+        return name, None
+    if REST.search(bare.replace(TAKEN_OUT + "@", "")):
+        return name, None
+    if web and "?" in value or last.lower() in ("url", "pushurl", "remote") and (":" in login or "::" in value):
+        return name, None
+    return name, bare
 
 
-def without_secret(key, value):
-    """The same setting to be read, with every login taken out, and the whole value if more than that is secret."""
-    key, bare = (LOGIN.sub(lambda found: found[1] + TAKEN_OUT + "@", text) for text in (key, value))
-    if SECRET_SETTING.search(key) or secret_setting("", bare.replace(TAKEN_OUT + "@", "")):
-        bare = TAKEN_OUT
-    return key, bare
+@functools.lru_cache(None)
+def own_addresses():
+    """All addresses of this machine, as the system lists them."""
+    found = {"0.0.0.0", "::", "::1"}
+    try:
+        table = Path("/proc/net/fib_trie").read_text()
+        found.update(re.findall(r"\|-- ([\d.]+)\n\s+/32 host LOCAL", table))
+        for line in Path("/proc/net/if_inet6").read_text().splitlines():
+            found.add(socket.inet_ntop(socket.AF_INET6, bytes.fromhex(line.split()[0])))
+    except (OSError, ValueError):
+        pass
+    return found
+
+
+def named_here(host):
+    """If the hosts file gives this name to an address of this machine."""
+    try:
+        rows = [line.partition("#")[0].lower().split() for line in Path("/etc/hosts").read_text().splitlines()]
+    except OSError:
+        return False
+    return any(host in row[1:] and (row[0] in own_addresses() or row[0].startswith("127.")) for row in rows if row)
+
+
+@functools.lru_cache(None)
+def ssh_name(host):
+    """The name behind an alias of ssh, None if only a program or the network could tell."""
+    settings = Path.home() / ".ssh/config"
+    try:
+        if re.search(r"(?im)^\s*match\b.*\bexec\b", settings.read_text(errors="replace")):
+            return None
+        argv = ["ssh", "-G", "-F", str(settings), "-o", "CanonicalizeHostname=no", "--", host]
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+        return re.search(r"(?m)^hostname (\S+)", done.stdout)[1]
+    except FileNotFoundError:
+        return host  # No aliases, or no ssh.
+    except (OSError, TypeError, subprocess.TimeoutExpired):
+        return None
+
+
+def outside_address(url):
+    """If the address of a remote leads out of this machine. No network is asked: what cannot be told counts as here."""
+    if "::" in url.partition("[")[0]:
+        return False  # A helper program: nobody knows where it leads.
+    found = re.match(r"([a-z][a-z0-9+.-]*)://(?:[^/]*@)?(\[[^]]*\]|[^/:]*)", url, re.I)
+    host = found[2] if found else (re.match(r"(?:[^/:]*@)?(\[[^]]*\]|[^/:]+):", url) or ("", ""))[1]
+    host = host.strip("[]").rstrip(".")
+    if not host or host.startswith("-") or found and found[1].lower() == "file":
+        return False
+    if not found or "ssh" in found[1].lower():
+        host = ssh_name(host)
+    if not host:
+        return False
+    host = host.lower().strip("[]").rstrip(".")
+    if ":" in host:  # IPv6
+        try:
+            host = socket.inet_ntop(socket.AF_INET6, socket.inet_pton(socket.AF_INET6, host.partition("%")[0]))
+        except (OSError, ValueError):
+            return False
+        return host not in own_addresses()
+    if re.fullmatch(r"[\d.]+|0x[\da-f.x]+", host):
+        whole = re.fullmatch(r"\d+(\.\d+){3}", host)  # 127.1 and 2130706433 are addresses too.
+        return bool(whole) and not host.startswith("127.") and host not in own_addresses()
+    # A name of one word can be anybody, also this machine.
+    here = host.split(".")[0] == socket.gethostname().lower().split(".")[0] or host.endswith(".localhost")
+    return "." in host and not here and not named_here(host)
+
+
+def came_from(git):
+    """The addresses that this repository was cloned from and fetched from last, as Git noted them."""
+    folder = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n"))
+    found = set()
+    for log in (folder / "logs/HEAD", *folder.glob("logs/refs/remotes/*/HEAD")):
+        try:
+            with log.open(errors="surrogateescape") as lines:
+                found.update(re.findall(r"\tclone: from (.+)", lines.readline()))
+        except OSError:
+            pass
+    try:
+        for line in (folder / "FETCH_HEAD").read_text(errors="surrogateescape").splitlines():
+            found.add(line.split("\t")[-1].rpartition(" of ")[2])
+    except OSError:
+        pass
+    return found
+
+
+def remote_refs(git):
+    """{ref: commit} of the branches of remotes that lie outside of this machine. `git` gives a text."""
+    names = []
+    for name in git("remote").splitlines():
+        try:
+            # With url.X.insteadOf applied. What was pushed lies at the second kind of address.
+            addresses = git("remote", "get-url", "--all", name) + git("remote", "get-url", "--push", "--all", name)
+        except ValueError:
+            continue
+        if all(map(outside_address, addresses.splitlines())):
+            names.append(f"refs/remotes/{name}/")
+    refs = git("for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes").splitlines()
+    refs = dict(line.split(" ") for line in refs if line.startswith(tuple(names))) if names else {}
+    if refs and not all(map(outside_address, came_from(git))):
+        # The branches are those of a folder here, and only the address is another one since. Nobody pushed them there,
+        # unless Git noted it after the last change of the settings.
+        folder = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n"))
+        since = (folder / "config").stat().st_mtime_ns
+        refs = {ref: oid for ref, oid in refs.items() if newer_than(folder / "logs" / ref, since)}
+    return refs
+
+
+def newer_than(path, since):
+    try:
+        return path.stat().st_mtime_ns > since
+    except OSError:
+        return False
 
 
 def safe_setting(key, value):
@@ -227,11 +336,13 @@ def search_source():
 
     text = Path(__file__).read_text(encoding="utf-8")
     names = {"AGAIN", "CACHES", "PYTHON_PROJECT", "remade", "inside_remade", "searched", "own_work"}
-    parts = ["from pathlib import Path"]
+    names |= {"own_addresses", "named_here", "ssh_name", "outside_address", "came_from", "remote_refs", "newer_than"}
+    parts = ["import functools,os,re,socket,subprocess", "from pathlib import Path"]
     for node in ast.parse(text).body:
         if getattr(node, "name", None) in names or (
             isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names
         ):
+            parts += ["@" + ast.unparse(mark) for mark in getattr(node, "decorator_list", ())]
             parts.append(ast.get_source_segment(text, node))
     return "\n".join(parts) + "\n"
 
@@ -372,6 +483,14 @@ def made_by_git(scan, path, base=None):
         return False
 
 
+# The names that git, libgit2 (Cargo) and JGit give to the files of a new repository. Their texts differ by version.
+TEMPLATE = re.compile(
+    r"description|info/exclude|hooks/(README|applypatch-msg|commit-msg|fsmonitor-watchman|post-update|pre-applypatch"
+    r"|pre-commit|pre-merge-commit|pre-push|pre-rebase|pre-receive|prepare-commit-msg|push-to-checkout"
+    r"|sendemail-validate|update)\.sample"
+)
+
+
 def private_file(scan, store):
     """If the user keeps anything in the folder of Git of a clone that would else be left out."""
     for folder, names, files in os.walk(store):
@@ -379,6 +498,8 @@ def private_file(scan, store):
         if place.parent.name == "objects" and re.fullmatch("[0-9a-f]{2}", place.name):
             continue
         for name in [*files, *(name for name in names if (place / name).is_symlink())]:
+            if TEMPLATE.fullmatch((place / name).relative_to(store).as_posix()):
+                continue
             hook = place == store / "hooks" and not name.endswith(".sample")
             if hook or not made_by_git(scan, place / name, store):
                 return True

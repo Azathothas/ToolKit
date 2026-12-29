@@ -354,7 +354,11 @@ def _update(home, code, key, change):
     path = _path(home, code)
     try:
         with _store_lock(path):
-            accounts = _read(path)
+            try:
+                accounts = _read(path, strict=True)
+            except ValueError:
+                # A store from another version may have a format we cannot update.
+                return _merge_legacy(home, code, key, {})
             shared = accounts.get(key, {})
             new = change(_merge_legacy(home, code, key, shared))
             if new != shared:

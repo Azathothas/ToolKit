@@ -28,6 +28,7 @@ import subprocess
 import threading
 import time
 import weakref
+from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
@@ -1478,7 +1479,12 @@ class WorkerSession:
         try:
             row = self.pool._row(self.key_hash) or {}
         except (BridgeError, Timeout, OSError):
-            return True
+            # A writer may already have moved the call. Detach locally as for a known handover.
+            _log.warning(
+                "Could not verify tool ownership in the worker registry, so no timeout was sent. "
+                "Check the original turn before retrying."
+            )
+            return False
         return not (turn_id and row.get("left_turn") == turn_id)
 
     def recover_existing(self, turn_id, answered=(), *, files: FileScope | None = None):
@@ -2533,6 +2539,7 @@ class WorkerPool:
         self._lock = threading.RLock()
         self._key_locks: dict[str, threading.Lock] = {}
         self._acquisition_gates = weakref.WeakValueDictionary()
+        self._preparing: Counter[str] = Counter()
         self.pending_outputs: set[str] = set()
         self._sessions: dict[str, WorkerSession] = {}
         self._reserved = 0
@@ -4733,6 +4740,19 @@ class WorkerPool:
         except Timeout as exc:
             raise BridgeError("Another process is acquiring this worker key.", code="busy") from exc
 
+    @contextmanager
+    def preparing_turn(self, key: str):
+        """Keep an acquired worker out of idle eviction until its caller dispatches or gives up."""
+        with self._lock:
+            self._preparing[key] += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._preparing[key] -= 1
+                if not self._preparing[key]:
+                    del self._preparing[key]
+
     def _occupancy(self) -> tuple[int, int]:
         """(slots counted against max_workers, live threads). Callers hold `_lock`. Spares are not
         counted, and neither is a session whose turn waits on client tools (it uses no server time)."""
@@ -4754,7 +4774,10 @@ class WorkerPool:
                 (
                     s
                     for s in self._sessions.values()
-                    if not s.busy and not s._starting_spare and s.key not in self.pending_outputs
+                    if not s.busy
+                    and not s._starting_spare
+                    and s.key not in self.pending_outputs
+                    and s.key not in self._preparing
                 ),
                 key=lambda s: s.last_used,
             ):
@@ -6037,6 +6060,7 @@ class WorkerPool:
                     self._sessions.get(session.key) is not session
                     or self.monotonic() - session.last_used < threshold
                     or session._starting_spare
+                    or session.key in self._preparing
                     or session.key in self.pending_outputs
                     or (session._turn and session._turn.status not in TERMINAL_TURN_STATES)
                 ):
