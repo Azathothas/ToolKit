@@ -541,6 +541,59 @@ def _windows_owner_only(path: Path, *, directory: bool) -> None:
         kernel32.LocalFree(descriptor)
 
 
+@contextmanager
+def _settings_directory_lock(target, *, shared):
+    """On POSIX a directory can be locked without creating a file in it."""
+    import fcntl
+
+    from filelock import Timeout
+
+    fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        until = time.monotonic() + 10
+        while True:
+            try:
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise Timeout(str(target)) from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _windows_settings_mutex(key):
+    """Coordinate writers even when the home lock folder cannot be written."""
+    import ctypes
+    from ctypes import wintypes
+
+    from filelock import Timeout
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.ReleaseMutex.argtypes = kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateMutexW(None, False, "Global\\dot-bridge-settings-" + key)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        result = kernel.WaitForSingleObject(handle, 10_000)
+        if result == 258:  # WAIT_TIMEOUT
+            raise Timeout("settings lock")
+        if result not in (0, 128):  # A dead writer releases its abandoned mutex to the waiter.
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            yield
+        finally:
+            kernel.ReleaseMutex(handle)
+    finally:
+        kernel.CloseHandle(handle)
+
+
 class SettingsFile:
     """Pin a settings destination while leaving locks and backup names at the client path."""
 
@@ -578,15 +631,29 @@ class SettingsFile:
         from .errors import ValidationError
 
         with ExitStack() as held:
+            key = hashlib.sha256(os.fsencode(os.path.normcase(self.target.resolve()))).hexdigest()
+            home_locked = False
             try:
-                key = hashlib.sha256(os.fsencode(os.path.normcase(self.target.resolve()))).hexdigest()
                 folder = Path.home() / ".dot_bridge" / "settings"
                 folder.mkdir(mode=0o700, parents=True, exist_ok=True)
                 held.enter_context(FileLock(str(folder / f"{key}.lock"), timeout=10, mode=0o600))
+                home_locked = True
             except Timeout:
                 raise
             except (OSError, RuntimeError):
-                pass  # No home that can be written. The last look before the replacement still stands.
+                pass  # The destination guard below must then serialize the entire write.
+            try:
+                if os.name == "nt":
+                    held.enter_context(_windows_settings_mutex(key))
+                else:
+                    self.target.parent.mkdir(parents=True, exist_ok=True)
+                    held.enter_context(_settings_directory_lock(self.target, shared=home_locked))
+            except Timeout:
+                raise
+            except OSError as exc:
+                raise ValidationError(
+                    f"Cannot lock settings for {self.path}. Check access to the settings folder and retry."
+                ) from exc
             if self.target != self.resolve():
                 raise ValidationError(f"Configuration changed during repair. Review {self.path} and retry.")
             yield

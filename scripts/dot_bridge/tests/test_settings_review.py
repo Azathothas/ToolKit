@@ -198,8 +198,8 @@ def test_incomplete_settings_backup_is_removed(tmp_path, monkeypatch):
     assert not list(tmp_path.glob("config.toml.dot_bridge-backup-*"))
 
 
-@pytest.mark.parametrize("kind", ["json", "toml", "config.toml"])
-def test_linked_settings_have_one_writer(tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize("kind,read_only", [("json", False), ("toml", False), ("config.toml", False), ("toml", True)])
+def test_linked_settings_have_one_writer(tmp_path, monkeypatch, kind, read_only):
     import os
     from pathlib import Path
     import subprocess
@@ -238,6 +238,14 @@ except Timeout:
 else:
     print("installed")
 """
+    locks = Path.home() / ".dot_bridge/settings"
+    if read_only:
+        if os.name == "nt" or os.geteuid() == 0:
+            locks.parent.mkdir(exist_ok=True)
+            locks.touch()  # No lock can be created here.
+        else:
+            locks.mkdir(parents=True, mode=0o500)
+
     outcomes = []
     replace = os.replace
 
@@ -253,10 +261,14 @@ else:
         return replace(source, destination)
 
     monkeypatch.setattr(os, "replace", publish)
-    if kind == "json":
-        assert install_json(first)["changed"]
-    else:
-        assert install_mcp.update_codex_config(first, command="dot_bridge")["changed"]
+    try:
+        if kind == "json":
+            assert install_json(first)["changed"]
+        else:
+            assert install_mcp.update_codex_config(first, command="dot_bridge")["changed"]
+    finally:
+        if read_only and locks.is_dir():
+            locks.chmod(0o700)
     assert outcomes == ["busy"]
     assert not list(tmp_path.glob("*.lock"))  # The folder of the target can be a repository of the user.
 
