@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .errors import BridgeError, ValidationError
+from .rpc_log import private_request
 
 START_ERRORS = {
     20: "A separate rootless daemon needs docker, dockerd-rootless.sh and a user runtime directory. Use a prepared guest.",
@@ -103,12 +104,13 @@ umask 077
 
     def authenticate():
         try:
-            result = access.service.execute(
-                access.target.env_id,
-                ["sh", "-c", script, "_", args.username, args.registry],
-                environment={"REGISTRY_PASSWORD": password},
-                timeout_ms=30000,
-            )
+            with private_request():
+                result = access.service.execute(
+                    access.target.env_id,
+                    ["sh", "-c", script, "_", args.username, args.registry],
+                    environment={"REGISTRY_PASSWORD": password},
+                    timeout_ms=30000,
+                )
         except Exception:
             raise BridgeError(
                 "Registry login outcome is unknown. Check registry access from the guest.", code="env_command_failed"

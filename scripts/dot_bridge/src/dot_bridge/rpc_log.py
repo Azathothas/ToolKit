@@ -18,6 +18,7 @@ from . import network
 from .diagnostic_state import log_path as log_path
 
 logger = logging.getLogger("dot_bridge.rpc")
+_private_request = ContextVar("private_rpc_request", default=False)
 rpc_info = ContextVar("rpc_info", default=None)
 contract_timings = ContextVar("contract_timings", default=None)
 LEVELS = ("error", "warning", "info", "debug", "trace")
@@ -271,9 +272,21 @@ def _finish(row, start):
         logger.debug("rpc %s", json.dumps(row, separators=(",", ":")), extra={"bridge_safe": True})
 
 
+@contextmanager
+def private_request():
+    """A rejection can quote sensitive input verbatim, without a recognizable field name."""
+    token = _private_request.set(True)
+    try:
+        yield
+    finally:
+        _private_request.reset(token)
+
+
 def service_error(kind, method, status, details):
     """Keep the redacted text of an answer that names no usable status. The formatter redacts it again."""
-    row = dict(method=str(method).rsplit("/", 1)[-1], status=status, **details)
+    row = dict(method=str(method).rsplit("/", 1)[-1], status=status)
+    if not _private_request.get():
+        row.update(details)
     logger.warning("%s %s", kind, json.dumps(row, separators=(",", ":"), ensure_ascii=False))
 
 

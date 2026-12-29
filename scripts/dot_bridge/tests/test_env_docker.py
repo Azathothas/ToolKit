@@ -423,3 +423,22 @@ def test_long_login_password_reaches_client_through_a_pipe(manager, tmp_path, mo
 
     access.service.execute.side_effect = execute
     assert run() == 0
+
+
+def test_registry_service_echo_stays_out_of_rpc_logs(manager, monkeypatch, capsys, caplog):
+    from dot_bridge import asb
+
+    marker = "fictional registry input"
+    monkeypatch.setattr("getpass.getpass", lambda *args: marker)
+    access, run = call(manager, monkeypatch, capsys, "configure", "registry", "--username", "build")
+
+    def refused(*args, **kwargs):
+        raise asb._unwrap_asb_error("ExecuteCommand", 500, {"error": {"code": "UNKNOWN", "message": marker}})
+
+    access.service.execute.side_effect = refused
+    with pytest.raises(BridgeError, match="outcome is unknown"):
+        run()
+    assert "rpc_unknown" in caplog.text
+    assert marker not in caplog.text
+    asb._unwrap_asb_error("ReadDirectory", 500, {"error": {"code": "UNKNOWN", "message": "ordinary diagnostic"}})
+    assert "ordinary diagnostic" in caplog.text
