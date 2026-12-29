@@ -26,6 +26,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -299,14 +300,43 @@ def _refresh_timestamp(value: Any) -> float | None:
 UNREADABLE_WAIT_S = 1.0
 
 
+_doctor_snapshot = ContextVar("doctor_snapshot", default=None)
+
+
+@contextmanager
+def doctor_snapshot(home, binary):
+    """Share one local observation between quota, model health and the sign-in report."""
+    token = _doctor_snapshot.set((home, binary, {}))
+    try:
+        yield
+    finally:
+        _doctor_snapshot.reset(token)
+
+
 def _login_error(auth_path, message):
     from .post_install import sign_in_step
 
-    return AuthError(f"{message}. Run `{sign_in_step(auth_path.parent).command}`.")
+    snapshot = _doctor_snapshot.get()
+    binary = snapshot[1] if snapshot else ...
+    return AuthError(f"{message}. Run `{sign_in_step(auth_path.parent, binary).command}`.")
 
 
 def load_auth_file(codex_home: Path) -> AuthCredentials:
-    """Read $CODEX_HOME/auth.json fresh from disk."""
+    snapshot = _doctor_snapshot.get()
+    if snapshot is None or snapshot[0] != codex_home:
+        return _read_auth_file(codex_home)
+    cache = snapshot[2]
+    if not cache:
+        try:
+            cache["credentials"] = _read_auth_file(codex_home)
+        except AuthError as exc:
+            cache["error"] = exc
+    if "error" in cache:
+        raise cache["error"].with_traceback(None)
+    return cache["credentials"]
+
+
+def _read_auth_file(codex_home: Path) -> AuthCredentials:
     auth_path = codex_home / "auth.json"
     if not auth_path.is_file():
         raise _login_error(auth_path, f"No ChatGPT login in {auth_path}")

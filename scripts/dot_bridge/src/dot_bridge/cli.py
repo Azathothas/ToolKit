@@ -72,7 +72,7 @@ from .install_mcp import (
     validate_worker_model,
 )
 from .mcp_stdio import McpDispatcher, run_stdio_server
-from .profiles import ProfileContext, discover_profiles, has_auth_file, resolve_profile, selected_profiles
+from .profiles import ProfileContext, discover_profiles, resolve_profile, selected_profiles
 from .provider_bridge import DEFAULT_TRANSCRIPT_WINDOW_SHARE
 from .registry import process as bridge_env
 from .runtime_env import (
@@ -2568,6 +2568,17 @@ def _requested_checks(args, checks, issues):
 
 
 def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any]:
+    from .auth import doctor_snapshot
+    from .runtime_env import codex_cli_version_info
+
+    cli_info = codex_cli_version_info()
+    binary = find_codex_binary() if cli_info["source"] == "env" else cli_info["path"]
+    local = not args.live and not getattr(args, "contract", False)
+    with doctor_snapshot(pctx.codex_home, binary) if local else nullcontext():
+        return _doctor_report(args, pctx, cli_info, binary)
+
+
+def _doctor_report(args, pctx, cli_info, binary):
     advisories: list[str] = []
     if pctx.allow_cross_profile:
         advisories.append(
@@ -2586,9 +2597,8 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
     from .auth import load_refresh_report
     from .distribution import build_commit
-    from .runtime_env import clock_skew_report, codex_cli_version_info, codex_desktop_version_info, version_advisories
+    from .runtime_env import clock_skew_report, codex_desktop_version_info, version_advisories
 
-    cli_info = codex_cli_version_info()
     desktop_info = codex_desktop_version_info()
 
     def shown(data):
@@ -2614,7 +2624,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             "iana_timezone": resolve_iana_timezone(),
         },
         "discovered_profiles": shown([p.to_dict() for p in pctx.discovered]),
-        "codex_binary": find_codex_binary() if cli_info["source"] == "env" else cli_info["path"],
+        "codex_binary": binary,
     }
     from .dot_limits import snapshot as dot_snapshot
     from .errors import FORBIDDEN_MESSAGES
@@ -3885,11 +3895,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "doctor":
             report = _run_doctor(args, pctx)
-            if not args.as_json and report.get("auth", {}).get("error") and not has_auth_file(pctx.codex_home):
+            if not args.as_json and report.get("auth", {}).get("error"):
                 from .post_install import sign_in_step
 
                 step = sign_in_step(pctx.codex_home, report.get("codex_binary")).command
-                print(f"No sign-in found for this profile. Run `{step}`.")
+                print(f"No usable sign-in found for this profile. Run `{step}`.")
             _emit_quota_report(report, args.as_json)
             return 0 if report["ok"] else 1
 
