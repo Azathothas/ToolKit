@@ -2808,6 +2808,10 @@ def _doctor_report(args, pctx, cli_info, binary):
         for row in checks["hosts"].values()
         if row.get("different_install") and row.get("skill_path")
     }
+    for host, details in checks["hosts"].items():
+        if details.get("old_name") and not details.get("different_install"):
+            what = f"The MCP entry of {host} still starts. It has the old name {details['old_name']}."
+            advisories.append(f"{what} Run dot_bridge update to repair it.")
     advisories.extend(host_skill_advisories(pctx.codex_home, spec_hash(), skip=foreign_skills))
     advisories.extend(skill_advisories(checks["hosts"]))
     from .client_entries import advice, repair_known

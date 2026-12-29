@@ -151,3 +151,28 @@ def test_a_saved_server_line_answers_and_only_json_is_on_stdout(isolated_env):
     assert done.returncode == 0 and json.loads(reply)["result"]["serverInfo"]
     (line,) = done.stderr.splitlines()
     assert "--tool-set agents is now --tool-set workers" in line
+
+
+def test_doctor_names_the_old_word_and_the_repair(isolated_env, monkeypatch, capsys):
+    home = isolated_env / "home"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("CG_PROFILES_CONFIG", str(isolated_env / "profiles.json"))
+    install_mcp.update_codex_config(home)
+    path = home / "config.toml"
+    path.write_text(path.read_text("utf-8").replace('"mcp"', '"mcp", "--tool-set", "agents"'), "utf-8")
+    cli.main(["--codex-home", str(home), "--json", "doctor", "--local-only"])
+    report = json.loads(capsys.readouterr().out)
+    (note,) = [n for n in report["advisories"] if n and "--tool-set agents" in n]
+    assert "codex" in note and "--tool-set workers" in note and "dot_bridge update" in note
+    assert "does not start" not in note and not any("install-mcp" in n for n in report["issues"])
+
+
+def test_the_repair_keeps_the_other_options(isolated_env):
+    words = ["--codex-home", str(isolated_env), "mcp", "--tool-set", "agents", "--allow-codex-credits"]
+    entry = {"command": sys.executable, "args": ["-P", "-m", "dot_bridge", *words], "env": {"KEEP": "1"}}
+    row, new = client_entries.examine(entry, sys.executable)
+    assert row["action"] == "repair" and row["problem"] is None
+    assert new == {**entry, "args": ["-P", "-m", "dot_bridge", *words[:3], "--allow-codex-credits"]}
+    (line,) = client_entries.advice({"f": [dict(name="work", **row)]})
+    assert "It still starts." in line and "--tool-set workers" in line and "dot_bridge update" in line

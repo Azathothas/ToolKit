@@ -70,7 +70,7 @@ def _refusal(words):
 
 def examine(entry, launcher):
     """(row, new entry or None) for an entry that starts this command, else None."""
-    from .install_mcp import _configured_option, without_old_tool_set
+    from .install_mcp import OLD_TOOL_SET, _configured_option, without_old_tool_set
 
     if not isinstance(entry, dict) or "url" in entry:
         return None
@@ -96,7 +96,7 @@ def examine(entry, launcher):
     understood, row["problem"] = _refusal(fixed)
     if fixed == words or not understood:
         return row, None  # Arguments that this release does not understand stay as the user wrote them.
-    row.update(action="repair", change="The entry named its tool set by a name from 0.1.x.")
+    row.update(action="repair", change=f"It has the old name {OLD_TOOL_SET}.")
     return row, {**entry, "args": [*prefix, *fixed]}
 
 
@@ -199,7 +199,8 @@ def repair_codex_file(home, launcher, *, apply, managed=True):
         reason = "can hold inline credentials, and a backup would copy them"
         for row in rows:
             if row["action"] == "repair":
-                row.update(action="none", problem=f"{row.pop('change')} {path} {reason}. Remove --tool-set by hand.")
+                hand = f"{path} {reason}. Remove --tool-set by hand."
+                row.update(action="none", problem=f"{row.pop('change')} {hand}", starts=row["problem"] is None)
         return rows
     if not apply:
         return rows
@@ -282,7 +283,7 @@ def still_connected(home, launcher):
 
 
 def advice(files):
-    """One line for each entry that would not start now."""
+    """One line for each entry that would not start now, and for each that starts with an old name."""
     lines = []
     for path, rows in files.items():
         for row in rows:
@@ -291,7 +292,10 @@ def advice(files):
                 continue
             what = f"The client entry {row['name']} in {path}"
             if row["action"] == "repair":
-                lines.append(f"{what} does not start. {row['change']} Run dot_bridge update to repair it.")
-            if row["problem"]:
+                starts = "" if row["problem"] else " It still starts."
+                lines.append(f"{what}: {row['change']}{starts} Run dot_bridge update to repair it.")
+            if row.get("starts"):
+                lines.append(f"{what} still starts. {row['problem']}")
+            elif row["problem"]:
                 lines.append(f"{what} does not start. {row['problem']} Correct or remove it.")
     return lines
