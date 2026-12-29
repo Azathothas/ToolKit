@@ -45,3 +45,12 @@ def test_guide_explains_recovery_before_spending():
         "compute down",
     ):
         assert word in guide
+
+
+def test_replacement_notes_explain_copy_limits():
+    from pathlib import Path
+
+    notes = (Path(__file__).resolve().parents[1] / "NOTES-new.md").read_text(encoding="utf8")
+    rows = [line for line in notes.splitlines() if line.startswith("- ")]
+    assert any("hard link" in row and "separate files" in row for row in rows)
+    assert any("archive" in row and "available" in row for row in rows)
