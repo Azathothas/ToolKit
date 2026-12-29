@@ -107,3 +107,30 @@ def test_saved_binding_keeps_pending_calls_and_flags_unknown_old_echoes(tmp_path
     assert "0" in binding.emitted_calls
     assert "1" not in binding.emitted_calls
     assert binding.incomplete_call_history
+
+
+def test_draining_listener_leaves_the_successors_binding_on_disk(tmp_path):
+    from unittest.mock import Mock
+    from dot_bridge import provider_bridge as pb
+
+    now = [1.0]
+    pool = Mock(tool_deadline_s=0, hand_over=Mock(return_value=0))
+    bridge = pb.WorkerBridge(lambda *_: pool, clock=lambda: now[0], janitor=False)
+    profile = SimpleNamespace(codex_home=tmp_path)
+    store = bridge.state(profile, None).store
+    for key in ("first", "conversation"):
+        store.save(store.create(key, "header", "scope"), required=True)
+    now[0] += 86401
+    sweep = bridge._sweep_idle()
+    assert next(sweep) == 1
+
+    bridge.hand_over()
+    successor = pb.BindingStore(store.root, clock=bridge.clock)
+    resumed = successor.get("conversation")
+    resumed.last_response_id = "returned"
+    successor.save(resumed, required=True)
+    list(sweep)
+    bridge.sweep_all()
+    assert pb.BindingStore(store.root, clock=bridge.clock).by_response("returned")
+    # Accepted requests may still need profile state during the drain.
+    assert bridge.state(profile, None).store is store

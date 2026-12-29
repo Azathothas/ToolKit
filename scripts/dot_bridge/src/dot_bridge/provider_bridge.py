@@ -2619,11 +2619,12 @@ class WorkerBridge:
         self._janitor_stop = threading.Event()
         self._janitor: threading.Thread | None = None
         self._janitor_enabled = bool(janitor)
+        self._closing = False
 
     def state(self, pctx: Any, bundle: Any) -> _ProfileState:
         home = str(pctx.codex_home)
         with self._lock:
-            if self._janitor_stop.is_set():
+            if self._closing:
                 raise BridgeError("Gateway shutting down.", code="upstream_unavailable")
             found = self._states.get(home)
             if found is None:
@@ -2669,6 +2670,8 @@ class WorkerBridge:
 
     def hand_over(self) -> int:
         """Give each conversation that no request uses to the next gateway on this home, also in a tool pause."""
+        # The successor can now renew bindings still cached by this draining listener.
+        self._janitor_stop.set()
         with self._lock:
             states = list(self._states.values())
         given = 0
@@ -2687,6 +2690,8 @@ class WorkerBridge:
         return given
 
     def begin_shutdown(self) -> None:
+        with self._lock:
+            self._closing = True
         self._janitor_stop.set()
 
     def close(self) -> None:
@@ -2713,6 +2718,8 @@ class WorkerBridge:
             if not binding.lock.acquire(blocking=False):
                 continue
             try:
+                if self._janitor_stop.is_set():
+                    return
                 # Re-checked under the lock: a request may have revived the binding since idle() ran.
                 if binding.live_handle() is not None or now - binding.updated_at < st.store.retention_seconds(binding):
                     continue
