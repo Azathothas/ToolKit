@@ -42,16 +42,21 @@ def confirm(service, node, name):
     device, devices = observed(service, node)
     fqdn = name + "." + node["suffix"]
     owners = [tw._device_id(d) for d in devices if str(d.get("name")).rstrip(".") == fqdn]
-    peers = service.pc.status()
+    if owners != [node["device"]] or device.get("hostname") != name:
+        pending("The tailnet directory has not confirmed the DNS name on the recorded device.")
+    try:
+        peers = service.pc.status()
+    except tw.TailnetUnavailable as exc:
+        if exc.reason in ("pc_tailscale_missing", "pc_tailscale_not_running"):
+            return  # The authoritative directory binds the full DNS name even on a PC outside the tailnet.
+        raise
     visible = [
         p
         for p in [peers.get("Self") or {}, *(peers.get("Peer") or {}).values()]
         if str(p.get("DNSName")).rstrip(".") == fqdn
     ]
     if (
-        owners != [node["device"]]
-        or device.get("hostname") != name
-        or len(visible) != 1
+        len(visible) != 1
         or visible[0].get("ID") != node["device"]
         or visible[0].get("Tags") != [node["tag"]]
         or not visible[0].get("Online")

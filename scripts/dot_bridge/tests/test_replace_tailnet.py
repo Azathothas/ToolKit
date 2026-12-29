@@ -40,3 +40,19 @@ def test_foreign_dns_suffix_or_ambiguous_device_never_confirms():
     api.devices["n1"]["name"] = "work.other.ts.net"
     with pytest.raises(BridgeError):
         cut.confirm(SimpleNamespace(pc=pc, require_api=lambda: api), node, "work")
+
+
+def test_owner_without_local_client_uses_authoritative_device_name():
+    from dot_bridge.tailnet_worker import TailnetUnavailable
+
+    api = FakeApi()
+    api.devices["id"] = dict(nodeId="id", hostname="moved", name="moved.example.ts.net", tags=[TAG])
+
+    class Missing:
+        def status(self):
+            raise TailnetUnavailable("pc_tailscale_missing")
+
+    service = SimpleNamespace(require_api=lambda: api, pc=Missing())
+    cut.confirm(service, dict(device="id", suffix="example.ts.net", tag=TAG), "moved")
+    with pytest.raises(BridgeError):
+        cut.confirm(service, dict(device="id", suffix="other.ts.net", tag=TAG), "moved")
