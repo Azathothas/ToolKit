@@ -87,6 +87,9 @@ class Plan:
             return {"sources": select()}
         sources = []
         for source in select():
+            if source.get("stage") == "complete":
+                sources.append(source)
+                continue
             ident = secrets.token_hex(12)
             names = [f"swap-{ident[:12]}-{number}" for number in range(1, 5)]
             sources.append(

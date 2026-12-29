@@ -313,14 +313,18 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
     machines = []
     try:
         with nullcontext() if preview_only else plan.lock:
+            selection = None
 
             def select():
+                if selection is not None:
+                    return selection
                 return [
                     dict(s, target=target, trial=trial, expect=list(expect), inputs=list(inputs))
                     for s in snapshot(manager, target, visible)
                 ]
 
             def completed(previous):
+                nonlocal selection
                 if not previous["sources"]:
                     return False
                 earlier = {s["handle"]: s for s in previous["sources"]}
@@ -332,6 +336,7 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                     current = select()
                     if not current:
                         return target == "--unfit" and all(not s.get("outcome") for s in earlier.values())
+                    selection = []
                     for s in current:
                         before = earlier.get(s["handle"], {})
                         observed = (manager.record(s["handle"]) or {}).get("compute", {}).get("speed") or {}
@@ -342,8 +347,11 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                             or before.get("disk") != s["disk"]
                             or before.get("since") != s.get("since")
                         ):
-                            return False
-                    return True
+                            selection.append(s)
+                        else:
+                            # Another source can need a fresh batch while this result is still current.
+                            selection.append(before)
+                    return all(s.get("stage") == "complete" for s in selection)
                 if len(earlier) != 1:
                     return False
                 item = previous["sources"][0]

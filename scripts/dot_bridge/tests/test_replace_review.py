@@ -394,3 +394,28 @@ def test_failed_probe_does_not_stack_paid_batches(tmp_path, monkeypatch):
     report, code = swap.command(manager, "--unfit", yes=True)
     assert len(made) == len(set(made)) == 40
     assert all(row["stage"] == "complete" for row in report["machines"])
+
+
+def test_unfit_retry_skips_unchanged_sibling_of_capacity_refusal(tmp_path, monkeypatch):
+    sources = [dict(handle=h, alias=h, disk=h, since=11) for h in ("slow", "busy")]
+    manager = SimpleNamespace(
+        path=tmp_path / "leases", records=lambda: {}, record=lambda _: {"compute": {"speed": {"at": 42}}}
+    )
+    plan = swap.Plan(tmp_path)
+    data = plan.open("--unfit", lambda: sources)
+    first, second = data["sources"]
+    first.update(stage="complete", outcome="no_better_machine", source_probe_at=42)
+    second.update(stage="complete", outcome="no_capacity")
+    data["finished"] = True
+    plan.save(data)
+    monkeypatch.setattr(swap, "snapshot", lambda *a: sources)
+    spent = []
+
+    def reserve(m, i):
+        spent.append(i["handle"])
+        i.update(outcome="no_capacity")
+
+    monkeypatch.setattr(swap, "reserve", reserve)
+    report, code = swap.command(manager, "--unfit", yes=True)
+    assert spent == ["busy"]
+    assert [m["reason"] for m in report["machines"]] == ["no_better_machine", "no_capacity"]
