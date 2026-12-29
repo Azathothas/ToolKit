@@ -1930,7 +1930,7 @@ def test_a_result_after_the_tool_deadline_goes_on(tmp_path, monkeypatch, codex, 
             pools.append(pool)
             return pool
 
-    deadline, pools = [0.4], []
+    deadline, pools = [2.0], []
     gateway = Short(tmp_path, monkeypatch)
     try:
         gateway.stop()
@@ -1944,7 +1944,7 @@ def test_a_result_after_the_tool_deadline_goes_on(tmp_path, monkeypatch, codex, 
         if codex:
             client.body["model"] = "gpt-6.3-astra"
         assert client.take(client.send())
-        time.sleep(0.5)
+        time.sleep(2.1)
         if ended == "completed":
             until(lambda: not gateway.service.running(), 10)
         if "jumps" in ended:
