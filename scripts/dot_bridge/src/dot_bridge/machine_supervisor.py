@@ -413,7 +413,7 @@ class Supervisor:
                     link.answer(data)
                 elif "ready" in data and not begun:
                     begun = last
-                    self.links[name] = link
+                    self.linked(name, link)
                     self.set_state(name, "up", port=port)
                     self.states[name]["attempts"] = 0
                 elif isinstance(data.get("error"), dict):
@@ -785,6 +785,13 @@ class Supervisor:
             return
         with contextlib.suppress(OSError, RuntimeError, KeyError):  # The machine was removed, or its link just ended.
             link.send(dict(op="note", dir=self.machines[name]["dir"], turn=turn, refusal=refusal))
+
+    def linked(self, name, link):
+        """The way for model requests can be open a moment earlier. Tell again what a machine then missed."""
+        self.links[name] = link
+        for waiting, turn, notice in list(self.waiting.values()):
+            if waiting == name:
+                self.tell(name, turn, notice)
 
     def sweep(self):
         """Notes of an earlier supervisor that nobody read."""

@@ -1042,6 +1042,18 @@ def test_error_status_precedes_close_on_a_slow_connection(status, body):
     asyncio.run(run())
 
 
+def test_a_wait_that_began_before_the_link_is_told_when_it_stands():
+    server = object.__new__(machine_supervisor.Supervisor)
+    server.links, server.machines = {}, {"a": {"dir": "~/dir"}, "b": {"dir": "~/dir"}}
+    sent = []
+    link = SimpleNamespace(send=sent.append)
+    server.waiting = {"one": ("a", "t1", {"waiting_since": 5}), "two": ("b", "t2", {"waiting_since": 6})}
+    server.tell("a", "t1", {"waiting_since": 5})
+    assert not sent
+    server.linked("a", link)
+    assert [(note["op"], note["turn"], note["refusal"]) for note in sent] == [("note", "t1", {"waiting_since": 5})]
+
+
 @pytest.mark.parametrize("pending_upload", [0, 100])
 def test_departure_during_refusal_body_keeps_the_reason(pending_upload):
     from unittest.mock import AsyncMock, Mock
@@ -1050,7 +1062,7 @@ def test_departure_during_refusal_body_keeps_the_reason(pending_upload):
         far, client = asyncio.StreamReader(), asyncio.StreamReader()
         far.feed_data(b"HTTP/1.1 429 -\r\nRetry-After: 15\r\n\r\n")
         out = Mock(drain=AsyncMock(), close=far.feed_eof)
-        asked = dict(headers={}, method="POST", target="/v1/responses", size=pending_upload, turn="b")
+        asked = dict(headers={}, method="POST", target="/v1/responses", size=pending_upload, turn="b", wait=True)
         server = object.__new__(machine_supervisor.Supervisor)
         server.waiting = {}
         server.note = Mock()
