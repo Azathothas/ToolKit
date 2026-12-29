@@ -809,6 +809,18 @@ def client_context(name: object):
         _client.reset(token)
 
 
+def _normalize_record(obj):
+    # Normalize historical refusals too, without rewriting the ledger.
+    if obj.get("error_code") == "unsupported_effort":
+        obj["status"] = "refused"
+    if obj.get("status") == "refused":
+        obj.pop("effort", None)
+    # Legacy gateways substituted profile names for verified accounts.
+    if obj.get("account") == _digest("account", obj.get("profile") or "default"):
+        obj["account"] = ""
+    obj["client"] = client_family(obj.get("client"))
+
+
 def _ledger_identity(row):
     # Old rows without an attempt are the implicit primary. Include the home-local
     # profile and account so that member leases can reuse e.g. "primary".
@@ -1146,8 +1158,8 @@ class AnalyticsLedger:
             return []
         return sorted(p for p in self.state_dir.iterdir() if re.fullmatch(r"analytics\.\d{12}\.jsonl", p.name))
 
-    def _lines(self, scope, max_bytes):
-        """Stream immutable segments oldest first, applying an optional byte budget across files."""
+    def _paths(self):
+        """Read order across retained segments, the active file and deferred appends."""
         segments = self._segments()
         paths = segments + ([self.ledger_path] if self.ledger_path.exists() else [])
         overflow = sorted(
@@ -1157,6 +1169,11 @@ class AnalyticsLedger:
         )
         if overflow:
             paths = sorted(paths + overflow, key=lambda path: path.stat().st_mtime_ns)
+        return segments, paths
+
+    def _lines(self, scope, max_bytes):
+        """Stream immutable segments oldest first, applying an optional byte budget across files."""
+        segments, paths = self._paths()
         scope["segments"] = len(paths)
         skip = max(0, sum(p.stat().st_size for p in paths) - max_bytes) if max_bytes else 0
         scope["truncated_bytes"] = bool(skip)
@@ -1239,15 +1256,7 @@ class AnalyticsLedger:
                         continue
                 if len(ring) == ring.maxlen:
                     scope["truncated_rows"] = True
-                # Normalize historical refusals too, without rewriting the ledger.
-                if obj.get("error_code") == "unsupported_effort":
-                    obj["status"] = "refused"
-                if obj.get("status") == "refused":
-                    obj.pop("effort", None)
-                # Legacy gateways substituted profile names for verified accounts.
-                if obj.get("account") == _digest("account", obj.get("profile") or "default"):
-                    obj["account"] = ""
-                obj["client"] = client_family(obj.get("client"))
+                _normalize_record(obj)
                 ring.append(obj)
         except OSError:
             scope["read_error"] = True

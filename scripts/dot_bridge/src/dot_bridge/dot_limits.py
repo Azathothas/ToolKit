@@ -2,6 +2,7 @@
 """Account-scoped Dot evidence and worker admission. No WHAM fields or natural language gates."""
 
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -1063,17 +1064,7 @@ def _policy_refusals(rows, now):
     return dict(count=count, last_at=last_at, window="7d")
 
 
-def _worker_usage(rows, worker, now):
-    """Replay first observed turns. A named reset or observed recovery can cut a window short."""
-    hits = {worker.get("last_recovery_first_hit_at"), worker.get("first_hit_at")}
-    resets = {worker.get("last_named_reset_at"), worker.get("reset_at")}
-    turns = []
-    for hit in filter(None, hits):
-        at = datetime.fromisoformat(hit).timestamp()
-        turns.append((at, {"error_code": WORKER}, at))
-    for reset in filter(None, resets):
-        at = datetime.fromisoformat(reset).timestamp()
-        turns.append((at, None, at))
+def _worker_turns(rows, now):
     for at, row in rows:
         if row.get("plane") not in WORKER_PLANES or at > now:
             continue
@@ -1084,32 +1075,68 @@ def _worker_usage(rows, worker, now):
                 opened = min(at, (instant if instant.tzinfo else instant.replace(tzinfo=UTC)).timestamp())
             except (TypeError, ValueError, OSError, OverflowError):
                 pass
-        turns.append((opened, row, at))
-    start = None
-    tokens = estimated = requests = unmeasured = recent = 0
-    refused = False
-    samples = []
-    for at, row, finished in sorted(turns, key=lambda turn: turn[0]):
+        yield opened, row, at
+
+
+def _worker_usage(rows, worker, now, *, ordered_turns=None, counter=None):
+    """Replay first observed turns. A named reset or observed recovery can cut a window short."""
+    hits = {worker.get("last_recovery_first_hit_at"), worker.get("first_hit_at")}
+    resets = {worker.get("last_named_reset_at"), worker.get("reset_at")}
+    turns = []
+    for hit in filter(None, hits):
+        at = datetime.fromisoformat(hit).timestamp()
+        turns.append((at, {"error_code": WORKER}, at))
+    for reset in filter(None, resets):
+        at = datetime.fromisoformat(reset).timestamp()
+        turns.append((at, None, at))
+    if ordered_turns is None:
+        turns.extend(_worker_turns(rows, now))
+        ordered = sorted(turns, key=lambda turn: turn[0])
+    else:
+        ordered = heapq.merge(sorted(turns, key=lambda turn: turn[0]), ordered_turns, key=lambda turn: turn[0])
+    counter = counter if counter is not None else WorkerUsage()
+    for at, row, finished in ordered:
         if at > now:
+            counter.next_marker = min(at, counter.next_marker)
             break
-        if row is None or (start is not None and at >= start + WINDOW_SECONDS):
-            start = None
-            tokens = estimated = requests = unmeasured = recent = 0
-            refused = False
+        counter.add(at, row, finished, now)
+    return counter.summary(now)
+
+
+class WorkerUsage:
+    """Fold worker turns and reset markers in opening order, including late completions."""
+
+    def __init__(self):
+        self.samples = []
+        self.through = -math.inf
+        self.next_marker = math.inf
+        self.reset()
+
+    def reset(self):
+        self.start = None
+        self.tokens = self.estimated = self.requests = self.unmeasured = self.recent = 0
+        self.refused = False
+
+    def add(self, at, row, finished, now):
+        # A plain start carries no charge. The next charge (or summary) applies
+        # the same expiry, and a later terminal may still refer to this start.
+        if row and row.get("status") == "started" and not row.get("total_tokens") and not row.get("error_code"):
+            return
+        self.through = at
+        if row is None or (self.start is not None and at >= self.start + WINDOW_SECONDS):
+            self.reset()
         if row is None:
-            continue
+            return
         count = row.get("total_tokens")
         known = row.get("usage_known") and not row.get("estimated_tokens") and type(count) is int and count >= 0
         hit = row.get("error_code") == WORKER
         served = row.get("status") in ("completed", "tool_pause")
         if served or known and count:
-            if refused and served:
-                start = None
-                tokens = estimated = requests = unmeasured = recent = 0
-                refused = False
-            if start is None:
-                start = at
-            requests += 1
+            if self.refused and served:
+                self.reset()
+            if self.start is None:
+                self.start = at
+            self.requests += 1
             pause_estimate = (
                 served
                 and row.get("status") == "tool_pause"
@@ -1119,50 +1146,52 @@ def _worker_usage(rows, worker, now):
             )
             if known or pause_estimate:
                 if pause_estimate:
-                    estimated += count
-                    unmeasured += 1
-                tokens += count
+                    self.estimated += count
+                    self.unmeasured += 1
+                self.tokens += count
                 if finished > now - 3600:
-                    recent += count
+                    self.recent += count
             else:
-                unmeasured += 1
+                self.unmeasured += 1
         if hit:
-            if not refused and tokens:
-                samples.append(tokens)
-            refused = True
-    if start is not None and now >= start + WINDOW_SECONDS:
-        start = None
-        tokens = estimated = requests = unmeasured = recent = 0
-    level = round(statistics.median(samples)) if samples else FALLBACK_TOKENS
-    percent = 100 * tokens / level if start is not None else None
-    end = start + WINDOW_SECONDS if start is not None else None
-    empty = None
-    if start is not None and tokens >= level:
-        empty = now
-    elif recent:
-        eta = now + (level - tokens) * 3600 / recent
-        if eta <= end:
-            empty = eta
-    threshold = next((n for n in (95, 80) if percent is not None and percent >= n), None)
-    return dict(
-        tokens=tokens,
-        **({"estimated_tokens": estimated} if estimated else {}),
-        requests=requests,
-        unmeasured=unmeasured,
-        since=_stamp(start),
-        basis="first observed turn",
-        estimated_at=_stamp(now),
-        tokens_at_refusals=samples,
-        estimated_limit_tokens=level,
-        limit_basis="profile refusal median" if samples else "500M fallback",
-        estimated_end_at=_stamp(end),
-        estimated_empty_at=_stamp(empty),
-        last_hour_tokens=recent,
-        estimated_percent=round(percent, 1) if percent is not None else None,
-        warning=threshold is not None,
-        warning_threshold=threshold,
-        coverage="retained local worker traffic",
-    )
+            if not self.refused and self.tokens:
+                self.samples.append(self.tokens)
+            self.refused = True
+
+    def summary(self, now):
+        if self.start is not None and now >= self.start + WINDOW_SECONDS:
+            self.through = max(self.through, self.start + WINDOW_SECONDS)
+            self.reset()
+        level = round(statistics.median(self.samples)) if self.samples else FALLBACK_TOKENS
+        percent = 100 * self.tokens / level if self.start is not None else None
+        end = self.start + WINDOW_SECONDS if self.start is not None else None
+        empty = None
+        if self.start is not None and self.tokens >= level:
+            empty = now
+        elif self.recent:
+            eta = now + (level - self.tokens) * 3600 / self.recent
+            if eta <= end:
+                empty = eta
+        threshold = next((n for n in (95, 80) if percent is not None and percent >= n), None)
+        return dict(
+            tokens=self.tokens,
+            **({"estimated_tokens": self.estimated} if self.estimated else {}),
+            requests=self.requests,
+            unmeasured=self.unmeasured,
+            since=_stamp(self.start),
+            basis="first observed turn",
+            estimated_at=_stamp(now),
+            tokens_at_refusals=self.samples,
+            estimated_limit_tokens=level,
+            limit_basis="profile refusal median" if self.samples else "500M fallback",
+            estimated_end_at=_stamp(end),
+            estimated_empty_at=_stamp(empty),
+            last_hour_tokens=self.recent,
+            estimated_percent=round(percent, 1) if percent is not None else None,
+            warning=threshold is not None,
+            warning_threshold=threshold,
+            coverage="retained local worker traffic",
+        )
 
 
 def new_warnings(home, usage, surface):
@@ -1190,7 +1219,7 @@ def new_warnings(home, usage, surface):
         return []
 
 
-def worker_window(home, *, verify_login=True, timed_rows=None):
+def worker_window(home, *, verify_login=True, timed_rows=None, ordered_turns=None, counter=None):
     """Local worker evidence. A cold routing candidate uses only its retained observations."""
     from .analytics import AnalyticsLedger
 
@@ -1202,17 +1231,17 @@ def worker_window(home, *, verify_login=True, timed_rows=None):
     )
     worker = _plane(
         home,
-        [(at, r) for at, r in rows if not r.get("probe") and at >= now - 7 * 86400],
+        ((at, r) for at, r in rows if not r.get("probe") and at >= now - 7 * 86400),
         "worker",
         WORKER,
         now,
         verify_login=verify_login,
     )
-    return worker, _worker_usage(rows, worker, now)
+    return worker, _worker_usage(rows, worker, now, ordered_turns=ordered_turns, counter=counter)
 
 
-def worker_estimate(home, *, timed_rows=None):
-    return worker_window(home, timed_rows=timed_rows)[1]
+def worker_estimate(home, *, timed_rows=None, ordered_turns=None, counter=None):
+    return worker_window(home, timed_rows=timed_rows, ordered_turns=ordered_turns, counter=counter)[1]
 
 
 def warn_after_turn(home, entry, quota_log=None):

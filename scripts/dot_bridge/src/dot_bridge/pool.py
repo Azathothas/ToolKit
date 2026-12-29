@@ -429,6 +429,7 @@ class DotPool:
             for cancel in self._checks:
                 cancel.set()
             self._condition.notify_all()
+        self._observations.close()
 
     def _wait_for_limit_probe(self, member, wait, deadline):
         if deadline is not None:

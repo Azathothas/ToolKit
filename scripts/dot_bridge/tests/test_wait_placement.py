@@ -18,7 +18,7 @@ def test_waited_start_accounts_for_the_input_and_window(base, monkeypatch, limit
         monkeypatch.setattr(
             dot_limits,
             "worker_estimate",
-            lambda home, *, timed_rows: dict(
+            lambda home, *, timed_rows, ordered_turns, counter: dict(
                 tokens=995 if home.name == "one" else 0,
                 estimated_limit_tokens=1000,
                 estimated_end_at="2040-01-01T00:00:00+00:00" if home.name == "one" else "2040-01-02T00:00:00+00:00",
@@ -186,16 +186,24 @@ def test_waited_start_reads_each_worker_ledger_once(base, monkeypatch):  # noqa:
 
     pool = DotPool(configure(base))
     monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="unknown", count=0))
+    from dot_bridge import placement_history
+
     reads = Counter()
-    read_records = analytics.AnalyticsLedger.read_records
+    original = placement_history.LedgerIndex._read_file
 
-    def read(ledger, **options):
-        reads[ledger.codex_home] += 1
-        return read_records(ledger, **options)
+    def read(history, path, *args):
+        reads[path] += 1
+        return original(history, path, *args)
 
-    monkeypatch.setattr(analytics.AnalyticsLedger, "read_records", read)
+    paths = []
+    for member in pool.config.members:
+        ledger = analytics.AnalyticsLedger(member.profile.codex_home)
+        ledger.state_dir.mkdir(exist_ok=True)
+        ledger.ledger_path.write_bytes(b"{}\n")
+        paths.append(ledger.ledger_path)
+    monkeypatch.setattr(placement_history.LedgerIndex, "_read_file", read)
     run(pool, request(), waited=True)
-    assert reads == {member.profile.codex_home: 1 for member in pool.config.members}
+    assert reads == dict.fromkeys(paths, 1)
 
 
 @pytest.mark.parametrize(
