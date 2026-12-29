@@ -92,10 +92,12 @@ def anything(seen):
     return bool(seen["count"] or seen["stopped"] or seen["changed"])
 
 
-def before_end(manager, lease, say, *, quick=False):
+def before_end(manager, lease, say, *, quick=False, seen=None):
     """For each way that ends a lease. None unless it is a previous machine that answers, else last_look()."""
     try:
         worker = compute_session.resolve_handle(manager, lease)
+        if seen is not None:
+            seen["handle"] = worker
         row = manager.record(worker) or {}
         if row.get("state") != "running" or not (row.get("compute") or {}).get("replacement_old"):
             return None

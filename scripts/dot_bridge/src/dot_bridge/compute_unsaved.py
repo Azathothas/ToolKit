@@ -455,7 +455,7 @@ def guard(
     from .compute_replace_finish import before_end
 
     if yes:
-        before_end(manager, lease, say, quick=True)
+        before_end(manager, lease, say, quick=True, seen=seen)
         if until_end is not None:
             from .compute_writers import end_sessions
 

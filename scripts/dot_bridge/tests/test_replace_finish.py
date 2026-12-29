@@ -317,3 +317,17 @@ def test_the_recheck_before_discard_uses_the_same_list(monkeypatch):
     with pytest.raises(BridgeError) as caught:
         end.before_discard(manager, OLD, row, item)
     assert caught.value.code == "saved_source_changed"
+
+
+def test_confirmed_down_pins_the_inspected_handle(swapped, monkeypatch):
+    from dot_bridge import compute_calls
+
+    def renamed(text):
+        swapped.rows[OLD]["compute"]["alias"] = "moved"
+        swapped.rows[NEW]["compute"]["alias"] = "dev-old"
+
+    monkeypatch.setattr(finish, "last_look", lambda *a, **k: (["read"], True, [], {}))
+    ended = []
+    monkeypatch.setattr(compute_lifecycle, "down", lambda m, worker, progress: ended.append(worker))
+    compute_calls.down(swapped.manager, "dev-old", renamed, yes=True)
+    assert ended == [OLD]
