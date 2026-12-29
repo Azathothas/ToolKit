@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import PurePosixPath
 
 from . import compute_draft, compute_fleet_end, compute_job, compute_lifecycle, compute_replace_work as work
-from . import compute_session, compute_unsaved, compute_writers
+from . import compute_group, compute_session, compute_unsaved, compute_writers
 from .errors import BridgeError
 
 
@@ -15,15 +15,19 @@ def refuse(reason, detail):
 
 
 def eligible(member):
-    if member.get("group") or member.get("shares") or member.get("guest_node") or "direct_tailnet" in member:
+    note = member.get("group") or {}
+    # Group sync stores its revision before sending keys to any machine. Without
+    # a revision or a published key there is only a local membership request.
+    unpublished = not note or (
+        note.get("name")
+        and not note.get("leaving")
+        and not note.get("failed")
+        and note.keys() <= {"name", "since", "by", "leaving", "failed"}
+    )
+    if not unpublished or member.get("shares") or member.get("guest_node") or "direct_tailnet" in member:
         refuse(
             "replacement_access_in_use",
-            "This lease has a group door, share or tailnet binding. Its access cannot be transferred atomically. Inspect it with dot_bridge compute status.",
-        )
-    if member.get("replaced") or member.get("restart"):
-        refuse(
-            "replacement_disk_changed",
-            "The lease has a changed disk or an unresolved restart. Inspect it with dot_bridge compute status.",
+            "This lease has a group door, share or tailnet binding. Its access cannot be transferred atomically. Inspect its compute status.",
         )
 
 
@@ -39,19 +43,23 @@ def setup_digest(member):
     return next(iter(requests))
 
 
-def identity(row, handle, disk):
+def identity(row, handle, disk, *, source=True):
+    row = row or {}
     m = row.get("compute") or {}
     if (
         row.get("state") != "running"
         or m.get("generation") != handle
         or compute_job.disk_mark(m)[1] != disk
         or not disk
+        or m.get("replaced")
+        or m.get("restart")
     ):
         refuse(
             "replacement_disk_changed",
             "The recorded lease or disk changed. Inspect both leases with dot_bridge compute list.",
         )
-    eligible(m)
+    if source:
+        eligible(m)
     return m
 
 
@@ -59,7 +67,7 @@ def transfer(rows, item):
     old, new = item["handle"], work.candidate(item)
     slot = item["candidates"][item["winner"]]
     source = identity(rows[old], old, item["disk"])
-    dest = identity(rows[new], new, slot["disk"])
+    dest = identity(rows[new], new, slot["disk"], source=False)
     if dest.get("replacement_receipt") == item["id"] and source.get("replacement_retire") == item["id"]:
         return False
     if (
@@ -70,6 +78,9 @@ def transfer(rows, item):
         or source.get("fleet")
         or dest.get("fleet_ending")
         or dest.get("assigned_to")
+        or dest.get("group")
+        or dest.get("shares")
+        or source.get("group") != item.get("group")
         or dest.get("keep")
         or setup_digest(source) != item.get("setup")
     ):
@@ -81,10 +92,10 @@ def transfer(rows, item):
     duration = max(1, math.floor(deadline - compute_lifecycle.allocation_time(rows[new])))
     dest["replacement_lifetime"] = {"until": deadline, "ttl_seconds": duration}
     # Every write until this point was only to the journal. These two rows enter one atomic registry replacement.
-    for key in ("assigned_to", "quiet_until", "keep", "probe_urls", "download_url"):
+    for key in ("group", "assigned_to", "quiet_until", "keep", "probe_urls", "download_url"):
         if key in source:
             dest[key] = source[key]
-            if key == "assigned_to":
+            if key in ("assigned_to", "group"):
                 source.pop(key)
     source.update(alias=item["winner"], replacement_retire=item["id"])
     dest.update(alias=item["alias"] or item["winner"], ttl_seconds=duration, replacement_receipt=item["id"])
@@ -176,12 +187,48 @@ def inspect(manager, item):
         )
 
 
+def confirm_group(manager, item, *, publish=False):
+    if not (intent := item.get("group")):
+        return
+    name, worker = intent["name"], work.candidate(item)
+    note = (manager.record(worker) or {}).get("compute", {}).get("group") or {}
+    if note.get("name") != name or note.get("leaving") or note.get("by") != intent.get("by"):
+        refuse("conflict", "The group membership changed after handover. Inspect the candidate group.")
+    if publish:
+        compute_group.sync(manager, worker)
+        compute_group.spread(manager, name)
+    crew, whole = compute_group.members(manager.home, name)
+    rows, read = compute_group.leases(manager.home)
+    notes = {(place, h): r.get("compute", {}).get("group") or {} for place, h, r in rows}
+    own = crew.get(item.get("alias") or item["winner"]) or {}
+    wanted = compute_group.digest(crew)
+    if not (
+        whole
+        and read
+        and own.get("worker") == worker
+        and own.get("host")
+        and all(
+            (n := notes.get((one["place"], one["worker"]), {})).get("told") == wanted
+            and n.get("host") == one["host"]
+            and not n.get("failed")
+            and not n.get("why")
+            for one in crew.values()
+        )
+    ):
+        refuse(
+            "replacement_unverified",
+            "The group has not confirmed its list with the new host key. Resume the replacement after the group syncs.",
+        )
+
+
 def saved_source(item):
     # Only the portion needed by a later reap. Never store user commands, setup bytes or service credentials.
     winner = item["winner"]
     source = {key: item[key] for key in ("id", "handle", "disk", "winner", "files", "setup")}
     source.update(
         target=item.get("target", item["handle"]),
+        group=item.get("group"),
+        alias=item.get("alias"),
         trial_outputs=item.get("trial_outputs", {}),
         candidates={winner: {k: item["candidates"][winner][k] for k in ("handle", "disk")}},
     )
@@ -195,6 +242,7 @@ def before_discard(manager, worker, row, item):
     if dest.get("state") != "running" or dest.get("compute", {}).get("replacement_receipt") != item["id"]:
         refuse("replacement_disk_changed", "The candidate is no longer the recorded replacement.")
     eligible(row["compute"])
+    confirm_group(manager, item)
     if setup_digest(row["compute"]) != item.get("setup"):
         refuse("setup_unverified", "The source setup changed during retirement.")
     try:

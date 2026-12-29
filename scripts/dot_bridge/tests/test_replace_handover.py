@@ -113,3 +113,29 @@ def test_a_held_lease_keeps_its_past_renewal_limit_after_handover():
     # An older sibling can extend the ordinary TTL and thereby supersede this receipt.
     rows["new"]["compute"]["ttl_seconds"] = 100
     assert life.renewal_target(rows["new"]) == 120
+
+
+def test_unpublished_group_intent_moves_in_the_registry_transaction():
+    from dot_bridge.compute_replace_end import transfer
+
+    rows, item = records(), receipt()
+    intent = {"name": "team", "since": 1.25, "by": None}
+    rows["old"]["compute"]["group"] = intent.copy()
+    item["group"] = intent.copy()
+    assert transfer(rows, item)
+    assert "group" not in rows["old"]["compute"]
+    assert rows["new"]["compute"]["group"] == intent
+    # A lost registry reply may be followed by the timer publishing the new door.
+    rows["new"]["compute"]["group"].update(client="published", revision=2)
+    assert not transfer(rows, item)
+
+
+def test_published_group_does_not_partly_move():
+    from dot_bridge.compute_replace_end import transfer
+
+    rows, item = records(), receipt()
+    rows["old"]["compute"]["group"] = {"name": "team", "revision": 2, "client": "published"}
+    before = deepcopy(rows)
+    with pytest.raises(Exception, match="atomically"):
+        transfer(rows, item)
+    assert rows == before

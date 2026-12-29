@@ -69,6 +69,7 @@ def reserve(manager, item):
     with end.compute_writers.activity(manager, item["handle"], "inspection"):
         end.holdings(manager, row, None)
         item["setup"] = end.setup_digest(member)
+        item["group"] = member.get("group")
     if (room := compute_configurations.places(manager)) is not None and room["free"] < 4:
         item["outcome"] = "no_free_configuration"
 
@@ -108,6 +109,7 @@ def proceed(manager, plan, data, item):
                     end.handover(manager, item)
         elif stage == "publish":
             compute_session.write_ssh_names(manager.home, manager.records)
+            end.confirm_group(manager, item, publish=True)
         elif stage == "retire":
             end.retire(manager, item)
         else:
