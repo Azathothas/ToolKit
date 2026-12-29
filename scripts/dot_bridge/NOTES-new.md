@@ -48,13 +48,15 @@ Write long options in full. Some prefixes now match two options. A signed-out 0.
 
 Preview with `dot_bridge update --dry-run`. Inspect `serve_gateways` in `dot_bridge doctor --local-only --json`, then run `dot_bridge update`. Setup, update and uninstall follow settings links to regular files you own and edit their own client entries. If a TOML section needs reformatting, the warning names its backup.
 
-Update every gateway before relying on `gateway share` limits. Older listeners ignore them. Before you first restart a 0.2.0 gateway, let open tool calls finish. It cannot record a timeout already on its way. On Windows, use the 0.2.1 installer for non-ASCII paths. On `publication_deferred`, close the listed programs and retry. Before a forced uv reinstall, stop clients, gateways and lease timers. Then run `dot_bridge post-install` and check each timer.
+Before you first restart a 0.2.0 gateway, let open tool calls finish. It cannot record a timeout already on its way.
+
+Update every gateway before relying on `gateway share` limits. Older listeners ignore them. On Windows, use the 0.2.1 installer for non-ASCII paths. On `publication_deferred`, close the listed programs and retry. Before a forced uv reinstall, stop clients, gateways and lease timers. Then run `dot_bridge post-install` and check each timer.
 
 Roll back with `dot_bridge update --to dot-bridge-v0.2.0`. Restart gateways and check `dot_bridge version --json`. On `older_release`, add `--allow-older-release` to gateway startup only for deliberate rollback. Version 0.2.0 lacks job commands and the gateway version check.
 
 ## Repaired
 
-- Error messages could show a very long login in a web address or a token alone, as in `https://TOKEN@host`, so change that login if you shared one.
+- Error messages could show a very long login, or a token alone as in `https://TOKEN@host`, so change a login that you shared.
 - The bridge now creates owner-only access logs on POSIX, so check the permissions on any existing logs separately.
 - A pooled conversation could stay on a full account after the client shortened its history or returned a tool result.
 - A new worker could drop early history without reporting how many entries it omitted.
