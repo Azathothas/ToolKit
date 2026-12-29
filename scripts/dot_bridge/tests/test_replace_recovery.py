@@ -224,9 +224,33 @@ def emulate(folder, stop):
         if access:
             mp.setattr(replace.end, "GROUP_WAIT_S", 0)
             rig.configure(mp, manager)
+            if stop in ("missing-credential", "lost-credential"):
+                from dot_bridge import compute_guest_tailnet
+                from dot_bridge.errors import BridgeError
+
+                def credentials(m, member):
+                    if stop == "missing-credential" or manager.record(old)["compute"].get("replacement_retire"):
+                        raise BridgeError("The enrollment credential is unavailable.", code="tailnet_unavailable")
+                    return rig.service()
+
+                mp.setattr(compute_guest_tailnet, "workers", credentials)
         report, code = replace.command(
             manager, "work", trial="first/untracked", expect=["first/trial-result"], inputs=["first"]
         )
+        if access and stop == "missing-credential":
+            found = report["machines"][0]
+            assert code == 1 and found["reason"] == "replacement_access_in_use" and "credential" in found["detail"]
+            assert set(manager.records()) == {old, LOCAL}
+            assert not any(c.get("handle") for c in found["candidates"])
+            assert manager.record(old)["compute"]["alias"] == "work"
+            return
+        if access and stop == "lost-credential":
+            found = report["machines"][0]
+            assert code == 1 and found["stage"] == "park" and found["state"] == "pending"
+            assert "work.dbr" in found["detail"] and "credential" in found["detail"]
+            assert manager.record(found["replacement"])["compute"]["alias"] == "work" and manager.record(old)
+            mp.setattr(compute_guest_tailnet, "workers", rig.service)
+            report, code = replace.command(manager, "work")
         if access and code and report["machines"][0]["stage"] == "doors":
             machine = report["machines"][0]
             assert machine["reason"] == "replacement_group_pending" and manager.record(old)
@@ -293,6 +317,11 @@ def test_resume_after_process_exit(tmp_path, border):
 @pytest.mark.parametrize("outcome", ["no-capacity", "no-better", "job-runs", "interrupt-copy"])
 def test_refused_replacement_keeps_original_name(tmp_path, outcome):
     emulate(tmp_path, outcome)
+
+
+@pytest.mark.parametrize("failure", ["missing-credential", "lost-credential"])
+def test_access_failure_preserves_the_current_alias_and_disks(tmp_path, failure):
+    emulate(tmp_path, "access-" + failure)
 
 
 if __name__ == "__main__":
