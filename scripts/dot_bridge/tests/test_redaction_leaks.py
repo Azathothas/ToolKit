@@ -233,7 +233,7 @@ def test_wrapped_url_login_is_fully_masked(fold):
 
 @pytest.mark.parametrize(
     "text",
-    ["https://host:8080\nroot@build-1:", "https://[::1]:80\r\nroot@build-1:", "open 'https://host',\nroot@build-1:"],
+    [tail + "root@build-1:" for tail in ("https://host:8080\n", "https://[::1]:80\r\n", "open 'https://host',\n")],
 )
 def test_the_line_after_a_whole_address_is_another_text(text):
     assert redact_text(text) == text

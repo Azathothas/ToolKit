@@ -2687,7 +2687,8 @@ For `compute up --setup FILE`, the PC stages a private copy and uploads the scri
 The lease record keeps a request ID for each setup script. With `setup_result_missing`, the machine has the receipt of the request and no result.
 With `setup_request_missing`, it has neither. The PC then compares the mark of the disk with the lease record: `/workspace/.dot-bridge-lease`, or `/etc/machine-id` in a guest.
 On the same disk it sends the same request again. The machine refuses it on another disk with `setup_disk_changed`.
-The mark does not prove that the job records are still there. If you delete them while a start is unconfirmed, the script can run twice.
+
+The mark does not prove that the job records are still there. Keep the job folder of the lease while a start is unconfirmed. Without it the script can run twice.
 
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
 a running job and its descendants, including processes that create a new session. When the job ends on its own,
