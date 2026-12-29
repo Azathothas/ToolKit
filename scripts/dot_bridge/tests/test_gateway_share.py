@@ -323,3 +323,16 @@ def test_retry_time_fits_the_whole_batch(tmp_path):
         shares.admit_many([subject], ["c", "d"], now=160)
     shares.admit_many([subject], ["c", "d"], now=160 + refusal.value.retry_after)
     assert refusal.value.retry_after == 160
+
+
+def test_share_timeout_names_the_local_writer_and_recovery(tmp_path, monkeypatch):
+    from dot_bridge import gateway_share
+    from dot_bridge.errors import BridgeError
+
+    shares = gateway_share.Shares(tmp_path)
+    monkeypatch.setattr(gateway_share, "LOCK_S", 0)
+    with shares._writer, pytest.raises(BridgeError) as caught:
+        with shares.transaction():
+            pytest.fail("A second transaction acquired the writer")
+    assert "another request" in str(caught.value).lower()
+    assert "retry" in str(caught.value).lower()
