@@ -871,6 +871,13 @@ def op_poll(request):
 def op_list(request):
     """Every worker on this machine with its turns, whoever started it. `watch` waits for the end of one of them."""
     root = root_of(request)
+    if generation := request.get("lead_generation"):
+        for folder, _ in workers_of(root):
+            if generation in line_of(root, folder.name):
+                with locked(folder):
+                    if runs(folder):
+                        return dict(lead_active=True)
+        return dict(lead_active=False)
     end = time.monotonic() + request.get("wait", 0)
     while request.get("watch") and time.monotonic() < end:
         rows = {name: view(worker_folder(root, name), {turn}) for name, turn in request["watch"].items()}
@@ -1358,9 +1365,14 @@ class Runner:
         except ImportError:
             return
         try:
-            seen = machine_crew.ask(by["machine"], "list", names=[by["worker"]])
+            seen = machine_crew.ask(by["machine"], "list", names=[by["worker"]], lead_generation=by.get("generation"))
         except (machine_crew.Problem, OSError):
             return
+        if "lead_active" in seen:
+            if seen["lead_active"]:
+                confirmed.set()
+            return
+        # Earlier machine tools return the named worker list.
         for worker in seen.get("workers", ()):
             if worker["name"] == by["worker"] and worker["id"] == by.get("generation", worker["id"]):
                 if any(t["state"] == "running" for t in worker["turns"]):

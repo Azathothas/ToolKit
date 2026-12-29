@@ -57,7 +57,8 @@ def test_unreachable_lead_has_visible_grace_then_child_is_stopped(tmp_path, monk
         def is_alive(self):
             return False
 
-    def lookup(machine, op, names):
+    def lookup(machine, op, names, lead_generation):
+        assert lead_generation == "3" * 32
         assert (machine, op, names) == ("m", "list", ["lead"])
         # A new worker with the same name cannot take over. A new turn of the
         # original generation can take over, even after an unsuccessful probe.
@@ -81,3 +82,30 @@ def test_unreachable_lead_has_visible_grace_then_child_is_stopped(tmp_path, monk
     shown = crew.row_of("m", worker, {})
     assert shown["lead_deadline"] == 1800000000 + expected and "UTC" in shown["why"]
     assert state["state"] == "timed_out"
+
+
+@pytest.mark.parametrize("inherits", [True, False])
+def test_handed_over_lead_can_keep_its_child(tmp_path, monkeypatch, inherits):
+    import threading
+
+    old, new = "3" * 32, "4" * 32
+    folder = tmp_path / "workers" / new
+    turn = folder / "turns" / ("0001-" + "5" * 32)
+    turn.mkdir(parents=True)
+    name = "lead-2" if inherits else "lead"
+    (folder / "worker.json").write_text(json.dumps(dict(name=name, took_over=old if inherits else None)))
+    (turn / "state.json").write_text(json.dumps(dict(state="running")))
+    monkeypatch.setattr(agent, "root_of", lambda request: tmp_path)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    def lookup(machine, op, **request):
+        assert (machine, op) == ("m", "list")
+        return agent.op_list(request)
+
+    monkeypatch.setitem(sys.modules, "machine_crew", SimpleNamespace(ask=lookup, Problem=crew.Problem))
+    runner = object.__new__(agent.Runner)
+    runner.root = tmp_path
+    confirmed = threading.Event()
+    with agent.locked(folder, "runner.lock"):
+        runner.check_lead(dict(worker="lead", machine="m", generation=old), confirmed)
+    assert confirmed.is_set() is inherits
