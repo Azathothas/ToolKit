@@ -263,7 +263,7 @@ def test_share_storage_error_explains_recovery(tmp_path, monkeypatch, fault, cau
     with closing(connect(shares.path)) as other:
         if fault == "busy":
             other.execute("BEGIN IMMEDIATE")
-            monkeypatch.setattr(sqlite3, "connect", lambda path: connect(path, timeout=0))
+            monkeypatch.setattr(sqlite3, "connect", lambda path, **_: connect(path, timeout=0))
         with pytest.raises(BridgeError) as caught:
             with shares.transaction() as db:
                 if fault == "readonly":
