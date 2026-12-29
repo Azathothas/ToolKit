@@ -53,6 +53,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from . import gateway_share
+from .affinity import PENDING_TTL_S
 from . import (
     __version__,
     analytics,
@@ -1594,6 +1595,7 @@ def create_http_server(
             transcript_window_share=config.transcript_window_share,
             pc_root=config.worker_pc_root,
             allow_codex_credits=config.allow_codex_credits,
+            paused_retention_s=PENDING_TTL_S if config.dot_pool or config.pool_profiles else 0,
         ),
     )
 

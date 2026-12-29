@@ -1873,3 +1873,27 @@ def test_a_result_after_the_tool_deadline_goes_on(tmp_path, monkeypatch, codex, 
         assert len(told) == 1
     finally:
         gateway.stop()
+
+
+@pytest.mark.parametrize("wall_shift", [-3600, 86401, 7 * 86400 - 60])
+def test_pooled_previous_response_survives_clock_jump_after_restart(h, monkeypatch, wall_shift):
+    one = Client(h).say()
+    one.body["store"] = True
+    response = one.send(30)
+    assert one.take(response)
+    result = one.body["input"][-1]
+    one.body.update(previous_response_id=response["id"], input=[one.body["input"][0], result])
+    assert h.server.bridge.hand_over()
+    h.restart()
+
+    def shifted():
+        return time.time() + wall_shift
+
+    monkeypatch.setattr(affinity, "time", SimpleNamespace(time=shifted, monotonic=time.monotonic))
+    bridge = h.server.bridge
+    bridge.clock = shifted
+    for state in bridge._states.values():
+        state.store.clock = shifted
+    reply = one.post()
+    assert reply and reply["output_text"] == "finished after 1", (one.failures, one.message)
+    assert len(h.service.taken) == 1 and len(h.asb.added) == 1

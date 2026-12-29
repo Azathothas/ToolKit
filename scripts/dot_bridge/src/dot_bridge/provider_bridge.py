@@ -1612,9 +1612,17 @@ def chain_hashes(scope: str, hashes: list[str]) -> list[str]:
 class BindingStore:
     """Bindings by key (memory, backed by one versioned file each), response ids and prefix index."""
 
-    def __init__(self, root: Path, *, clock: Callable[[], float] = time.time, tool_deadline_s: float = 0) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        clock: Callable[[], float] = time.time,
+        tool_deadline_s: float = 0,
+        paused_retention_s: float = 0,
+    ) -> None:
         self.root = root
         self.tool_deadline_s = tool_deadline_s
+        self.paused_retention_s = paused_retention_s
         self.clock = clock
         self._lock = threading.Lock()
         self._bindings: OrderedDict[str, Binding] = OrderedDict()
@@ -1666,7 +1674,7 @@ class BindingStore:
     def retention_seconds(self, binding: Binding) -> float:
         ttl = binding_ttl(binding)
         if binding.paused.get("calls"):
-            return max(ttl, self.tool_deadline_s)
+            return max(ttl, self.tool_deadline_s, self.paused_retention_s)
         return ttl
 
     def can_resume(self, binding: Binding) -> bool:
@@ -2626,11 +2634,13 @@ class WorkerBridge:
         janitor: bool = True,
         pc_root: str | None = None,
         allow_codex_credits: bool = False,
+        paused_retention_s: float = 0,
     ) -> None:
         if environment == "dot_workspace":
             raise EnvironmentUnsupported(DOT_WORKSPACE_REFUSAL)
         if environment not in WORKER_ENVIRONMENT_MODES:
             raise ValidationError(f"worker environment must be one of {', '.join(WORKER_ENVIRONMENT_MODES)}.")
+        self.paused_retention_s = paused_retention_s
         self.pool_factory = pool_factory
         self.environment = environment
         # The subagent plane (Prewarm threads) spends Codex credits: refused unless the operator opted in.
@@ -2667,6 +2677,7 @@ class WorkerBridge:
                     Path(home) / ".dot_bridge" / "bindings",
                     clock=self.clock,
                     tool_deadline_s=getattr(pool, "tool_deadline_s", 0),
+                    paused_retention_s=self.paused_retention_s,
                 )
                 found = _ProfileState(pool, store)
                 self._states[home] = found
