@@ -2938,7 +2938,7 @@ dot_bridge compute up dev --ttl 2h --json
 
 A setup can be interrupted. Then repeat the command with `--resume LEASE --setup FILE`. Use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. 
 
-The outcome can be unknown. Inspect the lease then. Do this before you change the script for a new run.
+The outcome can be unknown. Then inspect the lease. Do this before you change the script for a new run.
 
 ### compute guest
 

@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=dbfdb48c0b3ac8732085f81725ed763201bddbf8345a6288420066d5ceb5757c -->
+<!-- bridge-sha256: PinnedSha256=53d5834d03fff8f4d5d0a55e96016e4e8f98bdc3445a4cec976a91efeb73aa09 -->
 
 # dot-bridge-operator
 
@@ -409,6 +409,7 @@ It covers a first gateway, client tokens, limits and shared listeners.
 - `dot_bridge gateway share set` caps a client or a member.
 - `dot_bridge gateway share list` shows each cap.
 - `dot_bridge gateway share remove` ends a cap.
+- `dot_bridge gateway token` prints the bearer of a managed gateway. Keep it out of logs.
 
 ### Reading the usage report
 

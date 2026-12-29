@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=52f306607192faeb9a5543bcde67f6f4b92a9b4cdd9d8a2ff9b0c124c1109c98 -->
+<!-- bridge-sha256: PinnedSha256=d45a4fdd998502f4044097b88bae911d0ed138160f9cd6246062a56ff2c04f4f -->
 
 # dot-bridge-compute
 
@@ -683,7 +683,7 @@ dot_bridge compute up dev --ttl 2h --json
 
 A setup can be interrupted. Then repeat the command with `--resume LEASE --setup FILE`. Use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. 
 
-The outcome can be unknown. Inspect the lease then. Do this before you change the script for a new run.
+The outcome can be unknown. Then inspect the lease. Do this before you change the script for a new run.
 
 ### compute guest
 
