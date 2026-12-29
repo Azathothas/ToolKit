@@ -146,3 +146,24 @@ def test_combined_stdio_starts_on_previous_homes(tmp_path, release):
         actual = {r["name"] for r in resources if r["kind"] == "lease" and r["profile"] == name}
         assert actual == visible
     assert [path.read_bytes() for path in registries] == original
+
+
+def test_resume_on_older_standalone_draft_points_to_inventory(tmp_path, monkeypatch):
+    from test_mcp_compute import call, server
+
+    from dot_bridge import mcp_compute
+    from dot_bridge.env_access import Environments
+
+    old = restore_home(tmp_path, "0.1.20")
+    handle = next(iter(old))
+    assert "compute" not in old[handle]
+    manager = Environments(tmp_path, None, None)
+    monkeypatch.setattr(mcp_compute, "environments", lambda *args: manager)
+    before = manager.path.read_bytes()
+    dispatcher = server(tmp_path)
+    try:
+        out, failed = call(dispatcher, "compute_up", resume=handle)
+        assert failed and out["next"]["tool"] == "compute_list"
+        assert manager.path.read_bytes() == before
+    finally:
+        dispatcher.close()

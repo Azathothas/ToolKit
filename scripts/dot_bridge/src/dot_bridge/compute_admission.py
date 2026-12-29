@@ -2088,6 +2088,13 @@ def launched(manager, args):
         if group and alias and worker is None:
             free_label(manager.home, group, alias)
         enrollment, adding = validate_options(args, worker)
+        if worker and (prior := manager.record(worker)) is not None and "compute" not in prior:
+            out.update(
+                reason="not_compute_lease",
+                detail="This lease has no compute launch record. Run dot_bridge compute list to see its management command.",
+                next_argv=[*prefix(manager), "list"],
+            )
+            return out, 1
         if worker is None:
             from .compute_checkpoint import paths
 
