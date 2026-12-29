@@ -218,11 +218,18 @@ def test_login_uses_private_file_modes(manager, tmp_path, monkeypatch, capsys):
     import os
     import subprocess
 
+    import sys
+
     if os.name != "posix":
         pytest.skip("Guest login runs on Linux")
     client = tmp_path / "docker"
     credential = tmp_path / "credential"
-    client.write_text('#!/bin/sh\ncat > "$CREDENTIAL"\n')
+    client.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['CREDENTIAL']).write_bytes(sys.stdin.buffer.read().removesuffix(b'\\n'))\n"
+    )
     client.chmod(0o700)
     monkeypatch.setattr("getpass.getpass", lambda *args: "sample-value")
     access, run = call(manager, monkeypatch, capsys, "configure", "registry", "--username", "build")
@@ -304,3 +311,33 @@ def test_failed_config_write_can_be_retried(tmp_path, monkeypatch):
         assert json.loads((parent / "dot-bridge-docker/daemon.json").read_text())["storage-driver"] == "overlay2"
     finally:
         os.umask(mask)
+
+
+def test_login_can_supply_stdin_without_a_printf_utility(manager, tmp_path, monkeypatch, capsys):
+    import os
+    import shutil
+    import subprocess
+
+    shell = shutil.which("bash")
+    if os.name != "posix" or not shell:
+        pytest.skip("Needs a guest shell with configurable builtins")
+    client = tmp_path / "docker"
+    client.write_text('#!/bin/sh\nIFS= read -r line || :\ntest "$line" = sample-value\n')
+    client.chmod(0o700)
+    monkeypatch.setattr("getpass.getpass", lambda *args: "sample-value")
+    access, run = call(manager, monkeypatch, capsys, "configure", "registry", "--username", "build")
+
+    def execute(env_id, argv, *, environment, timeout_ms):
+        _, _, script, *args = argv
+        # Some guest shells implement printf with a separate executable.
+        # Provide only the registry client; no utility should need the password as an operand.
+        result = subprocess.run(
+            [shell, "-c", "enable -n printf\n" + script, *args],
+            env={"PATH": str(tmp_path), **environment},
+            capture_output=True,
+            timeout=5,
+        )
+        return {"exit_code": result.returncode}
+
+    access.service.execute.side_effect = execute
+    assert run() == 0

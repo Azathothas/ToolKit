@@ -90,7 +90,10 @@ def login(access, args):
 umask 077
 unset token
 token=$REGISTRY_PASSWORD; unset REGISTRY_PASSWORD
-printf '%s' "$token" | docker login --username "$1" --password-stdin "$2" >/dev/null 2>&1"""
+docker login --username "$1" --password-stdin "$2" >/dev/null 2>&1 <<END_PASSWORD
+$token
+END_PASSWORD
+"""
 
     def authenticate():
         try:
