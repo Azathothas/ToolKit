@@ -2889,6 +2889,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    Each lease contributes one rate to the same-target median, using the measured group or peers sampled in the past day.
    Two looks at or below one-third of the median across at least three leases in the same measurement or time window mark the download slow. A daily median alone is informational.
    A look with failures on more than 40 percent of participating leases is excluded for that endpoint.
+   HEAD observations in the first thirty seconds after admission or a recorded restart count toward the daily totals and are excluded from fitness decisions.
    Repeated corroborated failures can flag a lease, including a failure rate of at least three percent over ten minutes.
    The day rule also detects corroborated faults across six four-minute periods affecting at least one percent of requests.
    CPU comparisons use the median of idle measurements for the same processor and expire at the next comparable measurement or boot.

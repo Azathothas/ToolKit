@@ -51,3 +51,20 @@ def test_exactly_three_percent_across_ten_minutes_with_peer_controls():
     peers = [{**row, "targets": {"a": ["200", 20], "b": ["200", 20]}} for row in rows]
     fault, _ = fitness.compare_history({"machine": {"boot": "b"}}, rows, [peers, peers], 720)
     assert fault["asked"] == 100 and fault["failed"] == 3
+
+
+def test_ignore_startup_probes_for_attribution_but_retain_the_counts():
+    from dot_bridge import compute_fitness as fitness
+
+    for start_fields in ({"admitted_at": 100}, {"admitted_at": 1, "restarted": {"at": 100}}):
+        member = {"machine": {"boot": "b"}, **start_fields}
+        peers = []
+        for start in (100, 160):
+            rows = []
+            for t in (start, start + 7, start + 14):
+                rows.append({"at": t, "targets": {"a": ["503", 5000]}})
+                peers.append({"at": t, "boot": "p", "targets": {"a": ["200", 50]}})
+            network.remember(member, rows, "b", start + 14)
+            fault, _ = fitness.compare_history(member, fitness.recent(member, start + 14), [peers, peers], start + 14)
+            assert bool(fault) == (start == 160)
+        assert fault["since"] == 160 and network.day_report(member, 180)["failed"] == 6

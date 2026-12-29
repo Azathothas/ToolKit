@@ -26,10 +26,16 @@ def boot_of(member, now):
     return machine.get("boot") or speed.get("boot")
 
 
+def settled_after(member):
+    # A newly admitted or restarted lease can still be bringing up its proxy.
+    start = max(member.get("admitted_at") or 0, (member.get("restarted") or {}).get("at") or 0)
+    return start + TOGETHER if start else 0
+
+
 def recent(member, now):
     boot = boot_of(member, now)
     rows = member.get("network_history") or []
-    start = bisect_left(rows, now - WINDOW, key=lambda row: row["at"])
+    start = bisect_left(rows, max(now - WINDOW, settled_after(member)), key=lambda row: row["at"])
     return [row for row in rows[start:] if now - WINDOW < row["at"] <= now and row["boot"] == boot]
 
 
@@ -112,7 +118,10 @@ def compare_history(member, rows, peers, now):
     older = [
         hit
         for hit in previous.get("hits", [])
-        if previous.get("boot") == boot and hit.get("peer") and now - 86400 < hit["at"] <= now - WINDOW
+        if previous.get("boot") == boot
+        and hit.get("peer")
+        and now - 86400 < hit["at"] <= now - WINDOW
+        and hit["at"] >= settled_after(member)
     ]
     hits = corroborated(rows, peers)
     history = (older + hits)[-256:]
@@ -133,7 +142,7 @@ def verdict(member, now):
         causes["slow"] = {k: compared[k] for k in ("seconds", "ratio", "at")}
         causes["slow"]["since"] = min(compared.get("since", compared["at"]), compared["at"])
     fault = member.get("network_fault")
-    if fault and fault["boot"] == boot and fault["since"] <= now < fault["until"]:
+    if fault and fault["boot"] == boot and settled_after(member) <= fault["since"] <= now < fault["until"]:
         causes["network"] = fault
     downloads = member.get("download_history") or []
     if (
@@ -198,7 +207,13 @@ def assess(manager, records, *, measured=None, now=None):
         rows = samples[key]
         fault, evidence = compare_history(member, rows, [s for k, s in samples.items() if k != key], now)
         previous = member.get("network_fault")
-        if fault and previous and previous["boot"] == fault["boot"] and previous["until"] >= fault["since"]:
+        if (
+            fault
+            and previous
+            and previous["boot"] == fault["boot"]
+            and previous["until"] >= fault["since"]
+            and previous["since"] >= settled_after(member)
+        ):
             fault["since"] = min(fault["since"], previous["since"])
         speed = member.get("speed") or {}
         ratio = ratios.get(key)
