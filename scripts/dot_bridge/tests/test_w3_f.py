@@ -765,3 +765,41 @@ def test_a_delayed_request_cannot_move_the_latest_arrival_backwards(config):
             starts_anew=lambda attempt: True,
             compatible=lambda member, candidate: member != owner,
         )
+
+
+@pytest.mark.parametrize("kind", ["named pool", "serve --pool-profiles"])
+def test_a_pool_starts_while_one_member_is_signed_out(base, monkeypatch, kind):
+    from dot_bridge.profiles import foreground_pool
+
+    def load():
+        return configure(base) if kind == "named pool" else foreground_pool(base, ["one", "two"], "bearer")
+
+    out, read = {"one"}, auth.load_auth_file
+
+    def signed(home):
+        if home.name in out:
+            raise AuthError("signed out")
+        return read(home)
+
+    monkeypatch.setattr(auth, "load_auth_file", signed)
+    with pytest.raises(ProfileIsolationError):
+        load()  # No start has seen the account of this member, so nothing says what belongs to it.
+    out.clear()
+    first = load()
+    DotPool(first)
+    out.add("one")
+    assert load() == first
+    out.add("two")
+    with pytest.raises(ProfileIsolationError):
+        load()  # Nobody can serve.
+
+
+def test_a_member_known_by_its_workspace_does_not_become_one_known_by_its_user(base, monkeypatch):
+    DotPool(configure(base))
+
+    def out(*_, **__):
+        raise AuthError("signed out")
+
+    monkeypatch.setattr(auth.AuthManager, "read", out)
+    with pytest.raises(ProfileIsolationError):
+        configure(base, member_key="user")

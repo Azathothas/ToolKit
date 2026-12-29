@@ -382,3 +382,30 @@ def test_request_waits_for_timed_reopening_beside_indefinite_closure(h, clock, m
         clock.return_value = now + 120
         assert completed(reply.result(5))["output_text"] == "DONE"
     assert served == [("b", "turn", False)]
+
+
+def test_status_and_doctor_name_a_signed_out_member(tmp_path, monkeypatch, capsys):
+    from conftest import write_auth_json
+
+    from dot_bridge import cli, gateway
+    from dot_bridge.pool import DotPool
+    from dot_bridge.profiles import MANAGED_PRINCIPAL, resolve_profile
+
+    for name in ("home", "a", "b"):
+        write_auth_json(tmp_path / name, account_id="acct-" + name, user_id="user-" + name)
+    home = tmp_path / "home"
+    (home / ".dot_bridge").mkdir()
+    entry = dict(id="team", members=["a", "b"], principals=[MANAGED_PRINCIPAL], share_history=True)
+    (home / ".dot_bridge" / "dot-pools.json").write_text(json.dumps([entry]))
+    known = tmp_path / "profiles.json"
+    known.write_text(json.dumps({"profiles": {n: {"codexHomeDir": str(tmp_path / n)} for n in ("a", "b")}}))
+    monkeypatch.setenv("CG_PROFILES_CONFIG", str(known))
+    DotPool(load_dot_pool(resolve_profile(codex_home=home), "team"))
+    assert {m["state"] for m in gateway._pool_status(home, "team")["members"]} == {"unknown"}
+    (tmp_path / "b" / "auth.json").unlink()
+    first, second = gateway._pool_status(home, "team")["members"]
+    assert (first["state"], second["state"]) == ("unknown", "signed_out")
+    assert "next_step" not in first and str(tmp_path / "b") in second["next_step"]
+    cli.main(["--codex-home", str(home), "doctor", "--local-only", "--json"])
+    [advice] = [a for a in json.loads(capsys.readouterr().out)["advisories"] if a.startswith("Pool member")]
+    assert advice.startswith("Pool member b is signed out. The other members serve. Run `")

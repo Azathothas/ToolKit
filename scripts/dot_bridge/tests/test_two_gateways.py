@@ -543,3 +543,32 @@ def test_a_request_that_does_not_wait_overtakes_nobody(two):
     [holder] = gateways.visits("b")
     gateways.shares.leave(("account", "b"), holder)
     assert asks.work(30) == "finished after 0"
+
+
+def test_a_start_with_a_signed_out_member(two):
+    """The healthy member serves, and the open call of the other one waits for its sign-in."""
+    gateways = two(deadline=900)
+    one = paused(gateways)
+    login = gateways.root / "a" / "auth.json"
+    saved = login.read_bytes()
+    login.unlink()
+    gateways.stop()
+    gateways.start()
+
+    def health():
+        return httpx.get(gateways.base + "/healthz", timeout=30).json()
+
+    assert health()["signed_out_members"] == [1]
+    listed = httpx.get(gateways.base + "/v1/models", headers={"Authorization": f"Bearer {TOKEN}"}, timeout=30)
+    assert listed.status_code == 200 and listed.json()["data"]
+    assert client(gateways, 2).say().work(60) == "finished after 1"
+    assert len(gateways.turns("b")) == 1
+    assert one.post() is None
+    assert one.failures[-1] == (503, "pool_unavailable", "60") and "member 1" in one.message
+    assert len(gateways.turns("a")) == len(gateways.turns("b")) == 1 and not gateways.remote.asb.interrupts
+    login.write_bytes(saved)
+    assert one.work(60) == "finished after 1" and one.ran == ["task-1-1 step 0"]
+    assert "signed_out_members" not in health()
+    result = "result of task-1-1 step 0"
+    assert sum(result in text for _, text in gateways.service.taken) == 1
+    assert not any(result in row["text"] for row in gateways.remote.asb.added)

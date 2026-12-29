@@ -573,3 +573,15 @@ def test_sign_in_step_for_the_second_member_preserves_its_result(pooled, saved_w
     auth.read.side_effect = None
     assert client.post()["output_text"] == "finished after 1"
     assert len([result for _, result in gateway.service.taken if "task-1-1" in result]) == 1
+
+
+def test_an_old_idle_conversation_leaves_an_account_without_a_sign_in(pooled):
+    gateway = pooled(a=LARGE, b=LARGE)
+    client = begun(gateway)
+    with closing(sqlite3.connect(gateway.pool_config.root / "affinity.sqlite3")) as db, db:
+        assert db.execute("DELETE FROM windows").rowcount == 1
+    member = gateway.members[0]
+    gateway.dispatcher._get_clients(member.profile).backend.auth.read.side_effect = AuthError("signed out")
+    (member.profile.codex_home / "auth.json").unlink()
+    assert client.say().work(30) == "finished after 1"
+    assert [name for name, _ in workers(gateway)] == ["a", "b"]
