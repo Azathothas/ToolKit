@@ -603,6 +603,8 @@ def test_many_tips_are_checked_with_few_processes(tmp_path, monkeypatch):
             for x in ("http://localhost:3000/a", "ssh://git@127.0.0.1/a", "me@[::1]:a", "http://a.localhost/x")
         ),
         *((x, False) for x in ("https://me@LOCALHOST/a", "", "./a:b")),
+        *((x, False) for x in ("ssh://buildhost/a", "buildhost:a", "http://2130706433/a", "http://0x7f000001/a")),
+        *((x, True) for x in ("https://192.0.2.7/a", "me@192.0.2.7:a")),
     ],
 )
 def test_a_remote_lies_outside_of_the_machine(address, outside):

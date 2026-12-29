@@ -128,17 +128,71 @@ def kept_setting(key, value):
     return name, bare
 
 
+@functools.lru_cache(None)
+def own_addresses():
+    """All addresses of this machine, as the system lists them."""
+    found = {"0.0.0.0", "::", "::1"}
+    try:
+        table = Path("/proc/net/fib_trie").read_text()
+        found.update(re.findall(r"\|-- ([\d.]+)\n\s+/32 host LOCAL", table))
+        for line in Path("/proc/net/if_inet6").read_text().splitlines():
+            found.add(socket.inet_ntop(socket.AF_INET6, bytes.fromhex(line.split()[0])))
+    except (OSError, ValueError):
+        pass
+    return found
+
+
+def named_here(host):
+    """If the hosts file gives this name to an address of this machine."""
+    try:
+        rows = [line.partition("#")[0].lower().split() for line in Path("/etc/hosts").read_text().splitlines()]
+    except OSError:
+        return False
+    return any(host in row[1:] and (row[0] in own_addresses() or row[0].startswith("127.")) for row in rows if row)
+
+
+@functools.lru_cache(None)
+def ssh_name(host):
+    """The name behind an alias of ssh, None if only a program or the network could tell."""
+    settings = Path.home() / ".ssh/config"
+    try:
+        if re.search(r"(?im)^\s*match\b.*\bexec\b", settings.read_text(errors="replace")):
+            return None
+        argv = ["ssh", "-G", "-F", str(settings), "-o", "CanonicalizeHostname=no", "--", host]
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+        return re.search(r"(?m)^hostname (\S+)", done.stdout)[1]
+    except FileNotFoundError:
+        return host  # No aliases, or no ssh.
+    except (OSError, TypeError, subprocess.TimeoutExpired):
+        return None
+
+
 def outside_address(url):
-    """If the address of a remote leads out of this machine. A folder, file:// and localhost do not."""
+    """If the address of a remote leads out of this machine. No network is asked: what cannot be told counts as here."""
     if "::" in url.partition("[")[0]:
         return False  # A helper program: nobody knows where it leads.
     found = re.match(r"([a-z][a-z0-9+.-]*)://(?:[^/]*@)?(\[[^]]*\]|[^/:]*)", url, re.I)
     host = found[2] if found else (re.match(r"(?:[^/:]*@)?(\[[^]]*\]|[^/:]+):", url) or ("", ""))[1]
-    host = host.strip("[]").lower().rstrip(".")
-    if not host or found and found[1].lower() == "file":
+    host = host.strip("[]").rstrip(".")
+    if not host or host.startswith("-") or found and found[1].lower() == "file":
         return False
-    own = {socket.gethostname().lower(), "localhost", "::1", "0.0.0.0", "::"}
-    return host not in own and not host.endswith(".localhost") and not re.fullmatch(r"127(\.\d+){1,3}", host)
+    if not found or "ssh" in found[1].lower():
+        host = ssh_name(host)
+    if not host:
+        return False
+    host = host.lower().strip("[]").rstrip(".")
+    if ":" in host:  # IPv6
+        try:
+            host = socket.inet_ntop(socket.AF_INET6, socket.inet_pton(socket.AF_INET6, host.partition("%")[0]))
+        except (OSError, ValueError):
+            return False
+        return host not in own_addresses()
+    if re.fullmatch(r"[\d.]+|0x[\da-f.x]+", host):
+        whole = re.fullmatch(r"\d+(\.\d+){3}", host)  # 127.1 and 2130706433 are addresses too.
+        return bool(whole) and not host.startswith("127.") and host not in own_addresses()
+    # A name of one word can be anybody, also this machine.
+    here = host.split(".")[0] == socket.gethostname().lower().split(".")[0] or host.endswith(".localhost")
+    return "." in host and not here and not named_here(host)
 
 
 def safe_setting(key, value):

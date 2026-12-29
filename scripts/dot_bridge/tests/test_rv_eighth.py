@@ -149,11 +149,7 @@ def own_addresses():
 
 @pytest.mark.parametrize(
     "kind",
-    marked(
-        ("path", "file", "localhost", "::1", "127.1", "host name", "own address", "ssh alias", "helper", "git daemon"),
-        ("own address", "ssh alias"),
-        "Z3",
-    ),
+    ["path", "file", "localhost", "::1", "127.1", "host name", "own address", "ssh alias", "helper", "git daemon"],
 )
 def test_a_remote_on_this_machine_is_none(machine, end, tmp_path, kind):
     origin = repository(machine.work / "origin")
