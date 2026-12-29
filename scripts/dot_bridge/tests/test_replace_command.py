@@ -113,3 +113,36 @@ def test_source_gone_while_waiting_does_not_block_other_swaps(tmp_path):
     report, code = r.command(manager, "old")
     assert code == 1 and report["machines"][0]["reason"] == "source_gone"
     assert plan.open("--unfit", lambda: [])["sources"] == []
+
+
+def test_named_snapshot_uses_one_registry_generation():
+    from dot_bridge import compute_replace as r
+
+    first, second = ("env-" + c * 32 for c in "ab")
+
+    def rows(a, b):
+        return {
+            handle: {"state": "running", "compute": dict(schema=2, alias=name, generation=handle, ttl_seconds=30)}
+            for handle, name in [(first, a), (second, b)]
+        }
+
+    versions = iter([rows("work", "next"), rows("next", "work")])
+    found = r.snapshot(SimpleNamespace(records=lambda: next(versions)), "work")
+    assert [s["handle"] for s in found] == [first]
+
+
+def test_alias_moved_before_reserve_cannot_spend_slots(monkeypatch):
+    from dot_bridge import compute_replace as r
+    from dot_bridge.errors import BridgeError
+
+    old = "env-" + "a" * 32
+    manager = SimpleNamespace(
+        record=lambda w: {
+            "state": "running",
+            "compute": dict(generation=old, workspace_id="disk", admitted_at=1, alias="another"),
+        }
+    )
+    monkeypatch.setattr(r, "local", lambda *a: None)
+    monkeypatch.setattr(r.end.compute_writers, "activity", lambda *a: pytest.fail("started the old operation"))
+    with pytest.raises(BridgeError, match="name"):
+        r.reserve(manager, dict(handle=old, generation=old, disk="disk", alias="work"))

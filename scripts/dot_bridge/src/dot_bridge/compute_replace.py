@@ -33,7 +33,7 @@ def snapshot(manager, target, visible=None):
     named = None
     if target != "--unfit":
         if visible is None:
-            named = compute_session.resolve_handle(manager, target)
+            named = compute_session.resolve_handle(manager, target, records=rows)
         else:
             name = target.removesuffix(compute_session.SUFFIX)
             named = name if name in rows else compute_session.guest_aliases(rows).get(name)
@@ -75,6 +75,10 @@ def reserve(manager, item):
         return
     local(manager, item["handle"], row)
     member = end.identity(row, item["generation"], item["disk"])
+    if compute_session.alias_of(member) != item.get("alias"):
+        raise BridgeError(
+            "The source name changed after selection. Inspect both names with dot_bridge compute list.", code="conflict"
+        )
     if not was_admitted(row) or member.get("fleet"):
         raise BridgeError(
             "The source was not admitted or belongs to an unfinished fleet. Inspect it with dot_bridge compute status.",

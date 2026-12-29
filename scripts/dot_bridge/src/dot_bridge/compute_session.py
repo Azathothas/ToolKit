@@ -866,10 +866,10 @@ def missing_lease(name, *, for_login=False):
     return BridgeError(text, code=NO_ACTIVE_RECORD)
 
 
-def resolve_handle(manager, host):
+def resolve_handle(manager, host, *, records=None):
     value = host.removesuffix(SUFFIX) if isinstance(host, str) else ""
     if GUEST_NAME.fullmatch(value) or valid_alias(value):
-        worker = guest_aliases(manager.records()).get(value)
+        worker = guest_aliases(manager.records() if records is None else records).get(value)
         if not worker:
             raise missing_lease(value, for_login=True)
         return worker
