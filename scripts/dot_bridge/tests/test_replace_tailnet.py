@@ -81,3 +81,12 @@ def test_another_tag_cannot_hide_a_competing_name():
     node = dict(device="ours", tag=TAG, suffix="example.ts.net")
     with pytest.raises(BridgeError):
         cut.confirm(SimpleNamespace(require_api=lambda: api, pc=pc), node, "shared")
+
+
+def test_preflight_records_a_public_name_set_by_the_admin():
+    api, pc = FakeApi(), FakePc()
+    api.devices["ours"] = dict(nodeId="ours", hostname="guest", name="chosen.example.ts.net", tags=[TAG])
+    pc.peers["ours"] = dict(ID="ours", HostName="guest", DNSName="chosen.example.ts.net.", Tags=[TAG], Online=True)
+    svc = SimpleNamespace(config=SimpleNamespace(tag=TAG), require_api=lambda: api, pc=pc)
+    node = cut.describe(svc, enrolled("guest", "ours"))
+    assert node["name"] == "guest" and node["dns_label"] == "chosen"

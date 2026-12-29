@@ -36,6 +36,10 @@ class Rig:
         name = "guest-" + handle[-8:]
         device = "n" + handle[4:]
         self.store_device(device, name)
+        if handle == self.old:
+            devices = self.inventory()
+            devices[device]["name"] = "published.example.ts.net"
+            self.devices.write_text(json.dumps(devices))
         return dict(
             uml_identity=dict(name=name, machine_id=handle[4:]),
             guest_options=dict(persistent=True),
@@ -145,4 +149,4 @@ class Rig:
             spec = self.machine(w).list
             assert "work " + newkey in spec["known_hosts"] and oldkey not in spec["known_hosts"]
         assert self.machine(self.old).list is None
-        assert self.inventory()["n" + candidate[4:]]["hostname"] == "guest-" + self.old[-8:]
+        assert self.inventory()["n" + candidate[4:]]["hostname"] == "published"

@@ -55,11 +55,15 @@ def propagating():
     )
 
 
-def confirm(service, node, name):
+def public_name(node):
+    return node.get("dns_label", node["name"])
+
+
+def confirm(service, node, name, *, hostname=None):
     device, devices = observed(service, node)
     fqdn = name + "." + node["suffix"]
     owners = [tw._device_id(d) for d in devices if str(d.get("name")).rstrip(".") == fqdn]
-    if owners != [node["device"]] or device.get("hostname") != name:
+    if owners != [node["device"]] or device.get("hostname") != (hostname or name):
         propagating()
     try:
         peers = service.pc.status()
@@ -99,10 +103,10 @@ def describe(service, member):
         pending("Restore the enrollment credential and tag used by the source.")
     device, _ = observed(service, node)
     label, _, suffix = str(device.get("name")).rstrip(".").partition(".")
-    if not suffix or label != node["name"]:
-        pending("The published DNS name differs from the guest hostname. Check the device name in the tailnet.")
-    node["suffix"] = suffix
-    confirm(service, node, label)
+    if not suffix or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label):
+        pending("The tailnet did not return a usable DNS name for the guest.")
+    node.update(suffix=suffix, dns_label=label)
+    confirm(service, node, label, hostname=node["name"])
     return node
 
 
@@ -149,10 +153,11 @@ def prepare(manager, item):
         new["tag"] != old["tag"]
         or new["suffix"] != old["suffix"]
         or new["device"] == old["device"]
-        or new["name"] in (old["name"], old["parked"])
+        or public_name(new) in (public_name(old), old["parked"])
+        or new["name"] == old["parked"]
     ):
         pending("The candidate needs an independent enrollment in the same tailnet with the source access tag.")
-    confirm(guest.workers(manager, source), old, old["name"])
+    confirm(guest.workers(manager, source), old, public_name(old), hostname=old["name"])
     item["candidate_node"] = new
 
 
@@ -186,7 +191,7 @@ def move(manager, item, *, park):
     identity(row, handle, item["disk"] if park else item["candidates"][item["winner"]]["disk"], source=False)
     if member.get("replacement_retire" if park else "replacement_receipt") != item["id"]:
         pending("The alias transfer receipt changed.")
-    node, target = (old, old["parked"]) if park else (new, old["name"])
+    node, target = (old, old["parked"]) if park else (new, public_name(old))
     if binding(member)["device"] != node["device"]:
         pending("The selected guest device changed.")
     service = guest.workers(manager, member)
@@ -202,7 +207,15 @@ def move(manager, item, *, park):
         )
         if reply.get("exit_code") != 0:
             pending("The verified guest could not set its tailnet hostname.")
-    await_name(service, node, target)
+    try:
+        await_name(service, node, target)
+    except BridgeError as exc:
+        if exc.code == "replacement_name_propagating":
+            raise BridgeError(
+                f"The tailnet has not confirmed {target} on the recorded device. Check that its DNS name follows its hostname, then resume the replacement.",
+                code=exc.code,
+            ) from exc
+        raise
 
     def remember(member):
         if binding(member)["device"] != node["device"]:
@@ -216,6 +229,6 @@ def verify(manager, item):
     if old := item.get("tailnet"):
         member = (manager.record(candidate(item)) or {}).get("compute", {})
         new = item["candidate_node"]
-        if binding(member)["device"] != new["device"] or binding(member)["name"] != old["name"]:
+        if binding(member)["device"] != new["device"] or binding(member)["name"] != public_name(old):
             pending("The candidate lost its tailnet name receipt.")
-        confirm(guest.workers(manager, member), new, old["name"])
+        confirm(guest.workers(manager, member), new, public_name(old))

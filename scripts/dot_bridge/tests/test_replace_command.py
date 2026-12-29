@@ -158,6 +158,7 @@ def test_preview_neither_opens_a_journal_nor_orders_an_enrollment(tmp_path, monk
     monkeypatch.setattr(replace, "snapshot", lambda *a: [item])
     member = dict(group={"name": "team"}, guest_node={"hostname": "public"}, shares={"receiver": {"until": 10**12}})
     monkeypatch.setattr(replace.tailnet.guest, "workers", lambda *a: SimpleNamespace(require_api=lambda: None))
+    monkeypatch.setattr(replace.tailnet, "describe", lambda *a: dict(name="guest", dns_label="public"))
     manager = SimpleNamespace(path=tmp_path / "leases.json", record=lambda h: {"compute": member})
     report, code = replace.command(manager, "dev", dry_run=True)
     shown = replace.display(report)

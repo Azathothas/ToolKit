@@ -212,13 +212,16 @@ def preview(manager, target, visible):
         seconds = {"ssh": 0}
         if node := member.get("guest_node"):
             host = node.get("hostname") or (member.get("uml_identity") or {}).get("name", "guest name")
+            try:
+                service = tailnet.guest.workers(manager, member)
+                host = tailnet.public_name(tailnet.describe(service, member))
+            except (BridgeError, OSError, ValueError):
+                blocked.append(
+                    "The published tailnet name is unconfirmed. Check the enrollment credential and source device."
+                )
             moves.append(f"tailnet name {host} and its access tag")
             notices.append("the tailnet receives the old and new device renames")
             seconds["tailnet"] = None
-            try:
-                tailnet.guest.workers(manager, member).require_api()
-            except (BridgeError, OSError, ValueError):
-                blocked.append("Restore the enrollment credential before replacing this guest.")
         if group := member.get("group"):
             notices.append(
                 f"members of {group['name']} receive the new SSH keys and relay pair through their profile timers"
