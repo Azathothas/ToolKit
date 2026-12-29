@@ -235,16 +235,22 @@ def together(a, b):
 def baseline(sample, peers, batch):
     from statistics import median
 
+    if sample.get("busy"):
+        return None
     size = sample.get("sample_bytes", SIZE)
     simultaneous = [sample]
     if batch:
-        simultaneous.extend(s for s in batch if s["target"] == sample["target"] and together(s, sample))
+        simultaneous.extend(
+            s for s in batch if not s.get("busy") and s["target"] == sample["target"] and together(s, sample)
+        )
     daily = []
     for history in peers:
         eligible = [
             s
             for s in history
-            if s["target"] == sample["target"] and sample["at"] - 86400 < s["at"] <= sample["at"] + 30
+            if not s.get("busy")
+            and s["target"] == sample["target"]
+            and sample["at"] - 86400 < s["at"] <= sample["at"] + 30
         ]
         if not eligible:
             continue
@@ -316,6 +322,8 @@ def fault(rows, now):
     slow = []
     for row in reversed(rows):
         if (row["boot"], row["target"]) != (latest["boot"], latest["target"]) or not now - 86400 < row["at"] <= now:
+            continue
+        if row.get("busy"):
             continue
         comparison = row.get("comparison") or {}
         middle = comparison.get("median_mb_s")

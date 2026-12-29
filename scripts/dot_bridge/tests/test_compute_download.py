@@ -342,3 +342,31 @@ def test_late_download_reply_is_historical_even_in_the_same_call():
     }
     [result] = download.compare("subject", {n: [s] for n, s in samples.items()}, samples)
     assert result["comparison"]["scope"] == "day"
+
+
+def test_explicit_busy_looks_preserve_rates_without_declaring_the_lease_slow(cloud, monkeypatch):  # noqa: F811
+    names = ("busy", "peer-a", "peer-b")
+    for name in names:
+        cloud.lease(name)
+    age = 20
+
+    def execute(manager, row, argv, limit):
+        busy = row["compute"]["alias"] == "busy"
+        data = dict(
+            boot="b",
+            cpus=1,
+            load=2 if busy else 0,
+            rounds=[1, 1],
+            download=[age, dict(code="200", bytes=1000000, seconds=1 if busy else 0.2, state="complete")],
+            probes=[[age, [["503", 5000] if busy else ["200", 50]] * 2]],
+        )
+        return {"exit_code": 0, "stdout": json.dumps(data)}
+
+    monkeypatch.setattr(look, "on_machine", execute)
+    args = cli._build_parser().parse_args(["compute", "measure", *names, "--json"])
+    look.measure_command(cloud.manager, args)
+    age = 1
+    report, code = look.measure_command(cloud.manager, args)
+    subject = report["machines"][0]
+    assert code == 0 and subject["download"]["mb_s"] == 1 and subject["network"]["failed"] == 2
+    assert subject["unfit"] is None

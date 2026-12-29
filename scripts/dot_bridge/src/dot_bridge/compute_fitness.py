@@ -36,7 +36,9 @@ def recent(member, now):
     boot = boot_of(member, now)
     rows = member.get("network_history") or []
     start = bisect_left(rows, max(now - WINDOW, settled_after(member)), key=lambda row: row["at"])
-    return [row for row in rows[start:] if now - WINDOW < row["at"] <= now and row["boot"] == boot]
+    return [
+        row for row in rows[start:] if now - WINDOW < row["at"] <= now and row["boot"] == boot and not row.get("busy")
+    ]
 
 
 def bad(answer):

@@ -265,6 +265,11 @@ def measure(manager, lease, urls=None, download_url=None):
         speed = read_speed(reply["stdout"], urls, download_url, started=started)
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         raise BridgeError("The speed measurement gave no usable answer.", code="env_bad_response") from exc
+    if busy(speed):
+        for probe in speed["network"]["rounds"]:
+            probe["busy"] = True
+        if speed["download"]:
+            speed["download"]["busy"] = True
     if speed["cpu"] is None and "guest_options" in row["compute"]:
         speed["cpu"] = container_cpu(manager, row)
 

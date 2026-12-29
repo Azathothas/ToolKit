@@ -228,6 +228,8 @@ def shared_endpoints(speeds, urls=None):
     looks = {}
     for name, speed in speeds.items():
         for index, row in enumerate(((speed or {}).get("network") or {}).get("rounds", [])):
+            if row.get("busy"):
+                continue
             for target, (code, ms) in row["targets"].items():
                 looks.setdefault((target, index), []).append((row["at"], name, failed(code), ms >= SLOW_MS))
 
