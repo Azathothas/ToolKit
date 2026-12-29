@@ -39,6 +39,9 @@
 
 - `dot_bridge usage --by client --since 24h` adds hourly request, refusal and measured token counts from the gateway access log.
 - Streaming machine requests wait in order for their client's conversation share, and `X-Dot-Bridge-Limit-Wait: 0` requests an immediate answer.
+- After a limit on all pool accounts, waiting conversations spread over the accounts by window end and expected use.
+- Such a conversation can move to another account after a finished turn, if that saves more than sending its history again.
+- `dot_bridge gateway status` shows the latest of these placements with its reason as `last_placement`.
 - A gateway started with `serve --pool-profiles` can restart gracefully while its open requests finish.
 - Messages requests accept family names such as `claude-sonnet` or `claude-haiku` without setup, and the answer names the model that worked.
 - Set `{"builtin": false}` in `model-aliases.json` to turn these family names off.
