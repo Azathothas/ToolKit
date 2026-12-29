@@ -298,6 +298,13 @@ def finish_target(manager, item):
     if manager.record(item["handle"]) is not None:
         refuse("cleanup_pending", "The source still has a lease record. Resume the replacement to confirm retirement.")
 
+    receipt = manager.released_status(item["handle"])
+    if not receipt or receipt.get("replacement_retire") != item["id"] or receipt.get("status") != "released":
+        refuse(
+            "cleanup_pending",
+            "The source record is gone but this replacement has no confirmed release receipt. Inspect both lease handles with dot_bridge compute list.",
+        )
+
     def release(member):
         if member.get("replacement_receipt") != item["id"] or member.get("schema") not in (
             compute_draft.SCHEMA,

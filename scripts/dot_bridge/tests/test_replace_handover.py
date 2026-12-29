@@ -157,3 +157,17 @@ def test_revoked_and_cleared_share_does_not_block_a_replacement():
     from dot_bridge.compute_replace_end import eligible
 
     eligible({"shares": {"old": {"ended": 1, "until": 1, "cleared": True}}})
+
+
+def test_missing_source_row_does_not_confirm_a_release(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_fleet_look, compute_replace_end as end
+    from dot_bridge.errors import BridgeError
+
+    item = receipt()
+    writes = []
+    manager = SimpleNamespace(record=lambda _: None, released_status=lambda _: {"replacement_retire": "another"})
+    monkeypatch.setattr(compute_fleet_look, "change", lambda *a: writes.append(a))
+    with pytest.raises(BridgeError, match="release receipt"):
+        end.finish_target(manager, item)
+    assert not writes

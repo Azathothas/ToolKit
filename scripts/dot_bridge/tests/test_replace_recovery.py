@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -46,7 +47,7 @@ def emulate(folder, stop):
             class_name="dot_draft",
             **extra,
         )
-        manager._store(worker, dict(mode="draft", state="running", compute=member))
+        manager._store(worker, dict(mode="draft", state="running", created=time.time(), compute=member))
 
     if not manager.path.exists():
         script = b"echo prepared\n"
@@ -126,7 +127,7 @@ def emulate(folder, stop):
             compute_save.check_before_discard(m, handle, row)
         else:
             assert row["compute"].get("fleet")
-        m._store(handle, None)
+        m._remove_released(Mock(), handle)
         die("discard" if handle == old else "spare-release")
         return {}, 0
 
