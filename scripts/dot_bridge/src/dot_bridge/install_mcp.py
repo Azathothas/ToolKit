@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, suppress
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
@@ -418,7 +418,8 @@ def _backup_file(path: Path) -> Path | None:
             shutil.copyfileobj(source, dest)
         shutil.copystat(path, backup)
     except BaseException:
-        backup.unlink(missing_ok=True)
+        with suppress(OSError):  # The first fault is the one to report.
+            backup.unlink()
         raise
     return backup
 
