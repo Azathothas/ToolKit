@@ -540,3 +540,26 @@ def test_reservation_cooldown_matches_lock_status(tmp_path, monkeypatch, remaini
     monkeypatch.setattr(ContainerLock, "cooldown_left", lambda self: remaining)
     slot = worker_plane.managed_reservation_status(tmp_path, None, None, {})
     assert slot["retry_after_s"] == delay
+
+
+def test_stopping_slot_over_http_offers_only_the_poll(tmp_path, dots, monkeypatch):  # noqa: F811
+    d = server(tmp_path, dots)
+    gate = SimpleNamespace(
+        holder=lambda: dict(state="stopping"), cooldown_left=lambda: 0, _busy=lambda _: SimpleNamespace(retry_after=7)
+    )
+    monkeypatch.setattr(AgentTeam, "_container_lock", lambda self: gate)
+
+    def poll(tool, arguments, http=True):
+        msg = {"id": 7, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+        transport = dict(scope=json.dumps(["principal", "first"]), http_client=("test", "")) if http else {}
+        return d.handle_message(msg, **transport)["result"]["structuredContent"]["managed_slot"]
+
+    try:
+        local = poll("bridge_capabilities", {"slot_only": True}, http=False)
+        assert local["operator_only"] == "dot_bridge env gc"
+        remote = poll(**local["next_call"])
+        assert "dot_bridge" not in str(remote)
+        monkeypatch.setattr(gate, "holder", lambda: None)
+        assert poll(**remote["next_call"])["free"]
+    finally:
+        d.close()

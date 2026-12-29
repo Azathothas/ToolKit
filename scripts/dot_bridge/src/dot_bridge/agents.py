@@ -3603,6 +3603,7 @@ class AgentTeam:
                     held = left
         except BridgeError:
             held = None
+        cleanup = "ask the gateway operator to check cleanup." if self.http else "run dot_bridge env gc."
         if not held or not held.get("worker"):
             if busy.get("state") not in ("held", "stopping"):
                 return None
@@ -3611,7 +3612,7 @@ class AgentTeam:
                 holder=what,
                 state=busy["state"],
                 **({"age_s": busy["held_s"]} if busy.get("held_s") is not None else {}),
-                free_with="Close it in its own session. If its process is gone, run dot_bridge env gc.",
+                free_with=f"Close it in its own session. If its process is gone, {cleanup}",
             )
         name = held["worker"]
         # The record also has the start of the session name, which no view shows.
@@ -3626,9 +3627,9 @@ class AgentTeam:
                 # The gateway serves several principals. None of them sees the worker names of another.
                 out = dict(holder="another session", age_s=out["age_s"], state=out["state"])
         if held["state"] == "stopping":
-            return dict(out, free_with="Run dot_bridge env gc.")
+            return dict(out, free_with=cleanup.capitalize())
         if not row:
-            return dict(out, free_with="Its own session must call worker_close. If that session ended, run env gc.")
+            return dict(out, free_with=f"Its own session must call worker_close. If that session ended, {cleanup}")
         target = dict(name=name, expected_generation_id=row["id"])
         out["state"] = row["status"]
         if row["status"] in ACTIVE and not self._absent(row):
@@ -3982,8 +3983,9 @@ class AgentTeam:
                 detail.update(
                     recovery="Poll bridge_capabilities with slot_only=true after retry_after_s.",
                     next_call=dict(tool="bridge_capabilities", arguments=dict(slot_only=True)),
-                    operator_only="dot_bridge env gc",
                 )
+                if not self.http:
+                    detail["operator_only"] = "dot_bridge env gc"
             retry = lock._busy(held).retry_after
         elif wait > 0:
             return {"free": False, "state": "cooldown", "retry_after_s": math.ceil(wait)}
