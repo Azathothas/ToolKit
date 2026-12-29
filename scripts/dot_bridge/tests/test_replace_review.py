@@ -349,3 +349,18 @@ def test_candidate_vanishing_before_enrollment_returns_refusal():
     )
     with pytest.raises(BridgeError, match="candidate"):
         swap.tailnet.prepare(SimpleNamespace(record=lambda h: {"compute": member} if h == "old" else None), item)
+
+
+def test_nested_mount_cannot_hide_local_workspace_files(tmp_path, monkeypatch):
+    from pathlib import Path
+    from dot_bridge import replace_files as files
+
+    root = tmp_path / "work"
+    (root / "mounted path").mkdir(parents=True)
+    (root / ".dot-bridge-lease").write_text("disk")
+    table = tmp_path / "mountinfo"
+    table.write_text(r"1 2 0:1 / /workspace/mounted\040path rw - tmpfs tmpfs rw" + "\n")
+    paths = {"/workspace": root, "/proc/self/mountinfo": table}
+    monkeypatch.setattr(files, "Path", lambda p: paths.get(p, Path(p)))
+    with pytest.raises(ValueError, match="mount"):
+        files.main("inventory", "a" * 24, "workspace", "disk")

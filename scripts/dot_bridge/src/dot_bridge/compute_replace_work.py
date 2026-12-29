@@ -53,6 +53,11 @@ def remote(manager, item, handle, verb, *args):
     script = Path(replace_files.__file__).read_text(encoding="utf-8")
     argv = ["python3", "-IB", "-c", script, verb, item["id"], kind, mark, *args]
     reply = compute_fleet_look.on_machine(manager, row, argv, 300)
+    if reply.get("exit_code") == 42:
+        raise BridgeError(
+            f"A mount or redirect on {handle} can hide workspace files. Both leases remain. Inspect the mounts before resuming.",
+            code="replacement_unverified",
+        )
     if reply.get("exit_code") != 0:
         raise BridgeError(
             f"The disk could not complete {verb}. Inspect the workspace on {handle} before resuming.",

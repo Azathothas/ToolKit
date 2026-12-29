@@ -242,6 +242,10 @@ def first_missing(root, relative):
     return None
 
 
+class NestedMount(ValueError):
+    pass
+
+
 def main(verb, ident, disk_kind, disk, *args):
     if not re.fullmatch("[a-f0-9]{24}", ident):
         raise ValueError("Invalid replacement identity.")
@@ -249,6 +253,13 @@ def main(verb, ident, disk_kind, disk, *args):
     marker = Path("/etc/machine-id") if disk_kind == "machine_id" else root / ".dot-bridge-lease"
     if marker.is_symlink() or marker.read_text().strip() != disk or not disk:
         raise ValueError("Disk identity changed.")
+    # A bind mount can have the same device number as the files it hides.
+    if verb in ("inventory", "recovered", "pack", "install"):
+        mounts = Path("/proc/self/mountinfo").read_bytes().splitlines()
+        if not mounts or any(len(line.split()) < 6 for line in mounts):
+            raise ValueError("Incomplete mount inventory.")
+        if root.is_symlink() or any(line.split()[4].startswith(b"/workspace/") for line in mounts):
+            raise NestedMount("A workspace mount or redirect can hide local files.")
     if verb == "empty_outputs":
         return empty_outputs(root / "outputs")
     if verb == "repos":
@@ -298,5 +309,7 @@ def main(verb, ident, disk_kind, disk, *args):
 if __name__ == "__main__":
     try:
         print(json.dumps(main(*sys.argv[1:])))
+    except NestedMount:
+        sys.exit(42)
     except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError):
         sys.exit(1)
