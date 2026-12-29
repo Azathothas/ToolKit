@@ -29,10 +29,10 @@ BROUGHT = (
 )
 # The place and the name of what Git makes in a repository without a work folder: made_by_git().
 GIT_FORM = re.compile(
-    r"(([A-Z]+_)*HEAD|AUTO_MERGE|MERGE_(MODE|MSG|AUTOSTASH|RR)|SQUASH_MSG|(COMMIT|TAG)_EDITMSG|BISECT_(LOG|START|NAMES|TERMS|RUN|EXPECTED_REV|ANCESTORS_OK)|config(\.worktree)?|index|sharedindex\.\w+|packed-refs"
+    r"(([A-Z]+_)*HEAD|AUTO_MERGE|MERGE_(MODE|MSG|AUTOSTASH|RR)|SQUASH_MSG|(COMMIT|TAG|NOTES)_EDITMSG|BISECT_(LOG|START|NAMES|TERMS|RUN|EXPECTED_REV|ANCESTORS_OK)|config(\.worktree)?|index|sharedindex\.\w+|packed-refs"
     r"|shallow|gc\.(log|pid)|commondir|gitdir|locked|objects/([0-9a-f]{2}/[0-9a-f]{38,62}|pack/(multi-pack-index(-[0-9a-f]{40,64}\.(bitmap|rev)|\.d/multi-pack-index-(chain|[0-9a-f]{40,64}\.(midx|bitmap|rev)))?|pack-[0-9a-f]{40}([0-9a-f]{24})?\.(pack|idx|rev|bitmap|keep|promisor|mtimes))"
     r"|info/(packs|(http-)?alternates|commit-graph(s/(commit-graph-chain|graph-[0-9a-f]{40}([0-9a-f]{24})?\.graph))?))|refs/.+|logs/(HEAD|refs/.+)|hooks/[^/]+|info/refs"
-    r"|(rebase-merge|rebase-apply|sequencer|rr-cache|reftable|lfs/objects|fsmonitor--daemon)/.+)(\.lock)?"
+    r"|(rebase-merge|rebase-apply|sequencer|reftable|lfs/objects|fsmonitor--daemon)/.+)(\.lock)?"
 )
 # What Git has there for a moment only: locks and files that it is still writing.
 GIT_PASSING = re.compile(
@@ -88,18 +88,49 @@ SETTING = re.compile(
 )
 
 
+TAKEN_OUT = "(taken out)"
+# A login in an address: with a password, or one for a web address, where a token can stand in place of the name.
+LOGIN = re.compile(r"((?:\bhttps?://(?=[^/\s@]+@)|\b[a-z][a-z0-9+.-]*://(?=[^/\s@]*:[^/\s@]*@)))[^/\s@]+@", re.I)
 SECRET_SETTING = re.compile(r"token|secret|passw|private|extraheader|api-?key|cookie|auth$", re.I)
 
 
+# What a text looks like that holds a password, a token or a private key. Only for contents that have no name.
+_WORDS = rb"(?:pass(?:w(?:or)?d|phrase)?|token|secret|credential|bearer|pwd|(?:api|access|private|secret|auth|account)[_.-]?key)"
+LOOKS_SECRET = re.compile(
+    rb"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY|openssh-key-v1|PuTTY-User-Key-File|\A0[\x81\x82]|\A\xfe\xed\xfe\xed"
+    rb"|\b(?:gh[pousr]_|github_pat_|glpat-|xox[a-z]-|sk-|sess-|npm_|hf_|AIza|AKIA|ASIA|eyJ)[\w-]{12,}"
+    rb"|://[^/\s:@\"']*:[^/\s@\"']+@|(?i:authorization\s*[:=]|bearer\s+[\w.~+/=-]{8,})"
+    rb"|^[ \t]*(?:export[ \t]+)?[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS|PASSWORD|PASSWD|PWD|AUTH|CREDENTIALS?|DSN)[ \t]*=[ \t]*[\"']?[^\s\"'$({<]{2}"
+    rb"|\blogin\s+\S+\s+password\s+\S"
+    rb"|(?i:" + _WORDS + rb"[\w.-]*[\"']?[ \t]*(?::=|=>|[:=])[ \t]*[\"'][^\"'\s]{4,}[\"'])"
+    rb"|(?i:^[ \t]*(?:export[ \t]+)?[\w./:-]*" + _WORDS + rb"[\w.-]*[ \t]*[:= ][ \t]*[^\s\"'(){}\[\]$<>;,]{4,}[ \t]*$)",
+    re.M,
+)
+# A file with nothing but one long word in it. In a setting that is a path, so this is asked for files only.
+ONE_WORD = re.compile(rb"\A\s*(?=\S*\d)(?=\S*[A-Za-z])[\w.+/=:~-]{16,512}\s*\Z")
+
+
 def secret_setting(key, value):
-    """If a Git setting can hold a password or a token."""
-    if SECRET_SETTING.search(key) or re.search(r"authorization|bearer |basic ", value, re.I):
+    """If a Git setting can hold a password or a token. The key can hold an address too: url.ADDRESS.insteadOf."""
+    if SECRET_SETTING.search(key) or re.search(r"authorization|bearer |basic |sshpass", value, re.I):
+        return True
+    if any(LOGIN.search(text) for text in (key, value)) or LOOKS_SECRET.search(os.fsencode(value)):
+        return True
+    if re.search(r"(passw|token|secret|api-?key)[\w-]*[ =:]+\S", value, re.I):
         return True
     scheme, found, rest = value.partition("://")
     login = (rest.split("/", 1)[0] if found else value).rpartition("@")[0]
     if found and scheme.lower() in ("http", "https"):
         return bool(login) or "?" in rest  # A token can stand in place of the name.
     return ":" in login
+
+
+def without_secret(key, value):
+    """The same setting to be read, with every login taken out, and the whole value if more than that is secret."""
+    key, bare = (LOGIN.sub(lambda found: found[1] + TAKEN_OUT + "@", text) for text in (key, value))
+    if SECRET_SETTING.search(key) or secret_setting("", bare.replace(TAKEN_OUT + "@", "")):
+        bare = TAKEN_OUT
+    return key, bare
 
 
 def safe_setting(key, value):
@@ -276,6 +307,20 @@ def store_of(folder):
         return False
 
 
+@functools.lru_cache(None)
+def messages(store):
+    """The messages of the last commits, as the user wrote them."""
+    asked = ("log", "-n", "500", "--all", "--reflog", "--format=%B%x00")
+    done = subprocess.run(["git", f"--git-dir={store}", *asked], stdin=subprocess.DEVNULL, capture_output=True)
+    return {message(text) for text in done.stdout.split(b"\0")}
+
+
+def message(text):
+    """Without what Git adds for the reader."""
+    lines = re.split(rb"(?m)^# -+ >8 -+$", text)[0].splitlines()
+    return b"\n".join(line.rstrip() for line in lines if not line.startswith(b"#")).strip()
+
+
 def made_by_git(scan, path, base=None):
     """If Git made this file for a repository without a work folder, or in the folder `base` that it keeps for one: by
     its place, its name, its kind and, where people use such names too, its content. All else that lies there is the
@@ -301,6 +346,10 @@ def made_by_git(scan, path, base=None):
             expected = scan["fresh"][name]
             with path.open("rb") as stream:
                 return stream.read(len(expected) + 1) == expected
+        if name.endswith("_EDITMSG") or name in ("MERGE_MSG", "SQUASH_MSG"):
+            # A commit that a hook refused leaves its message here only.
+            text = message(path.read_bytes())
+            return not text or text in messages(base)
         if name in ("objects/maintenance.lock", "objects/schedule.lock"):
             with path.open("rb") as stream:
                 return bool(re.fullmatch(rb"(pid )?\d*\n?", stream.read(100)))
@@ -321,6 +370,19 @@ def made_by_git(scan, path, base=None):
         return not line or bool(GIT_LINE.match(line))
     except OSError:
         return False
+
+
+def private_file(scan, store):
+    """If the user keeps anything in the folder of Git of a clone that would else be left out."""
+    for folder, names, files in os.walk(store):
+        place = Path(folder)
+        if place.parent.name == "objects" and re.fullmatch("[0-9a-f]{2}", place.name):
+            continue
+        for name in [*files, *(name for name in names if (place / name).is_symlink())]:
+            hook = place == store / "hooks" and not name.endswith(".sample")
+            if hook or not made_by_git(scan, place / name, store):
+                return True
+    return False
 
 
 def job_files():

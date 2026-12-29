@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=7a6c82689b89c5ffa18e1a2cfdd708b6631acccd75dc85ed305b21235da188b1 -->
+<!-- bridge-sha256: PinnedSha256=420c734c83d5d8de11adf67367332bdfae8032a279a08bf1a2ced114102b1a69 -->
 
 # dot-bridge
 
@@ -13,13 +13,15 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.2.0`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. For a Windows user folder with non-ASCII letters, use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
-On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
+On Windows, `install.ps1` prepares the new version alongside the old one. It leaves open programs running. Restart clients to load the new version. Cleanup waits at least 24 hours and can leave files in use. Run the installer again after closing the listed programs to retry cleanup.
 
-For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
+On `publication_deferred`, a program blocked launcher replacement. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
+
+For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients and stop gateways. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 
 A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation's executable. Match its final argument to the full profile directory.
 

@@ -118,9 +118,17 @@ class Gateways:
         dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), success=True, source="worker")
 
     def limit(self, name):
+        """The success of a turn that has just ended can still be on its way to the record. The limit is the last word."""
         self.service.limited.add(name)
         home = self.root / name
-        dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), source="worker")
+        held = 0
+        while held < 5:
+            if dot_limits.blocked(dot_limits.member_evidence(home)):
+                held += 1
+            else:
+                held = 0
+                dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), source="worker")
+            time.sleep(0.1)
 
     def waiting(self):
         with self.shares.transaction() as db:
@@ -294,9 +302,10 @@ def test_twelve_clients_keep_their_order_over_a_restart(two, killed, wait):
 
 @pytest.mark.parametrize("opens", ["first account", "other account"])
 @pytest.mark.parametrize("way", ["graceful", "graceful, short drain", "stop and start"])
-def test_waiting_conversations_survive_a_restart(two, way, opens):
+@pytest.mark.parametrize("late", [False, True], ids=["in time", "after the tool deadline"])
+def test_waiting_conversations_survive_a_restart(two, way, opens, late):
     """The account of all conversations is at its limit, and the other one is closed until later."""
-    gateways = two(deadline=900)
+    gateways = two(deadline=3 if late else 900)
     gateways.shares.set("account", "b", 0, None)
     clients, answers, failed = [client(gateways, n).say() for n in range(1, 7)], {}, []
     for one in clients:
@@ -335,6 +344,8 @@ def test_waiting_conversations_survive_a_restart(two, way, opens):
             assert old.is_running()
     time.sleep(3)
     assert not answers and not failed
+    if late:  # The gateway has ended the turns of the open calls, and the results still wait for an account.
+        until(lambda: not gateways.service.running(), 15)
     if opens == "first account":
         gateways.reopen("a")
     else:
@@ -347,7 +358,11 @@ def test_waiting_conversations_survive_a_restart(two, way, opens):
     assert (not any(repeats.values())) == (way == "graceful"), repeats
     made = len(workers() - first)
     # The first workers go on where they were. At another account each conversation needs a new one.
-    assert made == (0 if opens == "first account" else 6), made
+    # A result after the deadline finds its turn ended, and goes on with a new worker from the history.
+    assert made == ((3 if late else 0) if opens == "first account" else 6), made
+    for number in (1, 2, 3):
+        texts = [m["text"] for m in gateways.remote.asb.added if f"result of task-{number}-1 step 0" in m["text"]]
+        assert len(texts) == (1 if late or opens == "other account" else 0)
     assert len(gateways.turns("b")) >= (0 if opens == "first account" else 6)
 
 

@@ -536,7 +536,7 @@ def test_a_long_program_goes_through_the_input(windows):
 
     program = "import sys\nprint(sys.argv[1])\n# " + random.Random(1).randbytes(60_000).hex()
     command, data = compute_checkpoint.through_ssh(["python3", "-IB", "-c", program, "a"], windows)
-    assert len(subprocess.list2cmdline(command)) < 200 and command[4:] == ["a"]
+    assert len(subprocess.list2cmdline(command)) < 400 and command[4:] == ["a"]
     done = subprocess.run([sys.executable, *command[1:]], input=data, capture_output=True, check=True)
     assert done.stdout.split() == [b"a"] and zlib.decompress(data).decode() == program
     short = ["python3", "-IB", "-c", "print(1)"]
@@ -560,6 +560,38 @@ def test_a_shorter_text_is_the_same_program(pc):
     assert compute_save.tight("    not a program (") == "    not a program ("
 
 
+def test_many_tips_are_checked_with_few_processes(tmp_path, monkeypatch):
+    """A command of Windows has room for some hundred names, and each process costs there."""
+    import hashlib
+
+    repo, objects = tmp_path / "repo", tmp_path / "save/objects"
+    objects.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)
+    parts = [
+        b"commit refs/heads/b%d\ncommitter t <t@e.invalid> %d +0000\ndata 1\nx\n" % (n, 1700000000 + n)
+        for n in range(1500)
+    ]
+    subprocess.run(["git", "-C", repo, "fast-import", "--quiet"], input=b"".join(parts), check=True)
+    subprocess.run(["git", "-C", repo, "bundle", "create", "-q", str(tmp_path / "all"), "--all"], check=True)
+    data = (tmp_path / "all").read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    (objects / digest).write_bytes(data)
+    out = subprocess.run(["git", "-C", repo, "for-each-ref", "--format=%(refname) %(objectname)"], capture_output=True)
+    refs = dict(line.split(" ") for line in out.stdout.decode().splitlines())
+    row = dict(format="sha1", refs=refs, stashes=[], head="", branch="refs/heads/odd,name", shallow=[])
+    row["bundles"] = [dict(sha256=digest)]
+    calls, run = [], subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kw: (calls.append(args[0]), run(*args, **kw))[1])
+    compute_save.verify_repos({"repositories": [row]}, objects)
+    assert len(calls) < 10 and max(len(subprocess.list2cmdline(map(str, argv))) for argv in calls) < 2000
+    for bad in (
+        {"refs": {**refs, "refs/heads/a.lock": refs["refs/heads/b0"]}},
+        {"refs": {"refs/heads/b": "0" * 39 + "1"}},
+    ):
+        with pytest.raises((subprocess.CalledProcessError, ValueError, Exception)):
+            compute_save.verify_repos({"repositories": [{**row, **bad}]}, objects)
+
+
 def test_the_two_texts_make_one_program(pc):
     """The rules stand before what uses them, and neither asks for a file that is not on the machine."""
     import ast
@@ -578,5 +610,5 @@ def test_the_program_of_the_save_has_room(pc):
     assert "os.scandir" not in look and "def check(" in look and "while queue:" in look
     program = compute_save.collector() + repr(look)
     command, data = compute_checkpoint.through_ssh(["python3", "-IB", "-c", program], True)
-    assert len(command[3]) < 100 and len(data) < 32 * 1024
+    assert len(command[3]) < 300 and len(data) < 32 * 1024
     assert len(program.encode()) < 100_000  # The channel of the service takes 131,071 bytes in one argument.

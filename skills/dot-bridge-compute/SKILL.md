@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=4f546f2553aae24952fd7bdc777cf05f7900b6fe21e6243e8e6624606eb156de -->
+<!-- bridge-sha256: PinnedSha256=d802be2b880da6af565e94b8cfdabcce873e19ab44224a2625732b70ac3123f0 -->
 
 # dot-bridge-compute
 
@@ -13,13 +13,15 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.2.0`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. For a Windows user folder with non-ASCII letters, use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
-On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
+On Windows, `install.ps1` prepares the new version alongside the old one. It leaves open programs running. Restart clients to load the new version. Cleanup waits at least 24 hours and can leave files in use. Run the installer again after closing the listed programs to retry cleanup.
 
-For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
+On `publication_deferred`, a program blocked launcher replacement. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
+
+For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients and stop gateways. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 
 A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation's executable. Match its final argument to the full profile directory.
 
@@ -516,6 +518,10 @@ dot_bridge --help
 dot_bridge replay status
 ```
 
+After a cut stream, repeat the identical keyed request to recover the original worker turn. The gateway tries to stop an unfinished turn after 5 minutes without a reader, even across restarts. A new message in that conversation stops the disconnected turn sooner. An answer completed before cleanup remains available on retry.
+
+HTTP 410 `reader_timeout` means the gateway stopped the turn. Send a new message in the same conversation.
+
 The gateway automatically checks uncertain submissions on retry. Use the original provider profile. Run `dot_bridge replay status` to see pending submissions.
 
 Check `ref`, `age_s`, `phase`, `lookup` and `remote_status`. Read `reconcile_after` in seconds. Wait for the retry interval. Repeat the same request on the same owner.
@@ -787,6 +793,8 @@ dot_bridge compute list --json
 | --- | --- | --- |
 | `--offline` | `optional` | `Only inspect local records.` |
 
+A `busy` lease list can mean another command is storing the first lease. The bridge waits up to 15 seconds for that first write. Wait for the reported holder to finish, then repeat `dot_bridge compute list`.
+
 This profile inventory reads local journals and checks live bindings. Offline coverage skips configurations and live checks. Expect partial status even when local reads succeed.
 
 Run each action in its indicated session. On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. Scripts can pass `action_argv` directly.
@@ -1004,6 +1012,10 @@ dot_bridge compute save dev
 | `--include-outputs` | `optional` | `Include declared outputs under the save limits.` |
 | `--include-credentials` | `optional` | `Include credential-like files in the save.` |
 
+After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. Restore leaves those hooks inactive.
+
+Save also tries to recover unreachable Git objects, up to 20,000 objects and 16 MiB uncompressed per store. It takes commits, trees and tags before blobs, smallest first within each group. Check the receipt before retirement. Excess objects alone leave the save complete.
+
 ### compute checkpoint
 
 `Copy verified workspace outputs to the profile.`
@@ -1033,6 +1045,10 @@ dot_bridge compute down dev --save
 | `--save [DIR]` | `optional` | `Save work and recheck it before retiring. Stop writers before saving because work written after the final check can still be lost.` |
 | `--yes` | `optional` | `Stop without a question. One look of at most 15 seconds, for all named leases together, still says at the end what was not saved.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
+
+The single-lease scan allows 30 seconds for searching and 45 seconds for a reply. It checks unmarked disks and searches dependency folders for nested repositories. A confirmed empty replacement disk needs no scan.
+
+A clean scan can miss ignored files, private `.git` files and unreachable objects. Stop writers and use `--save` for one lease at a time. Without `--save`, `--yes` allows 15 seconds for a report across all named leases and proceeds without confirmation.
 
 ### compute share
 

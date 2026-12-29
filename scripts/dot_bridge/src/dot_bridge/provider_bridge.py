@@ -131,6 +131,8 @@ MAX_EMITTED_CALLS = 512
 MAX_ANSWER_PROOFS = 2 * MAX_EMITTED_CALLS
 BINDING_LOCK_TIMEOUT_S = 30.0
 HAND_OVER_WAIT_S = 3.0
+# How long a used worker may list no turn before the conversation goes on with a new one.
+UNLISTED_WAITS_S = (0.5, 1.0, 2.0)
 PAUSE_WAIT_S = 5.0
 # The service usually confirms a tool result within a second. Without a reply after this time, and a second more for
 # each 100 KB, the outcome is unknown. The time stays below UNCERTAIN_S, so that a repeat of the request can still
@@ -794,6 +796,8 @@ class ProviderRequest:
     untrimmed: bool = False
     # The window that a new worker gets when the request names none. Asked only when one is made.
     new_window: Callable[[], int | None] | None = None
+    # The window that the conversation began with, perhaps at another account.
+    first_window: int | None = None
     admit_binding: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -3268,6 +3272,14 @@ class WorkerBridge:
             )
             receipt.recovery = "isolated_rebuild"
 
+    def worker_window(self, pctx, bundle, req, principal_id) -> int | None:
+        """The window that the present worker of a pooled conversation was made with."""
+        owner = _sha(compact([principal_id, getattr(pctx, "name", None), req.account_scope]))
+        key = binding_key(owner, req.conv_id, req.agent_name, req.lane)
+        st = self.state(pctx, bundle)
+        binding = st.store.get(key)
+        return st.pool.requested_window(binding.worker_key or binding.key) if binding else None
+
     def leave_paused(self, pctx, bundle, req, principal_id):
         """End the paused turn of a conversation that goes on at another account with its tool result.
 
@@ -4151,20 +4163,36 @@ class WorkerBridge:
             # The pool replaced the thread (window, plane, eviction): it holds none of our history.
             size = session.confirmed.get("context_window") or window
             mode = "bootstrap"
-            text = render_transcript(
-                turn_items, reason="worker_replaced", max_chars=move_budget_chars(size), require_full=True
-            )
+            # The old worker may have compacted a history that is larger than its window. Then the newest part goes on,
+            # with a note. A refusal would end the conversation for good.
+            text = render_transcript(turn_items, reason="worker_replaced", max_chars=move_budget_chars(size))
         if req.tool_note and not environment.own_tools:
             text = _join([text, req.tool_note], "\n\n")
         provisioning = environment.mode == "managed" and not session.confirmed.get("environment")
         checkpoint = req.receipt
         if checkpoint:
             try:
-                previous = replay.recent_turns(
-                    session, new_thread=session.origin == "prewarm" and binding.thread_tag != tag
-                )
-                if binding.thread_tag == tag and not previous:
+                previous = replay.recent_turns(session)
+                used = binding.thread_tag == tag
+                for delay in UNLISTED_WAITS_S if used else ():
+                    if previous:
+                        break
+                    time.sleep(delay)
+                    previous = replay.recent_turns(session)
+                if used and not previous:
+                    # Its turns are gone from the list, so nobody could tell a lost request from one that ran. Nothing
+                    # is sent yet. The whole history goes on with a new worker, once.
+                    if (
+                        environment.mode == binding.environment == "none"
+                        and _whole_history(req)
+                        and binding.can_replay_answers(req.items)
+                    ):
+                        log.warning("a used worker lists no turn; the conversation goes on with a new one")
+                        raise TurnLost()
                     raise replay._frontier_error()
+                if previous is None and not (session.origin == "prewarm" or session.strategy.startswith("prewarm")):
+                    raise replay._frontier_error()  # A fork has the turns of its source.
+                previous = previous or []
             except BridgeError as exc:
                 if isinstance(exc, ThreadNotFoundError) and state == "matched":
                     raise TurnLost() from exc

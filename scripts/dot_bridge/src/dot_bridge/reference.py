@@ -465,6 +465,11 @@ Installed packages stay inside the box. Export results from /workspace before st
 def manual_prose(text):
     replacements = (
         (
+            "`none` for a local title shortcut.",
+            "`none` for local titles, replay and local Codex pool refusals before dispatch.",
+        ),
+        ("or `local` (a title shortcut)", "or `local` (for example, a title shortcut)"),
+        (
             "4. Use the workers or full MCP tool set. One call starts up to four independently named workers",
             "4. From PowerShell in the local project directory, stage the input first with "
             "`dot_bridge compute copy . dev:/workspace/project`. Use a fresh destination and check the copy succeeded. "
@@ -1645,8 +1650,11 @@ With several listeners, choose one with `--port PORT`. The new process starts wi
 The successor takes the existing listening socket. It also takes the pending connection queue.
 It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
-The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
-Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. At the deadline, the old process cuts any remaining requests.
+By default the old process gives accepted requests four hours to finish.
+Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. Zero cuts outstanding requests immediately.
+The supervisor allows another 10 seconds for cleanup before forcing the old process to exit.
+If the old gateway did not confirm draining, the replacement can already be serving.
+Run `dot_bridge gateway status` before trying another restart.
 
 It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
 A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
@@ -1669,9 +1677,12 @@ The bearer of a managed gateway has the name `managed-token`.
 Raw tokens and files with several entries work as before. Entries for a profile do too. None of these has a name.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
-For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
-Either name has 1 to 128 ASCII characters. Use letters, digits, underscores, periods or hyphens.
+Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
+For all capped models together, use `dot_bridge gateway share set --codex --max 3`.
+Start the pool with `--allow-codex-credits --codex-model MODEL`. Repeat `--codex-model` for each additional model.
+Removal or expiry closes admission for new Codex conversations. Running turns keep their places.
 
+Use 1 to 128 ASCII letters, digits, underscores, periods or hyphens for either name.
 Choose a whole number from 0 to 9223372036854775807 for `--max`.
 By default the limit lasts until you change or remove it.
 Use a future ISO 8601 time with a UTC offset for `--until`.
@@ -1680,19 +1691,20 @@ See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
-A conversation takes a place for three minutes. The time starts when its last turn began.
-It can return within fifteen minutes. That also holds if the limit is zero by then. So `--max 0` lets open work finish.
+A client or Dot account visit counts for three minutes from its last admission.
+The same conversation can renew its visit within fifteen minutes, even after the maximum falls to zero.
+A zero account limit also suppresses Dot test turns. Codex places use separate timers.
 
-A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
-Take an open end and a maximum of zero. That time is then one minute.
+A full client or Codex share returns HTTP 429 `gateway_share_limit` without waiting for a share.
+Check `max`, `until` and `retry_at`. Retry after `Retry-After`. An indefinite closure suggests another check in one minute.
 
-In a pool, a streaming request waits for an account place. The `--limit-wait` setting limits that wait.
-The longest waiting request goes first, also after a restart.
+For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
+Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.
+Nonstreaming requests and indefinite closures without alternatives get an immediate share refusal.
 
-A request that does not stream never waits. It gets HTTP 429 at once.
-That also holds with a free place and waiting requests. Send it again after `Retry-After`.
-
-A member with a maximum of zero waits for `--until`. Before that time it gets no request and no test turn.
+The oldest waiting conversation gets the next available place on that account across gateways in the same profile.
+Later requests cannot jump the queue. Disconnecting normally removes the request.
+After gateway loss, retry the same conversation within 10 seconds of its last queue update to retain priority.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -1868,6 +1880,12 @@ Keep the same session, input, tools, output limits, stops, thinking and wire for
 For automatic retries, supply Idempotency-Key or stable session and turn IDs on the first request.
 Without a retry identity, repeated requests normally run independently.
 
+After a stream breaks, repeat the identical keyed request promptly to resume the original worker turn.
+Sending a new user message in that conversation instead stops the disconnected turn before the new one starts.
+After five minutes without a reader, the gateway checks the turn and tries to stop it if still running.
+This deadline survives a gateway restart. Completed answers remain available for replay.
+If the gateway stopped the turn, repeats receive HTTP 410 `reader_timeout`. Send a new message in the same conversation.
+
 With --hedge-first-output, matching worker streams can share a live response in the same explicit conversation.
 This exception requires a conversation header, no tools and environment mode none.
 A service policy refusal on either worker cancels the other. A reader may already have received text.
@@ -1892,7 +1910,8 @@ Stored replies and joins appear in the access log as local work without billing.
 Identical streaming retries join the running request on the same gateway. Keep the same request key.
 With hedging, identical concurrent tool-free requests in one explicit conversation can share the winning stream.
 
-After the last reader leaves, the gateway allows 12 seconds to reconnect. It then interrupts the turn.
+After the last reader leaves, an identical retry can rejoin the live stream for 12 seconds.
+The gateway then detaches the reader. That interval counts toward the five minutes for recovering the original turn.
 Responses sends response.in_progress and Messages sends ping during silence. A missing terminal means delivery failed.
 
 For a quiet continuation after a tool call, the gateway keeps the started turn attached.
@@ -1953,9 +1972,9 @@ For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-hi
 Give `--pool-profiles` at least two distinct profile names. Use it with `--share-history` and one unbound bearer.
 The pool lists models from its members even when the gateway home has no sign-in.
 
-For new conversations the listener prefers the eligible member with room whose estimated window ends first.
-Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
-`--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member.
+For new Dot conversations the listener prefers the eligible member with room whose estimated window ends first.
+Replace p1,p2 with profile names. Replace TOKEN_FILE with a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
+`--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member separately for each credit type.
 
 It identifies seats of one workspace by user. Codex credits need a model name and a number of their own, see below.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
@@ -1972,21 +1991,31 @@ For users of one workspace, set `member_key` to `workspace_user` in the standalo
 Replace local with the exact unbound principal ID. Use a distinct signed-in home for each member.
 If some members share a workspace and others do not, set `member_key` to `user`. `--pool-profiles` chooses the key by itself.
 
-Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
-room or fallback.
+Consent shares instructions, history, tools, results and portable media.
+Pools reject caller routing overrides, projects, rooms and fallback.
 
-A model that you name can use the Codex credits of the members, up to a number of conversations over all accounts.
-Add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve` for the pool. The model stays closed at first.
-Open it with `dot_bridge gateway share set --codex --max 3`. Close it with `--max 0`. Both work at once, without a restart.
+By default a pool spends only its members' Dot credits. Managed pools keep that rule.
+For a standalone pool, add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve`.
+Repeat `--codex-model` for more models. The gateway matches the resolved model name.
+Those models spend the selected member's Codex credits. All others spend Dot credits.
+Changing models can change who pays. A refusal never switches credit types.
 
-Every other model uses Dot credits. No request changes from one kind of credits to the other.
+Codex places start closed. Run `dot_bridge gateway share set --codex --max 3` in the gateway profile.
+All named models and accounts share that cap. Changes take effect without restarting.
+Zero, removal or expiry closes new admissions. Existing conversations can continue while holding a place.
+A turn keeps its place while running or waiting for tools and for one minute after completion.
+After failure or detection of gateway loss, the return period is fifteen minutes.
 
-A conversation holds its place as long as its turn runs or waits for a command, and for one minute after its answer.
-If the gateway loses the turn, for example at a restart, the conversation has 15 minutes to come back.
-One more gets HTTP 429 `gateway_share_limit`.
-An account whose window is full rests until the reset. The next turn of its conversations goes to another member.
+A full cap returns HTTP 429 `gateway_share_limit`, even for streams. Follow `Retry-After` (at most 60 seconds).
+A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
+The pool skips that account until reset, for at least one minute or fifteen minutes without a known reset.
+The next real request tests it. The gateway sends no Codex test turn.
 
-A named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
+Local cap and recorded quota refusals before dispatch report `x-dot-bridge-billing: none`.
+The per-user file `~/.dot_bridge/accounts/codex_limit.json` stores account refusals. Its `.lock` file serializes updates.
+The pool stores separate routing records and locks under `D/pools/*/codex/`, inside the gateway profile's bridge directory.
+
+For Dot credits, a named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
 those rules break ties after the window estimate. A member with an unknown window comes before one at its
 estimated limit. The default is eight slots per member and one second of queuing.
 
@@ -1994,11 +2023,19 @@ MCP ownership stays separate. Environments, unanswered calls and scoped files st
 A continuation can move when its member is blocked and another has room.
 Send the complete portable history, including the call and its result.
 
+A conversation keeps the context window that it began with. A member that offers the model with a smaller window
+is passed over while another one can serve. If only smaller ones are free, a history that fits goes on there. The
+header `x-dot-bridge-context-window-reduced` then names both sizes, for example `872000-to-272000`, and so does
+`context_window_reduced` in the access log. A longer history waits for its own account, as `--limit-wait` allows.
+
+A move to another account or model requires the whole history, including attachments and tool results.
+For `pool_replay_required`, send portable history without `previous_response_id`.
+
 The gateway skips members with a recorded worker block when work can move.
 A portable turn can move after a confirmed quota rejection or a proven empty model refusal before output.
 Once answer content has streamed, a quota refusal closes that stream. Retry with full history.
 
-When a limited member is due for a check, the gateway sends its own small test turn.
+When a Dot worker limit is due for a check, the gateway sends its own small test turn.
 If the check is inconclusive, a later request may establish the member's state.
 
 Honor Retry-After on 429 or 503. After pool_uncertain, retry the same request. For pool_replay_required send complete
@@ -3117,8 +3154,9 @@ A lease keeps its name and its keys over a restart. A new lease with the name of
 that ends or leaves is taken out of the lists of the others, and its sessions there end. While this PC is off, nobody is
 taken out.
 
-If `~/.ssh/config` of a lease has a name already, with a `HostName` or a proxy of its own, the name stays there what it
-was.
+On the lease, the bridge adds `Include dot-bridge-group.conf` at the start of `~/.ssh/config`.
+An existing host name with its own `HostName` or proxy keeps its route.
+Leaving the group removes the managed include and group file while preserving your edits.
 
 **Whoever controls one lease of a group controls all of them.** The key opens a shell on each, with sudo in a guest, and
 with it everything that is there. It opens no port forwarding, no way to this PC, no sign-in and no lease outside of the
@@ -3152,10 +3190,14 @@ command. Until then `compute list` and `compute status` say since when it waits.
 `compute up --no-autostart` turn it off for good for the profile, and `compute autostart enable` allows it again. MCP
 tools never register it.
 
-Before `compute down` ends a lease, it looks there for uncommitted files, commits that no remote has, stashes and files
-outside the declared outputs. It searches /workspace, the home directory, /dev/shm and each worktree
-of the repositories there. Bridge limit (fixed): 45 seconds. Files that Git ignores are not listed. With `--skip-copy`
-the outputs count as unsaved too.
+For one lease, ordinary `compute down` checks /workspace, the home directory and /dev/shm.
+It checks worktrees, uncommitted changes, local commits, stashes and recent loose files outside declared outputs.
+It compares commits with local remote-tracking references. It never contacts the remote to check for missing commits.
+With `--skip-copy`, the outputs count as unsaved too.
+
+It skips platform state and the home's `.local` and `.config` directories.
+It can count credential-like names without inspecting their contents. Hidden credentials directly under the home may escape the count.
+For containers, volumes and large files, run `dot_bridge compute unsaved` before ending a single lease.
 
 Save unfinished work with `dot_bridge compute save dev`, or save and end the lease with
 `dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
@@ -3163,7 +3205,7 @@ Save unfinished work with `dot_bridge compute save dev`, or save and end the lea
 
 Save prints its current step, transferred bytes, total bytes to fetch and transfer rate on stderr. The JSON receipt goes to stdout.
 After an interruption, repeat the command with the same directory to reuse verified blocks.
-Create an empty directory and run the receipt's `restore_argv` with that directory in place of EMPTY_DIRECTORY.
+Run the receipt's `restore_argv` with an empty directory in place of EMPTY_DIRECTORY. The program makes it if it is not there.
 It selects the saved snapshot even after a later save. For Windows path conversion and a WSL restore, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
 
 Names containing a colon or backslash need a POSIX filesystem on restore. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
@@ -3173,17 +3215,15 @@ directory names each one. A partial save exits with 2 and keeps the lease runnin
 says what is missing and gives the command that goes on. A failed save exits with 1.
 
 Your new and changed files are saved, also those that Git ignores, settings such as `.vscode` and `~/.config`, and folders such as
-`build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save is partial only
-because of files that look like credentials, a size limit, an unfinished Git operation, files that changed after they were read,
-and things that cannot be read or lie outside the saved folders. A file that a program writes on is saved as it was and named.
-
+`build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save can be partial if files look like credentials, exceed limits, change during the save or cannot be read.
+Unfinished Git operations and work outside the saved folders can also make it partial.
 A growing log can allow retirement when the final check verifies that its saved bytes still form the start of the same file.
 A running bridge job may continue writing its output on the same file. The job ends with the machine, and later output can be lost.
 For credentials, the name of a link counts and the whole path that it leads to.
 
-Left out without making a save partial, and named in the receipt: files of the installation in the home that nobody
-changed since the lease began, sockets, the state of the running bridge and platform, and folders that a tool makes again from
-saved files. Those are never saved, not even with changes that you made in them by hand:
+The receipt also lists routine exclusions. These alone leave the save complete.
+They include unchanged installation files in the home, sockets, running platform state and directories that tools can rebuild.
+Manual edits inside these directories may be lost:
 `node_modules` beside a `package.json`, `.venv` and `venv` with a `pyvenv.cfg` beside a `pyproject.toml`, `uv.lock`, `Pipfile` or
 requirements file, `target` beside a `Cargo.toml`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`, `~/.cache` and the
 caches of npm, Cargo and Go. A Git repository inside them is saved if it has a commit, stash or file of its own.
@@ -3191,15 +3231,21 @@ caches of npm, Cargo and Go. A Git repository inside them is saved if it has a c
 In a bare clone with worktrees beside it, only what Git itself made there is left to Git. Your own files are saved, also below names
 such as `logs` and `info`.
 
-Hooks, more local settings and your own files in a working repository's `.git` directory, for example an edited
-`info/exclude` or a changed sample hook, are kept to be read below `patches/REPOSITORY/.saved`. The restore never puts them into
-force. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
+Hooks, additional local settings and your own files in a working repository's `.git` directory, for example an edited
+`info/exclude`, a changed sample hook or the message of a commit that a hook refused, are kept to be read below
+`patches/REPOSITORY/.saved`. The restore never puts them into force. A password or token in a setting is replaced by `(taken out)`
+there, and makes the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
 
 Git objects that no reference, reflog or index reaches, for example a file that you staged and then dropped, or a dropped stash,
 come back in the restored repository: `git cat-file -p NAME` and `git fsck --lost-found` find them. A save takes up to 20,000 of
 them and 16 MiB for each repository, the small ones first. The receipt gives the number and size of the rest. They do not make the
-save partial, because Git itself deletes them after some time. Such an object has no file name. It counts as a credential only if
-a directory among the objects gives it such a name, or if it equals a credential file that was left out.
+save partial, because Git itself deletes them after some time. Such an object has no file name, so its content decides: one that looks like a private key, a token
+or a password is not saved, is named with number and size, and makes the save partial.
+
+A commit that is on no branch of a remote is searched for credentials, files over the limit and LFS files. What a remote has
+already is saved as it is there. If the history does not fit into the limits of a save, it begins at the commits that the remote has.
+The receipt says so, your own commits are complete, and `git fetch --unshallow` brings the rest back. New and changed files are
+saved before any history. LFS payloads are never saved: those of commits that no remote has make the save partial.
 
 A save takes /workspace, the home directory and, after all that, your new files in `/tmp`, `/var/tmp` and `/dev/shm`. Files of
 the platform, links, sockets and empty lock files there are left out. It names what it finds elsewhere and does not take it:
@@ -3209,9 +3255,11 @@ counts stopped containers. Changes in `/etc` and installed system packages are n
 
 Bridge limit (fixed): 256 MiB for one save and 128 MiB for one file. A second copy of the same content does not count.
 /workspace and Git repositories go first, then the home directory, then files that Git ignores, then tools, then temporary files, and in each of
-them the small files first. What a limit drops makes the save partial.
-Of a repository's own settings, the user, remotes and branches are restored. Remote addresses that contain a login are only
-named.
+them the small files first. Exceeding these general limits makes the save partial.
+Restore applies selected Git settings for identity, branches, remotes, fetch, pull and push.
+SSH usernames are allowed. By default, save excludes HTTP URLs with login details or query strings and remote URLs containing passwords.
+Excluded settings make the save partial. Use `--include-credentials` only if the destination can hold secrets.
+Other custom settings stay under `patches/REPOSITORY/.saved` for inspection.
 
 A completed save with routine exclusions reports
 `saved_with_exclusions`. Declared outputs normally travel through retirement. Use `dot_bridge compute save dev --include-outputs`
@@ -3227,8 +3275,7 @@ If work would be lost, `compute down` lists it and asks whether to continue. Wit
 `unsaved_unknown` gives the cause. Fix it and retry while the lease is available.
 
 To keep the work, stop writers and run `dot_bridge compute down dev --save`, using your lease name in place of dev.
-Use `--yes` on ordinary retirement only when you have saved what you need or intend to discard it. This skips
-the unsaved-work check. The same check applies to `env stop` on a compute lease.
+Use `--yes` on ordinary retirement only when you have saved what you need or intend to discard it. `env stop` checks compute leases too. Its `--yes` skips that check entirely.
 
 If the request for a machine gets no answer, one may exist that nobody can find. No read of the service names it, and no
 record extends it. It ends by itself with its first grant, at most about 6 hours after the start. The start, `compute

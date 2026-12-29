@@ -24,7 +24,7 @@ from httpx import TransportError
 from .owner_only import shared
 from .guest_kit import save_collect, save_rules
 from .save_restore import by_folder, prepare_restore, sync_directory
-from .compute_checkpoint import _export_route, check_machine, read_part, run_in_target
+from .compute_checkpoint import _export_route, check_machine, NOT_WHOLE, read_part, run_in_target
 from .compute_draft import check_row, operation, require
 from .compute_session import resolve_handle
 from .compute_errors import printable
@@ -34,6 +34,8 @@ from .fileio import atomic_replace, restrict_to_owner
 DIGEST = re.compile(r"[0-9a-f]{64}")
 SECONDS = 300
 INVENTORY_BYTES = 16 * 1024**2
+# Every other name is shown to Git itself.
+PLAIN_REF = re.compile(r"refs(/[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*)+")
 PROVEN_S = 60  # So long the first check of the lease stands for the second one.
 UNKNOWN_S = 10  # So long a lock can be held without a word about who has it.
 WRITERS = 8  # Each small object is flushed to the disk by itself. Side by side they cost less than half the time.
@@ -454,14 +456,10 @@ def verify_repos(manifest, objects):
         require(all(oid.fullmatch(x) for x in [*ids, *repo["shallow"]]), "Invalid Git object name.")
         with tempfile.TemporaryDirectory(dir=objects.parent) as stage:
 
-            def git(*args, stdin=subprocess.DEVNULL):
-                subprocess.run(
-                    ["git", "-c", "core.hooksPath=/dev/null", "-C", stage, *args],
-                    check=True,
-                    stdin=stdin,
-                    capture_output=True,
-                    timeout=SECONDS,
-                )
+            def git(*args, **kw):
+                command = ["git", "-c", "core.hooksPath=/dev/null", "-C", stage, *args]
+                kw = {"stdin": subprocess.DEVNULL, **kw} if "input" not in kw else kw
+                return subprocess.run(command, check=True, capture_output=True, timeout=SECONDS, **kw).stdout
 
             git("init", "--bare", "--template=", "--object-format=" + fmt)
             if repo["shallow"]:
@@ -475,11 +473,14 @@ def verify_repos(manifest, objects):
                     ref.startswith(("refs/heads/", "refs/tags/", "refs/remotes/", "refs/rescue/")),
                     "Invalid recovery ref.",
                 )
-                git("check-ref-format", ref)
+                if not PLAIN_REF.fullmatch(ref) or ".lock/" in ref + "/":
+                    git("check-ref-format", ref)
             if ids:
-                git("fsck", "--connectivity-only", "--no-reflogs", *set(ids))
-                for tip in set(ids):
-                    git("cat-file", "-e", tip)
+                # Through the input: a command of Windows has room for some hundred names.
+                names = "".join(oid + "\n" for oid in sorted(set(ids))).encode()
+                found = git("cat-file", "--batch-check=%(objecttype)", input=names)
+                require(not re.search(rb" missing\r?$", found, re.M), "A saved commit is missing.")
+                git("rev-list", "--objects", "--quiet", "--stdin", input=names)
             if "unreached" in repo:
                 with (objects / repo["unreached"]["sha256"]).open("rb") as pack:
                     git("index-pack", "--stdin", stdin=pack)
@@ -642,6 +643,12 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                     timeout_ms=int(seconds(deadline) * 1000),
                     output_bytes_cap=192 * 1024,
                     deadline=deadline,
+                )
+                require(
+                    NOT_WHOLE not in (response.get("stderr") or ""),
+                    "The program for the save did not arrive whole. The usual cause is a command such as read or cat in "
+                    "~/.bashrc on the machine, which reads the input of every login. Let that file return at once without "
+                    "a terminal, for example with [ -t 0 ] || return in its first line, and repeat the save.",
                 )
                 require(response.get("exit_code") == 0, "The lease could not finish collecting its work.")
                 receipt = json.loads(response["stdout"])

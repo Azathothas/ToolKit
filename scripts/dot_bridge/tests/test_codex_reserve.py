@@ -10,7 +10,7 @@ import pytest
 from test_limit_wait import PATH, clock, h, pooled, until  # noqa: F401
 from test_worker_plane import done, notif, tool_req
 
-from dot_bridge import cli, codex_limits, gateway
+from dot_bridge import cli, codex_limits, gateway, replay
 from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
 from dot_bridge.errors import BridgeError
 from dot_bridge.gateway_share import CODEX, Shares
@@ -96,7 +96,41 @@ def test_other_pages_without_a_list_prove_nothing(page):
     with pytest.raises(BridgeError):
         replay.recent_turns(session)
     client.list_turns = lambda *args, **kwargs: {"data": {}}
-    assert replay.recent_turns(session, new_thread=True) == []
+    assert replay.recent_turns(session) is None
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["the service took it", "it never arrived"])
+def test_the_reply_to_the_first_request_gets_lost(reserve, monkeypatch, taken):
+    """The page of the new thread names no list, before the request and also after one that never arrived."""
+    from dot_bridge.errors import AsbRpcError
+
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 4.0)
+    monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 1.0)
+    reserve.shares.set(*CODEX, 3, None)
+    asb, lost = reserve.h.asb, []
+    send = asb.add_user_message
+
+    def lose(*args, **kwargs):
+        if lost:
+            return send(*args, **kwargs)
+        lost.append(True)
+        if taken:
+            send(*args, **kwargs)
+        raise AsbRpcError("no reply", method=RPC_METHODS["ADD_USER_MESSAGE"], status_code=504)
+
+    asb.add_user_message = lose
+    body = dict(model=CODEX_MODEL, input="hello")
+    headers = {"thread-id": "one", "turn-id": "turn-1", "x-codex-turn-id": "turn-1"}
+    seen, end = [], time.monotonic() + 40
+    while time.monotonic() < end:
+        reply = reserve.h.post(PATH, body, headers)
+        seen.append((reply.status_code, (reply.json().get("error") or {}).get("code")))
+        if reply.status_code not in (429, 502, 503, 504):
+            break
+        time.sleep(0.5)
+    print("SEEN", seen, len(reserve.turns))
+    assert len(reserve.turns) <= 1
+    assert seen[-1][0] in (200, 409), seen
 
 
 def test_three_conversations_at_a_time_over_all_accounts(reserve):

@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: 0BSD
+"""Regression checks for operator decisions that option tables alone cannot explain."""
+
+from types import SimpleNamespace
+
+from dot_bridge import doc_spec, docs, reference
+
+
+def command_text(name):
+    commands = docs.cli_text(SimpleNamespace(cli=doc_spec.commands()))
+    return commands.split(f"### {name}\n", 1)[1].split("### ", 1)[0]
+
+
+def test_save_recovery_order():
+    from dot_bridge.guest_kit.save_collect import UNREACHED_BYTES, UNREACHED_COUNT
+
+    guide = command_text("compute save")
+    assert "patches/REPOSITORY/.saved" in guide
+    assert f"{UNREACHED_COUNT:,}" in guide and f"{UNREACHED_BYTES // 2**20} MiB" in guide
+    assert "before blobs" in guide and "git fsck --lost-found" in reference.COMPUTE
+
+
+def test_retirement_scan_scope():
+    from dot_bridge.compute_fleet_end import QUICK_S
+    from dot_bridge.compute_unsaved import LOOK_S
+
+    guide = command_text("compute down")
+    assert f"{LOOK_S} seconds" in guide and f"{QUICK_S} seconds" in guide
+    assert "unmarked" in guide and "dependency" in guide and "`.git`" in guide
+    assert "This skips\nthe unsaved-work check" not in reference.COMPUTE
+
+
+def test_pool_charge_and_refusal():
+    from dot_bridge import gateway_share
+
+    guide = command_text("serve")
+    assert "--codex-model" in guide and "gateway share remove --codex" in guide
+    assert "gateway_share_limit" in guide and f"{gateway_share.REST} seconds" in guide
+    assert "codex_limit.json" in reference.CLIENTS and "billing: none" in guide
+    assert "No caller routing overrides, Codex" not in reference.CLIENTS
+
+
+def test_share_queue_and_handoff():
+    from dot_bridge import gateway, gateway_restart, gateway_share
+
+    guide = reference.GATEWAY_RUN
+    assert f"{gateway_share.SILENT} seconds" in guide and "--limit-wait" in guide
+    assert f"{gateway.MAX_LIMIT_WAIT:g}" in guide.split("--limit-wait")[1]
+    assert f"{gateway_restart.CLOSE_SECONDS} seconds for cleanup" in guide
+    assert "did not confirm draining" in guide
+
+
+def test_reader_deadline_and_repeat():
+    from dot_bridge.replay import READER_TIMEOUT_S
+
+    guide = command_text("replay")
+    assert f"{READER_TIMEOUT_S // 60} minutes" in guide
+    assert "HTTP 410" in guide and "reader_timeout" in guide and "new message" in guide
+    assert "reader_timeout" in docs.state_text(SimpleNamespace(errors={}))
+
+
+def test_pool_window_recovery():
+    guide = reference.CLIENTS
+    assert "keeps the context window that it began with" in guide
+    assert "x-dot-bridge-context-window-reduced" in guide
+    assert "whole history" in guide and "tool results" in guide
+
+
+def test_windows_publication_and_retirement():
+    from dot_bridge.upgrade_install import GRACE_SECONDS
+
+    text = docs.release_install({"bridge.tag": "TAG"})
+    assert "publication_deferred" in text and "open programs" in text
+    assert f"{GRACE_SECONDS // 3600} hours" in text and "uv tool install --force" in text
+
+
+def test_machine_and_lease_diagnosis():
+    from dot_bridge.machines import CATALOG_S
+
+    check = command_text("machine check")
+    assert f"{CATALOG_S} seconds" in check and "doctor --network" in check
+    assert "gateway_busy" in check and "dot_bridge serve" in check
+    assert "lease list" in command_text("compute list") and "`busy`" in command_text("compute list")
+
+
+def test_group_and_private_state():
+    from dot_bridge import registry
+
+    assert "ssh-files" in registry.FILES["{remote-home}/.local/state/dot-bridge-group/"].purpose
+    assert "dot-bridge-group.conf" in reference.COMPUTE
+    assert "codex_limit.json.lock" in docs.state_text(SimpleNamespace(errors={}))
+
+
+def test_remote_settings_follow_credential_choice():
+    assert "SSH usernames" in reference.COMPUTE
+    assert "HTTP" in reference.COMPUTE.split("SSH usernames")[1][:180]
+
+
+def test_live_join_is_shorter_than_turn_recovery():
+    from dot_bridge.replay import READER_GRACE_S
+
+    guide = reference.CLIENTS
+    assert f"{READER_GRACE_S} seconds" in guide
+    assert "It then interrupts the turn" not in guide
+    assert "live stream" in guide.split("After the last reader leaves")[1][:150]
+
+
+def test_scheduled_and_released_records():
+    from dot_bridge.registry import FILES
+
+    assert "failures.json" in FILES["~/.local/state/dot_bridge/autostart/"].purpose
+    assert "released/" in FILES["D/env/leases.json"].purpose

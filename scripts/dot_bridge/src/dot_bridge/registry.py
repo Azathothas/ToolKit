@@ -367,13 +367,13 @@ FILES = {
         "~/.local/state/dot_bridge/autostart/",
         "Profile",
         "user_scheduler",
-        "Scheduled health check and registration receipt",
+        "Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json.",
     ),
     "%LOCALAPPDATA%/DotBridge/installs/*/": FileFamily(
         "%LOCALAPPDATA%/DotBridge/installs/*/",
         "Install",
         "upgrade_install",
-        "Verified Windows bootstrap generations, transaction owner and launcher rollback plan",
+        "Verified builds, owner.json, plan.json and blocked launcher details in pending.json",
     ),
     "uv/.dot-bridge-store": FileFamily(
         "uv/.dot-bridge-store", "Install", "upgrade_install", "Path of the Windows bootstrap generations"
@@ -513,7 +513,10 @@ FILES = {
         "D/computer.serve.lock", "Local Work", "headless", "Allow one service or registration at a time per profile"
     ),
     "D/replay/*": FileFamily(
-        "D/replay/*", "Setup and client", "replay", "Private account-scoped worker turn receipts and locks"
+        "D/replay/*",
+        "Setup and client",
+        "replay",
+        "Private turn receipts and locks. detached/ indexes disconnected turns. *.index.lock protects index changes.",
     ),
     "D/worker-model-health.json": FileFamily(
         "D/worker-model-health.json",
@@ -645,7 +648,7 @@ FILES = {
         "D/gateway-shares.sqlite3",
         "Managed gateway, remote plan and logs",
         "gateway_share",
-        "Operator limits and recent conversation activity",
+        "Operator limits, recent visits, running turns and waiting order",
     ),
     "D/gateway-run-{process}.lock": FileFamily(
         "D/gateway-run-{process}.lock",
@@ -980,7 +983,10 @@ FILES = {
     ),
     "D/dot-pools.json": FileFamily("D/dot-pools.json", "Gateway", "profiles", "Optional pool membership and consent"),
     "D/pools/*/affinity.sqlite3*": FileFamily(
-        "D/pools/*/affinity.sqlite3*", "Gateway", "affinity", "Private routing state and journals"
+        "D/pools/*/affinity.sqlite3*",
+        "Gateway",
+        "affinity",
+        "Private routing state and journals. Codex routes use the codex subdirectory.",
     ),
     "D/pools/*/*.lock": FileFamily("D/pools/*/*.lock", "Gateway", "pool", "Conversation, retry and probe locks"),
     "D/claude-profiles/{root-hash}.json": FileFamily(
@@ -1145,7 +1151,7 @@ FILES = {
         "D/env/leases.json",
         "Workers and cloud",
         "env_access",
-        "Private handles, lifecycle, compute assignments and cleanup confirmations",
+        "Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.",
     ),
     "D/env/leases.json.lock": FileFamily(
         "D/env/leases.json.lock", "Workers and cloud", "env_access", "Lease lock before container lock"
@@ -1206,7 +1212,7 @@ FILES = {
         "{remote-home}/.local/state/dot-bridge-group/",
         "Workers and cloud",
         "group_door",
-        "On a lease in a group: its keys, the list of the others, podnet and its pair at the relay",
+        "Group keys, members, podnet and relay pairing. ssh-files records the original SSH paths and managed include line.",
     ),
     "{remote-home}/.ssh/dot-bridge-group.conf": FileFamily(
         "{remote-home}/.ssh/dot-bridge-group.conf",
@@ -1560,7 +1566,9 @@ FAILURES = {
         "diagnostic / outcome", "dots_workers", "Inspect the redacted cause and operation status before retrying."
     ),
     "bridge_error": Failure("other", "errors", "Inspect the redacted cause and operation status before retrying."),
-    "catalog_busy": Failure("other", "catalog", "Check pending work and retry only after the indicated delay."),
+    "catalog_busy": Failure(
+        "other", "catalog", "Respect any retry delay. Repeat the same request when the model catalog is available."
+    ),
     "client_disconnected": Failure("other", "provider_bridge", "Inspect worker status before starting another turn."),
     "cloud_env_offline": Failure(
         "alias of cloud_env_connecting",
@@ -1640,7 +1648,11 @@ FAILURES = {
     "gateway_share_limit": Failure(
         "other", "gateway_share", "Continue an existing conversation or retry a new one after Retry-After."
     ),
-    "gateway_busy": Failure("other", "gateway", "The gateway is busy. Retry gateway status before sending work."),
+    "gateway_busy": Failure(
+        "other",
+        "gateway",
+        "Run dot_bridge gateway status. If a pool home has no sign-in or listener, repeat its original serve command.",
+    ),
     "older_release": Failure(
         "other", "gateway", "Start the newer release, or add --allow-older-release once to go back on purpose."
     ),

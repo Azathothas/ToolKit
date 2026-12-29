@@ -1,12 +1,8 @@
 # dot-bridge 0.2.1
 
-Leave a job running on a lease, copy a tree or bring unfinished work home. One feed shows changes across your profiles. One MCP server can use several profiles.
+## Keep work when a connection breaks
 
-## New
-
-### Long jobs on a leased machine
-
-On a ready lease called `dev`, start a named job and come back for its output.
+On a ready lease called `dev`, start a job that survives disconnection.
 
 ```sh
 dot_bridge compute job start dev --name check -- uname -s
@@ -14,144 +10,59 @@ dot_bridge compute job log dev check --follow
 dot_bridge compute job wait dev check
 ```
 
-The job survives a lost connection. Add `--since-last` to the log command to resume reading. Wait returns the job's exit code, 70 for a lost job, or 75 when the wait expires without a final result. Stop ends the job's process group. Agents can use the MCP tool `compute_job`.
+- Resume logs with `--since-last`. Wait returns the job's exit code, 70 for a lost job or 75 on timeout. Stop targets the process group.
+- Run `dot_bridge compute save dev` for loose files, Git work and stashes. Use the receipt's `restore_argv` with an empty directory. Review custom `.git` files under `patches/REPOSITORY/.saved`.
+- Save skips rebuildable folders such as `node_modules` beside `package.json`. It preserves a nested repository with a commit, stash or file of its own. Save can recover up to 20,000 unreachable Git objects and 16 MiB per store. Even screened saves can contain secrets.
+- Before retirement, stop writers and run `dot_bridge compute down dev --save`. A partial save or failed recheck keeps the lease. Ordinary retirement checks unmarked disks but can miss ignored files.
+- Copy a tree with `dot_bridge compute copy ./data dev:/workspace/data`. Repeat to reuse verified pieces. Add destinations with `--to`. Files appear individually after verification.
+- Between two Linux SSH hosts, copy tries the relay first, then configured rendezvous. Use `--via pc` to forward through this computer. Set `DOT_BRIDGE_UPLOADS_AT_ONCE` from 1 to 64 for shared upload slots. The default is 8. Uploads can proceed after the slot wait expires.
 
-### A new machine with your tools
+## Share profiles and control costs
 
-Write your setup commands in a local file. Then `dot_bridge compute up dev --setup ./setup-tools.sh` uploads the file, runs it when the lease is ready and waits. If the script fails, the lease stays available. In one test, the new machine was ready and its script had finished after 238 seconds.
+- Combine local MCP profiles with `dot_bridge install-mcp --profiles p1,p2`. Workers and leases retain their owners. Check `profile_errors` for missing results. The default single-profile worker tool list stays unchanged. Compute tools gain `compute_job`.
+- Start a pool with `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE`. Supply two distinct profiles and a private file containing one unbound bearer. Members supply models even when the gateway home has no sign-in. Set concurrency with `--pool-slots`.
+- Eligible Dot accounts with earlier estimated resets get preference. Failover can share full history, including the call and its result. After a partial answer, retry with the original identity and full history.
+- Limit conversations with `dot_bridge gateway share set --client NAME --max 3`. Use `--account PROFILE` for Dot places. Waiting streams take places in order. Send `X-Dot-Bridge-Limit-Wait: 0` to decline waiting.
+- Add `--allow-codex-credits --codex-model MODEL` to the pool for selected models. Run `dot_bridge gateway share set --codex --max 3` to open three places across members. Only named models spend members' Codex credits. A full cap returns HTTP 429 `gateway_share_limit`. Follow `Retry-After`.
+- Check measured tokens and estimates with `dot_bridge quota --all-profiles`. Dot warnings start at 80% and 95%. Before streaming, `dot_worker_limit` returns 400. Daily and Codex limits return 429 with `orbit_daily_limit` and `usage_limit_exceeded` respectively.
+- A new message stops a disconnected worker turn. After five minutes without readers, a stopped turn returns HTTP 410 `reader_timeout` on retry. Send a new message.
+- Use `dot_bridge gateway restart --graceful` to keep the listener. Set `--drain-seconds` for old requests (default four hours). Separate ports can serve different releases. Keep each conversation on one listener.
+- A new worker message accepts up to 32 attachments. Repeated images can reuse verified decodes. A replacement thread can take over after two consecutive confirmed turn failures.
+- A policy refusal stops parallel attempts and appears in quota and doctor reports. Responses streams pass through reported token counts.
+- An HTTP session with the same bearer can adopt a finished, idle worker. Gateway workers inherit model and effort defaults.
 
-### Copy files and folders
+## Manage machines together
 
-Set `DOT_BRIDGE_UPLOADS_AT_ONCE` from 1 to 64 to control concurrent machine uploads across your programs. The default is 8.
+- Follow changes with `dot_bridge events --all-profiles --follow`. Resume with `--since` and the last cursor. Rotation can shorten a duration search. Use `--until` to wait for an event. A replacement disk can trigger `machine.new_disk` and exit code 79.
+- Batch builds with `dot_bridge configuration create --count 6`. Use `--at-once` to change the default concurrency of eight. Start several named leases with one `--setup` script. A failed setup script leaves its lease available for inspection.
+- Use `dot_bridge compute up work --count 3` to select fast machines. Tune candidates with `--over`, `--cpu` and `--tools`. Resume with `--continue LIST` or release unused candidates with `--cancel LIST`.
+- Inspect readiness with `compute check`, compare speeds with `compute measure` and review work with `compute unsaved`. During `compute quiet`, renewals continue while checks and copies pause.
+- Extend or retire several leases together. With `compute extend --to-most`, `lease_at_most` exits 0 and `lease_not_extended` exits 1.
+- Run `dot_bridge compute each -- uptime` across profiles. Label leases with `compute assign`. See loads in `compute top`. Select one lease with `compute ssh-config NAME`. Group SSH allows 64 connections per lease.
+- Register Linux hosts with `dot_bridge machine add HOST --install-client`. Select SSH with `--ssh-program`. For remote MCP setup use `remote-mcp`, adding `--windows-host` for Windows.
+- Start a worker with `dot_bridge machine run HOST review prompt.md`. Use `--lead` to delegate within a group. Omit the host for automatic placement. Use `--light` for small edits. Agents can launch four named assignments together on a registered lease.
+- Check `machine status`, read `machine answer`, follow up with `machine send` or stop with `machine kill`. Use `--handover` after a long conversation ends. Use `machine wait` with selectors for the first worker or job to finish. Exit 75 means no end yet.
+- Lease reports distinguish platform uptime from lease age. The timer prioritizes urgent renewals and checks up to four machines per home concurrently.
 
-These examples use a local folder called `data` and ready leases called `dev`, `other` and `build`.
+## Upgrade
 
-```sh
-dot_bridge compute copy ./data dev:/workspace/data
-dot_bridge compute copy dev:/workspace/data other:/workspace/data
-dot_bridge compute copy ./data dev:/workspace/data --to build:/workspace/data
-```
+Preview with `dot_bridge update --dry-run`. Check `serve_gateways` in `dot_bridge doctor --local-only --json`. Run `dot_bridge update` to upgrade and repair saved client entries, including custom names. For installations predating 0.2.0, check replacement instructions in `dot_bridge doctor`.
 
-Each finished file appears after verification. Repeat an interrupted copy to reuse verified pieces. A failed destination leaves the others running. The receipt tells you which ones to retry.
+On Windows, use the 0.2.1 installer for non-ASCII paths. Open programs can retain the old build. On `publication_deferred`, close the listed programs and retry. Before a forced uv reinstall, stop clients, gateways and lease timers. Afterward run `dot_bridge post-install` and check each timer.
 
-In one test, a 104.9 MB file went from a PC to a lease in 21.5 seconds. With `scp`, it took 22.4 seconds. In one test, 104.9 MB in 502 files went from one lease to another in 24.2 seconds.
-
-### Save unfinished work
-
-Save skips a `node_modules` directory beside its `package.json`. It preserves a nested repository with a commit, stash or file of its own.
-
-`dot_bridge compute save dev` brings back loose files and Git work, including unpushed commits and stashes. Read the receipt for omissions and use its `restore_argv` with an empty directory. Credential-like filenames are excluded by default. File contents and Git history can still hold secrets.
-
-Stop writers before using `dot_bridge compute down dev --save`. It checks the saved work again before ending the lease. A failed or partial save keeps the lease. In one test on Windows, `restore.sh` restored all 9,032 files of a save with equal checksums.
-
-### See what changed
-
-A duration such as `--since 1d` reads retained events. If rotation removed part of that period, standard error identifies the oldest available event.
-
-`dot_bridge events --all-profiles --follow` shows recorded changes to machines, leases, jobs, workers, gateways, quota and sign-ins. Use `dot_bridge events --until machine.back=dev` to wait for a recovery in the current profile. Add `--json` for JSON Lines. Pass the last cursor to `--since` with the same profiles to resume. A full disk or a stopped writer can leave gaps.
-
-### One command on every machine
-
-- Use `dot_bridge compute check` to inspect machine readiness. Compare machines in one run with `dot_bridge compute measure work-1 work-2`.
-- Resume an interrupted batch with `dot_bridge compute up --continue LIST`. Use the list identifier in the receipt.
-- Run `dot_bridge compute unsaved` before ending a fleet. It lists work that exists only on the machines.
-- Use `compute quiet` during a timed measurement. The timer keeps renewing the grant during the quiet period.
-
-`dot_bridge compute each -- uptime` reports each lease's result across your profiles, including machines it could not reach. Add `--this-profile` before the command separator to limit the run. `dot_bridge compute assign dev "build team"` adds a local label visible in `dot_bridge compute top`.
-
-### Workers on your own Linux machine
-
-- For small text edits, pass `--light` to automatic placement. Four processors can take one heavy worker or three light workers before another machine is preferred.
-- For a finished LONG worker, run `dot_bridge machine send HOST review next.md --handover`. The new worker keeps the folder and receives the old answer path.
-
-- Start a lead with `dot_bridge machine run HOST review prompt.md --lead`. It can assign work to other group members.
-- Use `dot_bridge machine wait --timeout 30m` to collect worker outcomes. Exit 75 means the wait expired while work was outstanding.
-
-Put the brief in `prompt.md` on the PC. Replace `HOST` with a Linux SSH alias with Python 3.10 or newer. From a signed-in profile, wait for registration to report ready, then run the worker and check its status before reading the answer.
-
-```sh
-dot_bridge machine add HOST --install-client
-dot_bridge machine run HOST review prompt.md
-dot_bridge machine status HOST
-dot_bridge machine answer HOST review
-```
-
-Send a follow-up from a file or stop the current turn. On a registered lease, agents can start up to four named assignments in separate folders in one call. In one test, one PC ran workers on several Linux machines at the same time.
-
-### Gateway and profiles
-
-- A pool lists models from its members when the gateway home has no sign-in. New conversations favor an available member whose estimated window ends soonest.
-
-- Check `profile_errors` on combined reads. Retry the omitted home by profile name. Named worker retries stay with their owning home.
-
-- Create several configurations with `dot_bridge configuration create --count 6`. Eight builds can run at once by default.
-
-- Use `dot_bridge gateway share set --client NAME --max 3` to limit active conversations immediately. Use `--account PROFILE` for a pool member.
-
-- If a pool member hits its usage limit, another available member can continue from complete portable history containing the call and its result.
-
-- Run `dot_bridge gateway restart --graceful` to keep the listening socket during restart. Existing requests get four hours to finish by default.
-
-- Use one local MCP server for several homes with `dot_bridge install-mcp --profiles p1,p2`. Substitute configured profile names. A worker or lease keeps its owning profile.
-- Share a model gateway with `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`. Supply a private file with one unbound bearer. Failover can send the conversation history to another member. Use `--pool-slots` to set concurrency per member.
-- See measured tokens and estimated Dot usage with `dot_bridge quota --all-profiles`. Warnings mark 80% and 95% of the estimate. Responses streams pass on token counts when the service supplies them.
-- Send the HTTP header `X-Dot-Bridge-Limit-Wait: 0` for an immediate streaming limit refusal. Workers started through the gateway inherit its model and effort defaults.
-- Set up a remote client from the short plan printed by `dot_bridge remote-mcp HOST`. For a Windows SSH host, use `dot_bridge remote-mcp HOST --windows-host`.
-
-## Better
-
-- With `compute extend --to-most`, `lease_at_most` means the existing grant already reaches the service maximum. It exits 0.
-- If the service accepts the request without extending the grant, `lease_not_extended` exits 1.
-
-- Watch for `machine.new_disk` after a service restart. Commands that detect a replacement disk can return exit code 79. Check the lease before resuming work.
-
-- Before streaming, a worker limit returns HTTP 400 with `dot_worker_limit`. The daily limit returns HTTP 429 with `orbit_daily_limit`.
-- A full Codex usage window returns `usage_limit_exceeded`. Check the reported reset before retrying.
-- A worker limit after partial output closes the stream. Retry with full history.
-
-- Long conversations can keep using pictures. The limit is 32 in one new worker message. Repeated pictures can reuse a verified decode.
-- After two confirmed failed turns, the gateway can start a replacement thread from complete history. An unresolved tool call stays on its worker.
-- A service policy refusal ends the turn. The gateway reports it once, ends any parallel first-output try and counts the refusal in quota and doctor.
-- Leases show platform uptime after a restart. A home checks up to four machines at once while due renewals run independently.
+Return with `dot_bridge update --to dot-bridge-v0.2.0`. Restart gateways and check `dot_bridge version --json`. For `older_release`, use `--allow-older-release` only for deliberate rollback. Version 0.2.0 lacks job commands. Avoid earlier versions while holding leases.
 
 ## Repaired
 
-- The Windows installer works with a user name outside ASCII. It also works again after a direct `uv tool install --force`.
-- Retrying a request after a lost parallel tool reply can deliver the outstanding results without running a completed call twice.
-- A missing final text item can be recovered from the turn history. When the service rejects a tool result for its size, the worker can continue with a short notice.
-- A worker stuck in cleanup can release its slot when the bridge verifies the container ended. A reconnected HTTP client with the same bearer can reclaim a finished, idle worker.
-- A failed service check no longer stops later timer visits. After sleep the timer can report a confirmed lease expiry.
-- A replacement lease keeps its checkpoint and remaining grant when the final copy fails. The operator can retry while the grant lasts.
-- A new compute configuration checks account inventory before creation and stays reserved for the first start. A slot refusal tells you when to wait.
-- On Windows, quoted paths and Linux command arguments survive the trip through Git Bash. Remote setup preserves paths with spaces.
-- Repeated portal checks reuse the guest's running keeper. They no longer leave an ended process behind on each visit.
-
-## Before you upgrade
-
-- Two gateway releases can use separate ports in one profile. Send each conversation to one listener.
-- A release that detects a newer gateway record refuses startup with `older_release`. For a deliberate rollback, pass `--allow-older-release` on that start.
-
-- Inspect `serve_gateways` in `dot_bridge doctor --local-only --json` for running listeners that need different arguments on restart.
-
-- Run `dot_bridge update --dry-run` to preview client repairs and gateway restarts. Custom entry names are supported.
-- If your first installation predates 0.2.0, run `dot_bridge doctor` for the replacement command when configuration updates are refused.
-
-- The default single-profile worker tool list stays the same. The compute tool set gains `compute_job`. Serving several profiles is opt-in.
-- In tests on Linux, upgrades from 0.1.17, 0.1.20 and 0.2.0 kept workers, leases and conversations. Returning to the old version also kept them.
-- Upgrade with `dot_bridge update` or the installer. After `uv tool install --force`, run `dot_bridge post-install` to repair saved client entries.
-- On Windows, `dot_bridge update` works while clients and gateways run. The installer keeps the old version until you close the open clients. Close them and run it again.
-- On Windows, close all clients and gateways before `uv tool install --force`. With one open, uv removes part of the program and stops. Close it and repeat the command.
-- On Windows, do not go back with the installer of 0.1.17. Use `dot_bridge update --to dot-bridge-v0.1.17` or the 0.2.1 installer with `-Ref dot-bridge-v0.1.17`. Before 0.2.0 there is no lease timer, so the update refuses while you have a leased machine.
-- If your Windows user name has letters outside ASCII, use only the 0.2.1 installer. Older installers can damage the installation. `dot_bridge update` of an older version can stop with an encoding error and keeps the old version.
-- If an interrupted update from 0.1.17 fails again with `WinError 2`, stop the gateway and repeat the update.
-- To return to 0.2.0, run `dot_bridge update --to dot-bridge-v0.2.0`. Then restart your gateways and check `dot_bridge version --json`.
-- Version 0.2.0 lists your leases but has no `compute job` command.
-
-## Known limits
-
-- Group SSH access accepts up to 64 connections per lease. OpenSSH connection sharing can carry multiple sessions over one connection.
-
-- The guest image is the one shipped with 0.2.0. Its limit on very large numbers of memory areas still applies.
-- Copy directly between two Linux SSH hosts. The public relay is the default for remote pairs.
-- If relay setup fails, the bridge can use a configured rendezvous store. Select `--via pc` to forward through the PC.
-- A tree is published one file at a time. With `--to`, each destination reads the source again.
+- A long pooled conversation could resume with a smaller context window after disconnection.
+- Retrying after a broken stream could produce a refusal instead of recovering the original turn.
+- Windows installations could fail under non-ASCII user names or after a forced uv installation.
+- A lost parallel tool reply could leave the worker waiting despite a retry.
+- A missing final item could hide a completed answer.
+- Oversized tool results could end a turn without a usable explanation.
+- Cleanup could hold a slot after its container ended.
+- A failed service check could stop later lease maintenance.
+- A failed final copy could leave replacement work stranded.
+- A new configuration could lose its slot before the first start.
+- Windows shell quoting could change Linux arguments or split paths containing spaces.
+- Repeated portal checks could leave dead processes behind.

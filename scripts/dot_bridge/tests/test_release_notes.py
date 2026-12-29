@@ -20,3 +20,24 @@ def test_release_note_commands_and_job_names():
         elif words[:3] in (["compute", "job", "log"], ["compute", "job", "wait"]):
             assert (args.lease, args.name) in started, command
     assert started
+
+
+def test_release_decisions_and_visible_repairs():
+    notes = (Path(__file__).resolve().parents[1] / "NOTES-new.md").read_text(encoding="utf8")
+    for term in (
+        "--codex-model",
+        "share set --codex",
+        "gateway_share_limit",
+        "reader_timeout",
+        "--drain-seconds",
+        "unreachable",
+        "--cancel LIST",
+        "publication_deferred",
+    ):
+        assert term in notes
+    repairs = notes.split("## Repaired\n")[1].split("\n## ")[0]
+    for symptom in ("smaller context window", "non-ASCII", "broken stream"):
+        assert symptom in repairs
+    for line in repairs.splitlines():
+        if line.startswith("- "):
+            assert len(re.split(r"(?<=[.!?])\s+", line)) == 1

@@ -20,7 +20,8 @@ umask 077
 [ "$#" = 1 ] || [ "$#" = 2 ] || { echo 'Usage: restore.sh EMPTY_DIRECTORY [SNAPSHOT]' >&2; exit 2; }
 case "$0" in */*) source_dir=${0%/*} ;; *) source_dir=. ;; esac
 backup=$(CDPATH= cd -P "$source_dir" && pwd -P)
-CDPATH= cd -P "$1"
+mkdir -p -- "$1"
+CDPATH= cd -P -- "$1"
 for entry in ./* ./.[!.]* ./..?*; do
     if [ -e "$entry" ] || [ -L "$entry" ]; then
         echo 'Restore needs an empty destination directory.' >&2; exit 1
@@ -118,8 +119,10 @@ def commands(manifest):
         if pack := row.get("unreached", {}).get("sha256"):  # What was staged and dropped, or a dropped stash.
             yield f'verify "$objects/{pack}" {pack}'
             yield f'g index-pack --stdin < "$objects/{pack}" >/dev/null'
-        for ref, oid in row["refs"].items():
-            yield "g update-ref " + quote(ref) + " " + oid
+        if row["refs"]:  # One process for all. A ref has no blank and no line end in its name.
+            yield "g update-ref --stdin <<'END OF REFS'"
+            yield from (f"update {ref} {oid}" for ref, oid in row["refs"].items())
+            yield "END OF REFS"
         messages = row.get("stash_messages", ["recovered stash"] * len(row["stashes"]))
         for oid, message in reversed(list(zip(row["stashes"], messages, strict=True))):
             yield "g update-ref --create-reflog -m " + quote(message) + " refs/stash " + oid
