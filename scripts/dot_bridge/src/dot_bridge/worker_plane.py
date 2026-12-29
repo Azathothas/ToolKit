@@ -1480,9 +1480,10 @@ class WorkerSession:
             with self.pool.registry.lock:
                 rows = self.pool.registry.load()
                 row = rows.get(self.key_hash)
+                if row is None:
+                    return True  # Without a record no other gateway can take this worker.
                 if (
-                    not row
-                    or row.get("owner") != self.pool.owner
+                    row.get("owner") != self.pool.owner
                     or self.pool._custody(self, row) != "ours"
                     or (turn_id and row.get("left_turn") == turn_id)
                 ):
