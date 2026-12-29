@@ -24,7 +24,16 @@ SIGNALLED = 255
 
 
 class Unavailable(OSError):
-    """Known failure before dispatch. The optional errno is the control command's exit code."""
+    """Known failure before dispatch. The optional errno is the control command's exit code, `word` its reason."""
+
+    word = None
+
+
+def why(document):
+    try:
+        return json.loads(document).get("reason_code")
+    except (ValueError, AttributeError):
+        return None
 
 
 def environment():
@@ -103,7 +112,9 @@ class Mux:
             creationflags=HIDDEN,
         )
         if proc.returncode:
-            raise Unavailable(proc.returncode, "SSH client unavailable")
+            failure = Unavailable(proc.returncode, "SSH client unavailable")
+            failure.word = why(proc.stdout)
+            raise failure
         return proc.stdout
 
     def add(self, name, client, key, proxy, target):
@@ -136,7 +147,7 @@ class Mux:
         )
 
     def start(self, name):
-        self.control("start", "--wait", "30", name)
+        self.control("start", "--json", "--wait", "30", name)
 
     def stop(self):
         self.control("stop", "--all")
@@ -393,12 +404,19 @@ def run(manager, worker, row, route, args, *, container=False):
                     return proc
                 if status == "unsent":
                     mux.launched = False
-                    raise Unavailable(proc.returncode, "Command not sent")
+                    failure = Unavailable(proc.returncode, "Command not sent")
+                    failure.word = why(result.read_bytes())
+                    raise failure
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         if mux is None or not mux.launched:
             if isinstance(exc, Unavailable) and exc.errno in (77, 78):
+                cause = (
+                    "The machine showed another SSH host key than its lease has"
+                    if exc.word == "host_key_changed"
+                    else "SSH login refused"
+                )
                 raise BridgeError(
-                    f"SSH login refused on {route}. Nothing sent. Check dot_bridge compute status {worker}.",
+                    f"{cause} on {route}. Nothing sent. Check dot_bridge compute status {worker}.",
                     code="environment_unverified",
                 ) from None
             with dispatch(manager, worker, route, container, name):

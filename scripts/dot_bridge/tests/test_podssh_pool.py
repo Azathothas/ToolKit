@@ -608,7 +608,9 @@ def test_old_refusal_is_asked_again(admitted, monkeypatch, right):  # noqa: F811
     def control(self, verb, *args, **options):
         fake.calls.append(verb)
         if verb == "check" or not right:
-            raise login.Unavailable(77, "refused")
+            failure = login.Unavailable(77, "refused")
+            failure.word = "host_key_changed" if verb == "start" else None
+            raise failure
 
     def command(self, name, result, command):
         result.write_text('{"sent":true,"exit_code":0}')
@@ -621,14 +623,14 @@ def test_old_refusal_is_asked_again(admitted, monkeypatch, right):  # noqa: F811
     if right:
         assert login.run(manager, worker, row, "auto", args).returncode == 0
     else:
-        with pytest.raises(login.BridgeError, match="login refused") as caught:
+        with pytest.raises(login.BridgeError, match="another SSH host key") as caught:
             login.run(manager, worker, row, "auto", args)
         assert caught.value.code == "environment_unverified" and "Nothing sent" in str(caught.value)
     assert fake.calls == ["check", "start"]
 
 
 def test_real_host_key_change(admitted, daemon, monkeypatch, capsys):  # noqa: F811
-    """Cold, then warm and broken: refused, never sent, and the right machine works again at once."""
+    """Cold, then warm and broken: refused by name, never sent, and the right machine works again at once."""
     import shutil
     import socket
     import subprocess
@@ -664,7 +666,7 @@ def test_real_host_key_change(admitted, daemon, monkeypatch, capsys):  # noqa: F
             args.ssh_backend = "podssh"
 
             def refused():
-                with pytest.raises(login.BridgeError, match="login refused"):
+                with pytest.raises(login.BridgeError, match="another SSH host key"):
                     login.run(manager, worker, row, "auto", args)
 
             time.sleep(0.3)
