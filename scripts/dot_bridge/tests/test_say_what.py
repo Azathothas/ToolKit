@@ -252,3 +252,14 @@ def test_a_long_log_with_commands_costs_one_pass():
         began = time.thread_time()
         assert compute_errors._without_commands(text, compute_errors._ended) == text
         assert time.thread_time() - began < 1
+
+
+def test_save_lock_timeout_keeps_profile_and_flags(pc, monkeypatch):  # noqa: F811
+    from filelock import FileLock
+
+    pc.dest.mkdir(parents=True)
+    with FileLock(pc.dest / ".save.lock"):
+        code, report = pc.command("down", "--include-credentials")
+    assert code == 1 and report["reason"] == "save_step_timeout"
+    assert report["step"] == compute_save.WAIT and report["saved"] == {"bytes": 0, "of": None}
+    assert report["next_argv"][-4:] == ["work", "--save", str(pc.dest), "--include-credentials"]

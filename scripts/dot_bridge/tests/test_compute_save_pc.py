@@ -519,7 +519,8 @@ def test_a_lock_that_never_says_who_has_it_ends_the_wait(pc, monkeypatch):
         compute_save, "operation", lambda *a, **kw: SimpleNamespace(acquire=lambda: _raise(LeaseBusy("lock")))
     )
     report, code = compute_save.save(pc.manager, HANDLE, pc.dest)
-    assert code == 1 and "busy" in report["detail"]
+    assert code == 1 and "The lease is busy: another process." in report["detail"]
+    assert report["step"] == compute_save.LEASE_LOCK and report["next_argv"][-2:] == [HANDLE, str(pc.dest)]
 
 
 def _raise(error):

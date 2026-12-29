@@ -573,7 +573,8 @@ def compute_route(row, route):
 
 
 # The steps of a save, as a user knows them.
-WAIT = "Waiting for the save directory and the lease"
+WAIT = "Waiting for the lock of the save directory"
+LEASE_LOCK = "Waiting for the lock of the lease"
 CHECK = "The check of the machine"
 COLLECT = "Looking for files and collecting them on the machine"
 TRANSFER = "The transfer to this PC"
@@ -679,7 +680,11 @@ def save(
         require(not dest.is_symlink(), "Choose a private save directory.")
         progress.dest = dest
         say("Waiting for the save directory and lease.")
-        with FileLock(str(dest / ".save.lock"), timeout=1), save_operation(manager, worker):
+        with ExitStack() as locks:
+            progress.at(WAIT)
+            locks.enter_context(FileLock(str(dest / ".save.lock"), timeout=1))
+            progress.at(LEASE_LOCK)
+            locks.enter_context(save_operation(manager, worker))
             deadline = time.monotonic() + SECONDS
             row = manager.record(worker)
             require(row and row.get("state") == "running", "Save requires a running lease.")
@@ -902,16 +907,16 @@ def save(
                 "on the machine": receipt.get("seconds"),
             },
         ), 2 if partial else 0
-    except Timeout as exc:
-        return dict(
-            state="failed",
-            detail=f"Could not acquire the save lock: {exc}",
-            handle=lease,
-            recovery="Wait for the operation holding the lock to finish, then repeat the save.",
-        ), 1
+
     except (BridgeError, OSError, TransportError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         if slow(exc) or isinstance(exc, subprocess.SubprocessError):
             report = not_ended(manager, lease, directory, progress, exc, for_retirement, credentials)
+            if isinstance(exc, Timeout) and progress.step in (WAIT, LEASE_LOCK):
+                from .compute_record import LeaseBusy, describe
+
+                if isinstance(exc, LeaseBusy):  # Also without a note: its holder can end before it writes one.
+                    report["detail"] += f" The lease is busy: {describe(exc.work)}."
+                report["recovery"] = "Wait for the end of what holds the lock. " + report["recovery"]
             say(f"{report['detail']} {report['recovery']}")
             return report, 1
         recovery = (
