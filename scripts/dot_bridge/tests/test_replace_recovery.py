@@ -167,6 +167,8 @@ def _emulate(folder, stop):
         receipts.mkdir(exist_ok=True)
         if action == "list":
             return {"jobs": [json.loads(p.read_bytes()) for p in receipts.iterdir()]}, 0
+        if action == "setup_history":
+            return {"history": hashlib.sha256(handle.encode()).hexdigest()[:32]}, 0
         path = receipts / options["request_id"]
         if action == "setup_request":
             return json.loads(path.read_bytes()), 0

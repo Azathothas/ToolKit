@@ -262,6 +262,8 @@ def renew(m,w,r,deadline,now,**options):
     calls.append(w)
     return deadline+18000
 life.resume_grant=renew
+# A journal of this build makes an earlier timer ask the service first. The grant is still the old one.
+life.grant_deadline=lambda *args: grant
 observed=life.renew_if_due(m,worker,row,grant,grant-300)
 assert calls==[worker] and observed>grant
 row['compute']['grant']=observed

@@ -78,6 +78,7 @@ PASSES = {
         Guest listener unverified.""",
 }
 NEEDS_SOMEBODY = {
+    "conflict": "The copy destination is no longer reserved. Inspect both leases with dot_bridge compute list.",
     "environment_replaced": """
         The lease machine or its SSH daemon was replaced.
 

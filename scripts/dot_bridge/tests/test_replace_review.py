@@ -124,7 +124,8 @@ def test_shared_outage_overrules_stale_fault_even_if_a_candidate_is_fast(monkeyp
     history = [
         dict(boot="b", at=t, targets={"one": ["503", 1], "two": ["503", 1], "three": ["200", 1]}) for t in (9900, 9910)
     ]
-    fault, _ = fitness.compare_history({"speed": {"boot": "b"}}, history, [], now)
+    good = [dict(row, targets=dict.fromkeys(row["targets"], ["200", 1])) for row in history]
+    fault, _ = fitness.compare_history({"speed": {"boot": "b"}}, history, [good, good], now)
     assert fault
     rows = {
         str(i): dict(state="running", compute=dict(network_fault=fault, network_history=history, speed=dict(boot="b")))
