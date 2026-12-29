@@ -129,7 +129,7 @@ def resume_start(manager, worker, name, ident):
         manager._store(worker, row)
 
 
-def admit(manager, item, save):
+def admit(manager, item, save, say=lambda text: None):
     row = manager.record(item["handle"])
     if row is None:
         item["outcome"] = "source_gone"
@@ -235,7 +235,13 @@ def admit(manager, item, save):
     for name in item["names"]:
         item["candidates"].setdefault(name, {})
     # A guest needs up to ten minutes. One after the other they would cost most of an hour, all of it paid.
-    look.side_by_side(start, item["names"], len(item["names"]))
+    began = time.monotonic()
+
+    def tick(done):
+        ready = sum(bool(slot.get("ready")) for slot in item["candidates"].values())
+        say(f"{ready} of {len(item['names'])} candidates ready, {round((time.monotonic() - began) / 60)} min so far")
+
+    look.side_by_side(start, item["names"], len(item["names"]), tick=tick)
     for name in item["names"]:
         if name in broken:
             raise broken[name]

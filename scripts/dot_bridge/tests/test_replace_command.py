@@ -252,3 +252,21 @@ def test_an_editor_or_a_special_file_is_found_before_any_purchase(monkeypatch, s
     monkeypatch.setattr(r.work, step, refuse)
     with pytest.raises(BridgeError, match="process 7"):
         r.reserve(SimpleNamespace(record=lambda h: row), dict(handle="old", generation="old", disk="d", alias="work"))
+
+
+def test_the_long_steps_are_told_while_they_run(tmp_path, monkeypatch):
+    """Seen live: ten minutes and more without one word, with four paid machines behind it."""
+    from dot_bridge import compute_replace as r
+
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases.json", records=lambda: {}, record=lambda h: None)
+    monkeypatch.setattr(r, "snapshot", lambda *a: [dict(handle="old", alias="dev", generation="old")])
+    monkeypatch.setattr(r, "reserve", lambda *a: None)
+
+    def admit(m, item, save, say):
+        item["outcome"] = "no_capacity"
+
+    monkeypatch.setattr(r.candidates, "admit", admit)
+    said = []
+    r.command(manager, "dev", yes=True, say=said.append)
+    assert said[0].startswith("dev: looking") and "paid from now on" in said[1]
+    assert not any("setup" in text for text in said)

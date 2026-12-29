@@ -4480,6 +4480,7 @@ def main(argv: list[str] | None = None) -> int:
                         end_old=args.end_old,
                         yes=args.yes,
                         dry_run=args.dry_run,
+                        say=lambda text: print(f"dot_bridge compute replace: {text}", file=sys.stderr, flush=True),
                     )
                     if not args.as_json:
                         report = compute_replace.display(report)

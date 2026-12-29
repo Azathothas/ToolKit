@@ -102,11 +102,30 @@ def reserve(manager, item):
         item["tailnet"] = tailnet.preflight(manager, member, item["id"])
 
 
-def proceed(manager, plan, data, item):
+STEPS = {
+    "reserve": "looking at its jobs, open files and what cannot be copied",
+    "admit": "starting four candidates side by side, paid from now on. This usually takes 5 to 12 minutes",
+    "measure": "measuring it and the candidates at the same time",
+    "spares": "ending the candidates that are not used",
+    "setup": "running its setup script on the replacement",
+    "copy": "copying /workspace",
+    "trial": "trying the replacement",
+    "inspect": "comparing every file on both machines",
+    "handover": "comparing once more, then moving the name",
+    "park": "moving the tailnet name",
+    "doors": "telling the group the new address",
+    "retire": "ending the previous machine",
+}
+
+
+def proceed(manager, plan, data, item, say=lambda text: None):
     def save():
         plan.save(data)
 
     while (stage := item["stage"]) != "complete":
+        needed = {"setup": item.get("setup"), "park": item.get("tailnet"), "doors": item.get("group")}
+        if stage in STEPS and needed.get(stage, True):
+            say(f"{item.get('alias') or item['handle']}: {STEPS[stage]}")
         if stage == "reserve":
             try:
                 reserve(manager, item)
@@ -115,7 +134,7 @@ def proceed(manager, plan, data, item):
                     raise
                 item.update(outcome=exc.code, detail=str(exc))
         elif stage == "admit":
-            candidates.admit(manager, item, save)
+            candidates.admit(manager, item, save, say)
         elif stage == "measure":
             candidates.measure(manager, item)
         elif stage == "spares":
@@ -376,6 +395,7 @@ def command(
     dry_run=False,
     yes=False,
     end_old=False,
+    say=lambda text: None,
 ):
     if not target:
         raise ValidationError("Choose a lease name or --unfit.")
@@ -469,7 +489,7 @@ def command(
                 ):
                     raise ValidationError("The saved trial differs. Resume the original replacement.")
                 try:
-                    proceed(manager, plan, data, item)
+                    proceed(manager, plan, data, item, say)
                 except KeyboardInterrupt:
                     rows = manager.records()
                     machines.append(

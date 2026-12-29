@@ -389,7 +389,7 @@ def test_failed_probe_does_not_stack_paid_batches(tmp_path, monkeypatch):
     monkeypatch.setattr(swap, "reserve", lambda *a: None)
     made = []
 
-    def admit(m, item, save):
+    def admit(m, item, save, say):
         for name in item["names"]:
             made.append(name)
             item["candidates"][name] = {"handle": name}
