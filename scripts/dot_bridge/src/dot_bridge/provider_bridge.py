@@ -3308,7 +3308,9 @@ class WorkerBridge:
             if receipt:
                 receipt.before_publish = exchange.commit
             binding.owner = exchange
+            return exchange
         except BaseException as exc:
+            binding.owner = None
             if isinstance(exc, PolicyRefusal):
                 try:
                     binding.refused_input = _sha(compact(hashes))
@@ -3330,7 +3332,6 @@ class WorkerBridge:
             ):
                 raise receipt.unavailable(evidence_start) from exc
             raise
-        return exchange
 
     @staticmethod
     def _turn_failed(st, handle, saved, *, final=False):

@@ -843,3 +843,45 @@ def test_hedge_cleanup_thread_failure_closes_winner(setup, monkeypatch):
         race.close(client_gone=True)
     assert ex.closed == 1
     assert ex.handle.interrupted.is_set()
+
+
+def test_interrupted_admission_return_clears_owner(tmp_path):
+    import sys
+    from dot_bridge import replay
+
+    asb = FakeAsb()
+    pool = make_pool(tmp_path, FakeBackend(), asb)
+    bridge = provider.WorkerBridge(lambda *_: pool, janitor=False)
+    req = provider.parse_request(
+        {"model": "gpt-6.3-astra", "input": "offline fixture"},
+        {"thread-id": "conversation"},
+        wire="responses",
+        defaults=provider.RequestDefaults(),
+    )
+    profile = resolve_profile(codex_home=tmp_path)
+    seen = []
+
+    def interrupt(frame, event, arg):
+        if frame.f_code is not provider.WorkerBridge.open.__code__:
+            return None
+        if event == "line":
+            ex = frame.f_locals.get("exchange")
+            if ex is not None and ex.binding.owner is ex:
+                seen.append(ex.binding)
+                raise KeyboardInterrupt()
+        return interrupt
+
+    try:
+        with replay.claim(tmp_path, "a" * 64) as req.receipt:
+            previous = sys.gettrace()
+            try:
+                with pytest.raises(KeyboardInterrupt):
+                    sys.settrace(interrupt)
+                    bridge.open(profile, None, req, principal_id="local", plane="worker")
+            finally:
+                sys.settrace(previous)
+            (binding,) = seen
+            assert not binding.lock.locked() and binding.owner is None
+            assert req.receipt.data["turn_id"] and len(asb.added) == 1
+    finally:
+        bridge.close()
