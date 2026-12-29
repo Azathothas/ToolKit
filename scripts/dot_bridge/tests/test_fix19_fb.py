@@ -553,6 +553,10 @@ def test_inventory_and_wording():
         "D/agents/{custody-name-sha256}.closed",
         "D/workers/fork-ledger.json",
         "D/workers/fork-ledger.json.lock",
+        "D/fitness-outbox/{prepare.json,*.ready,sender.lock}",
+        "D/env/{handle}.renewal-warning",
+        "uv/dot-bridge/.bridge-first/",
+        "uv/dot-bridge/.bridge-first-publication.lock",
     } <= registry.FILES.keys()
     assert "(base64)" in agent_spec.QUESTION_RULE
     assert "parent" in agent_spec.error_text("name_in_use")

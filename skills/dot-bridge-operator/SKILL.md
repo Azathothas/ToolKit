@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=41d468272ad96dcde3f96180d79597be370785f05c24dda10586950650e63679 -->
+<!-- bridge-sha256: PinnedSha256=9f5fd8b550936d8b8aa311312c19ba89b9dfd0988eb5a2b61ebb6bc9c6877be4 -->
 
 # dot-bridge-operator
 
@@ -2941,9 +2941,11 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/env/managed-usage/{digest}.json` | `Sessions and reporting` | `managed_usage` | `Completed standalone managed lease intervals, keyed by a digest.` |
+| `D/env/{handle}.renewal-warning` | `Workers and cloud` | `lease_space` | `Empty. The PC had no space to record a renewal, and commands warn until the next one is stored.` |
 | `D/env/{handle}.replacement-grant.lock` | `Workers and cloud` | `compute_replace_old` | `Serialize recovery grant decisions between the timer and handover.` |
-| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness and retained lease notices. machine.replaced_has_changes.stamp deduplicates recovery alerts. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness and retained lease notices. machine.{unfit,fit,replaced_has_changes}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
+| `D/fitness-outbox/{prepare.json,*.ready,sender.lock}` | `Local changes` | `fitness_delivery` | `Fitness notices between the lease list and their journal. A damaged one is dropped.` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
 | `D/fleet/{name}/state.json` | `Fleet` | `fleet` | `Private session, activity and watchdog state` |
 | `D/fleet/{name}/stop` | `Fleet` | `fleet` | `Supervisor stop request` |
@@ -3125,6 +3127,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `uv/.dot-bridge-install-*/` | `Install` | `upgrade_install` | `Generation of an earlier installer. Moved when no program uses it.` |
 | `uv/.dot-bridge-rollback/` | `Install` | `upgrade_install` | `Transaction of an earlier installer. The next install finishes it.` |
 | `uv/.dot-bridge-store` | `Install` | `upgrade_install` | `Path of the Windows bootstrap generations` |
+| `uv/dot-bridge/.bridge-first-publication.lock` | `Install` | `updater` | `Serialize the replacement of the first installation after an update` |
+| `uv/dot-bridge/.bridge-first/` | `Install` | `posix_install` | `First installation on Linux and macOS: its generations, the selected commands, readers and installer-pending.json` |
 | `uv/dot-bridge/.bridge-versions/` | `Install` | `updater` | `Verified release directories, selection and interrupted-update recovery` |
 | `{Claude config}.bridge.lock` | `Setup and client` | `hosts` | `Installer lock` |
 | `{Claude config}.dot_bridge-install.json` | `Setup and client` | `hosts` | `Installer record` |

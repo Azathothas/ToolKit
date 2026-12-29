@@ -357,6 +357,18 @@ FILES = {
         "compute_save",
         "Keep the whole directory. manifest.json selects the latest snapshot. restore.sh uses objects/ and recipes/{snapshot}/{manifest.json,steps,files.tar}.",
     ),
+    "uv/dot-bridge/.bridge-first/": FileFamily(
+        "uv/dot-bridge/.bridge-first/",
+        "Install",
+        "posix_install",
+        "First installation on Linux and macOS: its generations, the selected commands, readers and installer-pending.json",
+    ),
+    "uv/dot-bridge/.bridge-first-publication.lock": FileFamily(
+        "uv/dot-bridge/.bridge-first-publication.lock",
+        "Install",
+        "updater",
+        "Serialize the replacement of the first installation after an update",
+    ),
     "uv/dot-bridge/.bridge-versions/": FileFamily(
         "uv/dot-bridge/.bridge-versions/",
         "Install",
@@ -734,7 +746,13 @@ FILES = {
         "D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp",
         "Local changes",
         "events",
-        "Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness and retained lease notices. machine.replaced_has_changes.stamp deduplicates recovery alerts. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
+        "Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness and retained lease notices. machine.{unfit,fit,replaced_has_changes}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
+    ),
+    "D/fitness-outbox/{prepare.json,*.ready,sender.lock}": FileFamily(
+        "D/fitness-outbox/{prepare.json,*.ready,sender.lock}",
+        "Local changes",
+        "fitness_delivery",
+        "Fitness notices between the lease list and their journal. A damaged one is dropped.",
     ),
     "D/gateway-listening.port": FileFamily(
         "D/gateway-listening.port", "Local changes", "gateway", "Port of the supervised listener"
@@ -1184,6 +1202,12 @@ FILES = {
         "D/env/leases.json.lock", "Workers and cloud", "env_access", "Lease lock before container lock"
     ),
     "D/env/audit.lock": FileFamily("D/env/audit.lock", "Workers and cloud", "env_access", "Audit lock"),
+    "D/env/{handle}.renewal-warning": FileFamily(
+        "D/env/{handle}.renewal-warning",
+        "Workers and cloud",
+        "lease_space",
+        "Empty. The PC had no space to record a renewal, and commands warn until the next one is stored.",
+    ),
     "D/env/{handle}.replacement-grant.lock": FileFamily(
         "D/env/{handle}.replacement-grant.lock",
         "Workers and cloud",
