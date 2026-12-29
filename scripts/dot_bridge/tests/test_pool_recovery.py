@@ -13,6 +13,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
@@ -1827,7 +1828,7 @@ def test_no_member_accepts_the_model_names_the_next_step(h):
 
 
 @pytest.mark.parametrize("codex", [False, True], ids=["dot", "codex"])
-@pytest.mark.parametrize("ended", ["completed", "at once"])
+@pytest.mark.parametrize("ended", ["completed", "at once", "and the clock jumps two days"])
 def test_a_result_after_the_tool_deadline_goes_on(tmp_path, monkeypatch, codex, ended):
     """A command ran longer than the deadline. On Codex credits the client got a final 409, also for each repeat."""
 
@@ -1855,7 +1856,11 @@ def test_a_result_after_the_tool_deadline_goes_on(tmp_path, monkeypatch, codex, 
         time.sleep(0.5)
         if ended == "completed":
             until(lambda: not gateway.service.running(), 10)
+        if "jumps" in ended:
+            clock = SimpleNamespace(time=lambda: time.time() + 2 * 86400, monotonic=time.monotonic)
+            monkeypatch.setattr(affinity, "time", clock)
         assert client.work(20) == "finished after 1"
+        assert gateway.where() == [gateway.where()[0]] * 2  # Its own account goes on with it.
         assert client.ran == ["task-1-1 step 0"] and not [f for f in client.failures if f[0] == 409]
         # A second late result would rightly send the whole history to one more worker.
         deadline[0] = 60

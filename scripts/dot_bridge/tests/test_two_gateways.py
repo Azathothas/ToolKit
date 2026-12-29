@@ -649,8 +649,8 @@ def test_a_start_with_a_signed_out_member(two):
         return httpx.get(gateways.base + "/healthz", timeout=30).json()
 
     assert health()["signed_out_members"] == [1]
-    listed = httpx.get(gateways.base + "/v1/models", headers={"Authorization": f"Bearer {TOKEN}"}, timeout=30)
-    assert listed.status_code == 200 and listed.json()["data"]
+    listed = httpx.get(gateways.base + "/v1/codex/models", headers={"Authorization": f"Bearer {TOKEN}"}, timeout=30)
+    assert listed.status_code == 200 and listed.json()["models"]
     assert client(gateways, 2).say().work(60) == "finished after 1"
     assert len(gateways.turns("b")) == 1
     assert one.post() is None
