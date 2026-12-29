@@ -108,7 +108,7 @@ def _emulate(folder, stop):
             seconds=4 if worker == old and stop != "no-better" else 1,
             boot="b",
             download=dict(state="complete", target="t", mb_s=10),
-            network=dict(asked=6, failed=0, slow=0),
+            network=dict(asked=216, failed=0, slow=0),
         )
 
     def remote(m, row, argv, timeout):
