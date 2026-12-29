@@ -145,6 +145,11 @@ class Gateway:
                     return self.send(200, b"data: " + json.dumps(event).encode() + b"\n\n", "text/event-stream")
                 if outer.mode == "too large":
                     return self.send(413, dict(error=dict(code="payload_too_large", message="refused")))
+                if isinstance(outer.mode, dict):
+                    if outer.mode.get("stream"):
+                        event = dict(type="response.failed", response=dict(error=outer.mode["error"]))
+                        return self.send(200, b"data: " + json.dumps(event).encode() + b"\n\n", "text/event-stream")
+                    return self.send(429, outer.mode)
                 if outer.mode == "limit":
                     return self.send(400, dict(error=dict(code="dot_worker_limit", message="refused")))
                 if outer.mode == "stream limit":

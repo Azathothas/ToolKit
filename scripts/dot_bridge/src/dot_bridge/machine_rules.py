@@ -10,6 +10,7 @@ and the error code of the gateway. The words of a model or of its client never d
 import time
 
 LIMIT = "dot_worker_limit"
+LIMITS = (LIMIT, "gateway_share_limit", "usage_limit_exceeded")
 POLICY = "cyber_policy"
 # The first words of a worker that `machine run --lead` started.
 LEAD = """You lead workers on other machines of your group: {others}.
@@ -82,6 +83,11 @@ def opens(refusal):
     return f"open again at {when}" if when else "the service gave no time"
 
 
+def next_step(when, command):
+    wait = f"Wait until {when}" if when else "Wait for capacity"
+    return f"{wait}, then continue the same conversation with {command}."
+
+
 def stop(turn, *, go_on, new, place, refusal=None, known=()):
     """(status, error_code, reason, sentence) of a turn that ended. `completed` has only a status.
 
@@ -117,9 +123,12 @@ def stop(turn, *, go_on, new, place, refusal=None, known=()):
         return "cancelled", "not_submitted", "never_started", f"{text}Send it again: {go_on}."
     if turn.get("terminal") == "completed" and turn.get("exit_code") == 0:
         return "completed", None, None, None
-    if code == LIMIT:
-        text = f"Credit limit, {opens(refusal)}. The Dot limit of this account ended the turn. {kept}"
-        return "failed", LIMIT, "credit_limit", text
+    if code in LIMITS:
+        share = code == "gateway_share_limit"
+        cause = "No conversation place was available" if share else f"Credit limit, {opens(refusal)}"
+        action = next_step(refusal.get("retry_at"), go_on)
+        text = f"{cause} ({code}). Its files are in {place}. {action}"
+        return "failed", code, "share_limit" if share else "credit_limit", text
     said = turn.get("error") or (turn.get("log_tail") or "").strip().rsplit("\n", 1)[-1]
     detail = f" The client said: {said[:500].rstrip('.')}." if said else ""
     if code in TOO_LARGE:

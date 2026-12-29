@@ -232,7 +232,14 @@ def row_of(machine, worker, seen):
         down = seen.get("tunnel_down_s")
         why = "" if down is None else f"{machine} has no tunnel to the PC for {down:.0f} s. Its model requests wait."
         return dict(row, state=turn["state"], code=None, why=why)
-    status, _, reason, text = stopped(machine, name, turn, worker)
+    status, code, reason, text = stopped(machine, name, turn, worker)
+    if code in rules.LIMITS:
+        when = turn["refusal"].get("retry_at")
+        row.update(
+            error_code=code,
+            retry_at=when,
+            suggested_action=rules.next_step(when, f"machine send {machine} {name} FILE"),
+        )
     return dict(row, state=status, code=reason, why=text or "The turn finished.")
 
 
