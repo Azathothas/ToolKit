@@ -88,6 +88,13 @@ def reap(owners, mux):
         time.sleep(0.025)
 
 
+def end(owners, mux):
+    """End the whole mux at once. A client that still waits starts a killed one again, so its machines go first."""
+    (mux.home / "registry.json").unlink(missing_ok=True)
+    reap(owners, mux)
+    shutil.rmtree(mux.home, ignore_errors=True)
+
+
 def launch(home, exe, token):
     flags = (
         {"creationflags": HIDDEN | subprocess.CREATE_NEW_PROCESS_GROUP}
@@ -315,8 +322,7 @@ def sweep(pool, mux, data, rows):
         return True
     with suppress(OSError, subprocess.SubprocessError):
         mux.stop()
-    reap(data["owners"], mux)
-    shutil.rmtree(mux.home, ignore_errors=True)
+    end(data["owners"], mux)
     pool.path.unlink(missing_ok=True)
     return False
 
@@ -340,8 +346,7 @@ def watch(home, exe, token):
                     owners = owned(mux) or data["owners"]
                     data["owners"] = owners
                     if not mux.home.is_dir() or not exe.is_file() or generation(exe) != data["generation"]:
-                        reap(owners, mux)
-                        shutil.rmtree(mux.home, ignore_errors=True)
+                        end(owners, mux)
                         pool.path.unlink(missing_ok=True)
                         return
                     rows = read(leases) if leases.exists() and not compute_switch.is_off(home) else {}
@@ -356,8 +361,7 @@ def watch(home, exe, token):
             with suppress(OSError, ValueError, KeyError), pool.lock:
                 data = read(pool.path)
                 if data["token"] == token and data["watcher"] in me:
-                    reap(owners, mux)
-                    shutil.rmtree(mux.home, ignore_errors=True)
+                    end(owners, mux)
                     pool.path.unlink(missing_ok=True)
                     return
     reap(owners, mux)

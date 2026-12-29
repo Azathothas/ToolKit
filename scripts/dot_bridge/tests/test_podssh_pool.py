@@ -377,3 +377,17 @@ def test_private_pool_locks(tmp_path, monkeypatch, mask):
     finally:
         os.umask(previous)
     assert modes == [0o600, 0o600]
+
+def test_killed_mux_knows_no_machine(tmp_path, monkeypatch):
+    """A client that waits starts a killed mux again and sends its command, as long as the home names the machine."""
+    exe, root = tmp_path / "gone", tmp_path / ".dot_bridge" / "podssh"
+    mux = login.Mux(exe, root / ("a" * 32))
+    mux.home.mkdir(parents=True)
+    pool.write(mux.home / "registry.json", {"machines": [{"name": "known"}]})
+    data = dict(token=mux.home.name, watcher=pool.identity(os.getpid()), owners=[[1, 0]], machines={}, generation=[0])
+    pool.write(root / "active.json", data)
+    seen = []
+    monkeypatch.setattr(pool, "owned", lambda mux: [])
+    monkeypatch.setattr(pool, "reap", lambda owners, mux: seen.append((mux.home / "registry.json").exists()))
+    pool.watch(tmp_path, exe, mux.home.name)
+    assert seen[0] is False and not mux.home.exists()
