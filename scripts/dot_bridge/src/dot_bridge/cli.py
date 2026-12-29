@@ -149,6 +149,32 @@ RENEW_SIGN_IN_TEXT = (
 )
 
 
+# A client shows the end of stderr, if anything, so the refusal of a server line is one line without the usage.
+SERVER_REPAIR = "correct the arguments of its client entry (see dot_bridge mcp --help)."
+
+
+def server_line(parser, refusing) -> bool:
+    """The refused command line would start the MCP server."""
+    from .new_names import COMMANDS
+
+    known = {*COMMANDS, *next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))}
+    return refusing.prog == "dot_bridge mcp" or next((w for w in parser._tokens if w in known), None) == "mcp"
+
+
+def server_cause(issue: dict, message: str) -> str:
+    argument, rejected, expected = issue["argument"], issue["rejected_value"], issue["expected"]
+    if argument == "unknown option":
+        return f"unknown option {rejected}"
+    if argument == "extra positional argument":
+        return f"extra argument {rejected!r}"
+    if isinstance(expected, dict) and expected.get("choices"):
+        *first, last = expected["choices"]
+        return f"{argument} does not accept {rejected!r}, use {', '.join(first)} or {last}"
+    if isinstance(expected, dict):
+        return f"{argument} expected {expected.get('type', 'value')}, not {rejected!r}"
+    return message if argument == "arguments" else f"{argument} {expected}"
+
+
 def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.ArgumentParser:
     from .new_names import command_hint, current_words
 
@@ -308,6 +334,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 text = f"{what}. Run `dot_bridge --help` to list commands"
             elif issue["rejected_value"] is not None:
                 text += f". Rejected value {issue['rejected_value']!r}"
+            if not json_errors and server_line(parser, self):
+                self.exit(2, f"dot_bridge mcp cannot start: {server_cause(issue, message)}; {SERVER_REPAIR}\n")
             text = text.rstrip(".") + ". No work was admitted."
             # Keep the compute/1 missing-argument fields from before --to-most.
             if json_errors and self.prog == "dot_bridge compute extend":

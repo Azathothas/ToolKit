@@ -153,6 +153,38 @@ def test_a_saved_server_line_answers_and_only_json_is_on_stdout(isolated_env):
     assert "--tool-set agents is now --tool-set workers" in line
 
 
+@pytest.mark.parametrize(
+    "words, cause",
+    [
+        (["--tool-set", "everything"], "--tool-set does not accept 'everything', use workers, full or compute"),
+        (["--gone-option"], "unknown option --gone-option"),
+        (["--tool-set"], "--tool-set expected one argument"),
+        (["--max-wait-seconds", "soon"], "--max-wait-seconds expected"),
+        (["surplus"], "extra argument 'surplus'"),
+    ],
+)
+def test_a_server_that_cannot_start_says_it_in_one_line(isolated_env, words, cause):
+    """Clients show the end of stderr, if anything. A page of usage hides the cause."""
+    done = server(isolated_env, *words)
+    assert done.returncode == 2 and done.stdout == ""
+    (line,) = done.stderr.splitlines()
+    assert line.startswith("dot_bridge mcp cannot start: ") and cause in line
+    assert "client entry" in line and len(line) < 220
+
+
+def test_a_wrong_option_before_the_command_is_named_too(isolated_env):
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), pytest.raises(SystemExit) as done:
+        cli._build_parser().parse_args(["--gone-option", "mcp"])
+    assert done.value.code == 2 and err.getvalue().count("\n") == 1 and "--gone-option" in err.getvalue()
+
+
+def test_the_page_of_usage_stays_for_other_commands(capsys):
+    with pytest.raises(SystemExit):
+        cli._build_parser().parse_args(["install-mcp", "--tool-set", "everything"])
+    assert capsys.readouterr().err.startswith("usage: ")
+
+
 def test_doctor_names_the_old_word_and_the_repair(isolated_env, monkeypatch, capsys):
     home = isolated_env / "home"
     home.mkdir()
