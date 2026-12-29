@@ -1338,3 +1338,23 @@ def test_stop_after_keeper_loss_does_not_confirm_descendants_ended(machine, leas
     report, code = lease.job("stop", "dev", "tree")
     assert code == compute_job.LOST and "descendants" in report["reason"]
     assert compute_job.tool(lease.manager, "dev", "stop", name="tree")[1] == compute_job.LOST
+
+
+@LINUX
+def test_uploaded_setup_script_is_owner_only(tmp_path, monkeypatch):
+    destination = tmp_path / "received"
+    script = b"# setup with a private fixture value\n"
+
+    def local_transport(manager, lease, argv, route, capture):
+        command = list(argv)
+        command[-3] = str(destination)
+        return None, 0, capture(command, os.environ.copy()), lease
+
+    monkeypatch.setattr(compute_calls, "_connect", local_transport)
+    previous = os.umask(0o022)
+    try:
+        compute_job.upload_setup(None, "dev", "setup.sh", script, "unit")
+    finally:
+        os.umask(previous)
+    assert destination.read_bytes() == script
+    assert destination.stat().st_mode & 0o777 == 0o600

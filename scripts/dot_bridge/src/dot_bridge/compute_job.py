@@ -19,7 +19,7 @@ from filelock import FileLock
 from . import compute_calls
 from .compute_errors import printable
 from .errors import BridgeError, ValidationError
-from .fileio import atomic_write_text, read_shared
+from .fileio import atomic_write_bytes, atomic_write_text, read_shared
 
 LOADER = (
     "import base64,sys,zlib;exec(compile(zlib.decompress(base64.b64decode(sys.argv.pop(1))),'dot_bridge_job','exec'))"
@@ -543,7 +543,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
 def upload_setup(manager, lease, name, data, digest):
     with tempfile.TemporaryDirectory() as folder:
         local = Path(folder) / "setup"
-        local.write_bytes(data)
+        # The upload preserves the staging file's permission bits on the lease.
+        atomic_write_bytes(local, data, private=True)
         remote = f"/workspace/.dot-bridge-setup/{digest}/{name}"
         sent, code = compute_calls.push(manager, lease, str(local), remote)
         if "sha256" not in sent:
