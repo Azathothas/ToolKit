@@ -153,3 +153,42 @@ def test_expired_doctor_scopes_recovery(tmp_path, monkeypatch, capsys):
     assert cli.main(["--codex-home", str(home), "doctor", "--local-only", "--json"]) == 1
     report = json.loads(capsys.readouterr().out)
     assert any("expired" in item and "post-install" in item and str(home) in item for item in report["issues"])
+
+
+def test_windows_step_uses_the_invoking_shell(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import post_install as post
+
+    monkeypatch.setattr(post, "os", SimpleNamespace(name="nt"))
+    home = tmp_path / "one’s home"
+    client = tmp_path / "a client"
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    step = post.sign_in_step(home, client)
+    assert "one’’s home" in step.command and step.command == step.argv[-1]
+    monkeypatch.setenv("MSYSTEM", "MINGW64")
+    for binary in (client, None):
+        step = post.sign_in_step(home, binary)
+        assert step.command == step.sh
+
+
+def test_shell_step_runs_for_home_with_blanks(tmp_path):
+    import os
+    import subprocess
+    import pytest
+    from dot_bridge.post_install import sign_in_step
+
+    if os.name == "nt":
+        pytest.skip("POSIX shell")
+    home = tmp_path / "one's home"
+    client = tmp_path / "test program"
+    stub = tmp_path / "dot_bridge"
+    for path in (client, stub):
+        path.write_text("""#!/bin/sh
+printf '%s\\n' "$CODEX_HOME" "$@"
+""")
+        path.chmod(0o700)
+    for binary, expected in [(client, [str(home), "login"]), (None, ["", "--codex-home", str(home), "post-install"])]:
+        step = sign_in_step(home, binary)
+        for argv in (["sh", "-c", step.command], step.argv):
+            out = subprocess.check_output(argv, env={"PATH": str(tmp_path) + os.pathsep + os.defpath}, text=True)
+            assert out.splitlines() == expected
