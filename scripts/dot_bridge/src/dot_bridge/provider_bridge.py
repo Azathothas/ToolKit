@@ -1826,7 +1826,7 @@ class BindingStore:
             new.paused = {}
             new.last_response_id = None
             new.orphan = receipt
-            new.orphan_since = self.clock()
+            new.orphan_since = time.monotonic()
             new.handle = owner.handle
             with self._lock:
                 if self._bindings.get(old.key) is not old:
@@ -2992,7 +2992,7 @@ class WorkerBridge:
                     effects = (
                         binding.environment != "none" or getattr(handle.session, "environment", NONE).mode != "none"
                     )
-                    waited = self.clock() - binding.orphan_since
+                    waited = time.monotonic() - binding.orphan_since
                     self._leave_prior(st, binding, prior, result, waited, effects, whole_history)
                 elif handle.status not in TERMINAL_TURN_STATES:
                     handle._driver.detach()
