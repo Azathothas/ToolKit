@@ -107,3 +107,34 @@ def test_timer_reconciles_the_journal_after_disk_space_returns(lease, monkeypatc
     from dot_bridge.lease_space import marker
 
     assert not marker(manager.home, HANDLE).exists()
+
+
+def test_quota_runs_out_when_saving_verified_renewal(lease, monkeypatch, capsys):  # noqa: F811
+    from test_compute_lifecycle import spec
+    from test_compute_routes import admitted_row
+    from dot_bridge import lease_space
+
+    manager = lease.m
+    now = 1800000000
+    grant = now + 90
+    row = admitted_row(lease, clock=now - 3600, grant=grant)
+    observed = grant
+
+    def rpc(method, request, **options):
+        nonlocal observed
+        if method.endswith("/ReadEnvironmentSpec"):
+            return spec(row, observed)
+        assert method.endswith("/ResumeManagedEnvironment")
+        observed += 3600
+        monkeypatch.setattr(manager, "_save", Mock(side_effect=OSError(errno.ENOSPC, "full")))
+        return {}
+
+    manager.asb.unary.side_effect = rpc
+    with pytest.raises(OSError) as full:
+        life.renew(manager, HANDLE, now, ahead=1)
+    assert full.value.errno == errno.ENOSPC
+    assert manager.record(HANDLE)["compute"]["renewal"]["dispatched"]
+    assert observed == grant + 3600
+    assert "Free space" in capsys.readouterr().err
+    lease_space.warn_command(["--codex-home", str(manager.home), "status"])
+    assert "Free space" in capsys.readouterr().err

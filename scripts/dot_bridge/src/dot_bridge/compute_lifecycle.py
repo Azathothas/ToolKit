@@ -393,6 +393,15 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
     member = row["compute"]
     wall = time.time()
     attempt = dict(attempt_at=now, observed_grant=grant, dispatched=False)
+
+    def store_attempt():
+        try:
+            manager._store(worker, row)
+        except OSError as exc:
+            if exc.errno in lease_space.CAPACITY_ERRORS:
+                lease_space.failed(manager.home, worker)
+            raise
+
     try:
         with authority_check(manager, worker, row):
             proof(manager, worker, row, renewing=True)
@@ -412,11 +421,10 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
         # infer from its absence that the journal contains the last dispatch.
         check_grant = warning.exists()
         try:
-            manager._store(worker, row)
+            store_attempt()
         except OSError as exc:
             if exc.errno not in lease_space.CAPACITY_ERRORS:
                 raise
-            lease_space.failed(manager.home, worker)
             if automatic_ahead is None or not 0 < grant - service_time(now + time.time() - wall) <= 600:
                 raise
             check_grant = True
@@ -444,15 +452,14 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
         if getattr(exc, "code", None) == "reauth_required":
             member["renewal"]["reauth_required"] = True
         try:
-            manager._store(worker, row)
+            store_attempt()
         except OSError as save_error:
             if save_error.errno not in lease_space.CAPACITY_ERRORS:
                 raise
-            lease_space.failed(manager.home, worker)
         raise
     local(manager, worker, row)
     member["renewal"]["verified_grant"] = observed
-    manager._store(worker, row)
+    store_attempt()
     with suppress(OSError):
         warning.unlink(missing_ok=True)
     return observed
