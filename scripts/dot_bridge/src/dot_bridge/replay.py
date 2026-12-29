@@ -1481,6 +1481,8 @@ class LiveStream:
 
     def append(self, event, data):
         with self.changed:
+            if not self.given_up:
+                self.join_wait_started = None
             self.frames.append((event, data))
             self.terminal = (
                 event in ("response.completed", "response.failed", "message_stop", "error")
@@ -1518,12 +1520,17 @@ class LiveStream:
                     stalled = now - last_progress >= JOIN_IDLE_S
                     # A producer that gave up has nothing for a new reader, who takes over when it has left.
                     nothing = self.headers is None or (self.given_up and not started)
+                    if (
+                        not started
+                        and not self.closed
+                        and self.join_wait_started is not None
+                        and now - self.join_wait_started >= MAX_OUTAGE_S
+                    ):
+                        raise BridgeError(
+                            "The original stream is still unavailable. Check the original turn's result.",
+                            code="conversation_conflict",
+                        )
                     if nothing and not self.closed:
-                        if self.join_wait_started is not None and now - self.join_wait_started >= MAX_OUTAGE_S:
-                            raise BridgeError(
-                                "The original stream is still unavailable. Check the original turn's result.",
-                                code="conversation_conflict",
-                            )
                         if stalled:
                             if self.join_wait_started is None:
                                 self.join_wait_started = now
@@ -1545,6 +1552,8 @@ class LiveStream:
                     elif self.closed or stalled:
                         if self.terminal:
                             return True
+                        if stalled and not self.closed and self.join_wait_started is None:
+                            self.join_wait_started = now
                         frame = self._failure("upstream_unavailable" if stalled else "stream_lost")
                     else:
                         self.changed.wait(POLL_S)

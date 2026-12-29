@@ -2341,3 +2341,31 @@ def test_legacy_receipt_age_does_not_spend_the_first_refusal(tmp_path, monkeypat
         error = receipt.held("Another gateway owns the worker.")
         assert error.code == ("upstream_unavailable" if elapsed < 900 else "conversation_conflict")
         assert receipt.age() == 4000 + elapsed
+
+
+def test_joined_reader_times_out_after_headers_and_resumes_on_progress(monkeypatch):
+    now = Mock(return_value=1000.0)
+    monkeypatch.setattr(replay, "time", SimpleNamespace(monotonic=now))
+    monkeypatch.setattr(replay, "JOIN_IDLE_S", 0)
+    stream = replay.LiveStream()
+    stream.start({})
+    stream.append("response.created", json.dumps({"response": {"id": "resp_original"}}))
+
+    def join(handler):
+        stream.readers += 1
+        return stream.follow(handler)
+
+    for seconds in (0, 600):
+        now.return_value = 1000.0 + seconds
+        handler = Mock(_disconnected=lambda: False)
+        assert join(handler) and handler._joined_outcome == "failed"
+        assert handler._write_sse.call_args.kwargs["event"] == "response.failed"
+    now.return_value = 1900.0
+    handler = Mock(_disconnected=lambda: False)
+    with pytest.raises(BridgeError) as refused:
+        join(handler)
+    assert refused.value.code == "conversation_conflict"
+    handler._start_sse.assert_not_called()
+    stream.append("response.completed", json.dumps({"response": {"id": "resp_original"}}))
+    assert join(handler) and handler._joined_outcome == "completed"
+    assert not stream.closed and stream.readers == 0
