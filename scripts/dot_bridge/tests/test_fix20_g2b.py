@@ -7,7 +7,7 @@ from contextvars import Context
 from unittest.mock import Mock
 
 import pytest
-from test_fix_f import finish_batch, tool, wait_ready
+from test_fix_f import finish_batch, long_waits, tool, wait_ready
 from test_qa_blind_fixes import write_catalog
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
@@ -48,7 +48,10 @@ def start(dispatcher, batch=False, body=BODY):
 )
 def test_default_receipt_budget(dispatcher, shape, budget):
     d = start(dispatcher, batch=shape == "batch")
-    inbox = call(d, "wait", names=["team"], all=True, timeout=2, include_text=False)
+    # Two seconds were too few on a busy machine: one assignment still ran, and a running team has no latency yet.
+    with long_waits(d):
+        inbox = call(d, "wait", names=["team"], all=True, timeout=30, include_text=False)
+    assert [row["name"] for row in inbox["ready"]] == ["team"]
     result = inbox
     if shape in ("save", "extract", "export", "read"):
         if shape == "export":
