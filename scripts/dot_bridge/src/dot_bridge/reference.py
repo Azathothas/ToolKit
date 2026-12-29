@@ -1790,7 +1790,8 @@ A gateway takes its port before it opens any record. A second one that does not 
 It names the process, version and start of the living gateway. A supervisor can leave that one running.
 `/healthz` gives `version` and `started_at` to callers on the same computer. A release up to 0.2.0 gives neither.
 
-Two gateways can use one profile on two ports. Release 0.1.20 works beside this one. So does 0.2.0.
+Two gateways running this release can use one profile on two ports. Stop older listeners before sharing the profile.
+A 0.2.0 listener can erase a newer response ID when it cleans up an idle conversation.
 Send each conversation to one of them. Its gateway can end. The other one then goes on with the same worker.
 
 A worker can be idle in the other gateway. A request for it waits three seconds.
