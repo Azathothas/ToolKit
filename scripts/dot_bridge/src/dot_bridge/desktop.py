@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .fileio import read_shared
 from .catalog import (
     LOCAL_CATALOG_STALE_S,
     ModelCatalog,
@@ -56,7 +57,7 @@ def read_config_strict(home: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8-sig"))
+        return tomllib.loads(read_shared(path, encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ValidationError(f"Could not parse {path}: {exc}") from exc
 

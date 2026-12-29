@@ -51,7 +51,7 @@ from .auth import load_refresh_report
 from .credits import GATEWAY_OPT_IN_KEY, billing_of, refuse_codex_fallback, require_codex_credits
 from .gateway_client import _valid_proof, verified_connection
 from .errors import AuthError, BridgeError, ValidationError
-from .fileio import atomic_replace, atomic_write_text
+from .fileio import atomic_replace, atomic_write_text, read_shared, read_shared_bytes
 from .registry import process as bridge_env
 from .runtime_env import locate_refresh_codex, terminate_process_tree, version_advisories, windows_start
 
@@ -526,7 +526,7 @@ _TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 def _reusable_token(token_path: Path) -> str | None:
     """The existing managed token, if well formed; None means mint a new one."""
     try:
-        value = token_path.read_text(encoding="utf-8").strip()
+        value = read_shared(token_path).strip()
     except (OSError, UnicodeError):
         return None
     return value if _TOKEN_RE.fullmatch(value) else None
@@ -607,7 +607,7 @@ def _listener_ended(root):
 
     marker = root / "gateway-listening.port"
     try:
-        port = int(marker.read_text())
+        port = int(read_shared(marker))
         marker.unlink()
     except (OSError, ValueError):
         return
@@ -772,7 +772,7 @@ class GatewayActivity:
         checking = request.with_suffix(".checking")
         try:
             request.replace(checking)
-            seconds, deadline = checking.read_text(encoding="ascii").split()
+            seconds, deadline = read_shared(checking, encoding="ascii").split()
             threshold = int(seconds)
             with self._lock:
                 now = time.monotonic()
@@ -802,7 +802,7 @@ class GatewayActivity:
                 return False
             # A token caller can withdraw a pending request until this atomic claim.
             try:
-                if time.monotonic() < float(pending.read_text(encoding="utf-8")):
+                if time.monotonic() < float(read_shared(pending)):
                     return False
                 pending.replace(pending.with_suffix(".draining"))
             except (OSError, ValueError):
@@ -999,7 +999,7 @@ def _release_number(version: Any) -> tuple[int, ...]:
 def newer_release(home: Path) -> dict[str, Any] | None:
     """The record of the last gateway on this home, if its release was newer than this one."""
     try:
-        row = json.loads((home / ".dot_bridge" / "gateway-release.json").read_text(encoding="utf8"))
+        row = json.loads(read_shared(home / ".dot_bridge" / "gateway-release.json"))
         return row if _release_number(row["version"]) > _release_number(__version__) else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -1156,7 +1156,7 @@ def serving(home: Path, port: int, *, config=None, token_files=()):
         yield
     finally:
         with suppress(OSError, ValueError):
-            if json.loads(path.read_text())["pid"] == os.getpid():
+            if json.loads(read_shared(path))["pid"] == os.getpid():
                 path.unlink(missing_ok=True)
 
 
@@ -1203,7 +1203,7 @@ def _own_serve(home: Path | None, port: int, pid: int | None) -> bool:
     if home is None or not pid:
         return False
     try:
-        return json.loads(_serve_record(home, port).read_text(encoding="utf8"))["pid"] == pid
+        return json.loads(read_shared(_serve_record(home, port)))["pid"] == pid
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -1348,7 +1348,7 @@ def _wait_inactive(root: Path, seconds: float) -> bool:
 
 def _read_record(path: Path) -> dict[str, Any]:
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = json.loads(read_shared(path))
         instance = record["instance"]
         mode = DEPRECATED_MODES.get(record["mode"], record["mode"])
         if not isinstance(instance, str) or not instance.isalnum() or len(instance) != 32:
@@ -1375,7 +1375,7 @@ def _journal_policy(root):
     if path.is_symlink():
         return None
     try:
-        row = json.loads(path.read_text(encoding="utf8"))
+        row = json.loads(read_shared(path))
         text = row["policy"]
         if hashlib.sha256(text.encode()).hexdigest() != row["digest"]:
             return None
@@ -1393,13 +1393,13 @@ def _journal_policy(root):
 def _saved_settings(home: Path, *, ignored: list[str] | None = None) -> dict[str, Any]:
     root = home / ".dot_bridge"
     try:
-        settings = json.loads((root / "gateway-settings.json").read_text(encoding="utf-8"))
+        settings = json.loads(read_shared(root / "gateway-settings.json"))
     except FileNotFoundError:
         if not _active(root) and (policy := _journal_policy(root)):
             return policy
         # Upgrade a profile last launched before settings survived an orderly stop.
         try:
-            record = json.loads((root / "managed.json").read_text(encoding="utf-8"))
+            record = json.loads(read_shared(root / "managed.json"))
             if not isinstance(record, dict) or record.get("settings") is None:
                 legacy = _read_record(root / "managed.json")
                 return {"mode": legacy["mode"], "port": legacy["port"]}
@@ -1431,7 +1431,7 @@ def _save_settings(root: Path, settings: GatewaySettings) -> bool:
     saved = dict(settings.serve_settings(), codex_bin=settings.codex_bin)
     text = json.dumps(saved, sort_keys=True)
     journal = root / "gateway-settings.good.json"
-    changed = not path.is_file() or path.read_bytes() != text.encode()
+    changed = not path.is_file() or read_shared_bytes(path) != text.encode()
     if changed:
         # A failed policy change must never resurrect an older opt-in.
         journal.unlink(missing_ok=True)
@@ -1494,7 +1494,7 @@ def provider_port(
         if dry_run:
             yield True
             return
-        previous = path.read_text(encoding="utf-8") if path.exists() else None
+        previous = read_shared(path) if path.exists() else None
         _save_settings(root, settings)
         try:
             yield True
@@ -1545,7 +1545,7 @@ def _wired(home: Path, port: int) -> bool:
     from .install_mcp import managed_auth, managed_usage_matches
 
     try:
-        config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
+        config = tomllib.loads(read_shared(home / "config.toml", encoding="utf-8-sig"))
     except FileNotFoundError:
         return False
     except ValueError as exc:
@@ -1995,7 +1995,7 @@ def manage(
             if port is None:
                 configured = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/v1", profile.get("base_url") or "")
                 if not configured:
-                    raise ValidationError("No saved gateway port. Run profile setup or pass --port.")
+                    raise ValidationError("No saved gateway port. See “Your first gateway” in the README for --port.")
                 port = int(configured[1])
             saved_mode = saved.pop("mode", DEFAULT_MODE)
             if mode is None:
@@ -2032,7 +2032,7 @@ def manage(
                     raise _port_in_use(settings.port, home)
                 # The settings must be writable before the observed child is disturbed.
                 path = root / "gateway-settings.json"
-                previous = path.read_text(encoding="utf-8") if path.exists() else None
+                previous = read_shared(path) if path.exists() else None
                 changed = _save_settings(root, settings)
                 try:
                     _stop_managed(root, owner)

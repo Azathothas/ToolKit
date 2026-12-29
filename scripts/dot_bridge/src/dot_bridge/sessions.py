@@ -48,7 +48,7 @@ from .errors import (
     ValidationError,
     redact_text,
 )
-from .fileio import REPLACE_ATTEMPTS, _warn_not_private, atomic_write_bytes
+from .fileio import REPLACE_ATTEMPTS, _warn_not_private, atomic_write_bytes, read_shared
 from .registry import process as bridge_env
 from .room_protocol import RoomUploads
 from .ws import DotsWsClient, TurnTiming
@@ -206,7 +206,7 @@ class ProjectSessionRegistry:
             return result
 
         try:
-            data = json.loads(self.store_path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+            data = json.loads(read_shared(self.store_path, encoding="utf-8-sig"), object_pairs_hook=unique)
         except FileNotFoundError:
             return {"version": SESSIONS_SCHEMA_VERSION, "projects": {}}
         except (OSError, ValueError) as exc:
@@ -319,6 +319,7 @@ class ProjectSessionManager:
         ledger: AnalyticsLedger | None = None,
         quota: QuotaInspector | None = None,
         registry: ProjectSessionRegistry | None = None,
+        list_hint: str = "Check dot_project_list.",
         model_resolver: ModelCapabilityResolver | None = None,
         allow_codex_credits: bool = False,
     ) -> None:
@@ -329,6 +330,7 @@ class ProjectSessionManager:
         self.ledger = ledger or AnalyticsLedger(backend.auth.codex_home)
         self.quota = quota or QuotaInspector(backend, asb, self.ledger)
         self.registry = registry or ProjectSessionRegistry(backend.auth.codex_home)
+        self.list_hint = list_hint
         existing_resolver = getattr(self.asb, "model_resolver", None)
         self.model_resolver = model_resolver or existing_resolver or ModelCapabilityResolver(backend, asb)
         if existing_resolver is None:
@@ -1010,7 +1012,7 @@ class ProjectSessionManager:
         if pending:
             return {"session": {"project_id": pid, "status": pending}}
         if rec is None:
-            raise ValidationError(f"Unknown project_id: {pid!r}. Check dot_project_list.", code="unknown_id")
+            raise ValidationError(f"Unknown project_id: {pid!r}. {self.list_hint}", code="unknown_id")
         analytics = self.ledger.summarize(project=pid)
         return {"session": rec, "analytics": analytics["totals"]}
 
@@ -1019,7 +1021,7 @@ class ProjectSessionManager:
         with self._get_project_lock(pid):
             rec = self.registry.get(pid)
             if rec is None:
-                raise ValidationError("Unknown project_id. Check dot_project_list.", code="unknown_id")
+                raise ValidationError(f"Unknown project_id. {self.list_hint}", code="unknown_id")
             archived_tid: str | None = None
             if rec.get("thread_id") and archive_remote and rec.get("status") != "archived":
                 tid = str(rec["thread_id"])
@@ -1044,7 +1046,7 @@ class ProjectSessionManager:
         with self._get_project_lock(pid):
             rec = self.registry.get(pid)
             if rec is None:
-                raise ValidationError(f"Unknown project_id: {pid!r}. Check dot_project_list.", code="unknown_id")
+                raise ValidationError(f"Unknown project_id: {pid!r}. {self.list_hint}", code="unknown_id")
             tid = rec.get("thread_id")
             archived_remote = rec.get("status") == "archived" and bool(tid)
             if isinstance(tid, str) and tid and not archived_remote:

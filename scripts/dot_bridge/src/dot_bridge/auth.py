@@ -42,7 +42,7 @@ from .diagnostic_state import (
     revoked_sign_in,
 )
 from .errors import AuthError, BackendError, SignInRevoked
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 from .runtime_env import (
     CodexCandidate,
     clock_skew_report,
@@ -299,18 +299,24 @@ def _refresh_timestamp(value: Any) -> float | None:
 UNREADABLE_WAIT_S = 1.0
 
 
+def _login_error(auth_path, message):
+    from .post_install import sign_in_step
+
+    return AuthError(f"{message}. Run `{sign_in_step(auth_path.parent).command}`.")
+
+
 def load_auth_file(codex_home: Path) -> AuthCredentials:
     """Read $CODEX_HOME/auth.json fresh from disk."""
     auth_path = codex_home / "auth.json"
     if not auth_path.is_file():
-        raise AuthError(f"No ChatGPT login in {auth_path}. Run `codex login` for this profile.")
+        raise _login_error(auth_path, f"No ChatGPT login in {auth_path}")
     for wait in (UNREADABLE_WAIT_S, None):
         try:
-            raw = json.loads(auth_path.read_text(encoding="utf-8-sig"))
+            raw = json.loads(read_shared(auth_path, encoding="utf-8-sig"))
             break
         except (OSError, ValueError) as exc:
             if wait is None:
-                raise AuthError(f"Could not read {auth_path}: {exc}. Run `codex login` for this profile.") from exc
+                raise _login_error(auth_path, f"Could not read {auth_path}: {exc}") from exc
         time.sleep(wait)  # Another program can write it at this moment.
     return _credentials(raw, auth_path)
 
@@ -325,7 +331,7 @@ def _credentials(raw: Any, auth_path: Path) -> AuthCredentials:
 
     access_token = tokens.get("access_token")
     if not isinstance(access_token, str) or not access_token.strip():
-        raise AuthError(f"No ChatGPT access_token in {auth_path}. Run `codex login`.")
+        raise _login_error(auth_path, f"No ChatGPT access_token in {auth_path}")
 
     id_token = tokens.get("id_token") if isinstance(tokens.get("id_token"), str) else None
     refresh_token = tokens.get("refresh_token") if isinstance(tokens.get("refresh_token"), str) else None
@@ -826,7 +832,7 @@ class AuthManager:
 
     def _renewal_record(self) -> dict[str, Any]:
         try:
-            data = json.loads((self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME).read_text(encoding="utf-8"))
+            data = json.loads(read_shared(self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME))
         except (OSError, ValueError, RecursionError):
             return {}
         return data if isinstance(data, dict) else {}

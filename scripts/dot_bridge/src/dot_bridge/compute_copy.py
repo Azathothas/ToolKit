@@ -114,6 +114,8 @@ def endpoint(value, manager=None):
     if m and is_lease(m[1], manager):
         return Endpoint("lease", m[2], m[1].removesuffix(".dbr") + ".dbr")
     if manager is not None and (m := re.fullmatch(r"((?:\w[\w.-]*@)?\w[\w.-]*):(.+)", value, re.S | re.A)):
+        if m[1].endswith(".dbr") and "@" not in m[1]:
+            return Endpoint("lease", m[2], m[1])
         return Endpoint("ssh", m[2], m[1])
     return Endpoint("local", value)
 
@@ -380,7 +382,7 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
         for i, proc in enumerate(processes):
             try:
                 send(proc, ready[1 - i])
-            except BrokenPipeError:
+            except OSError:  # Windows says EINVAL, not EPIPE, for a pipe whose reader ended.
                 # The peer may already have reported the reason on its output.
                 while (word := heard(proc, progress)) is not None:
                     if "error" in word:
@@ -821,6 +823,14 @@ def command(manager, args):
             raise ValidationError(
                 "--via chooses the way between two other machines. A copy from or to this PC has only one way. Omit --via."
             )
+        if manager is not None:
+            leases = {end.host.removesuffix(".dbr") for _, ends in pairs for end in ends if end.kind == "lease"}
+            if leases:
+                rows = manager.records()
+                aliases = compute_session.guest_aliases(rows)
+                for name in sorted(leases):
+                    if name not in aliases and not rows.get(name, {}).get("compute"):
+                        raise compute_session.missing_lease(name)
         with routes(manager) as (argv, forward):
             if len(pairs) > 1:
                 return several(args, pairs, argv, forward)

@@ -9,6 +9,11 @@ use the credits of your Dot, not your Codex credits.
 **You need** a ChatGPT account that has a Dot. Without one, no Dot worker can start. You also need Windows, macOS or
 Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
+**New here?** Start with [First success in five steps](#first-success-in-five-steps). The table lists separate tasks.
+A profile keeps one sign-in and its settings. A gateway lets other programs connect to the bridge.
+A lease is a temporary cloud computer. Before copying from a lease, check its name with
+`dot_bridge compute list --offline`. Use the `.dbr` suffix to require a lease. Without it, an unknown name can select an SSH host.
+
 | I want to ... | Type this |
 | --- | --- |
 | Set up a client after installation | `dot_bridge post-install` |
@@ -16,11 +21,11 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | Run a worker from a written brief | `dot_bridge fleet run review --brief brief.md` |
 | Read messages in a Dot room | `dot_bridge dot read` |
 | [Watch for changes across my profiles](#follow-changes) | `dot_bridge events --all-profiles --follow` |
-| [Start a model gateway](#gateway) | `dot_bridge serve --token-file FILE` |
+| [Your first gateway](#your-first-gateway) | `dot_bridge serve --token-file client.token` |
 | Share a gateway across profiles | `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE` |
 | Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
-| Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
+| Bring a file back from a lease | `dot_bridge compute copy dev.dbr:/workspace/result.txt ./result.txt` |
 | Run a shell command on every lease | `dot_bridge compute each -- uptime` |
 | [Run a long job on a lease](#run-a-long-job-on-a-lease) | `dot_bridge compute job start dev --name check -- uname -s` |
 | See lease health and assignments | `dot_bridge compute top` |
@@ -39,6 +44,10 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
 Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to preview an update.
 
+For a first lease, [prepare the compute configuration](#standalone-compute-and-checkpoints).
+The default needs a tailnet credential. Use `--ephemeral-tailnet` if joining that private network is optional.
+For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an-afternoon).
+
 ### First success in five steps
 
 1. Install it.
@@ -46,6 +55,8 @@ Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to 
    ```sh
    uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"
    ```
+
+   To install this checkout instead, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the repository root.
 
    If the shell does not find `dot_bridge` after that, run `uv tool update-shell` and open a new window.
 
@@ -55,8 +66,9 @@ Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to 
    dot_bridge post-install
    ```
 
-3. Sign in. If nobody is signed in, step 2 ends with exit code 10 and prints the exact command. Run that command.
-4. Check it. A list of models means that the sign-in works. Without a sign-in, this prints the command for it.
+3. Sign in. If nobody is signed in, step 2 ends with exit code 10 and prints the exact command.
+   Run it on this computer, then repeat `dot_bridge post-install`.
+4. Check it. Look for a successful catalog check. A default model marked `unverified` does not confirm sign-in.
 
    ```sh
    dot_bridge models --workers
@@ -66,11 +78,28 @@ Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to 
 
    > Start a Dot worker named hello and let it say what it can do.
 
-The answer takes 10 to 30 seconds and uses Dot credits.
+The answer takes 10 to 30 seconds and uses [Dot credits](#credit-rule).
+If the worker stays silent, ask the client to check `worker_list` before sending the task again.
+See [worker failure diagnostics](#worker-failure-diagnostics).
 
 For Claude Code, run `dot_bridge install-mcp --target claude-code` after step 3 and restart it.
 
-The rest of this file is the full reference, written for operators and for the agents that use these tools.
+### How is it going?
+
+Use the same profile that started the work. For the first row, ask the client to use the named tools.
+For terminal commands, substitute your own names and create a file named next.md with your follow-up.
+
+| What you started | Look | Message | Stop | Who pays |
+| --- | --- | --- | --- | --- |
+| First worker in your client | `worker_list`, then `worker_result` | `worker_send` | `worker_close` also archives the thread | Dot credits by default |
+| Fleet session | `dot_bridge fleet watch review --once` | `dot_bridge fleet send review --message next.md` | `dot_bridge fleet stop review` | Gateway account’s Dot credits |
+| Worker on a Linux machine | `dot_bridge machine status HOST` | `dot_bridge machine send HOST review next.md` | `dot_bridge machine kill HOST review` stops the turn | Gateway profile’s Dot credits by default |
+| Shell job on a lease | `dot_bridge compute job log dev check` | No chat | `dot_bridge compute job stop dev check` leaves the lease running | No model turn for the job itself |
+
+Check `dot_bridge quota` for available credit information. The list-price estimates in
+`dot_bridge usage` do not tell you how many credits were deducted.
+
+See [Exit codes](#exit-codes) for command and installer results. The rest of this file is the full reference, written for operators and for the agents that use these tools.
 <!-- bridge-docs:end people -->
 
 ## For agents
@@ -227,7 +256,7 @@ Close the listed processes before you retry.
 Post-install reuses a compatible Codex CLI or provisions the private copy described above. It registers stdio MCP in `CODEX_HOME` or `~/.codex`, defaults to `workers`, preserves existing tool choices and runs local doctor. Exit 10 means setup succeeded and sign-in remains. Sign in on that host. Repeat `dot_bridge post-install`.
 
 After sign-in, `post-install` checks for a recognized cloud worker upgrade. The dry run checks local setup only.
-Use `--yes` to accept both local changes and an offered cloud upgrade. Exit 11 means a decision needs confirmation.
+Use `--yes` for local changes only. To accept a cloud upgrade, run `dot_bridge post-install` interactively and confirm the offer. Exit 11 means a decision needs confirmation.
 For a manual review, check `dot_bridge configuration verify --json` and inspect any custom changes.
 Use `dot_bridge configuration update --if-release REVISION` with the reported `upgrade_revision` to guard the update.
 
@@ -1312,7 +1341,7 @@ An unavailable explicit selection blocks admission. The implicit default can fal
 
 With a signed-in account, `post-install` offers this update only for a verified private configuration that matches a published bridge release. It checks the revision again before writing. Review custom changes before running a manual update, which replaces the installer and start skill.
 
-Only an affirmative answer or `--yes` starts the offered build. If setup needs a decision in JSON mode or without an interactive terminal, it returns the plan and exits 11. The snapshot build uses the configuration's draft slot. Verify the snapshot before retrying.
+Only interactive confirmation starts the offered cloud build. With `--yes` or JSON output, the offer stays pending. Exit 11 applies when local setup needs confirmation. The snapshot build uses the configuration's draft slot. Verify the snapshot before retrying.
 
 Run `dot_bridge configuration show` to compare the local specification with the selected environment. Use `dot_bridge configuration verify` to check for drift. The snapshot adds Go, Rust, build tools and skills. Run `cw-session-start --status` inside the worker to check setup. See the [environment sources and build steps](cloud_worker/README.md).
 
@@ -1846,6 +1875,45 @@ Each example shows a separate task. Check the returned status before continuing.
 Shared options apply to each command. Brackets mark optional input. An ellipsis allows more values.
 
 Explicit flags override saved settings. The tables name environment and profile defaults where applicable.
+
+### Exit codes
+
+Read the code with the command. `env exec` and `compute job wait` can pass through the
+program’s own code (0–255). SSH, client wrappers and installers can also pass through child exits.
+A timeout or a disconnected terminal does not prove that remote work stopped.
+
+| Exit | Meaning and next step |
+| --- | --- |
+| `0` | Completed or reported local information. Check for partial results and empty selections. |
+| `1` | Failed or refused. Read the reason before repeating a command. A wait can also report failed work. |
+| `2` | Check command syntax and the error. Also used for unexpected failures, truncated env read output and partial saves. |
+| `3` | Sign in again after renew-sign-in. During installation this can mean the prompt was declined. |
+| `4` | The bootstrap installer could not download or verify its prerequisite. |
+| `5` | Setup or its checks failed. Inspect the report. The installer can also refuse an installation it cannot verify. |
+| `6` | Detach is incomplete. Resolve conflicts before removing the tool. |
+| `10` | Local setup succeeded. Run the sign-in command it printed. |
+| `11` | A decision is pending. Review the plan interactively. |
+| `12` | The Windows installer found a process using the installation. Close the listed programs. |
+| `70` | The job was lost. Check its last recorded output. |
+| `75` | A wait has no final result, a connection is temporarily unavailable or copy retries ran out. Check state before resuming. |
+| `77` | The lease refused the connection. Check its status. |
+| `78` | The connection helper needs a local change. Check the name, profile and prerequisites. |
+| `79` | A machine has a new disk. Check its contents before continuing. |
+| `130` | Interrupted. Some local watchers instead exit successfully on Ctrl-C. |
+| `255` | SSH can report connection failure. Check stderr because a remote command can also return this code. |
+
+These codes can also appear inside a report or diagnostic from a helper.
+The bridge can translate them into a different process exit.
+
+| Helper code | Meaning |
+| --- | --- |
+| `76` | The guest kit changed. |
+| `86` | File checksum mismatch. |
+| `87` | The file destination is a directory. |
+| `88` | The source is not a regular file. |
+| `89` | The source exceeds the transfer limit. |
+| `124` | A workspace command timed out. |
+| `127` | A required remote command was unavailable. |
 
 ### Shared controls
 
@@ -2924,7 +2992,7 @@ dot_bridge compute known-host LEASE.dbr
 `Copy a file or tree over concurrent verified streams.`
 
 ```sh
-dot_bridge compute copy dev:/workspace/file ./file
+dot_bridge compute copy dev.dbr:/workspace/file ./file
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -6872,6 +6940,29 @@ rotations.
 
 
 ## Run a gateway
+
+### Your first gateway
+
+After sign-in, create a private UTF-8 file named `client.token` outside the checkout.
+Put one long random bearer token from a password manager on its own line. Allow only your user to read it.
+Keep the file out of chat and version control. Use the same directory and profile in both terminals.
+
+1. Start the gateway in the first terminal. Leave it running.
+
+```sh
+dot_bridge serve --token-file client.token
+```
+
+2. Check the connection from the second terminal. Look for the tool list. This check spends no worker turn.
+
+```sh
+dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file client.token
+```
+
+The default listener is local to this computer. If port 18426 is busy, add `--port 18436` to
+`serve` and change the port in the probe URL to match. Choose a free port if both are busy.
+For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
+supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
 
 ### Restart a gateway without a pause
 

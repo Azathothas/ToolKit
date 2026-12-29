@@ -6,7 +6,6 @@ and no command changes the others. So a release has to accept the setups of all 
 """
 
 import gzip
-import io
 import itertools
 import json
 import os
@@ -19,6 +18,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
+import history
 import pytest
 from test_cloud_worker_env import ready_config
 from test_config_listing import config
@@ -174,17 +174,13 @@ def test_each_release_has_its_entry():
     assert list(cloud.RELEASE_FINGERPRINTS) == sorted(cloud.RELEASE_FINGERPRINTS, key=number)
     published = tags()
     if not published:
-        pytest.skip("release tags unavailable")
+        history.missing("the tag of a release")
     assert not set(published) - set(cloud.RELEASE_FINGERPRINTS)
 
 
 def run_release(folder, ref, code, *args, stdin=""):
     """Run code with the package of a published release, taken from its commit."""
-    data = subprocess.check_output(
-        ["git", "archive", "--format=tar", ref, "src/dot_bridge", "cloud_worker"], cwd=PACKAGE
-    )
-    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-        archive.extractall(folder, filter="data")
+    history.unpack(folder, ref, "src/dot_bridge", "cloud_worker")
     head = """import json,sys
 from pathlib import Path
 sys.path.insert(0, str(Path("src").resolve()))
@@ -202,8 +198,8 @@ print(json.dumps([s.install_script,s.start_skill,s.cwd]))"""
 
 @pytest.mark.parametrize("tag", cloud.RELEASE_FINGERPRINTS)
 def test_published_fingerprint_from_git(tmp_path, tag):
-    if tag not in tags():
-        pytest.skip("release tag unavailable")
+    if tag == TAG + __version__ and tag not in tags():
+        pytest.skip("This version is not released yet, so it has no tag.")
     assert cloud.content_fingerprint(*setup_of(tmp_path, tag)) == cloud.RELEASE_FINGERPRINTS[tag]
 
 
@@ -220,11 +216,7 @@ def test_the_release_before_chooses_the_same_slot_from_the_same_list(tmp_path):
     published = tags()
     before = f"{TAG}0.1.19"
     ref = before if before in published else "7dca8a8713"
-    if (
-        not {f"{TAG}0.1.5", f"{TAG}0.1.17", f"{TAG}0.1.18"} <= set(published)
-        or subprocess.run(["git", "cat-file", "-e", ref], cwd=PACKAGE, capture_output=True).returncode
-    ):
-        pytest.skip("release history unavailable")
+    history.need(f"{TAG}0.1.5", f"{TAG}0.1.17", f"{TAG}0.1.18", ref)
     setups = {}
     for release in ("0.1.5", "0.1.17", "0.1.18"):
         (tmp_path / release).mkdir()

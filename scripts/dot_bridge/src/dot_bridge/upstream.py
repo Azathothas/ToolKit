@@ -15,7 +15,7 @@ from functools import wraps
 from pathlib import Path
 
 from .errors import BackendError, BridgeError, UpstreamForbidden
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 
 MAX_DIAGNOSIS_BYTES = 128 * 1024
 
@@ -161,7 +161,7 @@ def record_failure(auth, code: str) -> None:
 
 def last_edge_block(home: Path) -> bool:
     try:
-        report = json.loads((home / ".dot_bridge" / "upstream-last.json").read_text(encoding="utf-8"))
+        report = json.loads(read_shared(home / ".dot_bridge" / "upstream-last.json"))
     except (ValueError, OSError):
         return False
     return isinstance(report, dict) and report.get("code") == "edge_blocked"
@@ -535,7 +535,7 @@ def circuits(home):
     report = {}
     for kind in ("rest", "room", "asb", "attach", "download"):
         try:
-            until = float((home / ".dot_bridge" / f"circuit-{kind}.json").read_text(encoding="utf8"))
+            until = float(read_shared(home / ".dot_bridge" / f"circuit-{kind}.json"))
             left = math.ceil(until - time.time())
             if left > 0:
                 report[kind] = {"state": "open", "retry_after": left}

@@ -273,16 +273,21 @@ def test_a_try_that_does_not_give_way_is_named(monkeypatch):
 def test_a_second_copy_to_one_target_is_refused_in_words(hub):
     for name in "ab":
         fill(hub.src / name, 30 * PIECE)
-    (hub.place / "slow").touch()
+    hold = hub.place / "hold"
+    hold.touch()
     first = []
     thread = threading.Thread(target=lambda: first.append(hub.run(hub.src / "a", hub.dst / "x")))
     thread.start()
-    while not list(hub.dst.glob(".dot-bridge-copy-*/data")):
-        time.sleep(0.01)
-    with pytest.raises(copy.TransferError, match="Another copy writes to this target now"):
-        hub.run(hub.src / "b", hub.dst / "x")
-    (hub.place / "slow").unlink()
-    thread.join()
+    try:
+        deadline = time.monotonic() + 30
+        while not list(hub.dst.glob(".dot-bridge-copy-*/data")):
+            assert thread.is_alive() and time.monotonic() < deadline
+            time.sleep(0.01)
+        with pytest.raises(copy.TransferError, match="Another copy writes to this target now"):
+            hub.run(hub.src / "b", hub.dst / "x")
+    finally:
+        hold.unlink()
+        thread.join()
     assert first[0][1] == 0 and (hub.dst / "x").read_bytes() == (hub.src / "a").read_bytes()
 
 

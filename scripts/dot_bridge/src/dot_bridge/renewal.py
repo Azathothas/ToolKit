@@ -194,6 +194,9 @@ def start_outside(argv: list[str], *, env: dict[str, str] | None = None, wait: b
         return None
 
 
+SIGN_IN_AGAIN = 3
+
+
 def renew_now(home: Path, name: str) -> tuple[dict[str, Any], int]:
     """The command `renew-sign-in`: one renewal on purpose. The report has times and no key."""
     from .auth import AuthManager, load_auth_file
@@ -212,7 +215,7 @@ def renew_now(home: Path, name: str) -> tuple[dict[str, Any], int]:
         # Without a usable sign-in there is nothing to renew.
         again = exc.code == "reauth_required" or "ends_before" not in report
         report.update(status="sign_in_again" if again else "failed", code=exc.code, detail=str(exc))
-        return report, 3 if again else 1
+        return report, SIGN_IN_AGAIN if again else 1
     other = (manager.last_refresh or {}).get("strategy") in ("already_rotated", "desktop_rotation")
     report.update(status="renewed_by_another_program" if other else "renewed", ends_after=end(after))
     return report, 0

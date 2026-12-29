@@ -15,6 +15,15 @@ NOT_LOCAL = "The dot_bridge MCP entry is not a local launcher."
 OTHER_COMMAND = "Another command owns this MCP entry."
 
 
+def _read(path):
+    """A client can replace its own file at this moment. The selected release can be older than this reader."""
+    try:
+        from dot_bridge.fileio import read_shared_bytes
+    except ImportError:
+        return path.read_bytes()
+    return read_shared_bytes(path)
+
+
 def other_installation(command, launcher):
     """A surviving absolute bridge launcher owns its client. Missing old launchers can still be repaired."""
     if not isinstance(command, str):
@@ -64,7 +73,7 @@ def _discover_claude(homes, launcher, out, *, skip_other=True):
     for home in managed:
         for record in (home / ".dot_bridge/claude-profiles").glob("*.json"):
             try:
-                value = json.loads(record.read_bytes())
+                value = json.loads(_read(record))
                 if not isinstance(value, str) or not Path(value).is_absolute():
                     raise ValueError("Expected an absolute Claude profile path.")
                 if Path(value) != Path(value).resolve():
@@ -93,7 +102,7 @@ def _discover_claude(homes, launcher, out, *, skip_other=True):
                     # Require a surviving skill receipt before treating an entryless root as an owner.
                     receipt = root / ".dot_bridge/docs.json"
                     if receipt.is_file() and receipt.resolve() == receipt:
-                        state = json.loads(receipt.read_bytes())
+                        state = json.loads(_read(receipt))
                         if isinstance(state, dict) and any(k.startswith("skills/") for k in state):
                             owners.add(root)
                 continue
@@ -196,7 +205,7 @@ def repair(homes, launcher, apply, force, unattended, documents=None):
                 "mcp": mcp["status"],
                 **{k: mcp[k] for k in ("provider_advice", "other_entries") if mcp.get(k)},
                 "config_path": str(config),
-                "config_sha256": hashlib.sha256(config.read_bytes()).hexdigest() if apply else None,
+                "config_sha256": hashlib.sha256(_read(config)).hexdigest() if apply else None,
             }
     from dot_bridge.errors import ValidationError
 
@@ -362,7 +371,7 @@ def _repair_claude(root, home, config, shared, launcher, apply, force, unattende
         config_path=str(config),
         codex_home=str(home),
         **({"other_entries": mcp["other_entries"]} if mcp.get("other_entries") else {}),
-        config_sha256=hashlib.sha256(config.read_bytes()).hexdigest() if apply else None,
+        config_sha256=hashlib.sha256(_read(config)).hexdigest() if apply else None,
     )
 
 
@@ -373,7 +382,7 @@ def _legacy_entry(config, home, launcher, preview):
     from dot_bridge.hosts import _backup_file, _config
 
     with nullcontext() if preview else FileLock(str(config) + ".bridge.lock", timeout=10):
-        raw = config.read_bytes()
+        raw = _read(config)
         binding = _claude_binding(config)
         if not binding or binding[0] != home:
             raise ValueError(f"Changed Claude entry in {config}")
@@ -384,7 +393,7 @@ def _legacy_entry(config, home, launcher, preview):
         if changed and not preview:
 
             def check_original():
-                if config.read_bytes() != raw:
+                if _read(config) != raw:
                     raise ValueError(f"Claude configuration changed during repair: {config}")
 
             check_original()

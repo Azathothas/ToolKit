@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -17,7 +18,7 @@ from pathlib import Path
 from . import __version__
 from .distribution import verify_tool
 from .errors import BridgeError
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared, read_shared_bytes
 from .profiles import resolve_profile
 from .registry import process as bridge_env
 from .release_layout import TAG, VERSIONS, install_root, public_launcher, selected
@@ -153,7 +154,7 @@ def gateway_preview(home, row, tag, candidate):
 def busy_workers(home):
     root = home / ".dot_bridge"
     for path in (root / "agents").glob("*.json"):
-        row = json.loads(path.read_bytes())
+        row = json.loads(read_shared_bytes(path))
         if row.get("status") in ("queued", "running", "stopping"):
             owner = row.get("owner", "")
             if not re.fullmatch("[a-f0-9]{32}", owner) or lease_active(path.parent / (owner + ".owner")):
@@ -241,7 +242,7 @@ def launcher_info(launcher, timeout=30):
             raise ValueError("PowerShell is required to verify the PATH wrapper.")
         argv = [shell, "-NoProfile", "-NonInteractive", "-File", *argv]
     # 30 s as in 0.1.15: a fresh launcher can take seconds on a cold start (rev-h10 Minor 1).
-    info = json.loads(subprocess.check_output(argv, text=True, timeout=timeout, shell=False))
+    info = json.loads(subprocess.check_output(argv, encoding="utf-8", timeout=timeout, shell=False))
     if not isinstance(info, dict):
         raise ValueError(f"{launcher} returned an invalid version report.")
     return info
@@ -341,7 +342,7 @@ def recover(versions):
     journal = versions / "previous"
     pending = {}
     if journal.exists():
-        raw = journal.read_text()
+        raw = read_shared(journal)
         record = json.loads(raw) if raw.startswith("{") else {"selection": raw or None, "stops": {}}
         tag = record["selection"]
         point(versions, tag)
@@ -421,14 +422,17 @@ def install_version(folder, command):
     # Detached gateway interpreters also retain their version after the public launcher exits.
     python = python_for(folder / "tools/dot-bridge")
     site = Path(
+        # A path can have letters that the code page of Windows does not know.
         subprocess.check_output(
-            [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True
+            [python, "-X", "utf8", "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            encoding="utf-8",
         ).strip()
     )
     (site / "_dot_bridge_version_lease.pth").write_text(
         f"import sys; sys._dot_bridge_lease=open({str(folder / 'lease')!r},'rb')"
         + ("; import fcntl; fcntl.flock(sys._dot_bridge_lease,fcntl.LOCK_SH)" if os.name == "posix" else "")
-        + "\n"
+        + "\n",
+        encoding="utf-8",
     )
     (folder / "installing").unlink()
 
@@ -649,8 +653,15 @@ def left_behind(tag, homes, launcher):
 
 def update_release(args, *, ask=None):
     report = {"retry": "dot_bridge update" + (f" --to {args.to}" if args.to and TAG.fullmatch(args.to) else "")}
+    if args.dry_run:
+        report["retry"] += " --dry-run"
     try:
-        tag = release(args.to)
+        try:
+            tag = release(args.to)
+        except (urllib.error.URLError, TimeoutError) as exc:
+            return dict(
+                report, error=f"Could not check the release. No changes made. Check access to the release site. ({exc})"
+            )
         root = install_root()
         launcher = public_launcher(root)
         version, base_commit = base_version(root, launcher)

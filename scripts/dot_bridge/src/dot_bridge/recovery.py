@@ -19,7 +19,7 @@ from filelock import FileLock, Timeout
 
 from . import dot_limits, gateway, install_mcp, sessions
 from .errors import BridgeError
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 from .status import gateway_lease_active, lease_active
 
 BAD = (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError, BridgeError, AttributeError, Timeout)
@@ -149,7 +149,7 @@ def _inspect(home, path, lock):
     if name.startswith(("stop-", "gateway-update-")):
         return
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(read_shared(path, encoding="utf-8-sig"))
         if name.startswith("circuit-"):
             if 0 < float(data) - now <= 10:
                 yield item("upstream_circuit", "reported open", "10 seconds", "next admission")
@@ -306,7 +306,7 @@ def _repair(home, item):
         if gateway_lease_active(root):
             return False
         if item.kind == "gateway_record":
-            policy = json.loads((root / "gateway-settings.json").read_text(encoding="utf8"))
+            policy = json.loads(read_shared(root / "gateway-settings.json"))
             gateway.gateway_settings(**policy, environ={})
         with FileLock(root / "gateway.owner", timeout=0):
             if _generation(path) != item.generation:
@@ -322,14 +322,14 @@ def _repair(home, item):
         and (saved := gateway._journal_policy(root))
     ):
         try:
-            json.loads(path.read_text(encoding="utf8"))
+            json.loads(read_shared(path))
         except json.JSONDecodeError:
             if _generation(path) == item.generation:
                 atomic_write_text(path, json.dumps(saved, sort_keys=True), private=True)
                 return True
         return False
     if item.kind in ("probe", "fleet_pass"):
-        data = json.loads(path.read_text(encoding="utf8"))
+        data = json.loads(read_shared(path))
         row = data["accounts"][item.key]
         now = time.time()
         if item.kind == "probe":

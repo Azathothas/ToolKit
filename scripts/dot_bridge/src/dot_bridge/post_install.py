@@ -12,8 +12,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 
 from filelock import FileLock, Timeout
 
@@ -23,6 +25,7 @@ from .install_mcp import config_lock, update_codex_config
 from .runtime_env import MIN_CODEX_CLI_VERSION, binary_stamp, codex_binary_version, private_codex, resolve_codex
 
 CODEX = MIN_CODEX_CLI_VERSION
+SETUP_FAILED = 5
 INCOMPLETE_DETACH = 6
 # A required setup decision was previewed or has no interactive input.
 NEEDS_CONFIRMATION = 11
@@ -63,8 +66,13 @@ def _provision_codex(target: Path, plan: _CodexPlan) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as stage:
         archive = Path(stage) / asset
-        with urllib.request.urlopen(spec["url"], timeout=120) as response, archive.open("wb") as output:
-            shutil.copyfileobj(response, output)
+        try:
+            with urllib.request.urlopen(spec["url"], timeout=120) as response, archive.open("wb") as output:
+                shutil.copyfileobj(response, output)
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise ValidationError(
+                "Codex CLI download failed. Check the connection to the release site before retrying `dot_bridge post-install`."
+            ) from exc
         with archive.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != spec["sha256"]:
                 raise ValidationError("Codex download failed checksum verification.")
@@ -518,7 +526,7 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
         offer.update(status="failed", detail="Cloud update unconfirmed. Run `dot_bridge configuration verify`.")
     if not as_json:
         print(offer["detail"])
-    return 5 if offer["status"] == "failed" else 0
+    return SETUP_FAILED if offer["status"] == "failed" else 0
 
 
 def _shell_path(path: Path) -> str:
@@ -527,14 +535,47 @@ def _shell_path(path: Path) -> str:
     return shlex.quote(str(path))
 
 
-def _login_command(home: Path, codex: Path) -> str:
-    folder, binary = _shell_path(home), _shell_path(codex)
-    if os.name == "nt":
+def _login_command(home: Path, codex: Path, *, powershell=os.name == "nt") -> str:
+    if powershell:
+        folder, binary = _shell_path(home), _shell_path(codex)
         return (
             f"& {{ $oldHome=$env:CODEX_HOME; try {{ $env:CODEX_HOME={folder}; & {binary} login }} "
             "finally { $env:CODEX_HOME=$oldHome } }"
         )
-    return f"CODEX_HOME={folder} {binary} login"
+    return f"CODEX_HOME={shlex.quote(str(home))} {shlex.quote(str(codex))} login"
+
+
+class SignInStep(NamedTuple):
+    command: str
+    argv: list[str]
+    sh: str
+
+
+def sign_in_step(home: Path, binary=...) -> SignInStep:
+    """Use the same profile and verified executable as doctor, including private installations."""
+    if binary is ...:
+        from .runtime_env import find_codex_binary
+
+        try:
+            binary = find_codex_binary()
+        except AuthError:
+            binary = None
+    if not binary:
+        argv = ["dot_bridge", "--codex-home", str(home), "post-install"]
+        return SignInStep(f"dot_bridge --codex-home {_shell_path(home)} post-install", argv, shlex.join(argv))
+    command = _login_command(home, Path(binary))
+    sh = _login_command(home, Path(binary), powershell=False)
+    argv = ["powershell.exe", "-NoProfile", "-Command", command] if os.name == "nt" else ["env", *shlex.split(sh)]
+    return SignInStep(command, argv, sh)
+
+
+def partial_sign_in(profile, home, report, *, as_json, stream=None):
+    """Keep local evidence and tell the person which profile needs attention."""
+    step = sign_in_step(home)
+    if as_json:
+        report["next_command"] = step.command
+    else:
+        print(f"Partial result: no sign-in for {profile}\nRun `{step.command}`.", file=stream)
 
 
 def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
@@ -571,14 +612,14 @@ def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
             "action": "failed",
             "detail": f"Doctor could not complete the local check. Run `{bridge} doctor --local-only`.",
         }
-        return 5
+        return SETUP_FAILED
     plan["doctor"] = {"exit_code": status, "issues": len(issues)}
     if error or expired:
-        detail = f"Sign-in expired or unavailable. Run `{_login_command(home, codex)}`. Run `{bridge} post-install`."
+        detail = f"Sign-in expired or unavailable. Run `{sign_in_step(home, codex).command}`."
         action = "sign_in"
         code = 10 if len(issues) == 1 and not pending else 5
     elif issues or pending:
-        action, code = "failed", 5
+        action, code = "failed", SETUP_FAILED
         detail = f"Doctor found setup issues. Run `{bridge} doctor --local-only`."
     else:
         action, code = "none", 0

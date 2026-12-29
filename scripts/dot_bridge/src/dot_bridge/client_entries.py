@@ -13,6 +13,7 @@ import tomllib
 from contextlib import nullcontext
 from pathlib import Path
 
+from .fileio import read_shared_bytes
 from .errors import ValidationError
 
 BARE = ("dot_bridge", "dot_bridge.cmd", "dot_bridge.exe")
@@ -146,7 +147,7 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
     if not apply or not changes:
         return rows
     with nullcontext() if locked else FileLock(str(path) + ".bridge.lock", timeout=10):
-        raw = path.read_bytes()
+        raw = read_shared_bytes(path)
         doc = _config(path)
         rows, changes = _plan(_groups(doc), launcher, managed)
         if not changes:
@@ -155,7 +156,7 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
             servers[name] = new
 
         def check_original():
-            if path.read_bytes() != raw:
+            if read_shared_bytes(path) != raw:
                 raise ValidationError(f"Claude configuration changed during repair: {path}")
 
         check_original()
@@ -221,7 +222,7 @@ def claude_files(homes):
     recorded = []
     for record in (r for home in homes for r in (Path(home) / ".dot_bridge/claude-profiles").glob("*.json")):
         try:
-            folder = json.loads(record.read_bytes())
+            folder = json.loads(read_shared_bytes(record))
         except (OSError, ValueError):
             continue  # The update names a broken record.
         if isinstance(folder, str) and Path(folder).is_absolute():

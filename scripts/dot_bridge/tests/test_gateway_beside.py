@@ -1,19 +1,18 @@
 # SPDX-License-Identifier: 0BSD
 """This gateway beside a running gateway of an older release: one home, two ports."""
 
-import io
 import json
 import os
 import subprocess
 import sys
-import tarfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import history
 import httpx
 import pytest
 from provider_harness import TOKEN
-from test_setup_recipe import PACKAGE, TAG, tags
+from test_setup_recipe import PACKAGE, TAG
 
 TESTS = Path(__file__).parent
 TOOL = {"type": "function", "name": "exec_command", "description": "run", "parameters": {"type": "object"}}
@@ -79,13 +78,9 @@ def turns(root):
 @pytest.fixture
 def pair(request, tmp_path):
     """A gateway of an older release that runs, and a function that starts this one beside it."""
-    if TAG + request.param not in tags():
-        pytest.skip(f"The tag of {request.param} is not here, so nothing was tested.")
     tree, root = tmp_path / "older", tmp_path / "shared"
     root.mkdir()
-    argv = ["git", "archive", "--format=tar", TAG + request.param, "src/dot_bridge", "tests"]
-    with tarfile.open(fileobj=io.BytesIO(subprocess.check_output(argv, cwd=PACKAGE))) as archive:
-        archive.extractall(tree, filter="data")
+    history.unpack(tree, TAG + request.param, "src/dot_bridge", "tests")
     running = [Gateway(tree, "older", root)]
     assert running[0].hello["version"] == request.param
 

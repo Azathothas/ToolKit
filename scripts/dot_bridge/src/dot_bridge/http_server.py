@@ -335,6 +335,7 @@ _ENVIRONMENT_FAILURE_STATUS = {
     # A lost turn stays lost. A repeat of the same request cannot bring it back.
     "thread_not_found": 404,
     "turn_finished": 409,
+    "reader_timeout": 410,
     "conversation_conflict": 409,
     "reauth_required": 401,
     "forbidden": 403,
@@ -717,7 +718,7 @@ def load_token_file(path: str | Path) -> tuple[TokenPrincipal, ...]:
     """Read newline-delimited token specs (raw, PROFILE=TOKEN, or sha256:HEX) from a file."""
     file_path = Path(path).expanduser().resolve()
     if not file_path.is_file():
-        raise ValidationError(f"Token file not found: {file_path}")
+        raise ValidationError(f"Token file not found: {file_path}. See “Your first gateway” in the README.")
     lines = file_path.read_text(encoding="utf-8-sig").splitlines()
     principals = parse_token_specs(lines, already_hashed=False)
     if len(principals) == 1 and gateway_share.valid_name(Path(path).stem):
@@ -797,6 +798,7 @@ class _ServerState:
     health_slot: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(1), init=False)
     cancel_slot: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(1), init=False)
     concurrency_sem: threading.BoundedSemaphore
+    reader_profiles: dict = field(default_factory=dict)
     allowed_host_set: frozenset[str] = field(default_factory=frozenset)
     log_lock: threading.Lock = field(default_factory=threading.Lock)
     # Client labels are advisory only. Scope by bearer principal as well as MCP session.
@@ -872,7 +874,19 @@ class _ServerState:
             self.mcp_ending.add(scope)
         return True
 
+    def expire_readers(self):
+        for home, (ctx, member) in self.reader_profiles.items():
+
+            def connect(account):
+                bundle = self.dispatcher._get_clients(ctx)
+                if replay._digest(_account_id(bundle, member)) != account:
+                    raise ProfileIsolationError("Account changed before reader cleanup.")
+                return self.bridge.state(ctx, bundle).pool.asb
+
+            replay.expire_readers(home, connect)
+
     def expire_sessions(self) -> None:
+        self.expire_readers()
         with self.mcp_lock:
             cutoff = time.monotonic() - _MCP_SESSION_IDLE_S
             self.mcp_ending.update(scope for scope, since in self.mcp_idle.items() if since <= cutoff)
@@ -1378,8 +1392,9 @@ class GatewayServer(BridgeHTTPServer):
                 due = self.state.mcp_ending or any(
                     now - since >= _MCP_SESSION_IDLE_S for since in self.state.mcp_idle.values()
                 )
-            if due:
-                # Pool shutdown may involve remote work. Keep the accept loop available.
+            if due or self.state.reader_profiles:
+                # Even the first glob result can require reading the whole directory.
+                # Keep that and any remote cleanup off the accept loop.
                 self._reaper = threading.Thread(target=self.state.expire_sessions, daemon=True)
                 self._reaper.start()
 
@@ -1502,7 +1517,7 @@ def create_http_server(
     if not config.principals and not config.allow_unauthenticated_loopback:
         raise ValidationError(
             "Refusing to start HTTP gateway without bearer tokens. "
-            "Pass --token-file, --token-sha256, --token, or DOT_BRIDGE_HTTP_TOKEN."
+            "See “Your first gateway” in the README for --token-file. Other options are --token-sha256, --token and DOT_BRIDGE_HTTP_TOKEN."
         )
     if config.allow_unauthenticated_loopback and config.host not in LOOPBACK_HOSTS:
         raise ValidationError("Unauthenticated mode is strictly restricted to loopback hosts.")
@@ -2075,7 +2090,17 @@ def create_http_server(
         def _write_frame(self, raw: bytes) -> None:
             try:
                 with self._sse_write_lock:
-                    self.wfile.write(raw)
+                    # SocketWriter uses sendall, whose timeout covers the entire
+                    # frame. Give a slow reader a fresh budget as it makes progress.
+                    if getattr(self, "_stream_started", False) and (self._live or hasattr(self, "_joined_status")):
+                        pending = memoryview(raw)
+                        while pending:
+                            sent = self.connection.send(pending)
+                            if not sent:
+                                raise ConnectionAbortedError
+                            pending = pending[sent:]
+                    else:
+                        self.wfile.write(raw)
                     self.wfile.flush()
             except OSError:
                 self._write_failed = True
@@ -2256,7 +2281,8 @@ def create_http_server(
                 retryable=True,
             )
 
-        def _resolve_principal_profile(self, principal: TokenPrincipal) -> ProfileContext:
+        @staticmethod
+        def _resolve_principal_profile(principal: TokenPrincipal) -> ProfileContext:
             base_ctx = state.dispatcher.profile_ctx
             if not principal.profile:
                 return base_ctx
@@ -3769,8 +3795,7 @@ def create_http_server(
             )
             analytics.set_conversation(log["conv"])
             project_id = str(body.get("project_id") or "") or None
-            pooled = self._codex_route()
-            if (title is not None or project_id or plane != "worker" and not pooled) and not self._admit_producer(wire):
+            if (title is not None or project_id or plane == "room") and not self._admit_producer(wire):
                 return
             if billing_of(plane) == "codex" and title is None:
                 try:
@@ -3823,7 +3848,15 @@ def create_http_server(
                         account=self._router.config.id,
                         messages=self._messages,
                     )
-                    with replay.live_stream(pctx.codex_home, key if req.stream else None, self) as owner:
+                    with replay.live_stream(
+                        pctx.codex_home,
+                        key if req.stream else None,
+                        self,
+                        req=req if environment.mode == "none" else None,
+                        principal=principal.principal_id,
+                        account=self._router.config.id,
+                        plane=plane,
+                    ) as owner:
                         if not owner:
                             self._log_join(log, started)
                         else:
@@ -3901,7 +3934,15 @@ def create_http_server(
                         messages=self._messages,
                         live=True,
                     )
-                with replay.live_stream(pctx.codex_home, live_key if req.stream else None, self) as owner:
+                with replay.live_stream(
+                    pctx.codex_home,
+                    live_key if req.stream else None,
+                    self,
+                    req=req if environment.mode == "none" else None,
+                    principal=principal.principal_id,
+                    account=req.account_scope,
+                    plane=plane,
+                ) as owner:
                     if not owner:
                         self._log_join(log, started)
                         return
@@ -4138,6 +4179,17 @@ def create_http_server(
                 except (AuthError, ProfileIsolationError, ValidationError):
                     return False
 
+            def member_window(ctx, bundle, model, effort):
+                rows = [base_rows(r) for r in self._catalog_rows(principal, ctx, bundle, model)]
+                row = ModelCatalog.validate_any(rows, model, effort)
+                window = row and worker_window(row, standard=config.default_context_window == "default")
+                if not window:
+                    raise BridgeError(
+                        "The catalog has no window for the replacement worker. Retry the same request when the catalog is available.",
+                        code="catalog_busy",
+                    )
+                return window
+
             if self._route == _Route.COUNT:
                 log["route"] = "local"
                 models = [req]
@@ -4217,16 +4269,23 @@ def create_http_server(
                 if codex:
                     self._codex_quota, self._codex_member = getattr(bundle, "quota", None), ctx.codex_home
                 window = windows.get((member.account, request.model), request.context_window)
-                request.context_window = window
-                if attempt.failover and not request.untrimmed:
-                    from .provider_bridge import render_transcript
+                # A selected catalog default must not override a paused or saved worker.
+                # Only a window supplied by the request belongs in request.context_window.
+                request.new_window = (
+                    (lambda: window) if window else partial(member_window, ctx, bundle, request.model, request.effort)
+                )
+                request.full_history = attempt.failover or request.untrimmed
+                # A repeat can read a saved answer without consulting a changed catalog.
+                if request.full_history and not resume:
+                    from .provider_bridge import move_budget_chars, render_transcript
 
                     # A migration may never rely on a trimmed bootstrap transcript.
-                    if render_transcript(
-                        request.items, reason="history", max_chars=state.bridge.transcript_chars(window)
-                    ) != render_transcript(request.items, reason="history", max_chars=1 << 31):
-                        raise ValidationError("The full history does not fit this member's replay budget.")
-                    request.full_history = True
+                    render_transcript(
+                        request.items,
+                        reason="history",
+                        max_chars=move_budget_chars(window or request.new_window()),
+                        require_full=True,
+                    )
                 request.files = state.files.scope(principal.principal_id, member.account)
                 if resume:
                     refused.clear()
@@ -4980,12 +5039,20 @@ def create_http_server(
             for out in ex.stream(min(interval, replay.POLL_S)):
                 if ex.binding.fenced:
                     raise ConnectionAbortedError
+                if self._live:
+                    abandoned = self._abandoned()
+                    # Do not publish an unread pause and leave a tool call running without a deadline.
+                    while out.kind == "tool_call" and self._live.gone_at is not None and not abandoned:
+                        if self.server.closing.wait(replay.POLL_S):
+                            break
+                        abandoned = self._abandoned()
+                    if abandoned or (self.server.closing.is_set() and self._live.gone_at is not None):
+                        ex.recovery = "reader_timeout"
+                        now = time.monotonic()
+                        ex.abandon(now - (self._live.gone_at or now))
+                        raise ConnectionAbortedError
                 if self.server.closing.is_set() and out.kind != "end":
                     raise _gateway_stops()
-                if self._live and self._abandoned():
-                    ex.recovery = "reader_timeout"
-                    ex.abandon()
-                    raise ConnectionAbortedError
                 if delivered and self._stream_started and out.kind == "end" and out.code in _WORKER_QUOTA_CODES:
                     # The one stream that ends without its last event, on purpose. A client asks again after such an
                     # end, and behind a pool the next account answers. A named limit would end its work for good.
@@ -5862,6 +5929,19 @@ def create_http_server(
         targets = (
             [(m.profile, m.account) for m in pool_config.members] if pool_config else [(dispatcher.profile_ctx, None)]
         )
+        if pool_config:
+            state.reader_profiles = {m.profile.codex_home: (m.profile, m) for m in pool_config.members}
+        else:
+            for principal in config.principals:
+                try:
+                    ctx = GatewayHandler._resolve_principal_profile(principal)
+                except BridgeError:
+                    # A missing profile remains a request-scoped error.
+                    continue
+                if isinstance(ctx.codex_home, Path):
+                    state.reader_profiles[ctx.codex_home] = ctx, None
+            if not config.principals and isinstance(dispatcher.profile_ctx.codex_home, Path):
+                state.reader_profiles[dispatcher.profile_ctx.codex_home] = dispatcher.profile_ctx, None
         for home in {ctx.codex_home for ctx, _ in [*targets, (dispatcher.profile_ctx, None)]}:
             if isinstance(home, Path):
                 hedge.RefusalMarkers(home / ".dot_bridge" / "hedge-refusals", state.unsaved_hedge_refusals).prune()

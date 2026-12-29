@@ -26,12 +26,18 @@ def install_lock(root):
     # On Windows O_TEMPORARY releases the lock and removes the file even after a crash.
     import msvcrt
 
-    fd = os.open(root.parent / ".dot-bridge-update.lock", os.O_CREAT | os.O_RDWR | os.O_TEMPORARY)
+    fd = None
     try:
-        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        try:
+            fd = os.open(root.parent / ".dot-bridge-update.lock", os.O_CREAT | os.O_RDWR | os.O_TEMPORARY)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except PermissionError as exc:
+            text = "Another installer of dot_bridge runs. This one changed nothing. Wait for the other, then run this again."
+            raise BlockingIOError(f"{text} ({exc})") from exc
         yield
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
 def check_stage(stage, root, bins):
@@ -173,10 +179,22 @@ def generation(root, name):
     return path
 
 
+def uv_replaced(root):
+    """After `uv tool install --force` the public command starts uv's own folder, whatever the pointer still says."""
+    try:
+        rows = tomllib.loads((root / "uv-receipt.toml").read_text(encoding="utf-8"))["tool"]["entrypoints"]
+        (public,) = (p for p in (Path(row["install-path"]) for row in rows) if p.name == "dot_bridge.exe")
+        return filecmp.cmp(public, root / "Scripts/dot_bridge.exe", shallow=False)
+    except (OSError, ValueError, LookupError, TypeError):
+        return False
+
+
 def current(root):
     try:
         name = (root.parent / ".dot-bridge-active").read_text().strip()
     except FileNotFoundError:
+        return "", root
+    if uv_replaced(root):
         return "", root
     return name, generation(root, name) / "tools/dot-bridge"
 
@@ -461,6 +479,27 @@ def retire(root, bins):
     return kept
 
 
+def adopt(root, bins):
+    """Go on from uv's own folder after a direct uv installation, and let the generations before it retire."""
+    pointer = root.parent / ".dot-bridge-active"
+    if not pointer.exists() or current(root)[0]:
+        return
+    base = store(root)
+    for stage in base.glob(".dot-bridge-retire-*"):
+        if check_stage(stage, root, bins) and not json.loads((stage / "plan.json").read_bytes())["old"]:
+            # It waits to delete uv's own folder, which holds the new installation. Its generation goes instead.
+            (stage / "committed").unlink(missing_ok=True)
+    name = uuid.uuid4().hex
+    draft = base / (".dot-bridge-adopt-" + name)
+    draft.mkdir()
+    atomic_text(draft / "owner.json", json.dumps([str(root), str(bins)]))
+    atomic_text(draft / "plan.json", json.dumps({"old": pointer.read_text().strip(), "new": name}))
+    atomic_text(draft / "inactive-since", str(time.time()))
+    (draft / "committed").touch()
+    rename(draft, base / (".dot-bridge-retire-" + name))
+    pointer.unlink()
+
+
 def programs(pids):
     """The names that a person sees in the Task Manager."""
     listed = subprocess.run(["tasklist.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace")
@@ -510,13 +549,13 @@ def holders(target):
             rm.RmEndSession(session)
     # Include the long-lived uv trampoline itself for each public alias.
     cmd = (
-        "$image = [Console]::ReadLine(); Get-CimInstance Win32_Process | "
+        "$image = [Console]::ReadLine() | ConvertFrom-Json; Get-CimInstance Win32_Process | "
         "Where-Object { $_.ExecutablePath -eq $image } | ForEach-Object { $_.ProcessId }"
     )
     try:
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-Command", cmd],
-            input=str(target) + "\n",
+            input=json.dumps(str(target)) + "\n",  # ASCII, for each code page
             capture_output=True,
             text=True,
             timeout=8,
@@ -709,6 +748,7 @@ def main(uv, tools, bin_dir, source, data):
     with install_lock(root):
         open_store(root, bins, data)
         recover(root, bins)
+        adopt(root, bins)
         if source == "--recover":
             for reason, users, file in retire(root, bins):
                 found = programs(users or (holders(file) if file else []))
@@ -723,7 +763,9 @@ def main(uv, tools, bin_dir, source, data):
             subprocess.run([uv, "tool", "install", "--python", "3.13", source], check=True)
 
         def verify(candidate, private_bin):
-            result = subprocess.check_output([private_bin / "dot_bridge.exe", "version", "--json"], text=True)
+            # The program writes UTF-8 with the letters of its folder.
+            version_json = [private_bin / "dot_bridge.exe", "version", "--json"]
+            result = subprocess.check_output(version_json, encoding="utf-8")
             version = json.loads(result)["version"]
             if "@dot-bridge-v" in source and version != source.split("@dot-bridge-v")[1].split("#")[0]:
                 raise ValueError("Installed version differs from the requested tag.")
@@ -765,5 +807,5 @@ receipt.write_bytes(tomli_w.dumps(data).encode())
 if __name__ == "__main__":
     try:
         main(*sys.argv[1:])
-    except PublicationDeferred as exc:
+    except (PublicationDeferred, BlockingIOError) as exc:
         raise SystemExit(str(exc)) from None

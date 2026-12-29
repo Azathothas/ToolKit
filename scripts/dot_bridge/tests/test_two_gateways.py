@@ -19,11 +19,11 @@ from ports import free_port
 from provider_harness import TOKEN
 from shared_service import STEPS, host
 from test_limit_wait import until
-from test_pool_recovery import Client
+from test_pool_recovery import Client, same_window
 
 from dot_bridge import dot_limits
 from dot_bridge.gateway_restart import request_restart
-from dot_bridge.gateway_share import Shares
+from dot_bridge.gateway_share import CODEX, Shares
 
 DEADLINE = 4  # seconds that an open tool call may wait for its result
 
@@ -31,7 +31,7 @@ DEADLINE = 4  # seconds that an open tool call may wait for its result
 class Gateways:
     """`dot_bridge serve` on one home and port, started as an operator starts it."""
 
-    def __init__(self, root, monkeypatch, wait="1"):
+    def __init__(self, root, monkeypatch, wait="1", deadline=DEADLINE, codex=False):
         self.root, self.home, self.port = root, root / "home", free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.remote, port = host()
@@ -58,8 +58,8 @@ class Gateways:
         monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(start), os.environ["PYTHONPATH"]]))
         monkeypatch.setenv("CG_PROFILES_CONFIG", str(profiles))
         monkeypatch.setenv("TWO_GATEWAYS_WAIT", wait)
-        monkeypatch.setenv("TWO_GATEWAYS_DEADLINE", str(DEADLINE))
-        self.proc = None
+        monkeypatch.setenv("TWO_GATEWAYS_DEADLINE", str(deadline))
+        self.proc, self.codex = None, codex
         self.start()
 
     def start(self):
@@ -67,6 +67,8 @@ class Gateways:
         marker.unlink(missing_ok=True)
         words = f"serve --port {self.port} --token {TOKEN} --dot-pool fixture --pool-slots 20 --worker-max 24"
         words += " --limit-wait 600"
+        if self.codex:
+            words += " --allow-codex-credits --codex-model gpt-6.3-astra"
         command = [sys.executable, "-m", "dot_bridge", "--codex-home", str(self.home), *words.split()]
         with open(self.root / "gateway.log", "ab") as log:
             self.proc = subprocess.Popen(command, stdout=log, stderr=log)
@@ -92,10 +94,10 @@ class Gateways:
         serving = [(born, child) for child, born, _ in found.values() if child.pid not in launchers]
         return [child for _, child in sorted(serving, key=lambda row: row[0])]
 
-    def restart(self):
+    def restart(self, **options):
         """A graceful restart. Returns the old process and the new one."""
         [old] = self.workers()
-        assert request_restart(self.home, self.port)["restarted"]
+        assert request_restart(self.home, self.port, **options)["restarted"]
         new = next(w for w in self.workers() if w.pid != old.pid)
         return old, new
 
@@ -109,6 +111,11 @@ class Gateways:
                     child.kill()
                 self.proc.kill()
                 self.proc.wait()
+
+    def reopen(self, name):
+        self.service.limited.discard(name)
+        home = self.root / name
+        dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), success=True, source="worker")
 
     def limit(self, name):
         self.service.limited.add(name)
@@ -140,6 +147,7 @@ def two(tmp_path, monkeypatch):
     yield make
     for gateways in started:
         gateways.stop()
+        same_window(gateways.remote.asb)
 
 
 def client(gateways, number):
@@ -191,7 +199,8 @@ def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_proce
     old, new = gateways.restart()
     assert first and old.is_running() and new.is_running()
     if old_process != "hands over":
-        assert turn["thread"] in gateways.remote.reading(old.pid)
+        # A reader that opens its stream again is away for a moment.
+        until(lambda: turn["thread"] in gateways.remote.reading(old.pid), 30)
     gateways.limit("a")
     if old_process.endswith("killed"):
         old.kill()
@@ -281,6 +290,101 @@ def test_twelve_clients_keep_their_order_over_a_restart(two, killed, wait):
     assert len(gateways.turns("b")) == 13
     if killed:
         assert all(c.failures for c in clients[:6]) and not any(c.failures for c in clients[6:])
+
+
+@pytest.mark.parametrize("opens", ["first account", "other account"])
+@pytest.mark.parametrize("way", ["graceful", "graceful, short drain", "stop and start"])
+def test_waiting_conversations_survive_a_restart(two, way, opens):
+    """The account of all conversations is at its limit, and the other one is closed until later."""
+    gateways = two(deadline=900)
+    gateways.shares.set("account", "b", 0, None)
+    clients, answers, failed = [client(gateways, n).say() for n in range(1, 7)], {}, []
+    for one in clients:
+        one.patience = 200
+        assert one.take(one.send(30))
+    for one in clients[3:]:  # These three have their answer and a new message. The others send a tool result.
+        assert not one.take(one.send(30))
+        one.say()
+
+    def workers():  # Without that of the small test turn.
+        return {turn["thread"] for name in "ab" for turn in gateways.turns(name)}
+
+    first = workers()
+    gateways.limit("a")
+    gateways.shares.set("account", "b", 0, time.time() + 500)
+
+    def work(one):
+        try:
+            answers[one.number] = one.work(200)
+        except BaseException as exc:  # noqa: BLE001
+            failed.append((one.number, repr(exc)))
+
+    for one in clients:
+        threading.Thread(target=work, args=(one,), daemon=True).start()
+    log = gateways.root / "home/.dot_bridge/gateway-access.jsonl"
+    time.sleep(4)
+    assert not answers and not failed, log.read_text()[-3000:]
+    if way == "stop and start":
+        gateways.stop()
+        gateways.start()
+    else:
+        old, _ = gateways.restart(**({"drain": 2} if "short" in way else {}))
+        if "short" in way:
+            old.wait(60)
+        else:
+            assert old.is_running()
+    time.sleep(3)
+    assert not answers and not failed
+    if opens == "first account":
+        gateways.reopen("a")
+    else:
+        gateways.shares.remove("account", "b")
+    until(lambda: failed or len(answers) == 6, 90)
+    assert not failed
+    assert set(answers.values()) == {"finished after 1"}
+    assert all(max(one.ran.count(step) for step in one.ran) == 1 for one in clients)
+    repeats = {one.number: one.failures for one in clients}
+    assert (not any(repeats.values())) == (way == "graceful"), repeats
+    made = len(workers() - first)
+    # The first workers go on where they were. At another account each conversation needs a new one.
+    assert made == (0 if opens == "first account" else 6), made
+    assert len(gateways.turns("b")) >= (0 if opens == "first account" else 6)
+
+
+@pytest.mark.parametrize("at", ["a tool call", "an answer", "a running turn"])
+@pytest.mark.parametrize("way", ["graceful", "stop and start"])
+def test_a_conversation_on_codex_credits_survives_a_restart(two, way, at):
+    gateways = two(deadline=900, codex=True)
+    gateways.shares.set(*CODEX, 1, None)
+    one = client(gateways, 1)
+    one.body["model"] = "gpt-6.3-astra"
+    one.say()
+    answers = []
+    if at == "a running turn":
+        gateways.service.silent = True
+        threading.Thread(target=lambda: answers.append(one.work(90)), daemon=True).start()
+        until(lambda: gateways.service.running(), 30)
+    else:
+        assert one.take(one.send(30))
+        if at == "an answer":
+            assert not one.take(one.send(30))
+            one.say()
+    if way == "graceful":
+        gateways.restart()
+    else:
+        gateways.stop()
+        gateways.start()
+    if at == "a running turn":
+        gateways.service.wake(old=True)
+        until(lambda: answers, 60)
+    else:
+        answers.append(one.work(60))
+    assert answers == ["finished after 1"], one.failures
+    assert max(one.ran.count(step) for step in one.ran) == 1
+    assert all("prewarm" in row for row in gateways.remote.asb.forks)
+    # Nobody else gets the one place in between, and the restart loses none.
+    with gateways.shares.transaction() as db:
+        assert db.execute("SELECT count(*) FROM visits WHERE kind='codex'").fetchone() == (1,)
 
 
 def test_a_request_that_does_not_wait_overtakes_nobody(two):

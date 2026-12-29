@@ -7,7 +7,7 @@ import tomllib
 from pathlib import Path
 
 from .errors import BridgeError
-from .fileio import READ_ATTEMPTS, retry_sharing_violation
+from .fileio import READ_ATTEMPTS, read_shared, retry_sharing_violation
 from .new_names import TOOL_SETS
 from .registry import process as bridge_env
 
@@ -320,7 +320,7 @@ def status_screen(home, *, live=False):
 
     def config():
         try:
-            return tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
+            return tomllib.loads(read_shared(home / "config.toml", encoding="utf-8-sig"))
         except FileNotFoundError:
             return {}
 

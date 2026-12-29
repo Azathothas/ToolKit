@@ -38,6 +38,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from .fileio import read_shared
 from . import dot_limits, replay, rpc_log
 from .analytics import estimate_tokens
 from .artifacts import FileScope
@@ -631,7 +632,16 @@ def transcript_budget_chars(window_tokens: int | None, *, share: float = DEFAULT
     return max(TRANSCRIPT_MIN_CHARS, int(effective * float(share) * TRANSCRIPT_CHARS_PER_TOKEN))
 
 
-def render_transcript(items: list[Any], *, reason: str, max_chars: int | None = None) -> WorkerInput:
+def move_budget_chars(window_tokens: int | None) -> int:
+    """Characters that a conversation may have which moves to another account. It never leaves a part behind, so it
+    may fill the window. The old worker could have grown as large."""
+    window = window_tokens if isinstance(window_tokens, int) and window_tokens > 0 else max_context_window()
+    return window * TRANSCRIPT_EFFECTIVE_WINDOW_PERCENT // 100 * TRANSCRIPT_CHARS_PER_TOKEN
+
+
+def render_transcript(
+    items: list[Any], *, reason: str, max_chars: int | None = None, require_full: bool = False
+) -> WorkerInput:
     """Keep the newest suffix within the existing text budget, extending across tool pairs.
 
     Binary payloads have a separate, request-wide media budget. A boundary inside a
@@ -676,6 +686,9 @@ def render_transcript(items: list[Any], *, reason: str, max_chars: int | None = 
             required = min(required, starts[start])
         return start
 
+    # A final tool pair is indivisible and may exceed the cap even when boundary() returns zero.
+    if require_full and sum(sizes) + 2 * max(0, len(blocks) - 1) > cap:
+        raise ValidationError("The full history does not fit this member's replay budget. Choose a larger window.")
     omitted = boundary(cap)
     kept = blocks[omitted:]
     note = f" The oldest {omitted} entries were omitted for size." if omitted else ""
@@ -694,6 +707,19 @@ def render_transcript(items: list[Any], *, reason: str, max_chars: int | None = 
             "\n</conversation_transcript>\n\nContinue from the end of the transcript above.",
         ]
     )
+    if require_full and not isinstance(text, str):
+        # newest_media replaces older attachments with notes, even with an unlimited text budget.
+        try:
+            checked_input(text)
+        except MediaError as exc:
+            if exc.code != "media_too_large":
+                raise
+            raise MediaError(
+                "The full attachment history does not fit one worker message. Reduce the attachments.",
+                code=exc.code,
+                status_code=exc.status_code,
+            ) from exc
+        return text
     return text if isinstance(text, str) else newest_media(text)
 
 
@@ -766,6 +792,8 @@ class ProviderRequest:
     full_history: bool = False
     # A lost turn starts anew: this history is all that is left, so it is sent whole or not at all.
     untrimmed: bool = False
+    # The window that a new worker gets when the request names none. Asked only when one is made.
+    new_window: Callable[[], int | None] | None = None
     admit_binding: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -1563,7 +1591,7 @@ class BindingStore:
                 self._bindings.move_to_end(key)
                 return found
         try:
-            data = json.loads(self._path(key).read_text(encoding="utf-8"))
+            data = json.loads(read_shared(self._path(key)))
             binding = Binding.from_record(key, data)
             binding.linked = binding.link_ids()
         except FileNotFoundError:
@@ -1607,7 +1635,7 @@ class BindingStore:
 
     def linked_binding(self, identifier: str) -> Binding | None:
         try:
-            key = json.loads(self._link(identifier).read_text(encoding="utf-8"))["key"]
+            key = json.loads(read_shared(self._link(identifier)))["key"]
         except (OSError, ValueError, KeyError, TypeError):
             return None
         if not isinstance(key, str):
@@ -1774,6 +1802,20 @@ def worker_timeout_message(seconds: float) -> str:
         f"The --worker-turn-timeout limit of {seconds:g} seconds ended this turn. "
         "Increase the limit before starting a longer turn."
     )
+
+
+def _handed_over(bind, seconds, *, paused=False):
+    """A gateway that ends hands its conversations over within a moment. Wait for that. It keeps the worker."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            return bind()
+        except BridgeError as exc:
+            # None: another failure. False: another process has the worker, and a turn of it is open.
+            idle = getattr(exc, "idle", None)
+            if idle is None or not (idle or paused) or time.monotonic() >= end:
+                raise
+        time.sleep(0.1)
 
 
 def _stop_reader(handle):
@@ -2222,17 +2264,24 @@ class Exchange:
         phase = status.get("phase") or "unknown"
         return self._progress(f"Container {phase} ({status.get('status')}).\n")
 
-    def abandon(self):
+    def abandon(self, elapsed=0):
         if self.handle.status in TERMINAL_TURN_STATES:
             return
-        self._mark_abandoned()
         self.error_code = "stream_lost"
-        _stop_reader(self.handle)
-
-    def _mark_abandoned(self):
         receipt = self.req.receipt
         if receipt and receipt.data:
-            receipt.save(**(receipt.data | {"abandoned": True, "safe": receipt.safe and not self._output_seen}))
+            # A repeat needs a fresh replay from the beginning, including already consumed events.
+            receipt.leave_reader(self.req.account_scope, elapsed)
+            self.handle._driver.detach()
+        else:
+            _stop_reader(self.handle)
+
+    def _mark_stalled(self):
+        receipt = self.req.receipt
+        if receipt and receipt.data:
+            receipt.save(
+                **(receipt.data | {"abandoned": True, "stalled": True, "safe": receipt.safe and not self._output_seen})
+            )
 
     def stream(self, keepalive_s: float) -> Iterator[Out]:
         pending: list[ToolCall] = []
@@ -2460,7 +2509,7 @@ class Exchange:
         try:
             if self.handle.error_code == "turn_stalled":
                 self.recovery = "silence_unconfirmed"
-                self._mark_abandoned()
+                self._mark_stalled()
             if client_gone and self.handle.status not in TERMINAL_TURN_STATES:
                 self.handle.interrupt()
                 self.final_status = "interrupted"
@@ -2835,6 +2884,9 @@ class WorkerBridge:
         if not binding.lock.acquire(timeout=min(replay.PRIOR_WAIT_S, max(0, deadline - time.monotonic()))):
             raise receipt.prior_error("still owns the conversation")
         try:
+            if news and receipt.detached() and receipt.stop_detached(pctx.codex_home, st.pool.asb):
+                self._drop_turn(st, binding, over=True)
+                return "dropped"
             thread = replay.saved_thread(pctx.codex_home, saved)
             if left := receipt.settle(pctx.codex_home, st.pool.asb, deadline):
                 effects = binding.environment != "none" or self.environment_for(req).mode != "none"
@@ -2929,9 +2981,20 @@ class WorkerBridge:
                 raise replay._frontier_error(delay)
             saved = {}
         whole_history = _whole_history(req)
+        detached = receipt and receipt.detached()
+        if detached and "reader_since" in saved:
+            # A repeat arrived. It owns the receipt until it publishes or loses its reader again.
+            saved["reader_since"] = time.time()
+            saved["reader_monotonic"] = time.monotonic()
+            receipt.save(**saved)
+            saved = receipt.data
         if receipt:
             receipt.safe = (
-                plane == "worker" and environment.mode == "none" and whole_history and saved.get("safe", True) is True
+                not detached
+                and plane == "worker"
+                and environment.mode == "none"
+                and whole_history
+                and saved.get("safe", True) is True
             )
         if resume_only and not saved:
             raise _conflict("An active receipt is required to reattach.", "no_receipt")
@@ -2940,6 +3003,8 @@ class WorkerBridge:
                 raise receipt.unresolved()
             binding = st.store.get(saved["key"]) if saved.get("key") else None
             if not binding or binding.scope != binding_scope(owner, req.agent_name, req.lane):
+                if detached:
+                    raise receipt.unresolved(schedule=False)
                 if not receipt.due():
                     raise receipt.unresolved()
                 if not receipt.safe:
@@ -2960,8 +3025,19 @@ class WorkerBridge:
         try:
             if binding.refused_input == _sha(compact(hashes)):
                 raise PolicyRefusal(replayed=True)
+            if not saved and not pool_admission and req.items and req.items[-1].get("role") == "user":
+                with replay.detached_reader(pctx.codex_home, binding.key) as prior:
+                    if prior:
+                        if hashes == prior.data.get("prefix"):
+                            raise prior.unresolved(schedule=False)
+                        if prior.stop_detached(pctx.codex_home, st.pool.asb):
+                            self._drop_turn(st, binding, over=True)
             evidence_start = time.time()
-            if saved and (saved.get("state") == "submitting" or not saved.get("turn_id") or saved.get("abandoned")):
+            if (
+                saved
+                and not detached
+                and (saved.get("state") == "submitting" or not saved.get("turn_id") or saved.get("abandoned"))
+            ):
                 expected = saved.get("prefix", [])
                 if (expected[-len(hashes) :] if req.previous_response_id else expected) != hashes:
                     raise _conflict("Submission history changed.", "receipt_history_changed")
@@ -2993,6 +3069,8 @@ class WorkerBridge:
                 try:
                     session = self._saved_worker(st, binding, req, plane, environment, saved)
                 except BridgeError as exc:
+                    if detached and exc.code in ("busy", "worker_lost"):
+                        raise receipt.unresolved(schedule=False) from exc
                     if exc.code != "worker_lost":
                         raise
                     self._rebuild(st, binding, req, environment, hashes, TurnLost())
@@ -3001,6 +3079,9 @@ class WorkerBridge:
                 if short_hash(session.thread_id, 32) != saved["thread_hash"]:
                     raise _conflict("Worker changed. Check the original thread.", "worker_changed")
                 binding.handle = session.recover_existing(saved["turn_id"], binding.answered, **_file_options(req))
+                if detached and not binding.handle._driver.wait_for_turn(replay.POLL_S):
+                    binding.handle._driver.detach()
+                    raise receipt.unresolved(schedule=False)
                 receipt.answered()
                 if (
                     reported
@@ -3282,6 +3363,15 @@ class WorkerBridge:
         # turn_finished comes from the local reader, before anything goes out.
         tried = bool((exc and code != "turn_finished") or paused.get("uncertain_since") or paused.get("acknowledged"))
         status = self._turn_evidence(st, binding, live)
+        if (
+            status == "not_found"
+            and receipt
+            and not receipt.pooled
+            and live.session.origin == PLANE_ORIGINS["subagent"]
+        ):
+            # A standalone prewarm thread used to continue from tool history without a receipt.
+            # Only a missing thread, never a missing call or reader, proves this pause is gone.
+            receipt.safe = True
         if status in ("in_progress", "completed"):
             if closed or tried and status == "completed":
                 if not receipt:
@@ -3745,8 +3835,9 @@ class WorkerBridge:
                     response_id=receipt.response_id,
                 )
             if live is None:
-                try:
-                    session = st.pool.acquire(
+
+                def take_over():
+                    return st.pool.acquire(
                         binding.worker_key or binding.key,
                         model=req.model,
                         effort=req.effort,
@@ -3757,6 +3848,10 @@ class WorkerBridge:
                         environment=environment,
                         binding=paused,
                     )
+
+                try:
+                    # The result can be here before the gateway that sent the call has let go of its worker.
+                    session = _handed_over(take_over, HAND_OVER_WAIT_S, paused=True)
                 except BridgeError as exc:
                     if exc.code == "worker_lost":
                         raise TurnLost() from exc
@@ -3923,12 +4018,18 @@ class WorkerBridge:
         others = _turn_items(delta)
 
         def bootstrap(reason, window):
-            if req.untrimmed:
-                return render_transcript(turn_items, reason=reason, max_chars=1 << 40)
-            text = render_transcript(turn_items, reason=reason, max_chars=bootstrap_chars(window))
-            if req.full_history and text != render_transcript(turn_items, reason=reason, max_chars=1 << 31):
-                raise ValidationError("The full history does not fit this member's replay budget.")
-            return text
+            # The gateway has checked the size of a history that moves.
+            whole = req.untrimmed or req.full_history
+            return render_transcript(
+                turn_items, reason=reason, max_chars=1 << 40 if whole else bootstrap_chars(window), require_full=whole
+            )
+
+        window = req.context_window
+        if window is None:
+            # A repeat of an open request comes without it. Every later worker of a conversation has that of the first.
+            window = st.pool.requested_window(binding.worker_key or binding.key) or (
+                req.new_window and req.new_window()
+            )
 
         if state == "matched" and others:
             mode, text = "new_turn", render_turn(others)
@@ -3947,11 +4048,11 @@ class WorkerBridge:
             mode, text = "new_turn", render_turn(turn_items, prune_history=True)
         else:
             mode = "bootstrap"
-            text = bootstrap("new_generation" if state == "mismatch" else "history", req.context_window)
+            text = bootstrap("new_generation" if state == "mismatch" else "history", window)
 
         if rebuild:
             # The original request is authoritative. Never trim it to fit a replay budget.
-            text = render_transcript(turn_items, reason="new_generation", max_chars=1 << 40)
+            text = render_transcript(turn_items, reason="new_generation", max_chars=1 << 40, require_full=True)
         had_open_turn = live is not None or bool(binding.paused or binding.calls)
         if live is not None:
             # The client moved on (new message, rewind, lost outputs): the paused turn is abandoned.
@@ -3986,22 +4087,14 @@ class WorkerBridge:
                 raise _rebuild_limit(lost)
 
         def acquire():
-            # A gateway that ends hands its conversations over within a moment. That keeps the worker.
-            end = time.monotonic() + (0 if rebuild else HAND_OVER_WAIT_S)
-            while True:
-                try:
-                    return bind()
-                except BridgeError as exc:
-                    if not getattr(exc, "idle", False) or time.monotonic() >= end:
-                        raise
-                time.sleep(0.1)
+            return _handed_over(bind, 0 if rebuild else HAND_OVER_WAIT_S)
 
         def bind():
             return st.pool.acquire(
                 binding.worker_key or binding.key,
                 model=req.model,
                 effort=req.effort,
-                context_window=req.context_window,
+                context_window=window,
                 tools=req.tools,
                 developer_instructions=instructions,
                 fresh=fresh,
@@ -4056,15 +4149,22 @@ class WorkerBridge:
             raise _conflict("Worker replaced. Resend the full conversation without previous_response_id.", "no_history")
         if binding.thread_tag is not None and binding.thread_tag != tag and mode != "bootstrap":
             # The pool replaced the thread (window, plane, eviction): it holds none of our history.
-            window = session.confirmed.get("context_window") or req.context_window
-            mode, text = "bootstrap", bootstrap("worker_replaced", window if isinstance(window, int) else None)
+            size = session.confirmed.get("context_window") or window
+            mode = "bootstrap"
+            text = render_transcript(
+                turn_items, reason="worker_replaced", max_chars=move_budget_chars(size), require_full=True
+            )
         if req.tool_note and not environment.own_tools:
             text = _join([text, req.tool_note], "\n\n")
         provisioning = environment.mode == "managed" and not session.confirmed.get("environment")
         checkpoint = req.receipt
         if checkpoint:
             try:
-                previous = replay.recent_turns(session)
+                previous = replay.recent_turns(
+                    session, new_thread=session.origin == "prewarm" and binding.thread_tag != tag
+                )
+                if binding.thread_tag == tag and not previous:
+                    raise replay._frontier_error()
             except BridgeError as exc:
                 if isinstance(exc, ThreadNotFoundError) and state == "matched":
                     raise TurnLost() from exc

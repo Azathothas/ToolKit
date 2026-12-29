@@ -31,7 +31,7 @@ from .compute_errors import Outcome, printable
 from .compute_fleet_mark import unmark
 from .compute_unsaved import plural
 from .errors import BridgeError, ValidationError
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 
 MOST = 200
 OVER = 1.6  # Told by users on 27 December: of 28 machines 8 were 1.5 to 6 times slower than the best.
@@ -70,7 +70,7 @@ class Fleet:
         lists = sorted(fleet.path.parent.glob("*.json"), key=lambda path: path.stat().st_mtime)
         for old in lists[:-KEEP_LISTS]:
             with suppress(OSError, ValueError):
-                if json.loads(old.read_text(encoding="utf8")).get("state") != "open":
+                if json.loads(read_shared(old)).get("state") != "open":
                     old.unlink()
         return fleet
 
@@ -80,7 +80,7 @@ class Fleet:
         try:
             if not re.fullmatch(r"[a-z][a-z0-9-]{0,80}", ident):
                 raise ValueError
-            data = json.loads((folder(home) / f"{ident}.json").read_text(encoding="utf8"))
+            data = json.loads(read_shared(folder(home) / f"{ident}.json"))
             state = data["state"]
         except (OSError, ValueError, KeyError, TypeError) as exc:
             known = ", ".join(open_lists(home)) or "none"
@@ -113,7 +113,7 @@ def open_lists(home):
     found = []
     for path in sorted(folder(home).glob("*.json")):
         with suppress(OSError, ValueError):
-            if json.loads(path.read_text(encoding="utf8")).get("state") == "open":
+            if json.loads(read_shared(path)).get("state") == "open":
                 found.append(path.stem)
     return found
 

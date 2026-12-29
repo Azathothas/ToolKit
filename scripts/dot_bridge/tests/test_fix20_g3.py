@@ -22,7 +22,8 @@ from dot_bridge.worker_plane import WorkerSession
 
 @pytest.mark.parametrize("turn", [1, 2])
 def test_full_timeout_after_fork_and_admission(monkeypatch, turn):
-    now = time.monotonic()
+    # Whole seconds keep the simulated additions exact even across a power of two.
+    now = int(time.monotonic())
     clock = SimpleNamespace(monotonic=lambda: now)
     monkeypatch.setattr(dw, "time", clock)
     pool = Mock()

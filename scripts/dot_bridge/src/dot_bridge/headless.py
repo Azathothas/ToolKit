@@ -24,12 +24,19 @@ from filelock import FileLock, Timeout
 from .auth import AuthManager
 from .backend import DotsBackendClient
 from .errors import AuthError, BridgeError, ValidationError
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 from .runtime_env import codex_child_env, find_codex_binary, terminate_process_tree
 
 _REMOTE = "https://codex-cloud-environments.chatgpt.com/api"
 _REGISTER = "This profile has no matching registration. Run dot_bridge local-work register."
-_LOGIN = "Codex cannot confirm your sign-in on this host. Run codex login."
+
+
+def _login(home):
+    from .post_install import sign_in_step
+
+    return f"Codex cannot confirm your sign-in on this host. Run `{sign_in_step(home).command}`."
+
+
 _MISMATCH = "The signed-in user or workspace differs from the registration. Run codex login with the original account."
 _BUSY = "This profile already serves Local Work. Run dot_bridge local-work status."
 
@@ -47,7 +54,7 @@ class ComputerAuth(AuthManager):
         creds = super().read(refresh_if_expired=refresh_if_expired)
         user = creds.claims.chatgpt_user_id
         if not isinstance(user, str) or not user.strip() or not creds.account_id:
-            raise ComputerError(_LOGIN)
+            raise ComputerError(_login(self.codex_home))
         owner = hashlib.sha256(json.dumps([creds.account_id, user]).encode()).hexdigest()
         if self.owner is not None and owner != self.owner:
             raise ComputerError(_MISMATCH)
@@ -66,7 +73,7 @@ class Registration:
     @classmethod
     def load(cls, path: Path):
         try:
-            state = cls(**json.loads(path.read_text(encoding="utf-8")))
+            state = cls(**json.loads(read_shared(path)))
             UUID(state.installation)
             if (
                 not state.owner
@@ -414,7 +421,7 @@ def computer_command(args, home):
     except ComputerError:
         raise
     except AuthError:
-        raise ComputerError(_LOGIN) from None
+        raise ComputerError(_login(home)) from None
     except (BridgeError, KeyError, TypeError, ValueError, AttributeError):
         if args.computer_command == "register":
             raise ComputerError("ChatGPT did not confirm registration. Retry dot_bridge local-work register.") from None

@@ -116,6 +116,7 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 ## Repaired
 
+- The Windows installer works with a user name outside ASCII. It also works again after a direct `uv tool install --force`.
 - Retrying a request after a lost parallel tool reply can deliver the outstanding results without running a completed call twice.
 - A missing final text item can be recovered from the turn history. When the service rejects a tool result for its size, the worker can continue with a short notice.
 - A worker stuck in cleanup can release its slot when the bridge verifies the container ended. A reconnected HTTP client with the same bearer can reclaim a finished, idle worker.
@@ -138,6 +139,11 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 - The default single-profile worker tool list stays the same. The compute tool set gains `compute_job`. Serving several profiles is opt-in.
 - In tests on Linux, upgrades from 0.1.17, 0.1.20 and 0.2.0 kept workers, leases and conversations. Returning to the old version also kept them.
 - Upgrade with `dot_bridge update` or the installer. After `uv tool install --force`, run `dot_bridge post-install` to repair saved client entries.
+- On Windows, `dot_bridge update` works while clients and gateways run. The installer keeps the old version until you close the open clients. Close them and run it again.
+- On Windows, close all clients and gateways before `uv tool install --force`. With one open, uv removes part of the program and stops. Close it and repeat the command.
+- On Windows, do not go back with the installer of 0.1.17. Use `dot_bridge update --to dot-bridge-v0.1.17` or the 0.2.1 installer with `-Ref dot-bridge-v0.1.17`. Before 0.2.0 there is no lease timer, so the update refuses while you have a leased machine.
+- If your Windows user name has letters outside ASCII, use only the 0.2.1 installer. Older installers can damage the installation. `dot_bridge update` of an older version can stop with an encoding error and keeps the old version.
+- If an interrupted update from 0.1.17 fails again with `WinError 2`, stop the gateway and repeat the update.
 - To return to 0.2.0, run `dot_bridge update --to dot-bridge-v0.2.0`. Then restart your gateways and check `dot_bridge version --json`.
 - Version 0.2.0 lists your leases but has no `compute job` command.
 

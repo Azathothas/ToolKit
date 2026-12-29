@@ -515,14 +515,18 @@ def test_a_refusal_without_a_revocation_costs_one_ladder_for_the_whole_report(bo
     assert renewals == ["one", "wait", "two"]
 
 
-def test_without_a_connection_the_second_service_is_asked_once(home, service, renewals, capsys):
+@pytest.mark.parametrize("backoff", [0, 60])
+def test_without_a_connection_the_second_service_is_asked_once(home, service, renewals, capsys, monkeypatch, backoff):
     """Its own part of the report uses the same answer. Before, five times for the first of the two."""
+    # Exercise both retry exhaustion and a delay beyond the remaining request budget.
+    monkeypatch.setattr("dot_bridge.backend.backoff", lambda *a, **kw: backoff)
     closed = Service()
     closed.server_close()
     service.answer = (503, {}, {})
     urls = ["--base-url", closed.flags[1], "--asb-url", service.flags[3]]
     assert cli.main(["--codex-home", str(home), *urls, "quota", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["fault_code"] == "upstream_unreachable" and len(service.seen) == 1
+    assert json.loads(capsys.readouterr().out)["fault_code"] == "upstream_unreachable"
+    assert [path for path, _ in service.seen] == ["/asb"]
 
 
 # --- what a client of the gateway reads ---------------------------------------------------------------------------

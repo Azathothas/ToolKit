@@ -856,7 +856,7 @@ def test_orphan_grace_clock(monkeypatch):
 
 
 def test_new_reader_waits_for_a_producer_that_gave_up(tmp_path, monkeypatch):
-    """The producer still stops its turn. A reader that joins now would only get its broken end."""
+    """The producer still closes its stream. A reader that joins now would only get its broken end."""
     import threading
 
     from dot_bridge import replay
@@ -880,7 +880,7 @@ def test_new_reader_waits_for_a_producer_that_gave_up(tmp_path, monkeypatch):
     assert owners == [True] and not second._start_sse.called
 
 
-def test_last_reader_interrupt_releases_claim(h, monkeypatch):
+def test_last_reader_timeout_releases_claim(h, monkeypatch):
     from dot_bridge import replay
 
     monkeypatch.setattr(replay, "READER_GRACE_S", 0.1)
@@ -890,10 +890,14 @@ def test_last_reader_interrupt_releases_claim(h, monkeypatch):
     with httpx.stream("POST", h.base + RESPONSES, headers=headers, json=body, trust_env=False, timeout=5) as stream:
         assert stream.status_code == 200
     [row] = rows(h)
-    assert row["status"] == 499 and h.asb.interrupts
-    h.asb.script = lambda t, u, text: [done(t, u)]
-    assert "response.completed" in h.post(RESPONSES, body, headers).text
-    assert len(h.asb.added) == 2
+    assert row["status"] == 499 and not h.asb.interrupts
+    [turn] = h.asb.added
+    h.asb.listed_turns[turn["thread"]] = [dict(id=turn["turn"], status="completed")]
+    item = {"agentMessage": {"id": "m", "text": "finished"}}
+    h.asb.list_items = lambda *_, **__: {"data": {"values": [item]}}
+    reply = h.post(RESPONSES, body, headers)
+    assert "response.completed" in reply.text and "finished" in reply.text
+    assert len(h.asb.added) == 1
 
 
 def test_silent_turn_rechecks_and_bounds(h, monkeypatch):

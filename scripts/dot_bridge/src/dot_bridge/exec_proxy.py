@@ -46,7 +46,7 @@ from websockets.exceptions import ConnectionClosed
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
 from .exec_recorder import DailyJsonlWriter, ExecPolicyGuard, ExecProtocolDecoder, utc_now_ms_iso
-from .fileio import atomic_write_bytes
+from .fileio import atomic_write_bytes, read_shared
 from .listener import checked_bind
 
 MAX_WS_MESSAGE_BYTES = 64 * 1024 * 1024  # 64 MiB
@@ -546,7 +546,7 @@ class ExecWsProxy:
             return
         # Another proxy may have replaced the file since; only remove our own.
         with contextlib.suppress(OSError, ValueError):
-            data = json.loads(self.control_file.read_text(encoding="utf-8"))
+            data = json.loads(read_shared(self.control_file))
             if isinstance(data, dict) and hmac.compare_digest(str(data.get("token") or ""), self._control_token):
                 self.control_file.unlink()
 
@@ -668,7 +668,7 @@ def read_control_file(log_dir: Path) -> dict[str, Any] | None:
     """Load the proxy control descriptor from `<log_dir>/exec-control.json`, or None when absent/invalid."""
     path = log_dir.expanduser().resolve() / CONTROL_FILE_NAME
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_shared(path))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or data.get("version") != CONTROL_FILE_VERSION:

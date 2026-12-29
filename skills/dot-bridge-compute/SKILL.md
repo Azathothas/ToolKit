@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=f8839a043700c14cec99f581ff95acf20a68d2e730a8e4c6ff9f67938ac0a322 -->
+<!-- bridge-sha256: PinnedSha256=4f546f2553aae24952fd7bdc777cf05f7900b6fe21e6243e8e6624606eb156de -->
 
 # dot-bridge-compute
 
@@ -750,7 +750,7 @@ dot_bridge compute known-host LEASE.dbr
 `Copy a file or tree over concurrent verified streams.`
 
 ```sh
-dot_bridge compute copy dev:/workspace/file ./file
+dot_bridge compute copy dev.dbr:/workspace/file ./file
 ```
 
 | Usage | Requirement and default | Purpose |

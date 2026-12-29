@@ -116,11 +116,12 @@ def test_a_failover_never_drops_history(gateway, fits):
     gateway.config["transcript_window_share"] = 0.05
     gateway.restart()
     turns = [
-        dict(role="user", content="EARLY" + "a" * 20000),
+        # A history that moves may fill the window of 128,000 tokens, not more.
+        dict(role="user", content="EARLY" + "a" * (20_000 if fits else 400_000)),
         dict(role="assistant", content="ok"),
         dict(role="user", content="end"),
     ]
-    body = dict(model=MODEL, context_window=128000, instructions="short" if fits else "x" * 60000, input=turns)
+    body = dict(model=MODEL, context_window=128000, instructions="short", input=turns)
     reply = gateway.post("/v1/responses", body, {"thread-id": "x"})
     if not fits:
         assert reply.status_code >= 400 and len(calls) == 1, reply.text[:300]

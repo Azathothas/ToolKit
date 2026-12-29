@@ -4207,6 +4207,14 @@ class AsbTurnDriver:
                 return
         then()
 
+    def wait_for_turn(self, timeout: float) -> bool:
+        """Wait for history or Attach replay to confirm the pinned turn without consuming its events."""
+        with self._cond:
+            return self._cond.wait_for(
+                lambda: self._running_seen or self.first_output_ms is not None or self._status in TERMINAL_TURN_STATES,
+                timeout,
+            )
+
     def detach(self) -> None:
         """Retire a stale local reader without cancelling the saved remote turn."""
         self._finish(TURN_FAILED, code="stream_lost", message="Detached from the remote turn.")

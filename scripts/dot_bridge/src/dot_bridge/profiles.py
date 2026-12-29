@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .fileio import read_shared
 from .errors import ProfileIsolationError, ValidationError
 from .registry import process as bridge_env
 
@@ -21,6 +22,16 @@ from .registry import process as bridge_env
 def _expand_path(raw: str) -> Path:
     expanded = os.path.expandvars(os.path.expanduser(raw.strip()))
     return Path(expanded).resolve()
+
+
+def has_auth_file(codex_home: Path) -> bool:
+    return (codex_home / "auth.json").is_file()
+
+
+def _setup(home):
+    from .post_install import sign_in_step
+
+    return f"Run `{sign_in_step(home, None).command}`."
 
 
 def default_codex_home() -> Path:
@@ -57,7 +68,7 @@ class ProfileInfo:
             "user_data_dir": str(self.user_data_dir) if self.user_data_dir else None,
             "share_codex_home": self.share_codex_home,
             "is_default": self.is_default,
-            "auth_exists": (self.codex_home / "auth.json").is_file(),
+            "auth_exists": has_auth_file(self.codex_home),
         }
 
 
@@ -82,7 +93,9 @@ class ProfileContext:
         target = profile_map.get(requested_profile.casefold())
         if target is None:
             known = sorted({p.name for p in self.discovered})
-            raise ProfileIsolationError(f"Unknown profile {requested_profile!r}. Known profiles: {known}.")
+            raise ProfileIsolationError(
+                f"Unknown profile {requested_profile!r}. Known profiles: {known}. dot_bridge profiles lists them."
+            )
         anchor_home = self.locked_codex_home or self.codex_home
         same_home = _paths_equal(target.codex_home, anchor_home)
         if not same_home and not self.allow_cross_profile:
@@ -92,7 +105,7 @@ class ProfileContext:
             )
         if not target.codex_home.is_dir():
             raise ProfileIsolationError(
-                f"Target profile {target.name!r} CODEX_HOME does not exist: {target.codex_home}"
+                f"Target profile {target.name!r} CODEX_HOME does not exist: {target.codex_home}. {_setup(target.codex_home)}"
             )
         return ProfileContext(
             name=target.name,
@@ -135,7 +148,7 @@ def discover_profiles(
 
     if cfg_path.is_file():
         try:
-            raw_text = cfg_path.read_text(encoding="utf-8-sig")
+            raw_text = read_shared(cfg_path, encoding="utf-8-sig")
             data = json.loads(raw_text)
         except (OSError, ValueError) as exc:
             raise ValidationError(f"Failed to read cg_profile config {cfg_path}: {exc}") from exc
@@ -224,13 +237,13 @@ def resolve_profile(
         resolved_home = _expand_path(str(codex_home))
         if require_existing_codex_home and not resolved_home.is_dir():
             raise ProfileIsolationError(
-                f"Configured --codex-home does not exist: {resolved_home}. Refusing to fall back to ~/.codex."
+                f"Configured --codex-home does not exist: {resolved_home}. Refusing to fall back to ~/.codex. {_setup(resolved_home)}"
             )
         matched = _find_by_codex_home(discovered, resolved_home)
         if profile:
             req = index.get(profile.casefold())
             if req is None:
-                raise ProfileIsolationError(f"Unknown profile {profile!r}.")
+                raise ProfileIsolationError(f"Unknown profile {profile!r}. dot_bridge profiles lists them.")
             if not _paths_equal(req.codex_home, resolved_home):
                 raise ProfileIsolationError(
                     f"--codex-home ({resolved_home}) and --profile {profile!r} ({req.codex_home}) conflict. "
@@ -251,11 +264,13 @@ def resolve_profile(
         target = index.get(profile.casefold())
         if target is None:
             known = sorted({p.name for p in discovered})
-            raise ProfileIsolationError(f"Unknown profile {profile!r}. Known profiles: {known}.")
+            raise ProfileIsolationError(
+                f"Unknown profile {profile!r}. Known profiles: {known}. dot_bridge profiles lists them."
+            )
         if require_existing_codex_home and not target.codex_home.is_dir():
             raise ProfileIsolationError(
                 f"Profile {target.name!r} CODEX_HOME does not exist: {target.codex_home}. "
-                "Refusing to fall back to ~/.codex."
+                f"Refusing to fall back to ~/.codex. {_setup(target.codex_home)}"
             )
         return ProfileContext(
             name=target.name,
@@ -274,7 +289,7 @@ def resolve_profile(
         if require_existing_codex_home and not resolved_home.is_dir():
             raise ProfileIsolationError(
                 f"CODEX_HOME environment variable points to a missing directory: {resolved_home}. "
-                "Refusing to fall back to ~/.codex."
+                f"Refusing to fall back to ~/.codex. {_setup(resolved_home)}"
             )
         matched = _find_by_codex_home(discovered, resolved_home)
         return ProfileContext(
@@ -413,7 +428,7 @@ POOL_CONSENT = (
 
 def _pool_entries(path: Path, *, creating=False) -> list[dict[str, Any]]:
     try:
-        pools = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
+        pools = json.loads(read_shared(path, encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
     except FileNotFoundError:
         if creating:
             return []

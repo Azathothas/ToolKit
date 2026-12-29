@@ -224,7 +224,7 @@ OWNERS = {
             "compute attach": "compute attach LEASE",
             "compute proxy": "compute proxy LEASE.dbr",
             "compute known-host": "compute known-host LEASE.dbr",
-            "compute copy": "compute copy dev:/workspace/file ./file",
+            "compute copy": "compute copy dev.dbr:/workspace/file ./file",
             "compute ssh-config": "compute ssh-config",
             "compute save": "compute save dev",
             "compute checkpoint": "compute checkpoint LEASE --json",

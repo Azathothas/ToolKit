@@ -108,7 +108,25 @@ def test_the_look_before_the_end_names_containers_volumes_and_large_new_files(tm
         (job / "job.json").write_text("{}")
         (job / "end.json").write_text(end)
     path = f"{bin_}:{os.environ['PATH']}"
-    ask = lambda door: json.loads(program(compute_fleet_end.HOLDINGS, HANDLE, "30", str(door), home=home, PATH=path))  # noqa: E731
+    # Walk only the fixture. The host's shared workspace can exhaust the entire scan budget.
+    fixture = """
+import os, time
+walk = os.walk
+def local_walk(root):
+    if root == os.environ["HOME"]:
+        yield from walk(root)
+    elif root == "/tmp":
+        if os.environ["SLOW"]:
+            time.monotonic = lambda: until + 1
+        yield root, [], []
+os.walk = local_walk
+"""
+
+    def ask(door, slow=""):
+        return json.loads(
+            program(fixture + compute_fleet_end.HOLDINGS, HANDLE, "30", str(door), home=home, PATH=path, SLOW=slow)
+        )
+
     with socket.socket(socket.AF_UNIX) as door:
         door.bind(str(tmp_path / "d"))
         door.listen()
@@ -118,7 +136,11 @@ def test_the_look_before_the_end_names_containers_volumes_and_large_new_files(tm
     assert found["volumes"][0][1] >= 300_000
     names = [name for name, _ in found["files"]]
     assert str(home / "etl/results.tar") in names and not any(".cache" in name for name in names)
-    assert ask(tmp_path / "nobody")["containers"] == []  # Docker is there and does not run: that is an answer, too.
+    partial = ask(tmp_path / "nobody", slow="yes")
+    assert partial["containers"] == []  # Docker is installed but stopped.
+    assert partial["missed"] == ["/tmp"]
+    warning = compute_fleet_end.lost_text({"state": "empty", "holdings": partial})
+    assert "results.tar" in warning and "unknown" in warning and "/tmp" in warning
 
 
 # --- how the answers are read -----------------------------------------------------------------------------------------

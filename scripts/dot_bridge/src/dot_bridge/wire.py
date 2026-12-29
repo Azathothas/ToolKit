@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .fileio import read_shared
 from .errors import ValidationError
 from .registry import process as bridge_env
 
@@ -639,7 +640,7 @@ def load_wire(path: Path) -> Wire:
     try:
         if path.stat().st_size > MAX_WIRE_BYTES:
             raise WireError(f"wire.json is larger than {MAX_WIRE_BYTES} bytes.")
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(read_shared(path, encoding="utf-8-sig"))
         values, changed = parse_wire(data)
     except FileNotFoundError:
         return Wire(DEFAULT_WIRE.values, path=shown)

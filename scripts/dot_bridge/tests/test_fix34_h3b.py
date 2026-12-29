@@ -3,6 +3,7 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
+from dot_bridge.post_install import sign_in_step
 from test_fix20_g2b import call
 from test_fix_f import finish_batch
 from test_round3_core import dispatcher as dispatcher
@@ -33,7 +34,8 @@ def test_sources(tmp_path, capsys, services):
     code, body = invoke(tmp_path, capsys, "models")
     assert code and body["status"] == "failed"
     assert (
-        cli.main(["--codex-home", str(tmp_path), "models"]) and "codex login" in capsys.readouterr().out.splitlines()[0]
+        cli.main(["--codex-home", str(tmp_path), "models"])
+        and sign_in_step(tmp_path).command in capsys.readouterr().out.splitlines()[0]
     )
     backend.get_wham_models.side_effect = None
     backend.get_wham_models.return_value = {"models": [{"slug": "example"}]}

@@ -35,7 +35,7 @@ from pathlib import Path
 from filelock import FileLock, Timeout
 
 from .errors import BridgeError, PolicyRefusal, redact_text
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 from .machine_link import (
     BOOT,
     CONNECT_S,
@@ -193,7 +193,7 @@ class Gateway:
         if row and row.get("token_file"):
             return foreground_token(row)
         try:
-            text = (self.root / "managed-token.txt").read_text(encoding="utf8").strip()
+            text = read_shared(self.root / "managed-token.txt").strip()
         except OSError:
             return None
         return text if re.fullmatch("[0-9a-f]{64}", text) else None
@@ -306,7 +306,7 @@ class Supervisor:
         self.missing = None
         if self.stamp != (stamp := (info.st_mtime_ns, info.st_size)):
             try:
-                rows = ours(json.loads(path.read_text(encoding="utf8"))["machines"], self.home)
+                rows = ours(json.loads(read_shared(path))["machines"], self.home)
             except (OSError, ValueError, KeyError, AttributeError):
                 return  # Keep the last good list. The next look reads it again.
             self.machines, self.stamp = rows, stamp

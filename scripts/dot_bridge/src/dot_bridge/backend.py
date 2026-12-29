@@ -704,6 +704,8 @@ class DotsBackendClient:
                     if error.status_code == 504 and budget.first:
                         raise budget.first from exc
                     raise error from exc
+                # The budget can raise this error now or on the next attempt. Keep its transport cause.
+                error.__cause__ = exc
                 budget.retry(error, self._backoff_delay(attempt), self._sleep)
                 attempt += 1
                 continue

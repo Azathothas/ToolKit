@@ -334,6 +334,59 @@ def table(head, rows):
     return "\n".join([line(head), line(["---"] * len(head)), *(line(list(map(literal, row))) for row in rows)])
 
 
+def exit_codes_text():
+    from . import compute_calls, compute_guest, compute_job, compute_new_disk, compute_session, post_install, renewal
+
+    rows = {
+        0: "Completed or reported local information. Check for partial results and empty selections.",
+        1: "Failed or refused. Read the reason before repeating a command. A wait can also report failed work.",
+        2: "Check command syntax and the error. Also used for unexpected failures, truncated env read output and partial saves.",
+        renewal.SIGN_IN_AGAIN: "Sign in again after renew-sign-in. During installation this can mean the prompt was declined.",
+        4: "The bootstrap installer could not download or verify its prerequisite.",
+        post_install.SETUP_FAILED: "Setup or its checks failed. Inspect the report. The installer can also refuse an installation it cannot verify.",
+        post_install.INCOMPLETE_DETACH: "Detach is incomplete. Resolve conflicts before removing the tool.",
+        10: "Local setup succeeded. Run the sign-in command it printed.",
+        post_install.NEEDS_CONFIRMATION: "A decision is pending. Review the plan interactively.",
+        12: "The Windows installer found a process using the installation. Close the listed programs.",
+        compute_job.LOST: "The job was lost. Check its last recorded output.",
+        compute_job.STILL_RUNS: "A wait has no final result, a connection is temporarily unavailable or copy retries ran out. Check state before resuming.",
+        compute_session.REFUSED: "The lease refused the connection. Check its status.",
+        compute_session.UNUSABLE: "The connection helper needs a local change. Check the name, profile and prerequisites.",
+        compute_new_disk.EXIT: "A machine has a new disk. Check its contents before continuing.",
+        compute_session.INTERRUPTED: "Interrupted. Some local watchers instead exit successfully on Ctrl-C.",
+        compute_calls.SSH_FAILED: "SSH can report connection failure. Check stderr because a remote command can also return this code.",
+    }
+    helpers = {
+        compute_guest.KIT_CHANGED_EXIT: "The guest kit changed.",
+        compute_calls.EXIT_SHA_MISMATCH: "File checksum mismatch.",
+        compute_calls.EXIT_TARGET_IS_DIR: "The file destination is a directory.",
+        compute_calls.EXIT_NOT_A_FILE: "The source is not a regular file.",
+        compute_calls.EXIT_TOO_LARGE: "The source exceeds the transfer limit.",
+        124: "A workspace command timed out.",
+        127: "A required remote command was unavailable.",
+    }
+
+    def render(items):
+        return "\n".join(f"| `{code}` | {message} |" for code, message in sorted(items.items()))
+
+    return f"""### Exit codes
+
+Read the code with the command. `env exec` and `compute job wait` can pass through the
+program’s own code (0–255). SSH, client wrappers and installers can also pass through child exits.
+A timeout or a disconnected terminal does not prove that remote work stopped.
+
+| Exit | Meaning and next step |
+| --- | --- |
+{render(rows)}
+
+These codes can also appear inside a report or diagnostic from a helper.
+The bridge can translate them into a different process exit.
+
+| Helper code | Meaning |
+| --- | --- |
+{render(helpers)}"""
+
+
 def cli_text(spec, owner=None):
     out = [
         "## Gateway commands" if owner == "dot-bridge" else "## Command reference",
@@ -346,6 +399,8 @@ def cli_text(spec, owner=None):
         "Shared options apply to each command. Brackets mark optional input. An ellipsis allows more values.",
         "Explicit flags override saved settings. The tables name environment and profile defaults where applicable.",
     ]
+    if owner is None:
+        out.append(exit_codes_text())
     shared = spec.cli[""].options
     for key, cmd in spec.cli.items():
         share = owner == "dot-bridge-compute" and key.split(" ", 1)[0] in {"local-work", "replay"}
@@ -1355,6 +1410,11 @@ use the credits of your Dot, not your Codex credits.
 **You need** a ChatGPT account that has a Dot. Without one, no Dot worker can start. You also need Windows, macOS or
 Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
+**New here?** Start with [First success in five steps](#first-success-in-five-steps). The table lists separate tasks.
+A profile keeps one sign-in and its settings. A gateway lets other programs connect to the bridge.
+A lease is a temporary cloud computer. Before copying from a lease, check its name with
+`dot_bridge compute list --offline`. Use the `.dbr` suffix to require a lease. Without it, an unknown name can select an SSH host.
+
 | I want to ... | Type this |
 | --- | --- |
 | Set up a client after installation | `dot_bridge post-install` |
@@ -1362,11 +1422,11 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | Run a worker from a written brief | `dot_bridge fleet run review --brief brief.md` |
 | Read messages in a Dot room | `dot_bridge dot read` |
 | [Watch for changes across my profiles](#follow-changes) | `dot_bridge events --all-profiles --follow` |
-| [Start a model gateway](#gateway) | `dot_bridge serve --token-file FILE` |
+| [Your first gateway](#your-first-gateway) | `dot_bridge serve --token-file client.token` |
 | Share a gateway across profiles | `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE` |
 | Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
-| Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
+| Bring a file back from a lease | `dot_bridge compute copy dev.dbr:/workspace/result.txt ./result.txt` |
 | Run a shell command on every lease | `dot_bridge compute each -- uptime` |
 | [Run a long job on a lease](#run-a-long-job-on-a-lease) | `dot_bridge compute job start dev --name check -- uname -s` |
 | See lease health and assignments | `dot_bridge compute top` |
@@ -1385,6 +1445,10 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
 Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to preview an update.
 
+For a first lease, [prepare the compute configuration](#standalone-compute-and-checkpoints).
+The default needs a tailnet credential. Use `--ephemeral-tailnet` if joining that private network is optional.
+For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an-afternoon).
+
 ### First success in five steps
 
 1. Install it.
@@ -1392,6 +1456,8 @@ Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to 
    ```sh
    {install}
    ```
+
+   To install this checkout instead, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the repository root.
 
    If the shell does not find `dot_bridge` after that, run `uv tool update-shell` and open a new window.
 
@@ -1401,8 +1467,9 @@ Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to 
    dot_bridge post-install
    ```
 
-3. Sign in. If nobody is signed in, step 2 ends with exit code 10 and prints the exact command. Run that command.
-4. Check it. A list of models means that the sign-in works. Without a sign-in, this prints the command for it.
+3. Sign in. If nobody is signed in, step 2 ends with exit code 10 and prints the exact command.
+   Run it on this computer, then repeat `dot_bridge post-install`.
+4. Check it. Look for a successful catalog check. A default model marked `unverified` does not confirm sign-in.
 
    ```sh
    dot_bridge models --workers
@@ -1412,11 +1479,28 @@ Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to 
 
    > Start a Dot worker named hello and let it say what it can do.
 
-The answer takes 10 to 30 seconds and uses Dot credits.
+The answer takes 10 to 30 seconds and uses [Dot credits](#credit-rule).
+If the worker stays silent, ask the client to check `worker_list` before sending the task again.
+See [worker failure diagnostics](#worker-failure-diagnostics).
 
 For Claude Code, run `dot_bridge install-mcp --target claude-code` after step 3 and restart it.
 
-The rest of this file is the full reference, written for operators and for the agents that use these tools."""
+### How is it going?
+
+Use the same profile that started the work. For the first row, ask the client to use the named tools.
+For terminal commands, substitute your own names and create a file named next.md with your follow-up.
+
+| What you started | Look | Message | Stop | Who pays |
+| --- | --- | --- | --- | --- |
+| First worker in your client | `worker_list`, then `worker_result` | `worker_send` | `worker_close` also archives the thread | Dot credits by default |
+| Fleet session | `dot_bridge fleet watch review --once` | `dot_bridge fleet send review --message next.md` | `dot_bridge fleet stop review` | Gateway account’s Dot credits |
+| Worker on a Linux machine | `dot_bridge machine status HOST` | `dot_bridge machine send HOST review next.md` | `dot_bridge machine kill HOST review` stops the turn | Gateway profile’s Dot credits by default |
+| Shell job on a lease | `dot_bridge compute job log dev check` | No chat | `dot_bridge compute job stop dev check` leaves the lease running | No model turn for the job itself |
+
+Check `dot_bridge quota` for available credit information. The list-price estimates in
+`dot_bridge usage` do not tell you how many credits were deducted.
+
+See [Exit codes](#exit-codes) for command and installer results. The rest of this file is the full reference, written for operators and for the agents that use these tools."""
 
 
 def requirements_text(known):

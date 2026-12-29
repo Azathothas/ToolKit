@@ -1034,7 +1034,10 @@ def test_receiver_rechecks_published_files_before_confirming_a_tree(tmp_path):
         def recv(self):
             if self.offset == copy_files.VERIFY:
                 if self.index == 0:
-                    (tmp_path / "output").write_bytes(b"edit")
+                    # An edit of the same size in the same tick of the Windows clock (16 ms) leaves no trace.
+                    before = (tmp_path / "output").stat().st_mtime_ns
+                    while (tmp_path / "output").stat().st_mtime_ns == before:
+                        (tmp_path / "output").write_bytes(b"edit")
                 return b"verified"
             return hashlib.sha256(b"sent").digest() + b"sent"
 

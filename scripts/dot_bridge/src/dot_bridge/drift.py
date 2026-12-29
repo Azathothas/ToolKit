@@ -6,6 +6,7 @@ import math
 import time
 from pathlib import Path
 
+from .fileio import read_shared
 from .sessions import _atomic_write_json
 
 MAX_LABELS_PER_KIND = 128
@@ -60,7 +61,7 @@ def _drift_data(root):
     from .worker_plane import REGISTRY_SCHEMA_VERSION
 
     try:
-        data = json.loads((root / "drift.json").read_text(encoding="utf-8"))
+        data = json.loads(read_shared(root / "drift.json"))
         if data.get("schema_version") != REGISTRY_SCHEMA_VERSION:
             return {}, {}
         counts = {k: n for k, n in data["counts"].items() if type(n) is int and not _known_drift(k)}

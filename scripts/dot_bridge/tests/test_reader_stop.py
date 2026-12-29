@@ -1,0 +1,291 @@
+# SPDX-License-Identifier: 0BSD
+"""A cut becomes a stop when the conversation moves on or nobody comes back."""
+
+import time
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from provider_harness import TOKEN, Harness
+from test_answer_breaks import streamed_text
+from test_fix22_g4 import rows
+from test_fix24_turns import MODEL, PATHS, request
+from test_fix32_g1 import setup_pool
+from test_worker_plane import done, notif, tool_req
+
+from dot_bridge import http_server, replay
+from dot_bridge.gateway_share import CODEX
+
+PATH = PATHS[0]
+HEADERS = {"thread-id": "conversation", "turn-id": "first"}
+
+
+@pytest.fixture(params=["worker", "subagent", "worker-pool", "subagent-pool"])
+def gateway(tmp_path, monkeypatch, request):
+    plane, _, pooled = request.param.partition("-")
+    serve = http_server.GatewayServer.serve_forever
+    monkeypatch.setattr(http_server.GatewayServer, "serve_forever", lambda self: serve(self, 0.02))
+    monkeypatch.setattr(replay, "POLL_S", 0.05)
+    monkeypatch.setattr(replay, "READER_GRACE_S", 0)
+    h = Harness(tmp_path, confirm_wait_seconds=0, force_plane=plane, allow_codex_credits=plane == "subagent")
+    try:
+        if pooled:
+            if plane == "subagent":
+                h.config.update(force_plane=None, codex_models=(MODEL,))
+            setup_pool(h, monkeypatch)
+            if plane == "subagent":
+                h.server.state.shares.set(*CODEX, 5, None)
+        yield h
+    finally:
+        h.stop()
+
+
+def delta(t, u, text):
+    return notif("itemAgentMessageDelta", threadId=t, turnId=u, delta=text, itemId="m")
+
+
+def cut(h):
+    h.asb.script = lambda t, u, _: [delta(t, u, "writing")]
+    headers = {**HEADERS, "Authorization": "Bearer " + TOKEN}
+    with httpx.stream("POST", h.base + PATH, json=request(PATH, True), headers=headers, timeout=5) as reply:
+        assert reply.status_code == 200, reply.read()
+        deadline = time.monotonic() + 5
+        for line in reply.iter_lines():
+            if "writing" in line:
+                break
+            assert time.monotonic() < deadline
+        else:
+            pytest.fail("Missing partial answer")
+    [turn] = h.asb.added
+    return turn["thread"], turn["turn"]
+
+
+def next_message(h):
+    body = request(PATH, True)
+    body["input"].append(dict(type="message", role="user", content="new message"))
+    return h.post(PATH, body, {**HEADERS, "turn-id": "second"})
+
+
+@pytest.mark.parametrize("age", [2, 20, 300])
+@pytest.mark.parametrize("state", ["writing", "tool", "completed"])
+def test_next_message_stops_first(gateway, state, age, monkeypatch):
+    h = gateway
+    if age == 2:
+        monkeypatch.setattr(replay, "READER_GRACE_S", 4)
+    thread, turn = cut(h)
+    running = state != "completed"
+    pending = set()
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS" if running else "completed")]
+    feed = h.asb.feed(thread)
+    if age == 2:
+        time.sleep(0.02)
+    else:
+        assert rows(h)[0]["status"] == 499
+        clock = Mock(wraps=time)
+        clock.time.side_effect = lambda: time.time() + age
+    if state == "tool":
+        pending.add("call")
+        feed.put(tool_req(thread, turn, "call", "inspect", {"part": 0}))
+    elif running:
+        feed.put(delta(thread, turn, " more"))
+    else:
+        feed.put(done(thread, turn))
+    order = []
+    interrupt = h.asb.interrupt_turn
+
+    def stop(t, turn_id=None):
+        assert (t, turn_id) == (thread, turn)
+        pending.clear()
+        order.append("interrupt")
+        return interrupt(t, turn_id)
+
+    def start(t, u, _):
+        order.append("start")
+        return [delta(t, u, "next"), done(t, u)]
+
+    h.asb.interrupt_turn, h.asb.script = stop, start
+    if age != 2:
+        monkeypatch.setattr(replay, "time", clock)
+    started = time.monotonic()
+    reply = next_message(h)
+    assert reply.status_code == 200, reply.text
+    assert streamed_text(reply, PATH) == "next"
+    assert time.monotonic() - started < 3
+    assert order == (["interrupt", "start"] if running else ["start"])
+    assert not pending and len(h.asb.added) == 2
+
+
+def wait_until(check, seconds=3):
+    end = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < end, "The gateway never stopped the unread turn"
+        time.sleep(0.02)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_unread_turn_expires_without_another_request(gateway, restart, monkeypatch):
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    if restart:
+        h.stop()
+    clock = Mock(wraps=time)
+    offset = 299
+    clock.time.side_effect = lambda: time.time() + offset
+    clock.monotonic.side_effect = lambda: time.monotonic() + offset
+    monkeypatch.setattr(replay, "time", clock)
+    if restart:
+        h.start()
+    time.sleep(0.1)
+    assert not h.asb.interrupts
+    offset = 301
+    h.server._next_sweep = 0
+    wait_until(lambda: h.asb.interrupts)
+    assert h.asb.interrupts == [turn]
+    for _ in range(2):
+        retry = h.post(PATH, request(PATH, True), HEADERS)
+        assert retry.status_code == 410, retry.text
+        error = retry.json()["error"]
+        assert error["code"] == "reader_timeout" and "5 minutes" in error["message"]
+        assert "new message" in error["message"] and retry.headers["x-should-retry"] == "false"
+    assert len(h.asb.added) == 1
+    h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
+    assert streamed_text(next_message(h), PATH) == "next"
+    assert len(h.asb.added) == 2 and h.asb.interrupts == [turn]
+
+
+def test_finished_turn_survives_reader_deadline(gateway, monkeypatch):
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    item = {"agentMessage": {"id": "m", "text": "finished"}}
+    h.asb.listed_turns[thread] = [dict(id=turn, status="completed", items=[item])]
+    clock = Mock(wraps=time)
+    clock.time.side_effect = lambda: time.time() + 301
+    clock.monotonic.side_effect = lambda: time.monotonic() + 301
+    # The access row precedes release of the receipt. An overlapping pass must
+    # skip an owned turn, then the background sweep must settle it unaided.
+    [marker] = (h.home / ".dot_bridge" / "replay" / "detached").iterdir()
+    with replay.claim(h.home, marker.read_text(encoding="utf8"), expire=False):
+        monkeypatch.setattr(replay, "time", clock)
+        h.server.state.expire_readers()
+        assert marker.exists() and not h.asb.interrupts
+    h.server._next_sweep = 0
+    wait_until(lambda: not marker.exists())
+    reply = h.post(PATH, request(PATH, True), HEADERS)
+    assert streamed_text(reply, PATH) == "finished"
+    assert not h.asb.interrupts and len(h.asb.added) == 1
+
+
+def test_clock_jump_after_restart_does_not_expire_a_recent_reader(gateway, monkeypatch):
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    h.restart()
+    clock = Mock(wraps=time)
+    clock.time.side_effect = lambda: time.time() + 3600
+    monkeypatch.setattr(replay, "time", clock)
+    h.server.state.expire_readers()
+    assert not h.asb.interrupts
+    clock.time.side_effect = lambda: time.time() - 3600
+    clock.monotonic.side_effect = lambda: time.monotonic() + 301
+    h.server.state.expire_readers()
+    assert h.asb.interrupts == [turn]
+
+
+@pytest.mark.parametrize("damage", [b"truncated", b"\xff"])
+def test_next_message_with_damaged_marker(gateway, damage):
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    [marker] = (h.home / ".dot_bridge" / "replay" / "detached").iterdir()
+    marker.write_bytes(damage)
+    h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
+    reply = next_message(h)
+    assert reply.status_code == 200, reply.text
+    assert streamed_text(reply, PATH) == "next"
+    assert h.asb.interrupts == [turn]
+    assert not marker.exists()
+
+
+def test_accept_loop_never_enumerates_detached_records(tmp_path, monkeypatch):
+    import threading
+    from pathlib import Path
+
+    server = Mock(closing=threading.Event(), drain_requested=None, _next_sweep=0, _reaper=None)
+    server.state.mcp_lock = threading.Lock()
+    server.state.mcp_ending = set()
+    server.state.mcp_idle = {}
+    server.state.reader_profiles = {tmp_path: None}
+    monkeypatch.setattr("dot_bridge.gateway_restart.check_control", lambda server: None)
+    caller = threading.current_thread()
+    glob = Path.glob
+
+    def check(path, *args, **kwargs):
+        if path.name == "detached":
+            assert threading.current_thread() is not caller
+        return glob(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "glob", check)
+    http_server.GatewayServer.service_actions(server)
+    server._reaper.join(2)
+    server.state.expire_sessions.assert_called_once()
+
+
+@pytest.mark.parametrize("state", ["missing", "retired", "complete"])
+def test_sweep_removes_orphan_after_interrupted_cleanup(tmp_path, state):
+    root = tmp_path / ".dot_bridge" / "replay"
+    marker = root / "detached" / replay._digest("binding")
+    marker.parent.mkdir(parents=True)
+    key = "a" * 64
+    marker.write_text(key)
+    if state != "missing":
+        replay.Receipt(root / (key + ".json")).save(state=state, key="binding")
+    connect = Mock()
+    replay.expire_readers(tmp_path, connect)
+    connect.assert_not_called()
+    assert not marker.exists()
+
+
+def test_sweep_preserves_a_successor_index(tmp_path, monkeypatch):
+    root = tmp_path / ".dot_bridge" / "replay"
+    marker = root / "detached" / replay._digest("binding")
+    marker.parent.mkdir(parents=True)
+    marker.write_text("a" * 64)
+    original = replay.Receipt
+
+    def replaced(path):
+        marker.write_text("b" * 64)
+        return original(path)
+
+    monkeypatch.setattr(replay, "Receipt", replaced)
+    replay.expire_readers(tmp_path, Mock())
+    assert marker.read_text() == "b" * 64
+
+
+@pytest.mark.parametrize("damage", ["deep", "overflow", "infinite"])
+def test_bad_receipt_does_not_end_the_sweep(tmp_path, damage):
+    root = tmp_path / ".dot_bridge" / "replay"
+    marker = root / "detached" / replay._digest("binding")
+    marker.parent.mkdir(parents=True)
+    key = "a" * 64
+    marker.write_text(key)
+    receipt = replay.Receipt(root / (key + ".json"))
+    if damage == "deep":
+        receipt.path.write_text("[" * 100000)
+    else:
+        receipt.save(
+            state="active",
+            phase="admitted",
+            turn_id="turn",
+            abandoned=True,
+            key="binding",
+            reader_account="account",
+            reader_since=-(10**500) if damage == "overflow" else float("-inf"),
+        )
+    connect = Mock()
+    replay.expire_readers(tmp_path, connect)
+    connect.assert_not_called()

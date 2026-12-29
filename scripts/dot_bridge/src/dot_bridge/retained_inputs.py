@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 from filelock import FileLock, Timeout
 
+from .fileio import read_shared_bytes
 from .artifacts import MAX_FILES, MAX_STORE_BYTES, TTL_SECONDS
 from .errors import BridgeError
 from .input_files import InputFileError, RestoredAttachment, check_spellings, member_files, read_inputs
@@ -411,7 +412,7 @@ def save(store, row, targets, files, row_path):
         # A row write can fail before or after atomic replacement. Reconcile staged
         # blobs against the published index before deleting anything.
         try:
-            published = json.loads(row_path.read_bytes())
+            published = json.loads(read_shared_bytes(row_path))
             if published["id"] == row["id"] and all(published.get(k) == row.get(k) for k in BUCKETS):
                 # Publication succeeded before the exception. Finish the committed eviction.
                 reclaim(store.root, obsolete)
@@ -478,7 +479,7 @@ def sweep(root):
         if path.is_symlink() or not re.fullmatch(r"[0-9a-f]{64}", path.stem):
             continue
         try:
-            row = json.loads(path.read_bytes())
+            row = json.loads(read_shared_bytes(path))
             if not isinstance(row, dict) or row.get("v") != 1:
                 continue
             if (

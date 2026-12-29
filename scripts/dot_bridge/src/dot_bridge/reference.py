@@ -1611,7 +1611,30 @@ FEATURES = [
 
 
 # In the manual and in the operator skill.
-GATEWAY_RUN = """### Restart a gateway without a pause
+GATEWAY_RUN = """### Your first gateway
+
+After sign-in, create a private UTF-8 file named `client.token` outside the checkout.
+Put one long random bearer token from a password manager on its own line. Allow only your user to read it.
+Keep the file out of chat and version control. Use the same directory and profile in both terminals.
+
+1. Start the gateway in the first terminal. Leave it running.
+
+```sh
+dot_bridge serve --token-file client.token
+```
+
+2. Check the connection from the second terminal. Look for the tool list. This check spends no worker turn.
+
+```sh
+dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file client.token
+```
+
+The default listener is local to this computer. If port 18426 is busy, add `--port 18436` to
+`serve` and change the port in the probe URL to match. Choose a free port if both are busy.
+For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
+supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
+
+### Restart a gateway without a pause
 
 A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
 It works for a managed gateway and for `serve`. Use another terminal and the same profile.

@@ -370,14 +370,23 @@ def test_single_assignment_timeout(dispatcher):
 
 
 def test_transport_deadline(client, managed, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
     from dot_bridge import input_staging
 
+    # Consume the connection budget only after the verified container answers.
+    probed = threading.Event()
+    start = time.monotonic()
+    clock = SimpleNamespace(time=time.time, monotonic=lambda: start + int(probed.is_set()))
+    monkeypatch.setattr(input_staging, "time", clock)
     monkeypatch.setattr(input_staging, "CONNECT_S", 0.2)
     original = managed.asb.unary
     writes = []
 
     def unavailable(method, *args, **kwargs):
         if method.endswith("ReadDirectory"):
+            probed.set()
             raise BridgeError("offline", code="cloud_env_offline")
         if method.endswith("WriteFile"):
             writes.append(method)
@@ -386,5 +395,6 @@ def test_transport_deadline(client, managed, monkeypatch):
     monkeypatch.setattr(managed.asb, "unary", unavailable)
     spawn(client, files=FILES)
     page = wait(client)
+    assert probed.is_set()
     assert not writes and page["error_code"] == "input_upload_failed"
     assert "workspace transport" in page["error"]

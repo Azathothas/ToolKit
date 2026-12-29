@@ -11,6 +11,7 @@ SPDX-License-Identifier: 0BSD
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
@@ -38,7 +39,7 @@ from .catalog import (
 )
 from .distribution import CHECKOUT, installed_command
 from .errors import ValidationError
-from .fileio import atomic_write_bytes
+from .fileio import atomic_write_bytes, read_shared, read_shared_bytes
 from .new_names import TOOL_SETS
 from .profiles import cg_profiles_config_path, discover_profiles, resolve_profile, selected_profiles
 from .registry import process as bridge_env
@@ -373,7 +374,7 @@ def _dominant_newline(text: str) -> str:
 
 def _read_config_text(path: Path) -> tuple[str, bool]:
     """(text exactly as stored, had a UTF-8 BOM). No newline translation, unlike read_text."""
-    raw = path.read_bytes()
+    raw = read_shared_bytes(path)
     bom = raw.startswith(b"\xef\xbb\xbf")
     return raw[3 if bom else 0 :].decode("utf-8"), bom
 
@@ -444,7 +445,7 @@ def _backup_identity(path):
 def _backup_index(home):
     path = registered_path(home, "D/backup-index.json")
     try:
-        data = json.loads(path.read_text(encoding="utf8"))
+        data = json.loads(read_shared(path))
         if not isinstance(data, dict) or path.is_symlink():
             raise ValueError
     except FileNotFoundError:
@@ -476,11 +477,11 @@ def _recover_index(home):
     try:
         if path.exists():
             try:
-                if isinstance(json.loads(path.read_text(encoding="utf8")), dict):
+                if isinstance(json.loads(read_shared(path)), dict):
                     return False
             except ValueError:
                 pass
-        row = json.loads(backup.read_text(encoding="utf8"))
+        row = json.loads(read_shared(backup))
         text = row["index"]
         if hashlib.sha256(text.encode()).hexdigest() != row["digest"] or not isinstance(json.loads(text), dict):
             return False
@@ -746,7 +747,16 @@ def config_lock(home: Path) -> FileLock:
     from .analytics import _ensure_private_dir
 
     root = home.expanduser().resolve() / ".dot_bridge"
-    _ensure_private_dir(root)
+    try:
+        _ensure_private_dir(root)
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            raise ValidationError(f"Setup needs space for {root}. Free space on that disk.") from exc
+        if exc.errno == errno.EROFS:
+            raise ValidationError(f"The disk for {root} is read-only. Select a writable profile home.") from exc
+        if isinstance(exc, PermissionError):
+            raise ValidationError(f"Setup cannot prepare {root}. Check write access to the profile home.") from exc
+        raise
     # setup, use and catalog fill nest the same per-thread reentrant lock.
     return FileLock(root / "setup.lock", timeout=10, is_singleton=True)
 
@@ -1796,7 +1806,7 @@ def update_codex_provider_config(
             else:
                 catalog_data = json.dumps({"models": rows}, ensure_ascii=False)
                 try:
-                    catalog_changed = catalog_path.read_text(encoding="utf-8") != catalog_data
+                    catalog_changed = read_shared(catalog_path) != catalog_data
                 except (OSError, UnicodeDecodeError):
                     catalog_changed = True
                 if not owned:

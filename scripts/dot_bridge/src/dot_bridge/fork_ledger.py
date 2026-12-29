@@ -19,6 +19,7 @@ from typing import Any
 
 from filelock import FileLock
 
+from .fileio import read_shared
 from .sessions import _atomic_write_json
 
 LEDGER_FILE = "fork-ledger.json"
@@ -116,7 +117,7 @@ class ForkLedger:
 
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(read_shared(self.path))
         except FileNotFoundError:
             return {"made": {}, "uncertain": {}}
         except (ValueError, RecursionError) as exc:

@@ -232,6 +232,9 @@ def test_a_flood_over_the_standing_connection_ends_it(farm, monkeypatch, caplog)
     from dot_bridge import machine_supervisor
 
     caplog.set_level(logging.INFO, logger=machine_supervisor.log.name)
+    # A concurrent logging configuration can stop propagation at the package logger.
+    monkeypatch.setattr(machine_supervisor.log, "handlers", [*machine_supervisor.log.handlers, caplog.handler])
+    monkeypatch.setattr(machine_supervisor.log, "propagate", False)
     # One pipe write exceeds the line limit without depending on the producer's scheduling.
     monkeypatch.setattr(machine_supervisor, "FLOOD_LINES", 64)
     farm.add("m1", "m2")

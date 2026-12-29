@@ -8,6 +8,7 @@ import sys
 import time
 from pathlib import Path
 
+import history
 import pytest
 
 if sys.platform != "linux":
@@ -16,9 +17,7 @@ if sys.platform != "linux":
 from machine_harness import Crew, until
 from machine_harness import farm as farm
 from test_rv_crew import model_of, shim
-from test_rv_crew2 import pc_process, record
-
-LEADS_BEFORE = "ff9d61e6"  # The notes of a lead had no state yet.
+from test_rv_crew2 import FOURTH_JOIN, pc_process, record
 
 
 @pytest.fixture
@@ -26,20 +25,10 @@ def crew(farm):
     return Crew(farm, "m1", "m2")
 
 
-def earlier(folder, ref):
-    """The whole bridge of an earlier version."""
-    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True, cwd=Path(__file__).parent).strip()
-    pack = subprocess.run(["git", "archive", ref, "scripts/dot_bridge"], cwd=top, capture_output=True)
-    if pack.returncode:
-        pytest.skip(f"This copy of the repository has no {ref}.")
-    folder.mkdir()
-    subprocess.run(["tar", "-x", "-C", str(folder)], input=pack.stdout, check=True)
-    return folder / "scripts/dot_bridge"
-
-
 def test_the_notes_of_an_earlier_lead_are_read(crew):
     farm, who = crew.farm, model_of(crew)
-    old = earlier(farm.folder / "earlier", LEADS_BEFORE) / "src/dot_bridge"
+    ref = history.commit_of(FOURTH_JOIN)  # The notes of a lead had no state yet.
+    old = history.unpack(farm.folder / "earlier", ref, "src") / "src/dot_bridge"
     tools = Path(crew.program("m1")).parent
     names = ("machine_agent.py", "machine_crew.py", "machine_rules.py")
     present = {name: (tools / name).read_bytes() for name in names}
@@ -104,7 +93,7 @@ session.close()
 def test_the_way_back_to_the_release_with_work_that_runs(crew):
     """Its real session on the state of this version: list, send, result, start and close, while two workers run."""
     farm, go = crew.farm, crew.farm.folder / "go"
-    old = earlier(farm.folder / "earlier", "dot-bridge-v0.2.0")
+    old = history.unpack(farm.folder / "earlier", "dot-bridge-v0.2.0", ".")
     farm.spawn("done", "m2", "first")
     farm.one("done")
     farm.spawn("runs", "m2", f"{farm.count('runs')}UNTIL {go}")

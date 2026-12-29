@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: 0BSD
+"""The Windows installer with a user name outside ASCII, and after a direct uv installation over its generations."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+import test_h6_update
+from test_install_layout import ROOT, ask, folders, install, update, windows
+
+from dot_bridge import updater, upgrade_install
+from dot_bridge.release_layout import newest_build
+
+layout = test_h6_update.layout
+# The first name is in the code page of Western Europe, but not at the same place in the one of the console.
+NAMES = ["J\u00fcrgen M\u00fcller", "\u0141ukasz \u5c71\u7530"]
+
+
+def uv_installs(root, bins, content):
+    """What `uv tool install --force` writes: its own folder again, and the public commands."""
+    (root / "Scripts").mkdir(exist_ok=True)
+    (root / "Scripts/dot_bridge.exe").write_bytes(content)
+    for name in upgrade_install.NAMES:
+        (bins / name).unlink()
+        (bins / name).write_bytes(content)
+
+
+def test_a_direct_uv_installation_wins_over_the_generations(layout, tmp_path, monkeypatch):
+    root, bins = layout
+    (tmp_path / "local").mkdir()
+    monkeypatch.setattr(upgrade_install, "folder_busy", lambda *_: [])
+    uv_installs(root, bins, b"first")
+    update(root, bins, install, lambda *_: None)
+    name, folder = upgrade_install.current(root)
+    assert name
+    uv_installs(root, bins, b"by uv")
+    assert upgrade_install.current(root) == ("", root)
+    assert newest_build(folder) == root  # The gateway and the lease timer look here for the version after them.
+
+    upgrade_install.adopt(root, bins)
+    upgrade_install.adopt(root, bins)
+    assert not (root.parent / ".dot-bridge-active").exists()
+    # The generations retire after their grace period, and never the folder that uv has filled again.
+    assert upgrade_install.retire(root, bins) and folder.exists()
+    for marker in upgrade_install.store(root).glob(".dot-bridge-retire-*/inactive-since"):
+        marker.write_text("1")
+    assert upgrade_install.retire(root, bins) == []
+    assert (root / "Lib/held").read_bytes() == b"working" and not folder.exists()
+    assert folders(upgrade_install.store(root)) == []
+    update(root, bins, install, lambda *_: None)
+    assert upgrade_install.current(root)[0] not in ("", name)
+
+
+@pytest.fixture
+def user(tmp_path, request):
+    """A Windows user with this name, whose folders are all in the test."""
+    home, places = tmp_path / request.param, {}
+    for name, folder in dict(
+        USERPROFILE="", HOME="", LOCALAPPDATA="local", APPDATA="roaming", CODEX_HOME="codex", TEMP="temp", TMP="temp"
+    ).items():
+        (home / folder).mkdir(parents=True, exist_ok=True)
+        places[name] = str(home / folder)
+    places.update(UV_OFFLINE="1", UV_CACHE_DIR=ask("uv", "cache", "dir"))
+    places.update(UV_PYTHON_INSTALL_DIR=ask("uv", "python", "dir"), CLAUDE_CONFIG_DIR=str(home / "claude"))
+    places.update(UV_TOOL_DIR=str(home / "tools"), UV_TOOL_BIN_DIR=str(home / "bin"))
+    places["CG_PROFILES_CONFIG"] = str(home / "profiles.json")
+    places["PATH"] = str(home / "bin") + os.pathsep + os.environ["PATH"]
+    dropped = ("PYTHONPATH", "PYTHONHOME", "PYTHONUTF8", "PYTHONIOENCODING", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")
+    env = {k: v for k, v in os.environ.items() if k not in dropped} | places
+
+    def run(*argv, expected=(0,)):
+        done = subprocess.run(argv, env=env, cwd=home, capture_output=True, encoding="utf-8", errors="replace")
+        assert done.returncode in expected, (argv, done.returncode, done.stdout[-1500:], done.stderr[-1500:])
+        return done.stdout
+
+    return home, run
+
+
+def installer(*flags):
+    shell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+    return [*shell, ROOT / "install.ps1", *flags, "-Yes"]
+
+
+@windows
+@pytest.mark.parametrize("user", NAMES, indirect=True, ids=["western", "other"])
+def test_the_installer_reads_a_folder_outside_ascii(user):
+    home, run = user
+    bridge = home / "bin/dot_bridge.exe"
+    run("uv", "tool", "install", "--python", sys.executable, ROOT)
+    base = (home / "tools/dot-bridge/uv-receipt.toml").read_bytes()
+    run(*installer("-Source", ROOT), expected=(0, 10))
+    # Before, it saw no installation there, and uv replaced the folder below the programs that run.
+    assert (home / "tools/.dot-bridge-active").is_file()
+    assert (home / "tools/dot-bridge/uv-receipt.toml").read_bytes() == base
+    assert json.loads(run(bridge, "version", "--json"))["launcher"] == str(bridge)
+
+
+@windows
+@pytest.mark.parametrize("user", ["user"], indirect=True)
+def test_the_installer_goes_on_after_a_direct_uv_installation(user):
+    home, run = user
+    direct = ["uv", "tool", "install", "--force", "--python", sys.executable, ROOT]
+    run(*direct)
+    run(*installer("-Source", ROOT), expected=(0, 10))
+    pointer = home / "tools/.dot-bridge-active"
+    first = pointer.read_text()
+    run(*direct)
+    run(*installer("-Source", ROOT), expected=(0, 10))
+    assert pointer.read_text() != first
+    assert json.loads(run(home / "bin/dot_bridge.exe", "version", "--json"))["version"]
+
+
+@windows
+def test_update_installs_into_a_folder_outside_the_code_page(tmp_path):
+    folder = tmp_path / NAMES[1] / "dot-bridge-v9.9.9"
+    folder.parent.mkdir()
+    uv = updater.find_uv() or "uv"
+    updater.install_version(folder, [uv, "tool", "install", "--python", sys.executable, str(ROOT)])
+    code = "import sys; print(ascii(sys._dot_bridge_lease.name))"
+    assert ask(updater.python_for(folder / "tools/dot-bridge"), "-c", code) == ascii(str(folder / "lease"))
+
+
+@windows
+def test_the_second_of_two_installers_says_why_it_ends(layout, tmp_path):
+    root, bins = layout
+    program = [sys.executable, upgrade_install.__file__, "uv", root.parent, bins, "--recover", tmp_path]
+    with upgrade_install.install_lock(root):
+        done = subprocess.run(program, capture_output=True, text=True)
+    assert done.returncode == 1 and done.stderr.startswith("Another installer of dot_bridge runs.")
+    assert "Traceback" not in done.stderr and not (root.parent / ".dot-bridge-store").exists()
+
+
+@windows
+@pytest.mark.filterwarnings(
+    "error"
+)  # The path was written in a thread, whose error was only a traceback on the screen.
+@pytest.mark.parametrize("name", NAMES, ids=["western", "other"])
+def test_the_program_that_blocks_is_found_in_a_folder_outside_ascii(tmp_path, name):
+    program = tmp_path / name / "hold.exe"
+    program.parent.mkdir()
+    shutil.copy2(shutil.which("ping.exe"), program)
+    running = subprocess.Popen([program, "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL)
+    try:
+        assert running.pid in upgrade_install.holders(program)
+    finally:
+        running.kill()
+        running.wait()

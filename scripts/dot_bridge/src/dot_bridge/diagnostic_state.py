@@ -6,6 +6,7 @@ import math
 import time
 from pathlib import Path
 
+from .fileio import read_shared
 from .registry import process
 
 INTERVAL = 300
@@ -51,7 +52,7 @@ def load_refresh_report(home):
     if stored := _stored_without_a_report(home):
         return stored
     try:
-        data = json.loads((home / ".dot_bridge" / REFRESH_REPORT_NAME).read_text(encoding="utf-8"))
+        data = json.loads(read_shared(home / ".dot_bridge" / REFRESH_REPORT_NAME))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -63,7 +64,7 @@ def _stored_without_a_report(home):
     try:
         asked = (folder / OPEN_RENEWAL_NAME).stat().st_mtime_ns
         stored = (home / "auth.json").stat().st_mtime_ns
-        if stored < asked or "asked_at" not in json.loads((folder / OPEN_RENEWAL_NAME).read_text(encoding="utf-8")):
+        if stored < asked or "asked_at" not in json.loads(read_shared(folder / OPEN_RENEWAL_NAME)):
             return None
         if (folder / REFRESH_REPORT_NAME).exists() and (folder / REFRESH_REPORT_NAME).stat().st_mtime_ns >= asked:
             return None

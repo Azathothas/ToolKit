@@ -22,6 +22,8 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
+from .fileio import read_shared
+
 # A change of one of these means another lease, another allocation or another certified listener. An operation that
 # sampled the record before such a change has to start again.
 FENCED = frozenset(
@@ -321,19 +323,16 @@ def noted(path, action, **facts):
         yield
     finally:
         with suppress(OSError, ValueError, TypeError, KeyError):
-            if json.loads(note_path(path).read_text(encoding="utf8"))["pid"] == pid:  # Not that of a successor.
+            if json.loads(read_shared(note_path(path)))["pid"] == pid:  # Not that of a successor.
                 note_path(path).unlink()
 
 
 def holder(path):
     """The live holder of a work lock, or None. A note that outlived its process says nothing."""
-    from .fileio import retry_sharing_violation
     from .worker_plane import _process_start
 
-    read = []
     try:
-        retry_sharing_violation(lambda: read.append(json.loads(note_path(path).read_text(encoding="utf8"))))
-        note = read[-1]
+        note = json.loads(read_shared(note_path(path)))
         started = _process_start(note["pid"])
         if started == "" or (started and note.get("birth") and started != note["birth"]):
             return None

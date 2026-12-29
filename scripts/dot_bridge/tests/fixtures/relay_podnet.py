@@ -49,6 +49,9 @@ def node(name, target):
             if cut.exists() and total[0] > int(cut.read_text()):
                 cut.unlink()
                 (HUB / "was-cut").touch()
+        # Let both handshakes through, but pause a large transfer while the target holds its lock.
+        while total[0] > 1 << 20 and (HUB / "hold").exists():
+            time.sleep(0.01)
         if (HUB / "slow").exists():
             time.sleep(size / 4e6)
         if (HUB / "was-cut").exists():

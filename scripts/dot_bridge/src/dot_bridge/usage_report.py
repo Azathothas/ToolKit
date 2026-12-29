@@ -1359,6 +1359,11 @@ def collect(
             homes.append(CodexHome(prof.name, prof.codex_home))
 
     rollouts: dict[tuple[str, str], list[int]] = {}
+    # An explicit home can inherit an email address as its profile name.
+    homes = [
+        replace(h, profile=f"profile-{client_scope(h.codex_home)[:10]}") if _EMAIL_RE.search(h.profile) else h
+        for h in homes
+    ]
     origins = {home.profile: client_scope(home.codex_home) for home in homes}
     profile_counts = Counter(home.profile for home in homes)
     rollout_profiles = set()
@@ -1696,6 +1701,7 @@ def filter_window(
 
 @dataclass
 class ServerData:
+    missing_login: bool = False
     quota_raw: dict[str, Any] | None = None
     network_failure: dict = field(default_factory=dict)
     workspace_refused: bool = False
@@ -1718,8 +1724,8 @@ def _fetch_server(backend: Any, args: argparse.Namespace) -> ServerData:
     try:
         require_sign_in(backend, getattr(getattr(backend, "auth", None), "codex_home", None))
     except SignInMissing:
-        # One screen line, so the long command is left to the other report.
-        sd.errors.append("Nobody is signed in to this profile. dot_bridge models prints the command.")
+        sd.missing_login = True
+        sd.errors.append("Nobody is signed in to this profile.")
         return sd
 
     def call(label: str, fn: Callable[[], Any]) -> Any:
@@ -2062,6 +2068,18 @@ def run_usage(
         for payload in (server.quota_raw, server.daily, *server.attachments.values()):
             _collect_identifiers(payload, forbidden)
 
+    next_command = None
+    if server.missing_login:
+        from .post_install import sign_in_step
+
+        profile = pctx.name
+        next_command = sign_in_step(pctx.codex_home).command
+        try:
+            assert_no_identifiers(f"{profile} {next_command}", forbidden)
+        except BridgeError:
+            # Usage reports must also be shareable when a home path includes an email.
+            profile, next_command = "this profile", "dot_bridge doctor"
+
     if args.raw:
         body: dict[str, Any] = redact_mapping(redact_server_payload(server.quota_raw or {}))
         if server.attachments:
@@ -2081,6 +2099,8 @@ def run_usage(
                 body["workspace_credits"] = workspace_credits("out_of_workspace_credits")
             body["errors"] = server.errors
             body["status"] = "partial"
+        if next_command:
+            body["next_command"] = next_command
         text = json.dumps(body, ensure_ascii=False, indent=2)
         assert_no_identifiers(text, forbidden)
         stream.write(text + "\n")
@@ -2294,6 +2314,8 @@ def run_usage(
             doc["server"] = {k: redact_mapping(redact_server_payload(v)) for k, v in server.attachments.items()}
         if args.server:
             doc["server_daily"] = redact_mapping(redact_server_payload(server.daily)) if server.daily else None
+        if next_command:
+            doc["next_command"] = next_command
         text = json.dumps(doc, ensure_ascii=False, indent=2)
         assert_no_identifiers(text, forbidden)
         stream.write(text + "\n")
@@ -2348,6 +2370,8 @@ def run_usage(
             parts.append(json.dumps(redact_mapping(redact_server_payload(payload)), ensure_ascii=False, indent=2))
 
     text = "\n\n".join(parts)
+    if next_command:
+        text = f"Partial result: no sign-in for {profile}\nRun `{next_command}`.\n{text}"
     assert_no_identifiers(text, forbidden)
     stream.write(text + "\n")
     return 0

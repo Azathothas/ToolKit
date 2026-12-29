@@ -4,6 +4,7 @@
 import errno
 import hashlib
 import json
+import logging
 import math
 import re
 import shlex
@@ -21,7 +22,7 @@ import httpx
 from filelock import FileLock, Timeout
 
 from .errors import BridgeError, PolicyRefusal
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 
 TTL = 3600
 PENDING_TTL = 24 * 3600
@@ -40,6 +41,8 @@ PRIOR_WAIT_S = 8
 TERMINAL_STATUSES = frozenset({"completed", "interrupted", "failed", "ended"})
 _CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds", "blocked_until")
 READER_GRACE_S = 12
+# Tunnels usually return within 13 seconds, a disconnected machine within three minutes.
+READER_TIMEOUT_S = 5 * 60
 # One write to a client that does not read may take this long. Then the gateway closes that connection.
 STREAM_WRITE_S = 20.0
 SILENCE_S = 45
@@ -100,7 +103,7 @@ def payload_digest(req, body, *, messages=None):
 
 
 def fingerprint(req, body, headers, principal, plane, *, account=None, messages=None, live=False):
-    if req.wire not in ("responses", "messages", "chat") or plane != "worker":
+    if req.wire not in ("responses", "messages", "chat") or plane not in ("worker", "subagent"):
         return None
     identity = request_identity(req, headers)
     if not identity and live and req.conv_id and req.conv_source == "header":
@@ -151,7 +154,7 @@ def _frontier_error(delay=2):
     return exc
 
 
-def _page(asb, thread, limit, cursor=None):
+def _page(asb, thread, limit, cursor=None, *, new_thread=False):
     from .asb import ADMISSION_OUTCOMES, _scope_id
 
     page = asb.list_turns(thread, limit=limit, sort_direction="desc", **({"cursor": cursor} if cursor else {}))
@@ -160,7 +163,7 @@ def _page(asb, thread, limit, cursor=None):
         raise invalid
     data = page.get("data")
     rows = data.get("values") if isinstance(data, dict) else page.get("turns")
-    if data == {}:
+    if new_thread and not cursor and page == {"data": {}}:
         rows = []  # The service leaves an empty list out. A new thread has this page.
     if not isinstance(rows, list):
         raise invalid
@@ -189,12 +192,12 @@ def _page(asb, thread, limit, cursor=None):
     return rows, next_page
 
 
-def recent_turns(session):
+def recent_turns(session, *, new_thread=False):
     """Capture the pre-dispatch frontier. An incomplete page cannot prove an empty history."""
     from .upstream import request_deadline
 
     with request_deadline(time.monotonic() + 5):
-        rows, more = _page(session.pool.asb, session.thread_id, 2)
+        rows, more = _page(session.pool.asb, session.thread_id, 2, new_thread=new_thread)
     # An explicit refusal has no turn. A follow-up on the same worker must skip it.
     turns = [row for row in rows if row.get("id")]
     if (more and (len(rows) < 2 or not turns)) or len({r["id"] for r in turns}) != len(turns):
@@ -665,12 +668,12 @@ class Receipt:
         self.recovery = None
         self.safe = False
         try:
-            self.data = json.loads(path.read_text(encoding="utf8"))
+            self.data = json.loads(read_shared(path))
             if not isinstance(self.data, dict) or "state" not in self.data:
                 raise ValueError
         except FileNotFoundError:
             pass
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RecursionError) as exc:
             raise BridgeError(
                 "Damaged turn receipt. Check the prior result before resubmitting.", code="invalid_binding"
             ) from exc
@@ -688,8 +691,14 @@ class Receipt:
                 data.setdefault("safe", True)
             if self.attempt_id:
                 data.setdefault("attempt_id", self.attempt_id)
+        previous = self.data
         self.data = data
         atomic_write_text(self.path, json.dumps(data, ensure_ascii=False), private=True)
+        if previous.get("abandoned") and not self.detached() and previous.get("key"):
+            marker = self.path.parent / "detached" / _digest(previous["key"])
+            with suppress(OSError, Timeout), _marker_guard(marker):
+                if _marker_key(marker) in (None, self.path.stem):
+                    marker.unlink()
 
     def frontier_failure(self):
         # No mutation or operator receipt exists. Persist only the local retry budget.
@@ -792,6 +801,77 @@ class Receipt:
         delta = math.ceil(self.data.get("reconcile_at", 0) - time.time())
         return delta if 0 < delta <= 4 else 0
 
+    def detached(self):
+        """A reader timed out on an admitted turn. Older gateways also called this abandoned."""
+        return (
+            self.data.get("state") == "active"
+            and self.data.get("phase") == "admitted"
+            and bool(self.data.get("turn_id"))
+            and self.data.get("abandoned")
+            and not self.data.get("stalled")
+        )
+
+    def reader_age(self):
+        # Monotonic time is shared across processes on the same boot. Keep the
+        # wall timestamp for older receipts and a clock reset after a reboot.
+        for name in ("reader_since", "reader_monotonic"):
+            if name in self.data:
+                stamp = self.data[name]
+                if type(stamp) not in (int, float) or not 0 <= stamp < math.inf:
+                    raise BridgeError("Invalid reader time. Check the prior result.", code="invalid_binding")
+        since = self.data.get("reader_monotonic")
+        if since is not None and (elapsed := time.monotonic() - since) >= 0:
+            return elapsed
+        return time.time() - self.data["reader_since"]
+
+    def leave_reader(self, account, elapsed):
+        """Index the admitted receipt by conversation while it has no reader."""
+        self.save(
+            **(
+                self.data
+                | dict(
+                    abandoned=bool(self.data.get("turn_id")),
+                    safe=False,
+                    reader_account=_digest(account),
+                    reader_since=time.time() - elapsed,
+                    reader_monotonic=time.monotonic() - elapsed,
+                )
+            )
+        )
+        if self.detached():
+            marker = self.path.parent / "detached" / _digest(self.data["key"])
+            with _marker_guard(marker):
+                atomic_write_text(marker, self.path.stem, private=True)
+
+    def stop_detached(self, home, asb, *, expired=False):
+        """Under the receipt lock, stop exactly this turn before another can start."""
+        from .upstream import request_deadline
+
+        saved = self.data
+        thread = saved_thread(home, saved)
+        if not thread:
+            raise self.unresolved(schedule=False)
+        with request_deadline(time.monotonic() + 1):
+            result = lookup(asb, thread, saved.copy())
+        interrupted = result.status not in TERMINAL_STATUSES
+        if interrupted:
+            try:
+                with request_deadline(time.monotonic() + 2):
+                    asb.interrupt_turn(thread, turn_id=saved["turn_id"])
+            except PolicyRefusal:
+                raise
+            except (BridgeError, OSError) as exc:
+                raise self.unresolved(schedule=False) from exc
+            result = Lookup("admitted", "interrupted", saved["turn_id"])
+        if expired and not interrupted:
+            # It finished before the deadline. Its answer still belongs to a repeat.
+            self.save(**(saved | {"abandoned": False}))
+        else:
+            if expired:
+                saved["reader_timeout"] = READER_TIMEOUT_S
+            self.retire(result, require_proof=True)
+        return interrupted
+
     def delivery_blocked(self, result):
         if self.data.get("phase") not in ("tool_delivery", "pause_verification"):
             return False
@@ -835,9 +915,15 @@ class Receipt:
         stage = {"tool_delivery": "Tool result delivery", "pause_verification": "Tool pause verification"}.get(
             self.data.get("phase"), "Submission"
         )
+        message = (
+            "The stream ended and the service has not confirmed the original turn's status. "
+            f"Retry the same request after {delay} second{'s' if delay != 1 else ''}."
+            if self.detached()
+            else f"{stage} outcome unknown. Retry the same request after {delay} seconds, several times if necessary. "
+            "Do not move it to a new conversation: the open turn can still run beside it."
+        )
         exc = BridgeError(
-            f"{stage} outcome unknown. Retry the same request after {delay} seconds, several times if necessary. "
-            "Do not move it to a new conversation: the open turn can still run beside it.",
+            message,
             code="upstream_unavailable",
             details={"reconcile_after": delay, "operator_action": self.command()},
         )
@@ -894,6 +980,8 @@ class Receipt:
         ):
             phase = "not_admitted"
         elif not expired and not require_proof and self.age() >= PENDING_TTL:
+            if self.detached() and "reader_since" in saved and self.reader_age() < READER_TIMEOUT_S:
+                return False
             phase = "expired"
         else:
             return False
@@ -918,6 +1006,8 @@ class Receipt:
             previous_digest=saved.get("previous_digest", _digest(saved.get("previous_prefix") or [])),
             undelivered=undelivered,
         )
+        if "reader_timeout" in saved:
+            fence["reader_timeout"] = saved["reader_timeout"]
         if phase == "expired":
             # The replay window closed offline. Keep only the lookup identity until
             # a later pool request can positively settle the outstanding intent.
@@ -1130,6 +1220,12 @@ def claim(home, key, *, expire=True):
         if expire and receipt.data.get("phase") == "not_admitted":
             # Settled as never submitted, so the request may still run.
             receipt.rejected()
+        if expire and (seconds := receipt.data.get("reader_timeout")):
+            raise BridgeError(
+                f"The gateway stopped this turn after {seconds / 60:g} minutes without a reader. "
+                "Send a new message in this conversation to continue.",
+                code="reader_timeout",
+            )
         if expire and (receipt.retire() or receipt.data.get("state") == "retired"):
             closed = BridgeError(
                 "The recovery window expired. Check the prior result before starting a new conversation.",
@@ -1144,6 +1240,79 @@ def claim(home, key, *, expire=True):
         ):
             receipt.rejected()
         yield receipt
+
+
+def _marker_guard(marker):
+    # The next turn of this conversation has a different receipt lock.
+    # Serialize replacement with compare-and-unlink, using bounded stripes.
+    guard = marker.parent.parent / (marker.name[:3] + ".index.lock")
+    return _guarded(FileLock(str(guard), mode=0o600), GUARD_WAIT_S)
+
+
+def _marker_key(marker):
+    try:
+        key = read_shared(marker)
+    except UnicodeDecodeError:
+        return None
+    return key if re.fullmatch("[a-f0-9]{64}", key) else None
+
+
+def expire_readers(home, connect):
+    """A repeat owns its receipt throughout recovery. Skip it even across processes."""
+    root = home / ".dot_bridge" / "replay"
+    for marker in (root / "detached").glob("*"):
+        if not re.fullmatch("[a-f0-9]{64}", marker.name):
+            continue  # A writer's temporary file is not an index entry.
+        try:
+            key = _marker_key(marker)
+            if not key:
+                continue
+            with owned(root, key):
+                receipt = Receipt(root / (key + ".json"))
+                saved = receipt.data
+                if not saved or saved["state"] in ("complete", "retired", "refused"):
+                    # A crash can separate publication from index removal.
+                    with _marker_guard(marker):
+                        if _marker_key(marker) == key:
+                            marker.unlink()
+                    continue
+                if (
+                    receipt.detached()
+                    and marker.name == _digest(saved["key"])
+                    and receipt.reader_age() >= READER_TIMEOUT_S
+                ):
+                    asb = connect(saved["reader_account"])
+                    receipt.stop_detached(home, asb, expired=True)
+        except (FileNotFoundError, Timeout):
+            continue
+        except (OSError, BridgeError, KeyError, ValueError, TypeError, OverflowError) as exc:
+            # Leave the marker for a later pass. An attempted interrupt proves nothing.
+            logging.getLogger(__name__).warning("Unread turn cleanup pending: %s", type(exc).__name__)
+
+
+@contextmanager
+def detached_reader(home, binding_key):
+    marker = home / ".dot_bridge" / "replay" / "detached" / _digest(binding_key)
+    try:
+        key = _marker_key(marker)
+    except FileNotFoundError:
+        yield None
+        return
+    if not key:
+        # Only a damaged index warrants a scan. Never guess between turns.
+        matches = []
+        for path in _pending_paths(home):
+            try:
+                candidate = Receipt(path)
+            except BridgeError:
+                continue
+            if candidate.detached() and candidate.data.get("key") == binding_key:
+                matches.append(path.stem)
+        if len(matches) != 1:
+            raise BridgeError("Invalid detached receipt. Check the prior result.", code="invalid_binding")
+        key = matches[0]
+    with claim(home, key, expire=False) as prior:
+        yield prior if prior.detached() and prior.data["key"] == binding_key else None
 
 
 def same_request(error):
@@ -1200,7 +1369,7 @@ class LiveStream:
             now = time.monotonic()
             if self.gone_at is None:
                 self.gone_at = now
-            # Final: the producer now stops the turn, so nobody may join it any more.
+            # Final: the producer now leaves the stream, so nobody may join it any more.
             self.given_up = now - self.gone_at >= READER_GRACE_S
             return self.given_up
 
@@ -1306,16 +1475,36 @@ class LiveStream:
 
 
 @contextmanager
-def live_stream(home, key, handler):
+def live_stream(home, key, handler, *, req=None, principal=None, account=None, plane=None):
     if not key:
         yield True
         return
     scope = (home.resolve(), key)
+    conversation = None
+    if req and req.conv_id and req.conv_source != "cache_key":
+        conversation = (scope[0], principal, account, plane, req.conv_id, req.agent_name, req.lane)
+    if conversation and req.items and req.items[-1].get("role") == "user":
+        # A later user message can arrive inside the reconnect grace period. Let the
+        # old producer release its receipt and pool locks before taking another slot.
+        with _stream_lock:
+            older = [s for k, s in _streams.items() if k != scope and s.conversation == conversation]
+        for stream in older:
+            with stream.changed:
+                if (
+                    not stream.readers
+                    and len(req.items) > stream.length
+                    and (stream.owner_gone or stream.disconnected())
+                ):
+                    stream.given_up = True
+                    stream.changed.wait_for(lambda: stream.closed, timeout=2)
     while True:
         with _stream_lock:
             current = _streams.get(scope)
             if current is None:
                 handler._live = current = _streams[scope] = LiveStream()
+                current.conversation = conversation
+                current.length = len(req.items) if req else 0
+                current.disconnected = handler._disconnected if conversation else None
                 break
             with current.changed:
                 current.readers += 1
@@ -1381,7 +1570,7 @@ def saved_thread(home, saved):
 
     try:
         registry = home / ".dot_bridge" / "workers" / "registry.json"
-        rows = _parse_registry(registry.read_text(encoding="utf8"))
+        rows = _parse_registry(read_shared(registry))
         threads = {
             row["thread_id"]
             for row in rows.values()
@@ -1541,7 +1730,7 @@ def resolve(home, ref, asb=None, *, confirm_not_admitted=False):
             return {"status": "cleared", "cleared": True, "lookup": result.outcome}
         if confirm_not_admitted:
             raise ValueError("No verified refusal exists. Run dot_bridge replay status before resolving this request.")
-        if saved.get("abandoned") and (not saved.get("safe") or saved.get("rebuilt")):
+        if saved.get("abandoned") and not receipt.detached() and (not saved.get("safe") or saved.get("rebuilt")):
             raise ValueError(
                 "The interrupted request cannot resume. Check its result before starting a new conversation."
             )

@@ -35,6 +35,8 @@ JOURNAL_ATTEMPTS = 35
 REPLACE_BACKOFF_SECONDS = 0.05
 # 0.75 s for a read. One call can read many records under team.lock, and a replacement takes milliseconds.
 READ_ATTEMPTS = 6
+# A file that is being replaced on Windows is waited for at most this long.
+REPLACED_S = 3
 # ERROR_ACCESS_DENIED (a pending delete or an open handle), ERROR_SHARING_VIOLATION,
 # ERROR_LOCK_VIOLATION: all transient while another process holds the file.
 _TRANSIENT_WINERRORS = frozenset({5, 32, 33})
@@ -81,17 +83,80 @@ def open_shared(path: Path) -> int:
     if handle == wintypes.HANDLE(-1).value:
         code = ctypes.get_last_error()
         raise OSError(None, ctypes.FormatError(code).strip(), str(path), code)
-    return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
 
 
-def read_shared(path: Path) -> str:
-    """The text of a file that another process may replace at this moment."""
+def read_shared_bytes(path: Path) -> bytes:
+    """The contents of a file that another process may replace at this moment."""
 
-    def read() -> str:
-        with open(open_shared(path), encoding="utf-8") as stream:
+    def read() -> bytes:
+        with open(open_shared(path), "rb") as stream:
             return stream.read()
 
-    return retry_sharing_violation(read, attempts=READ_ATTEMPTS)
+    if sys.platform != "win32":
+        return read()
+
+    end = time.monotonic() + REPLACED_S
+    replaced = True
+    while True:
+        try:
+            return retry_sharing_violation(read, attempts=READ_ATTEMPTS)
+        except FileNotFoundError:
+            # Without a writer one more read decides: it can have finished between the read and the question.
+            if not replaced or time.monotonic() > end:
+                raise
+            replaced = _being_replaced(path)
+        if replaced:
+            time.sleep(0.01)
+
+
+def _being_replaced(path: Path) -> bool:
+    """A fresh temporary file of atomic_write_bytes lies beside it. All releases use this name.
+
+    On a busy Windows a file has no name for up to 0.7 seconds (measured) while os.replace runs. Only this file tells
+    that from a file that does not exist. One that a dead writer left is old."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    # Let the filesystem filter names instead of enumerating every sibling
+    # in Python for every absent receipt. The search respects volume casing.
+    path = Path(path)
+    prefix = f".{path.name}."
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.FindFirstFileW.restype = wintypes.HANDLE
+    entry = wintypes.WIN32_FIND_DATAW()
+    pattern = str(path.parent / (prefix + "*.tmp"))
+    handle = kernel.FindFirstFileW(pattern, ctypes.byref(entry))
+    if handle == wintypes.HANDLE(-1).value:
+        return False
+    try:
+        while True:
+            name = entry.cFileName
+            # mkstemp adds one undotted token. A writer of a longer
+            # filename with the same prefix must not delay this reader.
+            token = name[len(prefix) : -4]
+            if token and "." not in token and not entry.dwFileAttributes & 0x10:
+                try:
+                    if abs(time.time() - (path.parent / name).stat().st_mtime) < 2 * REPLACED_S:
+                        return True
+                except OSError:
+                    pass  # One writer finished. Another may still be replacing it.
+            if not kernel.FindNextFileW(wintypes.HANDLE(handle), ctypes.byref(entry)):
+                return False
+    finally:
+        kernel.FindClose(wintypes.HANDLE(handle))
+
+
+def read_shared(path: Path, encoding: str = "utf-8") -> str:
+    """The text of such a file, with the line ends of Path.read_text."""
+    return read_shared_bytes(path).decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def in_use(exc: BaseException) -> bool:
+    """Windows says that another program has the file. "Access denied" is not that: it can be a missing right."""
+    return getattr(exc, "winerror", None) in (32, 33)
 
 
 def _replace_open(src: Path | str, dst: Path | str) -> bool:

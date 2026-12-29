@@ -3,17 +3,16 @@
 outputs of a leased machine, so its cleanup must leave such a machine alone. The old code runs from its tags, each time
 in a process of its own."""
 
-import io
 import json
 import os
 import re
 import subprocess
 import sys
-import tarfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import history
 import pytest
 from filelock import FileLock
 from test_compute_draft import HANDLE
@@ -23,7 +22,7 @@ from test_config_listing import config
 from test_draft_slot_refusal import Listed
 from test_h6_update import update as update
 from test_lease_repair import machine as machine
-from test_setup_recipe import PACKAGE, TAG, setup_of, tags
+from test_setup_recipe import TAG, setup_of
 from test_steady_start import start as start
 from test_w3_c import FakeBackend
 
@@ -40,17 +39,14 @@ WRITES = int(os.environ.get("SIDE_BY_SIDE_WRITES", "60"))
 
 @pytest.fixture(scope="module")
 def releases(tmp_path_factory):
-    """The folder of each old release. Without its tag a test is skipped, never passed."""
+    """The folder of each old release. Without its tag a test is never passed."""
     found = {}
 
     def folder(release):
-        if TAG + release not in tags():
-            pytest.skip(f"The tag of {release} is not here, so nothing was tested.")
+        history.need(TAG + release)
         if release not in found:
-            found[release] = tmp_path_factory.mktemp("v" + release.replace(".", ""))
-            argv = ["git", "archive", "--format=tar", TAG + release, "src/dot_bridge", "cloud_worker"]
-            with tarfile.open(fileobj=io.BytesIO(subprocess.check_output(argv, cwd=PACKAGE))) as archive:
-                archive.extractall(found[release], filter="data")
+            place = tmp_path_factory.mktemp("v" + release.replace(".", ""))
+            found[release] = history.unpack(place, TAG + release, "src/dot_bridge", "cloud_worker")
         return found[release]
 
     return folder
@@ -394,9 +390,11 @@ def test_a_lease_map_that_is_missing_for_a_moment_is_not_empty(tmp_path, monkeyp
         manager.path.rename(away)
         assert manager.records() == {HANDLE: row} and len(waits) == 2
         manager.path.rename(away)
+        # It stays away. Whether there are leases is unknown then, and that is never an empty list.
+        monkeypatch.setattr(env_access, "FIRST_STORE_S", 0)
         with pytest.raises(BridgeError) as unknown:
             manager.records()
-        assert unknown.value.code == "invalid_registry"
+        assert unknown.value.code == "busy" and "no lease list" in str(unknown.value)
     waits.clear()
     assert manager.records() == {} and not waits  # Nobody writes, so the file is really gone.
 

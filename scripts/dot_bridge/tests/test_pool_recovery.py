@@ -59,6 +59,7 @@ class Service:
         self.turns, self.owner = {}, {}
         self.taken = []  # each result that a tool call got here, also if the reply to it gets lost
         self.down = self.silent = self.unlisted = False
+        self.unlisted_submissions = set()
         self.pace = 0  # seconds that the model needs for each step
         self.limited = set()  # members whose turns end at the usage limit
         self.window = 1 << 40  # characters that one message may have
@@ -81,6 +82,8 @@ class Service:
         with self.lock:
             if self.lose[name] > 0:
                 self.lose[name] -= 1
+                if name == "ADD_USER_MESSAGE" and self.unlisted == "lost":
+                    self.unlisted_submissions.add(value["turn"]["id"])
                 raise AsbRpcError("no reply", method=RPC_METHODS[name], status_code=504)
         return value
 
@@ -196,7 +199,9 @@ class Service:
         if thread not in self.owner:
             return self.history(thread, limit=limit, cursor=cursor, sort_direction=sort_direction)
         rows = [t["row"] for t in reversed(self.turns.values()) if t["thread"] == thread]
-        return {"data": {"values": [] if self.unlisted else rows[:limit]}}
+        if self.unlisted == "lost":
+            rows = [row for row in rows if row["id"] not in self.unlisted_submissions]
+        return {"data": {"values": [] if self.unlisted is True else rows[:limit]}}
 
     def attach(self, thread, *, cancel_event=None, on_connected=None, **kw):
         """A new reader first sees the call that waits now, or the end of the last turn. Then it follows the thread."""
@@ -314,6 +319,19 @@ def h(tmp_path, monkeypatch):
         yield server
     finally:
         server.stop()
+    same_window(server.asb)
+
+
+def same_window(asb):
+    """However a conversation got its worker: without the setting the service gives a new one less than a third."""
+    # The small test turn of the gateway has a worker of its own. It holds no conversation.
+    talked = {row["thread"] for row in asb.added if not row.get("test")}
+    sizes = [
+        (row.get("config") or row.get("prewarm") or {}).get("model_context_window")
+        for number, row in enumerate(asb.forks)
+        if talked & {f"fork-{number + 1}", f"prewarm-{number}"}
+    ]
+    assert set(sizes) <= {872000}, sizes
 
 
 def user(text):
@@ -462,6 +480,8 @@ def test_lost_answer_ends_by_itself(h, fault, later, known, restart, monkeypatch
     if first is None or client.take(first):
         assert client.work() == "finished after 1"
     assert max(Counter(client.ran).values()) == 1 and not h.service.running() and not intents(h)
+    # Recovery is complete. A subsequent task needs a visible prior turn on its worker.
+    h.service.unlisted = False
     assert client.say().work() == "finished after 1"
     assert max(Counter(client.ran).values()) == 1
 
@@ -1028,7 +1048,8 @@ def test_member_without_a_login_is_not_free(h, clock):
 
 def lost(h, client, **state):
     """The reply of the submission is lost, and the service does not list the turn."""
-    h.service.lose["ADD_USER_MESSAGE"], h.service.unlisted = 1, True
+    # Hide the lost submission only once it exists. Its pre-dispatch read must see prior turns.
+    h.service.lose["ADD_USER_MESSAGE"], h.service.unlisted = 1, "lost"
     vars(h.service).update(state)
     assert client.post() is None
     return client
@@ -1131,6 +1152,11 @@ def test_client_without_a_turn_id(h, fault):
     h.service.unlisted = True
     client.post()
     client.body["input"] = [*client.body["input"], user("go on task-1-2")]
+    if fault == "delivery":
+        # No new turn on a worker whose previous turn disappeared from the listing.
+        before = len(h.asb.added)
+        assert client.post() is None and len(h.asb.added) == before
+        h.service.unlisted = False
     assert client.work() == "finished after 1"
     assert max(Counter(client.ran).values()) == 1 and not intents(h)
 
@@ -1284,6 +1310,43 @@ def test_replaced_worker_gets_the_whole_history(h):
     h.start()
     assert client.say().work() == "finished after 4"
     assert whole(h) and max(Counter(client.ran).values()) == 1
+
+
+def test_a_rebuilt_worker_keeps_the_window_of_the_first(h):
+    """Generation 1 had 828,400 tokens, and generation 2, after a cut, 258,400."""
+    client = Client(h).say()
+    assert client.work() == "finished after 1"
+    lost(h, client.say())  # The service does not list the turn, so only a new worker can go on.
+    assert client.work(20) == "finished after 1"
+    assert len(h.asb.forks) == 2
+    lost(h, client.say())
+    h.stop()  # A new process knows only the records on the disk.
+    h.start()
+    assert client.work(20) == "finished after 1"
+    assert len(h.asb.forks) == 3
+
+
+@pytest.mark.parametrize("size, fits", [(600_000, True), (700_000, False)])
+def test_a_large_history_moves_whole_or_not_at_all(h, size, fits):
+    """Four results of `size` characters. 2.4 million characters are about 600,000 tokens."""
+    h.service.steps = 4
+    client = Client(h).say()
+    client.patience, client.padding = 60, "x" * size
+    assert client.work(60) == "finished after 4"
+    [first] = set(h.where())
+    h.service.limited.add(first)
+    client.padding = ""
+    client.say()
+    if fits:
+        assert client.work(90) == "finished after 4"
+        assert h.where()[-1] != first
+        text = next(r["text"] for r in reversed(h.asb.added) if "conversation_transcript" in r["text"])
+        assert text.count("x" * size) == 4 and "omitted" not in text
+    else:
+        for _ in range(3):
+            client.post()
+        assert (400, "validation_error") in {f[:2] for f in client.failures}, client.failures
+        assert "does not fit" in client.message and set(h.where()) == {first}
 
 
 def test_history_above_the_window_is_one_named_failure(h):

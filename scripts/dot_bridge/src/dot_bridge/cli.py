@@ -25,6 +25,7 @@ from typing import Any
 
 from filelock import Timeout
 
+from .fileio import read_shared
 from . import __version__, dot_limits, lock_holder, wire
 from . import network as transport
 from .acp import AcpAdapter, run_acp_stdio
@@ -71,7 +72,7 @@ from .install_mcp import (
     validate_worker_model,
 )
 from .mcp_stdio import McpDispatcher, run_stdio_server
-from .profiles import ProfileContext, discover_profiles, resolve_profile, selected_profiles
+from .profiles import ProfileContext, discover_profiles, has_auth_file, resolve_profile, selected_profiles
 from .provider_bridge import DEFAULT_TRANSCRIPT_WINDOW_SHARE
 from .registry import process as bridge_env
 from .runtime_env import (
@@ -288,6 +289,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 text += f". Run {self.prog} list to inspect saved entries"
             if hint := command_hint(self.prog, self._tokens, issue):
                 text = hint
+            elif issue["argument"] == "command" and isinstance(expected, dict) and "choices" in expected:
+                rejected = issue["rejected_value"]
+                what = "No command given" if rejected is None else f"Unknown command {rejected!r}"
+                text = f"{what}. Run `dot_bridge --help` to list commands"
             elif issue["rejected_value"] is not None:
                 text += f". Rejected value {issue['rejected_value']!r}"
             text = text.rstrip(".") + ". No work was admitted."
@@ -2425,6 +2430,10 @@ def _profile_quotas(pctx, args):
             report = {"dot": dot_limits.snapshot(home), "codex_error": getattr(exc, "code", "unavailable")}
         usage = report["dot"]["worker_usage"]
         usage["new_warnings"] = dot_limits.new_warnings(home, usage, "quota")
+        if report.get("codex_error") == "auth_error":
+            from .post_install import partial_sign_in
+
+            partial_sign_in(name, home, report, as_json=args.as_json)
         rows.append({"profile": name, **report})
         if not args.as_json:
             dot = report["dot"]
@@ -2682,7 +2691,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     prov_entry = None
     if config_toml.is_file():
         try:
-            parsed = tomllib.loads(config_toml.read_text(encoding="utf-8-sig"))
+            parsed = tomllib.loads(read_shared(config_toml, encoding="utf-8-sig"))
             entry = (parsed.get("mcp_servers") or {}).get(MCP_SERVER_NAME)
             if isinstance(entry, dict):
                 mcp_status["configured"] = True
@@ -3228,7 +3237,7 @@ def main(argv: list[str] | None = None) -> int:
     resources = vars(args)
     previous_env = {}
     restore_log = None
-    policy = keep_backups.set(getattr(args, "keep_backups", DEFAULT_KEEP_BACKUPS))
+    backup_token = keep_backups.set(getattr(args, "keep_backups", DEFAULT_KEEP_BACKUPS))
     try:
         from . import rpc_log
 
@@ -3876,6 +3885,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "doctor":
             report = _run_doctor(args, pctx)
+            if not args.as_json and report.get("auth", {}).get("error") and not has_auth_file(pctx.codex_home):
+                from .post_install import sign_in_step
+
+                step = sign_in_step(pctx.codex_home, report.get("codex_binary")).command
+                print(f"No sign-in found for this profile. Run `{step}`.")
             _emit_quota_report(report, args.as_json)
             return 0 if report["ok"] else 1
 
@@ -4149,8 +4163,12 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "compute" and args.compute_action == "each":
             from .compute_each import each
+            from .compute_machine import NO_SELECTION, wants_table
 
             report, code = each(pctx, args)
+            if not code and not report["machines"] and wants_table(args):
+                print(NO_SELECTION)
+                return code
             _emit(report, as_json=True)
             return NEW_DISK_EXIT if any(row.get("state") == "new disk" for row in report["machines"]) else code
 
@@ -4417,6 +4435,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if code and isinstance(report, dict) and report.get("reason") == "new_disk":
                     code = NEW_DISK_EXIT  # Found out by this command itself.
+                if args.compute_action == "status" and report.get("reason") == "no_active_record":
+                    from .compute_session import missing_lease_text
+                    from .compute_machine import wants_table
+
+                    if wants_table(args):
+                        print(missing_lease_text(args.handle))
+                        return code
                 if report is not None:
                     if args.compute_action == "job" or (args.compute_action == "up" and args.setup_file):
                         _emit(report, as_json=args.as_json, ascii_only=True)
@@ -4434,6 +4459,10 @@ def main(argv: list[str] | None = None) -> int:
                     offline=getattr(args, "offline", False),
                     configurations_only=args.command == "configuration",
                 )
+                if "auth_error" in report["errors"].values():
+                    from .post_install import partial_sign_in
+
+                    partial_sign_in(pctx.name, pctx.codex_home, report, as_json=args.as_json)
                 _emit(
                     table(report) if args.command == "compute" and wants_table(args) else report, as_json=args.as_json
                 )
@@ -4443,6 +4472,12 @@ def main(argv: list[str] | None = None) -> int:
 
                 options = {"slow_limit": args.slow_limit} if args.slow_limit is not None else {}
                 report = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home, **options)
+                if any(check.get("error_code") == "auth_error" for check in report.get("checks", [])):
+                    from .post_install import sign_in_step
+
+                    report["next_command"] = sign_in_step(pctx.codex_home).command
+                    if not args.as_json:
+                        print(f"No sign-in for {pctx.name}. Run `{report['next_command']}`.")
                 _emit(report, as_json=args.as_json)
                 return 0 if report["ok"] else 1
             if args.command == "env":
@@ -4577,21 +4612,23 @@ def main(argv: list[str] | None = None) -> int:
                         # Every CLI start sweeps stale workers of dead processes (bounded; never fails the command).
                         pool.janitor_pass()
                     with dot_limits.request(force=args.force):
-                        _emit(
-                            workers_command(
-                                pool,
-                                args.dot_worker_action,
-                                show_ids=args.show_ids,
-                                refresh=args.refresh,
-                                model=args.model,
-                                effort=args.effort,
-                                context_window=args.context_window,
-                                older_than_s=args.older_than,
-                                dry_run=args.dry_run,
-                                key=args.key,
-                            ),
-                            as_json=args.as_json,
+                        report = workers_command(
+                            pool,
+                            args.dot_worker_action,
+                            show_ids=args.show_ids,
+                            refresh=args.refresh,
+                            model=args.model,
+                            effort=args.effort,
+                            context_window=args.context_window,
+                            older_than_s=args.older_than,
+                            dry_run=args.dry_run,
+                            key=args.key,
                         )
+                        if report.get("sources_error") == "auth_error" or report.get("error_code") == "auth_error":
+                            from .post_install import partial_sign_in
+
+                            partial_sign_in(pctx.name, pctx.codex_home, report, as_json=args.as_json)
+                        _emit(report, as_json=args.as_json)
                 finally:
                     pool.close()
                 return 0
@@ -4761,7 +4798,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.command == "models":
-                from .model_cli import login_command, login_hints, render_models, worker_view
+                from .model_cli import render_models, worker_view
+                from .post_install import sign_in_step
                 from .model_health import refused_last
 
                 worker_rows = [] if args.workers else None
@@ -4770,10 +4808,14 @@ def main(argv: list[str] | None = None) -> int:
                     asb,
                     include_hidden=args.include_hidden,
                     worker_rows=worker_rows,
-                    login_command=login_command(pctx.codex_home),
                 )
-                if view.get("next_command") == login_command(pctx.codex_home):
-                    view.update(login_hints(pctx.codex_home))
+                if view.get("next_command"):
+                    from os import name as os_name
+
+                    step = sign_in_step(pctx.codex_home)
+                    view.update(next_command=step.command, next_command_shell="powershell" if os_name == "nt" else "sh")
+                    if os_name == "nt":
+                        view["next_command_sh"] = step.sh
                 view["models"] = refused_last(pctx.codex_home, view["models"], lambda row: row["id"])
                 if args.workers:
                     view = worker_view(pctx.codex_home, view, worker_rows)
@@ -4824,6 +4866,7 @@ def main(argv: list[str] | None = None) -> int:
                     profile_name=pctx.name,
                     ledger=ledger,
                     quota=quota,
+                    list_hint="Run `dot_bridge project list`.",
                     # Only run and fanout take the opt-in; the other project verbs start no turn.
                     allow_codex_credits=getattr(args, "allow_codex_credits", False),
                 )
@@ -5053,4 +5096,4 @@ def main(argv: list[str] | None = None) -> int:
                 bridge_env.pop(key, None)
             else:
                 bridge_env.set(key, value)
-        keep_backups.reset(policy)
+        keep_backups.reset(backup_token)

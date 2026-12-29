@@ -12,10 +12,12 @@ on:
     branches: [main]
     paths:
       - "scripts/dot_bridge/**"
+      - "skills/dot-bridge*/**"
       - ".github/workflows/dot-bridge-tests.yml"
   pull_request:
     paths:
       - "scripts/dot_bridge/**"
+      - "skills/dot-bridge*/**"
       - ".github/workflows/dot-bridge-tests.yml"
   workflow_dispatch:
 
@@ -30,7 +32,7 @@ jobs:
   tests:
     name: tests (${{ matrix.os }} ${{ matrix.shard }}/${{ matrix.of }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

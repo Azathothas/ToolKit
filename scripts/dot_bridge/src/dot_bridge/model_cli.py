@@ -192,6 +192,10 @@ def default_model_evidence(home, model, discover):
     canonical = target()
     if canonical is None and discover is not None:
         discovery, worker_rows = discover()
+        if discovery.get("error_code") == "auth_error":
+            from .post_install import sign_in_step
+
+            raise ValidationError(f"No sign-in for this profile. Run `{sign_in_step(home).command}`.")
         live_rows, live_patterns = project_aliases(home, discovery["models"], key="id")
         patterns.update(live_patterns)
         slugs.update({r["id"]: r.get("alias_of") or r["id"] for r in live_rows})
@@ -279,6 +283,8 @@ def render_models(view):
     lines = []
     if view.get("warnings"):
         msg = ", ".join(view["warnings"])
+        if view.get("error_code") == "auth_error":
+            msg = "No sign-in available for this profile"
         if cmd := view.get("next_command"):
             msg += f". Run in {view.get('next_command_shell', 'sh')}: {cmd}"
             if cmd_sh := view.get("next_command_sh"):

@@ -81,12 +81,16 @@ def interrupted(dispatcher, monkeypatch, *, follow=False, batch=False, queued=Fa
         asb.script = respond("finished")
         for request in list(asb.added):
             asb.feed(request["thread"]).put(done(request["thread"], request["turn"]))
-        until = time.monotonic() + 5
-        while time.monotonic() < until:
+        # Finishing one job can launch a queued successor under the same lock.
+        # Join outside it so both can commit before we restore the crash snapshot.
+        while True:
             with d.team.lock:
-                if not d.team.jobs:
-                    break
-            time.sleep(0.01)
+                threads = [job[1] for job in d.team.jobs.values()]
+            if not threads:
+                break
+            for thread in threads:
+                thread.join(15)
+                assert not thread.is_alive(), d.team.jobs
         assert not d.team.jobs
         monkeypatch.setattr(d.team, "_save", save)
     orphan(d, row)

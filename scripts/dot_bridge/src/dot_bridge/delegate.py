@@ -59,7 +59,7 @@ from .errors import (
     classify_upstream,
     redact_text,
 )
-from .fileio import READ_ATTEMPTS, retry_sharing_violation
+from .fileio import READ_ATTEMPTS, read_shared, retry_sharing_violation
 from .registry import process as bridge_env
 from .room_outcome import TurnEvidence
 from .room_protocol import RoomUploads, correction_candidate, verify_correction
@@ -339,7 +339,7 @@ class AbandonedRegistry:
         if self.folder is None:
             return dict(self._memory)
         try:
-            raw = json.loads((self.folder / ROOM_ABANDONED_FILE).read_text(encoding="utf-8"))
+            raw = json.loads(read_shared(self.folder / ROOM_ABANDONED_FILE))
         except FileNotFoundError:
             return {}
         except (OSError, ValueError):
@@ -451,7 +451,7 @@ def _read_receipt(folder: Path, room_id: str, token: str) -> dict[str, Any] | No
     """The saved receipt of one keyed post. None: no post was ever attempted with this key."""
     key = _digest([room_id, token])
     try:
-        saved = json.loads((folder / "room-replies" / (key + ".json")).read_text(encoding="utf8"))
+        saved = json.loads(read_shared(folder / "room-replies" / (key + ".json")))
         if saved["version"] != 1 or saved["key"] != key or not isinstance(saved["row"], dict):
             raise ValueError
         return saved["row"]
@@ -1082,7 +1082,7 @@ class DelegationManager:
     @staticmethod
     def _owns_checkpoint(path, rec):
         try:
-            data = json.loads(path.read_text(encoding="utf8"))
+            data = json.loads(read_shared(path))
             return (
                 data["version"] == 1
                 and data["generation"] == rec.generation
@@ -1210,7 +1210,7 @@ class DelegationManager:
                 or not result.get("thread_id")
             ):
                 return result
-            data = json.loads(path.read_text(encoding="utf8"))
+            data = json.loads(read_shared(path))
             pid = data.get("owner_pid")
             # Earlier writers supplied no process identity. Silence cannot prove their death.
             if type(pid) is not int or pid < 0 or (pid and _pid_alive(pid)):
@@ -1242,7 +1242,7 @@ class DelegationManager:
             result.pop("cleanup_retry_at")
             with lock:
                 if path.exists():
-                    current = json.loads(path.read_text(encoding="utf8"))
+                    current = json.loads(read_shared(path))
                     if current["generation"] == generation:
                         current["result"] = result
                         _atomic_write_json(path, current)
@@ -1726,7 +1726,7 @@ class DelegationManager:
         path = self.results_root / (rec.id + ".json")
         try:
             with FileLock(self.results_root / "results.lock", timeout=5):
-                data = json.loads(path.read_text(encoding="utf8"))
+                data = json.loads(read_shared(path))
                 if data["generation"] == rec.generation:
                     data["result"]["remote_archive"] = "confirmed"
                     _atomic_write_json(path, data)

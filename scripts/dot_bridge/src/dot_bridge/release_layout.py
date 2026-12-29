@@ -104,7 +104,8 @@ def newest_build(prefix):
             name, folder = current(anchor)
         except (OSError, ValueError):
             continue
-        if name and (folder / "uv-receipt.toml").is_file():
+        # Without a name uv's own folder is selected: there was no installer, or uv installed over its generations.
+        if (name or folder != prefix) and (folder / "uv-receipt.toml").is_file():
             return folder
     return prefix
 

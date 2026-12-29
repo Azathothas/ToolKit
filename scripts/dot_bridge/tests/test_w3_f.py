@@ -673,24 +673,28 @@ def test_standalone_pool_recipe_starts_a_listener(base, monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("existing", [False, True])
 def test_slow_limit_probe_respects_the_request_deadline(config, monkeypatch, existing):
-    from dot_bridge import dot_limits, pool
+    from dot_bridge import affinity, dot_limits, pool
 
     waits = []
-    slow = threading.Event()
+    now = 0.0
 
     def probe(member, wait):
+        nonlocal now
         waits.append(wait)
-        return slow.wait(wait)
+        now += wait
+        return False
 
     router = DotPool(config, test_limit=probe)
     if existing:
         run(router, request())
+    clock = SimpleNamespace(time=time.time, monotonic=lambda: now)
+    monkeypatch.setattr(pool, "time", clock)
+    monkeypatch.setattr(affinity, "time", clock)
     monkeypatch.setattr(pool, "TEST_WAIT_S", 0.25)
     monkeypatch.setattr(dot_limits, "health", lambda _: {"probe_due": True})
     with pytest.raises(PoolError):
-        run(router, request(), deadline=time.monotonic() + 0.1)
-    # Windows ends a wait up to a tick early. What is left of the time can then become a second, tiny wait.
-    assert 0 < waits[0] <= 0.1 and sum(waits[1:]) < 0.02
+        run(router, request(), deadline=now + 0.1)
+    assert waits == [0.1]
 
 
 def test_enabled_canary_skips_cold_and_idle_members(config, monkeypatch):

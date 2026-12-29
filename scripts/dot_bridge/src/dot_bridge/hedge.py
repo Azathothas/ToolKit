@@ -26,7 +26,7 @@ from .analytics import (
 )
 from .asb import TERMINAL_TURN_STATES
 from .errors import BridgeError, PolicyRefusal
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 from .refusal_markers import RefusalMarkers
 from .provider_bridge import Out, item_hash, worker_timeout_message
 from .responses import _image_reference
@@ -201,7 +201,7 @@ def retry_cleanup(ledger: AnalyticsLedger, worker_pool, *, account: str) -> int:
         try:
             if path.is_symlink() or path.stat().st_size > 1024:
                 continue
-            row = json.loads(path.read_text(encoding="utf-8"))
+            row = json.loads(read_shared(path))
             receipt = _receipt(account, row["key"], row["binding"])
             if receipt != row or _path(ledger, receipt) != path:
                 continue

@@ -26,7 +26,7 @@ from .agent_spec import DEFAULT_MODEL
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError
 from .exec_wrapper import _Win32JobGuard
-from .fileio import atomic_replace
+from .fileio import atomic_replace, read_shared, read_shared_bytes
 from .runtime_env import codex_child_env, find_codex_binary
 from .sessions import _atomic_write_json
 from .watch_codex import render
@@ -101,7 +101,7 @@ def provider(home):
 
     gateway.require_dot_settings(gateway._saved_settings(home))
     try:
-        config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
+        config = tomllib.loads(read_shared(home / "config.toml", encoding="utf-8-sig"))
         entry = config["model_providers"]["dot_bridge"]
         base = entry["base_url"].rstrip("/")
         auth = entry["auth"]
@@ -497,7 +497,7 @@ def _report_digest(path):
     try:
         if path.is_symlink() or not path.is_file():
             return None
-        data = path.read_bytes()
+        data = read_shared_bytes(path)
         if data.decode("utf-8-sig").strip():
             return hashlib.sha256(data).hexdigest()
     except (OSError, UnicodeError):
@@ -595,7 +595,7 @@ def supervise(folder, *, detached=False):
 
 def load(folder):
     try:
-        row = json.loads((folder / "state.json").read_text(encoding="utf8"))
+        row = json.loads(read_shared(folder / "state.json"))
         if not isinstance(row, dict) or row.get("name") != folder.name:
             raise ValueError
         return row
@@ -807,7 +807,11 @@ def submit(folder, args, home):
     with FileLock(folder / "action.lock", timeout=20):
         if action == "stop":
             return stop(folder)
-        prompt = args.fleet_file.read_text(encoding="utf-8-sig").strip()
+        try:
+            prompt = args.fleet_file.read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            option = "--brief" if action == "run" else "--message"
+            raise ValidationError(f"File not found. Set {option} to the path of an existing UTF-8 file.") from None
         if not prompt or "\0" in prompt:
             raise ValidationError("Provide a nonempty text brief or message.")
         # Retries of the same file revision must not start a second turn.

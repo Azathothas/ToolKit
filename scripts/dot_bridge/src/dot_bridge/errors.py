@@ -541,12 +541,13 @@ def require_sign_in(client: Any, home: Any, *, local: bool = True) -> None:
     except AuthError as exc:
         if not local:
             raise SignInMissing(GATEWAY_SIGN_IN_FAILED, details={"suggested_action": GATEWAY_SIGN_IN_FAILED}) from exc
-        from .model_cli import login_command
+        from .post_install import sign_in_step
 
         unread = isinstance(exc.__cause__, (OSError, ValueError))
         text = "Cannot read the sign-in of this profile. " if unread else "Nobody is signed in to this profile. "
-        action = f"Sign in: {login_command(home)}"
-        raise SignInMissing(text + action, details={"suggested_action": action}) from exc
+        step = sign_in_step(home)
+        action = f"Run `{step.command}`."
+        raise SignInMissing(text + action, details={"suggested_action": action, "next_argv": step.argv}) from exc
 
 
 class BackendError(BridgeError):

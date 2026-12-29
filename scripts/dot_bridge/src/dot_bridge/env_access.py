@@ -44,7 +44,7 @@ from .compute_record import LeaseRow, WorkLock, clock_text, holder, reconcile
 from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvBusyError, ValidationError
-from .fileio import _ensure_private_dir, atomic_replace, atomic_write_text, read_shared
+from .fileio import _ensure_private_dir, atomic_replace, atomic_write_text, in_use, read_shared, read_shared_bytes
 from .upstream import current_deadline, request_deadline
 
 AUDIT_SCHEMA_VERSION = 1
@@ -216,7 +216,7 @@ def _clip(text: str, cap: int) -> tuple[str, bool]:
 def _agent_row(home: Path, name: str) -> dict[str, Any] | None:
     path = home / ".dot_bridge" / "agents" / (hashlib.sha256(name.encode()).hexdigest() + ".json")
     try:
-        row = json.loads(path.read_text(encoding="utf-8"))
+        row = json.loads(read_shared(path))
     except (OSError, ValueError):
         return None
     return row if isinstance(row, dict) and row.get("name") == name else None
@@ -275,7 +275,7 @@ class _Attachment:
         try:
             if self.path.is_symlink() or self.path.stat().st_size > 1024:
                 return
-            saved = json.loads(self.path.read_bytes())
+            saved = json.loads(read_shared_bytes(self.path))
             if (
                 isinstance(saved, dict)
                 and saved.get("binding") == self.binding
@@ -298,7 +298,7 @@ class _Attachment:
                     if (
                         not self.path.is_symlink()
                         and self.path.stat().st_size <= 1024
-                        and json.loads(self.path.read_bytes()) == dict(previous, binding=self.binding)
+                        and json.loads(read_shared_bytes(self.path)) == dict(previous, binding=self.binding)
                     ):
                         self.path.unlink(missing_ok=True)
             except (OSError, Timeout, ValueError):
@@ -1214,6 +1214,8 @@ ENDED_LEASE_BUDGET_S = 150
 # A reader can meet the moment in which a writer replaces the lease map.
 REGISTRY_READS = 6
 REGISTRY_READ_WAIT_S = 0.2
+# A store of the first lease waits at most this long for its own locks.
+FIRST_STORE_S = 15
 RECOVERY_BUDGET_S = 10
 # A probe of the gateway holds a lease for up to RECOVERY_BUDGET_S. A closing session cannot wait that long.
 STOP_WAIT_S = {"stop": RECOVERY_BUDGET_S + 5, "close": 2}
@@ -1559,9 +1561,11 @@ class Environments:
 
     def _read_lease_map(self):
         """One complete version of the map. Writers replace the file, so a failed read is repeated, bounded."""
-        for attempt in range(REGISTRY_READS):
-            if attempt:
+        attempt, first_store, busy = 0, None, None
+        while attempt < REGISTRY_READS:
+            if attempt or first_store:
                 time.sleep(REGISTRY_READ_WAIT_S)
+            busy = None
             try:
                 rows = json.loads(read_shared(self.path))
                 if isinstance(rows, dict):
@@ -1570,8 +1574,26 @@ class Environments:
             except FileNotFoundError:
                 if self._no_map():
                     return {}
-            except (ValueError, OSError):
-                continue
+                # Somebody holds the lock and there is no list: the first lease of this profile is being stored.
+                first_store = first_store or time.monotonic()
+                if time.monotonic() - first_store < FIRST_STORE_S:
+                    continue
+                from .lock_holder import refusal
+
+                raise BridgeError(
+                    "This profile has no lease list, and another command works on it now. It can be the first lease. "
+                    + refusal(self.lock.lock_file),
+                    code="busy",
+                ) from None
+            except (ValueError, OSError) as exc:
+                busy = exc if in_use(exc) else None
+            attempt += 1
+        if busy:
+            raise BridgeError(
+                f"Another program keeps {self.path.name} in use. The list itself is not in question. Close that "
+                "program, for example a virus scan, and repeat the command.",
+                code="busy",
+            ) from busy
         raise BridgeError(
             "Cannot read environment leases. Check read access to the profile's lease registry. Preserve the file before restoring a verified backup.",
             code="invalid_registry",
@@ -3077,7 +3099,7 @@ class Environments:
         if not isinstance(worker, str) or not _HANDLE.fullmatch(worker) or self.record(worker) is not None:
             return None
         try:
-            receipt = json.loads((self.path.parent / "released" / worker).read_text(encoding="utf8"))
+            receipt = json.loads(read_shared(self.path.parent / "released" / worker))
         except FileNotFoundError:
             return None
         if owner is not None and receipt["owner"] != _sha(owner, 64):
@@ -4037,7 +4059,7 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
 
             registry = WorkerRegistry(home / ".dot_bridge" / "workers")
             try:
-                rows = _parse_registry(registry.path.read_text(encoding="utf-8"))
+                rows = _parse_registry(read_shared(registry.path))
             except FileNotFoundError:
                 rows = {}
             busy = managed_reservation_status(home, backend, asb, rows)

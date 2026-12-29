@@ -405,9 +405,8 @@ def test_outage_cap_ends_with_the_outage(h, monkeypatch):
 
 
 @pytest.mark.parametrize("status", ["IN_PROGRESS", None])
-def test_new_message_after_a_disconnect_waits_for_a_bounded_time(h, status):
+def test_new_message_after_a_disconnect_stops_the_old_turn(h, status):
     """The client left during a turn, and nobody can show how that turn ended."""
-    bridge = h.server.bridge
     h.asb.script = lambda t, u, _: []
     raw = json.dumps(CAP["body"]).encode()
     head = "".join(f"{k}: {v}\r\n" for k, v in {**CAP["headers"], "Authorization": f"Bearer {TOKEN}"}.items())
@@ -423,13 +422,9 @@ def test_new_message_after_a_disconnect_waits_for_a_bounded_time(h, status):
     answer_with(h.asb, "next")
     body = dict(CAP["body"], input=[*CAP["body"]["input"], user("next question")])
     headers = {**CAP["headers"], "x-codex-turn-id": "next", "turn-id": "next"}
-    waiting = h.post(PATH, body, headers)
-    assert waiting.status_code == 503
-    [unavailable] = [row for row in h.log(2) if row["status"] == 503]
-    assert unavailable["reason"] == "prior_request_open"
-    now = time.time() + replay.MAX_UNCERTAIN_S + 1
-    bridge.clock = lambda: now
+    started = time.monotonic()
     assert completed(h.post(PATH, body, headers))["output_text"] == "next"
+    assert time.monotonic() - started < 3
     assert h.asb.added[-1]["thread"] != old and "turn-1" in h.asb.interrupts
 
 

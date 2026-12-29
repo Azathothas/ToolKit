@@ -11,6 +11,7 @@ import shlex
 import time
 from collections import Counter
 
+from .fileio import read_shared
 from .cloud_worker_env import (
     SHARE_PRIVATE,
     ConfigService,
@@ -296,10 +297,10 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     def registry_snapshot():
         path = WorkerRegistry(root / "workers").path
         try:
-            return _parse_registry(path.read_text(encoding="utf8"))
+            return _parse_registry(read_shared(path))
         except FileNotFoundError:
             backup = path.with_suffix(".json.bak")
-            return _parse_registry(backup.read_text(encoding="utf8")) if backup.exists() else {}
+            return _parse_registry(read_shared(backup)) if backup.exists() else {}
 
     registry = read("workers", registry_snapshot, {})
 

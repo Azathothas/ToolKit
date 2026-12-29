@@ -11,6 +11,7 @@ import tarfile
 import tomllib
 from pathlib import Path
 
+import history
 import pytest
 import tomli_w
 from conftest import write_auth_json
@@ -30,6 +31,7 @@ WRITER = Path(__file__).with_name("release_home_writer.py")
 def old_source(request, tmp_path_factory):
     tree = tmp_path_factory.mktemp("release")
     root = PACKAGE.parents[1]
+    history.need(TAG + request.param)
     archive = subprocess.check_output(
         ["git", "archive", TAG + request.param, "scripts/dot_bridge", "scripts/cg_profile", "skills"], cwd=root
     )
