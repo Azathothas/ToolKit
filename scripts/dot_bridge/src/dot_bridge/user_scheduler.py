@@ -141,19 +141,26 @@ def win_xml(spec):
 <Arguments>{escape(subprocess.list2cmdline(args))}</Arguments></Exec></Actions></Task>"""
 
 
-def task_xml(name):
+def read_task(name):
     # A missing task is distinct from a scheduler or access failure.
     script = (
         "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); "
-        "try { $s.GetFolder('\\').GetTask('" + name + "').Xml } catch { "
+        "try { $task=$s.GetFolder('\\').GetTask('"
+        + name
+        + "'); $task.Xml; if (-not $task.Enabled) { exit 4 } } catch { "
         "if ($_.Exception.GetBaseException().HResult -eq -2147024894) { exit 3 }; throw }"
     )
     result = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], check=False)
     if result.returncode == 3:
         return None
-    if result.returncode:
+    if result.returncode not in (0, 4):
         raise OSError(result.stderr.strip())
-    return ET.fromstring(result.stdout)
+    return ET.fromstring(result.stdout), result.returncode == 0
+
+
+def task_xml(name):
+    task = read_task(name)
+    return task[0] if task else None
 
 
 def fields(xml):
@@ -182,9 +189,10 @@ def fields(xml):
 def inspect(spec):
     name = spec["name"]
     if sys.platform == "win32":
-        actual = task_xml(name)
-        if actual is None:
+        task = read_task(name)
+        if task is None:
             return False, False
+        actual, enabled = task
         expected = fields(ET.fromstring(win_xml(spec)))
         observed = fields(actual)
         if observed[3]:
@@ -194,7 +202,8 @@ def inspect(spec):
         for i, default in ((5, "LeastPrivilege"), (7, "true"), (8, "true"), (9, "true")):
             observed[i] = observed[i] or default
         return True, (
-            observed != expected
+            not enabled
+            or observed != expected
             or len(actual.findall("{" + TASK_NS + "}Actions/*")) != 1
             or len(actual.findall("{" + TASK_NS + "}Triggers/*")) != 2
         )
@@ -217,7 +226,21 @@ def enable(spec, existing):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "task.xml"
             path.write_text(win_xml(spec), encoding="utf-16")
-            run(["schtasks.exe", "/Create", "/TN", name, "/XML", str(path), *(["/F"] if existing else [])])
+            command = ["schtasks.exe", "/Create", "/TN", name, "/XML", str(path), *(["/F"] if existing else [])]
+            try:
+                run(command)
+                if existing and (task := read_task(name)) and not task[1]:
+                    run(["schtasks.exe", "/Change", "/TN", name, "/ENABLE"])
+                else:
+                    return
+            except OSError as exc:
+                if existing and (task := read_task(name)) and not task[1]:
+                    raise OSError(
+                        f"The task {name} is still disabled ({exc}). Check its permissions in Task Scheduler."
+                    ) from exc
+                raise
+            if (task := read_task(name)) and not task[1]:
+                raise OSError(f"The task {name} is still disabled. Check its settings in Task Scheduler.")
         return
     files = units(spec)
     for path, data in files.items():

@@ -101,6 +101,10 @@ def test_unique_windows_task_round_trip(profile):
     try:
         assert autostart.registration(home, "enable")["registered"]
         assert not autostart.registration(home, "status")["drift"]
+        user_scheduler.run(["schtasks.exe", "/Change", "/TN", spec["name"], "/Disable"])
+        assert autostart.registration(home, "status")["drift"]
+        assert not autostart.registration(home, "enable")["drift"]
+        assert user_scheduler.read_task(spec["name"])[1]
         assert not autostart.registration(home, "disable")["registered"]
         assert not autostart.registration(home, "status")["registered"]
     finally:
@@ -172,3 +176,42 @@ def test_busy_health_probe_cannot_stop_a_gateway(tmp_path, monkeypatch):
     monkeypatch.setattr(gateway, "_probe", lambda *_: None)
     monkeypatch.setattr(gateway, "_stop_managed", lambda *_: pytest.fail("busy gateway stopped"))
     assert gateway.manage(tmp_path, "stop", maintenance="health", expected_instance="i")["refused"]
+
+
+@pytest.mark.parametrize("retained", ["enabled", "denied", "disabled"])
+def test_enable_uses_registered_task_state(profile, monkeypatch, retained):
+    from types import SimpleNamespace
+
+    home, launcher = profile
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(autostart.Gateway, "require_ready", lambda *_: None)
+    state = {"enabled": False}
+    calls = []
+
+    def run(argv, **_):
+        if argv[0] == "whoami":
+            return SimpleNamespace(stdout='"user","SID"')
+        if argv[0] == "powershell.exe":
+            return SimpleNamespace(stdout=xml, returncode=4 if ".Enabled" in argv[-1] and not state["enabled"] else 0)
+        calls.append(argv)
+        if "/Change" in argv:
+            if retained == "denied":
+                raise OSError("scheduler denied the change")
+            state["enabled"] = retained == "enabled"
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(user_scheduler, "run", run)
+    spec = user_scheduler.settings(home, launcher)
+    xml = user_scheduler.win_xml(spec)
+    helper = Path(spec["helper"])
+    user_scheduler.atomic(helper, Path(user_scheduler.__file__).read_bytes())
+    user_scheduler.atomic(helper.with_name("receipt.json"), json.dumps(spec).encode())
+    assert autostart.registration(home, "status")["drift"]
+    if retained == "enabled":
+        assert not autostart.registration(home, "enable")["drift"] and state["enabled"]
+    else:
+        from dot_bridge.errors import ValidationError
+
+        with pytest.raises(ValidationError, match="still disabled"):
+            autostart.registration(home, "enable")
+    assert ["schtasks.exe", "/Change", "/TN", spec["name"], "/ENABLE"] in calls

@@ -70,3 +70,5 @@
 - `dot_bridge update --dry-run` previews client repairs with the target release and describes automatic gateway restarts.
 - `dot_bridge update --keep-gateways` leaves gateways running and lists profiles using an earlier version.
 - Updating replaces an older first installation while open programs keep running, and a held Windows launcher is replaced automatically after release.
+- Existing scheduled gateway checks use the selected release while the first installation is being replaced.
+- `dot_bridge gateway autostart enable` checks whether Task Scheduler enabled the task and reports when it remains disabled.
