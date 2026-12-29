@@ -178,6 +178,25 @@ def verify(manager, item):
             "Files changed after the copy. Both disks were kept. Inspect both workspaces before resuming.",
             code="saved_source_changed",
         )
+    repos = remote(manager, item, old, "repos")
+    recovered = remote(manager, item, new, "repos")
+    if (
+        not isinstance(repos, dict)
+        or not isinstance(recovered, dict)
+        or any(
+            not isinstance(d, str) or not re.fullmatch("[a-f0-9]{64}", d) or recovered.get(n) != d
+            for n, d in repos.items()
+        )
+    ):
+        raise BridgeError(
+            "Repository objects or references could not be verified. Both disks were kept.",
+            code="replacement_unverified",
+        )
+    for path, expected in item.get("trial_outputs", {}).items():
+        if remote(manager, item, new, "expect", path) != expected:
+            raise BridgeError(
+                "A required trial output changed after verification. Inspect the candidate.", code="trial_unverified"
+            )
 
 
 def trial(manager, item):

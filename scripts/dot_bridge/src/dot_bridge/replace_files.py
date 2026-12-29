@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -27,7 +28,7 @@ def digest(root):
         if not directory:
             with path.open("rb") as stream:
                 content = hashlib.file_digest(stream, "sha256").hexdigest()
-        entry = [str(path.relative_to(root)), info.st_mode, content]
+        entry = [str(path.relative_to(root)), info.st_mode, info.st_uid, info.st_gid, content]
         result.update(json.dumps(entry).encode() + b"\n")
         if directory:
             for child in sorted(path.iterdir()):
@@ -68,16 +69,21 @@ def install(target, archive, expected):
         return
     with tempfile.TemporaryDirectory(dir=target.parent) as folder:
         with tarfile.open(archive, mode="r:") as tar:
-            for member in tar:
+
+            def checked(member, destination):
                 path = PurePosixPath(member.name)
                 if (
                     not path.parts
                     or path.parts[0] != "tree"
                     or ".." in path.parts
                     or not (member.isfile() or member.isdir())
+                    or member.mode & 0o7000
                 ):
                     raise ValueError("Unsupported archive entry.")
-                tar.extract(member, folder, filter="tar")
+                safe = tarfile.data_filter(member, destination)
+                return safe.replace(mode=member.mode & 0o777, uid=None, gid=None, uname=None, gname=None)
+
+            tar.extractall(folder, filter=checked)
         tree = Path(folder) / "tree"
         if digest(tree) != expected:
             raise ValueError("The copied content or permissions changed.")
@@ -92,6 +98,71 @@ def batch_folder(ident):
     return folder
 
 
+def git_receipt(root):
+    """Check every repository against its own object database. Only reference digests leave the lease."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_ALLOW_PROTOCOL="",
+        GIT_TERMINAL_PROMPT="0",
+        GIT_OPTIONAL_LOCKS="0",
+        GIT_NO_LAZY_FETCH="1",
+    )
+    results = {}
+
+    def unreadable(error):
+        raise error
+
+    for folder, dirs, files in os.walk(root, onerror=unreadable):
+        place = Path(folder)
+        marker = place / ".git"
+        if ".git" in dirs:
+            dirs.remove(".git")
+            db = marker
+        elif ".git" in files:
+            line = marker.read_text().strip()
+            if not line.startswith("gitdir: "):
+                raise ValueError("Invalid repository link.")
+            db = (place / line[8:]).resolve()
+        elif "HEAD" in files and {"refs", "objects"} <= set(dirs):
+            db = place
+            dirs.clear()
+        else:
+            continue
+        if (
+            not db.is_relative_to(root)
+            or not db.is_dir()
+            or any(
+                (db / key).exists()
+                for key in ("commondir", "worktrees", "objects/info/alternates", "objects/info/http-alternates")
+            )
+        ):
+            raise ValueError("A repository depends on another worktree or object database.")
+        git = [
+            "git",
+            "--no-replace-objects",
+            "--git-dir=" + str(db),
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ]
+        subprocess.run(
+            [*git, "fsck", "--full", "--no-dangling"],
+            env=env,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+        )
+        refs = subprocess.check_output(
+            [*git, "for-each-ref", "--format=%(refname) %(objectname)"], env=env, stderr=subprocess.DEVNULL, timeout=30
+        )
+        results[str(place.relative_to(root))] = hashlib.sha256(refs).hexdigest()
+    return results
+
+
 def main(verb, ident, disk_kind, disk, *args):
     if not re.fullmatch("[a-f0-9]{24}", ident):
         raise ValueError("Invalid replacement identity.")
@@ -99,6 +170,8 @@ def main(verb, ident, disk_kind, disk, *args):
     marker = Path("/etc/machine-id") if disk_kind == "machine_id" else root / ".dot-bridge-lease"
     if marker.is_symlink() or marker.read_text().strip() != disk or not disk:
         raise ValueError("Disk identity changed.")
+    if verb == "repos":
+        return git_receipt(root)
     if verb == "inventory":
         if args:
             if any(Path(n).name != n or n in ("", ".", "..", ".dot-bridge-lease") for n in args):
@@ -134,5 +207,5 @@ def main(verb, ident, disk_kind, disk, *args):
 if __name__ == "__main__":
     try:
         print(json.dumps(main(*sys.argv[1:])))
-    except (ValueError, OSError, tarfile.TarError):
+    except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError):
         sys.exit(1)

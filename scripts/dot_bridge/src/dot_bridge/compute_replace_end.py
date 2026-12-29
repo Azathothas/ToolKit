@@ -179,7 +179,10 @@ def inspect(manager, item):
 def saved_source(item):
     # Only the portion needed by a later reap. Never store user commands, setup bytes or service credentials.
     return {
-        "replacement": {key: item[key] for key in ("id", "handle", "disk", "winner", "candidates", "files", "setup")}
+        "replacement": {
+            **{"trial_outputs": item.get("trial_outputs", {})},
+            **{key: item[key] for key in ("id", "handle", "disk", "winner", "candidates", "files", "setup")},
+        }
     }
 
 

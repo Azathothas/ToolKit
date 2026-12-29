@@ -72,7 +72,9 @@ def emulate(folder, stop):
         verb, ident, kind, mark, *args = argv[4:]
         assert mark == worker[4:] and kind == "workspace"
         root = disk(worker)
-        if verb == "inventory":
+        if verb == "repos":
+            result = replace_files.git_receipt(root)
+        elif verb == "inventory":
             result = replace_files.inventory(root)
         else:
             name, digest = args
