@@ -259,6 +259,9 @@ def test_stays_a_tool_that_uv_installed(machine, project, end):
 
 @pytest.mark.parametrize("count", [30_000, 150_000])
 def test_stays_a_large_node_modules(machine, project, end, count):
+    # The collector runs at low scheduling priority. Charge its discovery budget
+    # for CPU consumed in the collector, including its filesystem calls.
+    machine.instrument.program = "time.monotonic = time.process_time"
     app = project()
     for number in range(count // 15):
         folder = app / f"node_modules/p{number}/lib"
