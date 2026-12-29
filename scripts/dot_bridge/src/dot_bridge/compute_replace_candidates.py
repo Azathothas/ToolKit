@@ -274,34 +274,45 @@ def measure(manager, item):
 
 
 def spares(manager, item, save):
+    first_error = None
     for name, slot in item["candidates"].items():
         handle = slot.get("handle")
         if not handle or name == item.get("winner") or slot.get("ended") or slot.get("kept") or slot.get("unconfirmed"):
             continue
 
-        def taken():
-            member = (manager.record(handle) or {}).get("compute") or {}
-            return (
-                member.get("replacement_id") == item["id"]
-                and (member.get("fleet_was") or {}).get("list") == item["id"]
-                and not member.get("fleet")
-            )
+        try:
+            settle_spare(manager, item, handle, slot)
+        except (BridgeError, OSError, ValueError) as exc:
+            first_error = first_error or exc
+            continue
+        save()
+    if first_error:
+        raise first_error
 
-        if taken():
+
+def settle_spare(manager, item, handle, slot):
+    def taken():
+        member = (manager.record(handle) or {}).get("compute") or {}
+        return (
+            member.get("replacement_id") == item["id"]
+            and (member.get("fleet_was") or {}).get("list") == item["id"]
+            and not member.get("fleet")
+        )
+
+    if taken():
+        slot["kept"] = True
+    else:
+        try:
+            compute_fleet.end_one(manager, SimpleNamespace(ident=item["id"]), handle)
+        except BridgeError:
+            if not taken():
+                raise
             slot["kept"] = True
         else:
-            try:
-                compute_fleet.end_one(manager, SimpleNamespace(ident=item["id"]), handle)
-            except BridgeError:
-                if not taken():
-                    raise
-                slot["kept"] = True
-            else:
-                receipt = manager.released_status(handle) or {}
-                if receipt.get("replacement_id") != item["id"] or receipt.get("status") != "released":
-                    raise BridgeError(
-                        f"The spare {handle} has no matching release receipt. Check dot_bridge compute list before resuming.",
-                        code="cleanup_pending",
-                    )
-                slot["ended"] = True
-        save()
+            receipt = manager.released_status(handle) or {}
+            if receipt.get("replacement_id") != item["id"] or receipt.get("status") != "released":
+                raise BridgeError(
+                    f"The spare {handle} has no matching release receipt. Check dot_bridge compute list before resuming.",
+                    code="cleanup_pending",
+                )
+            slot["ended"] = True

@@ -83,3 +83,24 @@ def test_spare_release_needs_matching_receipt(receipt):
         with pytest.raises(BridgeError, match="release"):
             swap.candidates.spares(manager, item, lambda: None)
         assert not item["candidates"]["unused"].get("ended")
+
+
+def test_one_unsettled_spare_does_not_strand_the_rest(monkeypatch):
+    from dot_bridge.errors import BridgeError
+
+    item = dict(id="op", candidates={s: dict(handle=s) for s in ("busy", "second", "third", "fourth")})
+    manager = SimpleNamespace(
+        record=lambda _: None, released_status=lambda _: dict(replacement_id="op", status="released")
+    )
+    ended = []
+
+    def end(m, fleet, handle):
+        if handle == "busy":
+            raise BridgeError("busy", code="cleanup_pending")
+        ended.append(handle)
+
+    monkeypatch.setattr(swap.candidates.compute_fleet, "end_one", end)
+    with pytest.raises(BridgeError, match="busy"):
+        swap.candidates.spares(manager, item, lambda: None)
+    assert ended == ["second", "third", "fourth"]
+    assert all(item["candidates"][s]["ended"] for s in ended)
