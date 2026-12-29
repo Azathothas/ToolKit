@@ -516,9 +516,8 @@ class Affinity:
                     for member, key in (owner_receipts() if owner_receipts else ())
                     if rows == [(member.account, key)]
                 )
-                error.wait_key = self.root, fingerprint
+                error.wait_key = self.root, fingerprint, ".retry.lock"
                 raise error from None
-            (self.root / (fingerprint + ".wait")).unlink(missing_ok=True)
             with self.transaction() as db:
                 db.execute("DELETE FROM completed WHERE expires <= ?", (time.time(),))
                 row = db.execute(

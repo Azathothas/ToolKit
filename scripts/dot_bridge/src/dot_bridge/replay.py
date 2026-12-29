@@ -1393,11 +1393,17 @@ def owned(root, key, wait=0, *, suffix=".lock"):
     path = root / (key + ".owner" + suffix)
     lock = FileLock(str(path), mode=0o600)
     guard = FileLock(str(root / (key[:3] + suffix)), mode=0o600)
+    budget = root / (key + ".wait")
     end = None
     while not lock.is_locked:
         try:
             with _guarded(guard, min(wait, GUARD_WAIT_S)):
                 lock.acquire(timeout=0)
+                try:
+                    budget.unlink(missing_ok=True)
+                except BaseException:
+                    lock.release()
+                    raise
         except Timeout as exc:
             now = time.monotonic()
             end = now + wait if end is None else end
@@ -1411,9 +1417,10 @@ def owned(root, key, wait=0, *, suffix=".lock"):
         # Windows deletes the file on release unless a new owner has it open. POSIX keeps it. If this
         # fails, only the file stays, and the next owner of the key or remove_abandoned deletes it.
         with suppress(OSError):
-            if path.exists():
+            if path.exists() or budget.exists():
                 with _guarded(guard, GUARD_WAIT_S), lock.acquire(timeout=0):
-                    path.unlink()
+                    budget.unlink(missing_ok=True)
+                    path.unlink(missing_ok=True)
 
 
 def remove_abandoned(root, *, suffix=".lock", age=0):
@@ -1454,7 +1461,6 @@ def claim(home, key, *, expire=True):
             )
             busy.before_dispatch, busy.reason, busy.retry_after = True, "receipt_lock", 1
             raise busy from None
-        (root / (key + ".wait")).unlink(missing_ok=True)
         if expire and int(key[:2], 16) < 4:
             for old in root.glob("*.json"):
                 try:
@@ -1585,18 +1591,26 @@ def detached_reader(home, binding_key):
         yield prior if prior.detached() and prior.data["key"] == binding_key else None
 
 
-def owner_wait(root, key):
+def owner_wait(root, key, suffix=".lock"):
     """Share the first refusal without writing the producer's receipt."""
     path = root / (key + ".wait")
-    with owned(root, key, GUARD_WAIT_S, suffix=".wait.lock"):
+    guard = FileLock(str(root / (key[:3] + suffix)), mode=0o600)
+    with _guarded(guard, GUARD_WAIT_S):
+        owner = FileLock(str(root / (key + ".owner" + suffix)), mode=0o600)
+        try:
+            owner.acquire(timeout=0)
+        except Timeout:
+            pass
+        else:
+            # Publication raced this check. Read the answer under the normal claim.
+            owner.release()
+            return None
         budget = Receipt(path)
-        if not budget.data:
-            budget.save(state="waiting", first_seen=time.time())
-        since = budget.data["first_seen"]
+        since = budget.data.get("first_seen", time.time())
         stamp = budget.data.get("clock")
         elapsed, anchor = wait_clock(since, stamp, time)
         if anchor is not stamp:
-            budget.save(**(budget.data | {"clock": anchor}))
+            budget.save(state="waiting", first_seen=since, clock=anchor)
         return since, elapsed
 
 

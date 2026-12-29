@@ -120,3 +120,12 @@ def test_wait_reads_only_the_selected_pool_members_receipt(h, monkeypatch):
             h.service.wake(old=True)
             release.set()
         assert producer.result(10) and len(h.asb.added) == 1
+
+
+def test_refusal_clock_disappears_with_the_receipt_owner(tmp_path):
+    key = "a" * 64
+    with replay.claim(tmp_path, key) as owner:
+        root = owner.path.parent
+        first, _ = replay.owner_wait(root, key)
+        assert replay.owner_wait(root, key)[0] == first
+    assert not (root / (key + ".wait")).exists()

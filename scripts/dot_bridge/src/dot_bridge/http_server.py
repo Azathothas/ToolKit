@@ -4337,7 +4337,10 @@ def create_http_server(
             limit = replay.JOIN_IDLE_S if req.stream else config.worker_turn_timeout_s
             root = pctx.codex_home / ".dot_bridge" / "replay"
             budget_key = getattr(busy, "wait_key", (root, key))
-            since, elapsed = replay.owner_wait(*budget_key)
+            budget = replay.owner_wait(*budget_key)
+            if budget is None:
+                return
+            since, elapsed = budget
             candidates = getattr(busy, "owner_receipts", [(None, key)])
             result = replay.Lookup()
             for member, receipt_key in candidates:
