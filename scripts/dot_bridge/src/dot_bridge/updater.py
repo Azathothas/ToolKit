@@ -799,6 +799,19 @@ def released_update_probe(root):
     return resume_first_publication(state)
 
 
+def publication_under_way(root):
+    """The replacement of `root` has its verified files. Its own helper or the next public command finishes it."""
+    from .release_layout import GENERATION
+
+    generated = len(root.parents) > 2 and GENERATION.fullmatch(root.parts[-3])
+    stage = store(root.parents[2] / "dot-bridge" if generated else root) / ".dot-bridge-rollback"
+    try:
+        plan = json.loads(read_shared_bytes(stage / "plan.json"))
+    except FileNotFoundError:
+        return False
+    return bool(plan.get("finish")) and (stage / "publishing").exists()
+
+
 def finish_first_update():
     from filelock import FileLock, Timeout
     from .upgrade_install import PublicationDeferred
@@ -818,6 +831,9 @@ def finish_first_update():
                 return
             if (versions / "previous").exists() or selected(versions) != tag:
                 intent.unlink()
+                return
+            if publication_under_way(root) or install_root() != root:
+                intent.unlink()  # A repeated update has done this work, or its installer will finish it.
                 return
             launcher = public_launcher(root)
             base = installed_base_tag(root)

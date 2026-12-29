@@ -144,6 +144,41 @@ def test_first_update_from_released_updater(tmp_path, monkeypatch, outcome):
         assert state["message"].endswith("dot_bridge update --to " + tag)
 
 
+@pytest.mark.parametrize("done", [False, True])
+def test_late_helper_does_not_report_a_replacement_of_another_update_as_failed(tmp_path, monkeypatch, done):
+    """Seen on Windows: an update was cut off and repeated. The helper of the first one met mixed launchers."""
+    import json
+    from dot_bridge import distribution
+
+    root = tmp_path / "tools/dot-bridge"
+    tag = "dot-bridge-v" + distribution.__version__
+    versions = root / ".bridge-versions"
+    candidate = versions / tag / "tools/dot-bridge"
+    candidate.mkdir(parents=True)
+    site = root / ("Lib/site-packages" if os.name == "nt" else "lib/python3.13/site-packages")
+    (site / "dot_bridge-0.1.15.dist-info").mkdir(parents=True)
+    (root / "uv-receipt.toml").touch()
+    (versions / "current").write_text(tag)
+    intent = versions / "first-publication.json"
+    intent.write_text(json.dumps({"tag": tag, "status": "pending"}))
+    if not done:
+        stage = root.parent / ".dot-bridge-rollback"
+        stage.mkdir()
+        (stage / "plan.json").write_text(json.dumps({"old": "", "new": "0" * 32, "finish": True}))
+        (stage / "publishing").touch()
+    roots = iter([root, tmp_path / "replacement"] if done else [root, root])
+    monkeypatch.setattr(updater, "install_root", lambda: next(roots))
+    monkeypatch.setattr(sys, "prefix", str(candidate))
+    monkeypatch.setattr(updater, "public_launcher", lambda _: tmp_path / "bin/dot_bridge.exe")
+
+    def mixed(*_):
+        raise subprocess.CalledProcessError(1, "verify_tool")
+
+    monkeypatch.setattr(updater, "base_version", mixed)
+    updater.finish_first_update()
+    assert not intent.exists()
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX launcher publication")
 def test_live_selected_process_sees_the_new_first_installation(tmp_path):
     from dot_bridge import release_layout
