@@ -7806,12 +7806,6 @@ If another program holds the file, the bridge tries for about two seconds after 
 For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
-The lease record keeps a request ID for each setup script. With `setup_result_missing`, the machine has the receipt of the request and no result.
-With `setup_request_missing`, it has neither. The PC then compares the mark of the disk with the lease record: `/workspace/.dot-bridge-lease`, or `/etc/machine-id` in a guest.
-On the same disk it sends the same request again. If the disk changes in that moment, the machine refuses it with `setup_disk_changed`.
-
-The mark does not prove that the job records are still there. Keep the job folder of the lease while a start is unconfirmed. Without it the script can run twice.
-
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
 a running job and its descendants, including processes that create a new session. When the job ends on its own,
 a detached server in a separate session stays. If the keeper dies, stop can report `stop_unconfirmed`
@@ -8551,6 +8545,25 @@ Stop writers before saving because work written after the final check can still 
 A copy to or from the lease, an upload, or a foreground command started by this version in the same profile keeps the lease open. Repeat retirement after it finishes.
 Finish commands started by older versions before retiring the lease.
 Stop writers on the machine and transfers from other computers before saving because this PC cannot see them.
+
+Released compute timers share one profile lock and use the allocation timestamp in a running lease to calculate its requested lifetime.
+The current timer stores a verified renewal with its grant, so a successor can recover after the caller exits.
+Free space before handing an already full, older journal to the current timer, because an emergency renewal can otherwise be requested twice.
+
+An idle SSH shell, master connection, or recognized editor server can stay open during retirement.
+`ssh_command_active` names active SSH work and hides private argument values.
+Repeat `compute down LEASE --yes` to end that work, including during the final copy.
+
+`compute down` does not see a program that left its login wholly, in a session or a container runtime of its own.
+List such work first with `dot_bridge compute job list LEASE` and `dot_bridge compute ssh LEASE -- docker ps`.
+
+If a job start went unanswered, retirement with `--yes` reserves its request ID before discard.
+A new job start after a save requires another `compute down LEASE --save`.
+
+For setup, `setup_result_missing` means the machine has the request receipt but lacks its result.
+After `setup_request_missing`, automatic replay requires the original receipt directory and matching disk marks.
+The disk mark is `/workspace/.dot-bridge-lease`, or `/etc/machine-id` in a guest.
+A changed disk or history returns `setup_disk_changed` or `setup_history_changed` and leaves the next decision to you.
 
 If work would be lost, `compute down` lists it and asks whether to continue. Without a terminal it returns
 `unsaved_work` and exit 1. A clean scan lets retirement proceed without a prompt. If the scan cannot finish,
@@ -9722,10 +9735,15 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `room_unavailable` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
 | `route_not_found` | `http_server` | `Check the HTTP method and decoded path against the route table.` |
 | `rpc_unavailable` | `agent_spec` | `A required worker method is unavailable. Check the bridge version.` |
+| `saved_job_changed` | `compute` | `Repeat compute down LEASE --save to inventory the newer job.` |
 | `seed_turn_failed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `server_busy` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
+| `setup_history_changed` | `compute` | `Inspect the lease jobs before explicitly running setup again.` |
+| `setup_history_unknown` | `compute` | `Inspect the lease jobs before explicitly running setup again.` |
+| `ssh_command_active` | `compute` | `Repeat retirement with --yes if the reported SSH command may end.` |
+| `start_unconfirmed` | `compute` | `Inspect the recorded jobs with compute job list LEASE.` |
 | `still_runs` | `compute` | `Inspect the job with compute job list LEASE after an unconfirmed stop.` |
 | `strategy_failed` | `worker_plane` | `Check pending work and retry only after the indicated delay.` |
 | `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For a partial draft, call worker_result with save_to and allow_partial=true.` |

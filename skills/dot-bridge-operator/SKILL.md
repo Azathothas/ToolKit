@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=e19a24a94290842e926c0c9f6e39d3e798311afb8153be7d9ea821589e635945 -->
+<!-- bridge-sha256: PinnedSha256=8d6e06acaa20f4995f2653b74854a4c779062cccbf54a0457d1ec190d63352a1 -->
 
 # dot-bridge-operator
 
@@ -3373,10 +3373,15 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `room_unavailable` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
 | `route_not_found` | `http_server` | `Check the HTTP method and decoded path against the route table.` |
 | `rpc_unavailable` | `agent_spec` | `A required worker method is unavailable. Check the bridge version.` |
+| `saved_job_changed` | `compute` | `Repeat compute down LEASE --save to inventory the newer job.` |
 | `seed_turn_failed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `server_busy` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
+| `setup_history_changed` | `compute` | `Inspect the lease jobs before explicitly running setup again.` |
+| `setup_history_unknown` | `compute` | `Inspect the lease jobs before explicitly running setup again.` |
+| `ssh_command_active` | `compute` | `Repeat retirement with --yes if the reported SSH command may end.` |
+| `start_unconfirmed` | `compute` | `Inspect the recorded jobs with compute job list LEASE.` |
 | `still_runs` | `compute` | `Inspect the job with compute job list LEASE after an unconfirmed stop.` |
 | `strategy_failed` | `worker_plane` | `Check pending work and retry only after the indicated delay.` |
 | `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For a partial draft, call worker_result with save_to and allow_partial=true.` |

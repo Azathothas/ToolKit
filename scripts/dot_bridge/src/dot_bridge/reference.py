@@ -3566,6 +3566,10 @@ Free space before handing an already full, older journal to the current timer, b
 An idle SSH shell, master connection, or recognized editor server can stay open during retirement.
 `ssh_command_active` names active SSH work and hides private argument values.
 Repeat `compute down LEASE --yes` to end that work, including during the final copy.
+
+`compute down` does not see a program that left its login wholly, in a session or a container runtime of its own.
+List such work first with `dot_bridge compute job list LEASE` and `dot_bridge compute ssh LEASE -- docker ps`.
+
 If a job start went unanswered, retirement with `--yes` reserves its request ID before discard.
 A new job start after a save requires another `compute down LEASE --save`.
 
