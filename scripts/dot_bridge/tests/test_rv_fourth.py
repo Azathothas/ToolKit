@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Fourth review of `compute down NAME --save`: what reaches "ignore", what a restore can do, and the last look."""
 
+import hashlib
 import subprocess
 import sys
 from pathlib import Path
@@ -219,7 +220,7 @@ def test_a_machine_in_other_hands_cannot_put_a_hook_into_the_save(path):
         path=path,
         mode=0o755,
         bytes=0,
-        sha256="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        sha256=hashlib.sha256(b"").hexdigest(),
         blocks=[],
     )
     manifest = dict(files=[item], repositories=[], skipped=[], links=[])
