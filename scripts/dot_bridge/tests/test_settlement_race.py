@@ -108,3 +108,19 @@ def test_legacy_chat_stream_replays_on_the_first_read(tmp_path):
     writer = Mock()
     receipt.replay(writer)
     assert writer._write_sse.call_args.args == ("[DONE]",)
+
+
+def test_undelivered_tool_result_cannot_replay_an_earlier_answer(tmp_path):
+    receipt = replay.Receipt(tmp_path / ("a" * 64 + ".json"))
+    receipt.save(
+        state="submitting",
+        phase="pause_verification",
+        turn_id="turn",
+        response_id="resp_original",
+        output_format=dict(wire="responses", model="model", stream=False),
+    )
+    service = Mock()
+    service._try_recover_completed_turn.return_value = ("completed", "prior answer", None, None)
+    assert receipt.retire(replay.Lookup("admitted", "completed", "turn"), asb=service, thread="thread")
+    assert receipt.data["undelivered"] and receipt.data["state"] == "retired"
+    assert "settled_text" not in receipt.data

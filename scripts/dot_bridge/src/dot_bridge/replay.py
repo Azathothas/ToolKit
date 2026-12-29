@@ -1254,7 +1254,7 @@ class Receipt:
             previous_digest=saved.get("previous_digest", _digest(saved.get("previous_prefix") or [])),
             undelivered=undelivered,
         )
-        if result and result.status == "completed" and phase == "terminal":
+        if result and result.status == "completed" and phase == "terminal" and not undelivered:
             # The next request can replace the worker. Keep the verified answer before allowing that.
             if not asb or not thread:
                 return False
