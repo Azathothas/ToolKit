@@ -1969,8 +1969,8 @@ For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-hi
 Give `--pool-profiles` at least two distinct profile names. Use it with `--share-history` and one unbound bearer.
 The pool lists models from its members even when the gateway home has no sign-in.
 
-For new conversations the listener prefers the eligible member with room whose estimated window ends first.
-Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
+For new Dot conversations the listener prefers the eligible member with room whose estimated window ends first.
+Replace p1,p2 with profile names. Replace TOKEN_FILE with a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 `--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member separately for each credit type.
 
 It identifies seats of one workspace by user. Codex credits need a model name and a number of their own, see below.
@@ -3205,16 +3205,15 @@ directory names each one. A partial save exits with 2 and keeps the lease runnin
 says what is missing and gives the command that goes on. A failed save exits with 1.
 
 Your new and changed files are saved, also those that Git ignores, settings such as `.vscode` and `~/.config`, and folders such as
-`build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save is partial only
-because of files that look like credentials, a size limit, an unfinished Git operation, files that changed after they were read,
-and things that cannot be read or lie outside the saved folders. A file that a program writes on is saved as it was and named.
+`build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save can be partial if files look like credentials, exceed limits, change during the save or cannot be read.
+Unfinished Git operations and work outside the saved folders can also make it partial.
 A growing log can allow retirement when the final check verifies that its saved bytes still form the start of the same file.
 A running bridge job may continue writing its output on the same file. The job ends with the machine, and later output can be lost.
 For credentials, the name of a link counts and the whole path that it leads to.
 
-Left out without making a save partial, and named in the receipt: files of the installation in the home that nobody
-changed since the lease began, sockets, the state of the running bridge and platform, and folders that a tool makes again from
-saved files. Those are never saved, not even with changes that you made in them by hand:
+The receipt also lists routine exclusions. These alone leave the save complete.
+They include unchanged installation files in the home, sockets, running platform state and directories that tools can rebuild.
+Manual edits inside these directories may be lost:
 `node_modules` beside a `package.json`, `.venv` and `venv` with a `pyvenv.cfg` beside a `pyproject.toml`, `uv.lock`, `Pipfile` or
 requirements file, `target` beside a `Cargo.toml`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`, `~/.cache` and the
 caches of npm, Cargo and Go. A Git repository inside them is saved if it has a commit, stash or file of its own.
@@ -3247,8 +3246,10 @@ counts stopped containers. Changes in `/etc` and installed system packages are n
 Bridge limit (fixed): 256 MiB for one save and 128 MiB for one file. A second copy of the same content does not count.
 /workspace and Git repositories go first, then the home directory, then files that Git ignores, then tools, then temporary files, and in each of
 them the small files first. Exceeding these general limits makes the save partial.
-Of a repository's own settings, the user, remotes and branches are restored. Remote addresses that contain a login are only
-named.
+Restore applies selected Git settings for identity, branches, remotes, fetch, pull and push.
+SSH usernames are allowed. By default, save excludes HTTP URLs with login details or query strings and remote URLs containing passwords.
+Excluded settings make the save partial. Use `--include-credentials` only if the destination can hold secrets.
+Other custom settings stay under `patches/REPOSITORY/.saved` for inspection.
 
 A completed save with routine exclusions reports
 `saved_with_exclusions`. Declared outputs normally travel through retirement. Use `dot_bridge compute save dev --include-outputs`

@@ -88,3 +88,8 @@ def test_group_and_private_state():
     assert "ssh-files" in registry.FILES["{remote-home}/.local/state/dot-bridge-group/"].purpose
     assert "dot-bridge-group.conf" in reference.COMPUTE
     assert "codex_limit.json.lock" in docs.state_text(SimpleNamespace(errors={}))
+
+
+def test_remote_settings_follow_credential_choice():
+    assert "SSH usernames" in reference.COMPUTE
+    assert "HTTP" in reference.COMPUTE.split("SSH usernames")[1][:180]
