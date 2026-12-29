@@ -1493,9 +1493,9 @@ any program that speaks the OpenAI or Anthropic API can give work to **Dot worke
 use the credits of your Dot, not your Codex credits.
 
 **You need** a ChatGPT account that has a Dot. Without one, no Dot worker can start. You also need Windows, macOS or
-Linux, [uv](https://docs.astral.sh/uv/) and Git.
+Linux, uv and Git. For `uv: command not found`, [install uv](https://docs.astral.sh/uv/getting-started/installation/) first.
 
-**New here?** Start with [First success in five steps](#first-success-in-five-steps). The table lists separate tasks.
+**New here?** Start with [First success in five steps](#first-success-in-five-steps).
 
 A profile keeps one sign-in and its settings. A gateway lets other programs connect to the bridge.
 A lease is a temporary cloud computer. Before copying from a lease, check its name with
@@ -1529,7 +1529,7 @@ A lease is a temporary cloud computer. Before copying from a lease, check its na
 | [Review recent usage](#usage-and-quota) | `dot_bridge usage --since 7d` |
 | [Diagnose a problem](#diagnostics-and-resilience) | `dot_bridge doctor` |
 
-Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to preview an update.
+Moving to a new PC? Copy the entire `compute save` directory, use the receipt’s `restore_argv` with an empty destination, and follow setup below for a fresh sign-in.
 
 For a first lease, [prepare the compute configuration](#standalone-compute-and-checkpoints).
 The default needs a tailnet credential. Use `--ephemeral-tailnet` if joining that private network is optional.
@@ -1547,7 +1547,7 @@ For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an
 
    If the shell does not find `dot_bridge` after that, run `uv tool update-shell` and open a new window.
 
-2. Set it up. This adds the tools to Codex and installs a private copy of Codex CLI if you have none.
+2. Add the tools to Codex (setup installs a private CLI if needed).
 
    ```sh
    dot_bridge post-install

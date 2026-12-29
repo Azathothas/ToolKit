@@ -535,3 +535,20 @@ def test_usage_returns_next_command_without_exposing_identifiers(tmp_path, monke
         else:
             assert label not in text
             assert "doctor" in reply["next_command"]
+
+
+def test_first_gateway_explains_which_check_works_signed_out():
+    from dot_bridge.reference import GATEWAY_RUN
+
+    first = GATEWAY_RUN.split("### Restart", 1)[0]
+    assert "signed out" in first
+    assert "HTTPS_PROXY" in first and "NO_PROXY" in first
+    assert "doctor --network" in first
+
+
+def test_start_page_covers_missing_installer_and_moving_saved_files():
+    from dot_bridge.docs import people_text
+
+    page = people_text({"bridge.tag": "release"})
+    assert "uv: command not found" in page
+    assert "restore_argv" in page and "new PC" in page

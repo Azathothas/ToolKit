@@ -1626,25 +1626,25 @@ FEATURES = [
 # In the manual and in the operator skill.
 GATEWAY_RUN = """### Your first gateway
 
-Sign in first. Then create a private UTF-8 file named `client.token`. Put it outside the checkout.
+You can check the local connection while signed out. Sign in before starting a worker.
 
-Put one long random bearer token on its own line. Take it from a password manager. Allow only your user to read it.
-Keep the file out of chat and version control. Use the same directory and profile in both terminals.
+Outside the checkout, save one long random bearer from a password manager in a private UTF-8 file named `client.token`.
+Allow only your user to read it. Use the same directory and profile in both terminals.
 
-1. Start the gateway in the first terminal. Leave it running.
+1. Start the gateway in the first terminal and leave it running.
 
 ```sh
 dot_bridge serve --token-file client.token
 ```
 
-2. Check the connection from the second terminal. Look for the tool list. This check spends no worker turn.
+2. Check for the tool list from the second terminal. This spends no worker turn.
 
 ```sh
 dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file client.token
 ```
 
-The default listener is local to this computer. If port 18426 is busy, add `--port 18436` to
-`serve`. Then change the port in the probe URL. Choose a free port if both are busy.
+Behind an HTTP proxy, set `HTTPS_PROXY` to its URL in the gateway shell and include the loopback host in `NO_PROXY`.
+Check the route with `dot_bridge doctor --network`. If the local port is busy, set `serve --port` and the probe URL to the same free port.
 
 For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
 supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
