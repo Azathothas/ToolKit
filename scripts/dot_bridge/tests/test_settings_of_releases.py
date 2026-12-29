@@ -23,7 +23,9 @@ command = 'other'\r
 [[skills]]\r
 name = "J\xc3\xbcrgen"\r
 """
-CLAUDE = '{\n    "theme": "dark",\n    "mcpServers": {\n        "other": {"command": "Jürgen"}\n    }\n}\n'.encode()
+CLAUDE = (
+    '{\n    "theme": "dark",\n    "mcpServers": {\n        "other": {"command": "J\u00fcrgen"}\n    }\n}\n'.encode()
+)
 
 # The old program writes both files in its own way. Only its launcher and the client program are stand-ins.
 WRITE = """import sys
@@ -100,7 +102,7 @@ def test_the_entry_of_a_release_is_taken_over(person, way):
     for entries in servers(home, claude):
         entry = entries["dot_bridge"]
         assert entry["args"] == ["--codex-home", str(home.resolve()), "mcp"] and entry["command"] == launcher
-        assert entries["other"]["command"] in ("other", "Jürgen")
+        assert entries["other"]["command"] in ("other", "J\u00fcrgen")
     text = (home / "config.toml").read_bytes()
     assert b"\r\n" in text and b'model = "example"  # keep\r\n' in text and b'"J\xc3\xbcrgen"' in text
     assert not any(row["changed"] for row in run())
