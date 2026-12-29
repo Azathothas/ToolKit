@@ -4,11 +4,13 @@
 import errno
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+SHELLS = {"bash", "sh", "dash", "zsh", "fish", "ksh"}
+IDLE = {"-i", "-l", "--login", "-il", "-li"}
 
 
 def writing(process, prefix):
@@ -51,32 +53,17 @@ def inspect(root, pids):
 
 
 def session_work():
-    """Admission starts one detached main shell. Any other terminal activity matters."""
-    idle = None
-    if shutil.which("tmux"):
-        panes = subprocess.run(
-            [
-                "tmux",
-                "list-panes",
-                "-a",
-                "-F",
-                "#{session_name} #{session_attached} #{pane_pid} #{pane_current_command}",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
-        if panes.returncode == 0:
-            fields = panes.stdout.split()
-            if (
-                len(fields) != 4
-                or fields[:2] != ["main", "0"]
-                or fields[3] not in ("sh", "bash", "dash", "zsh", "fish")
-            ):
-                return True
-            idle = fields[2]
-    terminals = subprocess.check_output(["ps", "-e", "-o", "pid=,tty="], text=True, timeout=3)
-    return any(tty.startswith("pts/") and pid != idle for pid, tty in (line.split() for line in terminals.splitlines()))
+    """Something other than idle shells in a terminal. An idle login is no work, as for `compute down`."""
+    listing = subprocess.check_output(["ps", "-e", "-o", "tty=,stat=,args="], text=True, timeout=3)
+    for line in listing.splitlines():
+        tty, stat, *words = line.split()
+        if not tty.startswith("pts/") or not words:
+            continue
+        name = words[0].lstrip("-").rsplit("/", 1)[-1]
+        idle = name in SHELLS and stat[0] != "R" and all(word in IDLE for word in words[1:])
+        if not idle and name != "tmux" and not name.startswith("tmux:"):  # A client only shows a pane listed itself.
+            return True
+    return False
 
 
 if __name__ == "__main__":

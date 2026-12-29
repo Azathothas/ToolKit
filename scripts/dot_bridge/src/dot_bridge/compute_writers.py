@@ -21,6 +21,7 @@ _inspections = ContextVar("lease_inspections", default={})
 
 _end_sessions = ContextVar("end_ssh_sessions", default=False)
 SSH = {"SSH", "SSH-container"}
+END_SESSIONS = "Repeat retirement with --yes to end it."
 
 
 @contextmanager
@@ -32,7 +33,7 @@ def end_sessions():
         _end_sessions.reset(token)
 
 
-def check_sessions(manager, worker, row, sessions):
+def check_sessions(manager, worker, row, sessions, advice=END_SESSIONS):
     from .compute_draft import proof
     from . import compute_ssh_work
     from .compute_guest import direct
@@ -69,7 +70,7 @@ def check_sessions(manager, worker, row, sessions):
             ) from exc
         if labels:
             raise BridgeError(
-                f"SSH is running {', '.join(printable(s) for s in labels)}. Repeat retirement with --yes to end it.",
+                f"SSH is running {', '.join(printable(s) for s in labels)}. {advice}",
                 code="ssh_command_active",
             )
 
@@ -162,7 +163,8 @@ def activity(manager, worker, action, *, allow_ssh_loss=False, exclusive=False):
 
                     reconcile_starts(manager, worker, row, cancel=bool(allow_ssh_loss or _end_sessions.get()))
             if sessions:
-                check_sessions(manager, worker, row, sessions)
+                advice = "Finish it and repeat the command." if exclusive else END_SESSIONS
+                check_sessions(manager, worker, row, sessions, advice)
             yield
         finally:
             if token is not None:

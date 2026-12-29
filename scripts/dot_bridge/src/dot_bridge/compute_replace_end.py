@@ -195,7 +195,7 @@ def handover(manager, item):
 def exclusion(manager, item):
     with ExitStack() as stack:
         for worker in sorted([item["handle"], work.candidate(item)]):
-            stack.enter_context(compute_writers.activity(manager, worker, "inspection"))
+            stack.enter_context(compute_writers.activity(manager, worker, "inspection", exclusive=True))
         yield
 
 
@@ -397,8 +397,8 @@ def retire(manager, item):
         refuse("conflict", "The source retirement receipt changed. Inspect both leases with dot_bridge compute list.")
     with ExitStack() as stack:
         if row["state"] == "running":
-            stack.enter_context(compute_writers.activity(manager, old, "inspection"))
-            with compute_writers.activity(manager, work.candidate(item), "inspection"):
+            stack.enter_context(compute_writers.activity(manager, old, "inspection", exclusive=True))
+            with compute_writers.activity(manager, work.candidate(item), "inspection", exclusive=True):
                 inspect(manager, item)
         report, code = compute_lifecycle.down(manager, old, lambda _: None, saved_source=saved_source(item))
         if code:

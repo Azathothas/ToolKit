@@ -176,22 +176,21 @@ def test_guard_intent_survives_interrupted_inspection(previous, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "panes,processes,expected",
+    "processes,expected",
     [
-        ("main 0 1 bash", "1 pts/1", False),
-        ("main 1 1 bash", "1 pts/1", True),
-        ("main 0 1 vim", "1 pts/1", True),
-        ("main 0 1 bash", "1 pts/1\n2 pts/1", True),
-        ("main 0 1 bash\nother 0 2 bash", "1 pts/1", True),
-        ("", "3 pts/2", True),
-        ("", "3 ?", False),
+        ("pts/1 Ss+ -bash", False),
+        ("pts/1 Ss+ /bin/bash -l\npts/2 Ss+ tmux attach -t main\n? Ss sshd: agent@pts/1", False),
+        ("pts/1 Ss -bash\npts/1 S+ vim notes.txt", True),
+        ("pts/1 Rs+ bash", True),
+        ("pts/1 S+ bash ./run.sh", True),
+        ("pts/1 Ss -bash\npts/1 S python3 server.py", True),
+        ("? Ss python3 server.py", False),
+        ("", False),
     ],
 )
-def test_session_inventory_exempts_only_idle_default(monkeypatch, panes, processes, expected):
+def test_an_idle_login_is_no_work_on_the_previous_machine(monkeypatch, processes, expected):
     from dot_bridge import replace_writers
 
-    monkeypatch.setattr(replace_writers.shutil, "which", lambda name: bool(panes))
-    monkeypatch.setattr(replace_writers.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=panes))
     monkeypatch.setattr(replace_writers.subprocess, "check_output", lambda *a, **kw: processes)
     assert replace_writers.session_work() is expected
 

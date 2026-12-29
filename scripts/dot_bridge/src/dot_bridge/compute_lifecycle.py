@@ -1876,8 +1876,11 @@ def _commit_retirement(manager, worker, skip_copy, saved_source):
                 code="replacement_pending",
             )
         if saved_source is not None:
-            if isinstance(saved_source, dict) and row["compute"].get("job_generation") != saved_source.get(
-                "job_generation"
+            # A replacement looks at the jobs again right before the discard. Its receipt carries no job number.
+            if (
+                isinstance(saved_source, dict)
+                and "replacement" not in saved_source
+                and row["compute"].get("job_generation") != saved_source.get("job_generation")
             ):
                 raise BridgeError(
                     f"A job start followed the save inventory. The lease stays open. Repeat dot_bridge compute down {worker} --save.",

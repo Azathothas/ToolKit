@@ -94,7 +94,7 @@ def due(row, now):
         grant
         and not note.get("guard")
         and note.get("clean") != grant
-        and not life.is_kept(row, now)
+        and not life.is_kept(row, life.service_time(now))
         and 0 < grant - life.service_time(now) <= life.LAST_COPY_S
     )
 
@@ -103,10 +103,10 @@ def check(manager, worker, row, note):
     from . import compute_replace_end as end, compute_replace_work as work, compute_unsaved, compute_writers
     from .compute_record import quiet_deadline
 
-    if quiet_deadline(row["compute"]) > time.time():
+    if quiet_deadline(row["compute"]) > compute_draft.service_time():
         return "visits paused"
     try:
-        with compute_writers.activity(manager, worker, "inspection"):
+        with compute_writers.activity(manager, worker, "inspection", exclusive=True):
             end.holdings(manager, row, note["files"])
             found = compute_unsaved.look(manager, row, list(note["files"]))
             if not found["complete"]:
@@ -120,6 +120,7 @@ def check(manager, worker, row, note):
         return {
             "job_runs": "running jobs",
             "lease_writer_active": "writers or sessions",
+            "ssh_command_active": "writers or sessions",
             "unsaved_work": "additional work",
         }.get(exc.code, "incomplete inspection")
     except Exception:  # An unanswered inspection must preserve the disk.
@@ -222,7 +223,7 @@ def status(member):
     name = compute_session.alias_of(member) or note["handle"]
     deadline = life.utc(member["grant"]) if member.get("grant") else None
     message = f"The machine before the replacement, ends at {deadline or 'an unconfirmed time'}, not renewed."
-    kept = life.is_kept({"compute": member}, time.time())
+    kept = life.is_kept({"compute": member}, life.service_time())
     if kept:
         message = f"The machine before the replacement is kept. The current grant ends at {deadline}."
     elif note.get("pending"):

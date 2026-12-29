@@ -89,7 +89,7 @@ def reserve(manager, item):
             "The source was not admitted or belongs to an unfinished fleet. Inspect it with dot_bridge compute status.",
             code="conflict",
         )
-    with end.compute_writers.activity(manager, item["handle"], "inspection"):
+    with end.compute_writers.activity(manager, item["handle"], "inspection", exclusive=True):
         end.holdings(manager, row, None)
         item["setup"] = end.setup_digest(member)
         item["group"] = end.group_intent(member.get("group"))
