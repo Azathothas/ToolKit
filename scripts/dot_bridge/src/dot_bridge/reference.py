@@ -1980,6 +1980,7 @@ Add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve` for the po
 Open it with `dot_bridge gateway share set --codex --max 3`. Close it with `--max 0`. Both work at once, without a restart.
 
 Every other model uses Dot credits. No request changes from one kind of credits to the other.
+
 A conversation holds its place as long as its turn runs or waits for a command, and for one minute after its answer.
 If the gateway loses the turn, for example at a restart, the conversation has 15 minutes to come back.
 One more gets HTTP 429 `gateway_share_limit`.
@@ -2440,7 +2441,9 @@ in a plain container ended, the timer or `compute up --resume` starts it again o
 After each return the bridge compares two marks on the disk: the name of its workspace and the SSH host key. If both are
 gone, the state is `new_disk` and the event is `machine.new_disk`. A compute command that names such a machine, or that
 is about all machines, exits with 79, also if it did its part, such as `extend` and `keep`. `compute list` and
-`compute top` show it and keep their exit code. `compute proxy` ends with 77. The text begins
+`compute top` show it and keep their exit code. `compute proxy` ends with 77.
+
+The text begins
 with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself. The timer keeps the
 grant, so you decide: `compute down NAME`, then `compute up NAME`. Seen once in 50 restarts. Keep what matters elsewhere,
 for example with `compute save`. `compute repair`, `copy`, `grow`, `guest`, `measure`, `quiet` and `unsaved` refuse there.
@@ -2475,10 +2478,10 @@ dot_bridge configuration create --count 6
 Use positive integers for `--count` and `--at-once`. With `--count`, the command chooses free names and waits for completion.
 Omit `--compute-configuration` and `--no-wait` in this mode. The default concurrency is eight images. One image usually takes 6 to 10 minutes.
 
-A temporary capacity refusal allows at most 5 attempts per image, including the first.
+A temporary capacity refusal allows at most 5 tries per image, including the first.
 After two consecutive build failures, queued builds stay unstarted. Active builds finish.
 For a partial batch, use the command in `next_call` to request the missing count.
-Read `tries` for the attempt count, `waited_seconds` for retry delays and `stages` for time spent building.
+Read `tries` for the count of tries, `waited_seconds` for retry delays and `stages` for time spent building.
 
 `dot_bridge compute up a b c --add-configuration` makes the missing configurations in the same way. Before anything
 starts it says how many configurations are free. A start with a guest takes 5 to 9 minutes
@@ -2515,6 +2518,7 @@ dot_bridge compute job wait dev check
 
 `compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the timeout expires
 without a final status. An unconfirmed wait reports `unknown` in JSON. Repeat the wait to check. It reconnects after a broken connection.
+
 Without a timeout, the CLI sets no time limit. For `--timeout`, use 1 to 9,999,999 without leading zeros.
 Bare numbers mean seconds. The optional suffixes are `s`, `m`, `h` and `d`.
 
@@ -2613,7 +2617,7 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    Choose 1 to 200 machines with `--count N`. The default target rounds 1.6 times N up to a whole machine.
    Set `--over M` to choose a target from N through 400. The example targets 32 machines.
-   With 25 free configurations, it plans 25 machines. If counting fails, it attempts the target.
+   With 25 free configurations, it plans 25 machines. If counting fails, it tries the target.
 
    Below 20 free configurations, this example stops before leasing.
    Add `--add-configuration` to create configurations for the missing requested machines. Spares use existing free configurations.
@@ -2624,11 +2628,14 @@ $names = ($reply | ConvertFrom-Json).given_out
 2. **Stopped with Ctrl-C, or some are missing?** You get the list as it is and two commands.
    `dot_bridge compute up --continue LIST` goes on with the machines that are there, and
    `dot_bridge compute up --cancel LIST` ends those that were not given out. Neither one touches a machine that was
-   given out, or one from before. Until then list and top call a machine `spare, will be ended`, and a job without a
+   given out, or one from before.
+
+   Until then list and top call a machine `spare, will be ended`, and a job without a
    named machine never goes there. Use one by its name, with ssh, a job, a copy or `compute keep`, and it is an ordinary
    lease that stays. The same holds for one with a file, a job, a container or a volume on it, also a file that your
    setup script left before the check failed. The command names it, and `compute down` ends it. One that does not
    answer is not ended either.
+
    The service ends every machine with its grant, after at most 6 hours, also with a shorter `--ttl`: that only says how long
    the grant is renewed. The table says when the first one ends.
 3. **Look again later.** `dot_bridge compute check` has one line for each machine: login, programs, free disk and
@@ -2753,7 +2760,7 @@ The `--via pc` route caps an explicit request at 2 streams.
 
 Stderr shows verified bytes, total bytes and the payload rate. With several destinations, the terminal shows their progress together on one line.
 Narrow terminals show the combined byte count and number finished. After an interruption the copy reconnects by itself and stops after three interruptions without progress.
-If a machine cannot be reached then, the copy tries for two minutes. A new attempt ends what the one before left running there.
+If a machine cannot be reached then, the copy tries for two minutes. A new try ends what the one before left running there.
 
 Repeat the same command to resume
 from the private partial file beside the destination. The receiver checks the SHA-256 of each reused piece, reads
@@ -3160,6 +3167,7 @@ Create an empty directory and run the receipt's `restore_argv` with that directo
 It selects the saved snapshot even after a later save. For Windows path conversion and a WSL restore, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
 
 Names containing a colon or backslash need a POSIX filesystem on restore. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
+
 The receipt lists what was left out. More than 10 entries for one reason are summed by folder. `manifest.json` in the save
 directory names each one. A partial save exits with 2 and keeps the lease running, including with `--yes`. Its `detail`
 says what is missing and gives the command that goes on. A failed save exits with 1.
@@ -3168,6 +3176,7 @@ Your new and changed files are saved, also those that Git ignores, settings such
 `build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save is partial only
 because of files that look like credentials, a size limit, an unfinished Git operation, files that changed after they were read,
 and things that cannot be read or lie outside the saved folders. A file that a program writes on is saved as it was and named.
+
 A growing log can allow retirement when the final check verifies that its saved bytes still form the start of the same file.
 A running bridge job may continue writing its output on the same file. The job ends with the machine, and later output can be lost.
 For credentials, the name of a link counts and the whole path that it leads to.
@@ -3182,7 +3191,7 @@ caches of npm, Cargo and Go. A Git repository inside them is saved if it has a c
 In a bare clone with worktrees beside it, only what Git itself made there is left to Git. Your own files are saved, also below names
 such as `logs` and `info`.
 
-Hooks, additional local settings and your own files in a working repository's `.git` directory, for example an edited
+Hooks, more local settings and your own files in a working repository's `.git` directory, for example an edited
 `info/exclude` or a changed sample hook, are kept to be read below `patches/REPOSITORY/.saved`. The restore never puts them into
 force. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
 

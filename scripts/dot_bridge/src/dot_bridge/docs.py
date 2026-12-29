@@ -1415,6 +1415,7 @@ use the credits of your Dot, not your Codex credits.
 Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
 **New here?** Start with [First success in five steps](#first-success-in-five-steps). The table lists separate tasks.
+
 A profile keeps one sign-in and its settings. A gateway lets other programs connect to the bridge.
 A lease is a temporary cloud computer. Before copying from a lease, check its name with
 `dot_bridge compute list --offline`. Use the `.dbr` suffix to require a lease. Without it, an unknown name can select an SSH host.
