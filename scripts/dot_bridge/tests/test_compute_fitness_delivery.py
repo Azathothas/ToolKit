@@ -119,3 +119,20 @@ def test_queued_transitions_survive_lease_removal_and_concurrent_replay(tmp_path
         list(pool.map(lambda _: fitness_delivery.deliver(tmp_path), range(8)))
     assert kinds(tmp_path) == ["machine.unfit", "machine.fit"] * 2
     assert not list(fitness_delivery.directory(tmp_path).glob("*.ready"))
+
+
+def test_damaged_items_stop_neither_a_lease_write_nor_later_transitions(tmp_path):
+    from dot_bridge import fitness_delivery
+
+    create(tmp_path)
+    folder = fitness_delivery.directory(tmp_path)
+    folder.mkdir(parents=True, exist_ok=True)
+    m = manager(tmp_path)
+    for text in ("", "\0" * 40, "[]", "{}", '{"id": "x"}'):
+        (folder / "prepare.json").write_text(text)
+        (folder / "00000000000000000001-x.ready").write_text(text)
+        set_fitness(m, True)
+        set_fitness(m, False)
+        events._flush(5)
+        assert not list(folder.glob("*.ready")) and not (folder / "prepare.json").exists()
+    assert kinds(tmp_path) == ["machine.unfit", "machine.fit"] * 5

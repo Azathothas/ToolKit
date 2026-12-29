@@ -4,15 +4,27 @@
 import json
 from uuid import uuid4
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
 from . import events
 from .fileio import atomic_replace, read_shared
+from .profile_locks import FileLock
 from .sessions import _atomic_write_json
 
 
 def directory(home):
     return events.journal(home, fitness=True).parent / "fitness-outbox"
+
+
+def _read(path):
+    """The item, or None for a damaged file. A crash of the PC can leave one, and it must never stop a lease write."""
+    try:
+        item = json.loads(read_shared(path))
+        if all(isinstance(item[key], str) for key in ("id", "handle", "kind", "subject")) and item["at"] >= 0:
+            return item if isinstance(item["value"], dict) else None
+    except (KeyError, TypeError, ValueError):
+        pass
+    return None
 
 
 def prepare(home, worker, member, change, at):
@@ -31,8 +43,11 @@ def seal(home, rows):
     folder = directory(home)
     prepared = folder / "prepare.json"
     try:
-        item = json.loads(read_shared(prepared))
+        item = _read(prepared)
     except FileNotFoundError:
+        return False
+    if item is None:
+        prepared.unlink()
         return False
     state = (rows.get(item["handle"], {}).get("compute") or {}).get("event_state") or {}
     if state.get("fitness_commit") != item["id"]:
@@ -69,7 +84,10 @@ def deliver(home):
     try:
         with FileLock(str(folder / "sender.lock"), timeout=0):
             for path in sorted(folder.glob("*.ready")):
-                item = json.loads(read_shared(path))
+                item = _read(path)
+                if item is None:
+                    path.unlink()
+                    continue
                 # Finish the oldest receipt before appending anything else. A kill after append
                 # therefore leaves either its stamp or the same once ID in the current journal.
                 done = events._append(
