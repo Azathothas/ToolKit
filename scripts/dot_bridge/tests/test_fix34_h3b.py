@@ -35,7 +35,7 @@ def test_sources(tmp_path, capsys, services):
     assert code and body["status"] == "failed"
     assert (
         cli.main(["--codex-home", str(tmp_path), "models"])
-        and sign_in_step(tmp_path).command in capsys.readouterr().out.splitlines()[0]
+        and sign_in_step(tmp_path).command in capsys.readouterr().err.splitlines()[0]
     )
     backend.get_wham_models.side_effect = None
     backend.get_wham_models.return_value = {"models": [{"slug": "example"}]}

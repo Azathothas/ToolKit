@@ -166,7 +166,7 @@ def test_quota_without_a_sign_in_fails_with_the_command(tmp_path, capsys):
 
 def test_usage_without_a_sign_in_says_so_on_one_line(tmp_path, capsys):
     assert cli.main(["--codex-home", str(tmp_path), "usage", "--no-color"]) == 0
-    assert sign_in_step(tmp_path).command in capsys.readouterr().out.splitlines()[1]
+    assert sign_in_step(tmp_path).command in capsys.readouterr().err.splitlines()[1]
 
 
 def test_the_doctor_invents_no_cleanup(tmp_path, monkeypatch, capsys):

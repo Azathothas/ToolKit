@@ -240,12 +240,28 @@ def test_powershell_quotes():
     assert [int(point) for point in raw.strip().split(",")] == list(map(ord, value))
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows hint")
-def test_signin_hint(tmp_path, services, capsys):
+@pytest.mark.parametrize("installed", [False, True])
+def test_signin_hint(tmp_path, services, capsys, installed, monkeypatch):
+    import shlex
+    from dot_bridge import runtime_env
+
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    binary = str(tmp_path / "private client") if installed else None
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: binary)
     services[0].get_wham_models.side_effect = services[1].list_models.side_effect = AuthError("signed out")
     _, page = invoke(tmp_path, capsys, "models")
-    assert page["next_command_shell"] == "powershell"
-    assert "CODEX_HOME=" in page["next_command_sh"] and "codex login" in page["next_command_sh"]
+    if os.name == "nt":
+        assert page["next_command_shell"] == "powershell"
+        command = page["next_command_sh"]
+    else:
+        assert page["next_command_shell"] == "sh"
+        command = page["next_command"]
+    expected = (
+        [f"CODEX_HOME={tmp_path}", binary, "login"]
+        if installed
+        else ["dot_bridge", "--codex-home", str(tmp_path), "post-install"]
+    )
+    assert shlex.split(command) == expected
 
 
 @pytest.mark.parametrize("duplicates", [False, True])

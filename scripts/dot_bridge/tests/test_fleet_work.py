@@ -71,6 +71,9 @@ def test_wait_for_job_returns_while_another_machine_is_blocked(monkeypatch):
 
 
 def test_batch_up_runs_setup_in_parallel_and_keeps_partial_results(tmp_path, monkeypatch, capsys):
+    from conftest import write_auth_json
+
+    write_auth_json(tmp_path)
     import json
     import threading
     from dot_bridge import cli, compute_admission, compute_job

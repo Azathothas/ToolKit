@@ -529,13 +529,23 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
     return SETUP_FAILED if offer["status"] == "failed" else 0
 
 
+def uses_powershell():
+    from .msys_paths import in_git_bash
+
+    return os.name == "nt" and not in_git_bash()
+
+
 def _shell_path(path: Path) -> str:
-    if os.name == "nt":
-        return "'" + str(path).replace("'", "''") + "'"
+    if uses_powershell():
+        from .remote_mcp import _ps_quote
+
+        return _ps_quote(str(path))
     return shlex.quote(str(path))
 
 
-def _login_command(home: Path, codex: Path, *, powershell=os.name == "nt") -> str:
+def _login_command(home: Path, codex: Path, *, powershell=None) -> str:
+    if powershell is None:
+        powershell = uses_powershell()
     if powershell:
         folder, binary = _shell_path(home), _shell_path(codex)
         return (
@@ -565,17 +575,23 @@ def sign_in_step(home: Path, binary=...) -> SignInStep:
         return SignInStep(f"dot_bridge --codex-home {_shell_path(home)} post-install", argv, shlex.join(argv))
     command = _login_command(home, Path(binary))
     sh = _login_command(home, Path(binary), powershell=False)
-    argv = ["powershell.exe", "-NoProfile", "-Command", command] if os.name == "nt" else ["env", *shlex.split(sh)]
+    if os.name == "nt":
+        argv = ["powershell.exe", "-NoProfile", "-Command", command] if uses_powershell() else ["bash", "-c", sh]
+    else:
+        argv = ["env", *shlex.split(sh)]
     return SignInStep(command, argv, sh)
 
 
-def partial_sign_in(profile, home, report, *, as_json, stream=None):
+def partial_sign_in(profile, home, report, *, as_json, stream=None, command=None):
     """Keep local evidence and tell the person which profile needs attention."""
-    step = sign_in_step(home)
+    command = command or sign_in_step(home).command
     if as_json:
-        report["next_command"] = step.command
+        report["next_command"] = command
     else:
-        print(f"Partial result: no sign-in for {profile}\nRun `{step.command}`.", file=stream)
+        print(
+            f"Partial result: no sign-in for {profile}\nRun `{command}`.",
+            file=sys.stderr if stream is None else stream,
+        )
 
 
 def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:

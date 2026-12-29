@@ -102,7 +102,7 @@ def test_doctor_leads_with_sign_in_step(tmp_path, monkeypatch, capsys, installed
     monkeypatch.setattr(cli, "_emit_quota_report", lambda *args: print("quota"))
     argv = ["--codex-home", str(tmp_path), "doctor"]
     assert cli.main(argv) == 1
-    first = capsys.readouterr().out.splitlines()[0]
+    first = capsys.readouterr().err.splitlines()[0]
     assert ("login" if installed else "post-install") in first
     assert str(tmp_path) in first
     assert cli.main([*argv, "--json"]) == 1
@@ -200,15 +200,34 @@ def test_no_selection_is_explicit_only_at_terminal(tmp_path, words, monkeypatch,
     [
         ["typo_1.dbr:/input", "file"],
         ["Mistake.dbr:/input", "file"],
-        ["none.dbr:/input", "file"],
-        ["file", "none.dbr:/out"],
-        ["file", "env-" + "a" * 32 + ".dbr:/out"],
     ],
 )
 def test_missing_copy_lease_never_starts_ssh(tmp_path, words, monkeypatch, capsys):
     from dot_bridge import cli, compute_copy
 
     monkeypatch.setattr(compute_copy, "routes", lambda *_: pytest.fail("started SSH setup"))
+    assert cli.main(["--codex-home", str(tmp_path), "compute", "copy", *words]) == 1
+    text = capsys.readouterr().err
+    assert "No lease" in text and "dot_bridge compute list" in text
+    assert len(text.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["none.dbr:/input", "file"],
+        ["file", "none.dbr:/out"],
+        ["file", "env-" + "a" * 32 + ".dbr:/out"],
+    ],
+)
+def test_missing_copy_lease_after_ssh_lookup(tmp_path, words, monkeypatch, capsys):
+    from dot_bridge import cli, compute_copy
+
+    def refused(ends, *args, **kwargs):
+        lease = next(e for e in ends if e.kind == "lease")
+        raise compute_copy.TransferError(compute_copy.no_start(lease), [255])
+
+    monkeypatch.setattr(compute_copy, "transfer", refused)
     assert cli.main(["--codex-home", str(tmp_path), "compute", "copy", *words]) == 1
     text = capsys.readouterr().err
     assert "No lease" in text and "dot_bridge compute list" in text
@@ -278,7 +297,10 @@ def test_partial_results_keep_local_data(tmp_path, monkeypatch, words, code, fie
     home.mkdir(exist_ok=True)
     argv = ["--codex-home", str(home), *words]
     assert cli.main(argv) == code
-    text = capsys.readouterr().out
+    out, text = capsys.readouterr()
+    assert "Partial result: no sign-in" not in out
+    if words[0] in ("configuration", "dot-worker"):
+        assert field in json.loads(out)
     assert text.splitlines()[0] == "Partial result: no sign-in for default"
     assert "post-install" in text.splitlines()[1]
     assert cli.main(["--json", *argv]) == code
@@ -295,7 +317,7 @@ def test_compute_up_sign_in_before_enrollment(tmp_path, monkeypatch, capsys, ins
     step = sign_in_step(tmp_path)
     args = ["--codex-home", str(tmp_path), "compute", "up", "dev"]
     assert cli.main(args) == 1
-    text = capsys.readouterr().out
+    text = capsys.readouterr().err
     assert step.command in text.splitlines()[0] and "tailnet" not in text
     assert cli.main([*args, "--json"]) == 1
     result = json.loads(capsys.readouterr().out)
