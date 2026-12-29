@@ -291,3 +291,17 @@ def test_dns_ownership_includes_mixed_case_competitors():
     service = SimpleNamespace(pc=pc, require_api=lambda: SimpleNamespace(list_devices=lambda: rows))
     with pytest.raises(BridgeError):
         cut.confirm(service, dict(device="one", suffix="test", tag="tag:x"), "work")
+
+
+def test_non_utf8_top_level_name_stops_before_journal_encoding(tmp_path, monkeypatch):
+    from dot_bridge.errors import BridgeError
+
+    raw = json.loads(r'"bad\udcff"')
+    plan = swap.Plan(tmp_path)
+    data = plan.open("work", lambda: [dict(handle="old", alias="work")])
+    item = data["sources"][0]
+    item.update(winner="spare", candidates={"spare": dict(handle="new")})
+    monkeypatch.setattr(swap.work, "remote", lambda m, i, h, *a: {raw: "a" * 64} if h == "old" else {})
+    with pytest.raises(BridgeError, match="UTF-8"):
+        swap.work.copy(None, item, lambda: plan.save(data))
+    assert "files" not in item

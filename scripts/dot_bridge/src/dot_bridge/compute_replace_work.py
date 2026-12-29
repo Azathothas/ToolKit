@@ -116,6 +116,11 @@ def inventory(manager, item, worker, names=()):
         raise BridgeError(
             "The workspace inventory was invalid. Inspect the lease before resuming.", code="replacement_unverified"
         )
+    if any(re.search(r"[\ud800-\udfff]", name) for name in found):
+        raise BridgeError(
+            f"A top-level workspace name on {worker} is not valid UTF-8. Both leases remain. Rename the entry before resuming.",
+            code="replacement_unverified",
+        )
     return {n: d for n, d in found.items() if not names or n in names}
 
 
