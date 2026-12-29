@@ -2910,7 +2910,8 @@ $names = ($reply | ConvertFrom-Json).given_out
    Manual measurements can flag repeated corroborated failures, including a failure rate of at least three percent over ten minutes.
    On timer visits, a lease is compared with peers that bracket a failed request on the same endpoint with successful
    probes at most 24 seconds apart. This allows leases to sample at different seconds. A similarly degraded peer rate
-   makes that address inconclusive. With only one lease, failures must span two addresses, with another address
+   makes that address inconclusive. An intermittent fault that the whole fleet shares can still name a healthy lease,
+   in one of 200 simulated fleets. Compare the counts of the other leases before you replace one. With only one lease, failures must span two addresses, with another address
    answering in the same round. The verdict identifies this as lower confidence.
    Timer evidence accumulates over up to six hours of hourly buckets. Its sequential likelihood compares a 1.5% fault
    rate with the healthy upper bound of about 0.11% (zero failures in 2,700 requests). Clean requests reduce the score.

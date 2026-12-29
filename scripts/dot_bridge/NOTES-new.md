@@ -4,6 +4,12 @@
 
 - `dot_bridge compute measure work-1 work-2` now also tests HTTPS answers and the download speed, and `--probe-url` and `--download-url` choose the addresses.
 - A lease with a slow processor or a flaky network is marked unfit in `dot_bridge compute top`, and `dot_bridge events --until machine.unfit` waits for such a notice.
+- The lease timer sends up to 60 small HTTPS requests every four minutes from each lease, and `dot_bridge compute status LEASE --json` counts them.
+- The timer needs three leases or more to name a flaky machine soon, and a fault of ten minutes can stay unseen.
+- An unfit notice names the cause and the `dot_bridge compute check` command, and `machine.fit` tells when the machine is good again.
+- `dot_bridge compute quiet LEASE --until TIME` now waits until the background requests of that lease have ended.
+- `dot_bridge compute up work --count 3` fills the count when every candidate fails on the same address, and it names that address.
+- Addresses from `--probe-url` and `--download-url` stay out of reports, events and logs, but the private lease records keep them.
 - `dot_bridge compute up work --count 3` gives you fit machines first and names the reason when it leaves a spare out.
 - `dot_bridge compute down dev` and `dot_bridge env stop --worker HANDLE` keep the lease while a copy, an upload or a command of your profile still uses it.
 - The answer `lease_writer_active` repeats your options in its next command, so run that command after the transfer has ended.

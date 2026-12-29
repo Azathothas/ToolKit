@@ -7737,7 +7737,7 @@ From 44 hours of lease age, `dot_bridge compute list` and `dot_bridge doctor` wa
 
 Start several machines with `dot_bridge compute up NAME1 NAME2 NAME3 --setup ./setup.sh --json`. Up to four start in parallel, or eight with `--add-configuration`. Each ready machine runs the same script and reports its setup exit code. A failed start or setup makes the command exit unsuccessfully after all results are in.
 
-Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies.
+Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command marks the lease before acknowledging quiet, cancels current background HTTPS transfers, and waits up to three seconds on the lease for probes to drain. A successful reply gives the drain time. If the reply is lost or the lease is still busy, the local timer stays paused and the command asks you to repeat it. Other controllers check the same mark before each request. During the window the timer renews the grant and skips checks, repairs and output copies.
 
 Job lists, worker polls and program repair also skip the quiet machine. A machine call can report `lease_quiet`. Retry after the quiet deadline. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
@@ -7867,21 +7867,54 @@ $names = ($reply | ConvertFrom-Json).given_out
    only if all are good. After a restart by the service a machine can be on another host, so
    `dot_bridge compute measure work-1 work-2` measures again. Its time compares only machines of one call.
    Run measurements while timed jobs are idle.
+   When every checked candidate reports a confirmed failure on the same endpoint, a fleet can still fill its count.
+   The table names the shared default endpoint or the position of the custom `--probe-url`. Each selected lease
+   must pass its login, disk, tools and other readiness checks.
 
    Measurements send HTTPS HEAD requests and time up to one megabyte of response data through the lease's proxy.
    Use `--download-url HTTPS_URL` to choose a small object or a server supporting byte ranges.
    Repeat `--probe-url HTTPS_URL` to choose up to four HEAD endpoints on `measure` or `up --count`.
-   The timer reserves one download every six hours, including failed tries, and skips quiet visits.
+   Use public URLs. The controller saves custom addresses, including their paths, in lease or fleet records.
+   Keep private object identifiers and credentials out of both options.
+
+   On a metered connection, allow for automatic probes even without a manual measurement. At the default
+   four-minute interval, each background visit sends up to 60 small HEAD requests over roughly 224 seconds.
+   The default two endpoints receive up to 30 each. The low-priority worker skips rounds while the lease uses
+   at least 90% of its CPU capacity. Fresh connections exercise proxy setup. This is up to 21,600 HEAD requests
+   per lease per day. At 1 KiB of headers per exchange, headers alone would be about 21 MiB per day on the lease.
+   Read the measured HTTP request and response-header bytes in `compute status LEASE --json` under
+   `network_day.http_bytes`; `byte_samples` counts requests with byte measurements. TLS and proxy overhead depend
+   on the route. The PC sends the timer command and receives timing and status data.
+   The timer reserves one download every six hours, including failed attempts, for up to 4 MB of measured download bodies
+   per lease per day. Headers, TLS and controller traffic add to that total. Manual measurements use additional traffic.
+   Quiet leases skip timer visits. Controllers observing the same running lease share its probe budget.
 
    Each lease contributes one rate to the same-target median, using the measured group or peers sampled in the past day.
-   Two looks at or below one-third of the median across at least three leases mark the download slow.
-   A look with failures on more than 40 percent of participating leases is excluded for that endpoint.
-   More than three percent failed in two corroborated looks can flag a lease.
+   Two looks at or below one-third of the median across at least three leases sampled within thirty seconds mark the download slow. A daily median alone is informational.
+   When more than 40 percent of participating leases have failed or slow HEAD requests, the endpoint cannot identify a single lease.
+   The download comparison similarly excludes looks with failures or body timeouts on more than 40 percent of participants.
+   Measurements during the first thirty seconds after admission or a recorded restart remain visible and are excluded from fitness comparisons.
+   Manual measurements can flag repeated corroborated failures, including a failure rate of at least three percent over ten minutes.
+   On timer visits, a lease is compared with peers that bracket a failed request on the same endpoint with successful
+   probes at most 24 seconds apart. This allows leases to sample at different seconds. A similarly degraded peer rate
+   makes that address inconclusive. An intermittent fault that the whole fleet shares can still name a healthy lease,
+   in one of 200 simulated fleets. Compare the counts of the other leases before you replace one. With only one lease, failures must span two addresses, with another address
+   answering in the same round. The verdict identifies this as lower confidence.
+   Timer evidence accumulates over up to six hours of hourly buckets. Its sequential likelihood compares a 1.5% fault
+   rate with the healthy upper bound of about 0.11% (zero failures in 2,700 requests). Clean requests reduce the score.
+   The default timer sends about 150 HEAD requests in ten minutes. A brief fault can clear before enough failures
+   have been seen to name the lease. Read the daily request and failure counts with `dot_bridge compute status LEASE --json`.
+   For sparse faults, the timer also checks that most comparison leases have a low recent error rate. A failed request
+   needs a peer sampling the same endpoint around that time. With two leases, only one peer can supply the comparison
+   requests. Confirming a sparse fault can take longer than thirty minutes. In larger fleets, two or more staggered
+   peers can supply this evidence sooner. These percentages describe the sampled probe requests.
    The day rule also detects corroborated faults across six four-minute periods affecting at least one percent of requests.
-   CPU comparisons use the median for the same processor and expire at the next comparable measurement or boot.
+   CPU comparisons use the median of idle measurements for the same processor and expire at the next comparable measurement or boot.
 
    Read transfer rates, medians and verdicts with `compute list`, `compute top`, `compute check` or `compute status NAME --json`.
-   `dot_bridge events --until machine.unfit` waits for a transition.
+   `dot_bridge events --until machine.unfit` waits for a transition. `machine.fit` reports recovery.
+   The lease registry records a transition intent before publishing its new state. The next visit delivers any
+   committed transition left by an interrupted writer. The fitness journal deduplicates delivery on restart.
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.
