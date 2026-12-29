@@ -34,6 +34,15 @@ def emulate(folder, stop):
                 os.kill(os.getpid(), signal.SIGKILL)
             os._exit(73)
 
+    if stop.startswith("access-"):
+        (folder / "access-test").touch()
+        stop = stop.removeprefix("access-")
+    access = (folder / "access-test").exists()
+    if access:
+        from replace_access_rig import Rig, LOCAL, FOREIGN
+
+        rig = Rig(folder, old, die)
+
     def record(worker, alias, **extra):
         disk(worker).mkdir(parents=True)
         member = dict(
@@ -45,6 +54,7 @@ def emulate(folder, stop):
             service_allocated_at=time.time(),
             ttl_seconds=86400,
             class_name="dot_draft",
+            **(rig.enroll(worker) if access else {}),
             **extra,
         )
         manager._store(worker, dict(mode="draft", state="running", created=time.time(), compute=member))
@@ -85,7 +95,7 @@ def emulate(folder, stop):
         if len(argv) == 4:
             return {"exit_code": 0, "stdout": json.dumps({"pids": [], "complete": True})}
         verb, ident, kind, mark, *args = argv[4:]
-        assert mark == worker[4:] and kind == "workspace"
+        assert mark == worker[4:] and kind == ("machine_id" if access else "workspace")
         root = disk(worker)
         if verb == "setup":
             result = "/workspace/.dot-bridge-setup/" + args[0] + "/init.sh"
@@ -131,6 +141,9 @@ def emulate(folder, stop):
             compute_save.check_before_discard(m, handle, row)
         else:
             assert row["compute"].get("fleet")
+        if access:
+            api = rig.service().require_api()
+            assert api.delete_device(row["compute"]["guest_node"]["device_ref"]) == 200
         m._remove_released(Mock(), handle)
         die("discard" if handle == old else "spare-release")
         return {}, 0
@@ -143,7 +156,11 @@ def emulate(folder, stop):
         path = receipts / options["request_id"]
         if action == "setup_request":
             return json.loads(path.read_bytes()), 0
-        assert action == "start" and options["expected_disk"] == {"workspace": handle[4:]} and options["require_disk"]
+        assert (
+            action == "start"
+            and options["expected_disk"] == {("machine_id" if access else "workspace"): handle[4:]}
+            and options["require_disk"]
+        )
         assert not path.exists(), "a job was submitted twice"
         job = dict(name=options["name"], request_id=path.name, id=path.name[:8], started=1, state="ended", exit_code=0)
         if job["name"] != "setup":
@@ -204,9 +221,20 @@ def emulate(folder, stop):
         mp.setattr(compute_unsaved, "local", lambda *a: None)
         mp.setattr(compute_unsaved, "gone", lambda *a: False)
         mp.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[], looked_in=[]))
+        if access:
+            rig.configure(mp, manager)
         report, code = replace.command(
             manager, "work", trial="first/untracked", expect=["first/trial-result"], inputs=["first"]
         )
+        if access and code and report["machines"][0]["stage"] == "doors":
+            machine = report["machines"][0]
+            assert machine["reason"] == "replacement_unverified" and manager.record(old)
+            assert (
+                rig.machine(old).list is not None
+                and rig.machine(FOREIGN).list["known_hosts"].find(rig.machine(old).says["host"]) >= 0
+            )
+            replace.end.compute_group.tend(rig.remote, FOREIGN, rig.remote.record(FOREIGN))
+            report, code = replace.command(manager, "work")
     if stop in ("no-capacity", "no-better", "job-runs", "interrupt-copy"):
         found = report["machines"][0]
         assert manager.record(old)["compute"]["alias"] == "work"
@@ -224,7 +252,11 @@ def emulate(folder, stop):
     assert code == 0, report
     machine = report["machines"][0]
     assert machine["source"] == old
-    assert len(manager.records()) == 1 and machine["replacement"] in manager.records()
+    if access:
+        assert set(manager.records()) == {LOCAL, machine["replacement"]}
+        rig.after(machine["replacement"])
+    else:
+        assert len(manager.records()) == 1 and machine["replacement"] in manager.records()
     dest = disk(machine["replacement"])
     assert replace_files.inventory(disk(old)) == replace_files.inventory(dest, additions=["first/trial-result"])
     assert (dest / "first" / "trial-result").read_text() == "pass"
@@ -237,6 +269,9 @@ def emulate(folder, stop):
         *("before-" + s for s in STAGES[:-1]),
         *("after-" + s for s in STAGES[1:]),
         "claim",
+        *("access-before-" + s for s in ("park", "claim", "doors", "withdraw")),
+        *("access-after-" + s for s in ("park", "claim", "doors", "withdraw")),
+        *("access-" + s for s in ("rename-source", "rename-candidate", "door-published", "door-withdrawn")),
         "copy-ack",
         "installed-second",
         "setup-ack",

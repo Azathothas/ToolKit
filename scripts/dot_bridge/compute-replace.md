@@ -32,9 +32,12 @@ The profile journal records the next state for each source handle. Each repeat r
 | `trial` | Recover the trial by request ID, require a successful exit, and verify each declared output. Without a trial, use the candidate check. |
 | `inspect` | Recover remaining folders. Check repository objects and refs, disk identities, file digests, holdings and writers. |
 | `handover` | Inspect again, stage SSH identities, then commit both alias mappings and supported lease settings in one registry write. |
-| `publish` | Refresh SSH names and confirm the selected host key for a transferred, previously unpublished group membership. |
+| `publish` | Refresh the SSH aliases from the committed registry. |
+| `park` | Rename the verified source tailnet device to the journal's temporary name. Confirm the published name is free. |
+| `claim` | Rename the verified candidate device to the released name, then check its device ID in the tailnet inventory and peer map. |
+| `doors` | Publish the candidate’s own group keys and pair. Wait for peer receipts, including other profiles, or for the old pair to expire. |
+| `withdraw` | Remove the old door by immutable handle and confirm the candidate still serves the group. |
 | `retire` | Recheck both disks through guarded shutdown, including on a later reap. Match the source release receipt before releasing the destination fence. |
 | `complete` | Return the recorded handles, measurements, timings and disposition. |
 
-A published group door has its own host key and revision on each peer. Tailnet enrollment binds a device ID to its hostname.
-Those access systems have separate publication mechanisms in this checkout. Preflight keeps leases with either binding until a coordinated cutover is available.
+The old lease remains available by handle throughout external publication. Repeat the original command after any interruption.
