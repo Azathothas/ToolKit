@@ -3253,7 +3253,9 @@ them and 16 MiB for each repository, the small ones first. The receipt gives the
 save partial, because Git itself deletes them after some time. A file that you staged once and dropped has no name, so nobody can tell whether it is a credential.
 The receipt gives the number and size of such files, and only `--include-credentials` saves them.
 
-A remote is one that lies outside this machine: a directory, `file://` or `localhost` is none.
+A remote is one that lies outside this machine. A directory, `file://`, `localhost`, an address or a name of the machine, an SSH
+alias that leads to it and a host name without a dot are none. This holds for `compute down` without `--save` too. After
+`git remote set-url` from a directory to a server, a branch counts as outside once Git has noted a push or fetch.
 A commit that is on no branch of a remote is searched for credentials, files over the limit and LFS files. What a remote has
 already is saved as it is there. If the history does not fit into the limits of a save, it begins at the commits that the remote has.
 The receipt says so, your own commits are complete, and `git fetch --unshallow` brings the rest back. New and changed files are
