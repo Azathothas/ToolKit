@@ -139,3 +139,15 @@ def test_published_group_does_not_partly_move():
     with pytest.raises(Exception, match="atomically"):
         transfer(rows, item)
     assert rows == before
+
+
+def test_older_cleanup_cannot_remove_the_only_verified_copy():
+    from dot_bridge import compute_draft, compute_replace_end as end
+
+    rows, item = records(), receipt()
+    for row in rows.values():
+        row["compute"]["schema"] = compute_draft.SCHEMA
+    end.transfer(rows, item)
+    dest = rows["new"]
+    assert dest["compute"]["schema"] != compute_draft.SCHEMA
+    assert not compute_draft.other_build(dest)

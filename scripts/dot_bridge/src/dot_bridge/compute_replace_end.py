@@ -101,6 +101,7 @@ def transfer(rows, item):
     dest.update(alias=item["alias"] or item["winner"], ttl_seconds=duration, replacement_receipt=item["id"])
     if not item["alias"]:
         source.pop("alias")
+    dest["schema"] = compute_draft.REPLACEMENT_DESTINATION
     dest.pop("fleet")
     return True
 
@@ -259,6 +260,7 @@ def retire(manager, item):
     old = item["handle"]
     row = manager.record(old)
     if row is None:
+        finish_target(manager, item)
         return
     if row["compute"].get("replacement_retire") != item["id"]:
         refuse("conflict", "The source retirement receipt changed. Inspect both leases with dot_bridge compute list.")
@@ -272,3 +274,21 @@ def retire(manager, item):
             raise BridgeError(
                 report.get("detail") or "Retirement is unconfirmed. Resume the replacement.", code=report["reason"]
             )
+    finish_target(manager, item)
+
+
+def finish_target(manager, item):
+    from .compute_fleet_look import change
+
+    if manager.record(item["handle"]) is not None:
+        refuse("cleanup_pending", "The source still has a lease record. Resume the replacement to confirm retirement.")
+
+    def release(member):
+        if member.get("replacement_receipt") != item["id"] or member.get("schema") not in (
+            compute_draft.SCHEMA,
+            compute_draft.REPLACEMENT_DESTINATION,
+        ):
+            refuse("conflict", "The replacement receipt changed. Inspect the candidate before resuming.")
+        member["schema"] = compute_draft.SCHEMA
+
+    change(manager, work.candidate(item), release)
