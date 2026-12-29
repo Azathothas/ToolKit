@@ -409,7 +409,9 @@ def test_recorded_refusal_without_reset_reports_a_retry_time(reserve):
     assert error["code"] == "usage_limit_exceeded"
     assert "recorded Codex usage limit" in error["message"] and "Retry at " in error["message"]
     assert 0 < int(reply.headers["retry-after"]) <= codex_limits.UNKNOWN_S
-    assert reserve.h.log(3)[-1]["billing"] == reply.headers["x-dot-bridge-billing"] == "none"
+    assert reply.headers["x-dot-bridge-billing"] == "none"
+    # Each row is written after its answer, so the row of an earlier request can be the last one.
+    assert sorted(row["billing"] for row in reserve.h.log(3)) == ["codex", "codex", "none"]
 
 
 def test_closing_codex_explains_running_work(tmp_path, capsys):
