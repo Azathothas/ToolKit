@@ -403,6 +403,79 @@ class Client:
             return None
         return last["response"]
 
+    def recovery_state(self):
+        """Snapshot only this client's pool route and member records. Never include request or result content."""
+        h = self.h
+        snapshot = {"binding": None, "receipt": None, "pause": None}
+        db_path = h.pool_config.root / "affinity.sqlite3"
+        if not db_path.exists():
+            return snapshot
+        req = provider_bridge.parse_request(
+            self.body, self.headers, wire="responses", defaults=provider_bridge.RequestDefaults()
+        )
+        principal = next(p for p in h.config["principals"] if p.token_sha256 == http_server.hash_token(self.token))
+        scope = pool.digest(principal.principal_id, h.pool_config.id, req.agent_name, req.lane)
+        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            row = db.execute(
+                "SELECT data FROM routes WHERE scope=? AND conversation=?", (scope, pool.digest(req.conv_id))
+            ).fetchone()
+            if not row:
+                return snapshot
+            route = json.loads(row[0])
+            intent = route["intent"]
+            snapshot.update(open_intent=bool(intent), open_since=route.get("open_since"), pending=len(route["pending"]))
+            if not intent:
+                row = db.execute(
+                    "SELECT intent FROM completed WHERE scope=? AND json_extract(intent, '$.binding')=? "
+                    "ORDER BY rowid DESC LIMIT 1",
+                    (scope, route["binding"]),
+                ).fetchone()
+                intent = json.loads(row[0]) if row else None
+        member = next((m for m in h.members if m.account == (intent or route)["account"]), None)
+        if member is None:
+            return snapshot
+        home = member.profile.codex_home
+        data = (
+            replay.Receipt(home / ".dot_bridge" / "replay" / (intent["receipt_key"] + ".json")).data if intent else {}
+        )
+        if data:
+            fields = ("state", "phase", "generation", "checks", "first_seen", "outage_started", "abandoned", "held")
+            snapshot["receipt"] = {k: data[k] for k in fields if k in data}
+        key = data.get("key")
+        if not key:
+            issuer = pool.digest(pool.digest(scope, route["revision"]), member.account)
+            account = http_server._account_id(h.dispatcher._get_clients(member.profile), member)
+            owner = provider_bridge._sha(provider_bridge.compact([issuer, member.profile.name, account]))
+            key = provider_bridge.binding_key(owner, (intent or route)["binding"], req.agent_name, req.lane)
+        state = h.server.bridge._states.get(str(home))
+        cached = next((b for b in state.store.known() if b.key == key), None) if state else None
+        binding = cached or provider_bridge.BindingStore(home / ".dot_bridge" / "bindings").get(key)
+        if binding:
+            snapshot["binding"] = dict(
+                generation=binding.generation,
+                locked=cached and cached.lock.locked(),
+                owner=bool(binding.owner),
+                fenced=binding.fenced,
+                handle=getattr(binding.handle, "status", None),
+            )
+            if pause := binding.paused:
+                snapshot["pause"] = dict(
+                    calls=len(pause.get("calls", {})),
+                    acknowledged=len(pause.get("acknowledged", [])),
+                    uncertain_since=pause.get("uncertain_since"),
+                )
+        return snapshot
+
+    def stuck(self):
+        try:
+            state = self.recovery_state()
+        except (OSError, sqlite3.Error, ValueError, KeyError, StopIteration, BridgeError) as exc:
+            state = {"snapshot_error": type(exc).__name__}
+        return (
+            f"stuck worker {self.number}: {self.failures[-3:]} of {len(self.failures)}; "
+            f"last HTTP refusal={self.message!r}; recovery={state}"
+        )
+
     def send(self, seconds=2 * ANSWER_S):
         end, tries = time.monotonic() + seconds, 0
         while (response := self.post()) is None:
@@ -415,7 +488,7 @@ class Client:
             assert self.failures[-1][0] in (0, 200, 429, 500, 502, 503, 504), (
                 f"lost worker {self.number}: {self.failures} {self.message}"
             )
-            assert time.monotonic() < end, f"stuck worker {self.number}: {self.failures[-3:]} of {len(self.failures)}"
+            assert time.monotonic() < end, self.stuck()
             time.sleep(0.1)
         return response
 
@@ -2173,3 +2246,20 @@ def test_recovery_wait_ends_without_an_answer(tmp_path, monkeypatch, site):
             error = refused.value
         assert error.code == ("upstream_unavailable" if elapsed < 60 else "conversation_conflict")
     assert binding.paused["calls"] == {"call": "pending"} and not stream.closed
+
+
+def test_stuck_client_reports_its_prior_owner(h, monkeypatch):
+    other = paused(h).recovery_state()
+    assert other["pause"]["calls"] == 1 and other["receipt"]["state"] == "complete"
+    client = lost(h, Client(h, 7, stream=False).say())
+    (intent,) = intents(h).values()
+    member = next(m for m in h.members if m.account == intent["account"]).profile
+    receipt = replay.Receipt(member.codex_home / ".dot_bridge" / "replay" / (intent["receipt_key"] + ".json"))
+    store = h.server.bridge.state(member, h.dispatcher._get_clients(member)).store
+    monkeypatch.setattr(replay, "PRIOR_WAIT_S", 0)
+    with store.get(receipt.data["key"]).lock, pytest.raises(AssertionError) as stuck:
+        client.say().send(0)
+    message = str(stuck.value)
+    assert "still owns the conversation" in message
+    for field in ("'locked': True", "'phase': 'dispatching'", "'pause': None"):
+        assert field in message
