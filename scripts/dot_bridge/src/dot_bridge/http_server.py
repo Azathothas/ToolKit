@@ -3753,7 +3753,8 @@ def create_http_server(
                     all_limited = (bool(refused) or any(seen)) and not any(
                         limit_wait.usable(row) for row in seen if row
                     )
-                wait.all_accounts |= all_limited or bool(codex and full)
+                # A full share of one client says nothing about the accounts.
+                wait.all_accounts |= all_limited or bool(codex and full and not client_share)
             wait.reason = f"{exc.kind}_{'full' if exc.fields['max'] else 'closed'}" if full else "limit"
             if full:
                 # Every place is taken. Ask again soon, for places end at any time.
