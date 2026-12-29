@@ -909,7 +909,7 @@ def turn_diagnostics(row, status, code, exc, retry_after, coordinator):
                     suggested_action="Inspect each assignment before repeating any work.",
                 )
         if retry_after:
-            data["retry_after_ms"] = int(retry_after * 1000)
+            data["retry_after_ms"] = math.ceil(retry_after * 1000)
         return data
     data = dict(worker=worker_label(row["name"]), request_kind=row["_kind"], correlation_id=secrets.token_hex(12))
     if coordinator and diagnostics:
