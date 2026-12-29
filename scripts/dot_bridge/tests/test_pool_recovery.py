@@ -1899,21 +1899,59 @@ def test_pooled_previous_response_survives_clock_jump_after_restart(h, monkeypat
     assert len(h.service.taken) == 1 and len(h.asb.added) == 1
 
 
-@pytest.mark.parametrize("finished", [False, True], ids=["new-turn", "finished-answer"])
-def test_lost_json_reader_releases_binding_before_delivery(h, monkeypatch, finished):
+@pytest.mark.parametrize("stamp", ["created_at", "first_seen", None], ids=["dated", "legacy", "undated"])
+def test_earlier_release_can_check_the_printed_wait_reference(tmp_path, monkeypatch, stamp):
+    now = Mock(return_value=1100.0)
+    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now))
+    path = tmp_path / ("a" * 64 + ".json")
+    receipt = replay.Receipt(path)
+    age = {stamp: 1000} if stamp else {}
+    receipt.save(state="submitting", phase="dispatching", **age)
+    if stamp is None:
+        now.return_value = path.stat().st_mtime + 100
+    error = receipt.unresolved(schedule=False)
+    saved = replay.Receipt(path).data
+    # The clock fields ignored by 0.1.17 when it computes a replay resolve reference.
+    clocks = {"first_seen", "checks", "outage_started", "outage_seconds", "reconcile_at", "identity_scan"}
+    stable = {key: value for key, value in saved.items() if key not in clocks}
+    old_reference = path.stem[:12] + "-" + replay._digest(stable)[:16]
+    assert error.details["operator_action"].endswith(old_reference)
+    assert receipt.age() == 100
+
+
+@pytest.mark.parametrize("failure", ["member", "finished answer", "window writer"])
+def test_lost_json_reader_releases_binding_before_delivery(h, monkeypatch, failure):
     """The client leaves after admission. A local read then fails before the response writer starts."""
     admitted, leave = threading.Event(), threading.Event()
-    clients = h.dispatcher._get_clients.side_effect
 
-    def fail_once(ctx=None):
-        if h.asb.added and not admitted.is_set():
-            admitted.set()
-            assert leave.wait(20)
-            raise OSError("member unavailable before delivery")
-        return clients(ctx)
+    def after_timeout():
+        admitted.set()
+        assert leave.wait(ANSWER_S)
 
-    h.dispatcher._get_clients.side_effect = fail_once
-    h.service.steps = 0 if finished else 1
+    if failure == "window writer":
+        note_window = pool.Turn.note_window
+
+        def contend(turn, *args, **kwargs):
+            if admitted.is_set():
+                return note_window(turn, *args, **kwargs)
+            after_timeout()
+            # The window lookup begins a write transaction. A second writer owns the database until it times out.
+            with closing(sqlite3.connect(h.pool_config.root / "affinity.sqlite3")) as db:
+                db.execute("BEGIN IMMEDIATE")
+                return note_window(turn, *args, **kwargs)
+
+        monkeypatch.setattr(pool.Turn, "note_window", contend)
+    else:
+        clients = h.dispatcher._get_clients.side_effect
+
+        def fail_once(ctx=None):
+            if h.asb.added and not admitted.is_set():
+                after_timeout()
+                raise OSError("member unavailable before delivery")
+            return clients(ctx)
+
+        h.dispatcher._get_clients.side_effect = fail_once
+    h.service.steps = 0 if failure == "finished answer" else 1
     client = Client(h, 7, stream=False).say()
     client.patience = 0.5
     try:
@@ -1928,7 +1966,7 @@ def test_lost_json_reader_releases_binding_before_delivery(h, monkeypatch, finis
         assert receipt.data["state"] == "active"
     client.patience = 20
     monkeypatch.setattr(replay, "OUTAGE_RETRY_S", 1)
-    if finished:
+    if failure == "finished answer":
         assert client.work(10) == "finished after 0"
         assert len(h.asb.added) == 1 and not h.asb.interrupts
         return
@@ -1996,7 +2034,7 @@ def test_pooled_wait_expires_across_requests_and_restart(h, monkeypatch, wait):
     receipt = replay.Receipt(home / ".dot_bridge" / "replay" / (intent["receipt_key"] + ".json"))
     key = receipt.data["key"]
     clock = Mock(wraps=time)
-    start = receipt.data.get("wait_started", time.time())
+    start = receipt.data.get("first_seen", time.time())
     monkeypatch.setattr(replay, "time", clock)
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 60.0)
     monkeypatch.setattr(replay, "PRIOR_WAIT_S", 0)

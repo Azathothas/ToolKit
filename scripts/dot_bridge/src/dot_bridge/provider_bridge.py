@@ -3546,8 +3546,8 @@ class WorkerBridge:
             return TurnLost()
         if receipt:
             if exc is None:
-                return receipt.bounded_wait(
-                    BridgeError("Cannot verify the tool pause. Check the original turn.", code="upstream_unavailable")
+                return receipt.wait_limit() or BridgeError(
+                    "Cannot verify the tool pause. Check the original turn.", code="upstream_unavailable"
                 )
             # Permit an immediate evidence check after the first lost delivery reply.
             if receipt.recovery == "tool_redelivery":
@@ -3726,11 +3726,11 @@ class WorkerBridge:
         result = receipt.evidence(session.pool.asb, session.thread_id)
         if result.outcome == "incomplete":
             receipt.save(**saved)
-            raise receipt.bounded_wait(
-                BridgeError(
-                    "The history search is incomplete. Retry with the same key to continue checking.",
-                    code="upstream_unavailable",
-                )
+            if final := receipt.wait_limit():
+                raise final
+            raise BridgeError(
+                "The history search is incomplete. Retry with the same key to continue checking.",
+                code="upstream_unavailable",
             )
         submitted = saved.get("submitted", [])
         if result.outcome == "not_admitted" and not submitted and not saved.get("turn_id"):

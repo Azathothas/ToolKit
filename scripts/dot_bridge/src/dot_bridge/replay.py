@@ -41,7 +41,7 @@ JOIN_IDLE_S = 60
 PRIOR_WAIT_S = 8
 # `ended`: the service proves that the turn no longer runs, but not how it ended.
 TERMINAL_STATUSES = frozenset({"completed", "interrupted", "failed", "ended"})
-_CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds", "blocked_until", "wait_started")
+_CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds", "blocked_until")
 READER_GRACE_S = 12
 # Tunnels usually return within 13 seconds, a disconnected machine within three minutes.
 READER_TIMEOUT_S = 5 * 60
@@ -774,7 +774,7 @@ class Receipt:
     def unavailable(self, started):
         if "outage_started" not in self.data:
             if "created_at" not in self.data and "first_seen" not in self.data:
-                self.data["first_seen"] = self.path.stat().st_mtime
+                self.data["created_at"] = self.path.stat().st_mtime
             self.save(**(self.data | dict(outage_started=started)))
         if self.outage_seconds() >= MAX_OUTAGE_S:
             return self.blocked()
@@ -941,20 +941,21 @@ class Receipt:
             details={"operator_action": MANUAL_ACTION},
         )
 
-    def bounded_wait(self, error, *, waited=None):
-        """A failed recovery check cannot renew the wait. A caller without the receipt lock supplies its own clock."""
+    def wait_limit(self, *, waited=None):
+        """The first refusal owns the deadline. A caller without the receipt lock supplies its own clock."""
         if waited is None:
             now = time.time()
-            since = self.data.get("wait_started", now)
-            if "wait_started" not in self.data or since > now:
-                since = now
-                fields = {"wait_started": since}
-                if "first_seen" not in self.data and "created_at" not in self.data:
-                    fields["first_seen"] = self.path.stat().st_mtime
+            since = self.data.get("first_seen")
+            if since is None or since > now:
+                # Older gateways preserve first_seen and exclude it from the replay resolve reference.
+                fields = {"first_seen": now}
+                if "created_at" not in self.data:
+                    fields["created_at"] = self.path.stat().st_mtime if since is None else since
                 self.save(**(self.data | fields))
+                since = now
             waited = now - since
         if waited < MAX_OUTAGE_S:
-            return error
+            return None
         action = self.command()
         final = BridgeError(
             f"The gateway could not verify the prior turn within {MAX_OUTAGE_S:g} seconds. Run {action} to check it.",
@@ -966,6 +967,8 @@ class Receipt:
 
     def held(self, holder):
         """Another gateway of this home has the worker. Name it, and let the client ask less and less often."""
+        if final := self.wait_limit():
+            return final
         tries = min(5, self.data.get("held", 0) + 1)
         self.save(**(self.data | {"held": tries}))
         delay = 2**tries
@@ -975,17 +978,17 @@ class Receipt:
             details={"reconcile_after": delay, "operator_action": self.command()},
         )
         error.retry_after = delay
-        return self.bounded_wait(error)
+        return error
 
     def unresolved(self, *, schedule=True):
         if schedule and self.due():
             return self.blocked()
+        if final := self.wait_limit():
+            return final
         delay = self.delay()
         if not delay and schedule and "outage_started" not in self.data:
             checks = self.data.get("checks", 0) + 1
             delay = min(4, 2**checks)
-            if "created_at" not in self.data and "first_seen" not in self.data:
-                self.data["first_seen"] = self.path.stat().st_mtime
             self.save(**(self.data | dict(checks=checks, reconcile_at=time.time() + delay)))
         delay = OUTAGE_RETRY_S if "outage_started" in self.data else delay or 1
         stage = {"tool_delivery": "Tool result delivery", "pause_verification": "Tool pause verification"}.get(
@@ -1004,9 +1007,11 @@ class Receipt:
             details={"reconcile_after": delay, "operator_action": self.command()},
         )
         exc.retry_after = delay
-        return self.bounded_wait(exc)
+        return exc
 
     def prior_error(self, cause, *, waited=None):
+        if final := self.wait_limit(waited=waited):
+            return final
         action = self.command()
         error = BridgeError(
             f"Prior request ({self.age()} seconds old) {cause}. Check the result and run {action}.",
@@ -1014,7 +1019,7 @@ class Receipt:
             details={"operator_action": action, "reconcile_after": OUTAGE_RETRY_S},
         )
         error.retry_after = OUTAGE_RETRY_S
-        return self.bounded_wait(error, waited=waited)
+        return error
 
     def settle(self, home, asb, deadline):
         """Close this receipt if the service proves that its turn is over. Otherwise return the last lookup."""
