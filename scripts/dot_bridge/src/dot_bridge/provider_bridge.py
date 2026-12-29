@@ -1689,10 +1689,11 @@ class BindingStore:
         return None
 
     @contextmanager
-    def exclusive(self, key: str, wait: float) -> Iterator[None]:
+    def exclusive(self, key: str, wait: float, *, publication: bool = False) -> Iterator[None]:
         """Several gateways can serve one home. One of them at a time writes or removes the record of a key."""
         _ensure_private_dir(self.root)
-        guard = FileLock(str(self.root / (_sha(key)[:3] + ".lock")), mode=0o600)
+        suffix = ".publish.lock" if publication else ".lock"
+        guard = FileLock(str(self.root / (_sha(key)[:3] + suffix)), mode=0o600)
         with replay._guarded(guard, wait):
             yield
 
@@ -1715,37 +1716,41 @@ class BindingStore:
 
     def _save(self, binding: Binding, *, required=False) -> None:
         binding.updated_at = self.clock()
-        with ExitStack() as held:
-            # Without the lock the record is written all the same: the cleaner looks at it again before it removes it.
-            with suppress(OSError):
-                held.enter_context(self.exclusive(binding.key, RECORD_WAIT_S))
-            self._write(binding, required)
-
-    def _write(self, binding: Binding, required: bool) -> None:
         try:
-            current = binding.link_ids()
-            # The side index is only a hint. Until the record commits, a new
-            # link cannot pass the exact identifier check on a cold reader.
-            for identifier in current - binding.linked:
-                _atomic_write_json(self._link(identifier), {"key": binding.key})
-            record = binding.to_record()
-            _atomic_write_json(self._path(binding.key), record)
-            if len(binding.emitted_calls) > MAX_EMITTED_CALLS:
-                # Use the same history fence as a cold reader. Keep open calls
-                # until the client returns their outputs.
-                recent = record["emitted_calls"]
-                binding.emitted_calls = {
-                    cid: entry for cid, entry in binding.emitted_calls.items() if cid in recent or cid in binding.calls
-                }
-                binding.incomplete_call_history = record["incomplete_call_history"]
-            for identifier in binding.linked - current:
-                self._link(identifier).unlink(missing_ok=True)
-            binding.linked = current
+            with ExitStack() as held:
+                # A long archive need not block a save. Only publication and the final check/removal exclude it.
+                with suppress(OSError):
+                    held.enter_context(self.exclusive(binding.key, RECORD_WAIT_S))
+                held.enter_context(self.exclusive(binding.key, RECORD_WAIT_S, publication=True))
+                self._write(binding)
         except OSError as exc:
             if required:
-                raise BridgeError("Cannot persist response binding.", code="upstream_unavailable") from exc
+                raise BridgeError(
+                    "Cannot persist the response binding. Restore write access or retry after the current writer finishes.",
+                    code="upstream_unavailable",
+                ) from exc
             # Memory stays authoritative in this process; only restart recovery is weakened.
             log.warning("binding record not saved: %s", type(exc).__name__)
+
+    def _write(self, binding: Binding) -> None:
+        current = binding.link_ids()
+        # The side index is only a hint. Until the record commits, a new
+        # link cannot pass the exact identifier check on a cold reader.
+        for identifier in current - binding.linked:
+            _atomic_write_json(self._link(identifier), {"key": binding.key})
+        record = binding.to_record()
+        _atomic_write_json(self._path(binding.key), record)
+        if len(binding.emitted_calls) > MAX_EMITTED_CALLS:
+            # Use the same history fence as a cold reader. Keep open calls
+            # until the client returns their outputs.
+            recent = record["emitted_calls"]
+            binding.emitted_calls = {
+                cid: entry for cid, entry in binding.emitted_calls.items() if cid in recent or cid in binding.calls
+            }
+            binding.incomplete_call_history = record["incomplete_call_history"]
+        for identifier in binding.linked - current:
+            self._link(identifier).unlink(missing_ok=True)
+        binding.linked = current
 
     def replace_orphan(self, old, owner, receipt):
         """Return a locked successor. The stale writer can release only its own lock."""
@@ -2756,10 +2761,11 @@ class WorkerBridge:
                     # Another gateway on this home can have continued the conversation since it was read here.
                     if not st.store.renewed(binding):
                         st.pool.release(binding.worker_key or binding.key, archive=True)
-                    if st.store.renewed(binding):
-                        st.store.drop(binding)
-                        continue
-                    st.store.forget(binding)
+                    with st.store.exclusive(binding.key, 0, publication=True):
+                        if st.store.renewed(binding):
+                            st.store.drop(binding)
+                            continue
+                        st.store.forget(binding)
             except BridgeError as exc:
                 log.warning("idle worker not released: %s", exc.code)
             except OSError as exc:  # Also a timeout: another gateway writes this record now.

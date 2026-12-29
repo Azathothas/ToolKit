@@ -893,6 +893,12 @@ FILES = {
     "D/bindings/{hash3}.lock": FileFamily(
         "D/bindings/{hash3}.lock", "Workers and cloud", "provider_bridge", "Conversation mapping writes and cleaning"
     ),
+    "D/bindings/{hash3}.publish.lock": FileFamily(
+        "D/bindings/{hash3}.publish.lock",
+        "Workers and cloud",
+        "provider_bridge",
+        "Conversation mapping publication and final removal",
+    ),
     "D/agents/{name-sha256}.json": FileFamily(
         "D/agents/{name-sha256}.json", "Workers and cloud", "agents", "Worker, delivery receipts and claims until close"
     ),

@@ -211,3 +211,42 @@ def test_sweep_preserves_replacement_after_clock_adjustment(tmp_path, clock_chan
     assert store._path("conversation").exists()
     pool.release.assert_not_called()
     assert pb.BindingStore(store.root).get("conversation").last_response_id == "next"
+
+
+def test_save_during_final_removal_survives_the_sweep(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import Mock
+    from dot_bridge import provider_bridge as pb
+
+    now = [1]
+    bridge = pb.WorkerBridge(lambda *_: Mock(tool_deadline_s=0), clock=lambda: now[0], janitor=False)
+    store = bridge.state(SimpleNamespace(codex_home=tmp_path), None).store
+    store.save(store.create("conversation", "header", "scope"), required=True)
+    other = pb.BindingStore(store.root, clock=bridge.clock)
+    resumed = other.get("conversation")
+    resumed.last_response_id = "new-response"
+    now[0] += 86401
+    monkeypatch.setattr(pb, "RECORD_WAIT_S", 0.1)
+    removing, proceed = threading.Event(), threading.Event()
+    forget = store.forget
+
+    def slow_remove(binding):
+        removing.set()
+        assert proceed.wait(10)
+        forget(binding)
+
+    monkeypatch.setattr(store, "forget", slow_remove)
+    with ThreadPoolExecutor(1) as cleaner:
+        sweep = cleaner.submit(bridge.sweep_all)
+        assert removing.wait(10)
+        try:
+            other.save(resumed, required=True)
+        except pb.BridgeError as exc:
+            assert exc.code == "upstream_unavailable"
+            proceed.set()
+            sweep.result(10)
+            other.save(resumed, required=True)
+        finally:
+            proceed.set()
+        sweep.result(10)
+    assert pb.BindingStore(store.root, clock=bridge.clock).by_response("new-response")
