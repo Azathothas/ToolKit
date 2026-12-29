@@ -38,6 +38,7 @@ from dot_bridge import (
     worker_plane,
 )
 from dot_bridge.asb import ADMISSION_STARTED, RPC_METHODS, _unwrap_asb_error
+from dot_bridge.gateway_share import CODEX
 from dot_bridge.errors import AsbRpcError, AuthError, BridgeError, ThreadNotFoundError
 from dot_bridge.worker_plane import DotWorkerLimitError
 
@@ -1823,3 +1824,40 @@ def test_no_member_accepts_the_model_names_the_next_step(h):
     assert client.failures[-1][:2] == (400, "model_unavailable")
     assert not h.asb.added
     assert "choose another model" in client.message.lower()
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["dot", "codex"])
+@pytest.mark.parametrize("ended", ["completed", "at once"])
+def test_a_result_after_the_tool_deadline_goes_on(tmp_path, monkeypatch, codex, ended):
+    """A command ran longer than the deadline. On Codex credits the client got a final 409, also for each repeat."""
+
+    class Short(Gateway):
+        def _pool(self, *args):
+            pool = super()._pool(*args)
+            pool.tool_deadline_s = 0.4
+            return pool
+
+    gateway = Short(tmp_path, monkeypatch)
+    try:
+        gateway.stop()
+        if codex:
+            gateway.config.update(allow_codex_credits=True, codex_models=("gpt-6.3-astra",), force_plane=None)
+        gateway.start()
+        if codex:
+            gateway.server.state.shares.set(*CODEX, 8, None)
+        client = Client(gateway).say()
+        client.patience = 20
+        if codex:
+            client.body["model"] = "gpt-6.3-astra"
+        assert client.take(client.send())
+        time.sleep(0.5)
+        if ended == "completed":
+            until(lambda: not gateway.service.running(), 10)
+        assert client.work(20) == "finished after 1"
+        assert client.ran == ["task-1-1 step 0"] and not [f for f in client.failures if f[0] == 409]
+        assert client.say().work(20) == "finished after 1"
+        told = [m["text"] for m in gateway.asb.added if "result of task-1-1 step 0" in m["text"]]
+        told += [text for _, text in gateway.service.taken if "result of task-1-1 step 0" in text]
+        assert len(told) == 1
+    finally:
+        gateway.stop()

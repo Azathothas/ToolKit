@@ -3454,13 +3454,13 @@ class WorkerBridge:
         tried = bool((exc and code != "turn_finished") or paused.get("uncertain_since") or paused.get("acknowledged"))
         status = self._turn_evidence(st, binding, live)
         if (
-            status == "not_found"
-            and receipt
-            and not receipt.pooled
+            receipt
             and live.session.origin == PLANE_ORIGINS["subagent"]
+            and (status in ("not_found", "failed", "interrupted", "ended") or status == "completed" and not tried)
         ):
-            # A standalone prewarm thread used to continue from tool history without a receipt.
-            # Only a missing thread, never a missing call or reader, proves this pause is gone.
+            # The thread is missing, or the turn of this pause is over: its call waited longer than the tool deadline.
+            # No result reached it, so a new turn on these credits repeats nothing. A missing call or reader proves
+            # nothing.
             receipt.safe = True
         if status in ("in_progress", "completed"):
             if closed or tried and status == "completed":
