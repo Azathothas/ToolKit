@@ -1367,7 +1367,9 @@ def test_history_above_the_window_is_one_named_failure(h):
     h.service.unlisted = False
     for _ in range(4):
         assert client.post() is None and client.failures[-1][1] == "response.failed", client.failures
-        assert "CONTEXTWINDOWEXCEEDED" in client.last["response"]["error"]["message"]
+        message = client.last["response"]["error"]["message"]
+        assert "CONTEXTWINDOWEXCEEDED" in message
+        assert "shorten" in message.lower()
     assert len(h.asb.added) == 3 and not intents(h)
 
 
