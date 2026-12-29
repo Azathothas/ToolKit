@@ -188,3 +188,70 @@ def test_interrupted_end_preserves_choice_without_automatic_consent(tmp_path, mo
     assert mcp_compute.next_call(argv)["arguments"] == dict(
         {"unfit": True} if target == "--unfit" else {"lease": "dev"}, end_old=True
     )
+
+
+def test_unfit_counts_retained_places_between_sources(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace as swap
+    from dot_bridge.env_access import Environments
+    import time
+
+    manager = Environments(tmp_path, None, None)
+    now = time.time()
+    handles = [f"env-{i:032x}" for i in range(10)]
+    for i, h in enumerate(handles):
+        member = dict(
+            schema=2,
+            generation=h,
+            alias=f"work{i}",
+            workspace_id=h,
+            ttl_seconds=86400,
+            service_allocated_at=now,
+            grant=now + 18000,
+            admission="admitted",
+            speed=dict(boot="b", at=now, ratio=99, seconds=10),
+        )
+        manager._store(h, dict(mode="draft", state="running", compute=member))
+    left = []
+
+    def places(m):
+        left.append(15 - len(m.records()))
+        return {"free": left[-1]}
+
+    monkeypatch.setattr(swap.compute_configurations, "places", places)
+    monkeypatch.setattr(swap, "local", lambda *a: None)
+    monkeypatch.setattr(end.compute_draft, "local", lambda m, h, r: r["compute"])
+    monkeypatch.setattr(end, "holdings", lambda *a: None)
+    monkeypatch.setattr(end, "inspect", lambda *a: None)
+    monkeypatch.setattr(swap.compute_replace_old, "refresh_grant", lambda *a: None)
+
+    def select(m, item):
+        target = f"env-{100 + len(left):032x}"
+        name = item["names"][0]
+        member = dict(
+            schema=2,
+            generation=target,
+            alias=name,
+            workspace_id=target,
+            ttl_seconds=3600,
+            service_allocated_at=now,
+            grant=now + 18000,
+            admission="admitted",
+            replacement_id=item["id"],
+            fleet=item["id"],
+        )
+        m._store(target, dict(mode="draft", state="running", compute=member))
+        item.update(
+            winner=name, measured_causes=["slow"], files={}, candidates={name: dict(handle=target, disk=target)}
+        )
+
+    monkeypatch.setattr(swap.candidates, "admit", lambda *a: None)
+    monkeypatch.setattr(swap.candidates, "measure", select)
+    for step in ("setup", "trial", "copy"):
+        monkeypatch.setattr(swap.work, step, lambda *a: None)
+    report, code = swap.command(manager, "--unfit", yes=True)
+    assert code == 1 and left == [5, 4] + [3] * 8
+    assert [r["state"] for r in report["machines"]] == ["replaced"] * 2 + ["kept"] * 8
+    assert len(manager.records()) == 12
+    assert all(manager.record(h)["state"] == "running" for h in handles)
+    assert len(swap.snapshot(manager, "--unfit")) == 8
+    assert swap.display(report).count("compute keep work") == 2

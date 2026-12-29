@@ -388,3 +388,29 @@ def test_wall_clock_jump_cannot_retire_previous_disk(previous, monkeypatch):
     runtime_env.note_clock_offset(0, "date_header")
     assert life.reap_running(m, HANDLE, dry_run=False)
     assert m.record(HANDLE)["state"] == "cleanup_pending"
+
+
+def test_timer_thread_handles_unreachable_guest_while_work_lock_is_busy(previous, monkeypatch):
+    from dot_bridge import compute_maintenance as timer, events
+
+    s = previous()
+    m = s.manager
+
+    def no_answer(*a):
+        raise TimeoutError
+
+    monkeypatch.setattr(end, "holdings", no_answer)
+    monkeypatch.setattr(timer, "_in_timer", True)
+    now = s.grant - 1800
+    monkeypatch.setattr(time, "time", lambda: now)
+    visits = timer.Visits(lambda: m)
+    with m._operation(HANDLE):
+        visits.begin_renewals(visits.leases(), now)
+        thread = visits.renewals[HANDLE]
+        thread.join(10)
+        assert not thread.is_alive() and not thread.failed
+    assert s.resumes == 1 and m.record(HANDLE)["state"] == "running"
+    assert [
+        e["subject"] for e in events.read(m.home, None, fitness=True) if e["kind"] == "machine.replaced_has_changes"
+    ] == ["dev-old"]
+    assert not visits.renewal_wanted(HANDLE, m.record(HANDLE), s.grant - 1800)
