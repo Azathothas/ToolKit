@@ -92,6 +92,18 @@ def admit(manager, item, save):
             fleet=item["id"],
             replacement_id=item["id"],
         )
+
+        def bind(worker):
+            previous = slot.get("handle")
+            if previous and previous != worker:
+                raise BridgeError(
+                    "A candidate already has a dispatch receipt. Inspect the recorded lease before resuming.",
+                    code="conflict",
+                )
+            slot["handle"] = worker
+            save()
+
+        args.on_compute_claim = bind
         report, code = compute_admission.launch(manager, args)
         handle = owned(manager.records(), name, item["id"])
         if handle:

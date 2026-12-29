@@ -2257,7 +2257,7 @@ class Environments:
             return "its reservation record is unreadable, run dot_bridge doctor"
         return f"cooling down for {math.ceil(left)} s" if left else None
 
-    def _launch(self, pool, worker, row, root, cancel, config_name=None):
+    def _launch(self, pool, worker, row, root, cancel, config_name=None, on_compute_claim=None):
         from .asb import rejected_before_commit
         from .cloud_worker_env import CLEANUP_LOOKS_S, ConfigService, look_again
 
@@ -2290,6 +2290,8 @@ class Environments:
                     )
                 from .compute_admission import authority_check
 
+                if on_compute_claim:
+                    on_compute_claim(worker)
                 with authority_check(self, worker, row) if "compute" in row else nullcontext():
                     verified = self._create(pool, row, lambda: self._store(worker, row))
                 return slot, verified
@@ -2401,6 +2403,7 @@ class Environments:
         compute_config=None,
         compute_request=None,
         config_name=None,
+        on_compute_claim=None,
     ):
         from .worker_plane import WorkerPool
 
@@ -2499,6 +2502,8 @@ class Environments:
         pool = WorkerPool(self.home, self.backend, self.asb, diagnostics_only=True, spares=0, fork_seed="off")
         try:
             named = {"config_name": config_name} if config_name else {}
+            if on_compute_claim is not None:
+                named["on_compute_claim"] = on_compute_claim
             with self._operation(worker):
                 failure = None
                 try:

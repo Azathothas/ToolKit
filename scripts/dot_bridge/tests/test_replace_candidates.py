@@ -36,3 +36,27 @@ def test_partial_https_evidence_cannot_win():
     from dot_bridge.compute_replace_candidates import select
 
     assert select(sample(4, asked=6), {"short": sample(1, asked=1)}, {}) is None
+
+
+def test_binding_survives_lost_create_and_missing_local_row(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as candidates
+
+    source = dict(compute={"ttl_seconds": 3600})
+    m = SimpleNamespace(record=lambda w: source, records=lambda: {})
+    item = dict(handle="old", id="op", names=["spare"], candidates={}, deadline=10**10)
+    writes = []
+
+    def launch(m, args):
+        assert callable(args.on_compute_claim)
+        args.on_compute_claim("first")
+        assert writes[-1] == "first"
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(candidates.compute_admission, "launch", launch)
+    persist = lambda: writes.append(item["candidates"]["spare"]["handle"])
+    with pytest.raises(KeyboardInterrupt):
+        candidates.admit(m, item, persist)
+    monkeypatch.setattr(candidates.compute_admission, "launch", lambda *a: pytest.fail("dispatched twice"))
+    with pytest.raises(Exception, match="changed"):
+        candidates.admit(m, item, persist)

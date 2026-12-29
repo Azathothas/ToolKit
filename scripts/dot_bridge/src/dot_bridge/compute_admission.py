@@ -2158,7 +2158,8 @@ def launched(manager, args):
 
             def begin(config):
                 compute_repeat.phase("starting the machine", start_time("guest_options" in request))
-                return manager.start(draft=True, compute_config=config, compute_request=request)
+                options = {"on_compute_claim": args.on_compute_claim} if getattr(args, "on_compute_claim", None) else {}
+                return manager.start(draft=True, compute_config=config, compute_request=request, **options)
 
             with compute_repeat.telling(say):
                 name, allocation = allocate(
