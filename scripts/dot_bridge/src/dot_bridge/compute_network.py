@@ -12,6 +12,7 @@ from .errors import ValidationError
 DEFAULT = ("https://github.com/", "https://pypi.org/simple/pip/")
 SLOW_MS = 4000
 TIMER_REQUESTS = 60
+EARLY_S = 30
 
 # The guest uses its normal egress route, including a transparent proxy. Disable curl startup files,
 # URL globbing, redirects and response bodies. A refused CONNECT has its own HTTP code.
@@ -205,6 +206,7 @@ def timer_probe(urls):
         prior = []
         started = time.monotonic()
         head_due = True
+        head_at = started
         body_due = len(sys.argv) > 3 and sys.argv[3] == "1"
         if len(sys.argv) > 2:
             previous_download = collect_download(cache / "network-download", boot, sys.argv[2])
@@ -212,7 +214,8 @@ def timer_probe(urls):
             saved_boot, saved_urls, samples, *reservation = json.loads(os.read(fd, 16384))
             if saved_boot == boot:
                 last = reservation[0] if reservation else samples[0][0]
-                head_due = not 0 <= started - last < 240
+                head_at = max(started, last + 240)
+                head_due = head_at - started <= EARLY_ALLOWANCE
                 if saved_urls in (digests, urls):
                     recent = [s for s in samples if 0 <= started - s[0] < 86400]
                     prior = probe_ages(recent)
@@ -222,7 +225,7 @@ def timer_probe(urls):
         if not head_due and not body_due:
             return prior
         def save(descriptor, samples):
-            data = json.dumps([boot, digests, samples, started]).encode()
+            data = json.dumps([boot, digests, samples, head_at]).encode()
             os.lseek(descriptor, 0, os.SEEK_SET)
             os.write(descriptor, data)
             os.ftruncate(descriptor, len(data))
@@ -243,7 +246,7 @@ def timer_probe(urls):
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as downloads:
                     if body_due:
                         downloads.submit(save_download, cache / "network-download", boot, sys.argv[2])
-                    if head_due:
+                    if head_due and probe_wait(head_at):
                         save(3, probe_rounds(urls, REQUEST_BUDGET // len(urls)))
             finally:
                 os._exit(0)
@@ -255,7 +258,7 @@ try:
     previous_probes = timer_probe(json.loads(sys.argv[1]))
 except OSError:
     previous_probes, previous_probe_ids = [], []
-""".replace("REQUEST_BUDGET", str(TIMER_REQUESTS))
+""".replace("REQUEST_BUDGET", str(TIMER_REQUESTS)).replace("EARLY_ALLOWANCE", str(EARLY_S))
 
 
 def history(groups, now):

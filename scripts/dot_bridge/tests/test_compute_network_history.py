@@ -164,3 +164,42 @@ def test_daily_report_accounts_for_observed_http_bytes_and_old_samples():
     network.remember(member, rows, "boot", 120, timer=True)
     report = network.day_report(member, 120)
     assert report["asked"] == 4 and report["http_bytes"] == 501 and report["byte_samples"] == 2
+
+
+def test_early_control_arrival_reserves_next_due_batch_without_waiting(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+    import pytest
+
+    if sys.platform != "linux":
+        pytest.skip("lease guest")
+    import fcntl
+
+    source = (
+        network.PROBE
+        + """
+from types import SimpleNamespace
+from pathlib import Path
+clock = [float(os.environ["STAMP"])]
+time = SimpleNamespace(monotonic=lambda:clock[0])
+def probe_wait(stamp):
+    clock[0]=max(clock[0],stamp)
+    return True
+def probe_rounds(urls,count):
+    with (Path.home()/"starts").open("a") as f:f.write(str(clock[0])+"\\n")
+    return [(clock[0],[["204",5]]*len(urls))]
+"""
+        + network.TIMER_PROBE
+    )
+    for stamp in (100, 220, 339, 340, 578):
+        subprocess.run(
+            [sys.executable, "-IB", "-c", source, json.dumps(network.DEFAULT)],
+            env={**os.environ, "HOME": str(tmp_path), "STAMP": str(stamp)},
+            check=True,
+            timeout=3,
+        )
+        with (tmp_path / ".cache/dot-bridge/network-probe").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+    assert (tmp_path / "starts").read_text().splitlines() == ["100.0", "340.0", "580.0"]

@@ -155,7 +155,7 @@ def look(manager, row, *, read_only=False):
     if routine and quiet_deadline(row["compute"]) > now:
         return {"probe_quiet": True}
     previous = row["compute"].get("last_network_probe")
-    due = not isinstance(previous, (int, float)) or not 0 <= now - previous < OBSERVE_S
+    due = not isinstance(previous, (int, float)) or not 0 <= now - previous < OBSERVE_S - compute_network.EARLY_S
     sample = routine and due
     argv = ["/usr/bin/python3", "-IB", "-c", OBSERVE]
     if sample:
