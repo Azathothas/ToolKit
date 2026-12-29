@@ -55,9 +55,11 @@ class ShareLimit(BridgeError):
     accounts = frozenset()
     conversation = ""
 
-    def __init__(self, kind, name, maximum, until, retry_at, now):
+    def __init__(self, kind, name, maximum, until, retry_at, now, *, oversized=False):
         self.kind = kind
-        closed = maximum == 0 and (until is None or kind == "codex")
+        if oversized:
+            retry_at = until
+        closed = (maximum == 0 or oversized) and (until is None or kind == "codex")
         self.retry_after = None if closed else max(1, math.ceil(retry_at - now))
         self.fields = {
             kind: name,
@@ -67,9 +69,11 @@ class ShareLimit(BridgeError):
         }
         whose = "Codex credits have" if kind == "codex" else f"{kind.capitalize()} {name} has"
         message = f"{whose} a limit of {maximum} conversations until {self.fields['until'] or 'changed'}."
-        if closed:
+        if oversized:
+            message += " Send a smaller batch."
+        elif closed:
             message += " Ask the gateway operator to open new conversations."
-        else:
+        if not closed:
             message += f" Retry at {self.fields['retry_at']}."
         super().__init__(message)
 
@@ -353,7 +357,14 @@ class Shares:
                         if capped:
                             # A place can be free long before its last possible moment. Clients wait as told.
                             retry = min(retry, now + REST)
-                        raise ShareLimit(*subject, maximum, until, min(retry, until) if until else retry, now)
+                        raise ShareLimit(
+                            *subject,
+                            maximum,
+                            until,
+                            min(retry, until) if until else retry,
+                            now,
+                            oversized=0 < maximum < len(conversations),
+                        )
                 db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
                 db.execute("DELETE FROM queue WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
         # Admission succeeded for every subject. Release reservations at alternative accounts too.

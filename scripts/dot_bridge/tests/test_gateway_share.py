@@ -291,3 +291,21 @@ def test_fractional_retry_timestamp_can_be_followed(tmp_path):
     retry = datetime.fromisoformat(refusal.value.fields["retry_at"]).timestamp()
     shares.admit([subject], "next", now=retry)
     assert retry == 101.75 + refusal.value.retry_after
+
+
+@pytest.mark.parametrize("until", [None, 500])
+def test_oversized_batch_cannot_fit_after_visit_timeout(tmp_path, until):
+    from dot_bridge.gateway_share import ShareLimit, Shares
+
+    shares = Shares(tmp_path)
+    subject = ("client", "sample")
+    shares.set(*subject, 1, until)
+    with pytest.raises(ShareLimit) as refusal:
+        shares.admit_many([subject], ["one", "two"], now=100)
+    assert "smaller" in str(refusal.value)
+    if until:
+        assert refusal.value.retry_after == 400
+        shares.admit_many([subject], ["one", "two"], now=100 + refusal.value.retry_after)
+    else:
+        assert refusal.value.retry_after is None and refusal.value.fields["retry_at"] is None
+        shares.admit([subject], "one", now=100)
