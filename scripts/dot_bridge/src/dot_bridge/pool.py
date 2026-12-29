@@ -749,6 +749,7 @@ class DotPool:
         outputs = [digest(i.get("call_id")) for i in req.items if i.get("type") in OUTPUT_TYPES]
         whole = full_history is True and _whole_history(req)
         with (
+            self._store.connected() if waited and len(self.config.members) > 1 else nullcontext(),
             self._store.lock(
                 scope=scope,
                 fingerprint=fingerprint if identity else None,

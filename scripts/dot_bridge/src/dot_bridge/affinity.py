@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
@@ -291,6 +291,7 @@ class Affinity:
         # BEGIN IMMEDIATE admits one writer. Queue local threads before they
         # open competing connections, leaving SQLite to coordinate processes.
         self._writer = threading.Lock()
+        self._local = threading.local()
         make_directory(root, mode=0o700, parents=True, exist_ok=True)
         if root.resolve() != root or self.path.resolve() != self.path:
             raise PoolError()
@@ -323,11 +324,40 @@ class Affinity:
             replay.remove_abandoned(root, suffix=suffix)
 
     @contextmanager
+    def connected(self):
+        """Keep the rollback journal and page cache for the transactions of one release."""
+        local = self._local
+        if getattr(local, "pid", None) != os.getpid() or not getattr(local, "users", 0):
+            db = None
+            try:
+                db = sqlite3.connect(self.path, timeout=2)
+                # A sibling can hold the file during setup. Its existing journal mode
+                # still permits ordinary admission if the optimization is unavailable.
+                with suppress(sqlite3.OperationalError):
+                    if db.execute("PRAGMA journal_mode").fetchone()[0] == "delete":
+                        db.execute("PRAGMA journal_mode=PERSIST")
+            except sqlite3.Error:
+                if db is not None:
+                    db.close()
+                raise PoolError() from None
+            local.db, local.pid, local.users = db, os.getpid(), 0
+        local.users += 1
+        try:
+            yield
+        finally:
+            local.users -= 1
+            if not local.users:
+                local.db.close()
+                del local.db
+
+    @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         if not self._writer.acquire(timeout=2):
             raise PoolError()
         try:
-            with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
+            shared = getattr(self._local, "db", None) if getattr(self._local, "pid", None) == os.getpid() else None
+            connection = nullcontext(shared) if shared is not None else closing(sqlite3.connect(self.path, timeout=2))
+            with connection as db, db:
                 db.execute("PRAGMA foreign_keys=ON")
                 db.execute("BEGIN IMMEDIATE")
                 yield db

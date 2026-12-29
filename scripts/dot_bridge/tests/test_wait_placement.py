@@ -271,3 +271,67 @@ def test_failed_health_write_still_publishes_finished_route(base, monkeypatch): 
             None,
             digest("saved"),
         )
+
+
+def test_waited_dispatch_reuses_one_affinity_connection(base, monkeypatch):  # noqa: F811
+    import sqlite3
+
+    pool = DotPool(configure(base))
+    monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="served", count=0))
+    opened = []
+    connect = sqlite3.connect
+
+    def count(path, **options):
+        if path == pool._store.path:
+            opened.append(path)
+        return connect(path, **options)
+
+    monkeypatch.setattr(sqlite3, "connect", count)
+    run(pool, request(), waited=True)
+    assert opened == [pool._store.path]
+
+
+def _interrupt_affinity_write(root, ready):
+    from dot_bridge.affinity import Affinity
+
+    store = Affinity(root)
+    with store.connected():
+        with store.transaction() as db:
+            db.execute("CREATE TABLE crash_check(id INTEGER PRIMARY KEY, data BLOB)")
+            db.execute("INSERT INTO crash_check VALUES(1,zeroblob(1024))")
+        with store.transaction() as db:
+            db.execute("PRAGMA cache_size=2")
+            db.executemany("INSERT INTO crash_check(data) VALUES(zeroblob(8192))", [()] * 60)
+            ready.send(
+                (db.execute("PRAGMA journal_mode").fetchone()[0], db.execute("PRAGMA synchronous").fetchone()[0])
+            )
+            ready.recv()
+
+
+def test_kill_during_reused_journal_recovers_only_committed_work(tmp_path):
+    import multiprocessing
+    import sqlite3
+    from contextlib import closing
+
+    ctx = multiprocessing.get_context("fork" if "fork" in multiprocessing.get_all_start_methods() else "spawn")
+    parent, child = ctx.Pipe()
+    process = ctx.Process(target=_interrupt_affinity_write, args=(tmp_path, child))
+    process.start()
+    child.close()
+    try:
+        assert parent.poll(15)
+        mode, sync = parent.recv()
+        assert mode == "persist"
+        process.kill()
+        process.join(10)
+        assert not process.is_alive()
+        with closing(sqlite3.connect(tmp_path / "affinity.sqlite3")) as db:
+            assert db.execute("PRAGMA synchronous").fetchone()[0] == sync
+            assert db.execute("SELECT id,length(data) FROM crash_check").fetchall() == [(1, 1024)]
+            assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    finally:
+        if process.is_alive():
+            process.kill()
+        process.join(10)
+        process.close()
+        parent.close()
