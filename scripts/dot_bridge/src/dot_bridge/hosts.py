@@ -297,6 +297,7 @@ def install_claude(
 
         profiles = ",".join(selected_profiles(ctx, profiles))
     path = claude_path(target, directory, scope)
+    settings = SettingsFile(path)
     home = ctx.codex_home
     out = {
         "target": target,
@@ -326,9 +327,9 @@ def install_claude(
         return servers
 
     def update():
-        settings = SettingsFile(path)
-        existed = path.is_file()
-        raw = read_shared_bytes(path) if existed else b""
+        existed = settings.target.is_file()
+        raw = read_shared_bytes(settings.target) if existed else b""
+        settings.check(raw if existed else None)
         doc = _config(path, raw) if existed else {}
         servers = read_servers(doc)
         current = servers.get(MCP_SERVER_NAME)
@@ -511,7 +512,7 @@ def install_claude(
         from .install_mcp import launcher_command
 
         rows = repair_claude_file(
-            path, str(command or launcher_command()), apply=not dry_run, managed=False, locked=True
+            path, str(command or launcher_command()), apply=not dry_run, managed=False, locked=True, settings=settings
         )
         if rows:
             result["other_entries"] = rows
@@ -521,7 +522,7 @@ def install_claude(
     if dry_run:
         return others(update())
     path.parent.mkdir(parents=True, exist_ok=True)
-    with FileLock(str(path) + ".bridge.lock", timeout=10), SettingsFile(path).writer():
+    with FileLock(str(path) + ".bridge.lock", timeout=10), settings.writer():
         result = others(update())
         if target == "claude-code" and scope == "user" and not existing_only:
             from .fileio import atomic_write_text

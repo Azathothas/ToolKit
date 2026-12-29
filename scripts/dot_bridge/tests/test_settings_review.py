@@ -283,3 +283,27 @@ def test_settings_without_a_writable_home_folder(tmp_path, monkeypatch):
     with settings.writer():
         settings.write(b"{}", None)
     assert path.read_bytes() == b"{}"
+
+
+def test_install_keeps_the_link_target_it_locked(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from test_settings_bytes import link
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    path = tmp_path / "claude_desktop_config.json"
+    for target in (first, second):
+        target.write_bytes(b"{}")
+    link(path, first)
+    writer = hosts.SettingsFile.writer
+
+    @contextmanager
+    def switch_profile(settings):
+        with writer(settings):
+            path.unlink()
+            path.symlink_to(second)
+            yield
+
+    monkeypatch.setattr(hosts.SettingsFile, "writer", switch_profile)
+    with pytest.raises(ValidationError, match="changed"):
+        install_json(tmp_path)
+    assert first.read_bytes() == second.read_bytes() == b"{}"

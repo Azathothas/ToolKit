@@ -134,7 +134,7 @@ def _done(rows, apply):
     return rows
 
 
-def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
+def repair_claude_file(path, launcher, *, apply, managed=True, locked=False, settings=None):
     """The rows of one Claude file. `managed` includes the entry that install-mcp writes."""
     from filelock import FileLock
 
@@ -142,8 +142,8 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
     from .settings_text import json_text
     from .install_mcp import _backup_file
 
-    settings = SettingsFile(path)
-    if not path.is_file():
+    settings = settings if settings is not None else SettingsFile(path)
+    if not settings.target.is_file():
         return []
     rows, changes = _plan(_groups(_config(path)), launcher, managed)
     if not apply or not changes:
