@@ -721,6 +721,12 @@ def capability_summary(report: dict) -> dict:
     if "skill_advisories" in report:
         report["skill_advisory_count"] = len(report.pop("skill_advisories"))
     report["worker_unsupported_efforts"] = list(WORKER_UNSUPPORTED_EFFORTS)
+    if patterns := report.get("alias_patterns"):
+        # The built-in families are the same in every profile, so the short view names only their targets.
+        report["alias_patterns"] = {
+            name: {k: rule[k] for k in ("model", "effort") if rule[k]} if rule.get("source") == "builtin" else rule
+            for name, rule in patterns.items()
+        }
     limits = report["limits"]
     observed = limits["overhead_input_tokens"].get("observed")
     for key in ("managed_tool_output", "managed_cool_down_s", "queue_estimate", "overhead_input_tokens"):

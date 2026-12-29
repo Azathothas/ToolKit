@@ -390,8 +390,10 @@ class Visits:
         if elapsed >= self.next_comparison:
             from .compute_fitness import assess
 
-            assess(self.manager(), leases, now=now)
             self.next_comparison = elapsed + 30
+            # A comparison is a hint. A malformed record in it must never end this profile's timer.
+            with suppress(AttributeError, KeyError, TypeError, ValueError, OSError, BridgeError):
+                assess(self.manager(), leases, now=now)
         available = MAX_VISITS - sum(thread.is_alive() for thread in self.threads.values())
         for worker in sorted(leases, key=lambda key: self.started.get(key, float("-inf"))):
             row = leases[worker]

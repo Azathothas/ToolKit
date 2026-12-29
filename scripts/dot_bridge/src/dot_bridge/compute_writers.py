@@ -20,10 +20,13 @@ def activity(manager, worker, action):
     lock = manager._lease_lock(worker, kind)
     with state(manager, worker):
         row = manager.record(worker)
-        if not row or row.get("state") != "running":
+        if not row:
             raise BridgeError(
-                f"The lease is no longer running. Check dot_bridge compute status {worker}.",
-                code="lease_closing" if row else "no_active_record",
+                f"No lease {worker} in this profile. Run dot_bridge compute list.", code="no_active_record"
+            )
+        if row.get("state") != "running":
+            raise BridgeError(
+                f"The lease is no longer running. Check dot_bridge compute status {worker}.", code="lease_closing"
             )
         if group == "inspection":
             require_idle(manager, worker)

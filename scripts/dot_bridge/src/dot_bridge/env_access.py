@@ -31,7 +31,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext, suppress
+from contextlib import ExitStack, nullcontext, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -3267,14 +3267,16 @@ class Environments:
                         f"After owner exit, run dot_bridge env stop --recover --worker {worker}.",
                         code="unknown_id",
                     )
-                if "compute" in row and row.get("state") == "running":
-                    from .compute_lifecycle import request_retirement
+                with ExitStack() as until_end:
+                    if "compute" in row and row.get("state") == "running":
+                        from .compute_writers import activity
 
-                    request_retirement(self, worker, False)
-                    row = self.record(worker)
-                if session_close and owner is not None:
-                    row["release_source"] = "mcp-session-close"
-                return {**self._stop(worker, row), **self._setup_error(row)}
+                        # No writer starts from here on. A stop that fails before its commit leaves the lease running.
+                        until_end.enter_context(activity(self, worker, "inspection"))
+                        row = self.record(worker)
+                    if session_close and owner is not None:
+                        row["release_source"] = "mcp-session-close"
+                    return {**self._stop(worker, row), **self._setup_error(row)}
         except Timeout as exc:
             if recover or pending_only or not self._ask_stop(worker, owner):
                 text = "Environment transition in progress. Retry environment status."

@@ -335,7 +335,8 @@ def table(head, rows):
 
 
 def exit_codes_text():
-    from . import compute_calls, compute_guest, compute_job, compute_new_disk, compute_session, post_install, renewal
+    from . import compute_calls, compute_guest, compute_job, compute_new_disk, compute_session, env_docker, post_install
+    from . import renewal
 
     rows = {
         0: "Completed or reported local information. Check for partial results and empty selections.",
@@ -362,6 +363,7 @@ def exit_codes_text():
         compute_calls.EXIT_TARGET_IS_DIR: "The file destination is a directory.",
         compute_calls.EXIT_NOT_A_FILE: "The source is not a regular file.",
         compute_calls.EXIT_TOO_LARGE: "The source exceeds the transfer limit.",
+        **env_docker.START_ERRORS,
         124: "A workspace command timed out.",
         127: "A required remote command was unavailable.",
     }
