@@ -91,9 +91,12 @@ def test_a_conversation_that_lost_its_place_goes_on_elsewhere(h, clock, monkeypa
     assert [s[0] for s in served] == ["a", "b"]
 
 
+@pytest.mark.parametrize("closed", [False, True])
 @pytest.mark.parametrize("others", ["open", "open later"])
-def test_a_tool_result_for_a_limited_account_goes_on_elsewhere(h, clock, monkeypatch, tmp_path, others):  # noqa: F811
-    """The limit came while a worker ran a command. It then waited a day, although another account was free."""
+def test_a_tool_result_for_a_limited_account_goes_on_elsewhere(h, clock, monkeypatch, tmp_path, others, closed):  # noqa: F811
+    """The limit came while a worker ran a command. It then waited a day, although another account was free.
+
+    `closed`: the time of the limit is over, but the operator closed the account, so nobody tests it."""
     clock.return_value = now = time.time()
     limited, served = pooled(h, monkeypatch, tmp_path)
     shares, answer = Shares(h.home), h.asb.script
@@ -110,6 +113,10 @@ def test_a_tool_result_for_a_limited_account_goes_on_elsewhere(h, clock, monkeyp
     limited["a"] = True
     a = tmp_path / "a"
     dot_limits._record(a, dot_limits.WORKER, dot_limits.scope(a), now, source="worker")
+    if closed:
+        shares.set("account", "a", 0, now + 9000)
+        clock.return_value = now + 620
+        assert dot_limits.member_evidence(a)["probe_due"]
     shares.remove("account", "b")
     if others == "open later":
         shares.set("account", "b", 0, time.time() + 2)
