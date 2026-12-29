@@ -97,7 +97,7 @@ def test_saved_json(tmp_path, project):
     entry = {
         "command": launcher,
         "args": ["--codex-home", str(tmp_path), "mcp", "--tool-set", "agents"],
-        "env": {"x": "é"},
+        "env": {"x": "\u00e9"},
     }
     doc = {"mcpServers": {"work": entry}}
     if project:
@@ -117,7 +117,7 @@ def test_update_json_launcher(tmp_path):
         "args": ["--codex-home", str(tmp_path), "mcp", "--tool-set=agents"],
         "command": old,
         "type": "stdio",
-        "env": {"extra": "é"},
+        "env": {"extra": "\u00e9"},
     }
     raw = BOM + json.dumps({"mcpServers": {"dot_bridge": entry}}, separators=(",", ":")).encode()
     path.write_bytes(raw)
@@ -217,7 +217,7 @@ def test_generated_round_trip(tmp_path, json_file, monkeypatch):
         tail = rng.choice(["", nl, nl * 2])
         if json_file:
             path = home / "claude_desktop_config.json"
-            doc = {"escaped": "é\\", "nested": [case, {"k": True}]}
+            doc = {"escaped": "\u00e9\\", "nested": [case, {"k": True}]}
             if rng.randrange(3):
                 doc["mcpServers"] = rng.choice([{}, {"other": {"args": ["x"]}}])
             body = json.dumps(
@@ -231,7 +231,7 @@ def test_generated_round_trip(tmp_path, json_file, monkeypatch):
             body = nl.join(
                 [
                     f"# {case}",
-                    f"theme{indent}= 'é' # keep",
+                    f"theme{indent}= '\u00e9' # keep",
                     rng.choice(
                         [
                             "mcp_servers = {  }",
