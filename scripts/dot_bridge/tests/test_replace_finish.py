@@ -484,3 +484,8 @@ def test_an_older_previous_machine_is_not_forgotten(swapped):
     report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
     text = report["machines"][0]["detail"]
     assert not code and "compute down dev-old" in text and "dev-old-2" not in text and "nothing to end" not in text
+
+
+def test_the_refusal_says_that_both_machines_cost(swapped):
+    report, _ = swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    assert "dev and dev-old both live and cost" in "\n".join(swap.display(report).splitlines()[-3:])

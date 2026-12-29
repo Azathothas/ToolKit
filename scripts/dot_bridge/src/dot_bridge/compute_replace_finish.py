@@ -282,6 +282,7 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
                     lines += [f"To bring it to {name} (choose an unused destination):", *copies]
                 # The copies lie under other names, so this option would refuse again.
                 lines += [
+                    f"{name} and {kept} both live and cost. "
                     f"{'Copy what you need, then end' if copies else 'Save what you need, then end'} {kept} with:",
                     down,
                 ]
