@@ -4736,6 +4736,26 @@ def create_http_server(
                     receipt.output_format = replay.text_format(request, self._messages)
                     if saved.get("state") == "complete" or "terminal_limit" in saved:
                         return receipt
+                    if attempt.completed and saved.get("state") in ("active", "submitting"):
+                        # The historical pointer blocks resubmission even if the old service state is unknown.
+                        # A late verified completion may still supply the original answer.
+                        asb = state.bridge.state(ctx, bundle).pool.asb
+                        result = replay._operator_lookup(ctx.codex_home, asb, saved.copy())
+                        if result.status == "completed" and receipt.retire(
+                            result, asb=asb, thread=replay.saved_thread(ctx.codex_home, saved), require_proof=True
+                        ):
+                            if "settled_text" in receipt.data:
+                                receipt.render_settled(request, self._messages)
+                            if receipt.data.get("state") == "complete":
+                                return receipt
+                        action = receipt.command()
+                        error = BridgeError(
+                            f"A later request replaced this turn. Run {action} to check the original result.",
+                            code="conversation_conflict",
+                            details={"operator_action": action},
+                        )
+                        error.reason = "receipt_superseded"
+                        raise error
                     if attempt.completed or (
                         (resume or saved)
                         and not (
