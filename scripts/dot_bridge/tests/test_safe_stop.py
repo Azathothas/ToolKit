@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -386,6 +387,26 @@ def work(tmp_path, monkeypatch):
     return SimpleNamespace(home=home, folder=folder, look=look, key=key)
 
 
+def elsewhere(repo):
+    """Its remote does not lie on this machine, and never did. A folder is none: what only that has goes with it."""
+    git(repo, "config", "remote.origin.url", "https://example.invalid/app.git")
+    folder = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo, check=True, capture_output=True
+    )
+    store = Path(os.fsdecode(folder.stdout).rstrip("\n"))
+    (store / "FETCH_HEAD").unlink(missing_ok=True)
+    for log in (store / "logs/HEAD", *store.glob("logs/refs/remotes/*/HEAD")):
+        if log.exists():
+            log.write_bytes(
+                re.sub(rb"clone: from .*", b"clone: from https://example.invalid/app.git", log.read_bytes())
+            )
+
+
+def here(repo, remote):
+    """For a push or fetch without a network. Call elsewhere() after it."""
+    git(repo, "config", "remote.origin.url", str(remote))
+
+
 def repository(folder, remote=None):
     folder.mkdir()
     git(folder, "init", "-q", "-b", "main")
@@ -396,6 +417,7 @@ def repository(folder, remote=None):
         subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
         git(folder, "remote", "add", "origin", str(remote))
         git(folder, "push", "-q", "-u", "origin", "main")
+        elsewhere(folder)
     return folder
 
 
@@ -526,6 +548,7 @@ def test_down_finds_only_repositories_with_work_inside_dependency_trees(work, tr
     dirty = repository(nested / "auth-lib")
     clean = repository(deps / "other")
     git(clean, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(clean)
     found = work.look()
     assert found["complete"] and found["repositories_checked"] == 2
     assert list(by_path(found)) == [str(dirty)] and by_path(found)[str(dirty)]["unpushed"] == 1

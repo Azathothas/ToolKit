@@ -12,7 +12,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_fleet import cloud as cloud
 from test_lease_locks import live  # noqa: F401
 from test_rv_fleet import three_of_four
-from test_safe_stop import git, repository
+from test_safe_stop import elsewhere, git, repository
 
 from dot_bridge import compute_fleet_end, compute_fleet_mark, compute_lifecycle, compute_unsaved
 from dot_bridge.errors import BridgeError
@@ -60,6 +60,7 @@ def test_a_large_result_that_git_ignores_is_named(tmp_path):
     home.mkdir()
     origin = repository(tmp_path / "origin")
     git(tmp_path, "clone", "-q", str(origin), str(home / "repo"))
+    elsewhere(home / "repo")
     (home / "repo/.git/info/exclude").write_text("*.bin\n")
     (home / "repo/model.bin").write_bytes(b"x" * 25_000_000)
     seen = looks(home)
@@ -75,6 +76,7 @@ def test_a_large_file_that_git_has_is_no_question(tmp_path):
     git(origin, "add", ".")
     git(origin, "commit", "-qm", "data")
     git(tmp_path, "clone", "-q", str(origin), str(home / "repo"))
+    elsewhere(home / "repo")
     seen = looks(home)
     assert not only(home, seen) and not [path for path, _ in seen["holdings"]["files"] if path.startswith(str(home))]
     (home / "repo/data set.bin").write_bytes(os.urandom(25_000_000))  # Changed: the other look tells it.

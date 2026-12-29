@@ -15,7 +15,7 @@ from test_lease_locks import live  # noqa: F401
 from test_rv_sixth import everything, files, many, out, restored
 from test_rv_third import end as end
 from test_rv_third import pushed
-from test_safe_stop import git, repository
+from test_safe_stop import elsewhere, git, repository
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="runs the programs of the machine")
 
@@ -81,6 +81,7 @@ def test_a_named_credential_that_only_git_still_has(machine, end, tmp_path, how)
         git(app, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(other), "sub")
         git(app, "commit", "-qm", "sub")
         git(app, "update-ref", "refs/remotes/origin/main", "HEAD")
+        elsewhere(app)
         app = app / "sub"
         git(app, "config", "user.name", "me")
         git(app, "config", "user.email", "me@example.invalid")
@@ -229,6 +230,7 @@ def test_thirty_thousand_commits(machine, end, tmp_path, state):
     git(app, "reset", "-q", "--hard")
     if state == "pushed":
         git(app, "update-ref", "refs/remotes/origin/main", "HEAD")
+        elsewhere(app)
     (app / "new").write_text("work")
     began = time.monotonic()
     ended, saved, rows = end()
@@ -258,9 +260,11 @@ def test_a_history_over_the_limit_begins_at_the_remote(machine, end, tmp_path):
     git(app, "add", "big")
     git(app, "commit", "-qm", "big")
     git(app, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(app)
     (app / "big").unlink()
     git(app, "commit", "-qam", "gone")
     git(app, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(app)
     (app / "mine").write_text("work")
     git(app, "add", "mine")
     git(app, "commit", "-qm", "mine")
@@ -317,6 +321,7 @@ def test_ordinary_names_in_a_project(machine, end, name, state):
     git(app, "commit", "-qm", "one")
     if state == "pushed":
         git(app, "update-ref", "refs/remotes/origin/main", "HEAD")
+        elsewhere(app)
     ended, saved, rows = end()
     print("KEPT", state, name, not ended)
     assert ended or any("credential" in reason for _, reason, _ in rows)

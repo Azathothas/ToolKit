@@ -218,10 +218,11 @@ def remote_refs(git):
     names = []
     for name in git("remote").splitlines():
         try:
-            address = git("remote", "get-url", name).strip()  # With url.X.insteadOf applied.
+            # With url.X.insteadOf applied. What was pushed lies at the second kind of address.
+            addresses = git("remote", "get-url", "--all", name) + git("remote", "get-url", "--push", "--all", name)
         except ValueError:
             continue
-        if outside_address(address):
+        if all(map(outside_address, addresses.splitlines())):
             names.append(f"refs/remotes/{name}/")
     refs = git("for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes").splitlines()
     refs = dict(line.split(" ") for line in refs if line.startswith(tuple(names))) if names else {}

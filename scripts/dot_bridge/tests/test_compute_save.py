@@ -11,7 +11,7 @@ import pytest
 
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
-from test_safe_stop import git, repository
+from test_safe_stop import elsewhere, git, here, repository
 
 from dot_bridge import cli, compute_checkpoint, compute_fleet_end, compute_guest, compute_save
 
@@ -264,7 +264,6 @@ def test_only_a_reflog_remembers_the_unpushed_commit(machine, tmp_path):
     git(repo, "commit", "--allow-empty", "-qm", "local")
     local = git_bytes(repo, "rev-parse", "HEAD").strip().decode()
     git(repo, "reset", "--hard", "origin/main")
-    elsewhere(repo)
     code, report = machine.save()
     assert code == 0, report  # The address of a remote needs no decision: it is saved.
     (row,) = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
@@ -588,6 +587,7 @@ def test_a_repository_in_any_folder_that_is_left_out_keeps_its_work(machine, nam
     folder.parent.mkdir(exist_ok=True)
     repo = repository(folder)
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(repo)
     if change == "untracked":
         (repo / "draft").write_text("nobody has this")
     elif change != "nothing":
@@ -609,6 +609,7 @@ def test_a_repository_in_a_virtual_environment_comes_back(machine, tmp_path):
     folder.parent.mkdir()
     repo = repository(folder)
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(repo)
     (repo / "a").write_text("the fix that nobody pushed")
     code, receipt = machine.save()
     assert code == 0, receipt
@@ -785,6 +786,7 @@ def test_new_files_for_a_while_are_saved_too(machine, tmp_path):
     clone, edited = (repository(tmp / name) for name in ("clone", "edited"))
     for repo in (clone, edited):
         git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        elsewhere(repo)
     (edited / "a").write_text("the fix that nobody pushed")
     with socket.socket(socket.AF_UNIX) as sock:
         with pytest.MonkeyPatch.context() as patch:
@@ -1356,11 +1358,6 @@ def test_a_bare_repository_of_the_user_below_a_name_of_git(machine, tmp_path):
     assert {"workspace/app/modules/own.git", "workspace/app/logs/own.git"} <= {row["path"] for row in rows}
 
 
-def elsewhere(repo):
-    """Its remote does not lie on this machine. A folder is none: what only that has can go with the machine."""
-    git(repo, "config", "remote.origin.url", "https://example.invalid/app.git")
-
-
 def with_submodule(machine, tmp_path):
     app = repository(machine.work / "app", tmp_path / "remote")
     source = repository(tmp_path / "source")
@@ -1384,6 +1381,7 @@ def test_an_ordinary_repository_has_nothing_of_the_user_in_its_own_folder(machin
     git(repo, "worktree", "add", "-q", "-b", "tree", str(machine.work / "tree"))
     git(repo, "pack-refs", "--all")
     git(repo, "gc", "-q")
+    here(repo, tmp_path / "remote")
     git(repo, "fetch", "-q")
     code, receipt = machine.save()
     assert code == 0, receipt
@@ -1778,7 +1776,7 @@ subprocess.Popen = Counted
 """
     used = []
     for count in (4, 5, 60):  # The first save has no commit yet that only the reflog knows.
-        git(repo, "config", "remote.origin.url", str(tmp_path / "remote"))
+        here(repo, tmp_path / "remote")
         history(repo, count, start=count * 100)
         if remote != "none":
             git(repo, "push", "-q", "origin", "main~2:refs/heads/main" if remote == "half" else "main")
@@ -1815,6 +1813,7 @@ def test_the_name_of_a_credential_in_the_stream_of_the_history(machine, tmp_path
     git(repo, "rm", "-q", "deep/server.pem")
     git(repo, "commit", "-qm", "gone")
     if kind.startswith("pushed"):
+        here(repo, tmp_path / "remote")
         git(repo, "push", "-q", "origin", "main")
         git(repo, "fetch", "-q")
         if kind == "pushed":
@@ -1839,6 +1838,7 @@ def test_a_long_history_of_the_remote_is_cut_and_the_own_work_is_saved(machine, 
         git(repo, "commit", "-qm", f"data {n}")
     git(repo, "rm", "-q", "data")
     git(repo, "commit", "-qm", "without")
+    here(repo, tmp_path / "remote")
     git(repo, "push", "-q", "origin", "main", "HEAD~2:refs/heads/old")
     git(repo, "fetch", "-q")
     elsewhere(repo)
@@ -1892,6 +1892,18 @@ def test_a_history_over_the_limit_that_no_remote_has_says_so(machine):
     code, receipt = machine.save()
     (row,) = [row for row in receipt["excluded"] if row["reason"].startswith("Git history")]
     assert code == 2 and "no remote has it. Push it" in row["reason"], receipt
+
+
+def test_a_remote_that_pushes_into_a_folder_here_is_none(machine, tmp_path):
+    Path(machine.places[2]).mkdir()
+    clone = repository(Path(machine.places[2]) / "copy")
+    elsewhere(clone)
+    git(clone, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert machine.save()[0] == 0
+    assert not json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
+    git(clone, "config", "remote.origin.pushurl", str(tmp_path / "remote"))
+    assert machine.save()[0] == 0
+    assert json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
 
 
 @pytest.mark.parametrize("how", ["clone", "fetch"])
@@ -2153,6 +2165,7 @@ def test_complete_git_refs_and_unborn_head(machine, tmp_path):
     main = repository(machine.work / "app")
     git(main, "commit", "--allow-empty", "-qm", "remote only")
     git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(main)
     git(main, "reset", "--hard", "HEAD~")
     git(main, "checkout", "--detach", "main")
     assert machine.save()[0] == 0
@@ -2254,6 +2267,7 @@ def test_lfs_payload_of_a_pushed_commit_is_named(machine, tmp_path):
     payload.parent.mkdir(parents=True)
     payload.write_text("data")
     assert machine.save()[0] == 2
+    here(repo, tmp_path / "remote")
     git(repo, "push", "-q", "origin", "main")
     git(repo, "fetch", "-q")
     elsewhere(repo)

@@ -16,7 +16,7 @@ from test_compute_save import machine as machine
 from test_lease_locks import live  # noqa: F401
 from test_rv_third import end as end
 from test_rv_third import pushed
-from test_safe_stop import git
+from test_safe_stop import elsewhere, git
 
 from dot_bridge import compute_checkpoint, compute_save
 
@@ -242,6 +242,7 @@ def test_a_pushed_project_with_many_commits(machine, end, commits):
     many(app, 0, commits)
     git(app, "reset", "-q", "--hard")
     git(app, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elsewhere(app)
     began = time.monotonic()
     ended, saved, rows = end()
     print("SPENT", commits, round(time.monotonic() - began), "ENDED", ended)
