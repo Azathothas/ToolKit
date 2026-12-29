@@ -120,12 +120,18 @@ def test_pool_rotation_and_member_receipt(server, monkeypatch, tmp_path):
     principal = h.config["principals"][0]
     cfg = PoolConfig("demo", "r1", tuple(members), frozenset([principal.principal_id]), False, tmp_path / "pool")
     monkeypatch.setattr(http_server, "load_dot_pool", lambda *_: cfg)
+    # A rotated token can authenticate at the listener before the owner updates the pool grant.
+    h.config["principals"] += http_server.parse_token_specs(["replacement"])
     h.config["dot_pool"] = "demo"
     h.config["sse_keepalive_seconds"] = 10  # On a busy PC the 0.2 s of the harness put a line into one stream only.
     h.start()
     body = dict(model=MODEL, input="hello")
     path = "/v1/responses"
     assert h.post(path, dict(body, profile="one")).status_code == 403
+    assert not h.asb.added
+    missing_grant = h.post(path, body, {"Authorization": "Bearer replacement"})
+    assert missing_grant.status_code == 403
+    assert "ask the gateway operator" in missing_grant.json()["error"]["message"].lower()
     assert not h.asb.added
     first = h.asb.add_user_message
     calls = []

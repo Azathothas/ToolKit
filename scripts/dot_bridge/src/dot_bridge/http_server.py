@@ -2747,7 +2747,9 @@ def create_http_server(
             if not state.dot_pool:
                 return
             if principal.profile or principal.principal_id not in state.dot_pool.config.principals:
-                raise ProfileIsolationError("Principal is not authorized for this pool.")
+                raise ProfileIsolationError(
+                    "Your gateway token has no access to this pool. Ask the gateway operator to check your pool grant."
+                )
             pool.check_pool_request(self.headers, body)
             if "room_attachments" in body:
                 raise ProfileIsolationError("Room transfers are unavailable in pools.")
