@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 
 from filelock import FileLock
 
+from .compute_errors import said
 from . import agent_spec, dot_limits, machine_rules, machines
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
@@ -482,7 +483,7 @@ class MachineWorkers:
                 self._update(row, turn, beside=reply["beside"])
         except Exception as exc:
             if not isinstance(exc, BridgeError):
-                exc = BridgeError(f"The submission failed: {type(exc).__name__}: {exc}", code="worker_failed")
+                exc = BridgeError(f"The submission failed: {type(exc).__name__}: {said(exc)}", code="worker_failed")
             if sent and exc.code in ("machine_unreachable", "worker_failed", "invalid_response"):
                 # The machine may have it. The next look at this worker settles it by the id of the turn.
                 self.problems[row["machine"]] = exc
@@ -899,7 +900,9 @@ class MachineWorkers:
             self.pauses.pop(machine, None)
         except Exception as exc:
             if not isinstance(exc, BridgeError):
-                exc = BridgeError(f"The look at {machine} failed: {type(exc).__name__}: {exc}", code="worker_failed")
+                exc = BridgeError(
+                    f"The look at {machine} failed: {type(exc).__name__}: {said(exc)}", code="worker_failed"
+                )
             self.problems[machine] = exc
             pause = min(30, 2 * self.pauses.get(machine, (0, 1))[1])
             self.pauses[machine] = (time.monotonic() + pause, pause)

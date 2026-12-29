@@ -157,7 +157,8 @@ def test_no_handler_of_the_compute_commands_prints_such_a_fault_raw():
     """A look over the source: str(exc) or {exc} below a handler that also gets the fault of a command."""
     found = []
     folder = Path(dot_bridge.__file__).parent
-    for path in sorted([*folder.glob("compute*.py"), *folder.glob("save_*.py")]):
+    names = ("compute*.py", "save_*.py", "machine_work*.py")
+    for path in sorted(path for name in names for path in folder.glob(name)):
         for handler in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(handler, ast.ExceptHandler) or not handler.name:
                 continue

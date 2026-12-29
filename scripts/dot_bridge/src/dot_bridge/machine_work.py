@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from . import compute_job, machine_rules, machines
-from .compute_errors import printable
+from .compute_errors import printable, said
 from .errors import BridgeError, ValidationError
 from .machine_workers import cli_command, cli_wait
 from .work_placement import manager_for
@@ -122,7 +122,7 @@ def wait(selectors, read_group, timeout=None):
                     raise ValidationError("Unknown work: " + ", ".join(sorted(missing)))
                 stop.wait(2)
         except Exception as exc:
-            results.put((dict(machine=group[1], detail=str(exc)), 1))
+            results.put((dict(machine=group[1], detail=said(exc)), 1))
 
     try:
         for group, names in groups.items():
@@ -186,7 +186,7 @@ def command(home, args):
             try:
                 rows.extend(future.result())
             except Exception as exc:
-                errors["/".join(group)] = str(exc)
+                errors["/".join(group)] = said(exc)
     if args.as_json:
         return {"work": rows, "errors": errors}, int(bool(errors))
     return "\n".join([table(rows), *(printable(f"{key}: {why}") for key, why in errors.items())]), int(bool(errors))
