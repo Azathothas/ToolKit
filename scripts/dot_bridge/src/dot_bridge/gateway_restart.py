@@ -302,6 +302,17 @@ def request_restart(home, port=None, drain=None):
             raise BridgeError("Select one running restart-capable gateway with --port PORT.")
         marker, record = targets[0]
         request = root / ("restart-" + record["generation"])
+        # A killed requester releases its lock while the supervisor still owns the pending handoff.
+        end = time.monotonic() + HANDOFF_SECONDS + 3
+        while request.exists():
+            if time.monotonic() >= end:
+                raise BridgeError("The previous restart is still pending. Check gateway status.")
+            time.sleep(0.025)
+        try:
+            record = json.loads(read_shared(marker))
+        except FileNotFoundError:
+            raise BridgeError("The gateway stopped before the restart. Check gateway status.") from None
+        request = root / ("restart-" + record["generation"])
         atomic_write_text(request, f"{time.monotonic() + HANDOFF_SECONDS} {drain}", private=True)
         # Allow the retiring process to acknowledge and publish the handoff.
         end = time.monotonic() + HANDOFF_SECONDS + 3
