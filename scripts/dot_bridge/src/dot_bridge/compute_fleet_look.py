@@ -246,7 +246,12 @@ def measure(manager, lease, urls=None):
         raise BridgeError("The speed measurement gave no usable answer.", code="env_bad_response") from exc
     if speed["cpu"] is None and "guest_options" in row["compute"]:
         speed["cpu"] = container_cpu(manager, row)
-    change(manager, worker, lambda member: member.update(speed=speed))
+
+    def save(member):
+        member.update(speed=speed, probe_urls=urls)
+        network.remember(member, speed["network"]["rounds"], speed["boot"], speed["at"])
+
+    change(manager, worker, save)
     return worker, speed
 
 

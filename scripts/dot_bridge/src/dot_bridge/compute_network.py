@@ -65,13 +65,13 @@ def targets(urls):
     raise ValidationError("Choose up to four HTTPS probe URLs without credentials, queries or fragments.")
 
 
-def observations(rows, urls, now):
+def observations(rows, urls, now, *, max_age=300):
     """Validate the remote answer and use the PC clock across machines. Keep a digest instead of a URL."""
     if not isinstance(rows, list) or len(rows) > 3:
         raise ValueError("invalid probe rounds")
     result = []
     for age, answers in rows:
-        if not 0 <= age <= 300 or len(answers) != len(urls):
+        if not 0 <= age <= max_age or len(answers) != len(urls):
             raise ValueError("invalid probe round")
         samples = {}
         for url, (code, ms) in zip(urls, answers, strict=True):
@@ -102,3 +102,101 @@ def summary(rounds):
         codes=dict(Counter(code for code, _ in answers)),
         rounds=rounds,
     )
+
+
+# The next visit collects the answer. The timer never waits for slow HTTPS or opens another control connection.
+TIMER_PROBE = r"""
+import fcntl, os, stat
+from pathlib import Path
+def timer_probe(urls):
+    cache = Path.home() / ".cache" / "dot-bridge"
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(cache / "network-probe", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+            return []
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        prior = []
+        try:
+            saved_boot, saved_urls, stamp, results = json.loads(os.read(fd, 4096))
+            age = time.monotonic() - stamp
+            if saved_boot == boot and saved_urls == urls and 0 <= age < 86400:
+                prior = [[age, results]]
+        except (ValueError, TypeError):
+            pass
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        if os.fork() == 0:
+            try:
+                os.setsid()
+                os.dup2(fd, 3)
+                os.closerange(4, os.sysconf("SC_OPEN_MAX"))
+                with open(os.devnull, "r+b") as sink:
+                    for dest in range(3): os.dup2(sink.fileno(), dest)
+                os.nice(10)
+                stamp, results = probe_rounds(urls, 1)[0]
+                os.write(3, json.dumps([boot, urls, stamp, results]).encode())
+            finally:
+                os._exit(0)
+        return prior
+    finally:
+        os.close(fd)
+try:
+    previous_probes = timer_probe(json.loads(sys.argv[1]))
+except OSError:
+    previous_probes = []
+"""
+
+
+def history(groups, now):
+    samples = {
+        (row["at"], row["boot"]): row
+        for rows in groups
+        if isinstance(rows, list)
+        for row in rows
+        if now - 20 * 60 < row["at"] <= now
+    }
+    return [samples[key] for key in sorted(samples)[-1440:]]
+
+
+def remember(member, rounds, boot, now):
+    old = member.get("network_history", [])
+    existing = {(row["at"], row["boot"]) for row in old}
+    added = [
+        dict(row, boot=boot) for row in rounds if (row["at"], boot) not in existing and now - 86400 < row["at"] <= now
+    ]
+    hours = {k: v for k, v in member.get("network_hours", {}).items() if now - 86400 < v["at"] <= now}
+    # At upgrade, include observations that predate hourly summaries.
+    for row in added if "network_hours" in member else [*old, *added]:
+        if not now - 86400 < row["at"] <= now:
+            continue
+        key = str(int(row["at"] // 3600))
+        stats = summary([row])
+        del stats["rounds"]
+        stats.update(at=row["at"], since=row["at"])
+        hours[key] = combined([hours[key], stats]) if key in hours else stats
+    member["network_hours"] = hours
+    member["network_history"] = history((old, added), now)
+
+
+def combined(periods):
+    codes = Counter()
+    for period in periods:
+        codes.update(period["codes"])
+    return dict(
+        since=min(p["since"] for p in periods),
+        at=max(p["at"] for p in periods),
+        asked=sum(p["asked"] for p in periods),
+        failed=sum(p["failed"] for p in periods),
+        slow=sum(p["slow"] for p in periods),
+        worst_ms=max(p["worst_ms"] for p in periods),
+        codes=dict(codes),
+    )
+
+
+def day_report(member, now):
+    """The oldest included hour may straddle the day boundary. Report the actual time span."""
+    periods = [p for p in member.get("network_hours", {}).values() if now - 86400 < p["at"] <= now]
+    return combined(periods) if periods else None

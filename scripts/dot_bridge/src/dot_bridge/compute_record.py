@@ -24,6 +24,7 @@ from pathlib import Path
 from filelock import Timeout
 
 from .profile_locks import FileLock
+from . import compute_network
 from .fileio import read_shared
 
 # A change of one of these means another lease, another allocation or another certified listener. An operation that
@@ -116,6 +117,7 @@ RULES = {
     "renewal": _latest("attempt_at"),
     "timer": _timer,
     "machine": _latest("at"),
+    "network_history": lambda mine, theirs, before: compute_network.history((mine, theirs), time.time()),
     "replaced": _present,
     "restart": _present,
     "stopped_since": _present,

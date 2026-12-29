@@ -96,7 +96,7 @@ print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*dis
     disk_free_bytes=disk.f_bavail*disk.f_frsize,processes=sum(n.isdigit() for n in os.listdir("/proc")),
     process_limit=min(limits,default=0),kernel=os.uname().release,portal=portal,load=os.getloadavg()[:2],
     memory_used_bytes=used,memory_largest=largest,busy_us=busy,net_in_bytes=net[0],net_out_bytes=net[1],
-    boot=boot,grows=grows,jobs=jobs,jobs_running=len(running),cpu_model=chip)))
+    boot=boot,grows=grows,jobs=jobs,jobs_running=len(running),cpu_model=chip, probes=globals().get("previous_probes", []))))
 """
 MOST = 2**60  # No machine has more bytes or processes. A larger number would break every report that shows it.
 NUMBERS = ("cpus", "memory_bytes", "disk_bytes", "disk_used_bytes", "disk_free_bytes", "processes", "process_limit")
@@ -146,7 +146,18 @@ def told_jobs(said):
 
 def look(manager, row, *, read_only=False):
     """One command on the machine, over the channel that every visit of the timer uses. No login."""
+    from . import compute_maintenance, compute_network
+    from .compute_record import quiet_deadline
+
+    now = time.time()
+    previous = row["compute"].get("last_network_probe")
+    due = not isinstance(previous, (int, float)) or not 0 <= now - previous < OBSERVE_S
+    sample = compute_maintenance._in_timer and not read_only and due and quiet_deadline(row["compute"]) <= now
     argv = ["/usr/bin/python3", "-IB", "-c", OBSERVE]
+    if sample:
+        urls = compute_network.targets(row["compute"].get("probe_urls"))
+        argv[-1] = compute_network.PROBE + compute_network.TIMER_PROBE + OBSERVE
+        argv.append(json.dumps(urls))
     guest = "guest_options" in row["compute"]
     started = time.monotonic()
     if guest:
@@ -161,6 +172,9 @@ def look(manager, row, *, read_only=False):
         return None
     seen = json.loads(reply["stdout"])
     facts = {name: number(seen[name], name == "cpus") for name in NUMBERS}
+    if sample:
+        facts["last_network_probe"] = now
+        facts["network_rounds"] = compute_network.observations(seen.get("probes", []), urls, time.time(), max_age=86400)
     if not guest or not facts["process_limit"]:
         facts["process_limit"] = PROCESS_LIMIT
     facts.update({name: number(seen[name]) for name in COUNTS if seen.get(name) is not None})
@@ -261,10 +275,20 @@ def observe(manager, worker, row, *, read_only=False, at_once=False):
             start_portal(manager, worker, row)
         except FAILURES as exc:
             facts["relay_failed"] = cause_text(exc)
-    local(manager, worker, row)
-    member.pop("first_look_missed_at", None)
-    member["machine"] = facts
-    manager._store(worker, row)
+    from .compute_draft import state
+
+    with state(manager, worker):
+        # A simultaneous foreground measurement may already have added to this hour.
+        local(manager, worker, row)
+        member.pop("first_look_missed_at", None)
+        if (probe := facts.pop("last_network_probe", None)) is not None:
+            member["last_network_probe"] = probe
+        if rounds := facts.pop("network_rounds", None):
+            from . import compute_network
+
+            compute_network.remember(member, rounds, facts["boot"], facts["at"])
+        member["machine"] = facts
+        manager._store(worker, row)
 
 
 def answer(manager, row, *, read_only=False):
