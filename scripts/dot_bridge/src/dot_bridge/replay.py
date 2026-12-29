@@ -26,7 +26,7 @@ import httpx
 from filelock import Timeout
 
 from .profile_locks import FileLock
-from .errors import BridgeError, PolicyRefusal
+from .errors import BridgeError, PolicyRefusal, ThreadNotFoundError
 from .fileio import atomic_write_text, read_shared
 
 TTL = 3600
@@ -394,7 +394,7 @@ def _find_message(asb, thread, saved):
     return Lookup("incomplete")
 
 
-def _lookup(asb, thread, saved):
+def _lookup(asb, thread, saved, *, owner=False):
     from .asb import ADMISSION_OUTCOMES, scoped_items, turn_status_class
     from .result_recovery import partial_view
 
@@ -433,6 +433,8 @@ def _lookup(asb, thread, saved):
     else:
         return Lookup("incomplete")
     if pinned:
+        if owner:
+            return _pinned(asb, thread, pinned) or Lookup("unlisted")
         return Lookup()
     matches = []
     if "baseline" in saved and len(candidates) == 1 and (baseline is None or baseline in seen):
@@ -548,7 +550,7 @@ def _pinned(asb, thread, turn):
     return found and Lookup("admitted", "in_progress" if found[0] == "running" else found[0], turn)
 
 
-def lookup(asb, thread, saved):
+def lookup(asb, thread, saved, *, owner=False):
     """A missing or truncated read is not proof that an upstream mutation failed."""
     from .upstream import request_deadline
     from .worker_plane import short_hash
@@ -558,7 +560,9 @@ def lookup(asb, thread, saved):
             return Lookup()
         with request_deadline(time.monotonic() + 5):
             try:
-                return _lookup(asb, thread, saved)
+                return _lookup(asb, thread, saved, owner=True) if owner else _lookup(asb, thread, saved)
+            except ThreadNotFoundError:
+                return Lookup("missing") if owner else Lookup()
             except BridgeError as exc:
                 if not _unanswered(exc):
                     raise
