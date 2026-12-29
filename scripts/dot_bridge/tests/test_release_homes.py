@@ -167,3 +167,14 @@ def test_resume_on_older_standalone_draft_points_to_inventory(tmp_path, monkeypa
         assert manager.path.read_bytes() == before
     finally:
         dispatcher.close()
+
+
+@pytest.mark.parametrize("words", [["guest", "status"], ["repair"], ["unsaved"]])
+def test_named_noncompute_lease_gives_a_management_step(tmp_path, capsys, monkeypatch, words):
+    from dot_bridge import cli, compute_maintenance
+
+    monkeypatch.setattr(compute_maintenance, "ensure_for_leases", lambda _: None)
+    handle = next(iter(restore_home(tmp_path, "0.1.20")))
+    code = cli.main(["--codex-home", str(tmp_path), "--json", "compute", *words, handle])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 1 and "compute list" in json.dumps(report)

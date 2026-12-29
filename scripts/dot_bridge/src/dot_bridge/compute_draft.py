@@ -171,9 +171,17 @@ class LeaseRowChanged(ObservationConflict):
     """An overlapping local store invalidated the caller's snapshot."""
 
 
-def check_row(manager, worker, row):
+def compute_receipt(row):
     receipt = row.get("compute")
-    require(isinstance(receipt, dict), "Invalid compute lease.")
+    require(
+        isinstance(receipt, dict),
+        "This environment has no compute receipt. Run dot_bridge compute list to see its management command.",
+    )
+    return receipt
+
+
+def check_row(manager, worker, row):
+    receipt = compute_receipt(row)
     if other_build(row):
         raise ConfirmedRefusal(
             "Another build of dot_bridge created this lease, so this build leaves it alone. "

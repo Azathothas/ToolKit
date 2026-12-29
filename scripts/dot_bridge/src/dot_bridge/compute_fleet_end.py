@@ -130,7 +130,7 @@ def holdings(manager, row, limit_s=None):
 
 def remains(manager, lease, *, skip_copy=False, quick=False):
     """What only exists on one machine: {"state": found, empty, unknown or gone, "unsaved": the look, ...}."""
-    from .compute_draft import local, other_build
+    from .compute_draft import compute_receipt, local, other_build
 
     worker, row, began = None, None, time.monotonic()
     try:
@@ -138,9 +138,17 @@ def remains(manager, lease, *, skip_copy=False, quick=False):
 
         worker = resolve_handle(manager, lease)
         row = manager.record(worker)
-        member = (row or {}).get("compute")
-        if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":
-            return {"state": "gone", "handle": worker}  # Ended, or its end was decided before.
+        if not row:
+            return {"state": "gone", "handle": worker}
+        member = compute_receipt(row)
+        if other_build(row):
+            return {
+                "state": "unknown",
+                "handle": worker,
+                "why": "Use the build that created this lease to inspect its work.",
+            }
+        if row.get("state") != "running":
+            return {"state": "gone", "handle": worker}  # Its end was decided before, or nobody could use it yet.
         local(manager, worker, row)
         if is_surely_empty(member):
             return {"state": "gone", "handle": worker}  # Its disk is new and empty.
