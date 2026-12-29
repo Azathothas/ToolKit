@@ -1899,7 +1899,8 @@ def test_pooled_previous_response_survives_clock_jump_after_restart(h, monkeypat
     assert len(h.service.taken) == 1 and len(h.asb.added) == 1
 
 
-def test_lost_json_reader_releases_binding_before_delivery(h, monkeypatch):
+@pytest.mark.parametrize("finished", [False, True], ids=["new-turn", "finished-answer"])
+def test_lost_json_reader_releases_binding_before_delivery(h, monkeypatch, finished):
     """The client leaves after admission. A local read then fails before the response writer starts."""
     admitted, leave = threading.Event(), threading.Event()
     clients = h.dispatcher._get_clients.side_effect
@@ -1912,6 +1913,7 @@ def test_lost_json_reader_releases_binding_before_delivery(h, monkeypatch):
         return clients(ctx)
 
     h.dispatcher._get_clients.side_effect = fail_once
+    h.service.steps = 0 if finished else 1
     client = Client(h, 7, stream=False).say()
     client.patience = 0.5
     try:
@@ -1926,6 +1928,10 @@ def test_lost_json_reader_releases_binding_before_delivery(h, monkeypatch):
         assert receipt.data["state"] == "active"
     client.patience = 20
     monkeypatch.setattr(replay, "OUTAGE_RETRY_S", 1)
+    if finished:
+        assert client.work(10) == "finished after 0"
+        assert len(h.asb.added) == 1 and not h.asb.interrupts
+        return
     original = dict(client.body), dict(client.headers)
     client.turn_id("turn-1-again")
     client.body["input"] = [*client.body["input"], user("please continue")]

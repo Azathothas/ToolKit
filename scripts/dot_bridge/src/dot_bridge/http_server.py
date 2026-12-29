@@ -4707,6 +4707,8 @@ def create_http_server(
                             refused.append((ctx, bundle, fields, exc))
                         raise
                     claims.enter_context(claim.pop_all())
+                    # Admission owns the binding before delivery starts. Setup can still fail after this return.
+                    claims.callback(ex.close)
                     return ex
 
             with ExitStack() as claims:
