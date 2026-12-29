@@ -188,7 +188,9 @@ def worker_status(home, machine, state):
             result[name] = dict(
                 error_code=turn["error_code"],
                 retry_at=when,
-                suggested_action=machine_rules.next_step(when, f"machine send {machine} {name} FILE"),
+                suggested_action=machine_rules.next_step(
+                    when, f"machine send {machine} {name} FILE", turn["error_code"]
+                ),
             )
     return result
 
@@ -1044,7 +1046,8 @@ class MachineWorkers:
             out.update(error_code=now["error_code"], reason=now.get("reason"), error=now["error"])
             if "retry_at" in now:
                 out.update(
-                    retry_at=now["retry_at"], suggested_action=machine_rules.next_step(now["retry_at"], "worker_send")
+                    retry_at=now["retry_at"],
+                    suggested_action=machine_rules.next_step(now["retry_at"], "worker_send", now["error_code"]),
                 )
         if unread:
             out["next_call"] = dict(tool="worker_result", arguments=dict(name=row["name"], turn=unread[0]))
@@ -1095,7 +1098,8 @@ class MachineWorkers:
             page.update(outcome="refused", retry_safe=False, retryable=False)
         elif "retry_at" in turn:
             page.update(
-                retry_at=turn["retry_at"], suggested_action=machine_rules.next_step(turn["retry_at"], "worker_send")
+                retry_at=turn["retry_at"],
+                suggested_action=machine_rules.next_step(turn["retry_at"], "worker_send", turn["error_code"]),
             )
         elif turn.get("error"):
             lost = turn["error_code"] == "worker_lost" or turn.get("reason") == "too_large"
@@ -1458,7 +1462,9 @@ def _closed(mine, team, name):
 
 def _cli_step(view):
     if view.get("error_code") in machine_rules.LIMITS:
-        action = machine_rules.next_step(view.get("retry_at"), f"machine send {view['machine']} {view['name']} FILE")
+        action = machine_rules.next_step(
+            view.get("retry_at"), f"machine send {view['machine']} {view['name']} FILE", view["error_code"]
+        )
         old = view.get("suggested_action")
         if old:
             for key in ("error", "text"):
