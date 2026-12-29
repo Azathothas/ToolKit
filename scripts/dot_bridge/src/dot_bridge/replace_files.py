@@ -242,6 +242,9 @@ def first_missing(root, relative):
     return None
 
 
+NESTED_MOUNT = 42  # Only the PC reads it, never a user.
+
+
 class NestedMount(ValueError):
     pass
 
@@ -310,6 +313,6 @@ if __name__ == "__main__":
     try:
         print(json.dumps(main(*sys.argv[1:])))
     except NestedMount:
-        sys.exit(42)
+        sys.exit(NESTED_MOUNT)
     except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError):
         sys.exit(1)
