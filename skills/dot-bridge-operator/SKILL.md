@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=b16afb0009268dbfafd5b2533fa1e7c2e2bc4dab76ca8113d135dc19bae9d4a1 -->
+<!-- bridge-sha256: PinnedSha256=ccedd92b94324da176bd9886d838881fbfc8ef0b781f07c66e4b8ed0d0b1cfbc -->
 
 # dot-bridge-operator
 
@@ -22,6 +22,8 @@ On Windows, `install.ps1` prepares the new version alongside the old one. It lea
 Cleanup waits at least 24 hours. It can leave files in use. Close the listed programs. Then run the installer again to retry cleanup.
 
 When install.ps1 reports `publication_deferred`, a launcher is in use. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
+
+An update can replace the first installation in the background. On Linux and macOS, a second update waits for it. On Windows, the second update changes nothing. Repeat the printed command after a minute. Close any programs that it names.
 
 For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients and stop gateways. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 
