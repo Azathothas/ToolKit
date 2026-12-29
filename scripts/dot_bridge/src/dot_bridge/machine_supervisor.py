@@ -30,6 +30,7 @@ import ssl
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from filelock import FileLock, Timeout
@@ -551,7 +552,7 @@ class Supervisor:
             out.write(head.encode("latin-1"))
             body = asyncio.create_task(self.upload(reader, out, asked["size"]))
             try:
-                await self.download(far, writer, name, asked["turn"])
+                await self.download(far, writer, name, asked["turn"] if asked["method"] == "POST" else None)
             finally:
                 body.cancel()
                 await asyncio.gather(body, return_exceptions=True)
@@ -600,15 +601,13 @@ class Supervisor:
                 for item in full:
                     if item.startswith(b"data:") and b"error" in item:
                         failure = self.failure(item[5:]) or failure
-            if failure and failure[0] == PolicyRefusal.code:
+            if failure:
                 # Publish before the client sees the refusal and can send another request.
-                self.note(name, turn, status, failure[0], None, failure[1])
+                self.note(name, turn, status, failure[0], headers.get("retry-after"), failure[1], failure[2])
             writer.write(data)
             await writer.drain()
-        if status >= 400 and not failure:
-            failure = (f"http_{status}", None)
-        code, message = failure or (None, None)
-        self.note(name, turn, status, code, headers.get("retry-after"), message)
+        if not failure:
+            self.note(name, turn, status, f"http_{status}" if status >= 400 else None, headers.get("retry-after"))
 
     @staticmethod
     def failure(raw, whole=False):
@@ -625,12 +624,18 @@ class Supervisor:
                 reason = error.get("message")
                 reason = redact_text(reason)[:1000] if isinstance(reason, str) else ""
                 message = reason if reason.startswith(PolicyRefusal.message) else str(PolicyRefusal(reason))
-                return PolicyRefusal.code, message
-            return (code if isinstance(code, str) and re.fullmatch("[a-z0-9_]{1,64}", code) else "unknown"), None
+                return PolicyRefusal.code, message, None
+            retry = error.get("retry_at") or error.get("retry_after") or error.get("reset_at")
+            if not isinstance(retry, str):
+                retry = None
+                if isinstance(reset := error.get("resets_at"), (int, float)):
+                    with contextlib.suppress(ValueError, OverflowError, OSError):
+                        retry = datetime.fromtimestamp(reset, UTC).isoformat()
+            return (code if isinstance(code, str) and re.fullmatch("[a-z0-9_]{1,64}", code) else "unknown"), None, retry
         except (ValueError, AttributeError):
             return None
 
-    def note(self, name, turn, status, code, retry_after, message=None):
+    def note(self, name, turn, status, code, retry_after, message=None, retry_at=None):
         """The last typed refusal of a turn. A later success clears it. A machine cannot fill the disk with them."""
         if not turn:
             return
@@ -655,6 +660,10 @@ class Supervisor:
                 else:
                     old.unlink(missing_ok=True)
             row = dict(at=time.time(), status=status, code=code, retry_after=retry_after)
+            if not retry_at and retry_after and re.fullmatch("[0-9]{1,10}", retry_after):
+                retry_at = datetime.fromtimestamp(row["at"] + int(retry_after), UTC).isoformat()
+            if retry_at:
+                row["retry_at"] = retry_at
             if message:
                 row["message"] = message
             atomic_write_text(path, json.dumps(row), private=True)
@@ -669,12 +678,14 @@ class Supervisor:
         """
         if not (link := self.links.get(name)):
             return
-        if refusal and refusal["code"] == "dot_worker_limit":
+        if refusal and refusal["code"] == "dot_worker_limit" and not refusal.get("retry_at"):
             from . import dot_limits
 
             try:
                 seen = dot_limits.health(self.home)
-                refusal = dict(refusal, reset_at=seen.get("reset_at"), retry_at=seen.get("retry_after"))
+                refusal = dict(
+                    refusal, reset_at=seen.get("reset_at"), retry_at=seen.get("retry_after") or seen.get("reset_at")
+                )
             except (BridgeError, OSError, ValueError) as exc:
                 log.info("limit reason=%s", type(exc).__name__)
         with contextlib.suppress(OSError, RuntimeError, KeyError):  # The machine was removed, or its link just ended.

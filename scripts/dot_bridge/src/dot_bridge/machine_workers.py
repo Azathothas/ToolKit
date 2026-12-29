@@ -809,13 +809,13 @@ class MachineWorkers:
             except BridgeError as exc:
                 self._finish(turn, "failed", exc.code, str(exc), now.get("ended_at"))
                 return
-        if seen.get("code") == dot_limits.WORKER:
+        if seen.get("code") == dot_limits.WORKER and not seen.get("retry_at"):
             health = dot_limits.health(self.home)
-            retry = health.get("retry_after") or seen.get("retry_after")
+            retry = health.get("retry_after") or health.get("reset_at")
             seen = dict(seen, reset_at=health.get("reset_at"), retry_at=retry)
         self._stop(row, turn, now, seen)
-        if turn["error_code"] == dot_limits.WORKER:
-            turn["retry_at"] = seen["retry_at"]
+        if turn["error_code"] in machine_rules.LIMITS:
+            turn["retry_at"] = seen.get("retry_at")
         if turn["error_code"] != "cyber_policy":
             note.unlink(missing_ok=True)
 
@@ -1012,6 +1012,10 @@ class MachineWorkers:
                 out["elapsed_s"] = max(0, int(time.time() - turn_start))
         elif now.get("error_code"):
             out.update(error_code=now["error_code"], reason=now.get("reason"), error=now["error"])
+            if "retry_at" in now:
+                out.update(
+                    retry_at=now["retry_at"], suggested_action=machine_rules.next_step(now["retry_at"], "worker_send")
+                )
         if unread:
             out["next_call"] = dict(tool="worker_result", arguments=dict(name=row["name"], turn=unread[0]))
         return out
@@ -1050,7 +1054,7 @@ class MachineWorkers:
         )
         if turn.get("started_at") and turn.get("ended_at"):
             page["duration_ms"] = int((turn["ended_at"] - turn["started_at"]) * 1000)
-        for key in ("exit_code", "submission", "retry_at", "reason"):
+        for key in ("exit_code", "submission", "reason"):
             if turn.get(key) is not None:
                 page[key] = turn[key]
         if turn.get("usage"):
@@ -1059,6 +1063,10 @@ class MachineWorkers:
             page["answer_cut"] = f"The answer has {turn['answer_bytes']} bytes. The whole file is on the machine."
         if turn.get("error_code") == "cyber_policy":
             page.update(outcome="refused", retry_safe=False, retryable=False)
+        elif "retry_at" in turn:
+            page.update(
+                retry_at=turn["retry_at"], suggested_action=machine_rules.next_step(turn["retry_at"], "worker_send")
+            )
         elif turn.get("error"):
             lost = turn["error_code"] == "worker_lost" or turn.get("reason") == "too_large"
             page["suggested_action"] = (
@@ -1418,6 +1426,18 @@ def _closed(mine, team, name):
     return bool(row and row.get("closed_at") and row["custody"] == mine._custody() and not team._path(name).exists())
 
 
+def _cli_step(view):
+    if view.get("error_code") in machine_rules.LIMITS:
+        action = machine_rules.next_step(view.get("retry_at"), f"machine send {view['machine']} {view['name']} FILE")
+        old = view.get("suggested_action")
+        if old:
+            for key in ("error", "text"):
+                if view.get(key) and (key != "text" or not view.get("has_answer_text")):
+                    view[key] = view[key].replace(old, action)
+        view["suggested_action"] = action
+    return view
+
+
 def cli_wait(home, timeout, away):
     """(views of the workers that ended, whether others still work), at the first end on any machine.
 
@@ -1449,7 +1469,7 @@ def cli_wait(home, timeout, away):
             found, working = workers.ended(names, ctx)
             left = min(WAIT_STEP_S, end - time.monotonic())
             if found or not working or left <= 0:
-                return found, working
+                return [_cli_step(view) for view in found], working
             time.sleep(left)
     finally:
         team.close()
@@ -1474,7 +1494,7 @@ def cli_command(home, args):
                 args.away = str(exc)  # The records of the last look still count. The table says that they are old.
         if action == "status":
             rows = [row for row in workers.rows() if row["machine"] == args.name]
-            return [workers.view(row) for row in workers._fresh(rows)]
+            return [_cli_step(workers.view(row)) for row in workers._fresh(rows)]
         params = dict(name=validate_project_id(args.worker))
         if action in ("run", "send"):
             try:
@@ -1496,7 +1516,7 @@ def cli_command(home, args):
         if action == "send":
             return workers.send(dict(params, message=prompt), ctx, wait_for_submission=True)
         if action == "answer":
-            return workers.result(params, ctx)
+            return _cli_step(workers.result(params, ctx))
         if any(turn["state"] in ("preparing", "sending") for turn in _active(row)):
             raise ValidationError("A submission is still pending. Check status before stopping it.")
         # The machine can only stop what it has. A message that never arrived does not name anything there.

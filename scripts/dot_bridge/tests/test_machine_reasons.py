@@ -156,3 +156,23 @@ def test_a_client_that_was_killed_alone_names_the_signal(farm):
     page = farm.one()
     assert (page["error_code"], page["reason"]) == ("worker_failed", "killed_on_machine")
     assert "signal 9" in page["error"]
+
+
+@pytest.mark.parametrize(
+    "code,field",
+    [("gateway_share_limit", "retry_at"), ("usage_limit_exceeded", "reset_at"), ("dot_worker_limit", "retry_after")],
+)
+def test_last_limit_is_reported_by_turn(farm, code, field):
+    from dot_bridge import machine_work
+
+    farm.add("m1")
+    when = "2030-01-01T00:00:00+00:00"
+    farm.gateway.mode = dict(stream=field == "retry_after", error={"code": code, field: when})
+    farm.spawn(prompt="MODEL x\nFAIL unrelated client error")
+    page = farm.one()
+    view = shown(farm)
+    for result in (page, farm.good("result", name="w"), view, machine_work.shown("m1", view)):
+        assert result["error_code"] == code
+        assert result["retry_at"] == when
+        assert when in result["suggested_action"]
+        assert "worker_send" in result["suggested_action"]
