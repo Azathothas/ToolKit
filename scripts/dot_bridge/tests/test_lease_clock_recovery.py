@@ -114,3 +114,84 @@ def test_short_grant_text_and_warning_use_the_service_clock(monkeypatch):
     text = lifecycle.lifetime_text(row, grant, local_now)
     assert text.startswith("expires in 1 min, ") and text.endswith("(in 2 h)")
     assert lifecycle.expiry_warning(row, grant, local_now)
+
+
+@pytest.mark.parametrize("skew", [-8 * 3600, 8 * 3600])
+def test_running_record_gives_both_timer_versions_the_same_deadline(lease, skew):  # noqa: F811
+    now = 1800000000
+    row = lease.m.record(HANDLE)
+    row["create_at"] = now + skew
+    row["compute"].update(service_allocated_at=now, ttl_seconds=8 * 3600)
+    lease.m._store(HANDLE, row)
+    stored = lease.m.record(HANDLE)
+    # Both released compute timers read exactly these fields in renewal_due.
+    assert stored["create_at"] + stored["compute"]["ttl_seconds"] == now + 8 * 3600
+
+
+def test_timer_recovers_after_verification_before_grant_publication(lease):  # noqa: F811
+    from test_compute_lifecycle import spec
+    from test_compute_routes import admitted_row
+
+    manager = lease.m
+    now = 1800000000
+    grant = now + 1200
+    renewed = grant + 21600
+    row = admitted_row(lease, clock=now - 3600, grant=grant, ttl_seconds=12 * 3600)
+    row["compute"]["renewal"] = dict(
+        attempt_at=now - 180, observed_grant=grant, dispatched=True, verified_grant=renewed
+    )
+    manager._store(HANDLE, row)
+
+    def read(method, request, **options):
+        assert method.endswith("/ReadEnvironmentSpec"), method
+        return spec(row, renewed)
+
+    manager.asb.unary.side_effect = read
+    assert lifecycle.renew(manager, HANDLE, now, ahead=3600)
+    assert manager.record(HANDLE)["compute"]["grant"] == renewed
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_restart_after_original_deadline_finds_the_live_quiet_grant(lease, verified):  # noqa: F811
+    from test_compute_lifecycle import spec
+    from test_compute_routes import admitted_row
+
+    now = 1800000000
+    stale, actual = now - 5, now + 21600
+    row = admitted_row(lease, clock=now - 3600, grant=stale, quiet_until=now + 43200)
+    previous = dict(dispatched=True, attempt_at=now - 90, observed_grant=stale)
+    if verified:
+        previous["verified_grant"] = actual
+    row["compute"]["renewal"] = previous
+    lease.m._store(HANDLE, row)
+
+    def read(method, *args, **kwargs):
+        assert method.endswith("/ReadEnvironmentSpec")
+        return spec(row, actual)
+
+    lease.m.asb.unary.side_effect = read
+    assert lifecycle.renew(lease.m, HANDLE, now, ahead=3600)
+    assert lease.m.record(HANDLE)["compute"]["grant"] == actual
+
+
+def test_expired_attempt_without_extension_is_checked_once(lease):  # noqa: F811
+    from test_compute_lifecycle import spec
+    from test_compute_routes import admitted_row
+
+    now = 1800000000
+    grant = now - 5
+    row = admitted_row(lease, clock=now - 3600, grant=grant, quiet_until=now + 43200)
+    row["compute"]["renewal"] = dict(dispatched=True, attempt_at=now - 90, observed_grant=grant)
+    lease.m._store(HANDLE, row)
+    lease.m.asb.unary.side_effect = [spec(row, grant)]
+    for clock in (now, now + 5):
+        assert not lifecycle.renew(lease.m, HANDLE, clock, ahead=3600)
+    assert lease.m.asb.unary.call_count == 1
+
+
+def test_bad_service_timestamp_does_not_destroy_a_legacy_deadline(lease):  # noqa: F811
+    row = lease.m.record(HANDLE)
+    row.update(create_at=1800000000)
+    row["compute"].update(service_allocated_at="unreadable")
+    lease.m._store(HANDLE, row)
+    assert lease.m.record(HANDLE)["create_at"] == 1800000000

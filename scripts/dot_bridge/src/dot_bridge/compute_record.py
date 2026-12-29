@@ -59,6 +59,103 @@ class LeaseRow(dict):
         self.base = deepcopy(dict(self))
 
 
+def align_running_allocation(row):
+    """Released timers use create_at + ttl_seconds. Pending creates still need the local dispatch time."""
+    from .compute_draft import other_build
+
+    if row.get("state") != "running" or other_build(row):
+        return False
+    allocated = row["compute"].get("service_allocated_at")
+    if type(allocated) in (int, float) and 0 <= allocated <= 253402300799:
+        if row.get("create_at") != allocated:
+            row["create_at"] = allocated
+            return True
+    return False
+
+
+def for_released_timers(row):
+    """Reserve a possible emergency dispatch before the journal can fill up.
+
+    Both released timers read the service grant when a dispatch has no verified
+    result. An emergency request might leave this PC without another writable
+    byte. Preserve the actual receipt alongside that write-ahead instruction.
+    """
+    from .compute_draft import SCHEMA
+
+    member = row.get("compute") if isinstance(row, dict) else None
+    if not isinstance(member, dict) or member.get("schema") != SCHEMA or row.get("state") != "running":
+        return row
+    # 0.2.0 understands a time-limited keep but predates quiet_until.
+    # Preserve a longer explicit keep and the setting to expose after quiet.
+    end = quiet_deadline(member)
+    keep = member.get("keep")
+    if end and (keep is None or isinstance(keep, dict)) and "before_quiet" not in (keep or {}):
+        until = (keep or {}).get("until")
+        if not keep or keep.get("off") or type(until) in (int, float) and until < end:
+            member = {**member, "keep": {"until": end, "set_at": (keep or {}).get("set_at", 0), "before_quiet": keep}}
+            row = {**row, "compute": member}
+    grant, previous = member.get("grant"), member.get("renewal")
+    if "ttl_seconds" not in member or type(grant) not in (int, float) or not 0 < grant <= 253402300799:
+        return row
+    if previous is not None and not isinstance(previous, dict):
+        return row
+    attempt = previous or {}
+    if attempt.get("dispatched") and attempt.get("observed_grant") == grant and "verified_grant" not in attempt:
+        return row
+    if "before_emergency" in attempt:
+        # A released reader recovered a longer grant and retained our old
+        # reservation. Carry forward the receipt, not the obsolete reservation.
+        member = recorded_renewal(row)["compute"]
+        previous = member.get("renewal")
+        if previous is not None and not isinstance(previous, dict):
+            return row
+        attempt = previous or {}
+    reserved = {**attempt, "observed_grant": grant, "dispatched": True, "before_emergency": previous}
+    # A possible future dispatch has no retry delay of its own. Retain an
+    # earlier delay only if the released timer already applied it to this grant.
+    if not attempt.get("dispatched", True) or grant not in (
+        attempt.get("observed_grant"),
+        attempt.get("verified_grant"),
+    ):
+        reserved.pop("attempt_at", None)
+    reserved.pop("verified_grant", None)
+    return {**row, "compute": {**member, "renewal": reserved}}
+
+
+def recorded_settings(row):
+    from .compute_draft import other_build
+
+    if other_build(row):
+        return row
+    row = recorded_renewal(row)
+    member = row["compute"]
+    keep = member.get("keep")
+    if not isinstance(keep, dict) or "before_quiet" not in keep:
+        return row
+    member = member.copy()
+    if keep["before_quiet"] is None:
+        del member["keep"]
+    else:
+        member["keep"] = keep["before_quiet"]
+    return {**row, "compute": member}
+
+
+def recorded_renewal(row):
+    """Expose the real last attempt. A released caller replaces the reservation on dispatch."""
+    member = row["compute"]
+    attempt = member.get("renewal")
+    if not isinstance(attempt, dict) or "before_emergency" not in attempt:
+        return row
+    member = member.copy()
+    if "verified_grant" in attempt:
+        member["renewal"] = {key: value for key, value in attempt.items() if key != "before_emergency"}
+    elif attempt["before_emergency"] is None:
+        del member["renewal"]
+    else:
+        member["renewal"] = attempt["before_emergency"]
+    return {**row, "compute": member}
+
+
 def _latest(*fields):
     def pick(mine, theirs, before):
         values = [v for v in (mine, theirs) if isinstance(v, dict)]

@@ -659,6 +659,31 @@ def look_again(home):
         spawn(home)
 
 
+def prepare_handover(manager):
+    """Reserve the legacy grant checks before a later emergency can fill the journal."""
+    if not manager.path.is_file():
+        return
+    try:
+        with manager.lock.acquire(timeout=0):
+            rows = manager._read_lease_map()
+            changed = False
+            for worker, row in rows.items():
+                member = row.get("compute") if isinstance(row, dict) else None
+                if not isinstance(member, dict) or member.get("generation") != worker:
+                    continue
+                if compute_record.align_running_allocation(row):
+                    changed = True
+                ready = compute_record.for_released_timers(row)
+                if ready is not row:
+                    rows[worker] = ready
+                    changed = True
+            if changed:
+                manager._save(rows)
+    except (OSError, Timeout, BridgeError):
+        # A busy or full journal must not prevent this timer's urgent renewal.
+        return
+
+
 def run(home):
     global _in_timer
     if not (home / ".dot_bridge/env").is_dir():
@@ -678,6 +703,7 @@ def run(home):
         own = noted(lock.lock_file, "lease timer", schema=SCHEMA)
         with own, DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
             visits = Visits(lambda: Environments(home, backend, asb))
+            prepare_handover(visits.manager())
             readable, empty = time.monotonic(), 0
             files, program = Home(lock), Program()
             while not files.gone():

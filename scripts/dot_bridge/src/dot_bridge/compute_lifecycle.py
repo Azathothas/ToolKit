@@ -308,19 +308,51 @@ def renewal_due(row, grant, now, ahead=0):
     return grant < requested and 0 < left <= lead and not just_attempted
 
 
+def unconfirmed_grant(member, grant):
+    attempt = member.get("renewal") or {}
+    return (
+        attempt.get("dispatched") and attempt.get("observed_grant") == grant and attempt.get("verified_grant") != grant
+    )
+
+
+def expired_grant_needs_read(member, grant, now):
+    if grant > service_time(now):
+        return False
+    if unconfirmed_grant(member, grant):
+        return True
+    if quiet_deadline(member) <= now:
+        return False
+    # Quiet pauses machine visits. Even without a dispatch receipt, check the
+    # service for an extension that a full journal could not record.
+    timer = member.get("timer")
+    last = timer.get("expired_grant_checked_at") if isinstance(timer, dict) else None
+    return not isinstance(last, (int, float)) or not 0 <= now - last < RECHECK_S
+
+
 def renew_if_due(manager, worker, row, grant, now, ahead=0):
     """Renew a short service grant only within the user's requested lifetime."""
-    member = row["compute"]
-    if not renewal_due(row, grant, now, ahead):
-        return grant
     from .compute_admission import authority_check
 
-    previous = member.get("renewal", {})
-    if previous.get("dispatched") and previous.get("observed_grant") == grant and "verified_grant" not in previous:
+    member = row["compute"]
+    due = renewal_due(row, grant, now, ahead)
+    if not due:
+        if not expired_grant_needs_read(member, grant, now):
+            return grant
+        # After a crash the local grant can already be past. A read can
+        # recover it, but the expired grant never justifies a new dispatch.
         with authority_check(manager, worker, row):
+            local(manager, worker, row)
             observed = grant_deadline(manager, row)
-        if observed != grant:
-            return observed
+        if observed == grant:
+            local(manager, worker, row)
+            if member.get("grant") == grant:
+                if unconfirmed_grant(member, grant):
+                    member["renewal"]["verified_grant"] = observed
+                if quiet_deadline(member) > now:
+                    timer = member.get("timer")
+                    member["timer"] = {**(timer if isinstance(timer, dict) else {}), "expired_grant_checked_at": now}
+                manager._store(worker, row)
+        return observed
     return resume_grant(manager, worker, row, grant, now, automatic_ahead=ahead)
 
 
@@ -330,9 +362,15 @@ def timer_renewal_due(row, now, ahead):
         return False
     member = row["compute"]
     grant = member.get("grant")
-    return (
-        grant is not None and (not another_machine(member) or is_kept(row, now)) and renewal_due(row, grant, now, ahead)
-    )
+    if grant is None or another_machine(member):
+        return False
+    if expired_grant_needs_read(member, grant, now):
+        # An older caller may have extended this grant just before dying.
+        # Quiet leases have no regular visit to discover the new deadline.
+        from .compute_admission import was_admitted
+
+        return "admission" not in member or was_admitted(row)
+    return renewal_due(row, grant, now, ahead)
 
 
 def renew(manager, worker, now=None, ahead=0):
@@ -417,14 +455,29 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
             or not renewal_due(row, grant, now + (time.time() - wall), automatic_ahead)
         ):
             return grant
+        warning = lease_space.marker(manager.home, worker)
+        if automatic_ahead is not None or warning.exists():
+            # Even an absent warning file says nothing about a dispatch on a full
+            # volume. Check the service before publishing another dispatch intent.
+            with authority_check(manager, worker, row):
+                observed = grant_deadline(manager, row)
+            local(manager, worker, row)
+            if row.get("state") != "running" or another_machine(member) or manager._stop_request(worker).exists():
+                return observed
+            if observed > grant or automatic_ahead is None and observed != grant:
+                return observed
+            if automatic_ahead is not None:
+                if not renewal_due(row, observed, now + (time.time() - wall), automatic_ahead):
+                    return observed
+                if observed < grant:
+                    # Do not put this off until the next timer pass: there may
+                    # only be seconds left. The receipt must name the real grant.
+                    grant = attempt["observed_grant"] = observed
+                    member["grant"] = min(member.get("grant", grant), grant)
         if before_dispatch is not None:
             before_dispatch()
         attempt["dispatched"] = True
         member["renewal"] = attempt
-        warning = lease_space.marker(manager.home, worker)
-        # A full volume can also refuse the empty warning file. A timer cannot
-        # infer from its absence that the journal contains the last dispatch.
-        check_grant = warning.exists()
         try:
             store_attempt()
         except OSError as exc:
@@ -432,23 +485,9 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
                 raise
             if automatic_ahead is None or not 0 < grant - service_time(now + time.time() - wall) <= 600:
                 raise
-            check_grant = True
-        if automatic_ahead is not None and 0 < grant - service_time(now + time.time() - wall) <= 600:
-            check_grant = True
         with authority_check(manager, worker, row):
-            observed = grant
-            if check_grant:
-                # Another timer may already have resumed this same environment
-                # without saving its reply. Never extend an already changed grant.
-                observed = grant_deadline(manager, row)
-                local(manager, worker, row)
-                if row.get("state") != "running" or another_machine(member) or manager._stop_request(worker).exists():
-                    return observed
-                if automatic_ahead is not None and not 0 < grant - service_time(now + time.time() - wall):
-                    return grant
-            if observed == grant:
-                ask_to_renew(manager, row, grant)
-                observed = grant_deadline(manager, row)
+            ask_to_renew(manager, row, grant)
+            observed = grant_deadline(manager, row)
     except FAILURES as exc:
         local(manager, worker, row)
         member["renewal"] = {**attempt, "failure_type": type(exc).__name__, "unanswered": unavailable(exc)}
@@ -463,6 +502,10 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
                 raise
         raise
     local(manager, worker, row)
+    # Older timers reconcile an interrupted dispatch only while verified_grant
+    # is absent. Publish a changed grant and its verification in the same save.
+    if member.get("grant") == grant:
+        member["grant"] = observed
     member["renewal"]["verified_grant"] = observed
     store_attempt()
     with suppress(OSError):

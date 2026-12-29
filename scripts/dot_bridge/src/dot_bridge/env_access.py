@@ -42,7 +42,18 @@ from filelock import Timeout
 from .profile_locks import FileLock
 from .profile_paths import make_directory
 from .cloud_env import PHASE_STOPPED, EnvService, computer_environment, managed_cwd
-from .compute_record import LeaseFileLock, LeaseRow, WorkLock, clock_text, holder, quiet_deadline, reconcile
+from .compute_record import (
+    LeaseFileLock,
+    LeaseRow,
+    WorkLock,
+    clock_text,
+    align_running_allocation,
+    for_released_timers,
+    holder,
+    quiet_deadline,
+    reconcile,
+    recorded_settings,
+)
 from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvBusyError, ValidationError
@@ -1637,7 +1648,7 @@ class Environments:
         # Older releases persisted the final state before releasing the slot.
         if row.get("state") == "unverified_stopped" and not row.get("reservation_released"):
             return dict(row, state="cleanup_pending", release_pending=True)
-        return LeaseRow(row) if isinstance(row.get("compute"), dict) else row
+        return LeaseRow(recorded_settings(row)) if isinstance(row.get("compute"), dict) else row
 
     def records(self, *, errors=None):
         rows = {}
@@ -1742,7 +1753,9 @@ class Environments:
             rows = self._read_lease_map()
             pending_fitness = fitness_delivery.seal(self.home, rows)
             if worker in rows:
-                self._validate_record(worker, rows[worker])
+                stored = self._validate_record(worker, rows[worker])
+                if isinstance(stored, LeaseRow):
+                    rows[worker] = stored
             if row is not None:
                 self._validate_record(worker, row)
                 if isinstance(row, LeaseRow) and rows.get(worker) != row.base:
@@ -1806,6 +1819,8 @@ class Environments:
                 from .compute_draft import service_time
                 from .event_sources import lease_changes
 
+                align_running_allocation(row)
+
                 # Historical observations can be malformed. Only the lease store decides
                 # whether the actual renewal or worker operation can be committed.
                 try:
@@ -1816,6 +1831,8 @@ class Environments:
             if fitness_change:
                 fitness_delivery.prepare(self.home, worker, row["compute"], fitness_change, time.time())
                 changes.remove(fitness_change)
+            if row is not None:
+                rows[worker] = for_released_timers(row)
             self._save(rows)
             if row is None or (row.get("compute") or {}).get("grant") != previous.get("grant"):
                 from .lease_space import marker

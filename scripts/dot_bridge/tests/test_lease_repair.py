@@ -57,6 +57,8 @@ def run_timer(monkeypatch, manager):
     for name in ("backend.DotsBackendClient", "asb.AsbClient"):
         monkeypatch.setattr("dot_bridge." + name, lambda auth: nullcontext())
     monkeypatch.setattr(maintenance, "AuthManager", lambda home: None)
+    if not hasattr(manager, "path"):
+        manager.path = maintenance.Environments(manager.home, None, None).path
     monkeypatch.setattr(maintenance, "Environments", lambda *a: manager)
     thread = threading.Thread(target=maintenance.run, args=(manager.home,), daemon=True)
     thread.start()
@@ -871,7 +873,7 @@ def test_a_visit_renews_before_work_that_can_outlast_the_grant(running, monkeypa
     row["compute"].update(guest_options={}, ttl_seconds=30_000, grant=10_000 + 1860)
     m._store(HANDLE, row)
     assert not lifecycle.renewal_due(row, 11_860, 10_000)
-    m.asb.unary.side_effect = [{}, spec(row, 31_600)]
+    m.asb.unary.side_effect = [spec(row, int(row["compute"]["grant"])), {}, spec(row, 31_600)]
     seen = []
     monkeypatch.setattr(m, "_check_lease", lambda *a, **k: seen.append(m.record(HANDLE)["compute"]["grant"]))
     visits = maintenance.Visits(lambda: m)
@@ -914,11 +916,19 @@ def test_no_long_work_begins_while_the_renewal_fails(cut_off, lost):
     """75 minutes are left, and a repair and a copy can take 90. Nothing renews meanwhile."""
     row = cut_off.wake(4500, None)
     fault = httpx.ConnectError("no route")
-    cut_off.m.asb.unary.side_effect = (
-        fault
-        if lost == "request"
-        else lambda method, *a, **k: {} if "Resume" in method else (_ for _ in ()).throw(fault)
-    )
+    sent = False
+
+    def lose_reply(method, *args, **kwargs):
+        nonlocal sent
+        if method.endswith("/ResumeManagedEnvironment"):
+            sent = True
+            return {}
+        if sent:
+            sent = False
+            raise fault
+        return spec(row, int(row["compute"]["grant"]))
+
+    cut_off.m.asb.unary.side_effect = fault if lost == "request" else lose_reply
     for pause in (10, 20, 40, 60, 60):
         cut_off.visit()
         assert not cut_off.seen and abs(cut_off.visits.due[HANDLE] - time.time() - pause) < 2
@@ -1607,7 +1617,7 @@ def running(lease, monkeypatch):  # noqa: F811
 
 def test_the_timer_renews_a_kept_lease_even_beside_a_repair(running):
     m = running.m
-    m.asb.unary.side_effect = [{}, spec(running.row, 31_600)]
+    m.asb.unary.side_effect = [spec(running.row, int(running.row["compute"]["grant"])), {}, spec(running.row, 31_600)]
     assert not lifecycle.renew(m, HANDLE)  # nobody asked to keep it
     out, code = lifecycle.keep(m, HANDLE, duration="48h")
     assert code == 0 and out["reason"] == "lease_kept" and out["kept_until"] == lifecycle.utc(10_000 + 48 * 3600)
@@ -1615,20 +1625,20 @@ def test_the_timer_renews_a_kept_lease_even_beside_a_repair(running):
     with work_lock_elsewhere(m.home):
         assert lifecycle.renew(m, HANDLE)
     methods = [c.args[0].split("/")[-1] for c in m.asb.unary.call_args_list]
-    assert methods == ["ResumeManagedEnvironment", "ReadEnvironmentSpec"]
+    assert methods == ["ReadEnvironmentSpec", "ResumeManagedEnvironment", "ReadEnvironmentSpec"]
     assert m.record(HANDLE)["compute"]["grant"] == 31_600
     assert not lifecycle.renew(m, HANDLE)  # six hours are left
     out, code = lifecycle.keep(m, HANDLE, off=True)
     assert out["reason"] == "keep_off" and out["kept_until"] is None and out["lifetime"] == "expires in 6 h 0 min"
     running.now[0] = 31_000
-    assert not lifecycle.renew(m, HANDLE) and m.asb.unary.call_count == 2
+    assert not lifecycle.renew(m, HANDLE) and m.asb.unary.call_count == 3
 
 
 @pytest.mark.parametrize("wrong", [18_000, -9_000], ids=["ahead", "behind"])
 def test_a_wrong_clock_does_not_keep_the_timer_from_renewing(running, wrong):
     m = running.m
     assert lifecycle.keep(m, HANDLE, duration="48h")[1] == 0
-    m.asb.unary.side_effect = [{}, spec(running.row, 31_600)]
+    m.asb.unary.side_effect = [spec(running.row, int(running.row["compute"]["grant"])), {}, spec(running.row, 31_600)]
     running.now[0] += wrong
     runtime_env.note_clock_offset(-wrong, "test")
     assert lifecycle.renew(m, HANDLE) and m.record(HANDLE)["compute"]["grant"] == 31_600
@@ -2073,7 +2083,7 @@ def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeyp
 @pytest.mark.parametrize("journal_fault", ["locked", "broken", "slow", "full"], indirect=True)
 def test_timer_renews_with_a_faulty_journal(cut_off, journal_fault):
     row = cut_off.wake(4500, None)
-    cut_off.m.asb.unary.side_effect = [{}, spec(row, 31_600)]
+    cut_off.m.asb.unary.side_effect = [spec(row, int(row["compute"]["grant"])), {}, spec(row, 31_600)]
     with journal_fault(cut_off.m.home):
         start = time.monotonic()
         cut_off.visit()
@@ -2113,7 +2123,7 @@ def test_damaged_event_state_cannot_change_renewal(cut_off):
     saved = cut_off.m._read_lease_map()
     saved[HANDLE]["compute"]["event_state"] = 1
     cut_off.m._save(saved)
-    cut_off.m.asb.unary.side_effect = [{}, spec(row, 31_600)]
+    cut_off.m.asb.unary.side_effect = [spec(row, int(row["compute"]["grant"])), {}, spec(row, 31_600)]
     cut_off.visit()
     assert cut_off.visits.renewals[HANDLE].failed is None
     assert cut_off.seen == [31_600]

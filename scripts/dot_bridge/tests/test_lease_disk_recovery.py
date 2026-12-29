@@ -137,3 +137,57 @@ def test_quota_runs_out_when_saving_verified_renewal(lease, monkeypatch, capsys)
     assert "Free space" in capsys.readouterr().err
     lease_space.warn_command(["--codex-home", str(manager.home), "status"])
     assert "Free space" in capsys.readouterr().err
+
+
+def test_successor_checks_service_even_when_its_clock_leaves_the_urgent_window(lease):  # noqa: F811
+    from test_compute_routes import admitted_row
+    from test_compute_lifecycle import spec
+
+    now = 1800000000
+    grant = now + 1200
+    row = admitted_row(lease, clock=now - 3600, grant=grant, ttl_seconds=12 * 3600)
+    renewed = grant + 6 * 3600
+
+    # A prior emergency dispatch could save neither its journal nor its marker.
+    # After restart the service already has the extension, but the local clock
+    # leaves more than ten minutes until the cached grant.
+    def read(method, *args, **kw):
+        assert method.endswith("/ReadEnvironmentSpec"), method
+        return spec(row, renewed)
+
+    lease.m.asb.unary.side_effect = read
+    assert life.renew(lease.m, HANDLE, now, ahead=3600)
+    assert lease.m.record(HANDLE)["compute"]["grant"] == renewed
+
+
+def test_newly_observed_short_grant_gets_its_attempt_in_the_same_pass(lease):  # noqa: F811
+    from test_compute_routes import admitted_row
+    from test_compute_lifecycle import spec
+
+    now = 1800000000
+    row = admitted_row(lease, clock=now - 3600, grant=now + 1200, ttl_seconds=12 * 3600)
+    service = [now + 3]
+
+    def rpc(method, req, **kwargs):
+        if method.endswith("/ResumeManagedEnvironment"):
+            assert lease.m.record(HANDLE)["compute"]["grant"] == now + 3
+            service[0] = now + 21600
+            return {}
+        assert method.endswith("/ReadEnvironmentSpec")
+        return spec(row, service[0])
+
+    lease.m.asb.unary.side_effect = rpc
+    assert life.renew(lease.m, HANDLE, now, ahead=3600)
+    assert lease.m.record(HANDLE)["compute"]["grant"] == now + 21600
+
+
+def test_quiet_successor_recovers_an_unjournaled_live_grant_after_cached_expiry(lease):  # noqa: F811
+    from test_compute_routes import admitted_row
+    from test_compute_lifecycle import spec
+
+    now = 1800000000
+    expired = now - 90
+    row = admitted_row(lease, clock=now - 3600, grant=expired, quiet_until=now + 12 * 3600)
+    lease.m.asb.unary.side_effect = [spec(row, now + 21600)]
+    assert life.renew(lease.m, HANDLE, now, ahead=3600)
+    assert lease.m.record(HANDLE)["compute"]["grant"] == now + 21600

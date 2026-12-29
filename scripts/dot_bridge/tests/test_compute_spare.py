@@ -540,8 +540,11 @@ def test_the_helper_extends_no_lease(desk, lease, monkeypatch):  # noqa: F811
     portal["access"] = {"scope": "PORTAL_SCOPE_OWNER"}
 
     def unary(method, request, **options):
+        nonlocal grant
         name = method.partition("/")[2]
         sent.append(name)
+        if name == "ResumeManagedEnvironment":
+            grant += 9000
         answers = {"ReadEnvironmentSpec": spec(m.record(HANDLE), grant), "ResumeManagedEnvironment": {}}
         return {**answers, "ListPortals": {"portals": {"values": [portal]}}}[name]
 
@@ -558,7 +561,6 @@ def test_the_helper_extends_no_lease(desk, lease, monkeypatch):  # noqa: F811
         assert admission.proof_age(m.record(HANDLE)["compute"]) < 5
     assert set(sent) == {"ReadEnvironmentSpec", "ListPortals"} and m.record(HANDLE)["compute"]["grant"] == grant
     assert {call[0] for call in m.service.method_calls} <= {"status", "execute", "read_file"}
-    grant += 9000
     assert lifecycle.renew(m, HANDLE) and "ResumeManagedEnvironment" in sent  # That is how it would look.
 
 
