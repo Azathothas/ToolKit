@@ -461,6 +461,42 @@ def test_the_way_back_names_the_machines_that_nobody_would_look_after(update, mo
     assert all("nobody renews box" in text and "6 hours" in text for text in asked)
 
 
+@pytest.mark.parametrize("ask, goes", [(None, False), (False, False), (True, True)])
+def test_the_way_back_names_the_machines_that_an_older_timer_never_lets_end(update, monkeypatch, ask, goes):
+    args, root, home, launcher = update
+    monkeypatch.setattr(updater, "release", lambda _: TAG + "0.2.1")
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.2", None))
+    old = dict(alias="dev-old", grant=1_800_000_000, replacement_old={"id": "a"})
+    guard = {"until": None, "replacement_guard": "a"}
+    rows = {
+        HANDLE: draft("asenvcfg_one", "one", compute=dict(old, keep=guard)),
+        NEIGHBOUR: draft("asenvcfg_two", "two", compute={"alias": "dev"}),
+        # Its owner has decided about this one already.
+        "env-" + "f" * 32: draft("asenvcfg_six", "six", compute=dict(old, alias="off-old", keep={"off": True})),
+    }
+    leases(home).write_text(json.dumps(rows))
+    asked = []
+    report = updater.update_release(args, ask=None if ask is None else lambda text: asked.append(text) or ask)
+    assert [machine["name"] for machine in report["kept_machines"]] == ["dev-old"]
+    assert (root / VERSIONS).exists() == goes == ("error" not in report)
+    if not goes:
+        words = report["error"].replace('"', "")
+        assert "Nothing was changed" in words and "dev-old (ends 2027-01-15T08:00:00" in words
+        assert "compute down dev-old" in words and "compute keep dev-old --off" in words and "off-old" not in words
+    assert all("again and again" in text for text in asked)
+
+
+@pytest.mark.parametrize("tag, dry_run, told", [("0.2.0", True, True), ("0.2.1", True, True), ("0.2.2", False, False)])
+def test_only_an_older_timer_holds_back_for_a_kept_machine(update, monkeypatch, tag, dry_run, told):
+    args, root, home, _ = update
+    args.dry_run = dry_run
+    monkeypatch.setattr(updater, "release", lambda _: TAG + tag)
+    member = dict(alias="dev-old", replacement_old={"id": "a"}, keep={"until": None, "replacement_guard": "a"})
+    leases(home).write_text(json.dumps({HANDLE: draft("asenvcfg_one", "machine", compute=member)}))
+    report = updater.update_release(args)
+    assert "error" not in report and ("dev-old" in report.get("warning", "")) == ("kept_machines" in report) == told
+
+
 @pytest.mark.parametrize("broken", ["one record", "the file"])
 def test_a_record_that_cannot_be_read_stops_the_way_back(update, monkeypatch, broken):
     """It can be a machine with files, and nobody would hear that it is left alone."""

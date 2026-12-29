@@ -3045,6 +3045,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    After the copy, `--end-old` still refuses, because the files arrive under another name.
 
    The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.
+   An `update --to` 0.2.1 or 0.2.0 stops while `NAME-old` lives, because their timers renew it without an end.
 4. **Spread your code from one machine**, not twenty times over the upload line of your PC. Copy it once, then let that
    machine send it on. The group gives it the names and the keys:
 

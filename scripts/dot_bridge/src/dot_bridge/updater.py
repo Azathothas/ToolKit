@@ -51,6 +51,8 @@ REPO = "https://github.com/Azathothas/ToolKit"
 API = "https://api.github.com/repos/Azathothas/ToolKit/releases"
 # An earlier release does not know leased machines: it renews none and copies no outputs.
 MACHINES_SINCE = (0, 2, 0)
+# An earlier release takes a machine from before a replacement for one that its owner keeps, and renews it for ever.
+KEPT_SINCE = (0, 2, 2)
 # The installation below reads each command line with the word "update" itself. An earlier one refuses commands
 # that it does not know, such as "configuration update", before the selected release sees them.
 FORWARDS_SINCE = (0, 2, 0)
@@ -987,6 +989,34 @@ def left_behind(tag, homes, launcher):
     return found
 
 
+def renewed_for_ever(tag, homes, launcher):
+    """The machines from before a replacement that the timer of `tag` would never let end, with both ways out."""
+    from .compute_lifecycle import utc
+    from .env_access import Environments
+
+    if not MACHINES_SINCE <= number(tag) < KEPT_SINCE:
+        return []
+    found = []
+    for home in homes:
+        try:  # Nobody renews a record that cannot be read, so it holds nothing back here.
+            rows = Environments(home, None, None).records(errors={})
+        except BridgeError:
+            continue
+        for handle, row in rows.items():
+            member = row.get("compute")
+            if not isinstance(member, dict) or row.get("state") != "running" or not member.get("replacement_old"):
+                continue
+            if (member.get("keep") or {}).get("replacement_guard"):  # `compute keep` of the owner takes it away.
+                name = member.get("alias") or handle
+                compute = [launcher, "--codex-home", home, "compute"]
+                ends = utc(member["grant"]) if member.get("grant") else None
+                ways = dict(
+                    end=command_line([*compute, "down", name]), let_end=command_line([*compute, "keep", name, "--off"])
+                )
+                found.append({"name": name, "home": str(home), "ends_at": ends, **ways})
+    return found
+
+
 REPLACEMENT_WAIT_S = 120
 HELPER_START_S = 10
 
@@ -1210,6 +1240,19 @@ def update_release(args, *, ask=None):
             report["warning"] = text
             if not args.dry_run and not (ask and ask(f"{text} Go back all the same?")):
                 raise ValueError(f"{text} Nothing was changed. End them first: {'; '.join(m['end'] for m in machines)}")
+        if kept := renewed_for_ever(tag, homes, launcher):
+            report["kept_machines"] = kept
+            names = ", ".join(row["name"] + (f" (ends {row['ends_at']})" if row["ends_at"] else "") for row in kept)
+            text = (
+                f"{tag} does not know machines from before a replacement. Its timer renews them again and again, and "
+                f"they cost until somebody ends them: {names}."
+            )
+            report["warning"] = text
+            if not args.dry_run and not (ask and ask(f"{text} Go back all the same?")):
+                raise ValueError(
+                    f"{text} Nothing was changed. End each one now: {'; '.join(m['end'] for m in kept)}. "
+                    f"Or let it run to its end without a renewal: {'; '.join(m['let_end'] for m in kept)}"
+                )
         if len(root.parts) > 3 and root.parts[-3].startswith(EARLIER):
             # A running installation cannot move its own folder.
             report["install_folder"] = (
