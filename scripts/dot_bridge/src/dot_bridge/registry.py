@@ -1229,6 +1229,9 @@ FILES = {
     "D/podssh/{version-digest}/": FileFamily(
         "D/podssh/{version-digest}/", "Workers and cloud", "podssh_package", "Verified client and installation marker"
     ),
+    "D/podssh/missing.warned": FileFamily(
+        "D/podssh/missing.warned", "Workers and cloud", "podssh_login", "Suppress repeated missing-client notices"
+    ),
     "D/podssh/install.lock": FileFamily(
         "D/podssh/install.lock",
         "Workers and cloud",

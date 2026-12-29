@@ -369,3 +369,37 @@ def test_keep_file_transfer_on_stock(admitted, monkeypatch):
     args.capture = Capture(1, sink=lambda b: None)
     monkeypatch.setattr(login, "install", lambda _: pytest.fail("file transfer entered mux path"))
     assert login.run(manager, worker, row, "portal", args) is None
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_missing_notice_once_per_profile(admitted, monkeypatch, capsys, captured):
+    from test_compute_routes import args_for
+    from dot_bridge.compute_calls import Capture
+
+    manager, worker, row = admitted
+    args = args_for()
+    args.ssh_backend = "podssh"
+    monkeypatch.setattr(login, "install", lambda home: None)
+    notes = []
+    for _ in range(2):
+        if captured:
+            args.capture = Capture(5)
+        assert login.run(manager, worker, row, "auto", args) is None
+        notes.append(getattr(args.capture, "ssh_note", "") if captured else capsys.readouterr().err)
+    assert "Using OpenSSH" in notes[0]
+    assert notes[1] == ""
+
+
+def test_missing_notice_survives_cli_restart(tmp_path):
+    assert login.update_missing_notice(tmp_path, None)
+    code = """
+import sys
+from pathlib import Path
+from dot_bridge.podssh_login import update_missing_notice
+home = Path(sys.argv[1])
+assert not update_missing_notice(home, None)
+update_missing_notice(home, home / "installed")
+"""
+    subprocess.run([sys.executable, "-I", "-c", code, str(tmp_path)], timeout=15, check=True)
+    assert login.update_missing_notice(tmp_path, None)
+    assert login.update_missing_notice(tmp_path / "other", None)

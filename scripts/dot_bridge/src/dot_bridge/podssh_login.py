@@ -259,6 +259,24 @@ def execute(mux, argv, capture, fence):
             raise
 
 
+def update_missing_notice(home, exe):
+    """Share one missing-client warning across CLI processes until installation succeeds."""
+    from .fileio import _ensure_private_dir
+
+    marker = home / ".dot_bridge" / "podssh" / "missing.warned"
+    try:
+        if exe is not None:
+            marker.unlink(missing_ok=True)
+        else:
+            _ensure_private_dir(marker.parent)
+            marker.touch(mode=0o600, exist_ok=False)
+    except FileExistsError:
+        return False
+    except OSError:
+        pass  # A read-only profile must still get the diagnostic.
+    return True
+
+
 def run(manager, worker, row, route, args, *, container=False):
     from .compute_session import forwarding
 
@@ -289,6 +307,7 @@ def run(manager, worker, row, route, args, *, container=False):
     try:
         if exe is None:
             raise Unavailable("No verified SSH client")
+        update_missing_notice(home, exe)
         with connection(exe, home, worker, route, container, login) as mux:
             with tempfile.TemporaryDirectory(dir=mux.home, ignore_cleanup_errors=True) as folder:
                 result = Path(folder) / "result"
@@ -311,6 +330,8 @@ def run(manager, worker, row, route, args, *, container=False):
                 ) from None
             with dispatch(manager, worker, route, container, name):
                 pass
+            if exe is None and not update_missing_notice(home, exe):
+                return None
             note = f"podssh unavailable on {route}. Nothing sent. Using OpenSSH (--ssh-backend openssh)."
             if capture is None:
                 print(note, file=sys.stderr)
