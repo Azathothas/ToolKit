@@ -21,7 +21,7 @@ import secrets
 import subprocess
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,6 +31,7 @@ from .compute_maintenance import ensure_for_leases
 from .env_access import DEFAULT_OUTPUT_CAP, DEFAULT_TIMEOUT_MS, MAX_OUTPUT_CAP, MAX_TIMEOUT_MS, PARTIAL_SUFFIX
 from .errors import BridgeError, ValidationError
 from .fileio import atomic_replace
+from .upstream import current_deadline, request_deadline
 
 # Files travel through one SSH process in chunks; the bridge limit bounds each transfer.
 MAX_TRANSFER_BYTES = 256 * 1024 * 1024
@@ -159,6 +160,11 @@ class Capture:
             )
 
     def __call__(self, argv, env):
+        if (until := current_deadline()) is not None:
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                raise BridgeError("The time limit expired before SSH started. Check the lease status.", code="timeout")
+            self.timeout_s = min(self.timeout_s, remaining)
         stdin = subprocess.PIPE if self.source is not None else subprocess.DEVNULL
         self.check_deadline()
         with _spawn(argv, env, stdin) as (proc, kill):
@@ -240,7 +246,12 @@ def _connect(manager, lease, argv, route, capture):
         if completed is not None or report is None or report.get("reason") not in ("Timeout", "lease_busy"):
             break
         if attempt + 1 < LEASE_BUSY_ATTEMPTS:
-            time.sleep(LEASE_BUSY_WAIT_S)
+            delay = LEASE_BUSY_WAIT_S
+            if (until := current_deadline()) is not None:
+                remaining = until - time.monotonic()
+                if remaining <= delay:
+                    break
+            time.sleep(delay)
     if completed is None and report is not None and report.get("reason") in ("Timeout", "lease_busy"):
         detail = report.get("detail") if report["reason"] == "lease_busy" else None
         report.update(
@@ -385,7 +396,8 @@ def run(
     started = time.monotonic()
     capture = Capture(_timeout_s(timeout_ms), stdout_cap=cap, stderr_cap=cap)
     capture.job_start = job_start
-    report, code, proc, handle = _connect(manager, lease, argv, route, capture)
+    with request_deadline(started + capture.timeout_s) if timeout_ms is not None else nullcontext():
+        report, code, proc, handle = _connect(manager, lease, argv, route, capture)
     if proc is None:
         return report, code
     out = dict(
@@ -463,7 +475,8 @@ def push(manager, lease, local, remote, *, route="auto", timeout_ms=None):
     started = time.monotonic()
     capture = Capture(_timeout_s(timeout_ms, default_ms), source=source)
     capture.activity = "upload"
-    report, code, proc, handle = _connect(manager, lease, argv, route, capture)
+    with request_deadline(started + capture.timeout_s) if timeout_ms is not None else nullcontext():
+        report, code, proc, handle = _connect(manager, lease, argv, route, capture)
     if proc is None:
         return report, code
     match = _RECEIPT.search(proc.stdout)
@@ -559,7 +572,8 @@ def pull(manager, lease, remote, local, *, force=False, route="auto", timeout_ms
     staged = _Staged(dest)
     try:
         capture = Capture(_timeout_s(timeout_ms, MAX_TIMEOUT_MS), sink=staged.write)
-        report, code, proc, handle = _connect(manager, lease, argv, route, capture)
+        with request_deadline(started + capture.timeout_s) if timeout_ms is not None else nullcontext():
+            report, code, proc, handle = _connect(manager, lease, argv, route, capture)
         if proc is None:
             return report, code
         if isinstance(proc.sink_error, OverflowError) or proc.returncode == EXIT_TOO_LARGE:

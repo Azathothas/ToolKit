@@ -13,12 +13,13 @@ import tempfile
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import suppress, nullcontext
 from pathlib import Path
 
 
 from .profile_locks import FileLock
 from .profile_paths import make_directory
+from .upstream import request_deadline
 from . import compute_calls
 from .compute_errors import printable
 from .errors import BridgeError, ValidationError
@@ -457,7 +458,8 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
             spec["for_s"] = min(FOLLOW_S, left)
         deadline = spec["for_s"] + 120
         capture = compute_calls.Capture(deadline if until is None else min(deadline, left), sink=sink)
-        report, code, proc, _ = compute_calls._connect(manager, lease, remote_argv("follow", spec), "auto", capture)
+        with request_deadline(until) if until is not None else nullcontext():
+            report, code, proc, _ = compute_calls._connect(manager, lease, remote_argv("follow", spec), "auto", capture)
         if proc is not None and proc.sink_error is not None:
             raise proc.sink_error
         if "job" in last:
