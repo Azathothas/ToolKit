@@ -471,3 +471,73 @@ def test_a_steady_slow_reader_gets_two_large_events(h, monkeypatch):
             time.sleep(0.02 if len(got) < 3 * len(text) else 0)
     assert b"event: response.completed" in got and got.endswith(b"}}\n\n"), (len(got), bytes(got[-200:]))
     assert not h.asb.interrupts
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_replacement_logs_a_stream_cut_short_by_process_death(tmp_path, path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = """
+import sys, threading
+from pathlib import Path
+from provider_harness import Harness
+from test_worker_plane import notif
+h = Harness(Path(sys.argv[1]), confirm_wait_seconds=0)
+h.asb.script = lambda t, u, _: [notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="partial")]
+print(h.base, flush=True)
+threading.Event().wait()
+"""
+    tests = str(Path(__file__).resolve().parent)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([tests, os.environ.get("PYTHONPATH", "")])}
+    child = subprocess.Popen([sys.executable, "-c", script, str(tmp_path)], stdout=subprocess.PIPE, text=True, env=env)
+    headers = {**HEADERS, "Authorization": f"Bearer {TOKEN}", "X-Request-Id": "cut-stream"}
+    try:
+        url = child.stdout.readline().strip() + path
+        with httpx.stream("POST", url, json=request(path, True), headers=headers, timeout=20) as response:
+            assert response.status_code == 200
+            assert any("partial" in line for line in response.iter_lines())
+            # A second generation may begin accepting before the first one has drained.
+            overlap = Harness(tmp_path)
+            try:
+                assert not overlap.log()
+            finally:
+                overlap.stop()
+            child.kill()
+            child.wait(timeout=15)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=15)
+        child.stdout.close()
+    replacement = Harness(tmp_path)
+    try:
+        replacement.restart()
+        rows = (
+            list(map(json.loads, replacement.log_path.read_text().splitlines()))
+            if replacement.log_path.exists()
+            else []
+        )
+        assert [(r["req_id"], r.get("error_code")) for r in rows if r["path"] == path] == [
+            ("cut-stream", "stream_lost")
+        ]
+    finally:
+        replacement.stop()
+
+
+def test_recovery_does_not_repeat_an_already_logged_reader(tmp_path):
+    from dot_bridge.stream_log import StreamLog
+
+    path = tmp_path / "requests.jsonl"
+    owner = tmp_path / "requests.jsonl.active" / "1-0"
+    owner.mkdir(parents=True)
+    # Two readers shared the client-supplied id. One final row reached disk before the listener died.
+    for attempt in ("one", "two"):
+        (owner / f"{attempt}.json").write_text(json.dumps(["shared", "chat"]))
+    path.write_text(json.dumps(dict(req_id="shared", stream_attempt="one", outcome="completed")) + "\n")
+    StreamLog(path)
+    StreamLog(path)
+    rows = list(map(json.loads, path.read_text().splitlines()))
+    assert [(r["stream_attempt"], r.get("error_code")) for r in rows] == [("one", None), ("two", "stream_lost")]

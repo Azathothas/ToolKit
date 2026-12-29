@@ -182,3 +182,95 @@ def test_oldest_waiter_keeps_rank_across_client_and_account_admission(tmp_path):
     shares.admit([client, account], "first")
     with shares.transaction() as db:
         assert db.execute("SELECT conversation FROM queue").fetchall() == [("second",)]
+
+
+def test_recovered_turn_end_is_written_only_once(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from dot_bridge.errors import BridgeError
+    from dot_bridge.gateway_share import CODEX, ShareLimit, Shares
+
+    shares = Shares(tmp_path)
+    shares.set(*CODEX, 1, None)
+    shares.admit([CODEX], "first", run="turn")
+
+    @contextmanager
+    def unavailable():
+        raise BridgeError("write failed")
+        yield
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shares, "transaction", unavailable)
+        shares.end("turn", True)
+
+    from unittest.mock import Mock
+
+    end = Mock(wraps=shares._end)
+    monkeypatch.setattr(shares, "_end", end)
+    for _ in range(2):
+        with pytest.raises(ShareLimit):
+            shares.admit([CODEX], "second")
+    assert end.call_count == 1
+    with shares.transaction() as db:
+        assert db.execute("SELECT run FROM running").fetchall() == []
+    shares.close()
+
+
+def test_slow_transaction_publishes_a_fresh_queue_heartbeat(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from unittest.mock import Mock
+
+    from dot_bridge import gateway_share
+
+    shares = gateway_share.Shares(tmp_path)
+    subject = ("account", "member")
+    shares.set(*subject, 1, None)
+    clock = Mock(return_value=100)
+    monkeypatch.setattr(gateway_share, "monotonic", clock)
+    transaction = shares.transaction
+
+    @contextmanager
+    def slow_open():
+        with transaction() as db:
+            clock.return_value = 100 + gateway_share.SILENT + 1
+            yield db
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shares, "transaction", slow_open)
+        shares.wait([subject], "first", 100)
+    with pytest.raises(gateway_share.ShareLimit):
+        shares.admit([subject], "newcomer")
+
+
+@pytest.mark.parametrize(
+    ("fault", "cause", "action"),
+    [
+        ("busy", "locked", "retry"),
+        ("full", "storage limit", "space"),
+        ("readonly", "read-only", "writable"),
+    ],
+)
+def test_share_storage_error_explains_recovery(tmp_path, monkeypatch, fault, cause, action):
+    import sqlite3
+    from contextlib import closing
+
+    from dot_bridge.errors import BridgeError
+    from dot_bridge.gateway_share import Shares
+
+    shares = Shares(tmp_path)
+    shares.set("client", "sample", 1, None)
+    connect = sqlite3.connect
+    with closing(connect(shares.path)) as other:
+        if fault == "busy":
+            other.execute("BEGIN IMMEDIATE")
+            monkeypatch.setattr(sqlite3, "connect", lambda path, **_: connect(path, timeout=0))
+        with pytest.raises(BridgeError) as caught:
+            with shares.transaction() as db:
+                if fault == "readonly":
+                    db.execute("PRAGMA query_only=ON")
+                if fault == "full":
+                    pages = db.execute("PRAGMA page_count").fetchone()[0]
+                    db.execute(f"PRAGMA max_page_count={pages}")
+                db.execute("INSERT INTO queue VALUES('client','sample',zeroblob(100000),0,0)")
+    message = str(caught.value).lower()
+    assert cause in message and action in message

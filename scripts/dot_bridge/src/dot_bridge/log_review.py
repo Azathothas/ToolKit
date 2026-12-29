@@ -12,6 +12,7 @@ from pathlib import Path
 from .acceptance import _COMPOSER
 from .analytics import ACQUISITION_TIMINGS, AnalyticsLedger, _parse_since_ts, _percentile, failure_summary
 from .errors import redact_text
+from .fileio import access_lines
 from .registry import process as bridge_env
 
 
@@ -36,38 +37,37 @@ def gateway_summary(path: Path, since: float | None) -> dict:
     unconfirmed = invalid = undated = 0
     timings = {key: [] for key in (*ACQUISITION_TIMINGS, "first_event_ms", "first_output_ms")}
     try:
-        with path.open("rb") as stream:
-            for line in stream:
-                try:
-                    entry = json.loads(line)
-                except (ValueError, RecursionError):
-                    invalid += 1
-                    continue
-                if not isinstance(entry, dict):
-                    invalid += 1
-                    continue
-                if since is not None and not entry.get("ts"):
-                    undated += 1
-                if not _recent(entry.get("ts"), since):
-                    continue
-                if entry.get("event") == "ledger_error" or (
-                    "status" not in entry and str(entry.get("error_code")).startswith("ledger_")
-                ):
-                    errors[_category(entry.get("error_code"))] += 1
-                    continue
-                code = str(entry.get("status"))
-                code = code if re.fullmatch("[1-5][0-9]{2}", code) else "unknown"
-                status[code] += 1
-                routes[_category(entry.get("route"))] += 1
-                billing[_category(entry.get("billing"))] += 1
-                if entry.get("error_code"):
-                    errors[_category(entry["error_code"])] += 1
-                elif code.startswith(("4", "5")) or entry.get("error"):
-                    errors[code] += 1
-                unconfirmed += entry.get("confirmed_effort") == "unconfirmed"
-                for key, samples in timings.items():
-                    if type(value := entry.get(key)) is int and value >= 0:
-                        samples.append(value)
+        for line in access_lines(path):
+            try:
+                entry = json.loads(line)
+            except (ValueError, RecursionError):
+                invalid += 1
+                continue
+            if not isinstance(entry, dict):
+                invalid += 1
+                continue
+            if since is not None and not entry.get("ts"):
+                undated += 1
+            if not _recent(entry.get("ts"), since):
+                continue
+            if entry.get("event") == "ledger_error" or (
+                "status" not in entry and str(entry.get("error_code")).startswith("ledger_")
+            ):
+                errors[_category(entry.get("error_code"))] += 1
+                continue
+            code = str(entry.get("status"))
+            code = code if re.fullmatch("[1-5][0-9]{2}", code) else "unknown"
+            status[code] += 1
+            routes[_category(entry.get("route"))] += 1
+            billing[_category(entry.get("billing"))] += 1
+            if entry.get("error_code"):
+                errors[_category(entry["error_code"])] += 1
+            elif code.startswith(("4", "5")) or entry.get("error"):
+                errors[code] += 1
+            unconfirmed += entry.get("confirmed_effort") == "unconfirmed"
+            for key, samples in timings.items():
+                if type(value := entry.get(key)) is int and value >= 0:
+                    samples.append(value)
     except FileNotFoundError:
         return {"unavailable": "missing"}
     except OSError:

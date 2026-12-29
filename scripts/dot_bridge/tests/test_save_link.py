@@ -104,6 +104,15 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
         clock = SimpleNamespace(monotonic=lambda: start + elapsed(), time=time.time)
         monkeypatch.setattr(compute_save, "time", clock)
         monkeypatch.setattr(compute_checkpoint, "time", clock)
+
+        def metered_ssh(*args, timeout, **kwargs):
+            # The phase budget and the simulated peer must use the same clock.
+            before = elapsed()
+            result = ssh(*args, **kwargs)
+            assert elapsed() - before <= timeout, "portal command exceeded its simulated deadline"
+            return result
+
+        monkeypatch.setattr(compute_session, "ssh", metered_ssh)
     if os.getenv("SAVE_LINK_BASELINE_LIMIT"):
         monkeypatch.setattr(compute_save.save_collect, "FILE_LIMIT", 128 * 1024**2)
     syncs = []

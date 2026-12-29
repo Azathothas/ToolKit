@@ -43,7 +43,7 @@ import traceback
 import urllib.parse
 import zlib
 from collections.abc import Callable
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import partial
@@ -94,7 +94,8 @@ from .catalog import (
 from .cloud_env import WORKER_ENVIRONMENT_MODES
 from .credits import billing_of, refuse_codex_fallback, require_codex_credits
 from .dot_limits import snapshot as dot_snapshot
-from .fileio import append_shared
+from .stream_log import StreamLog, attempt_id
+from .fileio import append_access
 from .errors import (
     GATEWAY_SIGN_IN,
     GATEWAY_SIGN_IN_FAILED,
@@ -1109,6 +1110,7 @@ class _ServerState:
         safe_entry["ts"] = dt.datetime.now(dt.UTC).isoformat().replace("+00:00", "Z")
         for key in (
             "req_id",
+            "stream_attempt",
             "event",
             "method",
             "path",
@@ -1199,7 +1201,7 @@ class _ServerState:
                     log_path = Path(self.config.log_file).expanduser()
                     log_path.parent.mkdir(parents=True, exist_ok=True)
                     # The process that retires after a restart, or another gateway, can write at the same moment.
-                    append_shared(log_path, line.encode("utf-8"))
+                    append_access(log_path, line.encode("utf-8"))
                 except OSError:
                     pass
 
@@ -3371,6 +3373,8 @@ def create_http_server(
                 "req_id": self._request_id(),
                 "wall_ms": int((time.monotonic() - started) * 1000),
             }
+            if attempt := attempt_id.get():
+                entry["stream_attempt"] = attempt
             if self._limit:
                 entry["limit_wait_ms"] = int(self._limit.waited * 1000)
                 entry["wall_ms"] = int((time.monotonic() - self._limit.started) * 1000)
@@ -3505,6 +3509,11 @@ def create_http_server(
             return row
 
         def _serve_generation(self, principal: TokenPrincipal, body: dict[str, Any], *, wire: str) -> None:
+            active = stream_log.track(self._request_id(), wire) if stream_log and body.get("stream") else nullcontext()
+            with active:
+                self._generate_with_limit_wait(principal, body, wire)
+
+        def _generate_with_limit_wait(self, principal, body, wire):
             force = self.headers.get("x-dot-bridge-force") == "1"
             once = self.headers.get("x-dot-bridge-force-once")
             if once and re.fullmatch("[0-9a-f]{32}", once) and self._route != _Route.COUNT and not state.dot_pool:
@@ -6098,6 +6107,7 @@ def create_http_server(
     state.shares = shares
     server = listener or GatewayServer((config.host, config.port), GatewayHandler)
     server.RequestHandlerClass = GatewayHandler
+    stream_log = StreamLog(config.log_file) if config.log_file is not None else None
     state.bound_port = server.server_port
     server.gateway_activity = activity if instance else None
     if instance:

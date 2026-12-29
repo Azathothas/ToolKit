@@ -11,6 +11,7 @@ renewals. So whatever ends this program, `--continue ID` goes on and `--cancel I
 Only a machine that still carries the ID can be ended here, and only after a look that found nothing on it. In doubt
 it stays: a machine too many costs a little, and a wrong end costs somebody's work."""
 
+import hashlib
 import json
 import math
 import os
@@ -103,6 +104,15 @@ class Fleet:
             and data.get("joining", {}).keys() <= giving.keys()
             and all(isinstance(group, str) for group in data.get("joining", {}).values())
             and isinstance(data.get("setup_done"), dict)
+            and all(code is None or type(code) is int and 0 <= code <= 255 for code in data["setup_done"].values())
+            and isinstance(data.get("setup_requests", {}), dict)
+            and all(
+                isinstance(entry, dict)
+                and re.fullmatch("[0-9a-f]{64}", str(entry.get("digest")))
+                and "request_id" in entry
+                and (entry["request_id"] is None or re.fullmatch("[0-9a-f]{32}", str(entry["request_id"])))
+                for entry in data.get("setup_requests", {}).values()
+            )
             and "setup" in data
             and (data["setup"] is None or isinstance(data["setup"], str))
             and all(
@@ -141,6 +151,36 @@ class Fleet:
         with self._write_lock:
             self.data.update(changes)
             atomic_write_text(self.path, json.dumps(self.data, indent=1))
+
+    def migrate_setup(self, manager, script):
+        """Older lists cannot distinguish a script never started from one that ended before the PC saved."""
+        if "setup_requests" in self.data:
+            return
+        requests = {}
+        digest = hashlib.sha256(script).hexdigest()
+        for handle, _ in mine(manager, self.ident).values():
+            code = self.data["setup_done"].get(handle)
+
+            def migrate(member):
+                attempts = member.setdefault("setup_requests", {})
+                if digest not in attempts and (code is None or code == 0):
+                    attempt = {"phase": "legacy"}
+                    if code == 0:
+                        attempt["result"] = {"state": "ended", "exit_code": 0}
+                    attempts[digest] = attempt
+
+            member = look.change(manager, handle, migrate)["compute"]
+            prior = member["setup_requests"].get(digest, {})
+            requests[handle] = {"digest": digest, "request_id": prior.get("request_id")}
+        self.save(setup_requests=requests)
+
+    def bind_setup(self, handle, digest, request):
+        with self._write_lock:
+            entry = {"digest": digest, "request_id": request}
+            if self.data["setup_requests"].get(handle) != entry:
+                self.data["setup_requests"][handle] = entry
+                self.data["setup_done"].pop(handle, None)
+                self.save()
 
     def record_setup(self, handle, code):
         with self._write_lock:
@@ -318,15 +358,20 @@ def bring_up(manager, args, fleet, name, handle, note, stop):
 
 def finish(manager, fleet, name, handle, script, note):
     """The setup script of the user, if there is one, and then the check. Returns the check."""
-    if script and fleet.data["setup_done"].get(handle) != 0:
+    saved = fleet.data.get("setup_requests", {}).get(handle, {})
+    if script and (
+        fleet.data["setup_done"].get(handle) != 0 or saved.get("digest") != hashlib.sha256(script).hexdigest()
+    ):
         from . import compute_job
 
         note(name, "setup")
-        done = compute_job.setup(manager, handle, Path(fleet.data["setup"]).name, script)
+        done = compute_job.setup(manager, handle, Path(fleet.data["setup"]).name, script, fleet=fleet)
         fleet.record_setup(handle, done.get("exit_code"))
         if done.get("exit_code") != 0:
             why = f"exit {done['exit_code']}" if "exit_code" in done else done.get("detail") or done.get("state")
-            fault = f"its setup did not end well: {printable(why)}. See dot_bridge compute job log {name} setup"
+            fault = f"its setup did not end well: {printable(why)}"
+            if "exit_code" in done:
+                fault += f". Inspect with dot_bridge compute job log {name} setup"
             return {"name": name, "handle": handle, "ok": False, "setup_failed": True, "faults": [fault]}
     note(name, "check")
     return {**look.check(manager, handle, fleet.data["tools"]), "name": name}
@@ -827,9 +872,11 @@ def command(manager, args):
             report = {"schema": "compute-fleet/1", "state": "refused", "reason": exc.code, "detail": str(exc)}
             return {**report, "wanted": args.count, "free": free, "given_out": [], "machines": []}, 1
     with fleet.alone():
-        if args.continue_fleet:
-            fleet = Fleet.read(manager.home, args.continue_fleet)  # As it is now that nobody else works on it.
+        # Even a new list was published before this lock. A recovery command may already have finished it.
+        fleet = Fleet.read(manager.home, fleet.ident)
         script = setup_script(Path(fleet.data["setup"])) if fleet.data["setup"] else None
+        if script:
+            fleet.migrate_setup(manager, script)
         call = Call(manager, args, fleet, script, say)
         try:
             report, code = call.run()
@@ -876,6 +923,7 @@ def begin(manager, args, say):
             "tools": tools,
             "setup": str(args.setup_file.expanduser().resolve()) if args.setup_file else None,
             "setup_done": {},
+            "setup_requests": {},
             "giving": {},
             "options": options,
         },

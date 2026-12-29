@@ -462,6 +462,10 @@ def start(spec):
             if p.is_dir() and (s := state(p)) and s["state"] != "running" and not s.get("still_runs")
         ]
         for old in sorted(done, key=lambda p: p.stat().st_mtime)[: -KEPT_JOBS or None]:
+            final = state(old)
+            if final and final["name"] == "setup" and re.fullmatch("[0-9a-f]{32}", final.get("request_id", "")):
+                put(requests / final["request_id"], {k: v for k, v in final.items() if k not in ("argv", "dir")})
+                sync_directory(requests)
             shutil.rmtree(old, ignore_errors=True)
         job.mkdir(mode=0o700)
         meta = dict(name=name, id=secrets.token_hex(4), argv=argv, dir=str(place), started=time.time(), boot=boot())
@@ -494,6 +498,24 @@ def start(spec):
 
 
 # --- the other verbs -------------------------------------------------------------------------------------------------
+
+
+def setup_request(spec):
+    request = spec.get("request_id")
+    if not isinstance(request, str) or not re.fullmatch("[0-9a-f]{32}", request):
+        raise Refused("invalid_request_id", "Invalid setup request ID.")
+    root = folder()
+    with alone(root):
+        for path in root.glob("setup*"):
+            if (job := state(path)) and job.get("request_id") == request and job["name"] == "setup":
+                return job
+        receipt = root / ".requests" / request
+        saved = load(receipt)
+        if saved.get("request_id") == request:
+            return {**saved, "output_pruned": True}
+        if receipt.exists():
+            raise Refused("setup_result_missing", "The machine received the setup request but has no result.")
+        raise Refused("setup_request_missing", "The machine has no record of receiving the setup request.")
 
 
 def listing(spec):
@@ -607,7 +629,9 @@ def main():
         if verb == "follow":
             follow(spec)
         else:
-            say({"start": start, "list": listing, "log": page, "stop": stop}[verb](spec))
+            say(
+                {"start": start, "setup_request": setup_request, "list": listing, "log": page, "stop": stop}[verb](spec)
+            )
     except Refused as exc:
         say({"error": str(exc), "code": exc.code})
     except OSError as exc:

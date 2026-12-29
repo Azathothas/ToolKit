@@ -33,9 +33,9 @@ def record(farm, name):
     return json.loads(found[name].read_text()) if name in found else None
 
 
-def pc_process(farm, *words):
+def pc_process(farm, *words, stdout=subprocess.PIPE):
     argv = [sys.executable, "-m", "dot_bridge", "--codex-home", str(farm.home), "machine", *words, "--json"]
-    return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return subprocess.Popen(argv, stdout=stdout, stderr=subprocess.PIPE, text=True)
 
 
 def test_a_wanted_second_run_of_a_lead(crew):
@@ -104,16 +104,18 @@ def test_a_handover_of_the_pc_after_a_lost_answer(crew):
     farm.one("own")
     order = farm.folder / "o.md"
     order.write_text(farm.count("work"))
-    child = pc_process(farm, "send", "m2", "own", str(order), "--handover")
-    until(lambda: farm.runs("work") == 1, every=0.01)
-    child.kill()
-    child.wait()
-    first = record(farm, "own-2")["turns"][-1]["state"]
-    time.sleep(3)
-    child = pc_process(farm, "send", "m2", "own", str(order), "--handover")
-    out, err = child.communicate(timeout=60)
-    time.sleep(2)
-    assert farm.runs("work") == 1, f"FIRST LEFT {first} RUNS {farm.runs('work')} SECOND {out[-900:]}"
+    # Close the caller's end before starting. Even a fast sender cannot deliver its receipt.
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "wb") as output:
+        child = pc_process(farm, "send", "m2", "own", str(order), "--handover", stdout=output)
+        _, err = child.communicate(timeout=60)
+    first = record(farm, "own-2")
+    assert child.returncode and first["turns"][0]["confirmed"] and first["turns"][0]["doubt"], err
+    until(lambda: farm.runs("work") == 1)
+    replay = crew.pc("send", "m2", "own", str(order), "--handover")
+    assert replay["replayed"] and replay["generation_id"] == first["id"]
+    assert record(farm, "own-3") is None and farm.runs("work") == 1
 
 
 def test_a_handover_beside_a_stranger_in_the_folder(crew):

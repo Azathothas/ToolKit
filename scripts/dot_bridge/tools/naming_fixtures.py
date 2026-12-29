@@ -614,6 +614,16 @@ def render_cli(command, expect=0):
             )
             stack.enter_context(patch("dot_bridge.env_access.Environments._reservation", return_value=None))
             stack.enter_context(patch("dot_bridge.env_access.EnvService.status", return_value={"phase": "stopped"}))
+        if command.startswith("doctor"):
+            # Windows prints another sign-in line. A sample shows the one for a POSIX shell on each system.
+            from dot_bridge import post_install
+
+            login = post_install._login_command
+            stack.enter_context(
+                patch.object(
+                    post_install, "_login_command", lambda home, binary, **_: login(home, binary, powershell=False)
+                )
+            )
         if command.startswith("remote-mcp"):
             stack.enter_context(patch("sys.executable", "/fixture/bin/python"))
         if command.startswith("compute "):

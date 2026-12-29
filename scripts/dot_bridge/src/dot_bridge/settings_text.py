@@ -196,7 +196,10 @@ class Toml:
                 continue
             _, first, end, _ = self.fields[(*key, name)]
             tokens = self.tokens[first:end]
-            if isinstance(value, list) and old[name]:
+            if isinstance(value, list) and old[name] == []:
+                pos = tokens[-1].start()
+                edits.append((pos, pos, literal(value)[1:-1]))
+            elif isinstance(value, list):
                 items = [m.span() for m in tokens[1:-1] if m[0] not in (",", "\n")]
                 commas = [m.span() for m in tokens if m[0] == ","]
                 edits.extend(array_edits(old[name], value, items, commas, literal, trailing=True))
@@ -220,9 +223,13 @@ class Toml:
                 else:
                     pos += 1
             else:
-                start, first, _, inline = self.fields[(*key, "command")]
+                # Policy-only dotted entries need not have a command yet.
+                # Use the first assignment, before any nested inline members.
+                (start, first, _, inline), depth = min(
+                    (span, len(path) - len(key)) for path, span in self.fields.items() if path[: len(key)] == key
+                )
                 pos = self.tokens[start].start()
-                prefix = self.text[pos : self.tokens[first - 2].start()]
+                prefix = self.text[pos : self.tokens[first - 2 * depth].start()]
                 sep = ", " if inline else nl
                 addition = "".join(f"{prefix}{k} = {literal(v)}{sep}" for k, v in extra.items())
             edits.append((pos, pos, addition))

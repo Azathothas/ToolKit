@@ -565,3 +565,4 @@ def test_compute_tools_over_a_gateway_name_no_path_and_no_profile(fault, home, s
 def test_a_failed_worker_turn_names_no_path_and_no_profile(code):
     text, fields = http_server._worker_failure(None, code, "Sign in again: $env:CODEX_HOME = 'C:/x'; codex login", {})
     assert "Ask the person who runs it" in text and "CODEX_HOME" not in text and fields == {"retryable": False}
+    assert "dot_bridge" not in text and "doctor" not in text

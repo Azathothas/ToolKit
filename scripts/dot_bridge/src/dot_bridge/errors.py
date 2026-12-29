@@ -489,13 +489,8 @@ class AuthError(BridgeError):
 
 
 # For a client that can be another person: the state and whom to ask, never a path or a command of this PC.
-GATEWAY_SIGN_IN = (
-    "The sign-in of this gateway was revoked. Ask the person who runs it to sign in again. "
-    "`dot_bridge doctor` on that computer shows the command."
-)
-GATEWAY_SIGN_IN_FAILED = (
-    "This gateway cannot use its sign-in. Ask the person who runs it to run `dot_bridge doctor` on that computer."
-)
+GATEWAY_SIGN_IN = "The sign-in of this gateway was revoked. Ask the person who runs it to sign in again."
+GATEWAY_SIGN_IN_FAILED = "This gateway cannot use its sign-in. Ask the person who runs it to check the sign-in."
 GATEWAY_SIGN_IN_TEXT = {
     "reauth_required": GATEWAY_SIGN_IN,
     **dict.fromkeys(("auth_error", "refresh_failed", "refresh_unavailable"), GATEWAY_SIGN_IN_FAILED),

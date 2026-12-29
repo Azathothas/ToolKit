@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 import json
+import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
@@ -141,6 +142,7 @@ def test_http_terminal_status(tmp_path, monkeypatch, route, stream, source, stat
     h = object.__new__(handler)
     h.server = Mock()
     h._artifact_account, h._stream_started, h._held_writer, h._limit = None, False, None, None
+    h._started = time.monotonic()
     bundle.backend.auth.read.return_value.account_id = "transport-fixture"
     h.headers, h._req_id_cached, h._last_body_bytes = {}, None, 0
     body = {"messages": [{"role": "user", "content": "hello"}], "input": "hello", "stream": stream}
