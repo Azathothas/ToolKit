@@ -3133,6 +3133,7 @@ dot_bridge compute job start dev --name check -- uname -s
 | --- | --- | --- |
 | `[LEASE]` | `optional` | `The name or the handle of a compute lease.` |
 | `--name NAME` | `optional` | `Name of the job (default: job-1, job-2 and so on).` |
+| `--request-id REQUEST_ID` | `optional` | `With an explicit lease, reuse these 32 lowercase hexadecimal digits for retries of one start.` |
 | `--cpu TEXT` | `optional` | `Without LEASE: choose only among machines whose processor has this text, for example 9V74.` |
 | `--dir DIR` | `optional` | `Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.` |
 | `[ARG ...]` | `optional` | `Use -- before the command and its arguments.` |
@@ -4851,7 +4852,7 @@ Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (an
 
 ### compute_job
 
-`Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.`
+`Persistent jobs. Follow next for the same run.`
 
 `compute_job({"action": "start", "argv": ["make", "test"], "lease": "LEASE"})`
 
@@ -4860,13 +4861,13 @@ Required inputs are `lease, action`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"description":"For start.","items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"For start. Default /workspace.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"description":"Job. start picks one.","type":"string"},"since":{"description":"For log: next_since of the last page. Default: the end.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Persistent jobs. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Start directory.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"type":"string"},"request_id":{"description":"Reuse for start retries.","pattern":"^[0-9a-f]{32}$","type":"string"},"since":{"description":"Log offset. Default: tail.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{},"description":"Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"description":"For start.","items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"For start. Default /workspace.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"description":"Job. start picks one.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"since":{"description":"For log: next_since of the last page. Default: the end.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
+{"annotations":{},"description":"Persistent jobs. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Start directory.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"request_id":{"description":"Reuse for start retries.","pattern":"^[0-9a-f]{32}$","type":"string"},"since":{"description":"Log offset. Default: tail.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
 ```
 
 ### compute_list
@@ -7560,9 +7561,15 @@ gets `DOT_BRIDGE_JOB` set to its original name. Lookup accepts up to 64 characte
 after the first letter or digit for archive suffixes.
 
 The lease login user's home contains `.local/state/dot-bridge/jobs/`. Its `.lock` serializes starts.
+For repeatable starts, generate 32 random lowercase hexadecimal digits before submitting work. Pass the same
+`--request-id ID` and lease on each CLI attempt, or the same `request_id` and lease to MCP. A fresh invocation
+without an ID chooses a new one. The machine reserves each ID in `.requests/` before launching work. A replay
+returns `request_used`; inspect `compute job list LEASE --json` for that ID. A receipt survives output pruning
+and can also identify an attempt interrupted before launch.
 Each run directory contains `job.json` (command, directory, process identities and start time),
 `end.json` (reserved at startup for the exit result), `log-*` (combined output, named by starting byte
-offset) and, after a stop request, a `stop` marker. Temporary dot-prefixed files stage record updates.
+offset), and a reserved `stop.pending` entry. An explicit stop removes that entry. Older jobs use a `stop`
+marker created on request. Temporary dot-prefixed files stage record updates.
 The keeper checks Linux boot and process identities before reporting a job as running. Deleting these
 records can lose output and the ability to stop a job by name.
 
@@ -7575,7 +7582,9 @@ For `compute up --setup FILE`, the PC stages a temporary copy and uploads the sc
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
-a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
+a running job and its descendants, including processes that create a new session. When the job ends on its own,
+a detached server in a separate session stays. If the keeper dies, stop can report `stop_unconfirmed`
+with exit 70. Inspect the process list on the lease for surviving descendants.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
 stays with `systemctl` or `docker run -d`. For a service launched with `setsid`, redirect its input and output and wait
