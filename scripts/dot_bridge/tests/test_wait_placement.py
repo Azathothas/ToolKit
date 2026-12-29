@@ -18,7 +18,7 @@ def test_waited_start_accounts_for_the_input_and_window(base, monkeypatch, limit
         monkeypatch.setattr(
             dot_limits,
             "worker_estimate",
-            lambda home: dict(
+            lambda home, *, timed_rows: dict(
                 tokens=995 if home.name == "one" else 0,
                 estimated_limit_tokens=1000,
                 estimated_end_at="2040-01-01T00:00:00+00:00" if home.name == "one" else "2040-01-02T00:00:00+00:00",
@@ -176,3 +176,21 @@ def test_clock_rollback_discards_future_forecasts(base, monkeypatch):  # noqa: F
     assert run(pool, request("after"), waited=True).member == config.members[0]
     # The old request can still address its real worker after the correction.
     assert run(pool, request("before")).member == config.members[0]
+
+
+def test_waited_start_reads_each_worker_ledger_once(base, monkeypatch):  # noqa: F811
+    from collections import Counter
+    from dot_bridge import analytics
+
+    pool = DotPool(configure(base))
+    monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="unknown", count=0))
+    reads = Counter()
+    read_records = analytics.AnalyticsLedger.read_records
+
+    def read(ledger, **options):
+        reads[ledger.codex_home] += 1
+        return read_records(ledger, **options)
+
+    monkeypatch.setattr(analytics.AnalyticsLedger, "read_records", read)
+    run(pool, request(), waited=True)
+    assert reads == {member.profile.codex_home: 1 for member in pool.config.members}

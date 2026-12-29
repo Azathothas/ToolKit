@@ -51,8 +51,15 @@ class Observations:
         home = member.profile.codex_home
         ledger = analytics.AnalyticsLedger(home)
         coverage = {}
-        rows = ledger.read_records(since="1h", max_bytes=256 * 1024, scope=coverage)
-        rows = [row for _, row in dot_limits._timed_rows(rows, time.time())]
+        now = time.time()
+        if limits is dot_limits:
+            # The window estimate needs the retained history. Reuse it for the recent-turn sample.
+            timeline = dot_limits._timed_rows(ledger.read_records(with_turn_starts=True), now)
+            usage = dot_limits.worker_estimate(home, timed_rows=timeline)
+            rows = [row for at, row in timeline if at >= now - 3600]
+        else:
+            rows = ledger.read_records(since="1h", max_bytes=256 * 1024, scope=coverage)
+            rows = [row for _, row in dot_limits._timed_rows(rows, now)]
         planes = dot_limits.WORKER_PLANES if limits is dot_limits else ("subagent", "codex_subagent")
         relevant = [r for r in rows if r.get("plane") in planes and r.get("status") != "started"]
         turns = [
@@ -74,7 +81,6 @@ class Observations:
             and (scope is None or row.get("client_scope") == scope)
         ]
         if limits is dot_limits:
-            usage = dot_limits.worker_estimate(home)
             capacity = usage["estimated_limit_tokens"]
             windows = [
                 Window(

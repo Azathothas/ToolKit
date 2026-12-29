@@ -1190,12 +1190,16 @@ def new_warnings(home, usage, surface):
         return []
 
 
-def worker_window(home, *, verify_login=True):
+def worker_window(home, *, verify_login=True, timed_rows=None):
     """Local worker evidence. A cold routing candidate uses only its retained observations."""
     from .analytics import AnalyticsLedger
 
     now = time.time()
-    rows = _timed_rows(AnalyticsLedger(home).read_records(with_turn_starts=True), now)
+    rows = (
+        timed_rows
+        if timed_rows is not None
+        else _timed_rows(AnalyticsLedger(home).read_records(with_turn_starts=True), now)
+    )
     worker = _plane(
         home,
         [(at, r) for at, r in rows if not r.get("probe") and at >= now - 7 * 86400],
@@ -1207,8 +1211,8 @@ def worker_window(home, *, verify_login=True):
     return worker, _worker_usage(rows, worker, now)
 
 
-def worker_estimate(home):
-    return worker_window(home)[1]
+def worker_estimate(home, *, timed_rows=None):
+    return worker_window(home, timed_rows=timed_rows)[1]
 
 
 def warn_after_turn(home, entry, quota_log=None):
