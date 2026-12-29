@@ -13,6 +13,7 @@ import tempfile
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 
 from filelock import FileLock
@@ -20,7 +21,7 @@ from filelock import FileLock
 from . import compute_calls
 from .compute_errors import printable
 from .errors import BridgeError, ValidationError
-from .fileio import atomic_write_bytes, atomic_write_text, in_use, read_shared
+from .fileio import atomic_write_bytes, in_use, read_shared
 
 LOADER = (
     "import base64,sys,zlib;exec(compile(zlib.decompress(base64.b64decode(sys.argv.pop(1))),'dot_bridge_job','exec'))"
@@ -206,35 +207,59 @@ def seen(home, job_id):
     return value
 
 
-def note_seen(home, job_id, offset, *, invalid_offset=None):
+def _write_over(path, data):
+    """In one write into the file that is there. Blanks behind a shorter text change nothing for its readers."""
+    with open(path, "r+b", buffering=0) as stream:
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(0)
+        stream.write(data.ljust(size))
+
+
+def note_seen(home, job_id, offset, *, invalid_offset=None, wait_s=1):
     directory = home / ".dot_bridge"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with FileLock(directory / "job-cursors.lock", timeout=1):
+    with FileLock(directory / "job-cursors.lock", timeout=wait_s):
         path, found = _cursors(home)
         found = found or {}
         previous = found.pop(job_id, None)
         found[job_id] = max(previous, offset) if type(previous) is int and previous != invalid_offset else offset
-        atomic_write_text(path, json.dumps(dict(list(found.items())[-CURSORS:])), private=True)
+        data = json.dumps(dict(list(found.items())[-CURSORS:])).encode()
+        try:
+            atomic_write_bytes(path, data, private=True, attempts=2)
+        except PermissionError as exc:
+            # On Windows a scanner can hold the new file for longer than anybody waits, and then it gets no other name.
+            # The old file needs none. A cut in this write costs a repeated part of a log, no more.
+            for old in path.parent.glob(f".{path.name}.*.tmp"):  # Under this lock they are nobody's.
+                with suppress(OSError):
+                    old.unlink()
+            try:
+                _write_over(path, data)
+            except OSError:
+                raise exc from None
+
+
+SAVE_S = 2
 
 
 def save_place(home, job_id, offset, *, invalid_offset=None):
-    """After the text is out. Another program can hold the file for longer than a write waits, and then the reader
-    gets a part of the log again. That is no fault of the log that was just printed.
-
-    Windows gives error 32 if the new temporary file is held, and error 5 for the file that it replaces. So after an
-    error 32 a second write, which makes another temporary file, can succeed."""
-    try:
+    """After the text is out, so the end of the command waits for this, and not the text. Another program can hold the
+    files for all of that time. Then the reader gets a part of the log again. That is no fault of the log."""
+    until, pause = time.monotonic() + SAVE_S, 0.05
+    while True:
         try:
-            note_seen(home, job_id, offset, invalid_offset=invalid_offset)
+            left = max(0, until - time.monotonic())
+            return note_seen(home, job_id, offset, invalid_offset=invalid_offset, wait_s=left)
         except OSError as exc:
-            if not in_use(exc):
-                raise
-            note_seen(home, job_id, offset, invalid_offset=invalid_offset)
-    except OSError as exc:
-        sys.stderr.write(
-            f"dot_bridge: could not save the log offset ({exc.strerror or exc}). The next --since-last starts where "
-            "the last saved one ended.\n"
-        )
+            # Windows: 32 and 33 for the new file, 5 for the one that it replaces.
+            if (in_use(exc) or getattr(exc, "winerror", None) == 5) and time.monotonic() + pause < until:
+                time.sleep(pause)
+                pause *= 2
+                continue
+            sys.stderr.write(
+                f"dot_bridge: could not save the log offset ({exc.strerror or exc}). The next --since-last starts "
+                "where the last saved one ended.\n"
+            )
+            return None
 
 
 # --- one connection that stays ----------------------------------------------------------------------------------------

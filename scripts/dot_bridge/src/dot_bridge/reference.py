@@ -2678,7 +2678,7 @@ Check permissions and free space in the lease job directory, then run `dot_bridg
 
 On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds byte offsets by run ID for
 the last 200 logs read. Concurrent readers update offsets under `job-cursors.lock`. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
-If another program holds the file, the log is still printed and stderr says that the offset was not saved.
+If another program holds the file, the bridge tries for about two seconds after it has printed the log. Then stderr says that the offset was not saved.
 
 For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
