@@ -254,11 +254,16 @@ class Link:
     def __init__(self, child):
         self.child, self.waiting, self.count = child, {}, 0
 
-    def ask(self, request):
+    def send(self, request):
         self.count += 1
-        key, future = str(self.count), asyncio.get_running_loop().create_future()
-        self.waiting[key] = future
+        key = str(self.count)
         self.child.stdin.write(json.dumps(dict(request, id=key)).encode() + b"\n")
+        return key
+
+    def ask(self, request):
+        future = asyncio.get_running_loop().create_future()
+        key = self.send(request)
+        self.waiting[key] = future
         return key, future
 
     def answer(self, data):
@@ -490,6 +495,8 @@ class Supervisor:
                 await self.reply(writer, 200, dict(status="ok"))
                 return
             async with self.slots.setdefault(name, asyncio.Semaphore(MAX_REQUESTS)):
+                if name not in self.machines:
+                    self.authorize(name, asked["token"])
                 await self.pace(name)
                 self.authorize(name, asked["token"])  # The machine can be removed while its request waits.
                 if asked["turn"] and asked["method"] == "POST":
@@ -664,7 +671,11 @@ class Supervisor:
         if not turn:
             return
         path = outcome_path(self.root, name, turn)
-        notes = self.notes.setdefault(name, collections.OrderedDict())
+        notes = (
+            self.notes.setdefault(name, collections.OrderedDict())
+            if name in self.machines
+            else collections.OrderedDict()
+        )
         try:
             if read_json(path).get("code") == PolicyRefusal.code:
                 return
@@ -713,7 +724,7 @@ class Supervisor:
             except (BridgeError, OSError, ValueError) as exc:
                 log.info("limit reason=%s", type(exc).__name__)
         with contextlib.suppress(OSError, RuntimeError, KeyError):  # The machine was removed, or its link just ended.
-            link.ask(dict(op="note", dir=self.machines[name]["dir"], turn=turn, refusal=refusal))
+            link.send(dict(op="note", dir=self.machines[name]["dir"], turn=turn, refusal=refusal))
 
     def sweep(self):
         """Notes of an earlier supervisor that nobody read."""
@@ -741,11 +752,16 @@ class Supervisor:
     async def end(self, name):
         self.servers.pop(name).close()
         self.ports.pop(name)
+        self.used.pop(name, None)
         task = self.tasks.pop(name)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         self.states.pop(name, None)
         self.wakes.pop(name, None)
+        if name not in self.machines:
+            self.recent.pop(name, None)
+            self.slots.pop(name, None)
+            self.notes.pop(name, None)
         for writer in self.streams.pop(name, set()).copy():
             writer.close()
 
@@ -772,7 +788,9 @@ class Supervisor:
                         await self.begin(name)
                 for wake in self.root.glob("wake-*"):
                     wake.unlink(missing_ok=True)
-                    self.wakes.setdefault(wake.name[5:], asyncio.Event()).set()
+                    name = wake.name[5:]
+                    if name in self.machines:
+                        self.wakes.setdefault(name, asyncio.Event()).set()
                 await self.save()
                 await asyncio.sleep(1)
         finally:
