@@ -1894,6 +1894,34 @@ def test_a_history_over_the_limit_that_no_remote_has_says_so(machine):
     assert code == 2 and "no remote has it. Push it" in row["reason"], receipt
 
 
+@pytest.mark.parametrize("how", ["clone", "fetch"])
+@pytest.mark.parametrize("then", ["nothing", "push"])
+def test_another_address_alone_brings_no_commit_out_of_the_machine(machine, tmp_path, how, then):
+    """Cloned from a folder here, then git remote set-url. The branches look like those of the new remote."""
+    source = repository(tmp_path / "source")
+    clone = Path(machine.places[2]) / "copy"
+    clone.parent.mkdir(exist_ok=True)
+    if how == "clone":
+        subprocess.run(["git", "clone", "-q", str(source), str(clone)], check=True)
+    else:
+        clone.mkdir()
+        git(clone, "init", "-q", "-b", "main")
+        git(clone, "remote", "add", "origin", str(source))
+        git(clone, "fetch", "-q")
+        git(clone, "checkout", "-q", "-B", "main", "origin/main")
+    shutil.rmtree(source)
+    git(clone, "config", "remote.origin.url", "https://example.invalid/app.git")
+    if then == "push":  # What git push notes, without a network.
+        log = clone / ".git/logs/refs/remotes/origin/main"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        os.utime(clone / ".git/config", (1700000000, 1700000000))
+        with log.open("a") as out:
+            out.write(f"{'0' * 40} {'0' * 40} t <t@e.invalid> 1800000000 +0000\tupdate by push\n")
+    code, receipt = machine.save()
+    rows = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
+    assert code == 0 and bool(rows) == (then == "nothing"), receipt
+
+
 def test_new_and_changed_files_come_before_any_history(machine):
     """A history that takes all the time does not cost the work of today its place."""
     repo = repository(machine.work / "app")

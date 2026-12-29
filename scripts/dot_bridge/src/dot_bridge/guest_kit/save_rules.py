@@ -195,6 +195,24 @@ def outside_address(url):
     return "." in host and not here and not named_here(host)
 
 
+def came_from(git):
+    """The addresses that this repository was cloned from and fetched from last, as Git noted them."""
+    folder = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n"))
+    found = set()
+    for log in (folder / "logs/HEAD", *folder.glob("logs/refs/remotes/*/HEAD")):
+        try:
+            with log.open(errors="surrogateescape") as lines:
+                found.update(re.findall(r"\tclone: from (.+)", lines.readline()))
+        except OSError:
+            pass
+    try:
+        for line in (folder / "FETCH_HEAD").read_text(errors="surrogateescape").splitlines():
+            found.add(line.split("\t")[-1].rpartition(" of ")[2])
+    except OSError:
+        pass
+    return found
+
+
 def remote_refs(git):
     """{ref: commit} of the branches of remotes that lie outside of this machine. `git` gives a text."""
     names = []
@@ -207,7 +225,20 @@ def remote_refs(git):
             names.append(f"refs/remotes/{name}/")
     refs = git("for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes").splitlines()
     refs = dict(line.split(" ") for line in refs if line.startswith(tuple(names))) if names else {}
+    if refs and not all(map(outside_address, came_from(git))):
+        # The branches are those of a folder here, and only the address is another one since. Nobody pushed them there,
+        # unless Git noted it after the last change of the settings.
+        folder = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n"))
+        since = (folder / "config").stat().st_mtime_ns
+        refs = {ref: oid for ref, oid in refs.items() if newer_than(folder / "logs" / ref, since)}
     return refs
+
+
+def newer_than(path, since):
+    try:
+        return path.stat().st_mtime_ns > since
+    except OSError:
+        return False
 
 
 def safe_setting(key, value):
