@@ -19,7 +19,7 @@ from filelock import FileLock
 from . import compute_calls
 from .compute_errors import printable
 from .errors import BridgeError, ValidationError
-from .fileio import atomic_write_text, read_shared
+from .fileio import atomic_write_text, in_use, read_shared
 
 LOADER = (
     "import base64,sys,zlib;exec(compile(zlib.decompress(base64.b64decode(sys.argv.pop(1))),'dot_bridge_job','exec'))"
@@ -165,12 +165,18 @@ def _cursors(home):
     try:
         found = json.loads(read_shared(path))
         return path, found if isinstance(found, dict) else {}
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):  # Any other refusal says nothing about the places in it.
         return path, {}
 
 
 def seen(home, job_id):
-    value = _cursors(home)[1].get(job_id)
+    try:
+        value = _cursors(home)[1].get(job_id)
+    except OSError as exc:
+        sys.stderr.write(
+            f"dot_bridge: could not read the saved log offsets ({exc.strerror or exc}). This starts at 0.\n"
+        )
+        return 0
     return value if type(value) is int and value >= 0 else 0
 
 
@@ -182,6 +188,26 @@ def note_seen(home, job_id, offset):
         previous = found.pop(job_id, None)
         found[job_id] = max(previous, offset) if type(previous) is int else offset
         atomic_write_text(path, json.dumps(dict(list(found.items())[-CURSORS:])), private=True)
+
+
+def save_place(home, job_id, offset):
+    """After the text is out. Another program can hold the file for longer than a write waits, and then the reader
+    gets a part of the log again. That is no fault of the log that was just printed.
+
+    Windows gives error 32 if the new temporary file is held, and error 5 for the file that it replaces. So after an
+    error 32 a second write, which makes another temporary file, can succeed."""
+    try:
+        try:
+            note_seen(home, job_id, offset)
+        except OSError as exc:
+            if not in_use(exc):
+                raise
+            note_seen(home, job_id, offset)
+    except OSError as exc:
+        sys.stderr.write(
+            f"dot_bridge: could not save the log offset ({exc.strerror or exc}). The next --since-last starts where "
+            "the last saved one ended.\n"
+        )
 
 
 # --- one connection that stays ----------------------------------------------------------------------------------------
@@ -717,7 +743,7 @@ def _log(manager, args, after_json):
             found, code = follow(manager, args.lease, args.name, output, since=since, job_id=job["id"])
         finally:
             show(b"", 0)
-            note_seen(manager.home, cursor(job), at[0])
+            save_place(manager.home, cursor(job), at[0])
         if code:
             return found, code
         sys.stderr.write(f"dot_bridge: {args.name} {verdict(found)}.\n")
@@ -732,10 +758,7 @@ def _log(manager, args, after_json):
         out = _page(found)
 
         def delivered():
-            try:
-                note_seen(manager.home, cursor(found["job"]), page["next"])
-            except OSError as exc:
-                sys.stderr.write(f"dot_bridge: could not save the log offset: {exc}\n")
+            save_place(manager.home, cursor(found["job"]), page["next"])
 
         if after_json is None:
             delivered()
@@ -746,7 +769,7 @@ def _log(manager, args, after_json):
     show = _printer(sys.stdout.buffer)
     show(base64.b64decode(page["data"]), page["dropped"])
     show(b"", 0)
-    note_seen(manager.home, cursor(found["job"]), page["next"])
+    save_place(manager.home, cursor(found["job"]), page["next"])
     note = f"dot_bridge: {args.name} {verdict(found['job'])}."
     if left:
         note += f" {left} more bytes: run the same command again with --since-last."
