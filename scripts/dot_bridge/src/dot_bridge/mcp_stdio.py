@@ -1155,7 +1155,7 @@ class McpDispatcher:
         if name in DESTRUCTIVE_GATED_TOOLS and not self.enable_destructive_tools:
             selected = "compute" if self.tool_set == "compute" else "full"  # R2: name the set in use
             recovery = (
-                f"Restart `dot_bridge serve --mcp-tool-set {selected}` with --enable-destructive-tools."
+                f"Ask the gateway operator about --enable-destructive-tools for the {selected} tool set."
                 if http_client is not None
                 else f"Restart `dot_bridge mcp --tool-set {selected}` without --disable-destructive-tools."
             )

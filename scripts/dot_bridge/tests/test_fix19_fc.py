@@ -194,12 +194,14 @@ def test_mutation_recovery(tmp_path):
             )["result"]
             text = reply["content"][0]["text"]
             assert reply["isError"] and flag in text and text == reply["structuredContent"]["error"]
-            command = text.split("`")[1].split()[1:]
-            parsed = cli._build_parser().parse_args([*command, flag])
             if client:
+                assert "operator" in text and "full" in text and "dot_bridge" not in text
+                parsed = cli._build_parser().parse_args(["serve", "--mcp-tool-set", "full", flag])
                 assert parsed.mcp_tool_set == "full" and parsed.enable_destructive_tools
             else:
-                assert parsed.tool_set == "full" and parsed.disable_destructive_tools
+                command = text.split("`")[1].split()[1:]
+                parsed = cli._build_parser().parse_args(command)
+                assert parsed.tool_set == "full" and not parsed.disable_destructive_tools
     finally:
         d.close()
 

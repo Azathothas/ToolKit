@@ -416,7 +416,8 @@ def test_destructive_tools_over_http_need_the_opt_in(lease, monkeypatch):  # noq
         ):
             out, failed = call(d, name, http=True, scope=scope("s1"), **args)
             assert failed and out["code"] == "destructive_tool_disabled", name
-            assert "--mcp-tool-set compute` with --enable-destructive-tools" in out["error"]
+            assert "dot_bridge" not in out["error"] and "operator" in out["error"]
+            assert "compute" in out["error"] and "--enable-destructive-tools" in out["error"]
         assert not guest.calls and f.m.record(HANDLE)
         # Reads stay available.
         out, failed = call(d, "compute_list", http=True, scope=scope("s1"), offline=True)
