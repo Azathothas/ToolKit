@@ -102,3 +102,10 @@ def test_live_join_is_shorter_than_turn_recovery():
     assert f"{READER_GRACE_S} seconds" in guide
     assert "It then interrupts the turn" not in guide
     assert "live stream" in guide.split("After the last reader leaves")[1][:150]
+
+
+def test_scheduled_and_released_records():
+    from dot_bridge.registry import FILES
+
+    assert "failures.json" in FILES["~/.local/state/dot_bridge/autostart/"].purpose
+    assert "released/" in FILES["D/env/leases.json"].purpose

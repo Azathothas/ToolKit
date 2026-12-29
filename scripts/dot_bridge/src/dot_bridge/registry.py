@@ -367,7 +367,7 @@ FILES = {
         "~/.local/state/dot_bridge/autostart/",
         "Profile",
         "user_scheduler",
-        "Scheduled health check and registration receipt",
+        "Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json.",
     ),
     "%LOCALAPPDATA%/DotBridge/installs/*/": FileFamily(
         "%LOCALAPPDATA%/DotBridge/installs/*/",
@@ -1151,7 +1151,7 @@ FILES = {
         "D/env/leases.json",
         "Workers and cloud",
         "env_access",
-        "Private handles, lifecycle, compute assignments and cleanup confirmations",
+        "Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.",
     ),
     "D/env/leases.json.lock": FileFamily(
         "D/env/leases.json.lock", "Workers and cloud", "env_access", "Lease lock before container lock"
