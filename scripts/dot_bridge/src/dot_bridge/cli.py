@@ -224,6 +224,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "dot_bridge compute keep",
             ):
                 parser.compute_request = True
+                parser.fleet_request = self.prog == "dot_bridge compute up" and any(
+                    word.partition("=")[0] == "--count" for word in self._tokens
+                )
             remote = None
             if self.prog == "dot_bridge compute ssh":
                 remote = []
@@ -3234,7 +3237,10 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(parser, "compute_request", False):
             from .compute_lifecycle import input_failure
 
-            _emit(input_failure(raw_args, exc), as_json=True)
+            failure = input_failure(raw_args, exc)
+            if parser.fleet_request:
+                failure.update(schema="compute-fleet/1", machines=[], given_out=[])
+            _emit(failure, as_json=True)
             return 2
         _emit({"error": str(exc), "code": exc.code, **exc.details}, as_json=True)
         return 2

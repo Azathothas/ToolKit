@@ -106,3 +106,10 @@ def test_signed_out_batch_refuses_before_forecast_or_save(tmp_path, monkeypatch,
             assert not compute_fleet.open_lists(tmp_path)
         else:
             assert [m["name"] for m in data["machines"]] == words
+
+
+def test_malformed_count_keeps_fleet_shape(tmp_path, capsys):
+    for flags in [["--count", "bad"], ["--count=bad"]]:
+        assert cli.main(["--codex-home", str(tmp_path), "compute", "up", "work", *flags, "--json"]) == 2
+        report = json.loads(capsys.readouterr().out)
+        assert report["machines"] == [] and "--count" in report["detail"]
