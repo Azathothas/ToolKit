@@ -216,7 +216,7 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                 )
 
             data = plan.open(target, select, scope=scope, completed=completed)
-            for item in data["sources"]:
+            for index, item in enumerate(data["sources"]):
                 if (
                     trial
                     and trial != item.get("trial")
@@ -228,6 +228,27 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                     raise ValidationError("The saved trial differs. Resume the original replacement.")
                 try:
                     proceed(manager, plan, data, item)
+                except KeyboardInterrupt:
+                    rows = manager.records()
+                    machines.append(
+                        dict(
+                            machine(item, rows),
+                            state="pending",
+                            reason="interrupted",
+                            detail="Replacement was interrupted. Repeat the command to recover its recorded step.",
+                            next_argv=[*prefix(manager), "replace", target],
+                        )
+                    )
+                    machines.extend(
+                        dict(
+                            machine(later, rows),
+                            state="waiting",
+                            reason="interrupted",
+                            detail="The command stopped before visiting this source.",
+                        )
+                        for later in data["sources"][index + 1 :]
+                    )
+                    return {"schema": "compute-replace/1", "machines": machines}, 130
                 except (BridgeError, OSError, ValueError) as exc:
                     why = getattr(exc, "code", "replacement_unverified")
                     details = getattr(exc, "details", {})

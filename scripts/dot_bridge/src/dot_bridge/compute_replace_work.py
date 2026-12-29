@@ -159,6 +159,8 @@ def copy(manager, item, save, *, remaining=False):
                     source=f"{old}.dbr:{left}", destination=f"{new}.dbr:{right}", streams=None, via=None, as_json=True
                 ),
             )
+            if code == 130:
+                raise KeyboardInterrupt
             if code:
                 raise BridgeError(
                     "The transfer did not finish. Resume the replacement to continue the copy.",

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -28,6 +29,8 @@ def emulate(folder, stop):
 
     def die(at):
         if stop == at:
+            if sys.platform.startswith("linux"):
+                os.kill(os.getpid(), signal.SIGKILL)
             os._exit(73)
 
     def record(worker, alias, **extra):
@@ -61,13 +64,16 @@ def emulate(folder, stop):
         if args.resume:
             return {"handle": args.resume}, 0
         worker = "env-" + ("%032x" % int(args.name.rsplit("-", 1)[1]))
+        if stop == "no-capacity" and args.name.endswith("-3"):
+            return {"reason": "cloud_env_busy"}, 1
         record(worker, args.name, replacement_id=args.replacement_id, fleet=args.fleet)
+        args.on_compute_claim(worker)
         die("claim")
         return {"handle": worker}, 0
 
     def probe(m, worker, urls, download):
         return worker, dict(
-            seconds=4 if worker == old else 1,
+            seconds=4 if worker == old and stop != "no-better" else 1,
             boot="b",
             download=dict(state="complete", target="t", mb_s=10),
             network=dict(asked=6, failed=0, slow=0),
@@ -104,6 +110,8 @@ def emulate(folder, stop):
 
     def copy(m, args):
         left, right = (v.split(":", 1)[1] for v in (args.source, args.destination))
+        if stop == "interrupt-copy":
+            return None, 130
         shutil.copyfile(left, right)
         die("copy-ack")
         return {"published": True}, 0
@@ -165,6 +173,8 @@ def emulate(folder, stop):
 
     save_original = Plan.save
     empty = dict(containers=[], volumes=[], jobs=[], files=[], large_files=0, missed=[])
+    if stop == "job-runs":
+        empty["jobs"] = [("training", True)]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(Plan, "advance", advance)
         mp.setattr(Plan, "save", save)
@@ -188,6 +198,20 @@ def emulate(folder, stop):
         mp.setattr(compute_unsaved, "gone", lambda *a: False)
         mp.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[], looked_in=[]))
         report, code = replace.command(manager, "work", trial="first/untracked", expect=["result"], inputs=["first"])
+    if stop in ("no-capacity", "no-better", "job-runs", "interrupt-copy"):
+        found = report["machines"][0]
+        assert manager.record(old)["compute"]["alias"] == "work"
+        if stop == "interrupt-copy":
+            assert code == 130 and found["reason"] == "interrupted" and found["replacement"]
+            return
+        assert code == 1 and set(manager.records()) == {old}
+        if stop == "job-runs":
+            assert found["next_argv"][-4:] == ["job", "wait", old, "training"] and "training" in found["detail"]
+            assert not any(c.get("handle") for c in found["candidates"])
+        else:
+            assert found["reason"] == {"no-capacity": "no_capacity", "no-better": "no_better_machine"}[stop]
+            assert len([c for c in found["candidates"] if c.get("ended")]) == (2 if stop == "no-capacity" else 4)
+        return
     assert code == 0, report
     machine = report["machines"][0]
     assert machine["source"] == old
@@ -215,8 +239,15 @@ def emulate(folder, stop):
 )
 def test_resume_after_process_exit(tmp_path, border):
     args = [sys.executable, str(Path(__file__).resolve()), str(tmp_path)]
-    assert subprocess.run([*args, border], timeout=25).returncode == 73
+    assert subprocess.run([*args, border], timeout=25).returncode == (
+        -signal.SIGKILL if sys.platform.startswith("linux") else 73
+    )
     subprocess.run([*args, "resume"], check=True, timeout=25)
+
+
+@pytest.mark.parametrize("outcome", ["no-capacity", "no-better", "job-runs", "interrupt-copy"])
+def test_refused_replacement_keeps_original_name(tmp_path, outcome):
+    emulate(tmp_path, outcome)
 
 
 if __name__ == "__main__":
