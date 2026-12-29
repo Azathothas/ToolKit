@@ -137,11 +137,11 @@ def test_verdict_requires_separate_times_and_contemporaneous_controls():
     rows = [(100, [503, 503]), (107, [503, 200]), (114, [503, 200])]
     bad = member(rows)
     good = member([(at, [200, 200]) for at, _ in rows])
-    assert decide(bad, [good], 120)["since"] == 100
-    assert decide(member(rows[:1]), [good], 120) is None
+    assert decide(bad, [good, good], 120)["since"] == 100
+    assert decide(member(rows[:1]), [good, good], 120) is None
     assert decide(bad, [bad], 120) is None  # global failures on target 0
-    assert decide(bad, [good], 1200) is None
-    assert decide(member(rows, boot="b"), [good], 120) is None
+    assert decide(bad, [good, good], 1200) is None
+    assert decide(member(rows, boot="b"), [good, good], 120) is None
     assert decide(member([(100, [503, 200]), (107, [200, 503]), (114, [503, 200])]), [], 120)
 
 
@@ -176,7 +176,7 @@ def test_detection_simulation():
         rows[:] = [row for row in rows if now - row["at"] < WINDOW]
         witnesses[:] = [row for row in witnesses if now - row["at"] < WINDOW]
         remember(lease, rows[-2:], "a", now)
-        fault, evidence = compare_history(lease, rows, [witnesses], now)
+        fault, evidence = compare_history(lease, rows, [witnesses, witnesses], now)
         lease["network_evidence"] = evidence
         return fault
 
@@ -253,10 +253,10 @@ def test_fleet_leaves_out_the_fast_candidate_with_repeated_proxy_failures(cloud,
         return {**reply, "stdout": json.dumps(speed)}
 
     monkeypatch.setattr(look, "on_machine", execute)
-    cloud.seconds = {"batch-1": 0.1, "batch-2": 1.0}
-    report, code = cloud.up("batch", "--count", "1", "--over", "2")
+    cloud.seconds = {"batch-1": 0.1, "batch-2": 1.0, "batch-3": 1.1}
+    report, code = cloud.up("batch", "--count", "1", "--over", "3")
     assert code == 0 and report["given_out"] == ["batch-2"]
     skipped = next(m for m in report["machines"] if m["name"] == "batch-1")
     assert skipped["unfit"]["causes"]["network"]["failed"] == 6
     assert "6 failed" in skipped["detail"] and "batch-1" in compute_fleet.table(report)
-    assert cloud.checked == ["batch-2"] and cloud.ended == ["batch-1"]
+    assert cloud.checked == ["batch-2"] and sorted(cloud.ended) == ["batch-1", "batch-3"]

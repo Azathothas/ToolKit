@@ -92,6 +92,10 @@ def observations(rows, urls, now, *, max_age=300):
     return result
 
 
+def outage(failed_machines, participants):
+    return participants >= 2 and failed_machines * 5 > participants * 2
+
+
 def failed(code):
     return code.startswith(("curl_", "5")) or code in ("407", "429")
 
@@ -213,35 +217,42 @@ def day_report(member, now):
 
 def shared_endpoints(speeds, urls=None):
     """An endpoint that failed or was slow for every participant in an overlapping measurement."""
-    targets = {}
+    looks = {}
     for name, speed in speeds.items():
-        for row in ((speed or {}).get("network") or {}).get("rounds", []):
+        for index, row in enumerate(((speed or {}).get("network") or {}).get("rounds", [])):
             for target, (code, ms) in row["targets"].items():
-                targets.setdefault(target, []).append((name, row["at"], failed(code), ms >= SLOW_MS))
+                looks.setdefault((target, index), []).append((row["at"], name, failed(code), ms >= SLOW_MS))
+
+    affected = {}
+    for (target, _), samples in looks.items():
+        ordered = sorted(samples)
+        while ordered:
+            end = next((i for i, row in enumerate(ordered) if row[0] - ordered[0][0] > 30), len(ordered))
+            group, ordered = ordered[:end], ordered[end:]
+            if outage(sum(row[2] for row in group), len(group)) or len(group) >= 2 and all(row[3] for row in group):
+                affected.setdefault(target, []).extend(group)
     result = []
     numbers = {target_id(url): i for i, url in enumerate(urls or DEFAULT, 1)}
-    for target, samples in targets.items():
-        machines = len({name for name, *_ in samples})
-        times = [at for _, at, *_ in samples]
-        if machines >= 2 and max(times) - min(times) <= 30 and all(failed_ or slow for _, _, failed_, slow in samples):
-            result.append(
-                dict(
-                    target=target,
-                    **({"probe": numbers[target]} if target in numbers else {}),
-                    since=min(times),
-                    at=max(times),
-                    machines=machines,
-                    asked=len(samples),
-                    failed=sum(s[2] for s in samples),
-                    slow=sum(s[3] for s in samples),
-                )
+    for target, samples in affected.items():
+        result.append(
+            dict(
+                target=target,
+                **({"probe": numbers[target]} if target in numbers else {}),
+                since=min(s[0] for s in samples),
+                at=max(s[0] for s in samples),
+                machines=len({s[1] for s in samples if s[2] or s[3]}),
+                participants=len({s[1] for s in samples}),
+                asked=len(samples),
+                failed=sum(s[2] for s in samples),
+                slow=sum(s[3] for s in samples),
             )
+        )
     return result
 
 
 def shared_text(incident):
     endpoint = incident.get("probe", incident["target"])
     return (
-        f"Shared HTTPS problem on probe {endpoint}: all {incident['machines']} machines were affected, "
+        f"Shared HTTPS problem on probe {endpoint}: {incident['machines']} of {incident['participants']} machines were affected, "
         f"{incident['failed']} failed and {incident['slow']} slow of {incident['asked']} requests. Check the endpoint."
     )

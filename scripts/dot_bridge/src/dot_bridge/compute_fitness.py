@@ -7,7 +7,7 @@ from bisect import bisect_left
 from filelock import Timeout
 
 from .errors import BridgeError
-from . import compute_network
+from . import compute_download, compute_network
 from .compute_fleet_look import change, compare, is_slow
 from .compute_record import quiet_deadline
 
@@ -41,9 +41,12 @@ def controls(target, row, peers):
             (s for s in samples if target in s["targets"]), key=lambda s: abs(s["at"] - row["at"]), default=None
         )
         if closest and abs(closest["at"] - row["at"]) <= TOGETHER:
-            votes.append(not bad(closest["targets"][target]))
+            votes.append(closest["targets"][target])
     if votes:
-        return 2 * sum(votes) > len(votes), True
+        failures = sum(compute_network.failed(value[0]) for value in [row["targets"][target], *votes])
+        if compute_network.outage(failures, len(votes) + 1):
+            return False, True
+        return 2 * sum(not bad(value) for value in votes) > len(votes), True
     return any(not bad(value) for value in row["targets"].values()), False
 
 
@@ -74,7 +77,14 @@ def incident(hits, asked, window, boot):
 
 
 def burst(rows, hits):
-    if len(hits) >= 3 and hits[-1]["at"] - hits[0]["at"] >= 5:
+    counts = {}
+    for hit in hits:
+        if compute_network.failed(hit["code"]):
+            counts[hit["at"]] = counts.get(hit["at"], 0) + 1
+    high = [r["at"] for r in rows if 100 * counts.get(r["at"], 0) > 3 * len(r["targets"])]
+    repeated = len(high) >= 2 and high[-1] - high[0] >= (5 if sum(counts.values()) >= 3 else 60)
+    slow = [hit["at"] for hit in hits if hit["ms"] >= compute_network.SLOW_MS]
+    if repeated or len(slow) >= 3 and slow[-1] - slow[0] >= 5:
         return incident(hits, sum(len(row["targets"]) for row in rows), WINDOW, rows[-1]["boot"])
     return None
 
@@ -111,6 +121,10 @@ def verdict(member, now):
     fault = member.get("network_fault")
     if fault and fault["boot"] == boot and fault["since"] <= now < fault["until"]:
         causes["network"] = fault
+    downloads = member.get("download_history") or []
+    if downloads and downloads[-1]["boot"] == boot:
+        if transfer := compute_download.fault(downloads, now):
+            causes["download"] = transfer
     if causes:
         return {"since": min(value.get("since", value.get("at")) for value in causes.values()), "causes": causes}
     return None
@@ -145,12 +159,16 @@ def assess(manager, records, *, measured=None, now=None):
         if row.get("state") == "running" and isinstance(row.get("compute"), dict)
     }
     samples = {key: recent(member, now) for key, member in members.items()}
+    transfers = compute_download.histories(members, {key: boot_of(m) for key, m in members.items()}, now)
+    batch = {key: value["download"] for key, value in (measured or {}).items() if value and value.get("download")}
     ratios = compare(measured) if measured is not None else {}
     found = {}
     for key in members if measured is None else measured:
         member = members.get(key)
         if member is None or measured is None and quiet_deadline(member) > now:
             continue
+        downloads = compute_download.compare(key, transfers, batch)
+        update_download = downloads != (member.get("download_history") or [])
         rows = samples[key]
         fault, evidence = compare_history(member, rows, [s for k, s in samples.items() if k != key], now)
         previous = member.get("network_fault")
@@ -159,7 +177,7 @@ def assess(manager, records, *, measured=None, now=None):
         speed = member.get("speed") or {}
         ratio = ratios.get(key)
         update_speed = ratio is not None and measured[key]["at"] == speed.get("at") and ratio != speed.get("ratio")
-        if previous != fault or member.get("network_evidence") != evidence or update_speed:
+        if previous != fault or member.get("network_evidence") != evidence or update_speed or update_download:
 
             def save(current):
                 if all(
@@ -171,6 +189,8 @@ def assess(manager, records, *, measured=None, now=None):
                             current[field] = result
                         else:
                             current.pop(field, None)
+                if update_download and current.get("download_history") == member.get("download_history"):
+                    current["download_history"] = downloads
                 if update_speed and current.get("speed") == speed:
                     current["speed"] = {**speed, "ratio": ratio}
                     if is_slow(ratio):

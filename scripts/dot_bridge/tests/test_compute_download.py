@@ -166,3 +166,83 @@ def probe_rounds(urls, count):
     assert visit(0) is None
     assert visit(1) is None  # A restored controller mistakenly authorizes another attempt.
     assert visit(0) is None
+
+
+def test_three_of_46_can_be_slow_without_losing_requests():
+    from dot_bridge import compute_download as download
+
+    rates = [0, 0.5, 1] + [5] * 43
+
+    def sample(stamp, rate):
+        return dict(
+            at=stamp, mb_s=rate, target="x", boot="a", code="200", state="body_timeout" if rate == 0 else "complete"
+        )
+
+    histories = {i: [sample(100, r)] for i, r in enumerate(rates)}
+    for i in histories:
+        marked = download.compare(i, histories, {})
+        assert download.fault(marked, 120) is None
+    for i, r in enumerate(rates):
+        histories[i].append(sample(700, r))
+    for i in histories:
+        marked = download.compare(i, histories, {})
+        assert marked[-1]["comparison"]["median_mb_s"] == 5
+        fault = download.fault(marked, 730)
+        assert bool(fault) == (i < 3)
+        if fault:
+            assert fault["since"] == 100 and fault["looks"] == 2
+
+
+def test_download_uses_same_target_daily_peers_once_each_and_clears_on_recovery():
+    from dot_bridge import compute_download as download
+
+    def s(t, r, target="blob"):
+        return dict(at=t, mb_s=r, target=target, boot="a", state="complete")
+
+    histories = {
+        "bad": [s(601, 1), s(1201, 1)],
+        "one": [s(20, 5)] * 15,
+        "two": [s(30, 7)],
+        "other": [s(40, 90, "other")],
+    }
+    result = download.compare("bad", histories, {})
+    assert result[-1]["comparison"] == {"median_mb_s": 5, "machines": 3, "scope": "day"}
+    assert download.fault(result, 1250)
+    histories["bad"].append(s(1501, 6))
+    assert not download.fault(download.compare("bad", histories, {}), 1550)
+    assert not download.fault(result, 90000)
+
+
+def test_outage_boundary_includes_the_machine_being_judged():
+    from dot_bridge.compute_fitness import controls
+
+    def row(code):
+        return {"at": 100, "targets": {"a": [code, 20], "b": ["204", 20]}}
+
+    # Two failures in five can identify an individual. Three in seven have a healthy majority but exceed 40%.
+    assert controls("a", row("503"), [[row(c)] for c in ["503", "204", "204", "204"]])[0]
+    assert not controls("a", row("503"), [[row(c)] for c in ["503", "503", "204", "204", "204", "204"]])[0]
+
+
+def test_same_call_controls_precede_daily_speed_and_failed_downloads_exclude_a_look():
+    from dot_bridge import compute_download as download
+
+    def s(at, rate):
+        return dict(at=at, mb_s=rate, target="blob", boot="a", state="complete" if rate is not None else "unavailable")
+
+    speeds = {"bad": s(1000, 1), "fast": s(800, 5), "other": s(900, 5)}
+    histories = {k: [s(100, 0.1), v] for k, v in speeds.items()}
+    row = download.compare("bad", histories, speeds)[-1]
+    assert row["comparison"] == {"scope": "call", "machines": 3, "median_mb_s": 5}
+    speeds["fast"], speeds["other"] = s(1000, None), s(1000, None)
+    [row] = download.compare("bad", {k: [v] for k, v in speeds.items()}, speeds)
+    assert row["comparison"]["outage"] and not download.fault([row], 1000)
+
+
+def test_two_failed_looks_over_three_percent_count_and_exactly_three_does_not():
+    from dot_bridge.compute_fitness import burst
+
+    for number, expected in ((100, False), (99, True)):
+        rows = [{"at": t, "targets": dict.fromkeys(range(number)), "boot": "a"} for t in (100, 700)]
+        hits = [dict(at=t, target="x", code="503", ms=50, peer=True) for t in (100, 700) for _ in range(3)]
+        assert bool(burst(rows, hits)) == expected

@@ -210,3 +210,98 @@ def remember(member, sample, boot, now):
     rows = [*member.get("download_history", []), dict(sample, boot=boot)]
     recent = {(r["at"], r["target"], r["boot"]): r for r in rows if now - 86400 < r["at"] <= now}
     member["download_history"] = [recent[key] for key in sorted(recent)[-96:]]
+
+
+def histories(members, boots, now):
+    return {
+        name: [s for s in m.get("download_history", []) if s["boot"] == boots[name] and now - 86400 < s["at"] <= now]
+        for name, m in members.items()
+    }
+
+
+def baseline(sample, peers, batch):
+    from statistics import median
+
+    simultaneous = [sample]
+    if batch:
+        simultaneous.extend(s for s in batch if s["target"] == sample["target"])
+    daily = []
+    for history in peers:
+        eligible = [
+            s
+            for s in history
+            if s["target"] == sample["target"] and sample["at"] - 86400 < s["at"] <= sample["at"] + 30
+        ]
+        if not eligible:
+            continue
+        if not batch:
+            nearest = min(eligible, key=lambda s: abs(sample["at"] - s["at"]))
+            if abs(nearest["at"] - sample["at"]) <= 30:
+                simultaneous.append(nearest)
+        values = [
+            s["mb_s"] for s in eligible if s["mb_s"] is not None and not (s.get("comparison") or {}).get("outage")
+        ]
+        if values:
+            daily.append(median(values))
+    if len(simultaneous) > 1:
+        failures = sum(s["mb_s"] is None or s["state"] == "body_timeout" for s in simultaneous)
+        if compute_network.outage(failures, len(simultaneous)):
+            return dict(outage=True, machines=len(simultaneous), failed=failures)
+    rates = [s["mb_s"] for s in simultaneous if s["mb_s"] is not None]
+    scope = "call" if batch else "together"
+    if len(rates) < 3:
+        rates = daily + ([sample["mb_s"]] if sample["mb_s"] is not None else [])
+        scope = "day"
+    if len(rates) >= 3:
+        return dict(median_mb_s=median(rates), machines=len(rates), scope=scope)
+    return None
+
+
+def compare(name, histories, batch):
+    """One vote per lease. Preserve observed cohort medians when a spare later leaves the registry."""
+    rows = histories[name]
+    if not rows:
+        return []
+    result = list(rows)
+    peers = [history for other, history in histories.items() if other != name and history]
+    for index in range(len(rows) - 1, -1, -1):
+        sample = rows[index]
+        previous = sample.get("comparison")
+        if previous and previous.get("scope") == "call":
+            continue
+        # A cached historical comparison only needs revisiting while its contemporaries can still arrive.
+        if previous and rows[-1]["at"] - sample["at"] > 900:
+            continue
+        cohort = (
+            [value for key, value in batch.items() if key != name]
+            if (batch.get(name) or {}).get("at") == sample["at"]
+            else []
+        )
+        found = baseline(sample, peers, cohort)
+        if found and (not previous or found.get("scope") != "day" or previous.get("scope") == "day"):
+            result[index] = dict(sample, comparison=found)
+    return result
+
+
+def fault(rows, now):
+    """Two independent low looks at the currently selected object and boot."""
+    if not rows:
+        return None
+    latest = rows[-1]
+    slow = []
+    for row in reversed(rows):
+        if (row["boot"], row["target"]) != (latest["boot"], latest["target"]) or not now - 86400 < row["at"] <= now:
+            continue
+        comparison = row.get("comparison") or {}
+        middle = comparison.get("median_mb_s")
+        if not middle or row["mb_s"] is None:
+            continue
+        if 3 * row["mb_s"] > middle:
+            break
+        if not slow or slow[-1]["at"] - row["at"] >= 5:
+            slow.append(row)
+    if len(slow) >= 2:
+        return dict(
+            since=slow[-1]["at"], at=slow[0]["at"], mb_s=slow[0]["mb_s"], looks=len(slow), **slow[0]["comparison"]
+        )
+    return None
