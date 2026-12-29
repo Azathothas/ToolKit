@@ -885,3 +885,53 @@ def test_cancel_between_list_creation_and_first_start(cloud, monkeypatch):
     with pytest.raises(BridgeError, match="cancelled"):
         cloud.up("work", "--count", "1", "--over", "1")
     assert not cloud.starts and not cloud.names()
+
+
+def unfinished(cloud, names=("work-1",), total=1):
+    """A list whose program was killed between the record of a start and its machine."""
+    out, code = cloud.up("work", "--count", "1", "--over", str(total))
+    path = compute_fleet.folder(cloud.home) / f"{out['id']}.json"
+    data = json.loads(path.read_text())
+    path.write_text(json.dumps({**data, "state": "open", "giving": {}, "joining": {}}))
+    handles = {}
+    for handle, row in cloud.manager.records().items():
+        name = row["compute"]["alias"]
+        if name in names:
+            row["compute"]["fleet"] = out["id"]
+            row["compute"].pop("admitted_at"), row["compute"].pop("fleet_was", None)
+            cloud.manager._store(handle, {**row, "state": "starting", "create_intent": False})
+            handles[name] = handle
+        else:
+            cloud.manager._store(handle, None)
+    cloud.starts.clear(), cloud.ended.clear()
+    return out["id"], handles
+
+
+def test_continue_starts_again_what_was_killed_before_its_machine(cloud):
+    ident, handles = unfinished(cloud)
+    out, code = cloud.up("--continue", ident)
+    assert code == 0 and out["given_out"] == ["work-1"] and cloud.ended == ["work-1"]
+    assert [name for name, *_ in cloud.starts] == ["work-1"]
+    assert handles["work-1"] not in cloud.manager.records()
+
+
+def test_continue_names_the_command_for_a_start_that_is_not_settled(cloud, monkeypatch, capsys):
+    ident, handles = unfinished(cloud)
+    text = f"The start got no answer. The lease timer or dot_bridge compute reap {handles['work-1']} frees its name."
+
+    def pending(*args, **options):
+        return {"state": "pending", "reason": "cleanup_pending", "detail": text}, 1
+
+    monkeypatch.setattr(compute_lifecycle, "down", pending)
+    out, code = cloud.up("--continue", ident)
+    assert code == 1 and not cloud.starts and "continue_argv" in out
+    assert f"compute reap {handles['work-1']}" in out["machines"][0]["detail"]
+
+
+def test_continue_leaves_a_start_of_another_program_alone_and_uses_the_other_names(cloud):
+    ident, handles = unfinished(cloud, total=2)
+    with cloud.manager._operation(handles["work-1"]):
+        out, code = cloud.up("--continue", ident)
+    assert [name for name, *_ in cloud.starts] == ["work-2"]
+    assert out["given_out"] == ["work-2"]
+    assert "another program works on its start" in json.dumps(out)

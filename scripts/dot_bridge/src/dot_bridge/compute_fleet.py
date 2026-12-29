@@ -491,12 +491,34 @@ class Call:
     def speed_of(self, name):
         return (self.speeds.get(name) or {}).get("seconds", math.inf)
 
+    def give_up_starts(self):
+        """End what is left of a start that nobody goes on with: `--resume` takes only a machine that runs, and the
+        record would hold its name for good. Returns the names that are not free yet."""
+        rows = mine(self.manager, self.fleet.ident)
+        begun = {name: handle for name, (handle, row) in rows.items() if row.get("state") == "starting"}
+        left = {
+            name: "another program works on its start" for name, handle in begun.items() if self.manager.busy(handle)
+        }
+        idle = [name for name in begun if name not in left]
+        if idle:
+            self.say(f"ending {plural(len(idle), 'start')} that did not finish: {', '.join(idle)}")
+        for name, result in self.side(
+            lambda name: end_one(self.manager, self.fleet, begun[name]), idle, ENDS_AT_ONCE
+        ).items():
+            if result is not None:
+                left[name] = f"its start did not finish, and it is not free yet: {look.failure(result)['detail']}"
+        for name, text in left.items():
+            self.why[name] = text
+            self.say(f"{name}: {text}")
+        return left
+
     def start_all(self, wanted):
         """Lease what is missing, and go on with a machine whose start did not end."""
         from .compute_admission import was_admitted
 
+        waiting = self.give_up_starts()
         data, there = self.fleet.data, mine(self.manager, self.fleet.ident)
-        missing = max(0, math.ceil(wanted * data["total"] / data["count"]) - len(there))
+        missing = max(0, math.ceil(wanted * data["total"] / data["count"]) - len(there.keys() - waiting.keys()))
         held = {*there, *data["giving"], *claimed(self.manager, self.fleet)}
         fresh = [name for name in data["names"] if name not in held]
         todo = dict.fromkeys(fresh[:missing])
