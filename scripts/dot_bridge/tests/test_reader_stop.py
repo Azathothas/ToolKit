@@ -304,3 +304,24 @@ def test_damaged_marker_does_not_disable_reader_deadline(gateway, monkeypatch):
     h.server.state.expire_readers()
     wait_until(lambda: not marker.exists())
     assert h.asb.interrupts == [turn]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_new_turn_during_grace(gateway, monkeypatch, stream):
+    h = gateway
+    monkeypatch.setattr(replay, "READER_GRACE_S", 6)
+    thread, turn = cut(h)
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
+    body = request(PATH, stream)
+    if stream:
+        # A replacement message has its own turn ID but the same history length.
+        body["input"][0]["content"] = "different question"
+    else:
+        body["input"].append(dict(type="message", role="user", content="new message"))
+    started = time.monotonic()
+    reply = h.post(PATH, body, {**HEADERS, "turn-id": "second"})
+    assert reply.status_code == 200, reply.text
+    assert time.monotonic() - started < 3
+    assert (streamed_text(reply, PATH) if stream else reply.json()["output_text"]) == "next"
+    assert h.asb.interrupts == [turn] and len(h.asb.added) == 2
