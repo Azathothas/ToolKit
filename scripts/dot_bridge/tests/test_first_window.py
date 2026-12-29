@@ -161,3 +161,88 @@ def test_a_busy_catalog_does_not_end_a_long_wait(pooled, monkeypatch):
     limit(gateway, "b", False)
     until(lambda: answers, 60)
     assert answers == ["finished after 1"] and len(asked) == 2 and not client.failures
+
+
+def outgrown(gateway, *, others=("b",)):
+    """A conversation at account a whose worker is gone. Its history is larger than the small window of a."""
+    gateway.service.steps = 4
+    client = begun_with(gateway, others, 205_000)
+    gateway.stop()
+    path = gateway.members[0].profile.codex_home / ".dot_bridge/workers/registry.json"
+    data = json.loads(path.read_text())
+    for row in data["workers"].values():
+        row["status"] = "archived"
+    path.write_text(json.dumps(data))
+    gateway.start()
+    return client
+
+
+def begun_with(gateway, others, padding):
+    for name in others:
+        limit(gateway, name)
+    client = Client(gateway).say()
+    client.patience, client.padding = 60, "x" * padding
+    assert client.work(60) == "finished after 4"
+    client.padding = ""
+    return client
+
+
+def last_text(gateway):
+    return next(
+        r["text"] for r in reversed(gateway.asb.added) if not r["test"] and "conversation_transcript" in r["text"]
+    )
+
+
+@pytest.mark.parametrize("room", ["now", "after its limit"])
+def test_an_outgrown_history_goes_whole_to_a_member_that_can_hold_it(pooled, room):
+    """The new worker got the history without its oldest entries, and the client saw plain success."""
+    gateway = pooled(a=SMALL, b=LARGE)
+    client = outgrown(gateway)
+    answers = []
+    if room == "now":
+        limit(gateway, "b", False)
+    client.patience = 100
+    client.say()
+    threading.Thread(target=lambda: answers.append(client.work(90)), daemon=True).start()
+    if room != "now":
+        time.sleep(5)
+        assert not answers and not client.failures and len(workers(gateway)) == 1
+        limit(gateway, "b", False)
+    until(lambda: answers, 80)
+    assert answers == ["finished after 4"]
+    assert workers(gateway) == [("a", SMALL), ("b", LARGE)]
+    text = last_text(gateway)
+    assert text.count("x" * 205_000) == 4 and "omitted" not in text
+    assert not any(row.get("history_entries_omitted") for row in rows(gateway))
+
+
+@pytest.mark.parametrize("pool", [True, False])
+def test_a_history_that_nobody_can_hold_goes_on_shortened_and_says_so(pooled, pool):
+    import httpx
+    from provider_harness import TOKEN
+
+    gateway = pooled(a=SMALL, b=SMALL)
+    if not pool:
+        gateway.stop()
+        gateway.config.pop("dot_pool")
+        gateway.config["default_context_window"] = 128_000
+        gateway.start()
+    gateway.service.steps = 4
+    client = outgrown(gateway) if pool else begun_with(gateway, (), 205_000)
+    if pool:
+        limit(gateway, "b", False)
+    else:
+        gateway.stop()
+        for path in gateway.home.rglob("registry.json"):
+            data = json.loads(path.read_text())
+            for row in data["workers"].values():
+                row["status"] = "archived"
+            path.write_text(json.dumps(data))
+        gateway.start()
+    client.say()
+    headers = {"Authorization": f"Bearer {TOKEN}", **client.headers}
+    reply = httpx.post(gateway.base + "/v1/responses", json=client.body, headers=headers, timeout=30)
+    assert reply.status_code == 200
+    omitted = int(reply.headers["x-dot-bridge-history-entries-omitted"])
+    assert omitted > 0 and f"{omitted} " in last_text(gateway) and "omitted for size" in last_text(gateway)
+    until(lambda: rows(gateway)[-1].get("history_entries_omitted") == omitted)

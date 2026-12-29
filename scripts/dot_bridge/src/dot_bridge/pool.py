@@ -28,6 +28,7 @@ from .profiles import Member, PoolConfig
 from .provider_bridge import (
     CALL_TYPES,
     OUTPUT_TYPES,
+    HistoryTooLarge,
     ProviderRequest,
     _environment_effects,
     _whole_history,
@@ -825,6 +826,8 @@ class DotPool:
             limited = []
             shut = []
             rejected_models = set()
+            crowded = set()  # Members whose new worker cannot take the whole history.
+            shorten = False
             while True:
                 if owner and owner not in skipped and not route.intent:
                     current = next(m for m in self.config.members if m.account == owner)
@@ -935,6 +938,11 @@ class DotPool:
                         raise _all_full(shut, digest(conv.scope, conv.key))
                     if limited:
                         failover = True
+                    if crowded and not ready and not shorten:
+                        # Those with room do not offer the model now, and nobody knows until when.
+                        shorten = True
+                        skipped -= {m.account for m in self.config.members}
+                        continue
                     if tight and not ready:
                         raise BridgeError(
                             f"This conversation needs its first context window of {first} tokens. "
@@ -985,6 +993,10 @@ class DotPool:
                     )
                     attempt = _attempt(member, req, seed, intent)
                     attempt.request.first_window = first or None
+                    if crowded and not shorten and windows:
+                        # It moves because its own window is too small. There it gets all that the account has.
+                        attempt.request.first_window = windows.largest(member, req)
+                    attempt.request.shorten = shorten
                     if route.intent:
                         try:
                             exchange = self._recover(reattach, attempt)
@@ -999,6 +1011,24 @@ class DotPool:
                             raise PoolError()
                         try:
                             exchange = self._submit(submit, reattach, attempt)
+                        except HistoryTooLarge:
+                            conv.save(route)
+                            crowded.add(member.account)
+                            # A member with a larger window takes the whole history, now or after its limit.
+                            holders = [
+                                m
+                                for m in self.config.members
+                                if m.account not in crowded
+                                and windows
+                                and (size := windows.largest(m, req))
+                                and windows.fits(req, size)
+                            ]
+                            if holders and can_move and _portable(req):
+                                skipped.update(m.account for m in self.config.members if m not in holders)
+                                failover = True
+                            else:
+                                shorten = True
+                            continue
                         except AdmissionError as exc:
                             if (
                                 exc.submission != "rejected"
@@ -1095,7 +1125,7 @@ class DotPool:
             if exc.code in AUTH_FAILURES:
                 self._store.note(attempt.member.account, code=exc.code)
                 raise
-            if _refused(exc):
+            if _refused(exc) or isinstance(exc, HistoryTooLarge):
                 raise
             if isinstance(exc, AdmissionError) and (exc.submission != "unknown" or exc.output_seen):
                 raise
