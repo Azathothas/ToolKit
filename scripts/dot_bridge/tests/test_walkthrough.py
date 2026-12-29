@@ -416,7 +416,7 @@ def test_exit_table_covers_cli_and_installer_codes():
 
     text = docs.exit_codes_text()
     documented = {int(v) for v in re.findall(r"^\| `(\d+)` \|", text, re.M)}
-    assert "0–255" in text
+    assert "0 to 255" in text
     codes = set()
     for path in docs.HERE.glob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
