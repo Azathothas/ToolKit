@@ -2148,6 +2148,8 @@ def launched(manager, args):
                 request["group"] = {"name": group, "since": time.time(), "by": getattr(args, "group_by", None)}
             if fleet := getattr(args, "fleet", None):
                 request["fleet"] = fleet  # Not given out yet (compute_fleet).
+            if ident := getattr(args, "replacement_id", None):
+                request["replacement_id"] = ident
             network = request.get("guest_options", {}).get("net")
             if asked(manager.home, getattr(args, "direct_tailnet", False), network):
                 request["direct_tailnet"] = True

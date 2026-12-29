@@ -2470,6 +2470,8 @@ class Environments:
                     row["compute"]["guest_options"] = compute_request["guest_options"]
                 if "group" in compute_request:
                     row["compute"]["group"] = compute_request["group"]
+                if ident := compute_request.get("replacement_id"):
+                    row["compute"]["replacement_id"] = ident
                 if "fleet" in compute_request:
                     row["compute"]["fleet"] = compute_request["fleet"]
                 if compute_request.get("direct_tailnet"):

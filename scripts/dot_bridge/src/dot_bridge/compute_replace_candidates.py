@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: 0BSD
+"""Admission, comparison and guarded cleanup for the four leases in a replacement batch."""
+
+from types import SimpleNamespace
+import time
+
+from . import compute_admission, compute_fitness, compute_fleet, compute_fleet_look as look
+from .compute_draft import service_time
+from .compute_job import disk_mark
+from .compute_session import alias_of
+from .errors import BridgeError
+
+
+def owned(rows, name, ident):
+    for worker, row in rows.items():
+        member = row.get("compute") or {}
+        if alias_of(member) == name:
+            if member.get("replacement_id") != ident or member.get("fleet") != ident:
+                raise BridgeError(
+                    f"Another operation owns {name}. Inspect its lease with dot_bridge compute status {name}.",
+                    code="conflict",
+                )
+            return worker
+    return None
+
+
+def clean(speed):
+    net = speed.get("network") or {}
+    download = speed.get("download") or {}
+    return bool(
+        speed.get("boot")
+        and net.get("asked")
+        and net.get("failed") == net.get("slow") == 0
+        and download.get("state") == "complete"
+        and (download.get("mb_s") or 0) > 0
+    )
+
+
+def select(source, speeds, causes):
+    """A 20 percent improvement in the affected measurement, or clean probes after a corroborated network fault."""
+    network = "network" in causes or "download" in causes
+    choices = []
+    baseline = source.get("download") or {}
+    for name, speed in speeds.items():
+        if not clean(speed):
+            continue
+        download = speed["download"]
+        if download["target"] != baseline.get("target"):
+            continue
+        cpu = speed["seconds"]
+        if network:
+            faster = baseline.get("mb_s") and download["mb_s"] >= 1.25 * baseline["mb_s"]
+            if not faster and "network" not in causes:
+                continue
+        elif cpu > 0.8 * source["seconds"]:
+            continue
+        choices.append(((-download["mb_s"], cpu) if network else (cpu, -download["mb_s"]), name))
+    return min(choices)[1] if choices else None
+
+
+def admit(manager, item, save):
+    member = manager.record(item["handle"])["compute"]
+    guest = member.get("guest_options") or {}
+    for name in item["names"]:
+        slot = item["candidates"].setdefault(name, {})
+        handle = owned(manager.records(), name, item["id"])
+        if slot.get("handle") and slot["handle"] != handle:
+            raise BridgeError(
+                f"The recorded candidate {name} changed. Inspect it with dot_bridge compute list.", code="conflict"
+            )
+        if handle and slot.get("ready"):
+            continue
+        args = SimpleNamespace(
+            name=None if handle else name,
+            lease_name=None,
+            resume=handle,
+            config_name=None,
+            group="none",
+            plain="guest_options" not in member,
+            net=guest.get("net"),
+            size=guest.get("size"),
+            ram_percent=guest.get("ram_percent"),
+            persistent_tailnet=guest.get("persistent"),
+            direct_tailnet="direct_tailnet" in member,
+            session_bound=member.get("session_bound", False),
+            ttl=str(max(1, int(item["deadline"] - service_time()))),
+            output=member.get("outputs"),
+            route=member.get("route_requested", "auto"),
+            fleet=item["id"],
+            replacement_id=item["id"],
+        )
+        report, code = compute_admission.launch(manager, args)
+        handle = owned(manager.records(), name, item["id"])
+        if handle:
+            slot["handle"] = handle
+        if code or not handle:
+            save()
+            if not handle and report.get("reason") in {"compute_slot_held", "cloud_env_busy", "cloud_env_capacity"}:
+                item["outcome"] = "no_capacity"
+                return
+            raise BridgeError(
+                f"Admission of {name} was not confirmed. Resume the replacement to check it.",
+                code=report.get("reason") or "allocation_refused",
+            )
+        disk = disk_mark(manager.record(handle)["compute"])[1]
+        if not disk:
+            raise BridgeError(
+                f"The disk of {name} could not be verified. Inspect it with dot_bridge compute status {name}.",
+                code="environment_unverified",
+            )
+        slot.update(ready=True, disk=disk)
+        save()
+
+
+def measure(manager, item):
+    if item.get("outcome"):
+        return
+    old = item["handle"]
+    member = manager.record(old)["compute"]
+    urls, download = member.get("probe_urls"), member.get("download_url")
+
+    def probe(handle):
+        return look.measure(manager, handle, urls, download)[1]
+
+    source = probe(old)
+    speeds = {}
+    for name, slot in item["candidates"].items():
+        handle = slot["handle"]
+        speed = probe(handle)
+        if not clean(speed):
+            speed = probe(handle)
+        if not compute_fitness.verdict(manager.record(handle)["compute"], time.time()):
+            speeds[name] = speed
+    item["winner"] = select(source, speeds, item["causes"])
+    item["measurements"] = {
+        name: dict(cpu_s=s["seconds"], mb_s=(s.get("download") or {}).get("mb_s"), clean=clean(s))
+        for name, s in {old: source, **speeds}.items()
+    }
+    if not item["winner"]:
+        item["outcome"] = "no_better_machine"
+
+
+def spares(manager, item, save):
+    for name, slot in item["candidates"].items():
+        if name != item.get("winner") and slot.get("handle") and not slot.get("ended"):
+            compute_fleet.end_one(manager, SimpleNamespace(ident=item["id"]), slot["handle"])
+            slot["ended"] = True
+            save()
