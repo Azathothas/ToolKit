@@ -179,6 +179,7 @@ def test_error_hides_url_login_and_preserves_the_destination(login):
     message = str(BridgeError(f"Failed to reach https://{login}@localhost/repository"))
     assert message == "Failed to reach https://<redacted>@localhost/repository"
 
+
 @pytest.mark.parametrize(
     "address,shown",
     [

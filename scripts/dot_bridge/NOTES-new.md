@@ -54,6 +54,7 @@ Roll back with `dot_bridge update --to dot-bridge-v0.2.0`. Restart gateways and 
 
 ## Repaired
 
+- Error messages could show a login in a web address if it was a token alone, as in `https://TOKEN@host`, or very long. If you shared such messages, change that login. New gateway access logs on Linux are readable only by their owner; tighten existing ones yourself.
 - A pooled conversation could stay at a full account after its client had shortened the history, or while a tool call was open.
 - A long conversation could lose early entries without notice when it got a new worker.
 - A long pooled conversation could resume with a smaller context window after disconnection.
