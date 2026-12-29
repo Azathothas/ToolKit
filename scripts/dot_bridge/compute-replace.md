@@ -16,3 +16,25 @@ An explicit `compute replace NAME` authorizes one batch of four same-kind candid
 The ten-minute manual swap supplies the acceptance case. Copy 386 MB of tools, run the work successfully, then inspect seven work folders. Verify known commits in all seven and recover the uncommitted changes in two before retirement. Record copy duration separately from the application trial. The observed 46 seconds is an example measurement.
 
 Exercise interruptions on either side of each durable transition, including the trial receipt, recovery of the second dirty folder and alias handover. Run from PowerShell and Linux. The active-copy regression currently observes the mocked discard RPC before its source transfer has finished.
+
+## Durable states in this checkout
+
+The profile journal records the next state for each source handle. Each repeat reads the same batch under the profile lock.
+
+| State | What a repeat does |
+|---|---|
+| `reserve` | Check the source disk, admission, capacity, setup receipt, access bindings, running jobs and local writers. |
+| `admit` | Bind each handle before dispatch. Recover a confirmed start on that handle. Send an uncertain start through guarded cleanup. |
+| `measure` | Probe the same targets across the batch, recheck incomplete candidates, and persist the measurements and selection. |
+| `spares` | Release each unused candidate through the fleet guard and record any spare that another caller took. |
+| `setup` | Check the original script digest. Recover the same setup request on the selected disk. |
+| `copy` | Copy verified workspace trees between the recorded handles. Explicit trial inputs go first. |
+| `trial` | Recover the trial by request ID, require a successful exit, and verify each declared output. Without a trial, use the candidate check. |
+| `inspect` | Recover remaining folders. Check repository objects and refs, disk identities, file digests, holdings and writers. |
+| `handover` | Inspect again, stage SSH identities, then commit both alias mappings and supported lease settings in one registry write. |
+| `publish` | Refresh SSH names and confirm the selected host key for a transferred, previously unpublished group membership. |
+| `retire` | Recheck both disks through guarded shutdown, including on a later reap. Match the source release receipt before releasing the destination fence. |
+| `complete` | Return the recorded handles, measurements, timings and disposition. |
+
+A published group door has its own host key and revision on each peer. Tailnet enrollment binds a device ID to its hostname.
+Those access systems have separate publication mechanisms in this checkout. Preflight keeps leases with either binding until a coordinated cutover is available.
