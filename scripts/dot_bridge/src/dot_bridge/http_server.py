@@ -1125,6 +1125,7 @@ class _ServerState:
             "effort_evidence",
             "confirmed_context_window",
             "context_window_reduced",
+            "history_entries_omitted",
             "generation",
             "strategy",
             "billing_basis",

@@ -648,6 +648,13 @@ def transcript_budget_chars(window_tokens: int | None, *, share: float = DEFAULT
     return max(TRANSCRIPT_MIN_CHARS, int(effective * float(share) * TRANSCRIPT_CHARS_PER_TOKEN))
 
 
+class HistoryTooLarge(ValidationError):
+    """A new worker of this account cannot take the whole history. Nothing was sent. The pool decides what follows."""
+
+    submission = "rejected"
+    before_dispatch = True
+
+
 def move_budget_chars(window_tokens: int | None) -> int:
     """Characters that a conversation may have which moves to another account. It never leaves a part behind, so it
     may fill the window. The old worker could have grown as large."""
@@ -656,9 +663,15 @@ def move_budget_chars(window_tokens: int | None) -> int:
 
 
 def render_transcript(
-    items: list[Any], *, reason: str, max_chars: int | None = None, require_full: bool = False
+    items: list[Any],
+    *,
+    reason: str,
+    max_chars: int | None = None,
+    require_full: bool = False,
+    left_out: list[int] | None = None,
 ) -> WorkerInput:
     """Keep the newest suffix within the existing text budget, extending across tool pairs.
+    `left_out` gets the number of older entries that did not fit, if there are any.
 
     Binary payloads have a separate, request-wide media budget. A boundary inside a
     parallel set of calls moves back to the first matching call, never past a result.
@@ -713,7 +726,10 @@ def render_transcript(
         if sizes[-1] <= remaining:
             start = boundary(remaining)
             kept = [blocks[environment_index], *blocks[start:]]
-            note = f" {start - 1} older entries were omitted for size."
+            omitted = start - 1
+            note = f" {omitted} older entries were omitted for size."
+    if left_out is not None and omitted:
+        left_out[:] = [omitted]
     text = _join(
         [
             f'<conversation_transcript reason="{reason}">\n'
@@ -812,6 +828,8 @@ class ProviderRequest:
     new_window: Callable[[], int | None] | None = None
     # The window that the conversation began with, perhaps at another account.
     first_window: int | None = None
+    # May a new worker get a history without its oldest entries? None: no pool, so nobody else could take it.
+    shorten: bool | None = None
     admit_binding: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -1920,6 +1938,7 @@ class Exchange:
         self._images: set[str] = set()
         self._input: WorkerInput | None = None
         self.fresh = False
+        self.left_out = 0  # Older entries of the history that this new worker did not get.
         self._spare_of: Exchange | None = None
         self.spare_submitted = False
         self.on_spare_refusal: Callable[[PolicyRefusal], None] | None = None
@@ -2098,6 +2117,7 @@ class Exchange:
             "x-dot-bridge-instructions": self.instruction_delivery,
             "x-dot-bridge-billing-basis": self.billing_basis(),
             "x-dot-bridge-environment": self.environment.mode,
+            **({"x-dot-bridge-history-entries-omitted": str(self.left_out)} if self.left_out else {}),
         }
 
     def _model_evidence(self) -> tuple[str | None, str]:
@@ -2134,6 +2154,7 @@ class Exchange:
             "confirmed_effort": effort,
             "effort_evidence": evidence,
             "confirmed_context_window": self.confirmed_window(),
+            "history_entries_omitted": self.left_out or None,
             "worker": short_hash(self.session.thread_id),
             "tool_calls": self.tool_calls,
             "recovery": self.mode == "recovery" or None,
@@ -4045,12 +4066,27 @@ class WorkerBridge:
         # Results without a waiting call (a background report, an ended turn) are context like any other item.
         others = _turn_items(delta)
 
+        left_out: list[int] = []
+
         def bootstrap(reason, window):
             # The gateway has checked the size of a history that moves.
             whole = req.untrimmed or req.full_history
+            if not whole and req.shorten is not None:
+                return newest(reason, window)
             return render_transcript(
-                turn_items, reason=reason, max_chars=1 << 40 if whole else bootstrap_chars(window), require_full=whole
+                turn_items,
+                reason=reason,
+                max_chars=1 << 40 if whole else bootstrap_chars(window),
+                require_full=whole,
+                left_out=left_out,
             )
+
+        def newest(reason, window):
+            """The whole history if the window holds it. In a pool, only its last resort leaves entries out."""
+            text = render_transcript(turn_items, reason=reason, max_chars=move_budget_chars(window), left_out=left_out)
+            if left_out and req.shorten is False:
+                raise HistoryTooLarge(f"The history does not fit a window of {window} tokens.")
+            return text
 
         window = req.context_window
         if window is None:
@@ -4177,11 +4213,10 @@ class WorkerBridge:
             raise _conflict("Worker replaced. Resend the full conversation without previous_response_id.", "no_history")
         if binding.thread_tag is not None and binding.thread_tag != tag and mode != "bootstrap":
             # The pool replaced the thread (window, plane, eviction): it holds none of our history.
-            size = session.confirmed.get("context_window") or window
             mode = "bootstrap"
             # The old worker may have compacted a history that is larger than its window. Then the newest part goes on,
             # with a note. A refusal would end the conversation for good.
-            text = render_transcript(turn_items, reason="worker_replaced", max_chars=move_budget_chars(size))
+            text = newest("worker_replaced", window or session.confirmed.get("context_window"))
         if req.tool_note and not environment.own_tools:
             text = _join([text, req.tool_note], "\n\n")
         provisioning = environment.mode == "managed" and not session.confirmed.get("environment")
@@ -4321,6 +4356,7 @@ class WorkerBridge:
             requested_effort=requested_effort,
         )
         exchange.fresh = state == "new"
+        exchange.left_out = left_out[0] if left_out and mode == "bootstrap" and not rebuild else 0
         if rebuild:
             exchange.recovery = "isolated_rebuild"
         if exchange.fresh:
