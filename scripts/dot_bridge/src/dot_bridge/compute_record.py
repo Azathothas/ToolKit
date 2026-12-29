@@ -360,8 +360,35 @@ class _Held:
 class LeaseFileLock(FileLock):
     """Apply the private creation mode to lock files left by older releases, without replacing the lock."""
 
+    def _repair_interrupted_creation(self):
+        if not hasattr(os, "O_PATH"):
+            return False
+        # A creator may die between open(O_CREAT) and fchmod under umask 0777.
+        # O_PATH pins even a mode-000 inode. Never reopen the name for chmod.
+        try:
+            fd = os.open(self.lock_file, os.O_PATH | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return True  # A concurrent probe removed this released writer marker. Retry acquisition.
+        try:
+            info = os.fstat(fd)
+            if not (
+                stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1 and info.st_size == 0
+            ):
+                return False
+            mode = stat.S_IMODE(info.st_mode)
+            if mode == 0:
+                os.chmod(f"/proc/self/fd/{fd}", 0o600)
+            return mode in (0, 0o600)  # A peer can have just finished the same repair.
+        finally:
+            os.close(fd)
+
     def acquire(self, *args, **kwargs):
-        held = super().acquire(*args, **kwargs)
+        try:
+            held = super().acquire(*args, **kwargs)
+        except PermissionError:
+            if not self._repair_interrupted_creation():
+                raise
+            held = super().acquire(*args, **kwargs)
         if os.name == "posix":
             try:
                 # Use the descriptor filelock actually locked. Never chmod a replacement, link target or sibling.
@@ -369,11 +396,16 @@ class LeaseFileLock(FileLock):
                 info = os.fstat(fd)
                 if (
                     stat.S_ISREG(info.st_mode)
-                    and info.st_mode & 0o077
+                    and (
+                        info.st_mode & 0o077
+                        or stat.S_IMODE(info.st_mode) == 0
+                        and info.st_uid == os.geteuid()
+                        and info.st_size == 0
+                    )
                     and info.st_nlink == 1
                     and os.path.samestat(info, os.stat(self.lock_file, follow_symlinks=False))
                 ):
-                    os.fchmod(fd, info.st_mode & 0o600)
+                    os.fchmod(fd, 0o600 if stat.S_IMODE(info.st_mode) == 0 else info.st_mode & 0o600)
             except BaseException:
                 self.release()
                 raise

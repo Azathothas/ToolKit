@@ -437,3 +437,59 @@ def test_lease_lock_files_are_private(tmp_path, kind, legacy):
                 assert path.stat().st_ino == inode
     finally:
         os.umask(previous)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux descriptor permission recovery")
+@pytest.mark.parametrize("kind", ["registry", "state", "work", "timer"])
+def test_lock_creator_killed_under_closed_umask(tmp_path, kind):
+    manager = env_access.Environments(tmp_path, None, None)
+    manager.path.parent.mkdir(parents=True)
+    child = """
+import os, sys
+from pathlib import Path
+from dot_bridge.env_access import Environments
+from dot_bridge.compute_record import LeaseFileLock
+manager = Environments(Path(sys.argv[1]), None, None)
+def die_before_chmod(self, fd):
+    os._exit(97)
+LeaseFileLock._apply_explicit_mode = die_before_chmod
+os.umask(0o777)
+kind = sys.argv[3]
+lock = manager.lock if kind == "registry" else manager._operation(sys.argv[2], None if kind == "work" else kind)
+if kind == "timer":
+    from dot_bridge.compute_maintenance import timer_lock
+    lock = timer_lock(manager.home)
+lock.acquire()
+"""
+    done = subprocess.run([sys.executable, "-c", child, str(tmp_path), HANDLE, kind], timeout=15)
+    assert done.returncode == 97
+    lock = manager.lock if kind == "registry" else manager._operation(HANDLE, None if kind == "work" else kind)
+    if kind == "timer":
+        lock = maintenance.timer_lock(manager.home)
+    path = lock.path if kind == "work" else Path(lock.lock_file)
+    before = path.stat()
+    assert before.st_mode & 0o777 == 0
+    with lock:
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.stat().st_ino == before.st_ino
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux descriptor permission recovery")
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "nonempty"])
+def test_recovery_leaves_unrelated_inodes_private(tmp_path, kind):
+    manager = env_access.Environments(tmp_path, None, None)
+    lock = manager._lease_lock(HANDLE, "inspection")
+    marker = Path(lock.lock_file)
+    marker.parent.mkdir(parents=True)
+    target = tmp_path / "unrelated"
+    target.write_bytes(b"data" if kind == "nonempty" else b"")
+    target.chmod(0)
+    if kind == "nonempty":
+        target.rename(marker)
+        target = marker
+    elif kind == "hardlink":
+        os.link(target, marker)
+    else:
+        marker.symlink_to(target)
+    assert not lock._repair_interrupted_creation()
+    assert target.stat().st_mode & 0o777 == 0

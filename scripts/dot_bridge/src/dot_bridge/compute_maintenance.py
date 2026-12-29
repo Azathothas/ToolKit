@@ -19,7 +19,6 @@ from pathlib import Path
 
 from filelock import Timeout
 
-from .profile_locks import FileLock
 from . import compute_record
 from .auth import AuthManager
 from .compute_record import HandedOver, clock_text, describe, holder, leaving, noted
@@ -55,7 +54,9 @@ _in_timer = False
 
 
 def timer_lock(home):
-    return FileLock(str(home.resolve() / ".dot_bridge/env/compute-timer.lock"), timeout=0)
+    return compute_record.LeaseFileLock(
+        str(home.resolve() / ".dot_bridge/env/compute-timer.lock"), timeout=0, mode=0o600
+    )
 
 
 def alive(home):
