@@ -73,6 +73,11 @@ def commands(root, listener, birth, own):
             pid, parent, name = int(proc.name), int(fields[1]), title.partition("(")[2]
             processes[pid] = parent, name, fields[0], fields[19], int(fields[4])
             children[parent].append(pid)
+            # Orphaned background jobs keep the login session even when
+            # their immediate parent has exited. Follow a known leader only.
+            session = int(fields[3])
+            if session > 1 and session not in (pid, parent):
+                children[session].append(pid)
             if not listener and name in SERVERS:
                 roots.add(pid)
             # An editor server or terminal multiplexer can detach from the SSH session that

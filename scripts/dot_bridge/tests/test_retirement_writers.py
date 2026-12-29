@@ -593,3 +593,23 @@ def test_detached_terminal_work_blocks_retirement(tmp_path, server):
     assert commands(tmp_path, 2, "99", 0) == []
     process(5, 4, "vim", "vim", "private-file")
     assert commands(tmp_path, 2, "99", 0) == ["vim [arguments hidden]"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux guest process inventory")
+def test_background_server_survives_its_launching_subshell(tmp_path):
+    from dot_bridge.compute_ssh_work import commands
+
+    def process(pid, parent, session, name, *args):
+        path = tmp_path / str(pid)
+        path.mkdir()
+        (path / "stat").write_text(f"{pid} ({name}) S {parent} {pid} {session} 0 " + "0 " * 14 + "99")
+        (path / "exe").symlink_to("/bin/" + name)
+        (path / "cmdline").write_bytes(b"\0".join(word.encode() for word in (name, *args)))
+
+    process(2, 1, 2, "sshd")
+    process(3, 2, 3, "bash", "-i")
+    # A short-lived subshell started a background server and exited.
+    # Its child was reparented to init but kept the login session ID.
+    process(5, 1, 3, "python3", "-m", "http.server", "private")
+    process(6, 1, 6, "unrelated")
+    assert commands(tmp_path, 2, "99", 0) == ["python3 [arguments hidden]"]
