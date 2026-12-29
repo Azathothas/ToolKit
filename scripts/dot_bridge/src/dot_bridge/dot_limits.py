@@ -10,6 +10,7 @@ import re
 import secrets
 import statistics
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -1047,6 +1048,28 @@ def snapshot(home, *, now=None, records=None, redact_members=False):
 WORKER_PLANES = ("worker", "dot_worker", "dot_worker_shared")
 WINDOW_SECONDS = 86400
 FALLBACK_TOKENS = 500_000_000
+# What an estimate and the pairing of its rows look at. Whole rows take about four times the memory of the file.
+ESTIMATE_FIELDS = (
+    "ts",
+    "turn_started_at",
+    "plane",
+    "status",
+    "error_code",
+    "server_notice",
+    "probe",
+    "winner",
+    "usage_known",
+    "estimated_tokens",
+    "total_tokens",
+    "profile",
+    "account",
+    "pool",
+    "client_scope",
+    "logical_request_digest",
+    "attempt_digest",
+    "response_digest",
+    "submission_digest",
+)
 
 
 def _policy_refusals(rows, now):
@@ -1234,7 +1257,7 @@ def worker_window(home, *, verify_login=True, timed_rows=None, ordered_turns=Non
     rows = (
         timed_rows
         if timed_rows is not None
-        else _timed_rows(AnalyticsLedger(home).read_records(with_turn_starts=True), now)
+        else _timed_rows(AnalyticsLedger(home).read_records(with_turn_starts=True, fields=ESTIMATE_FIELDS), now)
     )
     worker = _plane(
         home,
@@ -1251,20 +1274,63 @@ def worker_estimate(home, *, timed_rows=None, ordered_turns=None, counter=None):
     return worker_window(home, timed_rows=timed_rows, ordered_turns=ordered_turns, counter=counter)[1]
 
 
+def repeated_estimate(home):
+    """worker_estimate for a process that asks again and again. Only the first call reads the whole ledger."""
+    import sqlite3
+
+    from .placement import worker_usage
+
+    try:
+        return worker_usage(home)
+    except (OSError, sqlite3.Error):
+        # No space for the index, or a rotation during the read. The plain read needs neither.
+        return worker_estimate(home)
+
+
+class _Turnstile:
+    """One estimate at a time for each home, and one that waits."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.waiting = False
+
+
+_turnstiles = {}
+_turnstiles_lock = threading.Lock()
+
+
+def _after_fork():
+    global _turnstiles, _turnstiles_lock
+    _turnstiles, _turnstiles_lock = {}, threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
+
+
 def warn_after_turn(home, entry, quota_log=None):
     if entry["plane"] not in WORKER_PLANES or not entry["total_tokens"]:
         return
     from .events import publish
 
-    usage = worker_estimate(home)
-    for level in (80, 95):
-        if (usage["warning_threshold"] or 0) >= level:
-            publish(home, f"quota.estimate{level}", "Dot worker", since=usage["since"])
-    if quota_log:
-        for level in new_warnings(home, usage, "gateway"):
-            quota_log(
-                dict(event="dot_quota_estimate", estimated_threshold=level, estimated_window_start=usage["since"])
-            )
+    with _turnstiles_lock:
+        # Only a gateway gives a log, and it has many turns to come. Another process may end after this one.
+        repeated = quota_log is not None or home in _turnstiles
+        turnstile = _turnstiles.setdefault(home, _Turnstile())
+        if turnstile.waiting:
+            return  # The estimate that waits has not read yet: it counts this turn too.
+        turnstile.waiting = True
+    with turnstile.lock:
+        turnstile.waiting = False
+        usage = repeated_estimate(home) if repeated else worker_estimate(home)
+        for level in (80, 95):
+            if (usage["warning_threshold"] or 0) >= level:
+                publish(home, f"quota.estimate{level}", "Dot worker", since=usage["since"])
+        if quota_log:
+            for level in new_warnings(home, usage, "gateway"):
+                quota_log(
+                    dict(event="dot_quota_estimate", estimated_threshold=level, estimated_window_start=usage["since"])
+                )
 
 
 def _activity(rows, now):

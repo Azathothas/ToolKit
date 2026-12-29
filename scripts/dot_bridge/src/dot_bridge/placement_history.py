@@ -199,6 +199,11 @@ class LedgerIndex:
         return manifest
 
     def refresh(self, capped):
+        # A new segment during the read makes this pass incomplete. What it read stays, and the next pass is short.
+        if not any(self._pass(capped) for _ in range(3)):
+            raise OSError("Analytics files rotated while reading")
+
+    def _pass(self, capped):
         self.full |= not capped
         max_bytes = 0 if self.full else 256 * 1024
         manifest = self._manifest()
@@ -206,6 +211,7 @@ class LedgerIndex:
         cutoff = max(0, total - max_bytes) if max_bytes else 0
         cursors = {}
         changed = rewritten = False
+        complete = True
         paths = [path for path, _ in manifest]
         reordered = list(self.cursors) != paths
         base = 0
@@ -231,11 +237,10 @@ class LedgerIndex:
                 rewritten = changed = True
             if metadata_changed or reordered:
                 after = self._manifest()
-                if len(manifest) != len(after) or any(
-                    path != other or not _same_prefix(meta, current)
+                complete = len(manifest) == len(after) and all(
+                    path == other and _same_prefix(meta, current)
                     for (path, meta), (other, current) in zip(manifest, after)
-                ):
-                    raise OSError("Analytics files rotated while reading")
+                )
         self.cursors = cursors
         if changed or reordered:
             self.revision += 1
@@ -244,6 +249,7 @@ class LedgerIndex:
         if rewritten:
             self.rewritten = self.revision
         self.total = total
+        return complete
 
 
 class History:

@@ -568,7 +568,7 @@ class DotPool:
     @staticmethod
     def _window_priority(member):
         # An estimate only orders eligible members. It never denies the last available route.
-        usage = dot_limits.worker_estimate(member.profile.codex_home)
+        usage = dot_limits.repeated_estimate(member.profile.codex_home)
         if end := usage["estimated_end_at"]:
             if usage["tokens"] < usage["estimated_limit_tokens"]:
                 return (0, end)

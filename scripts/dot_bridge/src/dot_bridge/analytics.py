@@ -1207,8 +1207,12 @@ class AnalyticsLedger:
         max_bytes: int = 0,
         max_records: int = 0,
         scope: dict[str, Any] | None = None,
+        fields: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
-        """Read retained history by default. Positive caps request an explicit tail."""
+        """Read retained history by default. Positive caps request an explicit tail.
+
+        `fields` keeps only these keys of each row. It must name those of _ledger_identity, and two different
+        terminals of one attempt can then count as duplicates in `scope`."""
         if scope is None:
             scope = {}
         scope.pop("read_error", None)
@@ -1257,7 +1261,7 @@ class AnalyticsLedger:
                 if len(ring) == ring.maxlen:
                     scope["truncated_rows"] = True
                 _normalize_record(obj)
-                ring.append(obj)
+                ring.append(obj if fields is None else {k: obj[k] for k in fields if k in obj})
         except OSError:
             scope["read_error"] = True
 

@@ -251,6 +251,26 @@ class Observations:
         return sum(r["total_tokens"] for r in rows)
 
 
+_worker_histories = Observations()  # For the whole process: the next turn reads only what is new.
+
+
+def worker_usage(home):
+    """dot_limits.worker_estimate from the index that the pools use. Raises what a failed read raises."""
+    if os.getpid() != _worker_histories.pid:
+        _worker_histories.__init__()
+    with _worker_histories.lock:
+        history = _worker_histories.histories.get(home)
+        if history is None:
+            history = _worker_histories.histories[home] = local_history(home, False)
+    with history.index.lock:
+        try:
+            _worker_histories._read(history, False, None, None)
+            return history.counter.summary(time.time())
+        except (OSError, sqlite3.Error):
+            history.usage_key = history.sample_key = None
+            raise
+
+
 def expire_work(db, now):
     # A deadline more than one lifetime away was written before a wall-clock correction.
     db.execute("DELETE FROM active_work WHERE expires<=? OR expires>?", (now, now + ACTIVE_SECONDS))
