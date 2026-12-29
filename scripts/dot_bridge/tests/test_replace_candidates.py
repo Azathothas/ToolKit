@@ -196,3 +196,14 @@ def test_the_four_candidates_start_side_by_side(monkeypatch):
     with pytest.raises(BridgeError, match="refused a"):
         candidates.admit(m, item, lambda: receipts.append({n: s.get("handle") for n, s in item["candidates"].items()}))
     assert receipts[-1] == {n: "env-" + n for n in names}
+
+
+def test_a_lost_candidate_stops_the_batch_before_the_other_starts(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as candidates
+
+    monkeypatch.setattr(candidates.compute_admission, "launch", lambda *a: pytest.fail("paid for one more"))
+    m = SimpleNamespace(records=lambda: {}, record=lambda h: dict(compute={}) if h == "old" else None)
+    item = dict(handle="old", id="op", names=["a", "b"], candidates={"b": {"handle": "ended"}}, deadline=10**10)
+    candidates.admit(m, item, lambda: None)
+    assert item["outcome"] == "candidate_unconfirmed" and item["candidates"]["b"]["unconfirmed"]

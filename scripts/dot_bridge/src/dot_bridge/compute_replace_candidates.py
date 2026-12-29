@@ -139,6 +139,25 @@ def admit(manager, item, save, say=lambda text: None):
     writing = threading.RLock()  # One receipt for all four. Each start writes its handle there before it is sent.
     broken = {}
 
+    def settled(name):
+        """False if this recorded candidate rules out the whole batch. Then nothing more may be paid."""
+        slot = item["candidates"][name]
+        handle = owned(manager.records(), name, item["id"])
+        if slot.get("handle") and not handle and manager.record(slot["handle"]) is None:
+            slot["unconfirmed"] = True
+            item["outcome"] = "candidate_unconfirmed"
+            return False
+        if slot.get("handle") and slot["handle"] != handle:
+            raise BridgeError(
+                f"The recorded candidate {name} changed. Inspect it with dot_bridge compute list.", code="conflict"
+            )
+        row = manager.record(handle) if handle else None
+        if row and (create_unconfirmed(row) or row.get("state") == "cleanup_pending"):
+            slot["handle"] = handle
+            item["outcome"] = "candidate_unconfirmed"
+            return False
+        return True
+
     def one(name):
         slot = item["candidates"][name]
 
@@ -148,19 +167,7 @@ def admit(manager, item, save, say=lambda text: None):
                 save()
 
         handle = owned(manager.records(), name, item["id"])
-        if slot.get("handle") and not handle and manager.record(slot["handle"]) is None:
-            slot["unconfirmed"] = True
-            item["outcome"] = "candidate_unconfirmed"
-            return
-        if slot.get("handle") and slot["handle"] != handle:
-            raise BridgeError(
-                f"The recorded candidate {name} changed. Inspect it with dot_bridge compute list.", code="conflict"
-            )
         row = manager.record(handle) if handle else None
-        if row and (create_unconfirmed(row) or row.get("state") == "cleanup_pending"):
-            slot["handle"] = handle
-            item["outcome"] = "candidate_unconfirmed"
-            return
         if row and row.get("state") == "starting":
             write(handle=handle)
             resume_start(manager, handle, name, item["id"])
@@ -234,6 +241,8 @@ def admit(manager, item, save, say=lambda text: None):
 
     for name in item["names"]:
         item["candidates"].setdefault(name, {})
+    if not all(settled(name) for name in item["names"]):
+        return
     # A guest needs up to ten minutes. One after the other they would cost most of an hour, all of it paid.
     began = time.monotonic()
 
