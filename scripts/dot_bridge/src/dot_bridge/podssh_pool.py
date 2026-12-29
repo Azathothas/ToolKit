@@ -208,7 +208,7 @@ class Pool:
         self.exe = exe
         self.lock = FileLock(str(self.root / "install.lock"), timeout=10, mode=0o600)
 
-    def reserve(self, worker, route, container, login, proxy, reuse):
+    def reserve(self, worker, route, container, login, proxy, reuse, slot=None):
         name, client, key = login
         expected = name
         if not reuse:
@@ -247,6 +247,7 @@ class Pool:
                     raise Unavailable("Connection limit")
                 machines[name] = dict(worker=worker, route=route, container=container, clients={}, expected=expected)
             entry = machines[name]
+            entry["slot"] = slot and str(slot)
             if entry.get("discard"):
                 raise Unavailable("Connection closing")
             if len(entry["clients"]) >= MAX_PENDING:
@@ -337,9 +338,9 @@ class Pool:
                 write(self.path, data)
 
     @contextmanager
-    def use(self, worker, route, container, login, proxy, *, reuse=True):
+    def use(self, worker, route, container, login, proxy, *, reuse=True, slot=None):
         _ensure_private_dir(self.root)
-        mux, request = self.reserve(worker, route, container, login, proxy, reuse)
+        mux, request = self.reserve(worker, route, container, login, proxy, reuse, slot)
         name = mux.machine
         try:
             self.ready(mux, name)
@@ -361,6 +362,10 @@ def valid(home, entry, rows, now):
     elif member.get("admission") != "admitted" or member.get("restart") or not member.get("proof"):
         return False
     try:
+        if slot := entry.get("slot"):  # Another profile can take the machine over. Its record is not in this home.
+            held = read(slot)
+            if not held["worker"] == held["session"] == worker:
+                return False
         return binding(home, worker, row, entry["route"], entry["container"])[0] == entry["expected"]
     except (KeyError, ValueError, OSError, BridgeError):
         return False

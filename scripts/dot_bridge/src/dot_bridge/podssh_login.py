@@ -252,7 +252,7 @@ def dial(home, worker, route, plane, expected):
 
 
 @contextmanager
-def connection(exe, home, worker, route, container, login):
+def connection(exe, home, worker, route, container, login, slot=None):
     name = login[0]
     proxy = [
         sys.executable,
@@ -268,7 +268,7 @@ def connection(exe, home, worker, route, container, login):
     from .podssh_pool import Pool
 
     reuse = settings(home).get("podssh_reuse", True) is not False
-    with Pool(home, exe).use(worker, route, container, login, proxy, reuse=reuse) as mux:
+    with Pool(home, exe).use(worker, route, container, login, proxy, reuse=reuse, slot=slot) as mux:
         yield mux
 
 
@@ -372,7 +372,8 @@ def run(manager, worker, row, route, args, *, container=False):
         if exe is None:
             raise Unavailable("No verified SSH client")
         update_missing_notice(home, exe)
-        with connection(exe, home, worker, route, container, login) as mux:
+        slot = manager._reservation(row).path
+        with connection(exe, home, worker, route, container, login, slot) as mux:
             with tempfile.TemporaryDirectory(dir=mux.home, ignore_cleanup_errors=True) as folder:
                 result = Path(folder) / "result"
                 argv = mux.exec(mux.machine, result, shlex.join(command))

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 import getpass
+import json
 import os
 import shutil
 import socket
@@ -211,6 +212,9 @@ def admitted(lease):  # noqa: F811
     compute_admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
     row["compute"]["proof"]["live"] = True
     lease.m._store(HANDLE, row)
+    slot = lease.m._reservation(row)
+    slot.path = lease.m.home / "slot.json"
+    slot.path.write_text(json.dumps({"worker": HANDLE, "session": HANDLE}))
     return lease.m, HANDLE, row
 
 

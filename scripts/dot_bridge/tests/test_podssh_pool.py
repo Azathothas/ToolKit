@@ -422,9 +422,9 @@ class StandIn:
             return
         pool.write(registry, {"machines": machines})
 
-    def warm(self, manager, worker, row):
+    def warm(self, manager, worker, row, slot=None):
         name = login.binding(manager.home, worker, row, "auto", False)
-        with login.connection(self.service.exe, manager.home, worker, "auto", False, name) as mux:
+        with login.connection(self.service.exe, manager.home, worker, "auto", False, name, slot) as mux:
             pass
         self.calls.clear()
         return mux, name[0]
@@ -579,3 +579,17 @@ def test_silent_line_takes_no_command(silent):
     time.sleep(1)
     finish(*silent[:3], "down")
     assert results() == [False] * 4  # Nothing is on its way, so nobody has to say that a command may have run.
+
+
+def test_other_profile_took_over(admitted, monkeypatch):  # noqa: F811
+    manager, worker, row = admitted
+    fake = StandIn(monkeypatch, manager.home)
+    slot = manager._reservation(row).path
+    fake.warm(manager, worker, row, slot)
+    (entry,) = pool.read(fake.service.path)["machines"].values()
+    rows = {worker: row}
+    assert pool.valid(manager.home, entry, rows, time.time())
+    pool.write(slot, {"worker": "other", "session": "other"})
+    assert not pool.valid(manager.home, entry, rows, time.time())
+    slot.unlink()
+    assert not pool.valid(manager.home, entry, rows, time.time())
