@@ -96,10 +96,41 @@ def test_registry_write_sees_both_ssh_identities(tmp_path, monkeypatch):
         for handle in rows:
             assert any(handle in part for part in block), "missing cutover identity"
 
-    manager = SimpleNamespace(home=tmp_path, lock=nullcontext(), records=lambda: deepcopy(rows), _save=commit)
+    def read():
+        return deepcopy(rows)
+
+    manager = SimpleNamespace(home=tmp_path, lock=nullcontext(), records=read, _read_lease_map=read, _save=commit)
     monkeypatch.setattr(end.compute_draft, "state", lambda *a: nullcontext())
     monkeypatch.setattr(end.compute_draft, "local", lambda *a: None)
     end.handover(manager, item)
+
+
+def test_handover_keeps_what_the_registry_reserves_for_released_timers(tmp_path, monkeypatch):
+    import json
+    import time
+    from contextlib import nullcontext
+    from dot_bridge import compute_draft, compute_replace_end as end
+    from dot_bridge.env_access import Environments
+
+    old, new, other = ("env-" + letter * 32 for letter in "abc")
+    rows, item = records(), receipt()
+    item.update(handle=old, generation=old)
+    item["candidates"]["spare"]["handle"] = new
+    now = time.time()
+    neighbour = dict(alias="other", ttl_seconds=3600, quiet_until=now + 86400)
+    manager = Environments(tmp_path, None, None)
+    for handle, member in ((old, rows["old"]["compute"]), (new, rows["new"]["compute"]), (other, neighbour)):
+        member.update(schema=compute_draft.SCHEMA, generation=handle, grant=now + 7200)
+        manager._store(handle, dict(mode="draft", state="running", compute=member))
+    before = json.loads(manager.path.read_text())[other]
+    assert "before_emergency" in before["compute"]["renewal"] and "before_quiet" in before["compute"]["keep"]
+    monkeypatch.setattr(end.compute_draft, "state", lambda *a: nullcontext())
+    monkeypatch.setattr(end.compute_draft, "local", lambda *a: None)
+    end.handover(manager, item)
+    stored = json.loads(manager.path.read_text())
+    assert [stored[handle]["compute"]["alias"] for handle in (old, new)] == ["dev-old", "dev"]
+    assert stored[other] == before
+    assert "before_emergency" in stored[old]["compute"]["renewal"]
 
 
 def test_a_held_lease_keeps_its_past_renewal_limit_after_handover():

@@ -163,6 +163,7 @@ def transfer(rows, item):
 
 
 def handover(manager, item):
+    from .compute_record import for_released_timers
     from .fileio import _ensure_private_dir, atomic_write_bytes
     from .profile_locks import FileLock
 
@@ -188,7 +189,10 @@ def handover(manager, item):
                 # KnownHostsCommand still use the single current registry mapping.
                 moved = compute_session.ssh_names(manager.home, {handle: rows[handle] for handle in handles})
                 atomic_write_bytes(path, (before + moved).encode(), private=True, require_private=True)
-                manager._save(rows)
+                # `rows` lacks what each write reserves for released timers. The other leases keep their stored form.
+                stored = manager._read_lease_map()
+                stored.update({handle: for_released_timers(rows[handle]) for handle in handles})
+                manager._save(stored)
 
 
 @contextmanager
