@@ -25,6 +25,7 @@ from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
 from .errors import (
     MEMBER_SIGN_IN,
+    AuthError,
     BridgeError,
     PolicyRefusal,
     ProfileIsolationError,
@@ -393,6 +394,7 @@ class DotPool:
         # Who pays decides which refusals of an account count: dot_limits, or codex_limits for named models.
         self._limits = limits
         self._store = Affinity(config.root)
+        self._store.remember_members(config.members)
         self._probe = probe if config.probe else None
         self.prefer_expiring_windows = prefer_expiring_windows
         self._capacity = capacity
@@ -845,7 +847,13 @@ class DotPool:
                 # A conversation from before this was kept. Its worker knows, as long as its account is the owner.
                 held = next(m for m in self.config.members if m.account == route.account)
                 old = Intent(route.account, route.binding, "", "", False, False, False)
-                if first := windows.first(_attempt(held, req, seed, old)) or 0:
+                try:
+                    first = windows.first(_attempt(held, req, seed, old)) or 0
+                except AuthError:
+                    # An idle conversation with its whole history does not need this account.
+                    if not can_move or not _portable(req):
+                        raise self._owner_signed_out(held) from None
+                if first:
                     conv.keep_window(first)
 
             def room(m, candidate):
@@ -873,6 +881,7 @@ class DotPool:
                     or advancing
                     or dropped
                     or not anew
+                    or not complete
                     or artifact_account is not None
                     or not (conv.prefix in tips or rewritten and identity)
                     or not _portable(req)
@@ -884,7 +893,10 @@ class DotPool:
                     if leave:
                         held = next(m for m in self.config.members if m.account == owner)
                         old = Intent(owner, route.binding, "", "", False, False, False)
-                        leave(_attempt(held, req, seed, old), digest(conv.scope, conv.key))
+                        try:
+                            leave(_attempt(held, req, seed, old), digest(conv.scope, conv.key))
+                        except AuthError:
+                            raise self._owner_signed_out(held) from None
                     if rewritten:
                         # Nothing of the old history is in this request, so nothing of the old route applies to it.
                         conv.save(Route(self.config.revision), response="", prefix="")
@@ -993,11 +1005,10 @@ class DotPool:
                             failover = True
                             continue
                     if not ready and owner and owner not in skipped and signed_out:
-                        if signed_out(next(m for m in self.config.members if m.account == owner)):
+                        held = next(m for m in self.config.members if m.account == owner)
+                        if signed_out(held):
                             # A person has to act. "Retry shortly" would only let the client use up its tries.
-                            error = PoolError(message=MEMBER_SIGN_IN, retry_after=60)
-                            error.reason = "owner_signed_out"
-                            raise error
+                            raise self._owner_signed_out(held)
                     if self._test_limit and due:
                         spare = any(m not in due and self._signed_in(m) for m in ready)
                         for m in due:
@@ -1193,6 +1204,12 @@ class DotPool:
                         raise
                     yield Turn(exchange, attempt, conv, tip, replayable, limited[0] if limited else None)
                     return
+
+    def _owner_signed_out(self, member: Member) -> PoolError:
+        position = self.config.members.index(member) + 1
+        error = PoolError(message=MEMBER_SIGN_IN.format(position=position), retry_after=60)
+        error.reason = "owner_signed_out"
+        return error
 
     def _open_now(self, member: Member) -> bool:
         """This account takes new conversations, as far as anybody knows."""

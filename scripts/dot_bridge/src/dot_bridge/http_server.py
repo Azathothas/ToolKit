@@ -2611,6 +2611,12 @@ def create_http_server(
                 elif self.client_address[0] in LOOPBACK_HOSTS and (waits := state.limit_waits.snapshot()):
                     # `serve` has no activity report. Requests that wait for hours must not be invisible there.
                     health["limit_wait"] = waits
+                if pool_config and self.client_address[0] in LOOPBACK_HOSTS:
+                    from .profiles import signed_out
+
+                    members = enumerate(pool_config.members, 1)
+                    if missing := [n for n, m in members if signed_out(m.profile.codex_home)]:
+                        health["signed_out_members"] = missing
                 if opened := circuits(dispatcher.profile_ctx.codex_home):
                     health["upstream_circuits"] = opened
                 nonce = self.headers.get("X-Bridge-Challenge", "")
@@ -6156,7 +6162,12 @@ def create_http_server(
             if isinstance(ctx.codex_home, Path) and (ctx.codex_home / ".dot_bridge" / "hedge-cleanup").is_dir():
                 bundle = dispatcher._get_clients(ctx)
                 member = next((m for m in pool_config.members if m.account == account), None) if pool_config else None
-                verified = hash_token(_account_id(bundle, member).strip().casefold())
+                try:
+                    verified = hash_token(_account_id(bundle, member).strip().casefold())
+                except AuthError:
+                    if not member:
+                        raise
+                    continue  # The other members serve. The first start after its sign-in cleans up.
                 if account and account != verified:
                     raise ProfileIsolationError("Pool account changed before cleanup.")
                 hedge.retry_cleanup(bundle.ledger, state.bridge.state(ctx, bundle).pool, account=verified)

@@ -217,6 +217,11 @@ For a standalone listener on loopback, check `limit_wait` in `/healthz`. The acc
 retry time when known, when the wait starts, when the reason changes and every ten minutes while it lasts.
 The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
 
+A pool that has started once also starts while a member is signed out, as long as another member can serve.
+An open tool call of that member waits for its sign-in. An idle conversation with its full history can move.
+After the sign-in the member serves again without a restart.
+Check `signed_out_members` in `/healthz` on loopback for the member positions. `gateway status` shows the state `signed_out`.
+
 Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
 The Dot worker estimate starts a 24-hour window at the first observed turn, including a successful probe.
 Used tokens include cached input. The usual limit is the median total at this profile's retained refusals,

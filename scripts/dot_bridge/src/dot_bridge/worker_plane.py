@@ -1474,18 +1474,44 @@ class WorkerSession:
         self.pool.registry.update(self.key_hash, mark)
         return changed
 
-    def _keeps_turn(self, turn_id) -> bool:
-        """False if the conversation of this paused turn went to another account, perhaps through another process."""
-        try:
-            row = self.pool._row(self.key_hash) or {}
-        except (BridgeError, Timeout, OSError):
-            # A writer may already have moved the call. Detach locally as for a known handover.
-            _log.warning(
-                "Could not verify tool ownership in the worker registry, so no timeout was sent. "
-                "Check the original turn before retrying."
+    def _claim_tool_timeout(self, turn_id) -> bool | None:
+        """Claim the timeout before sending it. A successor must never race that RPC with the client result.
+
+        False: the call went on elsewhere. None: nobody can say at present, so ask again later."""
+        registry = self.pool.registry
+
+        def ours(row):
+            # Without a record no other gateway can take this worker.
+            return row is None or (
+                row.get("owner") == self.pool.owner
+                and self.pool._custody(self, row) == "ours"
+                and not (turn_id and row.get("left_turn") == turn_id)
             )
-            return False
-        return not (turn_id and row.get("left_turn") == turn_id)
+
+        try:
+            with registry.lock:
+                rows = registry.load()
+                row = rows.get(self.key_hash)
+                if not ours(row):
+                    return False
+                if row is not None and turn_id and row.get("tool_timeout_turn") != turn_id:
+                    row["tool_timeout_turn"] = turn_id
+                    registry.save(rows)
+                return True
+        except (BridgeError, Timeout):
+            _log.warning("Could not verify tool ownership in the worker registry, so no timeout was sent yet.")
+            return None
+        except OSError as exc:
+            # A full disk or a home without write access. No other gateway can take the worker there either.
+            _log.warning("Tool timeout not recorded in the worker registry: %s", type(exc).__name__)
+            try:
+                return ours(registry.load(repair=False).get(self.key_hash))
+            except (BridgeError, OSError):
+                return None
+
+    def tool_timeout_started(self, turn_id: str) -> bool:
+        row = self.pool._row(self.key_hash) or {}
+        return bool(turn_id and row.get("tool_timeout_turn") == turn_id)
 
     def recover_existing(self, turn_id, answered=(), *, files: FileScope | None = None):
         with self._lock:
@@ -1502,7 +1528,7 @@ class WorkerSession:
                 drift_home=self.pool.home,
                 tool_resolver=self._resolve_tool,
                 tool_deadline_s=self.pool.tool_deadline_s,
-                still_ours=self._keeps_turn,
+                still_ours=self._claim_tool_timeout,
                 turn_timeout_s=self.pool.turn_timeout_s,
                 on_finish=self._on_finish,
             )
@@ -1541,7 +1567,7 @@ class WorkerSession:
             drift_home=self.pool.home,
             tool_resolver=self._resolve_tool,
             tool_deadline_s=self.pool.tool_deadline_s,
-            still_ours=self._keeps_turn,
+            still_ours=self._claim_tool_timeout,
             turn_timeout_s=self.pool.turn_timeout_s,
             on_finish=self._on_finish,
         )

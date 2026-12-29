@@ -747,3 +747,89 @@ def test_pool_model_routes_try_requested_model_before_substitution(base):
         choice = turn.attempt.request
         assert (choice.model, choice.effort) == ((model, "high") if available else ("gpt-6.2-sol", "low"))
         available.discard(expected)
+
+
+def test_a_delayed_request_cannot_move_the_latest_arrival_backwards(config):
+    pool = DotPool(config, queue_s=0)
+    now = time.time()
+    owner = run(pool, request(text="latest request", received=now)).member
+    # A held request finishes on its owner after the later one.
+    assert run(pool, request(text="held first", received=now - 2)).member == owner
+    # Another listener admits the middle arrival last. Its own account is
+    # unavailable and its text alone would start a new worker there.
+    other = DotPool(config, queue_s=0)
+    with pytest.raises(PoolError):
+        run(
+            other,
+            request(text="held second", received=now - 1),
+            starts_anew=lambda attempt: True,
+            compatible=lambda member, candidate: member != owner,
+        )
+
+
+@pytest.mark.parametrize("kind", ["named pool", "serve --pool-profiles"])
+def test_a_pool_starts_while_one_member_is_signed_out(base, monkeypatch, kind):
+    from dot_bridge.profiles import foreground_pool
+
+    def load():
+        return configure(base) if kind == "named pool" else foreground_pool(base, ["one", "two"], "bearer")
+
+    out, read = {"one"}, auth.load_auth_file
+
+    def signed(home):
+        if home.name in out:
+            raise AuthError("signed out")
+        return read(home)
+
+    monkeypatch.setattr(auth, "load_auth_file", signed)
+    with pytest.raises(ProfileIsolationError):
+        load()  # No start has seen the account of this member, so nothing says what belongs to it.
+    out.clear()
+    first = load()
+    DotPool(first)
+    out.add("one")
+    assert load() == first
+    out.add("two")
+    with pytest.raises(ProfileIsolationError):
+        load()  # Nobody can serve.
+
+
+def test_a_member_known_by_its_workspace_does_not_become_one_known_by_its_user(base, monkeypatch):
+    DotPool(configure(base))
+
+    def out(*_, **__):
+        raise AuthError("signed out")
+
+    monkeypatch.setattr(auth.AuthManager, "read", out)
+    with pytest.raises(ProfileIsolationError):
+        configure(base, member_key="user")
+
+
+def _shifted(monkeypatch, seconds):
+    from dot_bridge import affinity
+
+    clock = SimpleNamespace(time=lambda: time.time() + seconds, monotonic=time.monotonic)
+    monkeypatch.setattr(affinity, "time", clock)
+
+
+@pytest.mark.parametrize(("days", "stays"), [(2, True), (8, False)])
+def test_a_route_with_an_open_tool_call_outlives_an_idle_one(config, monkeypatch, days, stays):
+    pool = DotPool(config)
+    asked = request()
+    owner = run(pool, asked, pending=("c1",), output=(CALL,)).member
+    _shifted(monkeypatch, days * 86400)
+    # The other member has less to do, so it gets whatever is not bound.
+    found = run(pool, replace(asked, items=[*asked.items, CALL, RESULT])).member
+    assert (found == owner) == stays
+
+
+def test_a_clock_that_goes_back_does_not_hold_a_new_compaction(config, monkeypatch):
+    pool, now = DotPool(config, queue_s=0), time.time()
+    owner = run(pool, request(text="before", received=now)).member
+    _shifted(monkeypatch, -3600)
+    options = dict(starts_anew=lambda attempt: True, compatible=lambda member, candidate: member != owner)
+    moved = run(pool, request(text="summary", received=now - 3601), **options).member
+    assert moved != owner
+    options["compatible"] = lambda member, candidate: member == owner
+    with pytest.raises(PoolError):  # The order counts again from the new time on.
+        run(pool, request(text="held", received=now - 3650), **options)

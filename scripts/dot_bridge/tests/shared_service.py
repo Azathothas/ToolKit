@@ -218,6 +218,19 @@ def install(root: Path, port: int):
     def start(self, *args, **kwargs):
         started(self, *args, **kwargs | {"tool_deadline_s": float(os.environ["TWO_GATEWAYS_DEADLINE"])})
 
+    deadlines = root / "expire-tools"
+    if deadlines.is_dir():
+        check = worker_plane.AsbTurnDriver._check_tool_deadlines
+
+        def check_deadlines(self, now):
+            if self.turn_id and (trigger := deadlines / self.turn_id).is_file():
+                trigger.unlink()
+                self.when_over(lambda: trigger.with_suffix(".ended").touch())
+                now += self.tool_deadline_s
+            check(self, now)
+
+        worker_plane.AsbTurnDriver._check_tool_deadlines = check_deadlines
+
     worker_plane.WorkerPool.__init__ = start
     if wait := os.environ.get("TWO_GATEWAYS_WAIT"):
         http_server.SHARE_WAIT_S = float(wait)

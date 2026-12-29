@@ -378,6 +378,12 @@ def _labels(values: Any) -> list[str]:
     return values
 
 
+class _MemberSignedOut(ProfileIsolationError):
+    """Nothing in this home says which account it had."""
+
+    context: ProfileContext
+
+
 def _pool_member(base: ProfileContext, name: str, *, by_user=False) -> Member:
     from hashlib import sha256
 
@@ -389,16 +395,18 @@ def _pool_member(base: ProfileContext, name: str, *, by_user=False) -> Member:
         raise ProfileIsolationError("Unknown, ambiguous or missing Dot pool profile.")
     info = matches[0]
     home = info.codex_home.resolve(strict=True)
+    # Do not inherit the server's allow_cross_profile flag, profile index or aliases.
+    ctx = ProfileContext(info.name, home, "dot-pool", info.email, home, discovered=(info,))
     try:
         creds = AuthManager(home).read(refresh_if_expired=False) if by_user else load_auth_file(home)
     except AuthError:
-        raise ProfileIsolationError("Cannot identify the signed-in Dot pool account.") from None
+        unknown = _MemberSignedOut("Cannot identify the signed-in Dot pool account.")
+        unknown.context = ctx
+        raise unknown from None
     account = creds.account_id.strip().casefold()
     claim = creds.claims.chatgpt_account_id
     if not account or (claim and claim.strip().casefold() != account):
         raise ProfileIsolationError("Inconsistent Dot pool account identity.")
-    # Do not inherit the server's allow_cross_profile flag, profile index or aliases.
-    ctx = ProfileContext(info.name, home, "dot-pool", info.email, home, discovered=(info,))
     workspace = sha256(account.encode()).hexdigest()
     if by_user:
         from .dot_limits import identity
@@ -408,6 +416,57 @@ def _pool_member(base: ProfileContext, name: str, *, by_user=False) -> Member:
             raise ProfileIsolationError("Workspace-user pools require matching workspace and user claims.")
         return Member(ctx, sha256(pair.encode()).hexdigest(), workspace)
     return Member(ctx, workspace)
+
+
+def _pool_members(base: ProfileContext, names: list[str], root: Path, *, by_user: bool) -> tuple[Member, ...]:
+    """A member that lost its sign-in keeps the account that the last start of this pool saw. The others go on
+    serving, its conversations stay its own, and each request still compares the login itself with that account."""
+    from .affinity import known_member
+
+    members, unknown = [], None
+    for name in names:
+        try:
+            members.append(_pool_member(base, name, by_user=by_user))
+        except _MemberSignedOut as exc:
+            unknown = exc
+            known = known_member(root, exc.context.codex_home)
+            if not known or bool(known[1]) != by_user:
+                raise
+            members.append(Member(exc.context, *known))
+    if unknown and all(signed_out(m.profile.codex_home) for m in members):
+        raise unknown
+    return tuple(members)
+
+
+def signed_out(home: Path) -> bool:
+    """Only a new sign-in makes this home usable again: it has no login, or the service refused the present one."""
+    from .auth import load_auth_file, revoked_sign_in
+    from .errors import BridgeError
+
+    try:
+        load_auth_file(home)
+    except (BridgeError, OSError, ValueError):
+        return True
+    return bool(revoked_sign_in(home))
+
+
+def signed_out_pool_members(base: ProfileContext) -> dict[str, Path]:
+    """Profile name and home of each member that needs a sign-in, for the pools that ran here in the last week."""
+    import time
+    from hashlib import sha256
+
+    index, found = _index_profiles(base.discovered), {}
+    folder = base.codex_home / ".dot_bridge"
+    for entry in _pool_entries(folder / "dot-pools.json", creating=True):
+        try:
+            state = folder / "pools" / sha256(entry["id"].encode()).hexdigest() / "affinity.sqlite3"
+            if state.stat().st_mtime < time.time() - 7 * 86400:
+                continue
+            members = [index.get(name.casefold()) for name in entry["members"]]
+        except (OSError, AttributeError, KeyError, TypeError):
+            continue
+        found.update((m.name, m.codex_home) for m in members if m and signed_out(m.codex_home))
+    return found
 
 
 MANAGED_PRINCIPAL = "managed-gateway"
@@ -484,7 +543,8 @@ def _resolve_pool(base: ProfileContext, pool_id: str, pools: list[dict[str, Any]
     mode = selected.get("member_key", "account")
     if mode not in ("account", "workspace_user", "user"):
         raise ValidationError("Expected member_key account, workspace_user or user.")
-    members = tuple(_pool_member(base, name, by_user=mode != "account") for name in names)
+    root = folder / "pools" / sha256(pool_id.encode()).hexdigest()
+    members = _pool_members(base, names, root, by_user=mode != "account")
     if mode == "workspace_user" and len({m.workspace for m in members}) != 1:
         raise ProfileIsolationError("Workspace-user pools require a single workspace.")
     homes = [m.profile.codex_home for m in members]
@@ -524,7 +584,7 @@ def _resolve_pool(base: ProfileContext, pool_id: str, pools: list[dict[str, Any]
         members,
         principals,
         probe,
-        folder / "pools" / sha256(pool_id.encode()).hexdigest(),
+        root,
         tuple(names),
         routes,
     )
@@ -540,14 +600,21 @@ def foreground_pool(base, members, principal):
 
     if len(_labels(members)) < 2:
         raise ValidationError("Specify at least two Dot pool profiles.")
-    accounts = {_pool_member(base, name).account for name in members}
+    name = "serve-" + sha256(json.dumps([members, principal]).encode()).hexdigest()[:24]
+    folder = base.codex_home / ".dot_bridge"
+    path = folder / "dot-pools.json"
+    try:
+        accounts = {_pool_member(base, member).account for member in members}
+    except _MemberSignedOut:
+        # An earlier start saved how this pool tells its members apart.
+        pools = _pool_entries(path, creating=True)
+        if not any(isinstance(p, dict) and p.get("id") == name for p in pools):
+            raise
+        return _resolve_pool(base, name, pools)
     # Some members can share a workspace while others have their own. Then only workspace and user name a seat.
     mode = "workspace_user" if len(accounts) == 1 else "account" if len(accounts) == len(members) else "user"
-    name = "serve-" + sha256(json.dumps([members, principal]).encode()).hexdigest()[:24]
     entry = dict(id=name, members=members, member_key=mode, principals=[principal], share_history=True)
-    folder = base.codex_home / ".dot_bridge"
     _ensure_private_dir(folder)
-    path = folder / "dot-pools.json"
     with FileLock(str(folder / "gateway.lock"), timeout=30):
         pools = _pool_entries(path, creating=True)
         if entry in pools:

@@ -108,7 +108,9 @@ class Shares:
     def transaction(self):
         # SQLite serves its waiters in no order. The threads of one gateway queue here, so only one of them competes.
         if not self._writer.acquire(timeout=LOCK_S):
-            raise BridgeError("Cannot read or update gateway conversation shares.")
+            raise BridgeError(
+                "Another request on this gateway holds the conversation share lock. Retry after it finishes."
+            )
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with closing(sqlite3.connect(self.path, timeout=LOCK_S)) as db, db:

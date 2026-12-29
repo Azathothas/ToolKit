@@ -1144,7 +1144,8 @@ def test_an_account_that_opens_between_two_looks_is_untried(monkeypatch, tmp_pat
     assert waits._step(wait.homes) and wait.go.is_set()
 
 
-def test_share_status_advances_to_the_next_poll_after_the_first_check(tmp_path, clock, monkeypatch):
+@pytest.mark.parametrize("clock_adjustment", [0, -3600, 3600])
+def test_share_status_advances_to_the_next_poll_after_the_first_check(tmp_path, clock, monkeypatch, clock_adjustment):
     from dot_bridge import limit_wait
 
     timer = Mock()
@@ -1156,6 +1157,7 @@ def test_share_status_advances_to_the_next_poll_after_the_first_check(tmp_path, 
     wait.not_before = 10.2
     manager._waiting.append(wait)
     timer.monotonic.return_value = 15.0
+    clock.return_value = START + 5 + clock_adjustment
     snapshots = []
 
     def sleeping(seconds):
@@ -1165,4 +1167,4 @@ def test_share_status_advances_to_the_next_poll_after_the_first_check(tmp_path, 
     timer.sleep.side_effect = sleeping
     manager._run()
     [(seconds, status)] = snapshots
-    assert datetime.fromisoformat(status["next_try"]).timestamp() == START + 5 + seconds
+    assert datetime.fromisoformat(status["next_try"]).timestamp() == START + 5 + clock_adjustment + seconds

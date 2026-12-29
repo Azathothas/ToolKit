@@ -521,3 +521,67 @@ def test_an_account_without_a_sign_in_is_named(pooled, sends):
     auth.read.side_effect = None
     assert client.work(30) == "finished after 1"
     assert {name for name, _ in workers(gateway)} == {"a"} and len(client.ran) == len(set(client.ran))
+
+
+def test_tool_result_keeps_context_that_the_client_previously_omitted(pooled):
+    gateway = pooled(a=LARGE, b=LARGE)
+    gateway.service.steps = 0
+    limit(gateway, "b")
+    client = Client(gateway).say()
+    # Do not append the answer. The worker can continue because this client
+    # sends every user message, including the first one.
+    assert client.post()["output_text"] == "finished after 0"
+    gateway.service.steps = 1
+    assert client.take(client.say().post())
+    assert len({r["thread"] for r in gateway.asb.added}) == 1
+
+    limit(gateway, "b", False)
+    limit(gateway, "a")
+    client.headers["X-Dot-Bridge-Limit-Wait"] = "0"
+    assert client.post() is None
+    assert client.failures[-1][0] in (400, 429, 503)
+    assert not gateway.asb.interrupts
+    limit(gateway, "a", False)
+    assert client.post()["output_text"] == "finished after 1"
+    assert len({r["thread"] for r in gateway.asb.added}) == 1
+    assert len(gateway.service.taken) == 1
+
+
+@pytest.mark.parametrize("saved_window", [True, False], ids=["current", "older-record"])
+def test_sign_in_step_for_the_second_member_preserves_its_result(pooled, saved_window):
+    gateway = pooled(a=LARGE, b=LARGE)
+    limit(gateway, "a")
+    client = Client(gateway).say()
+    assert client.take(client.post())
+    limit(gateway, "a", False)
+    if not saved_window:
+        with closing(sqlite3.connect(gateway.pool_config.root / "affinity.sqlite3")) as db, db:
+            assert db.execute("DELETE FROM windows").rowcount == 1
+    member = gateway.members[1]
+    auth = gateway.dispatcher._get_clients(member.profile).backend.auth
+    login = member.profile.codex_home / "auth.json"
+    saved = login.read_bytes()
+    login.unlink()
+    auth.read.side_effect = AuthError("signed out")
+    client.headers["X-Dot-Bridge-Limit-Wait"] = "0"
+    assert client.post() is None
+    assert client.failures[-1] == (503, "pool_unavailable", "60")
+    assert "member 2" in client.message and "dot_bridge --profile PROFILE doctor --local-only" in client.message
+    assert not gateway.asb.interrupts and not gateway.service.taken
+    assert Client(gateway, 2).say().work() == "finished after 1"
+    login.write_bytes(saved)
+    auth.read.side_effect = None
+    assert client.post()["output_text"] == "finished after 1"
+    assert len([result for _, result in gateway.service.taken if "task-1-1" in result]) == 1
+
+
+def test_an_old_idle_conversation_leaves_an_account_without_a_sign_in(pooled):
+    gateway = pooled(a=LARGE, b=LARGE)
+    client = begun(gateway)
+    with closing(sqlite3.connect(gateway.pool_config.root / "affinity.sqlite3")) as db, db:
+        assert db.execute("DELETE FROM windows").rowcount == 1
+    member = gateway.members[0]
+    gateway.dispatcher._get_clients(member.profile).backend.auth.read.side_effect = AuthError("signed out")
+    (member.profile.codex_home / "auth.json").unlink()
+    assert client.say().work(30) == "finished after 1"
+    assert [name for name, _ in workers(gateway)] == ["a", "b"]

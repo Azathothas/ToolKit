@@ -884,6 +884,9 @@ FILES = {
     "D/bindings/{hash40}.json": FileFamily(
         "D/bindings/{hash40}.json", "Workers and cloud", "provider_bridge", "Conversation mapping"
     ),
+    "D/bindings/{hash3}.lock": FileFamily(
+        "D/bindings/{hash3}.lock", "Workers and cloud", "provider_bridge", "Conversation mapping writes and cleaning"
+    ),
     "D/agents/{name-sha256}.json": FileFamily(
         "D/agents/{name-sha256}.json", "Workers and cloud", "agents", "Worker, delivery receipts and claims until close"
     ),

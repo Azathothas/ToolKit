@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import secrets
 import sqlite3
 import threading
@@ -91,6 +92,7 @@ def _load(cls, data: dict):
 
 
 WINDOW_TTL_S = 30 * 86400
+PENDING_TTL_S = 7 * 86400
 
 
 @dataclass
@@ -120,10 +122,13 @@ class Conversation:
 
     @property
     def newest(self) -> float:
-        """When the latest request arrived that went on in this conversation. 0: unknown."""
+        """When the latest request arrived that went on in this conversation. 0: unknown.
+
+        A time in the future comes from before somebody set the clock back. It says nothing about the order."""
         with self.store.transaction() as db:
             row = db.execute(
-                "SELECT received FROM arrivals WHERE scope=? AND conversation=?", (self.scope, self.key)
+                "SELECT received FROM arrivals WHERE scope=? AND conversation=? AND received<=?",
+                (self.scope, self.key, time.time()),
             ).fetchone()
         return row[0] if row else 0
 
@@ -157,7 +162,12 @@ class Conversation:
                     raise PoolError("pool_uncertain")
             if received:
                 db.execute("DELETE FROM arrivals WHERE received<?", (time.time() - WINDOW_TTL_S,))
-                db.execute("INSERT OR REPLACE INTO arrivals VALUES (?,?,?)", (self.scope, self.key, received))
+                db.execute(
+                    "INSERT INTO arrivals VALUES (?,?,?) ON CONFLICT(scope,conversation) "
+                    "DO UPDATE SET received=CASE WHEN arrivals.received>? THEN excluded.received "
+                    "ELSE max(arrivals.received,excluded.received) END",
+                    (self.scope, self.key, received, time.time()),
+                )
             if completed is not None:
                 # Commit the historical receipt pointer in the same transaction as
                 # the live alias. Neither depends on the other's lifetime.
@@ -203,6 +213,22 @@ def open_intents(root: Path) -> list[tuple[str, str, float]]:
     return [(r["intent"]["account"], r["intent"]["receipt_key"], r.get("open_since", 0)) for r in rows if r["intent"]]
 
 
+def known_member(root: Path, home: Path) -> tuple[str, str | None] | None:
+    """Account and workspace that this home had when the pool last started. Reads only."""
+    path = root / "affinity.sqlite3"
+    if not path.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            return db.execute("SELECT account,workspace FROM members WHERE home=?", (_home(home),)).fetchone()
+    except sqlite3.Error:
+        return None  # A database of 0.2.0 has no such table.
+
+
+def _home(path: Path) -> str:
+    return os.path.normcase(str(path))
+
+
 @dataclass(frozen=True)
 class Health:
     success: float = 0
@@ -243,6 +269,7 @@ class Affinity:
                     PRIMARY KEY(scope,fingerprint));
                 CREATE INDEX IF NOT EXISTS completed_expiry ON completed(expires);
                 CREATE TABLE IF NOT EXISTS health(account TEXT PRIMARY KEY, data TEXT);
+                CREATE TABLE IF NOT EXISTS members(home TEXT PRIMARY KEY, account TEXT, workspace TEXT);
                 CREATE TABLE IF NOT EXISTS windows(
                     scope TEXT, conversation TEXT, tokens INTEGER, seen REAL, PRIMARY KEY(scope, conversation));
             """)
@@ -262,6 +289,12 @@ class Affinity:
             raise PoolError() from None
         finally:
             self._writer.release()
+
+    def remember_members(self, members) -> None:
+        """A later start needs the account of each home, also if somebody signs it out in between."""
+        rows = [(_home(m.profile.codex_home), m.account, m.workspace) for m in members]
+        with self.transaction() as db:
+            db.executemany("INSERT OR REPLACE INTO members VALUES (?,?,?)", rows)
 
     def health(self, account: str) -> Health:
         with self.transaction() as db:
@@ -313,9 +346,13 @@ class Affinity:
         whole: bool,
     ) -> str:
         with self.transaction() as db:
-            # Unfinished intents are recovery records even after the worker's idle TTL.
+            # Unfinished intents are recovery records even after the worker's idle TTL. An open tool call can still
+            # get its result, and a jump of the clock proves no end: its route stays a week, so that it is not for ever.
+            now = time.time()
             db.execute(
-                "DELETE FROM routes WHERE expires <= ? AND json_extract(data,'$.intent') IS NULL", (time.time(),)
+                "DELETE FROM routes WHERE expires <= ? AND json_extract(data,'$.intent') IS NULL "
+                "AND (expires <= ? OR coalesce(json_array_length(data,'$.pending'),0) = 0)",
+                (now, now - PENDING_TTL_S),
             )
             db.commit()
             # A changed or abbreviated transcript cannot make a live tool pause portable.

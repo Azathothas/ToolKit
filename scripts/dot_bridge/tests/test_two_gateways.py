@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -247,10 +248,102 @@ def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_proce
     assert not pending.is_alive()
 
 
+@pytest.mark.parametrize("codex", [False, True], ids=["pool", "codex credits"])
+@pytest.mark.parametrize("drain", [2, None], ids=["short drain", "default drain"])
+def test_restart_with_a_tool_timeout_already_sent(two, tmp_path, drain, codex):
+    deadlines = tmp_path / "expire-tools"
+    deadlines.mkdir()
+    gateways = two(deadline=900, codex=codex)
+    sent, release, finished = (threading.Event() for _ in range(3))
+    respond = gateways.remote.asb.respond_server_request
+
+    def receive(*args, success=True, **kwargs):
+        if success:
+            # Both gateways answered the same open call. Let the service accept the timeout first.
+            release.set()
+            assert finished.wait(30)
+            return respond(*args, success=True, **kwargs)
+        sent.set()
+        assert release.wait(60)
+        try:
+            return respond(*args, success=False, **kwargs)
+        finally:
+            finished.set()
+
+    gateways.remote.asb.respond_server_request = receive
+    try:
+        one = client(gateways, 1).say()
+        if codex:
+            gateways.shares.set(*CODEX, 1, None)
+            one.body["model"] = "gpt-6.3-astra"
+        assert one.take(one.send(30))
+        [turn] = gateways.service.running()
+        (deadlines / turn["row"]["id"]).touch()
+        assert sent.wait(30)
+        # Hold a connection that the old process accepted. The short drain cuts it before the client returns.
+        with httpx.Client() as connection:
+            assert connection.get(gateways.base + "/healthz").status_code == 200
+            old, _ = gateways.restart(drain=drain)
+            if drain:
+                old.wait(30)
+            assert one.work(30) == "finished after 1"
+            if not drain:
+                assert old.is_running()
+        release.set()
+        assert finished.wait(30)
+        assert one.ran == ["task-1-1 step 0"] and not one.failures
+        result = "result of task-1-1 step 0"
+        direct = sum(text.count(result) for _, text in gateways.service.taken)
+        history = sum(m["text"].count(result) for m in gateways.remote.asb.added)
+        assert direct + history == 1, (direct, history)
+    finally:
+        release.set()
+
+
+def test_result_on_a_draining_connection_after_the_timeout_arrived(two, tmp_path):
+    deadlines = tmp_path / "expire-tools"
+    deadlines.mkdir()
+    gateways = two(deadline=900)
+    one = paused(gateways)
+    [turn] = gateways.service.running()
+    gateways.limit("a")
+    gateways.shares.set("account", "b", 0, time.time() + 500)
+    (tmp_path / "keep").touch()  # The held request resumes before this reader hands over.
+    accepted, reply = threading.Event(), threading.Event()
+    respond = gateways.remote.asb.respond_server_request
+
+    def receive(*args, success=True, **kwargs):
+        result = respond(*args, success=success, **kwargs)
+        if not success:
+            accepted.set()
+            assert reply.wait(60)
+        return result
+
+    gateways.remote.asb.respond_server_request = receive
+    with ThreadPoolExecutor(max_workers=1) as clients:
+        answer = clients.submit(one.work, 30)
+        try:
+            until(lambda: httpx.get(gateways.base + "/healthz").json().get("limit_wait", {}).get("waiting") == 1, 30)
+            old, _ = gateways.restart()
+            (deadlines / turn["row"]["id"]).touch()
+            assert accepted.wait(30)
+            gateways.reopen("a")
+            assert answer.result(30) == "finished after 1" and old.is_running()
+            assert not one.failures and one.ran == ["task-1-1 step 0"]
+            result = "result of task-1-1 step 0"
+            assert sum(m["text"].count(result) for m in gateways.remote.asb.added) == 1
+            assert not any(result in text for _, text in gateways.service.taken)
+        finally:
+            reply.set()
+
+
 @pytest.mark.parametrize("still_limited", [True, False])
 @pytest.mark.parametrize("step", STEPS)
-def test_a_crash_in_the_middle_of_a_move(two, step, still_limited):
-    gateways = two()
+def test_a_crash_in_the_middle_of_a_move(two, tmp_path, step, still_limited):
+    deadlines = tmp_path / "expire-tools"
+    deadlines.mkdir()
+    # Only the end of the test makes a call late. A slow start or a slow disk before it must not.
+    gateways = two(deadline=900)
     one = paused(gateways)
     gateways.limit("a")
     (gateways.root / "die").write_text(step)
@@ -265,7 +358,10 @@ def test_a_crash_in_the_middle_of_a_move(two, step, still_limited):
     gateways.start()
     answer = one.work(90)
     assert answer == "finished after 1" and one.ran == ["task-1-1 step 0"]
-    time.sleep(DEADLINE + 1.5)
+    # Whoever still reads one of these turns now finds its call late and would answer it with a failure.
+    for turn_id in gateways.service.turns:
+        (deadlines / turn_id).touch()
+    time.sleep(1.5)
     # The result went to one worker, once: as the reply to its call, or in the history of a new turn.
     delivered = [row for row in gateways.service.taken if "result of task-1-1 step 0" in row[1]]
     delivered += [m for m in gateways.remote.asb.added if "result of task-1-1 step 0" in m["text"]]
@@ -377,14 +473,28 @@ def test_open_calls_leave_a_closed_account_when_another_opens(two, way, late):
     assert len({r["conv"] for r in rows if r.get("event") == "limit_wait"}) == 10
 
 
+class RestartClient(Client):
+    def post(self, *args, **kwargs):
+        response = super().post(*args, **kwargs)
+        if response is None:
+            status, event, _ = self.failures[-1]
+            if status:
+                assert (status, event) == (200, "response.failed"), self.failures
+                assert self.last["response"]["error"]["code"] == "stream_lost", self.last
+        return response
+
+
 @pytest.mark.parametrize("opens", ["first account", "other account"])
 @pytest.mark.parametrize("way", ["graceful", "graceful, short drain", "stop and start"])
 @pytest.mark.parametrize("late", [False, True], ids=["in time", "after the tool deadline"])
-def test_waiting_conversations_survive_a_restart(two, way, opens, late):
+def test_waiting_conversations_survive_a_restart(two, tmp_path, way, opens, late):
     """The account of all conversations is at its limit, and the other one is closed until later."""
-    gateways = two(deadline=3 if late else 900)
+    deadlines = tmp_path / "expire-tools"
+    if late:
+        deadlines.mkdir()
+    gateways = two(deadline=900)
     gateways.shares.set("account", "b", 0, None)
-    clients, answers, failed = [client(gateways, n).say() for n in range(1, 7)], {}, []
+    clients, answers, failed = [RestartClient(gateways, n).say() for n in range(1, 7)], {}, []
     for one in clients:
         one.patience = 200
         assert one.take(one.send(30))
@@ -396,6 +506,17 @@ def test_waiting_conversations_survive_a_restart(two, way, opens, late):
         return {turn["thread"] for name in "ab" for turn in gateways.turns(name)}
 
     first = workers()
+    running = gateways.service.running()
+    assert {t["task"] for t in running} == {f"task-{n}-1" for n in (1, 2, 3)}
+    pending = {t["row"]["id"]: t["open"] for t in running}
+    if late:
+        # Only the three outstanding results are late. Setup and subsequent turns keep their full deadline.
+        for turn_id in pending:
+            (deadlines / turn_id).touch()
+        # The turn completion can update quota evidence. Record the fixture limit after that write.
+        until(lambda: all((deadlines / f"{turn_id}.ended").exists() for turn_id in pending), 30)
+        assert not gateways.service.running()
+        assert {rid for rid, _, ok in gateways.service.offered if not ok} == set(pending.values())
     gateways.limit("a")
     gateways.shares.set("account", "b", 0, time.time() + 500)
 
@@ -408,7 +529,11 @@ def test_waiting_conversations_survive_a_restart(two, way, opens, late):
     for one in clients:
         threading.Thread(target=work, args=(one,), daemon=True).start()
     log = gateways.root / "home/.dot_bridge/gateway-access.jsonl"
-    time.sleep(4)
+
+    def all_waiting():
+        return httpx.get(gateways.base + "/healthz").json().get("limit_wait", {}).get("waiting") == len(clients)
+
+    until(lambda: failed or all_waiting(), 60)
     assert not answers and not failed, log.read_text()[-3000:]
     if way == "stop and start":
         gateways.stop()
@@ -419,10 +544,9 @@ def test_waiting_conversations_survive_a_restart(two, way, opens, late):
             old.wait(60)
         else:
             assert old.is_running()
-    time.sleep(3)
+    if way != "graceful":
+        until(lambda: failed or all_waiting(), 60)
     assert not answers and not failed
-    if late:  # The gateway has ended the turns of the open calls, and the results still wait for an account.
-        until(lambda: not gateways.service.running(), 15)
     if opens == "first account":
         gateways.reopen("a")
     else:
@@ -438,8 +562,10 @@ def test_waiting_conversations_survive_a_restart(two, way, opens, late):
     # A result after the deadline finds its turn ended, and goes on with a new worker from the history.
     assert made == ((3 if late else 0) if opens == "first account" else 6), made
     for number in (1, 2, 3):
-        texts = [m["text"] for m in gateways.remote.asb.added if f"result of task-{number}-1 step 0" in m["text"]]
-        assert len(texts) == (1 if late or opens == "other account" else 0)
+        result = f"result of task-{number}-1 step 0"
+        history = sum(m["text"].count(result) for m in gateways.remote.asb.added)
+        direct = sum(text.count(result) for _, text in gateways.service.taken)
+        assert (direct, history) == ((0, 1) if late or opens == "other account" else (1, 0))
     assert len(gateways.turns("b")) >= (0 if opens == "first account" else 6)
 
 
@@ -507,3 +633,32 @@ def test_a_request_that_does_not_wait_overtakes_nobody(two):
     [holder] = gateways.visits("b")
     gateways.shares.leave(("account", "b"), holder)
     assert asks.work(30) == "finished after 0"
+
+
+def test_a_start_with_a_signed_out_member(two):
+    """The healthy member serves, and the open call of the other one waits for its sign-in."""
+    gateways = two(deadline=900)
+    one = paused(gateways)
+    login = gateways.root / "a" / "auth.json"
+    saved = login.read_bytes()
+    login.unlink()
+    gateways.stop()
+    gateways.start()
+
+    def health():
+        return httpx.get(gateways.base + "/healthz", timeout=30).json()
+
+    assert health()["signed_out_members"] == [1]
+    listed = httpx.get(gateways.base + "/v1/codex/models", headers={"Authorization": f"Bearer {TOKEN}"}, timeout=30)
+    assert listed.status_code == 200 and listed.json()["models"]
+    assert client(gateways, 2).say().work(60) == "finished after 1"
+    assert len(gateways.turns("b")) == 1
+    assert one.post() is None
+    assert one.failures[-1] == (503, "pool_unavailable", "60") and "member 1" in one.message
+    assert len(gateways.turns("a")) == len(gateways.turns("b")) == 1 and not gateways.remote.asb.interrupts
+    login.write_bytes(saved)
+    assert one.work(60) == "finished after 1" and one.ran == ["task-1-1 step 0"]
+    assert "signed_out_members" not in health()
+    result = "result of task-1-1 step 0"
+    assert sum(result in text for _, text in gateways.service.taken) == 1
+    assert not any(result in row["text"] for row in gateways.remote.asb.added)

@@ -1818,6 +1818,8 @@ def _recent_pool_requests(path, pool):
 
 def _pool_status(home, name):
     from .dot_limits import health
+    from .post_install import sign_in_step
+    from .profiles import signed_out
 
     try:
         pool = _managed_pool(home, name)
@@ -1833,14 +1835,15 @@ def _pool_status(home, name):
                 "retry_after_source",
                 "probe_due",
             )
-            members.append(
-                dict(
-                    name=label,
-                    state=state.get("state", "unknown"),
-                    reset_at=state.get("reset_at"),
-                    **{key: state[key] for key in fields if key in state},
-                )
+            row = dict(
+                name=label,
+                state=state.get("state", "unknown"),
+                reset_at=state.get("reset_at"),
+                **{key: state[key] for key in fields if key in state},
             )
+            if signed_out(member.profile.codex_home):
+                row.update(state="signed_out", next_step=f"Run `{sign_in_step(member.profile.codex_home).command}`.")
+            members.append(row)
         return dict(
             name=name,
             members=members,
