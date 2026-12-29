@@ -154,6 +154,7 @@ def test_outage_cap_survives_reload_without_isolation(h, monkeypatch):
     assert h.post(RESPONSES, body, headers).status_code == 503
     clock = Mock(wraps=time)
     clock.time.return_value = time.time() + 901
+    clock.monotonic.side_effect = lambda: time.monotonic() + 901
     monkeypatch.setattr(replay, "time", clock)
     response = h.post(RESPONSES, body, headers)
     assert response.status_code == 409 and response.json()["error"]["code"] == "conversation_conflict"
@@ -185,6 +186,7 @@ def test_budget_resumes_on_ambiguous_answer(tmp_path, monkeypatch):
     clock = Mock(wraps=time)
     monkeypatch.setattr(replay, "time", clock)
     clock.time.return_value = 1000
+    clock.monotonic.side_effect = lambda: 5000 + clock.time.return_value
     receipt = replay.Receipt(tmp_path / "saved.json")
     receipt.save(state="submitting", phase="dispatching", created_at=990, checks=1)
     receipt.unavailable(1000)
@@ -315,8 +317,9 @@ def test_new_pooled_turn_reconciles_original_member(h, monkeypatch, case):
     if case != "new_only":
         assert h.asb.added[-1]["thread"] == thread
     assert "next question" in h.asb.added[-1]["text"] and "CAPTURE-OK" not in h.asb.added[-1]["text"]
-    assert replay.Receipt(prior.path).data["state"] == "retired"
-    assert h.post(RESPONSES, body, headers).status_code != 200
+    # The replaced request gets its own answer back instead of a dead end. An expired one reads it only now.
+    assert replay.Receipt(prior.path).data["state"] == ("retired" if case == "expired" else "complete")
+    assert completed(h.post(RESPONSES, body, headers))["output_text"] == "recovered"
     assert len(h.asb.added) == 2 and len(h.asb.responses) == 1
 
 
@@ -339,6 +342,11 @@ def test_status_retires_only_proven_terminal_with_fence(h, monkeypatch, status):
         assert page["retired"] == 1 and page["pending"] == []
         assert replay.status(h.home, h.asb)["retired"] == 0
         assert "prefix" not in replay.Receipt(r.path).data
+        if status == "completed":
+            # A finished turn leaves its answer for a repeat, so there is nothing to run again.
+            with replay.claim(h.home, r.path.stem) as answer:
+                assert answer.data["state"] == "complete" and answer.data["events"]
+            return
         with pytest.raises(BridgeError), replay.claim(h.home, r.path.stem):
             pytest.fail("retired request may not run")
 

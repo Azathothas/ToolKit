@@ -1065,6 +1065,7 @@ def test_receipt_lookup_uses_the_other_sources(state, items, expected):
 def test_unanswered_lookup_waits_and_never_blocks_for_good(tmp_path, monkeypatch):
     clock = Mock(wraps=time)
     clock.time.return_value = now = 100_000
+    clock.monotonic.side_effect = lambda: time.monotonic() + clock.time.return_value - now
     monkeypatch.setattr(replay, "time", clock)
     service = Service()
     service.turns_error = unknown()

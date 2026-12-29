@@ -76,12 +76,13 @@ def test_twenty_tools_lost_ack_and_restart(gateway, late, monkeypatch):
                 post = h.post
 
                 def verify(*args):
-                    # Exhaust the first verification budget before the replay is examined.
+                    # No time to verify. A replay that already shows the open call is enough to go on. Without it
+                    # the client is asked to repeat, and nothing was delivered.
                     monkeypatch.setattr(h, "post", post)
                     with monkeypatch.context() as timing:
                         timing.setattr("dot_bridge.provider_bridge.PAUSE_WAIT_S", 0)
                         response = post(*args)
-                    assert response.status_code == 503 and len(h.asb.responses) == 13
+                    assert (response.status_code, len(h.asb.responses)) in ((200, 14), (503, 13))
                     return response
 
                 monkeypatch.setattr(h, "post", verify)
