@@ -1600,7 +1600,9 @@ def create_http_server(
         from .profiles import foreground_pool
 
         if config.dot_pool is not None or len(config.principals) != 1:
-            raise ValidationError("Inline pool profiles require one unbound bearer and no named pool.")
+            raise ValidationError(
+                "--pool-profiles accepts one unbound bearer. For separate client bearers, grant each one in a named pool and use --dot-pool NAME."
+            )
         pool_config = foreground_pool(
             dispatcher.profile_ctx, list(config.pool_profiles), config.principals[0].principal_id
         )

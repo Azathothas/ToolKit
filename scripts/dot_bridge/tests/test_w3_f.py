@@ -833,3 +833,24 @@ def test_a_clock_that_goes_back_does_not_hold_a_new_compaction(config, monkeypat
     options["compatible"] = lambda member, candidate: member == owner
     with pytest.raises(PoolError):  # The order counts again from the new time on.
         run(pool, request(text="held", received=now - 3650), **options)
+
+
+def test_inline_pool_explains_how_to_grant_separate_bearers(tmp_path):
+    from provider_harness import Harness
+    from dot_bridge.http_server import parse_token_specs
+
+    with pytest.raises(ValidationError, match="--dot-pool"):
+        Harness(tmp_path, pool_profiles=("one", "two"), principals=parse_token_specs(["first", "second"]))
+
+
+def test_member_setup_error_points_to_profile(base, monkeypatch):
+    missing = {"members": ["one", "missing"]}
+    with pytest.raises(ProfileIsolationError, match="dot_bridge profiles"):
+        configure(base, **missing)
+
+    def signed_out(_):
+        raise AuthError("signed out")
+
+    monkeypatch.setattr(auth, "load_auth_file", signed_out)
+    with pytest.raises(ProfileIsolationError, match="one.*sign-in"):
+        configure(base)

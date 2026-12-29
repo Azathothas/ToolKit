@@ -1987,6 +1987,8 @@ transport upgrade gives no evidence of free generation.
 
 Keep provider dot_bridge. Pooling is off by default. For distinct users of one Business workspace, use profile names
 or aliases from CG_PROFILES_CONFIG or ~/.cg_profiles.json. Each must resolve to one distinct signed-in home.
+Check the resolved names, homes and auth_exists with `dot_bridge profiles --json`. In a custom registry,
+`profiles` is an object keyed by name. Each entry can set `codexHomeDir` to its home.
 On failover dot_bridge sends conversation history to the other account as that user's private thread.
 The bridge does not publish a shared thread to the workspace.
 
@@ -2016,7 +2018,27 @@ For users of one workspace, set `member_key` to `workspace_user` in the standalo
   "member_key":"workspace_user","share_history":true,"probe":false}]
 ```
 
-Replace local with the exact unbound principal ID. Use a distinct signed-in home for each member.
+For separate client limits, add this entry to the array in the gateway home's `.dot_bridge/dot-pools.json`.
+List all four profile names in `members`. In `principals`, replace `"local"` with the three IDs for the clients.
+With one raw bearer per private UTF-8 file, this prints the JSON array of IDs without printing the bearers:
+
+```sh
+python -c "
+import hashlib, json, sys
+from pathlib import Path
+ids = []
+for filename in sys.argv[1:]:
+    bearer = Path(filename).read_text(encoding='utf-8-sig').strip()
+    digest = hashlib.sha256(bearer.encode()).hexdigest()
+    ids.append('tok:' + digest[:12] + ':default')
+print(json.dumps(ids))
+" a.token b.token c.token
+```
+
+Start it with `dot_bridge serve --dot-pool dev --pool-slots 2 --token-file a.token --token-file b.token --token-file c.token`.
+The pool grant uses the token IDs. Share limits use the filename stems. When rotating a raw bearer, replace
+its ID in the grant and its private token file before the graceful restart. Give the client the new bearer privately.
+Use a distinct signed-in home for each member.
 If some members share a workspace and others do not, set `member_key` to `user`. `--pool-profiles` chooses the key by itself.
 
 Consent shares instructions, history, tools, results and portable media.

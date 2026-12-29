@@ -2063,7 +2063,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     pool_source.add_argument(
         "--pool-profiles",
         metavar="A,B",
-        help="Serve a Dot pool from these profiles with --share-history and one unbound bearer.",
+        help="Serve these profiles with --share-history and one unbound bearer. For separate client bearers use --dot-pool NAME.",
     )
     p_serve.add_argument(
         "--share-history",
@@ -2094,7 +2094,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--token-file",
         action="append",
         default=[],
-        help="File containing newline-separated bearer tokens or sha256:HEX.",
+        help="File containing newline-separated bearer tokens or sha256:HEX. For client limits, repeat this option with one unbound bearer per file. The filename stem is the client name.",
     )
     p_serve.add_argument(
         "--token", action="append", default=[], help="Bearer token (or PROFILE=TOKEN). Prefer --token-file."

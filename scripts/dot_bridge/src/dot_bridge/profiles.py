@@ -392,7 +392,9 @@ def _pool_member(base: ProfileContext, name: str, *, by_user=False) -> Member:
 
     matches = [p for p in base.discovered if any(name.casefold() == label.casefold() for label in (p.name, *p.aliases))]
     if len(matches) != 1 or not matches[0].codex_home.is_dir():
-        raise ProfileIsolationError("Unknown, ambiguous or missing Dot pool profile.")
+        raise ProfileIsolationError(
+            f"Cannot resolve pool member {name!r} to one existing home. Check dot_bridge profiles --json."
+        )
     info = matches[0]
     home = info.codex_home.resolve(strict=True)
     # Do not inherit the server's allow_cross_profile flag, profile index or aliases.
@@ -400,7 +402,7 @@ def _pool_member(base: ProfileContext, name: str, *, by_user=False) -> Member:
     try:
         creds = AuthManager(home).read(refresh_if_expired=False) if by_user else load_auth_file(home)
     except AuthError:
-        unknown = _MemberSignedOut("Cannot identify the signed-in Dot pool account.")
+        unknown = _MemberSignedOut(f"Pool member {info.name!r} has no usable sign-in. {_setup(home)}")
         unknown.context = ctx
         raise unknown from None
     account = creds.account_id.strip().casefold()
