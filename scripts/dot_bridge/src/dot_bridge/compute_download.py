@@ -25,25 +25,29 @@ def fetch(url, size):
     os.environ["NO_PROXY"] = ""
     opener = urllib.request.build_opener(NoRedirect())
     request = urllib.request.Request(url, headers={"Range": f"bytes=0-{size-1}", "Accept-Encoding": "identity"})
-    count, started, code, state = 0, None, "transport", "unavailable"
+    count, expected, started, code, state = 0, size, None, "transport", "unavailable"
     signal.signal(signal.SIGALRM, deadline)
     signal.setitimer(signal.ITIMER_REAL, 8)
     try:
         with opener.open(request, timeout=8) as reply:
             code = str(reply.status)
             length = reply.headers.get("Content-Length")
-            if reply.status not in (200, 206) or (length is not None and int(length) != size):
+            if length is not None and 0 < int(length) <= size:
+                expected = int(length)
+            if reply.status not in (200, 206) or (length is not None and int(length) != expected):
                 state = "wrong_size"
             elif reply.headers.get("Content-Encoding", "identity").lower() != "identity":
                 state = "encoded"
             else:
                 started = time.monotonic()
-                while count < size:
-                    block = reply.read1(min(size - count, 65536))
+                while count < expected:
+                    block = reply.read1(min(expected - count, 65536))
                     if not block:
                         break
                     count += len(block)
-                state = "complete" if count == size else "short"
+                if length is None and count:
+                    expected = count
+                state = "complete" if count == expected else "short"
     except TimeoutError:
         state = "body_timeout" if started is not None else "unavailable"
     except urllib.error.HTTPError as exc:
@@ -53,7 +57,7 @@ def fetch(url, size):
         pass
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
-    return dict(code=code, bytes=count, seconds=0 if started is None else time.monotonic()-started, state=state)
+    return dict(code=code, bytes=count, sample_bytes=expected, seconds=0 if started is None else time.monotonic()-started, state=state)
 print(json.dumps(fetch(sys.argv[1], int(sys.argv[2]))))
 """
 
@@ -85,11 +89,14 @@ def observation(raw, url, now):
         return None
     age, result = raw
     count, seconds, state, code = (result[k] for k in ("bytes", "seconds", "state", "code"))
+    expected = result.get("sample_bytes", SIZE)
     if (
-        type(age) not in (float, int)
+        type(expected) is not int
+        or not 0 < expected <= SIZE
+        or type(age) not in (float, int)
         or not 0 <= age <= 86400
         or type(count) is not int
-        or not 0 <= count <= SIZE
+        or not 0 <= count <= expected
         or type(seconds) not in (float, int)
         or not math.isfinite(seconds)
         or not 0 <= seconds <= 60
@@ -103,13 +110,14 @@ def observation(raw, url, now):
         state in ("complete", "body_timeout")
         and code in ("200", "206")
         and seconds > 0
-        and (state == "body_timeout" or count == SIZE)
+        and ((state == "body_timeout" and seconds >= 2) or (state == "complete" and count == expected))
     ):
         rate = round(count / seconds / 1_000_000, 4)
     return dict(
         at=now - age,
         target=compute_network.target_id(url),
         bytes=count,
+        sample_bytes=expected,
         seconds=seconds,
         code=code,
         state=state,
@@ -222,6 +230,7 @@ def histories(members, boots, now):
 def baseline(sample, peers, batch):
     from statistics import median
 
+    size = sample.get("sample_bytes", SIZE)
     simultaneous = [sample]
     if batch:
         simultaneous.extend(s for s in batch if s["target"] == sample["target"])
@@ -239,15 +248,19 @@ def baseline(sample, peers, batch):
             if abs(nearest["at"] - sample["at"]) <= 30:
                 simultaneous.append(nearest)
         values = [
-            s["mb_s"] for s in eligible if s["mb_s"] is not None and not (s.get("comparison") or {}).get("outage")
+            s["mb_s"]
+            for s in eligible
+            if s["mb_s"] is not None
+            and s.get("sample_bytes", SIZE) == size
+            and not (s.get("comparison") or {}).get("outage")
         ]
         if values:
             daily.append(median(values))
     if len(simultaneous) > 1:
         failures = sum(s["mb_s"] is None or s["state"] == "body_timeout" for s in simultaneous)
         if compute_network.outage(failures, len(simultaneous)):
-            return dict(outage=True, machines=len(simultaneous), failed=failures)
-    rates = [s["mb_s"] for s in simultaneous if s["mb_s"] is not None]
+            return dict(outage=True, machines=len(simultaneous), failed=failures, scope="call" if batch else "together")
+    rates = [s["mb_s"] for s in simultaneous if s["mb_s"] is not None and s.get("sample_bytes", SIZE) == size]
     scope = "call" if batch else "together"
     if len(rates) < 3:
         rates = daily + ([sample["mb_s"]] if sample["mb_s"] is not None else [])
@@ -278,6 +291,13 @@ def compare(name, histories, batch):
             else []
         )
         found = baseline(sample, peers, cohort)
+        if (
+            found
+            and previous
+            and previous.get("scope") == found.get("scope") == "together"
+            and found["machines"] < previous["machines"]
+        ):
+            continue
         if found and (not previous or found.get("scope") != "day" or previous.get("scope") == "day"):
             result[index] = dict(sample, comparison=found)
     return result
@@ -305,3 +325,24 @@ def fault(rows, now):
             since=slow[-1]["at"], at=slow[0]["at"], mb_s=slow[0]["mb_s"], looks=len(slow), **slow[0]["comparison"]
         )
     return None
+
+
+def latest(member, now, boot):
+    url = member.get("download_url") or DEFAULT_URL
+    for row in reversed(member.get("download_history", [])):
+        if row["boot"] == boot and row["target"] == compute_network.target_id(url) and now - 86400 < row["at"] <= now:
+            return {k: v for k, v in row.items() if k != "boot"}
+    return None
+
+
+def text(sample):
+    if not sample:
+        return "-"
+    rate = sample.get("mb_s")
+    value = f"{rate:.2f} MB/s" if rate is not None else f"{sample['state']} ({sample['code']})"
+    comparison = sample.get("comparison") or {}
+    if comparison.get("outage"):
+        return f"{value} (shared outage)"
+    if comparison.get("median_mb_s") is not None:
+        value += f" (median {comparison['median_mb_s']:.2f})"
+    return value

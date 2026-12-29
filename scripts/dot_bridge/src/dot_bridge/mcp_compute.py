@@ -106,6 +106,7 @@ HTTP_FIELDS = (
     "condition",
     "unfit",
     "network_day",
+    "download",
     "machine",
     "direct_tailnet",
     "group",
@@ -419,6 +420,15 @@ def _http_project(out):
             from .compute_switch import TEXT
 
             value = _tool_warning(out).replace(TEXT, "Connections are off. Ask the gateway operator to enable them.")
+        elif key == "download":
+            transfer = {k: value[k] for k in ("at", "bytes", "seconds", "state", "code", "mb_s") if k in value}
+            if comparison := value.get("comparison"):
+                transfer["comparison"] = {
+                    k: comparison[k]
+                    for k in ("median_mb_s", "machines", "scope", "outage", "failed")
+                    if k in comparison
+                }
+            value = transfer
         elif key == "unfit":
             causes = value.get("causes", {})
             value = {
@@ -427,6 +437,7 @@ def _http_project(out):
                     name: {k: causes[name][k] for k in keys if k in causes[name]}
                     for name, keys in (
                         ("slow", ("seconds", "ratio", "at", "since")),
+                        ("download", ("at", "since", "looks", "mb_s", "median_mb_s", "machines", "scope")),
                         ("network", ("failed", "asked", "slow", "affected", "since", "until", "window_s")),
                     )
                     if name in causes

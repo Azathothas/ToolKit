@@ -122,7 +122,14 @@ def verdict(member, now):
     if fault and fault["boot"] == boot and fault["since"] <= now < fault["until"]:
         causes["network"] = fault
     downloads = member.get("download_history") or []
-    if downloads and downloads[-1]["boot"] == boot:
+    if (
+        downloads
+        and downloads[-1]["boot"] == boot
+        and (
+            not member.get("download_url")
+            or downloads[-1]["target"] == compute_network.target_id(member["download_url"])
+        )
+    ):
         if transfer := compute_download.fault(downloads, now):
             causes["download"] = transfer
     if causes:
@@ -137,6 +144,11 @@ def description(fault):
     causes = fault["causes"]
     if speed := causes.get("slow"):
         details.append(f"slow CPU ({speed['seconds']:.2f} s, {speed['ratio']:.1f} times the median)")
+    if transfer := causes.get("download"):
+        details.append(
+            f"download {transfer['mb_s']:.2f} MB/s, median {transfer['median_mb_s']:.2f} MB/s "
+            f"across {transfer['machines']} leases ({transfer['scope']}), {transfer['looks']} slow looks"
+        )
     if net := causes.get("network"):
         period = "a day" if net.get("window_s") == 86400 else "15 min"
         details.append(
@@ -207,5 +219,10 @@ def assess(manager, records, *, measured=None, now=None):
                 if measured is not None:
                     raise
                 continue  # Changed or busy; compare the next timer snapshot.
+        if key in batch:
+            for sample in reversed(member.get("download_history", [])):
+                if sample["at"] == batch[key]["at"] and sample["target"] == batch[key]["target"]:
+                    measured[key]["download"] = {k: v for k, v in sample.items() if k != "boot"}
+                    break
         found[key] = verdict(member, now)
     return found

@@ -44,6 +44,7 @@ KEYS = [
     "cpu_type",
     "speed_seconds",
     "unfit",
+    "download",
     "jobs_running",
     "workers_running",
     "cpu_percent",

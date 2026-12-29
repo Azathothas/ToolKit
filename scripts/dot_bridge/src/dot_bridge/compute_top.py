@@ -10,7 +10,7 @@ import stat
 import sys
 import time
 
-from . import compute_fitness, compute_machine
+from . import compute_download, compute_fitness, compute_machine
 from .compute_draft import other_build
 from .compute_fleet_mark import shown, spare, unmark
 from .compute_lifecycle import expiry_warning, projection, utc
@@ -20,7 +20,7 @@ from .compute_session import NewDisk
 SCHEMA = "compute-top/1"
 COLUMNS = (
     *("NAME", "STATE", "PROCESSOR", "SPEED", "WORK", "CPU", "LOAD", "MEMORY", "DISK", "PROCS", "NET IN/OUT"),
-    *("SEEN", "ENDS", "PROFILE", "UNFIT"),
+    *("SEEN", "ENDS", "PROFILE", "UNFIT", "DOWNLOAD"),
 )
 GONE = ("expired", "replaced", "ending", "closing")  # Nobody can act on the disk of a machine that ended.
 
@@ -125,6 +125,7 @@ def machine(home, profile, handle, row, now, workers=None):
         "cpu_type": seen.get("cpu_type"),
         "speed_seconds": seen.get("speed_seconds"),
         "unfit": lease.get("unfit"),
+        "download": lease.get("download"),
         "jobs_running": seen.get("jobs_running"),
         "workers_running": workers,
         "cpu_percent": seen.get("cpu_percent"),
@@ -237,6 +238,7 @@ def cells(row):
         ends,
         row["profile"],
         compute_fitness.label(row),
+        compute_download.text(row.get("download")),
     )
 
 

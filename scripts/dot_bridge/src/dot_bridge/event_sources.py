@@ -20,10 +20,10 @@ def lease_changes(worker, old, new, now):
     from .compute_fitness import verdict
     import time
 
-    if verdict(new, time.time()):
+    if unfit := verdict(new, time.time()):
         if not state.get("unfit"):
             state["unfit"] = True
-            add("machine.unfit")
+            add("machine.unfit", unfit["causes"].get("download"))
     else:
         state.pop("unfit", None)
 

@@ -307,16 +307,17 @@ def aligned(rows):
 
 def speed_cells(speed, ratio):
     if not speed:
-        return ("-", "-", "-", "-")
+        return ("-", "-", "-", "-", "-")
     return (
         f"{speed['seconds']:.2f} s" + ("" if ratio is None else f" x{ratio:.1f}" + (" SLOW" if is_slow(ratio) else "")),
         speed["cpu"] or "unknown",
         str(speed["cpus"]),
         "-" if speed["disk_mb_s"] is None else f"{speed['disk_mb_s']} MB/s",
+        compute_download.text(speed.get("download")),
     )
 
 
-SPEED_COLUMNS = ("SPEED", "PROCESSOR", "CPUS", "DISK WRITE")
+SPEED_COLUMNS = ("SPEED", "PROCESSOR", "CPUS", "DISK WRITE", "DOWNLOAD")
 SPEED_NOTE = (
     "SPEED is the time for the same work on all processors, so less is better. With at least four machines of one "
     f"processor, x1.0 is their middle, and SLOW is more than x{SLOW}."
@@ -485,13 +486,25 @@ def check(manager, lease, tools, *, urls=None):
     return {**out, "ok": not faults, "faults": faults, "same_disk": same, **{key: seen.get(key) for key in keys}}
 
 
-CHECK_COLUMNS = ("NAME", "GOOD", "DISK FREE", "MEMORY FREE", "FILES", "GITHUB", "PYPI", "DOCKER", "SAME DISK", "FAULTS")
+CHECK_COLUMNS = (
+    "NAME",
+    "GOOD",
+    "DISK FREE",
+    "MEMORY FREE",
+    "FILES",
+    "GITHUB",
+    "PYPI",
+    "DOCKER",
+    "SAME DISK",
+    "DOWNLOAD",
+    "FAULTS",
+)
 
 
 def check_cells(one):
     verdict = "yes" if one["ok"] else "NO"
     if "files" not in one:
-        return (one["name"], verdict, *("-" * 7), "; ".join(one["faults"]))
+        return (one["name"], verdict, *("-" * 7), compute_download.text(one.get("download")), "; ".join(one["faults"]))
     web, docker = one.get("web") or {}, one.get("docker") or {}
     return (
         one["name"],
@@ -502,6 +515,7 @@ def check_cells(one):
         *(str(web[name]) if type(web.get(name)) is int else "no" for name in WEB),
         printable(docker.get("driver") or "-"),
         {True: "yes", False: "NO", None: "unknown"}[one["same_disk"]],
+        compute_download.text(one.get("download")),
         "; ".join(one["faults"]),
     )
 
@@ -523,14 +537,17 @@ def check_command(manager, args):
     errors = {}
     names = named(manager, args.leases) or [name for name, _ in running_leases(manager, errors)]
     rows = check_many(manager, names, tool_names(args.tools))
-    from .compute_fitness import verdict, description
+    from .compute_fitness import boot_of, verdict, description
     from .compute_session import alias_of
 
     records = manager.records(errors=errors)
     by_name = {alias_of(r["compute"]): r for r in records.values() if isinstance(r.get("compute"), dict)}
     for row in rows:
         source = records.get(row.get("handle") or row["name"]) or by_name.get(row["name"]) or {}
-        if fault := verdict(source.get("compute") or {}, time.time()):
+        member = source.get("compute") or {}
+        if download := compute_download.latest(member, time.time(), boot_of(member)):
+            row["download"] = download
+        if fault := verdict(member, time.time()):
             row["unfit"] = fault
             row["ok"] = False
             row["faults"].append(description(fault))

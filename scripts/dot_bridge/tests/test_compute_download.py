@@ -41,15 +41,16 @@ def test_lease_side_download_records_body_bytes_and_discards_error_pages(monkeyp
 
     class Source(http.server.BaseHTTPRequestHandler):
         status = 206
+        size = download.SIZE
 
         def do_GET(self):
             ranges.append(self.headers["Range"])
             self.send_response(self.status)
-            self.send_header("Content-Length", str(download.SIZE))
+            self.send_header("Content-Length", str(self.size))
             self.send_header("Content-Range", f"bytes 0-{download.SIZE - 1}/{6 * download.SIZE}")
             self.end_headers()
-            if self.status == 206:
-                self.wfile.write(bytes(download.SIZE))
+            if self.status < 300:
+                self.wfile.write(bytes(self.size))
 
         def log_message(self, *args):
             pass
@@ -58,8 +59,8 @@ def test_lease_side_download_records_body_bytes_and_discards_error_pages(monkeyp
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            for status in (206, 503):
-                Source.status = status
+            for status, size in ((206, download.SIZE), (200, 256000), (503, download.SIZE)):
+                Source.status, Source.size = status, size
                 result = json.loads(
                     subprocess.check_output(
                         [
@@ -76,15 +77,11 @@ def test_lease_side_download_records_body_bytes_and_discards_error_pages(monkeyp
                 )
                 sample = download.observation([0, result], download.DEFAULT_URL, 120)
                 assert sample["code"] == str(status)
-                assert (
-                    (sample["bytes"] == download.SIZE and sample["mb_s"] > 0)
-                    if status == 206
-                    else sample["mb_s"] is None
-                )
+                assert (sample["bytes"] == size and sample["mb_s"] > 0) if status < 300 else sample["mb_s"] is None
         finally:
             server.shutdown()
             thread.join()
-    assert ranges == ["bytes=0-999999"] * 2
+    assert ranges == ["bytes=0-999999"] * 3
 
 
 def test_timer_charges_attempts_before_dispatch_across_restarts_and_url_changes(cloud):  # noqa: F811
@@ -246,3 +243,57 @@ def test_two_failed_looks_over_three_percent_count_and_exactly_three_does_not():
         rows = [{"at": t, "targets": dict.fromkeys(range(number)), "boot": "a"} for t in (100, 700)]
         hits = [dict(at=t, target="x", code="503", ms=50, peer=True) for t in (100, 700) for _ in range(3)]
         assert bool(burst(rows, hits)) == expected
+
+
+def test_download_verdict_reaches_cli_reports_mcp_doctor_and_events(cloud, monkeypatch):  # noqa: F811
+    import time
+    from dot_bridge import compute_autostart, compute_lifecycle, compute_machine, compute_top, events, mcp_compute
+
+    names = ("first", "second", "third", "fourth")
+    handles = []
+    for name in names:
+        key = cloud.lease(name)
+        row = cloud.manager.record(key)
+        row["create_at"] = time.time()
+        cloud.manager._store(key, row)
+        handles.append(key)
+    ages = [30, 2]
+
+    def execute(manager, row, argv, limit):
+        seconds = 1 if row["compute"]["alias"] == "first" else 0.2
+        result = dict(
+            rounds=[1, 1],
+            cpus=1,
+            boot="b",
+            download=[ages[0], dict(code="200", bytes=1000000, seconds=seconds, state="complete")],
+        )
+        return {"exit_code": 0, "stdout": json.dumps(result)}
+
+    monkeypatch.setattr(look, "on_machine", execute)
+    args = cli._build_parser().parse_args(["compute", "measure", *names, "--json"])
+    first, _ = look.measure_command(cloud.manager, args)
+    assert first["machines"][0]["unfit"] is None
+    ages.pop(0)
+    report, _ = look.measure_command(cloud.manager, args)
+    measured = report["machines"][0]
+    assert measured["download"]["comparison"]["median_mb_s"] == 5
+    assert "1.00 MB/s" in look.measure_table(report)
+    handle = handles[0]
+    source = cloud.manager.record(handle)
+    lease = compute_lifecycle.projection(cloud.home, handle, source)
+    assert lease["download"]["mb_s"] == 1 and lease["unfit"]["causes"]["download"]["looks"] == 2
+    assert "1.00 MB/s" in compute_machine.table(
+        {"resources": [{"kind": "lease", "name": "first", "state": "running", "compute": lease}], "errors": {}}
+    )
+    top = compute_top.machine(cloud.home, "test", handle, source, time.time())
+    assert "1.00 MB/s" in " ".join(compute_top.cells(top))
+    view = mcp_compute.compact(lease, 0, http=True)
+    assert view["download"]["comparison"]["median_mb_s"] == 5 and view["unfit"]["causes"]["download"]["mb_s"] == 1
+    monkeypatch.setattr(compute_autostart, "leases", lambda home: cloud.manager.records())
+    assert "1.00 MB/s" in compute_autostart.timer_health(cloud.home)["unfit"][0]
+    check, _ = look.check_command(
+        cloud.manager, cli._build_parser().parse_args(["compute", "check", "first", "--json"])
+    )
+    assert check["machines"][0]["download"]["mb_s"] == 1
+    [alarm] = [r for r in events.read(cloud.home, None, fitness=True) if r["kind"] == "machine.unfit"]
+    assert alarm["download"]["mb_s"] == 1 and alarm["download"]["median_mb_s"] == 5

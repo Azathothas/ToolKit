@@ -624,6 +624,7 @@ COLUMNS = (
     "KERNEL",
     "PROFILE",
     "UNFIT",
+    "DOWNLOAD",
 )
 
 
@@ -665,6 +666,7 @@ def lease_name(handle, row):
 
 
 def lease_row(row):
+    from . import compute_download
     from .compute_fitness import label
 
     lease, dash = row.get("compute") or {}, "-"
@@ -694,6 +696,7 @@ def lease_row(row):
         seen.get("kernel") or dash,
         row.get("profile") or dash,
         label(lease),
+        compute_download.text(lease.get("download")),
     )
 
 

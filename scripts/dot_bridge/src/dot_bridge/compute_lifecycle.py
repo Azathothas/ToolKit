@@ -1313,8 +1313,10 @@ def projection(home, worker, row):
     if warning := compute_machine.uptime_warning(row, now):
         out["warning"] = " ".join(filter(None, (out.get("warning"), warning)))
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
-    from . import compute_fitness, compute_network
+    from . import compute_download, compute_fitness, compute_network
 
+    if download := compute_download.latest(member, now, compute_fitness.boot_of(member)):
+        out["download"] = download
     if day := compute_network.day_report(member, now):
         out["network_day"] = day
     if fault := compute_fitness.verdict(member, now):

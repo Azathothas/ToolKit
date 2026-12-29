@@ -2870,18 +2870,18 @@ $names = ($reply | ConvertFrom-Json).given_out
    `dot_bridge compute measure work-1 work-2` measures again. Its time compares only machines of one call.
    Run measurements while timed jobs are idle.
 
-   By default, measurements send three rounds of HTTPS HEAD requests to GitHub and PyPI through the lease’s proxy.
-   Repeat `--probe-url HTTPS_URL` on `measure` or `up --count` to choose up to four endpoints.
-   The timer samples at most every four minutes, sends four requests with the default endpoints, and skips quiet visits.
-   `compute status NAME --json` shows hourly totals combined over about one day in `network_day`.
-   A CPU verdict lasts until the next comparable measurement or a new boot.
-   Transport errors and HTTP 407, 429 or 5xx count as failures.
-   Three failed or four-second responses within fifteen minutes can mark a network unfit when observations span at least five seconds.
-   Six affected four-minute periods also qualify when corroborated problems account for at least one percent of the day’s requests.
-   A healthy majority reaching that endpoint within thirty seconds provides the comparison.
-   Without comparable peers, failures must affect two endpoints alongside successful requests.
-   `compute up --count` tries fit candidates first and reports the reason for each unfit candidate.
-   Read the verdict with `compute status NAME --json`, or follow changes with `dot_bridge events --until machine.unfit`.
+   Measurements send HTTPS HEAD requests and time up to one megabyte of response data through the lease's proxy.
+   Use `--download-url HTTPS_URL` to choose a small object or a server supporting byte ranges.
+   Repeat `--probe-url HTTPS_URL` to choose up to four HEAD endpoints on `measure` or `up --count`.
+   The timer reserves one download every six hours, including failed attempts, and skips quiet visits.
+   Each lease contributes one rate to the same-target median, using the measured group or peers sampled in the past day.
+   Two looks at or below one-third of the median across at least three leases mark the download slow.
+   A look with failures on more than 40 percent of participating leases is excluded for that endpoint.
+   More than three percent failed in two corroborated looks can flag a lease.
+   The day rule also detects corroborated faults across six four-minute periods affecting at least one percent of requests.
+   CPU comparisons use the median for the same processor and expire at the next comparable measurement or boot.
+   Read transfer rates, medians and verdicts with `compute list`, `compute top`, `compute check` or `compute status NAME --json`.
+   `dot_bridge events --until machine.unfit` waits for a transition.
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.
