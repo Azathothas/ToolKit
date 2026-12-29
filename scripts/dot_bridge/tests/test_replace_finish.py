@@ -549,7 +549,21 @@ def test_content_decides_whose_unit_and_log_identity_it_is(tmp_path, monkeypatch
     conf = tmp_path / ".local/share/tailscale/tailscaled.log.conf"
     conf.parent.mkdir(parents=True)
     conf.write_text('{"PrivateID": "x"}')
-    monkeypatch.setattr(replace_left.shutil, "which", lambda name: None)
+    # Each guest has /usr/sbin/tailscaled of its image on the path. That one runs as root and keeps its file elsewhere.
+    monkeypatch.setattr(replace_left.shutil, "which", lambda name: "/usr/sbin/tailscaled")
+    processes, real = tmp_path / "proc", replace_left.own_tailscaled
+
+    def runs(number, uid, exe, name="tailscaled"):
+        folder = processes / str(number)
+        folder.mkdir(parents=True)
+        (folder / "status").write_text(f"Name:\t{name}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+        os.symlink(exe, folder / "exe")
+
+    user = tmp_path.stat().st_uid
+    runs(1, 0 if user else 1, "/usr/sbin/tailscaled")
+    runs(2, user, tmp_path / ".dtn/releases/x/tailscale/tailscaled-full", "tailscaled-x86_")
+    runs(3, user, "/usr/bin/bash", "bash")
+    monkeypatch.setattr(replace_left, "own_tailscaled", lambda home: real(home, processes))
 
     def ours():
         return {
@@ -560,5 +574,9 @@ def test_content_decides_whose_unit_and_log_identity_it_is(tmp_path, monkeypatch
 
     unit, log = "cloud-agent-0123456789ab.service", ".local/share/tailscale/tailscaled.log.conf"
     assert ours() == {f".config/systemd/user/{unit}", f".config/systemd/user/default.target.wants/{unit}", log}
-    monkeypatch.setattr(replace_left.shutil, "which", lambda name: "/usr/sbin/tailscaled")  # A user has one of his own.
+    runs(4, user, "/usr/sbin/tailscaled")  # A user runs one of his own.
     assert log not in ours()
+    (processes / "4/exe").unlink()
+    assert log in ours()  # It ended.
+    (tmp_path / ".dtn/bin/tailscale").unlink()
+    assert log not in ours()  # Without an enrollment nothing of it is here.

@@ -114,6 +114,26 @@ def changed(roots, since, until):
 UNIT = re.compile(r"cloud-agent-[0-9a-f]{12}\.service")
 
 
+def own_tailscaled(home, proc=Path("/proc")):
+    """If the login user runs a tailscaled of his own, which keeps its identity in the same file as that of ~/.dtn. The one
+    that the image of a guest runs as root keeps it elsewhere."""
+    user, ours = str(home.stat().st_uid), (home / ".dtn").resolve()
+    for process in proc.iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            status = (process / "status").read_text()
+            if not re.search(r"(?m)^Name:\s*tailscaled", status) or not re.search(rf"(?m)^Uid:\s*{user}\s", status):
+                continue
+            if not Path(os.readlink(process / "exe")).is_relative_to(ours):
+                return True
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # It ended meanwhile.
+        except OSError:
+            return True  # Nobody can tell which one it is, so the file counts as the user's.
+    return False
+
+
 def of_the_enrollment(path, home):
     """Files that the enrollment writes beside ~/.dtn, under names that a user could take. Their content decides."""
     try:
@@ -129,10 +149,8 @@ def of_the_enrollment(path, home):
             starts = re.findall(r"(?m)^\s*Exec\w+\s*=\s*(.*)$", unit.read_text()[:65536])
             return bool(starts) and all(re.search(r"/\.dtn/bridge\.sh(\s|\"|'|$)", line) for line in starts)
         if name == ".local/share/tailscale/tailscaled.log.conf":
-            # A tailscaled of the user keeps its identity there too.
-            other = shutil.which("tailscaled")
-            inside = other is None or Path(other).resolve().is_relative_to((home / ".dtn").resolve())
-            return inside and (home / ".dtn/bin/tailscale").exists() and "PrivateID" in json.loads(path.read_text())
+            there = (home / ".dtn/bin/tailscale").exists() or any(home.glob(".dtn/releases/*/tailscale/tailscaled*"))
+            return there and not own_tailscaled(home) and "PrivateID" in json.loads(path.read_text())
     except (OSError, ValueError, TypeError):
         pass
     return False
