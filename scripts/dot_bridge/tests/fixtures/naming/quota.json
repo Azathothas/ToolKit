@@ -180,5 +180,13 @@
       "samples": 3,
       "scope": "MEASURED 2026-12-17 with worker_spawn and worker_result. Three direct first turns including prompts."
     }
+  },
+  "managed_compute": {
+    "scope": "standalone managed leases recorded in this profile",
+    "total_s": 0.0,
+    "limit_s": null,
+    "remaining_s": null,
+    "reset_at": null,
+    "last_refusal": null
   }
 }

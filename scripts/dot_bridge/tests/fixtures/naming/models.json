@@ -27,5 +27,43 @@
       "count": 1
     }
   },
-  "status": "complete"
+  "status": "complete",
+  "alias_patterns": {
+    "claude-sonnet*": {
+      "source": "builtin",
+      "dot_bridge_alias": true,
+      "alias_of": "sample",
+      "wire": "messages",
+      "model": "sample",
+      "effort": null,
+      "context_window": null
+    },
+    "claude-3-sonnet*": {
+      "source": "builtin",
+      "dot_bridge_alias": true,
+      "alias_of": "sample",
+      "wire": "messages",
+      "model": "sample",
+      "effort": null,
+      "context_window": null
+    },
+    "claude-3-5-sonnet*": {
+      "source": "builtin",
+      "dot_bridge_alias": true,
+      "alias_of": "sample",
+      "wire": "messages",
+      "model": "sample",
+      "effort": null,
+      "context_window": null
+    },
+    "claude-3-7-sonnet*": {
+      "source": "builtin",
+      "dot_bridge_alias": true,
+      "alias_of": "sample",
+      "wire": "messages",
+      "model": "sample",
+      "effort": null,
+      "context_window": null
+    }
+  }
 }

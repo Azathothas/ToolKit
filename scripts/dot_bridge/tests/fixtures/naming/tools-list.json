@@ -1953,7 +1953,7 @@
     },
     {
       "name": "env_info",
-      "description": "Shell and working directory (docker=true adds daemon and disk use).",
+      "description": "Shell, working directory and optional Docker storage.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1967,10 +1967,17 @@
               "dot-workspace",
               "pc"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder."
+            "description": "Opt into the Dot cloud workspace or inspect the linked PC. Docker needs a guest."
           },
           "docker": {
             "type": "boolean"
+          },
+          "docker_context": {
+            "type": "string",
+            "enum": [
+              "dot-bridge"
+            ],
+            "description": "Probe this daemon."
           }
         },
         "additionalProperties": false

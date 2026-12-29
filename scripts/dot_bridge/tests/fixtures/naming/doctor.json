@@ -36,6 +36,14 @@
     "config.toml": 8,
     "catalog.json": 0
   },
+  "managed_compute": {
+    "scope": "standalone managed leases recorded in this profile",
+    "total_s": 0.0,
+    "limit_s": null,
+    "remaining_s": null,
+    "reset_at": null,
+    "last_refusal": null
+  },
   "dot_quota": {
     "provider": "Dot",
     "activity": {
