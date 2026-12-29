@@ -1794,3 +1794,17 @@ def test_pending_result_moves_only_to_a_member_that_accepts_its_model(h, refused
         assert sum("result of task-1-1 step 0" in r["text"] for r in h.asb.added) == 1
     else:
         assert h.where() == ["a"] and len(h.service.taken) == 1
+
+
+def test_idle_conversation_moves_when_its_owner_loses_its_sign_in(h):
+    client = Client(h).say()
+    assert client.work() == "finished after 1"
+    member = h.members[0]
+    (member.profile.codex_home / "auth.json").unlink()
+    h.dispatcher._get_clients(member.profile).backend.auth.read.side_effect = AuthError("signed out")
+    client.say()
+    answer = client.post()
+    assert answer and client.take(answer), client.failures
+    assert client.work() == "finished after 1"
+    assert h.where() == ["a", "b"]
+    assert client.ran == ["task-1-1 step 0", "task-1-2 step 0"]

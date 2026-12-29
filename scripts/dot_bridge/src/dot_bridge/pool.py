@@ -977,6 +977,13 @@ class DotPool:
                             small[m.account] = size
                         if evidence.get("probe_due"):
                             due.append(m)
+                    if not ready and owner and owner not in skipped and can_move and _portable(req):
+                        # The bound member failed compatibility, including verification of its sign-in.
+                        # A complete idle conversation can still go to another eligible member.
+                        if any(m.account != owner for m in self.config.members):
+                            skipped.add(owner)
+                            failover = True
+                            continue
                     if self._test_limit and due:
                         spare = any(m not in due and self._signed_in(m) for m in ready)
                         for m in due:
