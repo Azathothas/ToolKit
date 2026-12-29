@@ -24,6 +24,8 @@ REST = 60
 # A request that waits for a place gives a sign of life this often. Without one it holds nobody up any more.
 BEAT = 3
 SILENT = 10
+# A slow disk and many waiting requests in two gateways: so long one of them waits for its turn at the file.
+LOCK_S = 30
 CODEX = ("codex", "all")  # The conversations on Codex credits, over all accounts of a pool.
 
 
@@ -76,7 +78,7 @@ class ShareLimit(BridgeError):
 class Shares:
     def __init__(self, home):
         self.home = home
-        self._guard = threading.Lock()
+        self._guard, self._writer = threading.Lock(), threading.Lock()
         self._lease = None  # The locked file that says to every other gateway: this process lives.
         self._over = {}  # Turns that ended while the file could not be written.
 
@@ -97,9 +99,12 @@ class Shares:
 
     @contextmanager
     def transaction(self):
+        # SQLite serves its waiters in no order. The threads of one gateway queue here, so only one of them competes.
+        if not self._writer.acquire(timeout=LOCK_S):
+            raise BridgeError("Cannot read or update gateway conversation shares.")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with closing(sqlite3.connect(self.path)) as db, db:
+            with closing(sqlite3.connect(self.path, timeout=LOCK_S)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS limits (kind TEXT, name TEXT, maximum INTEGER, until REAL, PRIMARY KEY(kind,name))"
@@ -118,6 +123,8 @@ class Shares:
                 yield db
         except (OSError, sqlite3.Error) as exc:
             raise BridgeError("Cannot read or update gateway conversation shares.") from exc
+        finally:
+            self._writer.release()
 
     def _holder(self):
         """The name of this process in the table. Its file stays locked until the process ends, in any way."""
