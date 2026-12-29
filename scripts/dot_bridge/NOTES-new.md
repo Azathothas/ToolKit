@@ -48,7 +48,7 @@ Write long options in full. Some prefixes now match two options. A signed-out 0.
 
 Preview with `dot_bridge update --dry-run`. Inspect `serve_gateways` in `dot_bridge doctor --local-only --json`, then run `dot_bridge update`. Setup, update and uninstall follow settings links to regular files you own and edit their own client entries. If a TOML section needs reformatting, the warning names its backup.
 
-Update every gateway before relying on `gateway share` limits. Older listeners ignore them. On Windows, use the 0.2.1 installer for non-ASCII paths. On `publication_deferred`, close the listed programs and retry. Before a forced uv reinstall, stop clients, gateways and lease timers. Then run `dot_bridge post-install` and check each timer.
+Update every gateway before relying on `gateway share` limits. Older listeners ignore them. Before you first restart a 0.2.0 gateway, let open tool calls finish. It cannot record a timeout already on its way. On Windows, use the 0.2.1 installer for non-ASCII paths. On `publication_deferred`, close the listed programs and retry. Before a forced uv reinstall, stop clients, gateways and lease timers. Then run `dot_bridge post-install` and check each timer.
 
 Roll back with `dot_bridge update --to dot-bridge-v0.2.0`. Restart gateways and check `dot_bridge version --json`. On `older_release`, add `--allow-older-release` to gateway startup only for deliberate rollback. Version 0.2.0 lacks job commands and the gateway version check.
 
