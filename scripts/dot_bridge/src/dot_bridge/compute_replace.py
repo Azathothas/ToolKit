@@ -331,7 +331,7 @@ WARNING = (
     "Expiry or retirement deletes the old disk with no rollback. Only verified /workspace content and recorded settings move. "
     "Back up everything else first, including home files, .config, .ssh, /etc, /opt, /var/lib databases, "
     "cron, systemd units, installed packages, Docker images, containers, volumes and mount settings. "
-    "Links, sockets, special permissions or unreadable files can block the copy. Sparse files may expand. "
+    "Sockets, devices, special permissions or unreadable files block the copy, by name. Sparse files may expand. "
     "Stop services, scheduled writes and tmux jobs, save editor buffers and prevent new logins through retirement. "
     "Unmanaged work and late writes can be lost. "
     "The new machine has a different SSH host key. Personal known_hosts files stay unchanged. "
