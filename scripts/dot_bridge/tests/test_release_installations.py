@@ -125,7 +125,27 @@ def test_install_and_return(tmp_path, old_source, installer):
     config.write_text(tomli_w.dumps({"mcp_servers": entries}))
 
     if installer == "install.sh":
-        run("sh", PACKAGE / "install.sh", "--yes", "--source", wheel, expected=10)
+        # Reinstall over a published selection, including one with the same version number as the wheel.
+        folder = tools / "dot-bridge/.bridge-versions" / (TAG + version)
+        folder.parent.mkdir(exist_ok=True)
+        run(
+            python,
+            "-IB",
+            "-c",
+            "import sys; from pathlib import Path; from dot_bridge import updater; "
+            "folder = Path(sys.argv[1]); updater.install_version(folder, sys.argv[2:]); "
+            "updater.point(folder.parent, folder.name)",
+            folder,
+            *install,
+            source,
+        )
+        with (folder / "lease").open("rb") as reader:
+            import fcntl
+
+            fcntl.flock(reader, fcntl.LOCK_SH)
+            run("sh", PACKAGE / "install.sh", "--yes", "--source", wheel, expected=10)
+            assert Path(json.loads(run(cli, "version", "--json"))["source"]) == wheel
+            assert (folder / "bin/dot_bridge").is_file()
     else:
         run(*install, "--force", wheel)
         run(cli, "post-install", "--yes", expected=10)

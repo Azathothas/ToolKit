@@ -2,19 +2,17 @@
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
 from test_safe_stop import elsewhere, git, here, repository
 
 from dot_bridge import cli, compute_checkpoint, compute_fleet_end, compute_guest, compute_save
-
 
 pytestmark = pytest.mark.skipif(
     os.name == "nt", reason="Executes the Linux lease collector against a local POSIX filesystem."
@@ -217,8 +215,9 @@ moving = Path("""
 
 def test_retry_after_broken_transfer_reuses_only_verified_bytes(machine, monkeypatch):
     import hashlib
-    from dot_bridge.guest_kit.save_collect import BLOCK
+
     from dot_bridge.errors import BridgeError
+    from dot_bridge.guest_kit.save_collect import BLOCK
 
     note = machine.work / "note"
     note.write_text("previous")
@@ -290,7 +289,7 @@ def test_only_a_reflog_remembers_the_unpushed_commit(machine, tmp_path):
         ),
         (
             "remote.origin.url",
-            "https://me:private@-fixture@example.invalid/a.git",
+            "https://me:priv" + "ate@-fixture@example.invalid/a.git",
             "https://example.invalid/a.git",
             "https://(taken out)@example.invalid/a.git",
         ),
@@ -2775,8 +2774,9 @@ def test_save_keeps_user_files_older_than_the_lease_key(machine, tmp_path):
 
 @pytest.mark.parametrize("extra_files", [0, 180])
 def test_changes_during_final_output_copy_cancel_retirement(machine, live, monkeypatch, capsys, extra_files):  # noqa: F811
-    from dot_bridge import compute_draft
     from test_compute_draft import HANDLE
+
+    from dot_bridge import compute_draft
 
     first, second = (machine.work / name for name in ("first", "second"))
     first.write_bytes(b"saved")

@@ -3000,6 +3000,16 @@ class WorkerPool:
         return self.root / "sources.json"
 
     def _load_source_cache(self, now: float, *, allow_stale: bool = False) -> tuple[list[WorkerSource], float] | None:
+        cached = self._read_source_cache()
+        if cached is None:
+            return None
+        sources, at, originators = cached
+        # A stamp in the future (clock stepped back) is not fresh.
+        if originators != self.source_originators or (not allow_stale and not 0 <= now - at < self.source_ttl_s):
+            return None
+        return sources, at
+
+    def _read_source_cache(self) -> tuple[list[WorkerSource], float, tuple[str, ...]] | None:
         try:
             data = json.loads(read_shared(self._source_cache_path()))
         except (OSError, ValueError):
@@ -3007,13 +3017,19 @@ class WorkerPool:
         if not isinstance(data, dict) or data.get("schema_version") != REGISTRY_SCHEMA_VERSION:
             return None
         at = _parse_iso(data.get("refreshed_at"))
-        if at is None or data.get("originators") != list(self.source_originators):
-            return None
-        # A stamp in the future (clock stepped back) is not fresh.
-        if not allow_stale and not 0 <= now - at < self.source_ttl_s:
+        originators = data.get("originators")
+        if (
+            at is None
+            or not isinstance(originators, list)
+            or not originators
+            or not all(isinstance(o, str) for o in originators)
+        ):
             return None
         out: list[WorkerSource] = []
-        for row in data.get("sources") or []:
+        rows = data.get("sources") or []
+        if not isinstance(rows, list):
+            return None
+        for row in rows:
             try:
                 out.append(
                     WorkerSource(
@@ -3024,9 +3040,9 @@ class WorkerPool:
                         prewarm_seed=row.get("prewarm_seed") is True,
                     )
                 )
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 return None
-        return out, at
+        return out, at, tuple(originators)
 
     def _save_source_cache(self, sources: list[WorkerSource], now: float, *, required: bool = False) -> None:
         payload = {

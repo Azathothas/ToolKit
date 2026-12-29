@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=26c833da3e9991f7feacb22d73569864b36fc0aec72724dbdddef06f1dc91f15 -->
+<!-- bridge-sha256: PinnedSha256=756b0749d29efd13b74a7548ea0e711fffd0d14e9dfa84484c428df03cba59ad -->
 
 # dot-bridge-compute
 
@@ -1019,7 +1019,9 @@ dot_bridge compute save dev
 
 After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. Restore leaves those hooks inactive.
 
-Save screens unreachable Git objects. It skips unnamed blobs and masks sensitive Git setting values unless you pass `--include-credentials`. Each store allows 20,000 objects and 16 MiB uncompressed. It takes commits, trees and tags before blobs. Each group goes smallest first. Check the receipt before retirement. Excess objects alone leave the save complete.
+Save screens unreachable Git objects. It skips unnamed blobs. It masks sensitive Git setting values. Pass `--include-credentials` to turn both off. 
+
+Each store allows 20,000 objects and 16 MiB uncompressed. It takes commits, trees and tags before blobs. Each group goes smallest first. Check the receipt before retirement. Excess objects alone leave the save complete.
 
 ### compute checkpoint
 
@@ -1053,7 +1055,9 @@ dot_bridge compute down dev --save
 
 The single-lease scan allows 30 seconds for searching. It allows 45 seconds for a reply. It checks unmarked disks and searches dependency folders for nested repositories. A confirmed empty replacement disk needs no scan.
 
-The scan counts ignored files in their checkout. It skips rebuildable folders. With `--skip-copy`, it counts declared outputs too. A clean scan can miss private `.git` files. It can miss unreachable objects too. Stop writers and use `--save` for one lease at a time. Without `--save`, `--yes` allows 15 seconds for one report. The report covers all named leases. It proceeds without confirmation.
+The scan counts ignored files in their checkout. It skips rebuildable folders. With `--skip-copy`, it counts declared outputs too. A clean scan can miss private `.git` files. It can miss unreachable objects too. 
+
+Stop writers and use `--save` for one lease at a time. Without `--save`, `--yes` allows 15 seconds for one report. The report covers all named leases. It proceeds without confirmation.
 
 ### compute share
 

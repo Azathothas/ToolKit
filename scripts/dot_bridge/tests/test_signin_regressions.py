@@ -43,8 +43,9 @@ def test_contract_stdout_is_a_report(tmp_path, monkeypatch, capsys):
 
 
 def test_copy_tries_each_configured_destination(tmp_path, monkeypatch, capsys):
-    from dot_bridge import compute_copy
     from contextlib import nullcontext
+
+    from dot_bridge import compute_copy
 
     monkeypatch.setattr(compute_copy, "routes", lambda manager: nullcontext((lambda end: [], [])))
 
@@ -157,14 +158,15 @@ def test_expired_doctor_scopes_recovery(tmp_path, monkeypatch, capsys):
 
 def test_windows_step_does_not_guess_the_shell(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
     from dot_bridge import post_install as post
 
     monkeypatch.setattr(post, "os", SimpleNamespace(name="nt"))
-    home = tmp_path / "one’s home"
+    home = tmp_path / "one\u2019s home"
     client = tmp_path / "a client"
     monkeypatch.delenv("MSYSTEM", raising=False)
     step = post.sign_in_step(home, client)
-    assert "one’’s home" in step.command and step.argv[-1] in step.command
+    assert "one\u2019\u2019s home" in step.command and step.argv[-1] in step.command
     without = [post.sign_in_step(home, binary) for binary in (client, None)]
     monkeypatch.setenv("MSYSTEM", "MINGW64")  # Handed down by any Git Bash above, whatever the person types into.
     assert [post.sign_in_step(home, binary) for binary in (client, None)] == without
@@ -173,7 +175,9 @@ def test_windows_step_does_not_guess_the_shell(tmp_path, monkeypatch):
 def test_shell_step_runs_for_home_with_blanks(tmp_path):
     import os
     import subprocess
+
     import pytest
+
     from dot_bridge.post_install import sign_in_step
 
     if os.name == "nt":

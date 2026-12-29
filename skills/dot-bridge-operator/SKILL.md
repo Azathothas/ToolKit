@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=60bb96af9f516e9468803197d8147c1f6a987bbd7c1b9c4c5855ee49a07a120a -->
+<!-- bridge-sha256: PinnedSha256=ec188fffa270afa36b6c35370289bffc12add3fa12359d23edb2f3b061149d72 -->
 
 # dot-bridge-operator
 
@@ -289,6 +289,7 @@ Requests without streaming and forced requests do not wait. A started turn that 
 
 After the wait, a Responses stream ends with `response.failed` and code `dot_worker_limit`.
 Check `reset_at` for a service reset and `retry_after` for the next check.
+
 Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
 For a standalone listener on loopback, check `limit_wait` in `/healthz`. The access log records the reason
 when the wait starts, when the reason changes and every ten minutes while it lasts.
@@ -503,8 +504,8 @@ A worker can be idle in the other gateway. A request for it waits three seconds.
 It then continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
 Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
 
-When this release finds that a newer version last served the profile, it refuses to start with `older_release`.
-Version 0.2.0 does not check which release served the profile last.
+A newer version may have served the profile last. This release then refuses to start with `older_release`.
+Version 0.2.0 does not check this.
 To go back on purpose, add `--allow-older-release` once to `serve` or `dot_bridge gateway start`.
 
 ### Reading the usage report
@@ -534,6 +535,7 @@ Run `dot_bridge usage --source bridge --view health` for errors, trends, throttl
 Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
 The default access log rotates at 32 MiB and keeps one previous file. Reports read both files.
 For a different retention policy, set `serve --log-file` to a different path and manage its rotation.
+
 After a listener exits mid-stream, the next listener records `stream_lost` for unfinished requests.
 Check the prior turn result before submitting again.
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
@@ -1528,7 +1530,7 @@ dot_bridge models defaults --model gpt-6.2-sol --effort low --dry-run
 
 Run `dot_bridge models defaults` to show Codex client overrides. Model changes require a catalog match. Inspect the account observation and its age before saving.
 
-If the profile needs a login, run the printed sign-in line. On Windows it works in PowerShell, cmd and Git Bash.
+A profile can need a login. Then run the printed sign-in line. On Windows it works in PowerShell, cmd and Git Bash.
 
 Set either field with `--model` or `--effort`. Use `--reset model`, `--reset effort`, or `--reset` for both. Preview changes with `--dry-run`.
 

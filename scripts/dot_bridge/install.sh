@@ -146,6 +146,23 @@ elif [ "$remove" = yes ] || [ "$dry" = yes ]; then
 fi
 "$uv" tool install --python 3.13 "$@" "$source"
 verify_tool
+# uv can replace the base package in place, leaving an earlier update pin selected.
+if [ -d "$tools/dot-bridge/.bridge-versions" ]; then
+    "$tools/dot-bridge/bin/python" -IB -c '
+import sys
+from pathlib import Path
+from dot_bridge.release_layout import VERSIONS
+from dot_bridge.updater import point, writer
+root = Path(sys.prefix)
+versions = root / VERSIONS
+with writer(root):
+    if versions.is_symlink():
+        sys.exit("The package was installed, but its release directory is a link. Inspect the installation.")
+    if (versions / "previous").exists():
+        sys.exit("The package was installed, but an interrupted update is pending. Run dot_bridge update to recover it.")
+    point(versions, None)
+'
+fi
 echo "Tool directory: $bin"
 set --
 if [ "$yes" = yes ]; then set -- --yes; fi

@@ -2348,7 +2348,7 @@ dot_bridge update --dry-run
 | `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 
-Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Setup, update and uninstall edit their own entries. A settings link must point to a regular file owned by you. If a TOML section needs reformatting, check the warning for the backup path.
+Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Setup, update and uninstall edit their own entries. A settings link must point to a regular file. That file must be owned by you. A TOML section can need reformatting. Then check the warning for the backup path.
 
 The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 
@@ -3270,7 +3270,9 @@ dot_bridge compute save dev
 
 After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. Restore leaves those hooks inactive.
 
-Save screens unreachable Git objects. It skips unnamed blobs and masks sensitive Git setting values unless you pass `--include-credentials`. Each store allows 20,000 objects and 16 MiB uncompressed. It takes commits, trees and tags before blobs. Each group goes smallest first. Check the receipt before retirement. Excess objects alone leave the save complete.
+Save screens unreachable Git objects. It skips unnamed blobs. It masks sensitive Git setting values. Pass `--include-credentials` to turn both off. 
+
+Each store allows 20,000 objects and 16 MiB uncompressed. It takes commits, trees and tags before blobs. Each group goes smallest first. Check the receipt before retirement. Excess objects alone leave the save complete.
 
 ### compute checkpoint
 
@@ -3304,7 +3306,9 @@ dot_bridge compute down dev --save
 
 The single-lease scan allows 30 seconds for searching. It allows 45 seconds for a reply. It checks unmarked disks and searches dependency folders for nested repositories. A confirmed empty replacement disk needs no scan.
 
-The scan counts ignored files in their checkout. It skips rebuildable folders. With `--skip-copy`, it counts declared outputs too. A clean scan can miss private `.git` files. It can miss unreachable objects too. Stop writers and use `--save` for one lease at a time. Without `--save`, `--yes` allows 15 seconds for one report. The report covers all named leases. It proceeds without confirmation.
+The scan counts ignored files in their checkout. It skips rebuildable folders. With `--skip-copy`, it counts declared outputs too. A clean scan can miss private `.git` files. It can miss unreachable objects too. 
+
+Stop writers and use `--save` for one lease at a time. Without `--save`, `--yes` allows 15 seconds for one report. The report covers all named leases. It proceeds without confirmation.
 
 ### compute share
 
@@ -3453,7 +3457,7 @@ dot_bridge models defaults --model gpt-6.2-sol --effort low --dry-run
 
 Run `dot_bridge models defaults` to show Codex client overrides. Model changes require a catalog match. Inspect the account observation and its age before saving.
 
-If the profile needs a login, run the printed sign-in line. On Windows it works in PowerShell, cmd and Git Bash.
+A profile can need a login. Then run the printed sign-in line. On Windows it works in PowerShell, cmd and Git Bash.
 
 Set either field with `--model` or `--effort`. Use `--reset model`, `--reset effort`, or `--reset` for both. Preview changes with `--dry-run`.
 
@@ -4460,7 +4464,9 @@ Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mc
 
 A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason.
 
-Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice. It then goes to the next home. A lost admission reply pins retries to the same home and login. On `request_key_conflict` after a login change, restore the original sign-in. On `submission_unresolved` for an older key, inspect the original submission in that profile.
+Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice. It then goes to the next home. 
+
+A lost admission reply pins retries. They stay with the same home and login. On `request_key_conflict` after a login change, restore the original sign-in. An older key can get `submission_unresolved`. Then inspect the original submission in that profile.
 
 Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. With `--tool-set compute` or `--tool-set full`, `compute_up` and `env_start` also accept `profile` (default `auto`). Auto uses local configuration and refusal records. The receipt names the profile.
 
@@ -4579,7 +4585,7 @@ Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `
 
 Open places across those models with `dot_bridge gateway share set --codex --max 3`. Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new admissions. Running turns keep their places through tool calls. A place also stays one minute after completion.
 
-At a full cap, machine worker streams can queue in arrival order up to `--limit-wait`. Other requests receive HTTP 429 `gateway_share_limit`. Retry after `Retry-After` (at most 60 seconds). Local refusals before dispatch report `x-dot-bridge-billing: none`.
+At a full cap, machine worker streams can queue. They wait in arrival order up to `--limit-wait`. Other requests receive HTTP 429 `gateway_share_limit`. Retry after `Retry-After` (at most 60 seconds). Local refusals before dispatch report `x-dot-bridge-billing: none`.
 
 ### exec
 
@@ -7124,8 +7130,8 @@ A worker can be idle in the other gateway. A request for it waits three seconds.
 It then continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
 Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
 
-When this release finds that a newer version last served the profile, it refuses to start with `older_release`.
-Version 0.2.0 does not check which release served the profile last.
+A newer version may have served the profile last. This release then refuses to start with `older_release`.
+Version 0.2.0 does not check this.
 To go back on purpose, add `--allow-older-release` once to `serve` or `dot_bridge gateway start`.
 
 ## Compute only with native subagents
@@ -7579,10 +7585,12 @@ after the first letter or digit for archive suffixes.
 
 The lease login user's home contains `.local/state/dot-bridge/jobs/`. Its `.lock` serializes starts.
 For repeatable starts, generate 32 random lowercase hexadecimal digits before submitting work. Pass the same
-`--request-id ID` and lease on each CLI attempt, or the same `request_id` and lease to MCP. A fresh invocation
+`--request-id ID` and lease on each CLI try, or the same `request_id` and lease to MCP.
+
+A fresh invocation
 without an ID chooses a new one. The machine reserves each ID in `.requests/` before launching work. A replay
 returns `request_used`; inspect `compute job list LEASE --json` for that ID. A receipt survives output pruning
-and can also identify an attempt interrupted before launch.
+and can also identify a try interrupted before launch.
 
 On `start_unconfirmed`, inspect the job list on the original lease and profile before starting more work.
 Over HTTP MCP, use the suggested `compute_job` list call in the same session. Ask the gateway operator for steps that need local access.
@@ -7634,6 +7642,7 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    Each machine runs two measurements. The fastest candidates run setup and checks until 20 qualify or candidates run out.
    Use `--cpu 9V74` to select processor names containing that text. Use `--tools git,node` to check those programs.
+
    Only current measurements count toward the ranking. A temporary error gets one more try.
    Names such as `work-1` and `work-2` can have gaps.
 2. **Stopped with Ctrl-C, or some are missing?** You get the list as it is and two commands.
@@ -7869,7 +7878,8 @@ stay on its disk until the lease ends. To set up each new machine the same way, 
 dot_bridge compute up dev --setup ./setup-tools.sh
 ```
 
-When the lease is ready, the bridge runs the script as the job `setup` using its `#!` interpreter or `sh`, shows its output and waits for its exit code (on failure, the command exits with 1 and keeps the lease).
+When the lease is ready, the bridge runs the script as the job `setup`. It uses the `#!` interpreter of the script, or `sh`.
+It shows the output and waits for the exit code. On failure, the command exits with 1 and keeps the lease.
 Repeat `dot_bridge compute up --resume LEASE --setup FILE` or `dot_bridge compute up --continue LIST` to recover the same run, or start a fresh one after a confirmed failure.
 If the result is unknown, inspect the lease before changing the script contents for an intentional new run.
 
@@ -8213,19 +8223,26 @@ such as `logs` and `info`.
 Hooks, more local settings and your own files in a working repository's `.git` directory, for example an edited
 `info/exclude`, a changed sample hook or the message of a commit that a hook refused, are kept to be read below
 `patches/REPOSITORY/.saved`. The restore never puts them into force. A setting that can hold a password or run a program, such as
-an alias, a filter or a credential helper, is there with its name and `(not saved)` in place of its value. A login in an address is
+an alias, a filter or a credential helper, is there with its name and `(not saved)` in place of its value.
+
+A login in an address is
 `(taken out)`. The receipt counts these values, and they do not make the save partial. A working directory inside `.git` goes to `external/`, with `dot.git` in its path. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
 
 Git objects that no reference, reflog or index reaches, for example a dropped stash, come back in the restored repository: `git cat-file -p NAME` and `git fsck --lost-found` find them. A save takes up to 20,000 of
 them and 16 MiB for each repository, the small ones first. The receipt gives the number and size of the rest. They do not make the
-save partial, because Git itself deletes them after some time. A file that you staged once and dropped has no name, so nobody can tell whether it is a credential.
+save partial, because Git itself deletes them after some time.
+
+A file that you staged once and dropped has no name, so nobody can tell whether it is a credential.
 The receipt gives the number and size of such files, and only `--include-credentials` saves them.
 
 A remote is one that lies outside this machine. A directory, `file://`, `localhost`, an address or a name of the machine, an SSH
-alias that leads to it and a host name without a dot are none. This holds for `compute down` without `--save` too. After
+alias that leads to it and a host name without a dot are none.
+
+This holds for `compute down` without `--save` too. After
 `git remote set-url` from a directory to a server, a branch counts as outside once Git has noted a push or fetch.
 A commit that is on no branch of a remote is searched for credentials, files over the limit and LFS files. What a remote has
 already is saved as it is there. If the history does not fit into the limits of a save, it begins at the commits that the remote has.
+
 The receipt says so, your own commits are complete, and `git fetch --unshallow` brings the rest back. New and changed files are
 saved before any history. LFS payloads are never saved: those of commits that no remote has make the save partial.
 

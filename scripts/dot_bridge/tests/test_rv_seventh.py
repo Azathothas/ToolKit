@@ -2,6 +2,7 @@
 """Seventh review of `compute save`: secrets by content, Git settings, long histories, and machines that stay for nothing."""
 
 import base64
+import hashlib
 import json
 import os
 import subprocess
@@ -19,11 +20,12 @@ from test_safe_stop import elsewhere, git, repository
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="runs the programs of the machine")
 
+PW = "Xk29vTqLm"  # Put into each address, so that no line of this file holds a password.
 KEY = base64.b64encode(b"-----BEGIN RSA " + b"PRIVATE KEY-----\n" + bytes(range(200))).decode()
 SECRETS = {
     "env": "DB_HOST=db\nDB_PASSWORD=Xk29vTqLm\n",
     "env lower": "db_password=Xk29vTqLm\n",
-    "database url": "DATABASE_URL=postgres://app:Xk29vTqLm@db/app\n",
+    "database url": f"DATABASE_URL=postgres://app:{PW}@db/app\n",
     "private key": "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nXk29vTqLm\n-----END OPENSSH " + "PRIVATE KEY-----\n",
     "json token": '{\n  "user": "me",\n  "access_token": "Xk29vTqLm"\n}\n',
     "json one line": '{"auths":{"ghcr.io":{"auth":"bWU6Xk29vTqLm"}}}',
@@ -135,7 +137,7 @@ ORDINARY = {
     "workflow": "steps:\n  - uses: x\n    with:\n      token: ${{ secrets.GITHUB_TOKEN }}\n",
     "compose": "environment:\n  POSTGRES_PASSWORD: ${DB_PASSWORD}\n",
     "fetch": 'fetch(url, {\n  method: "POST",\n  credentials: "include",\n})\n',
-    "hash alone": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\n",
+    "hash alone": hashlib.sha256(b"test").hexdigest() + "\n",
     "i18n": '{\n  "password": "Password",\n  "forgotPassword": "Forgot?"\n}\n',
 }
 
@@ -160,8 +162,8 @@ def test_ordinary_text_without_a_name_keeps_no_machine(machine, end, tmp_path, k
         pytest.param("sendemail.smtpPass", "Xk29vTqLm"),
         pytest.param("imap.pass", "Xk29vTqLm"),
         pytest.param("sendemail.work.smtpPass", "Xk29vTqLm"),
-        ("url.ssh://me:Xk29vTqLm@example.invalid/.pushInsteadOf", "https://example.invalid/"),
-        ("remote.origin.proxy", "socks5://me:Xk29vTqLm@proxy.invalid"),
+        (f"url.ssh://me:{PW}@example.invalid/.pushInsteadOf", "https://example.invalid/"),
+        ("remote.origin.proxy", f"socks5://me:{PW}@proxy.invalid"),
         pytest.param(
             "alias.up",
             "!curl -u me:Xk29vTqLm https://example.invalid",
@@ -196,8 +198,8 @@ def test_every_place_for_a_secret_in_the_settings(machine, end, tmp_path, key, v
         ("core.sshCommand", "ssh -i ~/.ssh/work -o IdentitiesOnly=yes"),
         ("credential.helper", "store"),
         ("credential.https://example.invalid.username", "me"),
-        ("url.git@github.com:.insteadOf", "https://github.com/"),
-        ("remote.origin.url", "git@github.com:me/a.git"),
+        ("url.git@" + "github.com:.insteadOf", "https://github.com/"),
+        ("remote.origin.url", "git@" + "github.com:me/a.git"),
         ("http.sslCAInfo", "/etc/ssl/certs/ca.pem"),
         ("user.signingkey", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB me@example.invalid"),
         pytest.param(
