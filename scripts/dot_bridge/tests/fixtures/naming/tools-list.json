@@ -1392,7 +1392,7 @@
     },
     {
       "name": "dot_analytics",
-      "description": "Summarize zero-PII local token, cache, context, latency, and quota analytics.",
+      "description": "Summarize usage, quota and latency. Group by client for hourly counts.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1414,7 +1414,8 @@
               "host",
               "account",
               "pool",
-              "surface"
+              "surface",
+              "client"
             ]
           },
           "include_history": {

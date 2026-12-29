@@ -260,10 +260,10 @@ def test_single_home_compute_and_full_discovery_bytes(tmp_path):
     from dot_bridge.mcp_stdio import McpDispatcher, _wire_json
     from dot_bridge.profiles import ProfileContext
 
-    # Measured over the wire. One home keeps its list byte for byte. The job tool got request_id since, and env_info docker_context.
+    # Measured over the wire. One home keeps its list byte for byte. The job tool got request_id since, env_info docker_context and dot_analytics the client group.
     for tool_set, digest in (
         ("compute", "59df53737e1ca883cb0955362b8b850f2be23dfa4d32dba9cb6d06a6c3dc48a3"),  # PinnedSha256
-        ("full", "9eaae1e5276a9f57d775258f9eb76ddf382c3b7486587e1e865453eb6274cabd"),  # PinnedSha256
+        ("full", "f7e91d91e46f1d4c2fccb2a85d8a3ca494aca6ef32312c4436290274cfa34284"),  # PinnedSha256
     ):
         server = McpDispatcher(ProfileContext("docs", tmp_path, "docs"), tool_set=tool_set)
         try:
