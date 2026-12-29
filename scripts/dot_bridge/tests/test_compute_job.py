@@ -445,11 +445,10 @@ def test_a_machine_that_stays_away_ends_the_wait_and_says_how_to_go_on(lease):
     with pytest.raises(BridgeError, match="compute job wait dev build") as error:
         lease.job("wait", "dev", "build")
     assert error.value.code == "connection_lost"
-    from dot_bridge.compute_admission import prefix
-    from dot_bridge.owned_compute import _display_command
-
-    argv = [*prefix(lease.manager), "job", "wait", "dev", "build"]
-    assert _display_command(argv)["action"] in str(error.value)
+    line = str(error.value).partition("Look again with: ")[2]
+    assert line == compute_job._compute_command(lease.manager, "job", "wait", "dev", "build")
+    # On Windows one line serves PowerShell, cmd and Git Bash: no call operator and no path of the program.
+    assert os.name != "nt" or line.startswith("dot_bridge --codex-home")
 
 
 def test_a_time_limit_ends_the_wait_and_not_the_job(lease, capsys):
@@ -1450,7 +1449,7 @@ def printed(argv):
     return windows_line(["dot_bridge", *argv[1:]]) if os.name == "nt" else _display_command(argv)["action"]
 
 
-@pytest.mark.parametrize("home", ["C:/Users/A Person/x", "C:/it's here"])
+@pytest.mark.parametrize("home", ["C:/A Person/x", "C:/it's here"])
 def test_job_followup_on_windows_is_one_line_for_every_shell(lease, monkeypatch, home):
     monkeypatch.setattr(compute_job, "os", SimpleNamespace(name="nt"))
     launcher = "C:/Program Files/dot_bridge.exe"
