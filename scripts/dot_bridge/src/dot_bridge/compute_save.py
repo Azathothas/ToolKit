@@ -593,6 +593,7 @@ VERIFY = "The check of the saved files on this PC"
 CHECK_AGAIN = "The second check of the machine"
 RECHECK_STEP = "The last look at the files on the machine"
 PUBLISH = "Writing the save on this PC"
+SYNC_MANIFEST = "The last sync of the save to the disk"
 
 
 class Progress:
@@ -607,7 +608,7 @@ class Progress:
     def saved(self):
         """(a sentence, bytes that are here already, bytes in all)."""
         if self.published:
-            return f"The save in {self.dest} is complete", None, None
+            return f"The new manifest is in {self.dest}, but the disk did not confirm it", None, None
         before = self.dest and (self.dest / "manifest.json").exists()
         earlier = f". The earlier save in {self.dest} is as it was" if before else ""
         if self.manifest is None:
@@ -863,6 +864,7 @@ def save(
                 sync_directory(dest.parent)
                 atomic(dest / "manifest.json", data)
                 progress.published = True
+                progress.at(SYNC_MANIFEST)
                 sync_directory(dest)
                 if keep_check:
                     retirement["saved_source"] = {"token": token, "sha256": digest}

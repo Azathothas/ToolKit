@@ -675,3 +675,19 @@ def test_save_retry_keeps_the_options_of_the_first_call(pc, monkeypatch, when, a
     assert receipt["next_argv"][-3:] == [str(pc.dest), flag, "--include-credentials"]
     code, receipt = pc.command(action, "--include-credentials")
     assert receipt["next_argv"][-2:] == [str(pc.dest), "--include-credentials"]
+
+
+def test_manifest_sync_timeout_does_not_claim_a_complete_save(pc, monkeypatch):
+    sync = compute_save.sync_directory
+
+    def delayed(path):
+        if path == pc.dest and (path / "manifest.json").is_file():
+            raise TimeoutError()
+        sync(path)
+
+    monkeypatch.setattr(compute_save, "sync_directory", delayed)
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *args, **kwargs: pytest.fail("retired"))
+    code, report = pc.command("down", "--include-credentials")
+    assert (pc.dest / "manifest.json").is_file()
+    assert code == 1 and "sync" in report["step"].lower()
+    assert "manifest" in report["detail"].lower() and "is complete" not in report["detail"]
