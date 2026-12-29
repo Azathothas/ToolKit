@@ -2197,7 +2197,7 @@
     },
     {
       "name": "compute_job",
-      "description": "Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.",
+      "description": "Lease jobs: start, list, log, wait, stop. Follow next for the same run.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2225,11 +2225,16 @@
           },
           "cwd": {
             "type": "string",
-            "description": "For start. Default /workspace."
+            "description": "For start."
           },
           "name": {
             "type": "string",
-            "description": "Job. start picks one."
+            "description": "Job."
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "For start retries."
           },
           "id": {
             "type": "string",
@@ -2238,7 +2243,7 @@
           "since": {
             "type": "integer",
             "minimum": 0,
-            "description": "For log: next_since of the last page. Default: the end."
+            "description": "Log: next_since."
           },
           "timeout_s": {
             "type": "integer",
