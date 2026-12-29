@@ -846,3 +846,9 @@ def test_reviewed_command_guidance(command, terms):
 )
 def test_reviewed_recovery_guidance(guide, term):
     assert term in guide
+
+
+def test_local_permissions_guide_names_linux_modes_and_the_read_only_check():
+    guide = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    paragraph = next(line for line in guide.splitlines() if line.startswith("- **Local permissions.**"))
+    assert all(term in paragraph for term in ("Linux", "0700", "0600", "dot_bridge doctor"))
