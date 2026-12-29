@@ -103,7 +103,9 @@ def claude_path(target, directory, scope="user"):
     return Path.home() / ".claude.json"
 
 
-def _config(path, raw=None):
+def _config(path, raw=None, *, exact_numbers=False):
+    from decimal import Decimal
+
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
@@ -115,6 +117,8 @@ def _config(path, raw=None):
             json.loads,
             (read_shared_bytes(SettingsFile(path).target) if raw is None else raw).decode("utf-8-sig"),
             object_pairs_hook=unique,
+            parse_float=Decimal if exact_numbers else float,
+            parse_int=Decimal if exact_numbers else int,
         )
         if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers", {}), dict):
             raise ValueError
@@ -454,7 +458,9 @@ def install_claude(
             # if it made exactly the requested change.
             existed = path.is_file()  # A client that did nothing leaves none.
             raw = read_shared_bytes(path) if existed else b"{}"
-            if not same(_config(path, raw), doc):
+            # External writers may spell the same number as 1 or 1.0. Compare
+            # exact numeric values before restoring the original tokens.
+            if not same(_config(path, raw, exact_numbers=True), _config(path, rendered.encode(), exact_numbers=True)):
                 raise ValidationError("Claude entry verification failed. Review the configuration before retrying.")
 
         if uninstall:

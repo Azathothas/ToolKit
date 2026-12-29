@@ -151,3 +151,29 @@ def test_subtable_only(tmp_path):
     start = result.index(b"[mcp_servers.dot_bridge]")
     end = result.index(b"[mcp_servers.dot_bridge.env]")
     assert result[:start] + result[end:] == original
+
+
+def test_cli_install_preserves_integral_json_float(tmp_path, monkeypatch):
+    import json
+
+    path = tmp_path / ".claude.json"
+    original = b'{\n "limit" : 1.00e+0\n}'
+    path.write_bytes(original)
+    monkeypatch.setattr(hosts, "find_claude_cli", lambda *_: {"path": "stub"})
+
+    def write_settings(command, **kwargs):
+        doc = {"limit": 1, "mcpServers": {"dot_bridge": json.loads(command[-1])}}
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    monkeypatch.setattr(hosts.subprocess, "run", write_settings)
+    result = hosts.install_claude(
+        ProfileContext("work", tmp_path, "test"),
+        "claude-code",
+        tmp_path,
+        "user",
+        None,
+        False,
+        False,
+        command=str(tmp_path / "dot_bridge.exe"),
+    )
+    assert result["changed"] and original[:-2] in path.read_bytes()
