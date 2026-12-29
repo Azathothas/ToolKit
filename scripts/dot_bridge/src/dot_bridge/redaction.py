@@ -55,6 +55,15 @@ def _recovery(code: str) -> str:
     return ERROR_CODES.get(code) or failure_for(code).recovery
 
 
+# The profile folder in a recommended command, as each shell writes it.
+_PROFILE_OPTION = re.compile(r""" --codex-home (?:'[^']*'|"[^"]*"|[^\s'"])+""")
+
+
+def without_profile(text: str) -> str:
+    """A recommended command without the folder of the profile, for a caller who came through a gateway."""
+    return _PROFILE_OPTION.sub("", text)
+
+
 def tool_error(name: str, exc: BridgeError, *, http: bool = False) -> dict[str, Any]:
     """Project upstream failures onto local recovery text and typed fields, never a response excerpt.
 
@@ -80,7 +89,7 @@ def tool_error(name: str, exc: BridgeError, *, http: bool = False) -> dict[str, 
         message = _recovery(code)
     else:
         # Local validation and lifecycle failures carry specific corrective instructions.
-        message = str(exc)
+        message = without_profile(str(exc)) if http else str(exc)
     payload: dict[str, Any] = {"error": message, "code": code, "error_code": code}
     if code == "cyber_policy":
         return dict(payload, error=str(exc), retryable=False, retry_safe=False, outcome="refused")

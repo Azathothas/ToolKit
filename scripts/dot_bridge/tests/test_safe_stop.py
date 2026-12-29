@@ -19,6 +19,7 @@ from test_lease_locks import live  # noqa: F401
 
 from dot_bridge import cli, compute_calls, compute_guest, compute_unsaved, runtime_env
 from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge.compute_job import _compute_command
 from dot_bridge.compute_unsaved import LOOK, guard
 from dot_bridge.errors import AsbRpcError, AuthError, BridgeError
 
@@ -91,7 +92,8 @@ def test_a_stop_without_a_terminal_refuses_with_the_list(box, capsys):
     assert "/workspace/app (branch main): 3 uncommitted files (a, b, c), 2 commits that no remote has, 1 stash" in err
     assert "/workspace/data: 12 files, 3.4 GB, outside the outputs (outputs)" in err and "at most 45 s" in err
     assert box.m.record(HANDLE)["state"] == "running" and report["next_argv"][-2:] == ["save", "dev"]
-    assert "dot_bridge compute save dev" in err and "dot_bridge compute save dev" in report["detail"]
+    line = _compute_command(box.m, "save", "dev")  # With the profile: another shell can have another one.
+    assert "--codex-home" in line and f"Save them with {line}\n" in err and f"Save with {line}," in report["detail"]
 
 
 def test_the_names_on_a_machine_give_the_terminal_no_orders(box, capsys):
@@ -758,18 +760,20 @@ JOBS = {**EMPTY, "unfinished_jobs": ["train"]}
 
 
 def test_a_running_job_names_one_command_and_yes_ends_it(box, capsys):
-    from dot_bridge.mcp_compute import next_call
+    from dot_bridge.mcp_compute import compact, next_call
 
     box.reply = {"exit_code": 0, "stdout": json.dumps(JOBS)}
     assert box.main() == 1 and not box.stopped
     report = json.loads(capsys.readouterr().out)
     assert report["reason"] == "unsaved_work" and report["error_class"] == "local_precondition"
     assert report["detail"] == (
-        "Nothing was stopped, because this still runs on dev: job train. Wait for it with dot_bridge compute job wait "
-        "dev train, or stop it anyway with --yes."
+        "Nothing was stopped, because this still runs on dev: job train. Wait for it with "
+        f"{_compute_command(box.m, 'job', 'wait', 'dev', 'train')}, or stop it anyway with --yes."
     )
     step = {"tool": "compute_job", "arguments": {"action": "wait", "lease": "dev", "name": "train"}}
     assert next_call(report["next_argv"]) == step
+    remote = json.dumps(compact(report, 1, http=True))  # Another person: the folder of the profile is not his.
+    assert "compute job wait dev train" in remote and "codex-home" not in remote and str(box.m.home) not in remote
     box.reply = {"exit_code": 0, "stdout": json.dumps({**JOBS, "unfinished_jobs": ["a", "b"]})}
     assert guard(box.m, "dev")[0]["next_argv"][-3:] == ["job", "list", "dev"]
     assert box.main("--yes") == 0 and box.stopped
@@ -784,3 +788,17 @@ def test_a_person_gets_one_question_for_jobs_and_files(box, found, answer):
     refused = guard(box.m, "dev", ask=lambda text: asked.append(text) or answer, say=box.said.append, seen=seen)
     assert len(asked) == 1 and "job train" in "\n".join(box.said) and "running job train" in lost_text(seen)
     assert refused is None if answer else refused[0]["reason"] == "not_confirmed"
+
+
+@pytest.mark.parametrize(
+    "home", ["/plain", "'/with a blank/x'", '"C:\\with a blank"', "'it'\"'\"'s here'", "'it''s here'"]
+)
+def test_a_remote_caller_reads_no_profile_folder(home):
+    from dot_bridge.redaction import tool_error
+
+    fault = BridgeError(
+        f"No machine x. Run dot_bridge --codex-home {home} machine add x on the PC.", code="machine_unknown"
+    )
+    assert home in tool_error("worker_spawn", fault)["error"]
+    remote = tool_error("worker_spawn", fault, http=True)["error"]
+    assert remote == "No machine x. Run dot_bridge machine add x on the PC."

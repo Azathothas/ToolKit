@@ -25,6 +25,7 @@ import shlex
 
 from . import compute_calls, compute_job, compute_lifecycle
 from .errors import GATEWAY_SIGN_IN_TEXT, BridgeError, ValidationError
+from .redaction import without_profile
 
 INSTRUCTIONS = (
     "For compute only: leases you drive yourself, with no Dot worker and no model turn, so no model tokens. "
@@ -439,6 +440,8 @@ def compact(report, code, *, verbose=False, http=False, operation=False):
     operator_step = http and step and "command" in step
     if http:
         out = _http_project(report)
+        if isinstance(out.get("detail"), str):
+            out["detail"] = without_profile(out["detail"])
         if operator_step:
             step = None
             reason = out.get("reason") or "compute"
@@ -782,6 +785,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
         def progress(message):
             steps[0] += 1
+            message = message if ctx.http_client is None else without_profile(message)
             ctx.emit_progress(steps[0], None, compute_calls.scrub(message))
 
         report, code = compute_calls.down(m, lease, progress, yes=bool(args.get("yes")))

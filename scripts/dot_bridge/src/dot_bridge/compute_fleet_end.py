@@ -377,6 +377,7 @@ def named_leases(manager, names, say):
 def down_several(manager, args, *, ask, say):
     """`compute down A B C`: one look at all, one table, one question, and then the ends side by side."""
     from .compute_admission import prefix
+    from .compute_job import _compute_command
     from .compute_lifecycle import down
     from .compute_share import tell_before_end
 
@@ -403,7 +404,7 @@ def down_several(manager, args, *, ask, say):
         report = {"schema": "compute-down/1", "state": "refused", "machines": rows}
         report.update(
             reason="not_confirmed" if ask else "unsaved_work",
-            detail=f"{why} Save with dot_bridge compute save NAME, or stop them all the same with --yes.",
+            detail=f"{why} Save with {_compute_command(manager, 'save', doubtful[0])}, or stop them all the same with --yes.",
             next_argv=[*prefix(manager), "save", doubtful[0]],
         )
         return report, 1
