@@ -190,6 +190,7 @@ WORKER_TOOL_DEADLINE_S = 7200.0
 WORKER_TURN_TIMEOUT_S = DEFAULT_TURN_TIMEOUT_S
 # Bounds for both operator settings: a minute to a week.
 DEFAULT_MAX_CONCURRENT = 32
+HEALTH_SLOT_WAIT_S = 0.25
 CANCEL_SLOT_WAIT_S = 5
 SHARE_WAIT_S = 10
 # A held request says in the access log why it waits: at the start, at a new reason, and again after this time.
@@ -2506,7 +2507,7 @@ def create_http_server(
             slot = state.health_slot if challenge else state.concurrency_sem
             if self._local_wire and self._route != _Route.COUNT:
                 slot = generation_slots
-            if not slot.acquire(blocking=False):
+            if not slot.acquire(timeout=HEALTH_SLOT_WAIT_S if challenge else 0):
                 # HTTP already supplies a thread per connection. Reserve one bounded
                 # control slot so active requests can still be cancelled at capacity. Its holder can be a
                 # refused request that has its answer already. A cancellation is not sent again: wait for the slot.

@@ -414,9 +414,16 @@ def _install_remote(
         raise SystemExit("Missing or invalid tunnel certificate. Repeat the transfer.") from None
     conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=30, context=tls)
     try:
-        nonce = secrets.token_hex(32)
-        conn.request("GET", "/healthz", headers={"X-Bridge-Challenge": nonce})
-        response = conn.getresponse()
+        for attempt in range(2):
+            nonce = secrets.token_hex(32)
+            conn.request("GET", "/healthz", headers={"X-Bridge-Challenge": nonce})
+            response = conn.getresponse()
+            if response.status not in (429, 503):
+                break
+            conn.close()
+            if attempt:
+                raise SystemExit("Gateway busy. Repeat setup shortly.")
+            time.sleep(0.15)
         health = json.loads(response.read())
         proof = hmac.digest(hashlib.sha256(token).digest(), ("health::" + nonce).encode(), "sha256").hex()
         if (

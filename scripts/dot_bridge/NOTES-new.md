@@ -60,6 +60,7 @@
 - Such a conversation can move to another account after a finished turn, if that saves more than sending its history again.
 - `dot_bridge gateway status` shows the latest of these placements with its reason as `last_placement`.
 - A gateway started with `serve --pool-profiles` can restart gracefully while its open requests finish.
+- Simultaneous gateway identity checks briefly wait for their turn, and a single busy reply can be retried.
 - Messages requests accept family names such as `claude-sonnet` or `claude-haiku` without setup, and the answer names the model that worked.
 - Set `{"builtin": false}` in `model-aliases.json` to turn these family names off.
 - When the gateway profile has no model list, Messages resolves built-in family names from the pool members' live offers.

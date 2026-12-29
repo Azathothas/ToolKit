@@ -549,6 +549,16 @@ def test_remote_retry(tmp_path, monkeypatch, rows):
 
     try:
         with monkeypatch.context() as patch:
+            # An older gateway can immediately refuse a second challenge.
+            slot = h.server.state.health_slot
+            acquire = slot.acquire
+            attempts = []
+
+            def once_busy(*args, **kwargs):
+                attempts.append(True)
+                return len(attempts) > 1 and acquire(*args, **kwargs)
+
+            patch.setattr(slot, "acquire", once_busy)
             patch.setattr(h.server.state.catalog, "rows", lambda *a, **kw: (rows, "live"))
             with pytest.raises(SystemExit, match="catalog"):
                 setup()
@@ -679,3 +689,48 @@ def test_acceptance_fork(tmp_path, monkeypatch, strategy):
     checks = {c.check: c for c in report.checks}
     assert checks["live_agent_cycle"].ok is (strategy == "fork")
     assert checks["worker_close"].ok
+
+
+def test_contending_challenge_waits_for_its_slot(server, monkeypatch):
+    slot = server.server.state.health_slot
+    acquire = slot.acquire
+    acquire()
+    entered = threading.Event()
+
+    def contend(*args, **kwargs):
+        entered.set()
+        return acquire(*args, **kwargs)
+
+    monkeypatch.setattr(slot, "acquire", contend)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(httpx.get, server.base + "/healthz", headers={"X-Bridge-Challenge": "a" * 64})
+        try:
+            assert entered.wait(3)
+            time.sleep(0.025)
+        finally:
+            slot.release()
+        response = future.result(3)
+    assert response.status_code == 200 and response.json()["proof"]
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_verified_socket_retries_one_busy_challenge(server, monkeypatch, status):
+    from dot_bridge import gateway_client
+
+    real = gateway_client.http.client.HTTPConnection
+    busy = Mock()
+    busy.getresponse.return_value.status = status
+    attempts = []
+
+    def connection(*args, **kwargs):
+        attempts.append(True)
+        return busy if len(attempts) == 1 else real(*args, **kwargs)
+
+    monkeypatch.setattr(gateway_client.http.client, "HTTPConnection", connection)
+    conn = gateway_client.verified_connection(dict(port=server.server.server_port, instance="a" * 32), TOKEN, 3)
+    try:
+        assert len(attempts) == 2 and conn.auto_open is False
+        busy.close.assert_called_once()
+        assert "Authorization" not in busy.request.call_args.kwargs["headers"]
+    finally:
+        conn.close()
