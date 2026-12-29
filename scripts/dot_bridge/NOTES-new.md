@@ -2,7 +2,9 @@
 
 ## Machines
 
-- `dot_bridge compute replace NAME` compares four candidates, recovers verified workspace files and keeps the old lease if retirement is unsafe.
+- `dot_bridge compute replace NAME` compares four candidates, copies the workspace with checks and gives your name to the best one.
+- The machine before the replacement stays as `NAME-old` until its lease ends, and `--end-old` ends it at once.
+- `dot_bridge events --until machine.replaced_has_changes` tells when work on `NAME-old` was found shortly before its end.
 - `dot_bridge compute replace --unfit` snapshots the affected leases, and repeating an interrupted command resumes that batch.
 - `--trial PROGRAM`, `--input NAME` and `--expect FILE` let you test representative work before recovering the remaining folders.
 - Unfit notices and events now offer the replacement command, and MCP exposes the same operation through `compute_replace`.
@@ -16,7 +18,7 @@
 - A lease with a slow processor or a flaky network is marked unfit in `dot_bridge compute top`, and `dot_bridge events --until machine.unfit` waits for such a notice.
 - The lease timer sends up to 60 small HTTPS requests every four minutes from each lease, and `dot_bridge compute status LEASE --json` counts them.
 - The timer needs three leases or more to name a flaky machine soon, and a fault of ten minutes can stay unseen.
-- An unfit notice names the cause and the `dot_bridge compute check` command, and `machine.fit` tells when the machine is good again.
+- An unfit notice names the cause, and `machine.fit` tells when the machine is good again.
 - `dot_bridge compute quiet LEASE --until TIME` now waits until the background requests of that lease have ended.
 - `dot_bridge compute up work --count 3` fills the count when every candidate fails on the same address, and it names that address.
 - Addresses from `--probe-url` and `--download-url` stay out of reports, events and logs, but the private lease records keep them.

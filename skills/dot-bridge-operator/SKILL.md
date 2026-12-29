@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=3c1dfe48d7990a8d7ece92e7b972282631e7ddecf09baf86f17d2eab66bf1b40 -->
+<!-- bridge-sha256: PinnedSha256=d9af8e1cf327eddee885d8f8efd37e761733980be9e99ffaea641311d03c94e2 -->
 
 # dot-bridge-operator
 
@@ -2930,6 +2930,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/autostart.{off\|lock}` | `Workers and cloud` | `compute_autostart` | `The user turned the start of the lease timer off; one registration at a time` |
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
+| `D/env/compute-replace.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `One explicit replacement batch, its immutable lease handles, current step and verified copy receipts.` |
 | `D/env/compute-timer.{lock\|work}` | `Workers and cloud` | `compute_maintenance` | `The one lease timer of a profile; which process it is and which records it reads` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.look` | `Workers and cloud` | `compute_maintenance` | `A connection that broke: the timer looks now` |
@@ -2940,7 +2941,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/env/managed-usage/{digest}.json` | `Sessions and reporting` | `managed_usage` | `Completed standalone managed lease intervals, keyed by a digest.` |
-| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 keep unfit notices readable alongside older versions. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
+| `D/env/{handle}.replacement-grant.lock` | `Workers and cloud` | `compute_replace_old` | `Serialize recovery grant decisions between the timer and handover.` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness and retained lease notices. machine.replaced_has_changes.stamp deduplicates recovery alerts. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
 | `D/fleet/{name}/state.json` | `Fleet` | `fleet` | `Private session, activity and watchdog state` |
@@ -3213,6 +3215,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `command_too_long` | `cloud_env compute_admission` | `Send long data as a file, for example with dot_bridge env push.` |
 | `completion_mismatch` | `agent_spec` | `The completion does not match this worker and turn. Check worker_wait.` |
 | `compute_slot_held` | `compute_configurations` | `Use another configuration or wait for the current holder to finish.` |
+| `confirmation_required` | `compute` | `Review replacement exclusions before authorizing the handover with --yes.` |
 | `conflict` | `errors` | `The request conflicts with the current state. Check the resource's status.` |
 | `connection_gone` | `exec_proxy` | `Check the session and recover pending results before reconnecting.` |
 | `context_window_too_large` | `agent_spec` | `The context_window exceeds the model limit. Call bridge_capabilities with refresh=true for model bounds.` |
@@ -3302,6 +3305,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `job_runs` | `compute` | `Stop the job that runs, or start the new one under another name.` |
 | `lease_busy` | `compute` | `Check the reported holder or timer and retry when idle.` |
 | `lease_closing` | `compute` | `Check the lease with dot_bridge compute status HANDLE.` |
+| `lease_inspection_active` | `compute` | `Wait for the open retirement inspection to finish.` |
 | `lease_writer_active` | `compute` | `Retry retirement after the local operation finishes.` |
 | `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
 | `local_io` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
@@ -3365,6 +3369,15 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `refresh_unavailable` | `auth runtime_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `registry_busy` | `agent_spec` | `Another process holds the worker registry. Retry shortly.` |
 | `registry_unavailable` | `agent_spec` | `The bridge could not save worker state. Restore storage access. End this session and use worker_adopt from a new session.` |
+| `replacement_access_in_use` | `compute` | `Inspect the existing access with compute status LEASE.` |
+| `replacement_busy` | `compute` | `Wait for the current replacement to finish.` |
+| `replacement_conflict` | `compute` | `Inspect the conflicting workspace entries on both disks.` |
+| `replacement_copy_incomplete` | `compute` | `Repeat the replacement to resume its verified copy.` |
+| `replacement_disk_changed` | `compute` | `Inspect both recorded lease handles.` |
+| `replacement_group_pending` | `compute` | `Wait for the group timers, then repeat compute replace.` |
+| `replacement_name_propagating` | `compute` | `Wait for the tailnet name, then repeat compute replace.` |
+| `replacement_pending` | `compute` | `Resume the replacement named in the receipt.` |
+| `replacement_unverified` | `compute` | `Inspect the reported source and candidate before resuming.` |
 | `request_key_conflict` | `agent_spec` | `This key identifies another request. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Use a new request_key for new work with worker_spawn or worker_send.` |
 | `request_key_retired` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Call worker_spawn with a fresh request_key.` |
 | `request_timeout` | `agent_spec http_server` | `Check pending work and retry only after the indicated delay.` |
@@ -3390,8 +3403,10 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `server_busy` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
+| `setup_failed` | `compute` | `Inspect the candidate with compute job log LEASE setup.` |
 | `setup_history_changed` | `compute` | `Inspect the lease jobs before explicitly running setup again.` |
 | `setup_history_unknown` | `compute` | `Inspect the lease jobs before explicitly running setup again.` |
+| `setup_unverified` | `compute` | `Inspect the original setup receipt before resuming.` |
 | `ssh_command_active` | `compute` | `Repeat retirement with --yes if the reported SSH command may end.` |
 | `start_unconfirmed` | `compute` | `Inspect the recorded jobs with compute job list LEASE.` |
 | `still_runs` | `compute` | `Inspect the job with compute job list LEASE after an unconfirmed stop.` |
@@ -3409,6 +3424,8 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `tool_not_advertised` | `agent_spec` | `The worker called a tool it was not given; the call was refused.` |
 | `tool_refusal_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `tool_timeout` | `asb` | `Check pending work and retry only after the indicated delay.` |
+| `trial_failed` | `compute` | `Inspect the candidate trial and its required outputs.` |
+| `trial_unverified` | `compute` | `Inspect the recorded trial with compute job list LEASE.` |
 | `turn_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_finished` | `asb provider_bridge` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_stalled` | `asb` | `Three checks could not confirm the turn. Check the original result before retrying the same request.` |

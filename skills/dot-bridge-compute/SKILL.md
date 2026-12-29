@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=a0d762f60b5e8494f01bc7ab334630b3fe0470e283db7be48402fa8d1ceac2ff -->
+<!-- bridge-sha256: PinnedSha256=b6a71adf4f649fcf9bbdeecda9ce3d80f1ef39f0f2def7c624630930360b536b -->
 
 # dot-bridge-compute
 
@@ -385,7 +385,7 @@ Since 0.2.0 this holds for every `env_*` tool too; sessionless HTTP requests get
 A session reaches only the leases it created, and replies list only its own leases and audit rows.
 A session that owns a compute lease is not evicted for capacity. When it ends, the lease keeps running
 under its own lifetime; the compute CLI on the gateway host still reaches it.
-HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_checkpoint`, `compute_down`, `compute_exec`, `compute_extend`, `compute_job`, `compute_pull`, `compute_push`, `compute_reap`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
+HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_checkpoint`, `compute_down`, `compute_exec`, `compute_extend`, `compute_job`, `compute_pull`, `compute_push`, `compute_reap`, `compute_replace`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
 The other tools of the set only read.
 
 
@@ -701,6 +701,25 @@ A setup can be interrupted. Then repeat the command with `--resume LEASE --setup
 
 The outcome can be unknown. Then inspect the lease. Do this before you change the script for a new run.
 
+### compute replace
+
+`Try four same-kind candidates and replace the lease after a verified copy.`
+
+```sh
+dot_bridge compute replace dev --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--dry-run` | `optional` | `Preview name transfers, group notifications and access blockers.` |
+| `--yes` | `optional` | `Authorize paid candidates and the reviewed handover.` |
+| `--end-old` | `optional` | `End the old lease after final checks. A file saved in the last seconds can be lost.` |
+| `[NAME]` | `choose one in group 1` | `The name or the handle of a compute lease.` |
+| `--unfit` | `choose one in group 1` | `Replace the leases currently measured as unfit.` |
+| `--trial PROGRAM` | `optional` | `Run this workspace-relative executable on the candidate and require exit zero.` |
+| `--input NAME` | `optional, repeatable` | `Copy this top-level workspace entry and the trial program first. Repeat for additional inputs.` |
+| `--expect FILE` | `optional, repeatable` | `Require this workspace-relative trial output. Repeat for multiple files.` |
+
 ### compute guest
 
 `Start, stop or inspect the guest of a lease.`
@@ -760,6 +779,7 @@ dot_bridge compute proxy LEASE.dbr
 | --- | --- | --- |
 | `--ssh-target {guest,container}` | `optional, default guest` | `The SSH server to reach: the guest (default), or the container that runs it.` |
 | `--route {auto,portal,platform,rendezvous}` | `optional, default auto` | `auto takes the portal, and the platform's own tunnel if the portal is slow or fails.` |
+| `--replacement-copy REPLACEMENT_COPY REPLACEMENT_COPY` | `optional` | `Internal destination handle and batch ID for a reserved replacement copy.` |
 | `--share WHO` | `optional` | `Carry the login of a receiver of compute share.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. LEASE.dbr and NAME.dbr work too.` |
 
@@ -1842,6 +1862,16 @@ Check availability for `lease, local, profile, remote, route, timeout_ms`.
 Required inputs are `none`.
 
 Check availability for `dry_run, lease, profile, verbose`.
+
+### compute_replace
+
+`Preview replacement of one lease or the unfit leases. Set yes after review. The original stays until expiry unless end_old is true.`
+
+`compute_replace({"lease": "LEASE"})`
+
+Required inputs are `none`.
+
+Check availability for `dry_run, end_old, expect, inputs, lease, profile, trial, unfit, yes`.
 
 ### compute_status
 

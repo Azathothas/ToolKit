@@ -756,7 +756,7 @@ dot_bridge events --until machine.back=NAME
 
 | Wait for | Event kinds for `--until` |
 | --- | --- |
-| Machine | `machine.lost`, `machine.back`, `machine.restarted`, `machine.replaced`, `machine.new_disk`, `machine.disk_unknown`, `machine.unfit`, `machine.fit` |
+| Machine | `machine.lost`, `machine.back`, `machine.restarted`, `machine.replaced`, `machine.new_disk`, `machine.disk_unknown`, `machine.unfit`, `machine.fit`, `machine.replaced_has_changes` |
 | Service, one event for many machines | `service.outage`, `service.outage_ended` |
 | Quiet measurement window | `lease.quiet`, `lease.quiet_ended` |
 | Lease | `lease.renewed`, `lease.renewal_failed`, `lease.ended`, `lease.ending`, `lease.closing` |
@@ -770,7 +770,7 @@ dot_bridge events --until machine.back=NAME
 
 Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first.
 
-Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each profile retains the current 512 KiB journal and its previous generation for each stream. Unfit and fit notices have their own sequence in the `fitness` stream. The cursor resumes both streams.
+Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each profile retains the current 512 KiB journal and its previous generation for each stream. Notices about unfit and replaced machines have their own sequence in the `fitness` stream. The cursor resumes both streams.
 
 An expired cursor returns `validation_error` and exits 1. With `--json`, stderr carries `code` and `error`. Run `dot_bridge events` to read the history still available. For automation, pipe `--json` output to your program.
 
@@ -957,7 +957,7 @@ On the tested Astra catalog, `tool_mode=code_mode_only` sends the client dispatc
 ## MCP agents
 
 <!-- bridge-docs:begin toolsets -->
-`dot_bridge mcp` defaults to `workers` and serves 8 tools. The `full` set serves 69: the 8 worker tools (`worker_*` and `bridge_capabilities`), 11 `env_*` tools, 39 `dot_*` tools and 11 `compute_*` tools. Rooted stdio adds `dot_supervise` (70 in all). The HTTP `legacy` set serves 38. The `compute` set serves only the 22 `env_*` and `compute_*` tools, for compute with no Dot worker, with its own server instructions. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake, after `dot_bridge install-mcp` made the entry.
+`dot_bridge mcp` defaults to `workers` and serves 8 tools. The `full` set serves 70: the 8 worker tools (`worker_*` and `bridge_capabilities`), 11 `env_*` tools, 39 `dot_*` tools and 12 `compute_*` tools. Rooted stdio adds `dot_supervise` (71 in all). The HTTP `legacy` set serves 38. The `compute` set serves only the 23 `env_*` and `compute_*` tools, for compute with no Dot worker, with its own server instructions. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake, after `dot_bridge install-mcp` made the entry.
 <!-- bridge-docs:end toolsets -->
 
 Rooted stdio also offers `dot_supervise` in the full set. The `dot_*` tools hide personal fields by default. Where offered, `include_personal=true` opts in for one call. Worker answers and file contents can still contain personal text.
@@ -1151,7 +1151,7 @@ Use the [mutation tests](tests/test_docs.py) to check failures.
 | Supervision (rooted stdio only) | `dot_supervise` |
 | Local executor | `dot_exec_agents`, `dot_exec_activity`, `dot_exec_command_output`, `dot_exec_kill` |
 | Environments | `env_start`, `env_status`, `env_exec`, `env_read`, `env_write`, `env_stop`, `env_ls`, `env_push`, `env_pull`, `env_info`, `env_history` |
-| Compute | `compute_up`, `compute_list`, `compute_status`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_extend`, `compute_down`, `compute_checkpoint`, `compute_reap` |
+| Compute | `compute_up`, `compute_list`, `compute_status`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_extend`, `compute_replace`, `compute_down`, `compute_checkpoint`, `compute_reap` |
 
 The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag.
 
@@ -1161,7 +1161,7 @@ On HTTP these tools require `--enable-destructive-tools`:
 
 - `dot_elicitation_respond`, `dot_computer_action`, `dot_cloud_computer_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, `dot_delegate_cancel` and `dot_exec_kill`
 - `env_start`, `env_exec`, `env_write`, `env_stop`, `env_push` and `env_pull`
-- `compute_up`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_extend`, `compute_down`, `compute_checkpoint` and `compute_reap`
+- `compute_up`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_extend`, `compute_replace`, `compute_down`, `compute_checkpoint` and `compute_reap`
 <!-- bridge-docs:end toolgroups -->
 
 A `dot_supervise` tool appears on stdio only when `DOT_BRIDGE_WORKSPACE_ROOT` names an existing absolute folder. `dot_start_thread` is onboarding-only on some accounts and may be refused.
@@ -2974,6 +2974,25 @@ A setup can be interrupted. Then repeat the command with `--resume LEASE --setup
 
 The outcome can be unknown. Then inspect the lease. Do this before you change the script for a new run.
 
+### compute replace
+
+`Try four same-kind candidates and replace the lease after a verified copy.`
+
+```sh
+dot_bridge compute replace dev --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--dry-run` | `optional` | `Preview name transfers, group notifications and access blockers.` |
+| `--yes` | `optional` | `Authorize paid candidates and the reviewed handover.` |
+| `--end-old` | `optional` | `End the old lease after final checks. A file saved in the last seconds can be lost.` |
+| `[NAME]` | `choose one in group 1` | `The name or the handle of a compute lease.` |
+| `--unfit` | `choose one in group 1` | `Replace the leases currently measured as unfit.` |
+| `--trial PROGRAM` | `optional` | `Run this workspace-relative executable on the candidate and require exit zero.` |
+| `--input NAME` | `optional, repeatable` | `Copy this top-level workspace entry and the trial program first. Repeat for additional inputs.` |
+| `--expect FILE` | `optional, repeatable` | `Require this workspace-relative trial output. Repeat for multiple files.` |
+
 ### compute guest
 
 `Start, stop or inspect the guest of a lease.`
@@ -3033,6 +3052,7 @@ dot_bridge compute proxy LEASE.dbr
 | --- | --- | --- |
 | `--ssh-target {guest,container}` | `optional, default guest` | `The SSH server to reach: the guest (default), or the container that runs it.` |
 | `--route {auto,portal,platform,rendezvous}` | `optional, default auto` | `auto takes the portal, and the platform's own tunnel if the portal is slow or fails.` |
+| `--replacement-copy REPLACEMENT_COPY REPLACEMENT_COPY` | `optional` | `Internal destination handle and batch ID for a reserved replacement copy.` |
 | `--share WHO` | `optional` | `Carry the login of a receiver of compute share.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. LEASE.dbr and NAME.dbr work too.` |
 
@@ -5054,6 +5074,26 @@ Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (an
 
 ```json
 {"annotations":{},"description":"Finish pending cleanup of one lease (stdio, no lease: of all).","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"type":"boolean"},"lease":{"description":"Handle or name.","type":"string"},"profile":{"description":"Required for profile-wide reap.","enum":["a","b","c","d"],"type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_reap"}
+```
+
+### compute_replace
+
+`Preview replacement of one lease or the unfit leases. Set yes after review. The original stays until expiry unless end_old is true.`
+
+`compute_replace({"lease": "LEASE"})`
+
+Required inputs are `none`.
+
+Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Preview replacement of one lease or the unfit leases. Set yes after review. The original stays until expiry unless end_old is true.","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"description":"Preview access handover without leasing candidates.","type":"boolean"},"end_old":{"type":"boolean"},"expect":{"items":{"type":"string"},"type":"array"},"inputs":{"items":{"type":"string"},"type":"array"},"lease":{"description":"Handle or name.","type":"string"},"trial":{"type":"string"},"unfit":{"type":"boolean"},"yes":{"type":"boolean"}},"type":"object"},"name":"compute_replace"}
+```
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{},"description":"Preview replacement of one lease or the unfit leases. Set yes after review. The original stays until expiry unless end_old is true.","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"description":"Preview access handover without leasing candidates.","type":"boolean"},"end_old":{"type":"boolean"},"expect":{"items":{"type":"string"},"type":"array"},"inputs":{"items":{"type":"string"},"type":"array"},"lease":{"description":"Handle or name.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"trial":{"type":"string"},"unfit":{"type":"boolean"},"yes":{"type":"boolean"}},"type":"object"},"name":"compute_replace"}
 ```
 
 ### compute_status
@@ -7950,6 +7990,25 @@ $names = ($reply | ConvertFrom-Json).given_out
    The lease registry records a transition intent before publishing its new state. The next visit delivers any
    committed transition left by an interrupted writer. The fitness journal deduplicates delivery on restart.
 
+   **Replace a lease**
+
+   Preview names, peer updates and expected gaps with `dot_bridge compute replace NAME --dry-run`.
+   Choose NAME or `--unfit`, back up other files, close shares and stop writers. An idle SSH session can stay open.
+   Then `--yes` authorizes four paid candidates per source.
+
+   A clean candidate must improve every diagnosed fault, including 20 percent less CPU time or 25 percent more download throughput when applicable.
+   The winner runs the verified setup and receives workspace files through resumable copies.
+   Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
+
+   The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
+   Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
+   The timer extends once below 90 minutes at handover and once for changes or an incomplete check with 30 minutes left.
+   Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
+
+   With `--end-old`, retirement follows final checks and a file saved in the last seconds can be lost.
+   Repeat the original command after interruption, use the reported job wait command, or select the replacement's handle for a fresh batch.
+   Add `--json` for handles and timings. With MCP call `compute_replace` and review the preview before setting `yes=true`.
+
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.
    Check the affected lease with `dot_bridge compute status LEASE` before measuring again.
@@ -9303,6 +9362,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/autostart.{off\|lock}` | `Workers and cloud` | `compute_autostart` | `The user turned the start of the lease timer off; one registration at a time` |
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
+| `D/env/compute-replace.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `One explicit replacement batch, its immutable lease handles, current step and verified copy receipts.` |
 | `D/env/compute-timer.{lock\|work}` | `Workers and cloud` | `compute_maintenance` | `The one lease timer of a profile; which process it is and which records it reads` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.look` | `Workers and cloud` | `compute_maintenance` | `A connection that broke: the timer looks now` |
@@ -9313,7 +9373,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/env/managed-usage/{digest}.json` | `Sessions and reporting` | `managed_usage` | `Completed standalone managed lease intervals, keyed by a digest.` |
-| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 keep unfit notices readable alongside older versions. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
+| `D/env/{handle}.replacement-grant.lock` | `Workers and cloud` | `compute_replace_old` | `Serialize recovery grant decisions between the timer and handover.` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness and retained lease notices. machine.replaced_has_changes.stamp deduplicates recovery alerts. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
 | `D/fleet/{name}/state.json` | `Fleet` | `fleet` | `Private session, activity and watchdog state` |
@@ -9586,6 +9647,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `command_too_long` | `cloud_env compute_admission` | `Send long data as a file, for example with dot_bridge env push.` |
 | `completion_mismatch` | `agent_spec` | `The completion does not match this worker and turn. Check worker_wait.` |
 | `compute_slot_held` | `compute_configurations` | `Use another configuration or wait for the current holder to finish.` |
+| `confirmation_required` | `compute` | `Review replacement exclusions before authorizing the handover with --yes.` |
 | `conflict` | `errors` | `The request conflicts with the current state. Check the resource's status.` |
 | `connection_gone` | `exec_proxy` | `Check the session and recover pending results before reconnecting.` |
 | `context_window_too_large` | `agent_spec` | `The context_window exceeds the model limit. Call bridge_capabilities with refresh=true for model bounds.` |
@@ -9675,6 +9737,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `job_runs` | `compute` | `Stop the job that runs, or start the new one under another name.` |
 | `lease_busy` | `compute` | `Check the reported holder or timer and retry when idle.` |
 | `lease_closing` | `compute` | `Check the lease with dot_bridge compute status HANDLE.` |
+| `lease_inspection_active` | `compute` | `Wait for the open retirement inspection to finish.` |
 | `lease_writer_active` | `compute` | `Retry retirement after the local operation finishes.` |
 | `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
 | `local_io` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
@@ -9738,6 +9801,15 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `refresh_unavailable` | `auth runtime_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `registry_busy` | `agent_spec` | `Another process holds the worker registry. Retry shortly.` |
 | `registry_unavailable` | `agent_spec` | `The bridge could not save worker state. Restore storage access. End this session and use worker_adopt from a new session.` |
+| `replacement_access_in_use` | `compute` | `Inspect the existing access with compute status LEASE.` |
+| `replacement_busy` | `compute` | `Wait for the current replacement to finish.` |
+| `replacement_conflict` | `compute` | `Inspect the conflicting workspace entries on both disks.` |
+| `replacement_copy_incomplete` | `compute` | `Repeat the replacement to resume its verified copy.` |
+| `replacement_disk_changed` | `compute` | `Inspect both recorded lease handles.` |
+| `replacement_group_pending` | `compute` | `Wait for the group timers, then repeat compute replace.` |
+| `replacement_name_propagating` | `compute` | `Wait for the tailnet name, then repeat compute replace.` |
+| `replacement_pending` | `compute` | `Resume the replacement named in the receipt.` |
+| `replacement_unverified` | `compute` | `Inspect the reported source and candidate before resuming.` |
 | `request_key_conflict` | `agent_spec` | `This key identifies another request. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Use a new request_key for new work with worker_spawn or worker_send.` |
 | `request_key_retired` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Call worker_spawn with a fresh request_key.` |
 | `request_timeout` | `agent_spec http_server` | `Check pending work and retry only after the indicated delay.` |
@@ -9763,8 +9835,10 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `server_busy` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
+| `setup_failed` | `compute` | `Inspect the candidate with compute job log LEASE setup.` |
 | `setup_history_changed` | `compute` | `Inspect the lease jobs before explicitly running setup again.` |
 | `setup_history_unknown` | `compute` | `Inspect the lease jobs before explicitly running setup again.` |
+| `setup_unverified` | `compute` | `Inspect the original setup receipt before resuming.` |
 | `ssh_command_active` | `compute` | `Repeat retirement with --yes if the reported SSH command may end.` |
 | `start_unconfirmed` | `compute` | `Inspect the recorded jobs with compute job list LEASE.` |
 | `still_runs` | `compute` | `Inspect the job with compute job list LEASE after an unconfirmed stop.` |
@@ -9782,6 +9856,8 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `tool_not_advertised` | `agent_spec` | `The worker called a tool it was not given; the call was refused.` |
 | `tool_refusal_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `tool_timeout` | `asb` | `Check pending work and retry only after the indicated delay.` |
+| `trial_failed` | `compute` | `Inspect the candidate trial and its required outputs.` |
+| `trial_unverified` | `compute` | `Inspect the recorded trial with compute job list LEASE.` |
 | `turn_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_finished` | `asb provider_bridge` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_stalled` | `asb` | `Three checks could not confirm the turn. Check the original result before retrying the same request.` |

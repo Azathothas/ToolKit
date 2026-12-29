@@ -14,7 +14,7 @@
 | `publish` | Refresh SSH aliases and reconcile one extension if the original grant had less than 90 minutes left. |
 | `park` | Rename the verified source tailnet device to the journal's temporary name. Check ownership again at claim. |
 | `claim` | Rename the verified candidate device to the released name, then check its device ID in the tailnet inventory and peer map. On failure report the holder or restore a free label to the source. |
-| `doors` | Publish the candidate’s own group keys and pair. Wait for peer receipts, including other profiles, or for a recent service date to establish pair expiry. The old machine’s end also closes its door. |
+| `doors` | Publish the candidate's own group keys and pair. Wait for peer receipts, including other profiles, or for a recent service date to establish pair expiry. The old machine's end also closes its door. |
 | `withdraw` | Remove the old door by immutable handle and confirm the candidate still serves the group. |
 | `retain` | Finish publication with the previous disk reachable by its old-machine alias. Skip retirement. |
 | `retire` | Only with `--end-old`. Recheck both disks through guarded shutdown, including on a later reap. Match the source release receipt before releasing the destination fence. |

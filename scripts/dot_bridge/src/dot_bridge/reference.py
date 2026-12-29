@@ -2967,16 +2967,20 @@ $names = ($reply | ConvertFrom-Json).given_out
    **Replace a lease**
 
    Preview names, peer updates and expected gaps with `dot_bridge compute replace NAME --dry-run`.
-   Choose NAME or `--unfit`, back up other files, close shares and stop writers before `--yes` authorizes four paid candidates per source.
+   Choose NAME or `--unfit`, back up other files, close shares and stop writers. An idle SSH session can stay open.
+   Then `--yes` authorizes four paid candidates per source.
+
    A clean candidate must improve every diagnosed fault, including 20 percent less CPU time or 25 percent more download throughput when applicable.
    The winner runs the verified setup and receives workspace files through resumable copies.
    Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
+
    The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
    Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
    The timer extends once below 90 minutes at handover and once for changes or an incomplete check with 30 minutes left.
    Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
+
    With `--end-old`, retirement follows final checks and a file saved in the last seconds can be lost.
-   Repeat the original command after interruption, use the reported job wait command, or select the replacement’s handle for a fresh batch.
+   Repeat the original command after interruption, use the reported job wait command, or select the replacement's handle for a fresh batch.
    Add `--json` for handles and timings. With MCP call `compute_replace` and review the preview before setting `yes=true`.
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
