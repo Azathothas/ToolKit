@@ -177,7 +177,7 @@ def test_clock_refusal_after_ownership_proof_preserves_admission(running, monkey
 def test_extend_explains_clock_check_scope(running, monkeypatch, capsys, sample):
     if sample == "stale":
         with monkeypatch.context() as patch:
-            patch.setattr(runtime_env.time, "monotonic", lambda: -runtime_env.CLOCK_SKEW_TTL_SECONDS - 1)
+            patch.setattr(runtime_env, "_sample_clock", lambda: -runtime_env.CLOCK_SKEW_TTL_SECONDS - 1)
             runtime_env.note_clock_offset(120, "fixture")
     running.m.asb.unary.return_value = spec(running.row, 3000)
     out, code = lifecycle.compute_extend(running.m, HANDLE, "30m")

@@ -756,9 +756,16 @@ def note_server_date(value: str | None, *, local_now: float | None = None) -> fl
     return note_clock_offset(server.timestamp() - (time.time() if local_now is None else local_now), "date_header")
 
 
+def _sample_clock() -> float:
+    # Linux monotonic time pauses during suspend while the lease keeps running.
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
+
+
 def note_clock_offset(offset: float, source: str) -> float:
     with _SKEW_LOCK:
-        _SKEW.update(offset=float(offset), source=source, at=time.monotonic(), service_at=time.time() + offset)
+        _SKEW.update(offset=float(offset), source=source, at=_sample_clock(), service_at=time.time() + offset)
     return float(offset)
 
 
@@ -777,13 +784,13 @@ def clock_skew_report() -> dict[str, Any]:
             "measured": True,
             "clock_skew_s": round(_SKEW["offset"], 1),
             "source": _SKEW["source"],
-            "age_s": round(time.monotonic() - _SKEW["at"], 1),
+            "age_s": round(_sample_clock() - _SKEW["at"], 1),
             "applied": bool(server_clock_offset_unlocked()),
         }
 
 
 def server_clock_offset_unlocked() -> float:
-    age = time.monotonic() - _SKEW["at"]
+    age = _sample_clock() - _SKEW["at"]
     if age > CLOCK_SKEW_TTL_SECONDS:
         return 0.0
     # Advance the last service sample by elapsed time, including across partial PC clock corrections.
