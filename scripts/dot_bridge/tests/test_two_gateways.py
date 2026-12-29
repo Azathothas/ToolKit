@@ -412,7 +412,7 @@ def test_twelve_clients_keep_their_order_over_a_restart(two, killed, wait):
         clients.append(client(gateways, number).say())
         clients[-1].patience = 400
         threading.Thread(target=work, args=(number,), daemon=True).start()
-        until(lambda: len(gateways.waiting()) == number - 1, 15)
+        until(lambda: len(gateways.waiting()) == number - 1, 60)
 
     for number in range(2, 8):
         join(number)

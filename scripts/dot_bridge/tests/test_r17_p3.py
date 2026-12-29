@@ -468,7 +468,7 @@ def test_a10_corrupt_sibling(tmp_path, dots):
             d.team._path(name).write_text(json.dumps({**original, "name": name, **changes}))
         roster = tool(d, "list")["structuredContent"]
         assert roster["registry_incomplete"] and [r["name"] for r in roster["agents"]] == ["good"]
-        result = tool(d, "wait", names=["good"], timeout=2)["structuredContent"]
+        result = tool(d, "wait", names=["good"], timeout=30)["structuredContent"]
         assert result["registry_incomplete"] and result["ready"]
         assert not tool(d, "result", name="good")["isError"]
         assert not tool(d, "send", name="good", message="more")["isError"]

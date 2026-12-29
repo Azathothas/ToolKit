@@ -171,6 +171,24 @@ def test_blocked_tool_resolution(tmp_path):
     assert not entry["recovery_requested"] and entry["suggested_action"] == result["suggested_action"]
 
 
+def without_keepalive(path, data):
+    """The events of a stream. How many signs of life each reader gets depends on the speed of the computer."""
+    found = []
+    for block in data.decode().split("\n\n"):
+        payload = "".join(line[6:] for line in block.splitlines() if line.startswith("data: "))
+        if not payload.startswith("{"):
+            found += [payload] if payload else []
+            continue
+        event = json.loads(payload)
+        event.pop("sequence_number", None)  # A sign of life takes a number too.
+        if event.get("type") in ("ping", "response.in_progress"):
+            continue
+        if path == CHAT and event.get("choices") == [] and "usage" not in event:
+            continue
+        found.append(event)
+    return found
+
+
 @pytest.mark.parametrize("path", WIRES)
 def test_capacity_join(h, path):
     h.config["max_concurrent"] = 1
@@ -188,7 +206,8 @@ def test_capacity_join(h, path):
             assert second.status_code == 200 and second.headers["x-dot-bridge-replayed"] == "true"
             [turn] = h.asb.added
             h.asb.feed(turn["thread"]).put(done(turn["thread"], turn["turn"]))
-            assert second.read() == first.read()
+            joined = without_keepalive(path, second.read())
+            assert joined and joined == without_keepalive(path, first.read())
     assert len([r for r in rows(h, 3) if r.get("replay_outcome") == "joined"]) == 1
 
 
