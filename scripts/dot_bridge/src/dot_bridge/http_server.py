@@ -264,6 +264,10 @@ class _GenerationFailed(BridgeError):
     """The project accepted the turn and returned a terminal failure."""
 
 
+class _OwnerReplayed(Exception):
+    pass
+
+
 class _GenerationCancelled(_GenerationFailed):
     code = "cancelled"
 
@@ -4185,8 +4189,10 @@ def create_http_server(
                         else:
                             replay.after_same_request(
                                 lambda: self._serve_pool(principal, req, log, started, environment.mode, body),
-                                lambda: self._await_same_request(req, started),
+                                partial(self._await_same_request, req, started, pctx, key, None, log),
                             )
+                except _OwnerReplayed:
+                    return
                 except BridgeError as exc:
                     if exc.details.get("frontier"):
                         # A new attempt can rotate members. Scope this pre-dispatch budget to the client.
@@ -4269,7 +4275,7 @@ def create_http_server(
                     if not owner:
                         self._log_join(log, started)
                         return
-                    waiting = partial(self._await_same_request, req, started)
+                    waiting = partial(self._await_same_request, req, started, pctx, key, bundle, log)
                     with (
                         replay.claim_after_same_request(pctx.codex_home, key, waiting) as receipt,
                         ExitStack() as exchanges,
@@ -4302,6 +4308,8 @@ def create_http_server(
                             account,
                             exchanges=exchanges,
                         )
+            except _OwnerReplayed:
+                return
             except BridgeError as exc:
                 self._generation_error(exc, log, started)
 
@@ -4316,17 +4324,52 @@ def create_http_server(
             ):
                 receipt.rejected()
 
-        def _await_same_request(self, req, started):
+        def _await_same_request(self, req, started, pctx, key, bundle, log, busy):
             """The same request runs now. Return to wait on for its stored answer, or raise."""
             self.server.check_admission()
             if self._disconnected():
                 raise _GenerationCancelled("Client disconnected.")
             # A repeat that streams waits this long for the first sign of life. Without a stream there is none.
             limit = replay.JOIN_IDLE_S if req.stream else config.worker_turn_timeout_s
-            if time.monotonic() - started >= limit:
-                error = BridgeError("The same request still runs. Send it again to get its answer.", code="server_busy")
-                error.reason, error.retry_after = "same_request_running", 2
-                raise error
+            root = pctx.codex_home / ".dot_bridge" / "replay"
+            budget_key = getattr(busy, "wait_key", (root, key))
+            since, elapsed = replay.owner_wait(*budget_key)
+            candidates = busy.owner_receipts() if getattr(busy, "owner_receipts", None) else [(None, key)]
+            result = replay.Lookup()
+            for member, receipt_key in candidates:
+                home = member.profile.codex_home if member else pctx.codex_home
+                receipt = replay.Receipt(home / ".dot_bridge" / "replay" / (receipt_key + ".json"))
+                if not receipt.data:
+                    continue
+                if member:
+                    bundle = state.dispatcher._get_clients(member.profile)
+                    member.verify_account(_account_id(bundle, member))
+                if receipt.data.get("state") == "complete":
+                    self._replay(receipt, log, started)
+                    raise _OwnerReplayed
+                if bundle and receipt.data.get("turn_id"):
+                    ctx = member.profile if member else pctx
+                    result = replay._operator_lookup(home, state.bridge.state(ctx, bundle).pool.asb, receipt.data)
+                break
+            if result.status in replay.TERMINAL_STATUSES or result.outcome == "not_admitted":
+                raise BridgeError(
+                    "The service ended this turn. Retrieve the original writer's answer with the same request.",
+                    code="conversation_conflict",
+                )
+            if elapsed >= replay.MAX_OUTAGE_S and result.status != "in_progress":
+                raise BridgeError(
+                    "The writer still owns this request and its turn could not be verified. Check the original result.",
+                    code="conversation_conflict",
+                )
+            if time.monotonic() - started < limit and elapsed < replay.MAX_OUTAGE_S:
+                return
+            message = "The same request still runs."
+            if result.status == "in_progress":
+                message = f"The service reports the turn is still running since {dt.datetime.fromtimestamp(since, dt.UTC).isoformat()} (first refusal)."
+            error = BridgeError(message + " Retry the same request for its answer.", code="server_busy")
+            error.reason = "same_request_running"
+            error.retry_after = min(60, 2 ** (1 + min(5, int(elapsed // 60))))
+            raise error
 
         def _log_join(self, log, started):
             self._log_generation(

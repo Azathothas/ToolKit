@@ -1284,6 +1284,7 @@ def claim(home, key, *, expire=True):
             )
             busy.before_dispatch, busy.reason, busy.retry_after = True, "receipt_lock", 1
             raise busy from None
+        (root / (key + ".wait")).unlink(missing_ok=True)
         if expire and int(key[:2], 16) < 4:
             for old in root.glob("*.json"):
                 try:
@@ -1410,6 +1411,17 @@ def detached_reader(home, binding_key):
         yield prior if prior.detached() and prior.data["key"] == binding_key else None
 
 
+def owner_wait(root, key):
+    """Share the first refusal without writing the producer's receipt."""
+    path = root / (key + ".wait")
+    with owned(root, key, GUARD_WAIT_S, suffix=".wait.lock"):
+        budget = Receipt(path)
+        if not budget.data:
+            budget.save(state="waiting", first_seen=time.time())
+        since = budget.data["first_seen"]
+        return since, max(0, time.time() - since)
+
+
 def same_request(error):
     """Mark a refusal: the same request runs now, in this or another process."""
     error.same_request = True
@@ -1424,7 +1436,7 @@ def after_same_request(serve, waiting):
         except BridgeError as exc:
             if not getattr(exc, "same_request", False):
                 raise
-        waiting()
+            waiting(exc)
 
 
 @contextmanager

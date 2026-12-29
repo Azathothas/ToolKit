@@ -480,7 +480,7 @@ class Affinity:
 
     @contextmanager
     def lock(
-        self, *, scope: str, deadline: float | None, fingerprint: str | None = None, **aliases
+        self, *, scope: str, deadline: float | None, fingerprint: str | None = None, owner_receipts=None, **aliases
     ) -> Iterator[Conversation | Intent]:
         # The request lock precedes the conversation lock. A retry may have no
         # current conversation at all (detached, expired, or since migrated).
@@ -495,7 +495,11 @@ class Affinity:
                 wait = min(timeout, replay.OWNER_WAIT_S)
                 held.enter_context(replay.owned(self.root, fingerprint, wait, suffix=".retry.lock"))
             except Timeout:
-                raise replay.same_request(PoolError()) from None
+                error = replay.same_request(PoolError())
+                error.owner_receipts = owner_receipts
+                error.wait_key = self.root, fingerprint
+                raise error from None
+            (self.root / (fingerprint + ".wait")).unlink(missing_ok=True)
             with self.transaction() as db:
                 db.execute("DELETE FROM completed WHERE expires <= ?", (time.time(),))
                 row = db.execute(

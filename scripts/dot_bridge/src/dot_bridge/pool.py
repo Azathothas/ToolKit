@@ -753,6 +753,11 @@ class DotPool:
             self._store.lock(
                 scope=scope,
                 fingerprint=fingerprint if identity else None,
+                owner_receipts=lambda: (
+                    (m, digest(seed, m.account, explicit, fingerprint))
+                    for m in self.config.members
+                    if artifact_account in (None, m.account)
+                ),
                 revision=self.config.revision,
                 explicit=explicit,
                 previous=previous,
