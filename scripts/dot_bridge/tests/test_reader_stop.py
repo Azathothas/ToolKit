@@ -183,15 +183,29 @@ def test_clock_jump_after_restart_does_not_expire_a_recent_reader(gateway, monke
     thread, turn = cut(h)
     assert rows(h)[0]["status"] == 499
     h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    # A pass skips a receipt that another one holds. Without the background sweep only the passes below look,
+    # and each repeats until it has read the age, also while the old gateway still lets go of the receipt.
+    monkeypatch.setattr(http_server.GatewayServer, "service_actions", lambda self: None)
     h.restart()
+    ages, reader_age = [], replay.Receipt.reader_age
+
+    def age(receipt):
+        ages.append(reader_age(receipt))
+        return ages[-1]
+
+    def look():
+        ages.clear()
+        wait_until(lambda: h.server.state.expire_readers() or ages)
+
+    monkeypatch.setattr(replay.Receipt, "reader_age", age)
     clock = Mock(wraps=time)
     clock.time.side_effect = lambda: time.time() + 3600
     monkeypatch.setattr(replay, "time", clock)
-    h.server.state.expire_readers()
+    look()
     assert not h.asb.interrupts
     clock.time.side_effect = lambda: time.time() - 3600
     clock.monotonic.side_effect = lambda: time.monotonic() + 301
-    h.server.state.expire_readers()
+    look()
     assert h.asb.interrupts == [turn]
 
 
