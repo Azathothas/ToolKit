@@ -646,3 +646,25 @@ def test_each_fails_when_the_registry_is_not_a_file(tmp_path, capsys):
     code = cli.main(["--codex-home", str(tmp_path), "compute", "each", "--this-profile", "--", "true"])
     answer = json.loads(capsys.readouterr().out)
     assert code == 1 and answer["errors"] and not answer["machines"]
+
+
+@pytest.mark.parametrize("reason", ["relay_down", "no_answer", "processes_high"])
+def test_machine_warning_command_selects_the_affected_lease(reason):
+    seen = dict(
+        observed_seconds_ago=0,
+        relay_failed="stopped",
+        missed_looks=compute_machine.MISSED_LOOKS,
+        disk_used_percent=0,
+        process_percent=100,
+        processes=100,
+        process_limit=100,
+        cpus=1,
+    )
+    warning = next(item["text"] for item in compute_machine.findings(seen, "dev") if item["reason"] == reason)
+    assert "dot_bridge compute " in warning
+    command = warning.split("dot_bridge ", 1)[1].split(" checks ")[0].split(" and replace")[0].rstrip(".")
+    args = cli._build_parser().parse_args(command.split())
+    if reason == "relay_down":
+        assert args.compute_action == "up" and args.resume == "dev"
+    else:
+        assert args.compute_action == "checkpoint" and args.handle == "dev"

@@ -378,13 +378,13 @@ def findings(seen, name="NAME"):
         tell(
             "relay_down",
             f"The relay of the portal does not start, so logins fail: {seen['relay_failed']}. The lease timer tries it "
-            "again. compute up --resume checks the lease now.",
+            f"again. dot_bridge compute up --resume {name} checks the lease now.",
         )
     if seen.get("missed_looks", 0) >= MISSED_LOOKS:
         tell(
             "no_answer",
             f"It did not answer the last {seen['missed_looks']} looks of the lease timer, so these values are "
-            f"{span(age)} old. A machine at its limits does that. Save its outputs with compute checkpoint.",
+            f"{span(age)} old. A machine at its limits does that. Save its outputs with dot_bridge compute checkpoint {name}.",
         )
     disk, left = seen["disk_used_percent"] or 0, seen.get("disk_full_in_seconds")
     if disk >= DISK_WARN_PERCENT:
@@ -414,7 +414,7 @@ def findings(seen, name="NAME"):
         tell(
             "processes_high",
             f"{seen['processes']} of about {seen['process_limit']} processes exist. At the limit the machine starts no "
-            "command. End programs, or save the outputs with compute checkpoint and replace the machine.",
+            f"command. End programs, or save the outputs with dot_bridge compute checkpoint {name} and replace the machine.",
         )
     load = (seen.get("load") or [0, 0])[-1]
     slow = seen.get("answer_seconds", 0) >= BUSY_ANSWER_S and load >= seen["cpus"]  # Else the network is slow.
