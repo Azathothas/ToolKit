@@ -380,11 +380,19 @@ STEPS = {
 
 
 def _unreachable(name, detail):
-    exc = BridgeError(
-        f"Machine {name} does not answer over SSH ({detail}). Work that already runs there goes on. "
-        "The selected OpenSSH client must know the host. Use machine add with --ssh-program PROGRAM or --ssh-config FILE. "
+    remedy = {
+        "ssh exit 255: host key verification failed": "verify the host fingerprint with its administrator and configure trust in the selected SSH client",
+        "ssh exit 255: connection refused": "check that the SSH server is listening on the configured host and port",
+    }.get(detail)
+    advice = (
+        f"To reconnect, {remedy}, then run dot_bridge machine check {name}."
+        if remedy
+        else "The selected OpenSSH client must know the host. Use machine add with --ssh-program PROGRAM or --ssh-config FILE. "
         f"Try again, or run dot_bridge machine check {name} on the PC. If the machine is gone for good, run "
-        f"dot_bridge machine remove {name} --force and close its workers.",
+        f"dot_bridge machine remove {name} --force and close its workers."
+    )
+    exc = BridgeError(
+        f"Machine {name} does not answer over SSH ({detail}). Work that already runs there goes on. " + advice,
         code="machine_unreachable",
         details=dict(retryable=True, retry_after_s=15),
     )

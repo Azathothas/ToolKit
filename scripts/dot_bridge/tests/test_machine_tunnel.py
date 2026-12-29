@@ -919,3 +919,17 @@ def test_machine_capacity_advice_respects_gateway_limit():
     args = cli._build_parser().parse_args(["gateway", "configure", "--port", "18426", "--worker-max", words])
     settings, _ = gateway_settings(args.mode, args.port, worker_max=args.worker_max, environ={})
     assert settings.worker_max == maximum
+
+
+@pytest.mark.parametrize(
+    "reason, remedy",
+    [
+        ("host key verification failed", "verify the host fingerprint"),
+        ("connection refused", "check that the SSH server is listening"),
+    ],
+)
+def test_first_connection_failure_gives_one_recovery(reason, remedy):
+    message = str(machines._unreachable("second", f"ssh exit 255: {reason}"))
+    assert remedy.lower() in message.lower()
+    assert "machine check second" in message
+    assert "--force" not in message
