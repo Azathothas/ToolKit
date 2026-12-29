@@ -42,3 +42,21 @@ def test_new_boot_rebases_once(tmp_path, monkeypatch, step):
         wall.return_value += 3600
         mono.return_value = 0
         assert replay.Receipt(path).wait_limit().code == "conversation_conflict"
+
+
+def test_small_backward_reboot_step_keeps_the_unknown_interval_allowance(tmp_path, monkeypatch):
+    wall, mono = Mock(return_value=5000), Mock(return_value=100)
+    monkeypatch.setattr(replay, "time", SimpleNamespace(time=wall, monotonic=mono))
+    boot = Mock(return_value="first")
+    monkeypatch.setattr(replay, "_boot_id", boot)
+    path = tmp_path / ("a" * 64 + ".json")
+    replay.Receipt(path).save(state="active", phase="admitted", created_at=4900)
+    assert replay.Receipt(path).wait_limit() is None
+    boot.return_value = "second"
+    wall.return_value -= 1
+    assert replay.Receipt(path).wait_limit() is None
+    boot.return_value = "third"
+    wall.return_value += 3600
+    assert replay.Receipt(path).wait_limit() is None
+    mono.return_value += 900
+    assert replay.Receipt(path).wait_limit().code == "conversation_conflict"

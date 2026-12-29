@@ -95,9 +95,11 @@ def wait_clock(since, stamp, clock):
     if stamp and stamp["since"] == since:
         renewed = stamp["renewed"]
         elapsed = now - stamp["wall"]
-        if not 0 <= elapsed <= MAX_OUTAGE_S:
+        if abs(elapsed) > MAX_OUTAGE_S:
             elapsed = MAX_OUTAGE_S if renewed else 0
             renewed = True
+        else:
+            elapsed = max(0, elapsed)
     return elapsed, dict(since=since, wall=now - elapsed, boot=boot, mono=mono - elapsed, renewed=renewed)
 
 
