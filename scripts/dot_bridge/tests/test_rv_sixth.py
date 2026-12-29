@@ -363,7 +363,7 @@ def test_the_restore_is_the_source_file_by_file(machine, end, tmp_path):
     git(app, "rm", "-q", "a")
     (app / "new").write_text("untracked")
     (app / "sp ace").mkdir()
-    (app / "sp ace/ünï.txt").write_text("x")
+    (app / "sp ace/\u00fcn\u00ef.txt").write_text("x")
     git(app, "config", "alias.st", "status")
     (app / ".git/notes-of-mine").write_text("private")
     (machine.home / ".config/tool").mkdir(parents=True)
