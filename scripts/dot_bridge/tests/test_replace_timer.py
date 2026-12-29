@@ -464,3 +464,16 @@ def test_the_last_look_compares_the_home_folder_and_etc(previous, monkeypatch, o
     if said:
         assert said in old.status(member)["old_notice"]
         assert not life.renew(s.manager, HANDLE, s.grant - 100, 5400) and s.resumes == 1
+
+
+def test_home_repository_with_unsaved_work_gets_a_guard(previous, monkeypatch):
+    # A deleted tracked file leaves no file to compare against the new home.
+    s = previous()
+    quiet_checks(monkeypatch)
+    monkeypatch.setattr(
+        end.compute_unsaved,
+        "look",
+        lambda *a: dict(complete=True, data=[], repositories=[{"path": OUTSIDE["home"] + "/project", "dirty": True}]),
+    )
+    assert life.renew(s.manager, HANDLE, s.grant - 1800, 5400)
+    assert s.resumes == 1

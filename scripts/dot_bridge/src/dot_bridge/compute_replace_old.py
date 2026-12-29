@@ -121,10 +121,8 @@ def check(manager, worker, row, note):
                 return "incomplete inspection"
             # The home folder was compared above, by content.
             data = [d for d in found["data"] if not str(d.get("path")).startswith(outside["home"] + "/")]
-            repositories = [
-                r for r in found["repositories"] if not str(r.get("path")).startswith(outside["home"] + "/")
-            ]
-            if repositories or data or found.get("unfinished_jobs"):
+            # A tracked deletion has no file for the content comparison to see.
+            if found["repositories"] or data or found.get("unfinished_jobs"):
                 return "additional work"
             if work.inventory(manager, note, worker) != note["files"]:
                 return "workspace changed"
