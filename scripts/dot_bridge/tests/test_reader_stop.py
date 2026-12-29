@@ -361,9 +361,9 @@ def test_crash_between_the_index_and_the_receipt(gateway, monkeypatch, then):
         h.server.state.expire_readers()
         assert not h.asb.interrupts
         monkeypatch.setattr(replay, "READER_TIMEOUT_S", 0)
-        h.server.state.expire_readers()
+        # The regular pass of the server can have the receipt now. Then this call skips it, and a later pass stops it.
+        wait_until(lambda: h.server.state.expire_readers() or not list(folder.iterdir()))
         assert h.asb.interrupts == [turn]
-        wait_until(lambda: not list(folder.iterdir()))
 
 
 def test_an_entry_without_a_reader_to_miss_goes_away(tmp_path):
