@@ -240,3 +240,37 @@ def test_slow_transaction_publishes_a_fresh_queue_heartbeat(tmp_path, monkeypatc
         shares.wait([subject], "first", 100)
     with pytest.raises(gateway_share.ShareLimit):
         shares.admit([subject], "newcomer")
+
+
+@pytest.mark.parametrize(
+    ("fault", "cause", "action"),
+    [
+        ("busy", "locked", "retry"),
+        ("full", "storage limit", "space"),
+        ("readonly", "read-only", "writable"),
+    ],
+)
+def test_share_storage_error_explains_recovery(tmp_path, monkeypatch, fault, cause, action):
+    import sqlite3
+    from contextlib import closing
+
+    from dot_bridge.errors import BridgeError
+    from dot_bridge.gateway_share import Shares
+
+    shares = Shares(tmp_path)
+    shares.set("client", "sample", 1, None)
+    connect = sqlite3.connect
+    with closing(connect(shares.path)) as other:
+        if fault == "busy":
+            other.execute("BEGIN IMMEDIATE")
+            monkeypatch.setattr(sqlite3, "connect", lambda path: connect(path, timeout=0))
+        with pytest.raises(BridgeError) as caught:
+            with shares.transaction() as db:
+                if fault == "readonly":
+                    db.execute("PRAGMA query_only=ON")
+                if fault == "full":
+                    pages = db.execute("PRAGMA page_count").fetchone()[0]
+                    db.execute(f"PRAGMA max_page_count={pages}")
+                db.execute("INSERT INTO queue VALUES('client','sample',zeroblob(100000),0,0)")
+    message = str(caught.value).lower()
+    assert cause in message and action in message

@@ -121,8 +121,22 @@ class Shares:
                 # A turn that runs on Codex credits, and the gateway that serves it.
                 db.execute("CREATE TABLE IF NOT EXISTS running (run TEXT PRIMARY KEY, conversation TEXT, holder TEXT)")
                 yield db
-        except (OSError, sqlite3.Error) as exc:
-            raise BridgeError("Cannot read or update gateway conversation shares.") from exc
+        except sqlite3.Error as exc:
+            # Extended result codes carry the primary result in the low byte.
+            primary = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+            if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                message = "The gateway share database is locked. Retry after the lock is released."
+            elif primary == sqlite3.SQLITE_FULL:
+                message = "The gateway share database reached a storage limit. Make space available for it."
+            elif primary == sqlite3.SQLITE_READONLY:
+                message = "The gateway share database is read-only. Restore writable access to the share storage."
+            else:
+                message = "Cannot read or update gateway conversation shares. Check the share database."
+            raise BridgeError(message) from exc
+        except OSError as exc:
+            raise BridgeError(
+                "Cannot access gateway conversation shares. Check access to the profile directory."
+            ) from exc
         finally:
             self._writer.release()
 
