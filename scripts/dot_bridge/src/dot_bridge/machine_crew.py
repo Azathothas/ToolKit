@@ -450,7 +450,8 @@ def begin(machine, name, request, order, first=None):
     else:
         turn, before = reserve(machine, name, request, order)
     try:
-        reply = ask(machine, "start", wait=20, turn=turn, by=sender(), **request)
+        # A frozen tunnel can take 30 seconds to detect before the supervisor even starts its replacement.
+        reply = ask(machine, "start", wait=60, turn=turn, by=sender(), **request)
     except Problem as exc:
         if exc.away:
             raise Problem(f"{doubt(machine, name)} ({exc})", "start_unknown", away=True) from None

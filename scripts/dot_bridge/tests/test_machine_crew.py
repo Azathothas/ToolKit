@@ -195,6 +195,23 @@ def test_a_lead_reads_a_restart_a_limit_and_an_empty_disk(crew, monkeypatch):
     assert crew("m1", "wait", "--timeout", "30s")["ended"][0]["state"] == "completed"
 
 
+def test_a_lead_starts_work_through_a_half_minute_tunnel_cut(crew):
+    farm = crew.farm
+    closed = farm.without_tunnel("m2")
+    order = crew.order("m1", farm.count("part") + "MODEL ready")
+    with crew.start("m1", "run", "m2", "part", order, *model_of(crew)) as child:
+        until((crew.home("m2") / "from-group").exists)
+        with pytest.raises(subprocess.TimeoutExpired):
+            child.wait(timeout=30)
+        assert not farm.runs("part")
+        closed.unlink()
+        (farm.supervisor.root / "wake-m2").touch()
+        out, err = child.communicate(timeout=40)
+        assert child.returncode == 0, (out, err)
+    assert crew("m1", "wait", "--timeout", "30s")["ended"][0]["state"] == "completed"
+    assert "model says ready" in crew("m1", "answer", "m2", "part")["text"] and farm.runs("part") == 1
+
+
 def test_a_machine_without_its_tunnel_says_so(crew):
     farm, who = crew.farm, model_of(crew)
     crew("m1", "run", "m2", "part", crew.order("m1", f"UNTIL {farm.folder / 'go'}\nMODEL late"), *who)
