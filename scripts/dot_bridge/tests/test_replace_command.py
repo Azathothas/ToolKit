@@ -227,3 +227,28 @@ def test_a_refusal_before_any_purchase_frees_the_journal(monkeypatch, tmp_path):
     assert machine["next_argv"][-4:] == wait
     report, code = r.command(manager, "second", yes=True)
     assert report["machines"][0]["name"] == "second"
+
+
+@pytest.mark.parametrize("step", ["workspace_idle", "inventory"])
+def test_an_editor_or_a_special_file_is_found_before_any_purchase(monkeypatch, step):
+    """Seen live: an open editor was found only after four candidates had been leased, measured and set up."""
+    from contextlib import nullcontext
+    from dot_bridge import compute_replace as r
+    from dot_bridge.errors import BridgeError
+
+    row = {"state": "running", "compute": dict(alias="work", admission="admitted")}
+    monkeypatch.setattr(r, "local", lambda *a: None)
+    monkeypatch.setattr(r, "was_admitted", lambda row: True)
+    monkeypatch.setattr(r.end, "identity", lambda *a: row["compute"])
+    monkeypatch.setattr(r.end, "holdings", lambda *a: None)
+    monkeypatch.setattr(r.end.compute_writers, "activity", lambda *a: nullcontext())
+    monkeypatch.setattr(r.compute_configurations, "places", lambda m: pytest.fail("went on to the purchase"))
+    for name in ("workspace_idle", "inventory"):
+        monkeypatch.setattr(r.work, name, lambda *a: None)
+
+    def refuse(manager, item, *rest):
+        raise BridgeError("process 7", code="lease_writer_active")
+
+    monkeypatch.setattr(r.work, step, refuse)
+    with pytest.raises(BridgeError, match="process 7"):
+        r.reserve(SimpleNamespace(record=lambda h: row), dict(handle="old", generation="old", disk="d", alias="work"))

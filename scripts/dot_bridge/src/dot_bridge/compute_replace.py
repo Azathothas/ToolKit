@@ -91,6 +91,9 @@ def reserve(manager, item):
         )
     with end.compute_writers.activity(manager, item["handle"], "inspection", exclusive=True):
         end.holdings(manager, row, None)
+        # What would stop the copy or the handover is told before anything is paid.
+        work.workspace_idle(manager, item)
+        work.inventory(manager, item, item["handle"])
         item["setup"] = end.setup_digest(member)
         item["group"] = end.group_intent(member.get("group"))
     if (room := compute_configurations.places(manager)) is not None and room["free"] < 4:

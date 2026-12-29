@@ -221,6 +221,8 @@ def test_unfit_counts_retained_places_between_sources(tmp_path, monkeypatch):
     monkeypatch.setattr(swap, "local", lambda *a: None)
     monkeypatch.setattr(end.compute_draft, "local", lambda m, h, r: r["compute"])
     monkeypatch.setattr(end, "holdings", lambda *a: None)
+    for step in ("workspace_idle", "inventory"):
+        monkeypatch.setattr(swap.work, step, lambda *a: None)
     monkeypatch.setattr(end, "inspect", lambda *a: None)
     monkeypatch.setattr(swap.compute_replace_old, "refresh_grant", lambda *a: None)
 
