@@ -992,3 +992,24 @@ def test_fleet_inspection_closes_admission_to_direct_writes(cloud, monkeypatch):
     compute_fleet.end_one(manager, fleet, handle)
     assert cloud.ended == ["work-1"]
     assert attempts == ["lease_closing"]
+
+
+def test_assignment_cannot_claim_a_spare_after_retirement_is_reserved(cloud, monkeypatch):
+    from dot_bridge import compute_top
+
+    original = compute_lifecycle.down
+    results = []
+
+    def retire(manager, handle, *args, **options):
+        try:
+            compute_top.assign(manager.home, handle, "job")
+        except BridgeError as exc:
+            results.append(exc.code)
+        else:
+            results.append("assigned")
+        return original(manager, handle, *args, **options)
+
+    monkeypatch.setattr(compute_lifecycle, "down", retire)
+    report, code = cloud.up("work", "--count", "1", "--over", "2")
+    assert code == 0 and len(report["given_out"]) == 1
+    assert results == ["conflict"]

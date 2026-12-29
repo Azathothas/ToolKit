@@ -12,7 +12,7 @@ import time
 
 from . import compute_download, compute_fitness, compute_machine
 from .compute_draft import other_build
-from .compute_fleet_mark import shown, spare, unmark
+from .compute_fleet_mark import claim, shown, spare
 from .compute_lifecycle import expiry_warning, projection, utc
 from .compute_machine import STALE_S, amount, span
 from .compute_session import NewDisk
@@ -57,7 +57,7 @@ def assign(home, lease, who):
         else:
             row["compute"]["assigned_to"] = who.strip()
             if spare(row["compute"]):
-                unmark(row["compute"], "assigned")
+                claim(row["compute"], "assigned", lease)
         manager._store(worker, row)
         return {"handle": worker, "assigned_to": row["compute"].get("assigned_to")}
 

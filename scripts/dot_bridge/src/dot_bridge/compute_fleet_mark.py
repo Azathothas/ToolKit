@@ -27,6 +27,14 @@ def unmark(member, why):
     member.pop("fleet_ending", None)
 
 
+def claim(member, why, name):
+    if member.get("fleet_ending"):
+        raise BridgeError(
+            f"{name} is a spare machine of compute up --count, and it ends now. Choose another one.", code="conflict"
+        )
+    unmark(member, why)
+
+
 def take(manager, leases, say=lambda text: None):
     """Somebody names these leases to use them. Refuses one whose end has begun."""
     from .compute_fleet_look import change
@@ -45,12 +53,7 @@ def take(manager, leases, say=lambda text: None):
         def edit(member, name=name):
             if not spare(member):
                 return  # Given out, or taken by somebody else, in this moment.
-            if member.get("fleet_ending"):
-                raise BridgeError(
-                    f"{name} is a spare machine of compute up --count, and it ends now. Choose another one.",
-                    code="conflict",
-                )
-            unmark(member, USED)
+            claim(member, USED, name)
 
         change(manager, worker, edit)
         say(f"{name} was a spare machine of compute up --count. You use it, so it is kept as an ordinary lease.")
