@@ -427,3 +427,28 @@ def test_preview_warns_of_name_gap_and_saved_host_keys():
     report, _ = swap.preview(manager, [dict(handle="old", alias="work", tailnet={"name": "work"})])
     warning = swap.display(report)
     assert "another device" in warning and "known_hosts" in warning and "host key" in warning
+
+
+def test_pair_expiry_uses_observed_service_clock(monkeypatch):
+    end = swap.end
+    from test_replace_handover import records, receipt
+    from dot_bridge.errors import BridgeError
+
+    rows, item = records(), receipt()
+    item["group"] = dict(name="team")
+    rows["old"]["compute"]["group"] = dict(name="team", revision=1, others=["away"], expires=500)
+    # The clock steps ahead on this client during the same propagation poll.
+    monkeypatch.setattr(end.time, "time", lambda: 100)
+    monkeypatch.setattr(end.compute_draft, "server_clock_offset", lambda: 100 - end.time.time())
+    end.transfer(rows, item)
+    rows["new"]["compute"]["group"].update(told="ready", host="fresh", client="own")
+    m = SimpleNamespace(home="profile", record=rows.get)
+    crew = {"dev": dict(place="profile", worker="new", host="fresh", client="own")}
+    monkeypatch.setattr(end.compute_group, "members", lambda *a: (crew, True))
+    monkeypatch.setattr(end.compute_group, "leases", lambda *a: ([("profile", "new", rows["new"])], True))
+    monkeypatch.setattr(end.compute_group, "digest", lambda *a: "ready")
+    with pytest.raises(BridgeError):
+        end.confirm_group(m, item)
+    monkeypatch.setattr(end.time, "time", lambda: 600)
+    with pytest.raises(BridgeError):
+        end.confirm_group(m, item)

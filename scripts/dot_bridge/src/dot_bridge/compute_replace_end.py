@@ -279,7 +279,7 @@ def confirm_group(manager, item, *, publish=False):
             "replacement_unverified",
             "The replacement door must publish its own keys and pair. Check the candidate group.",
         )
-    expired = bool(door.get("expires") and time.time() >= door["expires"])
+    expired = bool(door.get("expires") and compute_draft.service_time(time.time()) >= door["expires"])
     if not (
         whole
         and read
