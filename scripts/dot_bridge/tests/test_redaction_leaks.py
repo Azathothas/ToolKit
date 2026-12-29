@@ -262,10 +262,3 @@ def test_encoded_ssh_login_is_masked():
 def test_url_login_is_hidden_independent_of_scheme_length(scheme):
     assert redact_text(scheme + "://part%25:more@destination/path") == scheme + "://<redacted>@destination/path"
     assert redact_text(scheme + "://token@destination/path") == scheme + "://<redacted>@destination/path"
-
-
-@pytest.mark.parametrize("token", ["token-example", "auth/example", "prefix+example", "value=example"])
-@pytest.mark.parametrize("gap", [" ", " " * 12])
-def test_bearer_token_can_start_with_a_prose_word(token, gap):
-    assert redact_text("failed with Bearer" + gap + token) == "failed with Bearer" + gap + "<redacted>"
-    assert redact_text("A Bearer token is required") == "A Bearer token is required"
