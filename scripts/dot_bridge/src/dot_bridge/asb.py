@@ -739,7 +739,7 @@ def _policy_refusal(error, *, method=None):
             "contentfilter",
         }:
             message = error.get("message")
-            reason = redact_text(message)[:500] if isinstance(message, str) else ""
+            reason = redact_text(rpc_log.probe_error(message))[:500] if isinstance(message, str) else ""
             return PolicyRefusal(reason, method=method, codex_error_info=value)
     return None
 
@@ -849,7 +849,7 @@ def _unwrap_asb_error(
 
     if re.search(r"data:(?:image|audio|video|application)/|saved_?path|image_?generation|;base64,", message, re.I):
         message = "ASB rejected media."
-    clean_msg = redact_text(message or f"ASB RPC {method} failed (HTTP {status_code})")
+    clean_msg = redact_text(rpc_log.probe_error(message or f"ASB RPC {method} failed (HTTP {status_code})"))
     full_msg = f"ASB {method} error: {clean_msg}"
 
     limit = str(codex_error_info or rpc_code).upper()

@@ -147,7 +147,7 @@ def told_jobs(said):
 
 def look(manager, row, *, read_only=False):
     """One command on the machine, over the channel that every visit of the timer uses. No login."""
-    from . import compute_download, compute_maintenance, compute_network
+    from . import compute_download, compute_maintenance, compute_network, rpc_log
     from .compute_record import quiet_deadline
 
     now = time.time()
@@ -169,14 +169,17 @@ def look(manager, row, *, read_only=False):
         argv.extend([json.dumps(urls), download_url, "1" if download_due else "0"])
     guest = "guest_options" in row["compute"]
     started = time.monotonic()
-    if guest:
-        from .compute_guest import direct
+    with rpc_log.private_probe(
+        sample and (tuple(urls) != compute_network.DEFAULT or download_url != compute_download.DEFAULT_URL)
+    ):
+        if guest:
+            from .compute_guest import direct
 
-        if not read_only:
-            argv = ["sh", "-c", f'{OWN_WORKSPACE}; exec "$@"', "_", *argv]
-        reply = direct(manager, row, argv, room=True, timeout_ms=OBSERVE_TIMEOUT_MS)
-    else:
-        reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", timeout_ms=OBSERVE_TIMEOUT_MS)
+            if not read_only:
+                argv = ["sh", "-c", f'{OWN_WORKSPACE}; exec "$@"', "_", *argv]
+            reply = direct(manager, row, argv, room=True, timeout_ms=OBSERVE_TIMEOUT_MS)
+        else:
+            reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", timeout_ms=OBSERVE_TIMEOUT_MS)
     if reply.get("exit_code") != 0:
         return None
     seen = json.loads(reply["stdout"])

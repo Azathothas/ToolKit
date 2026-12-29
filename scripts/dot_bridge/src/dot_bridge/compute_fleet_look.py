@@ -258,6 +258,7 @@ def processor(name):
 
 def measure(manager, lease, urls=None, download_url=None):
     """Measure one machine and keep the result in the record of its lease."""
+    from . import rpc_log
     from .compute_repeat import steady
 
     worker, row = running(manager, lease)
@@ -277,7 +278,8 @@ def measure(manager, lease, urls=None, download_url=None):
             raise
 
     started = time.time(), time.monotonic()
-    reply = steady("The speed measurement", dispatch)
+    with rpc_log.private_probe(tuple(urls) != network.DEFAULT or download_url != compute_download.DEFAULT_URL):
+        reply = steady("The speed measurement", dispatch)
     if reply.get("exit_code") != 0:
         raise BridgeError(f"The speed measurement ended with exit {reply.get('exit_code')}.", code="env_command_failed")
     try:
@@ -529,6 +531,7 @@ def judge(row, seen, tools, *, endpoints=WEB):
 def check(manager, lease, tools, *, urls=None):
     """One machine: {"ok", "faults", ...}. It logs in as the user does."""
     from .compute_calls import run
+    from . import rpc_log
 
     try:
         worker, row = running(manager, lease)
@@ -554,7 +557,8 @@ def check(manager, lease, tools, *, urls=None):
                 ],
             }
         try:
-            reply, _ = run(manager, worker, argv, timeout_ms=CHECK_MS)
+            with rpc_log.private_probe(urls is not None):
+                reply, _ = run(manager, worker, argv, timeout_ms=CHECK_MS)
         except (BridgeError, OSError):
             if urls is not None:
                 return private_failure
@@ -572,6 +576,23 @@ def check(manager, lease, tools, *, urls=None):
         if reply["exit_code"] != 0:
             raise ValueError
         seen = json.loads(reply["stdout"])
+        if urls is not None:
+            # This guest program returns only protocol codes. Arbitrary stderr or reflected URLs
+            # are not evidence and must not travel with a fleet report.
+            web = seen.get("web") or {}
+            seen["web"] = {
+                name: value
+                if type(value) is int
+                and 100 <= value <= 599
+                or isinstance(value, str)
+                and value.startswith("curl_")
+                and value[5:].isascii()
+                and value[5:].isdigit()
+                and len(value) <= 7
+                else "unavailable"
+                for name in endpoints
+                if (value := web.get(name)) is not None
+            }
         faults = judge(row, seen, tools, endpoints=endpoints)
         if failed := endpoint_failures(seen, endpoints):
             transport = seen.get("web_transport") or {}

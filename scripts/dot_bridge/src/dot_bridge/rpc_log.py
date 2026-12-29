@@ -21,6 +21,23 @@ logger = logging.getLogger("dot_bridge.rpc")
 _private_request = ContextVar("private_rpc_request", default=False)
 rpc_info = ContextVar("rpc_info", default=None)
 contract_timings = ContextVar("contract_timings", default=None)
+_private_probe = ContextVar("private_https_probe", default=False)
+
+
+@contextmanager
+def private_probe(enabled):
+    """Upstream errors can echo the command and its user-selected endpoint verbatim."""
+    token = _private_probe.set(enabled or _private_probe.get())
+    try:
+        yield
+    finally:
+        _private_probe.reset(token)
+
+
+def probe_error(text):
+    return "The custom HTTPS check did not receive a confirmed response." if _private_probe.get() else text
+
+
 LEVELS = ("error", "warning", "info", "debug", "trace")
 # These libraries log from inside the state of an HTTP/2 connection, which threads share without a lock.
 # Writing a record there lets another thread in, and both calls fail. Their debug records stay off.
@@ -106,7 +123,9 @@ class SafeFormatter(logging.Formatter):
         own = record.name == "dot_bridge" or record.name.startswith("dot_bridge.")
         # Library warnings and errors keep their text and traceback, as in 0.1.15, redacted like bridge text.
         # Library debug and info records stay hidden: they can carry raw header bytes (rev-h9 R1).
-        if own or record.levelno >= logging.WARNING:
+        if _private_probe.get() and not (own and getattr(record, "bridge_safe", False)):
+            msg = probe_error("")
+        elif own or record.levelno >= logging.WARNING:
             msg = record.getMessage()
             if record.exc_info:
                 msg += "\n" + self.formatException(record.exc_info)
@@ -284,6 +303,8 @@ def private_request():
 
 def service_error(kind, method, status, details):
     """Keep the redacted text of an answer that names no usable status. The formatter redacts it again."""
+    if _private_probe.get():
+        details = {"service_error": probe_error("")}
     row = dict(method=str(method).rsplit("/", 1)[-1], status=status)
     if not _private_request.get():
         row.update(details)
