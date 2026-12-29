@@ -227,3 +227,33 @@ def test_a_file_that_a_running_job_has_open(machine, end, monkeypatch, how):
         job.wait()
     # What a job writes is its own: the machine ends, and the receipt names the file.
     assert ended is (how == "writes") and any(path == str(data) for path, _, _ in rows), rows
+
+
+def test_old_files_below_followed_directories_find_their_root_without_scanning(tmp_path, monkeypatch):
+    from dot_bridge.guest_kit import save_rules
+
+    roots = [tmp_path / str(n) for n in range(80)]
+    path = roots[-1] / "file"
+    path.parent.mkdir()
+    path.touch()
+    info = path.stat()
+    scan = dict(
+        home=tmp_path / "home",
+        work=tmp_path / "work",
+        shm=tmp_path / "shm",
+        temporary=[],
+        declared=[],
+        start=info.st_ctime_ns,
+        extra=dict.fromkeys(roots),
+    )
+    probes = 0
+    original = Path.__eq__
+
+    def counted(left, right):
+        nonlocal probes
+        probes += 1
+        return original(left, right)
+
+    monkeypatch.setattr(Path, "__eq__", counted)
+    assert save_rules.verdict(scan, path, info) == (save_rules.IGNORE, save_rules.BROUGHT_BY, path.parent)
+    assert probes < len(roots)

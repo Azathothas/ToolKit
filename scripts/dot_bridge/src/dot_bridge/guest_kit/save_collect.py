@@ -23,6 +23,7 @@ from .save_rules import (
     beside_roots,
     BROUGHT,
     BROUGHT_BY,
+    extra_root,
     CHANGED,
     GIT_MOVES,
     IGNORE,
@@ -80,7 +81,7 @@ def survey(scan, until):
     home, observed, entries, skip = scan["home"], scan["observations"], scan["directory_entries"], scan["skip"]
     start = scan["start"] = machine_start(scan)
     places, temporary = beside_roots(scan)
-    extra, told, bares = scan["extra"], scan["told"], scan["bares"] = [], [], {}
+    extra, told, bares = scan["extra"], scan["told"], scan["bares"] = {}, [], {}
     scan["fresh"] = None
     scan["closed"] = []
     scan["temporary"] = temporary
@@ -135,11 +136,11 @@ def survey(scan, until):
             skip(path, "link to a folder that holds the saved ones", True)
         elif stat.S_ISDIR(info.st_mode):
             covered_targets.add(target)
-            extra.append(target)
+            extra[target] = None
             stack.append((target, info.st_dev, "save"))
         elif info.st_ctime_ns > start:
             covered_targets.add(target)
-            extra.append(target)
+            extra[target] = None
             action, reason, top = verdict(scan, target, info)
             if action == SAVE:
                 loose.append(target)
@@ -214,7 +215,7 @@ def survey(scan, until):
             "lfs",
         )
         if not names and not ours and mode != "search" and folder not in (*scan["roots"], *temporary):
-            if info.st_ctime_ns > start or not (temp or below(folder, home, BROUGHT) or inside(folder, extra)):
+            if info.st_ctime_ns > start or not (temp or below(folder, home, BROUGHT) or extra_root(scan, folder)):
                 empty.append(folder)
         for name in names:
             path = folder / name
@@ -303,7 +304,7 @@ def survey(scan, until):
     for found in scan["repos"]:
         path = Path(found["path"])
         temp = inside(path, temporary)
-        if (top := temp or below(path, home, BROUGHT) or inside(path, extra)) and not new(path):
+        if (top := temp or below(path, home, BROUGHT) or extra_root(scan, path)) and not new(path):
             note(top, BROUGHT_BY, False)
             continue
         if temp or inside(path, left):
@@ -437,8 +438,13 @@ class Collection:
             if secret_path(self.scan, resolved):
                 self.omit(path, "credential")
                 return
-            looked = (*self.scan["roots"], *self.scan["temporary"], *self.scan["extra"])
-            if not inside(resolved, looked) and resolved.exists() and resolved.stat().st_ctime_ns > self.scan["start"]:
+            looked = (*self.scan["roots"], *self.scan["temporary"])
+            if (
+                not inside(resolved, looked)
+                and not extra_root(self.scan, resolved)
+                and resolved.exists()
+                and resolved.stat().st_ctime_ns > self.scan["start"]
+            ):
                 self.omit(path, "link to something outside the saved folders")
         if (
             where

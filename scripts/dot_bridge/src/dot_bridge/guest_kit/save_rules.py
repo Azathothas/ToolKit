@@ -599,6 +599,12 @@ def inside(path, places):
     return next((place for place in places if path == place or place in path.parents), None)
 
 
+def extra_root(scan, path):
+    """The closest previously followed link target containing this path."""
+    extra = scan["extra"]
+    return path if path in extra else next((parent for parent in path.parents if parent in extra), None)
+
+
 def secret_path(scan, path):
     """If a part of a path has the name of a credential, below the folder that the save begins with."""
     if inside(path, scan["closed"]):
@@ -649,9 +655,7 @@ def verdict(scan, path, info, repo=False):
         return NAME, "special file", path
     if info and not repo:
         temp = inside(path, scan["temporary"])
-        if info.st_ctime_ns <= scan["start"] and (
-            top := temp or below(path, home, BROUGHT) or inside(path, scan["extra"])
-        ):
+        if info.st_ctime_ns <= scan["start"] and (top := temp or below(path, home, BROUGHT) or extra_root(scan, path)):
             return IGNORE, BROUGHT_BY, top
         if top := below(path, home, CARGO_LOCKS):
             return IGNORE, AGAIN, top
