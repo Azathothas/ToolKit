@@ -4,7 +4,7 @@ timing checks on adversarial input: every pass must stay linear."""
 
 from __future__ import annotations
 
-import cProfile
+import sys
 import json
 import time
 
@@ -196,13 +196,22 @@ def test_adversarial_input_is_linear(text):
     large = text * 4
 
     def calls(value):
-        # Count calls made by the real redactor, including native pattern methods.
-        with cProfile.Profile() as profile:
-            redact_text(value)
-        return sum(entry.callcount for entry in profile.getstats())
+        # Count calls made by the real redactor, including native pattern methods. A hook of this kind sees only its
+        # own thread. cProfile counts every thread, and one that an earlier test left behind polls all the time.
+        count = 0
 
-    # Python counts the calls of every thread, so the smallest of three counts is the one of the redactor alone.
-    small_calls, large_calls = (min(calls(value) for _ in range(3)) for value in (text, large))
+        def called(frame, event, argument):
+            nonlocal count
+            count += event in ("call", "c_call")
+
+        sys.setprofile(called)
+        try:
+            redact_text(value)
+        finally:
+            sys.setprofile(None)
+        return count
+
+    small_calls, large_calls = calls(text), calls(large)
     assert large_calls <= 5 * small_calls, (small_calls, large_calls)
 
     # A single native regex call can do quadratic work without making more
