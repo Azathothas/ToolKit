@@ -81,7 +81,7 @@ while data:=s.recv(65536):
 
 
 @pytest.fixture
-def client(request, tmp_path, monkeypatch):
+def ssh_client(request, tmp_path, monkeypatch):
     """(executable, `daemon`): podssh and a local sshd where they are at hand, else the stand-in with real processes."""
     if os.name != "nt" and shutil.which("sshd") and CANDIDATE.is_file():
         return CANDIDATE, request.getfixturevalue("daemon")
@@ -94,11 +94,11 @@ def client(request, tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def shared(client, admitted, monkeypatch):
-    """A profile whose commands go over `client`, with the real watcher. Ends every process of it."""
+def shared(ssh_client, admitted, monkeypatch):
+    """A profile whose commands go over `ssh_client`, with the real watcher. Ends every process of it."""
     from dot_bridge import podssh_pool as pool
 
-    exe, (folder, *login_words) = client
+    exe, (folder, *login_words) = ssh_client
     manager, worker, row = admitted
     add = login.Mux.add
     monkeypatch.setattr(login.Mux, "add", lambda self, name, *args: add(self, name, *login_words))

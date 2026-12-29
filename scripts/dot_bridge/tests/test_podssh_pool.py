@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from test_compute_draft import lease  # noqa: F401
-from test_podssh_login import admitted, client, daemon  # noqa: F401
+from test_podssh_login import CANDIDATE, admitted, daemon, ssh_client  # noqa: F401
 
 from dot_bridge import podssh_login as login
 from dot_bridge import podssh_pool as pool
@@ -70,14 +70,14 @@ def wait_until(predicate):
 
 
 @pytest.mark.parametrize("end", ["down", "off", "deleted", "expired", "replaced", "lost_home", "killed"])
-def test_real_cleanup(admitted, client, monkeypatch, end):  # noqa: F811
+def test_real_cleanup(admitted, ssh_client, monkeypatch, end):  # noqa: F811
     import shutil
     import subprocess
     import sys
 
     manager, worker, row = admitted
     home = manager.home
-    exe, (folder, *words) = client
+    exe, (folder, *words) = ssh_client
     identity = login.binding(home, worker, row, "auto", False)
     add = login.Mux.add
     monkeypatch.setattr(login.Mux, "add", lambda self, name, *args: add(self, name, *words))
@@ -276,14 +276,14 @@ def test_missing_master(admitted, monkeypatch, capsys):  # noqa: F811
     assert capsys.readouterr().err.count("Using OpenSSH") == 1
 
 
-def test_capture_deadline(admitted, client, monkeypatch):  # noqa: F811
+def test_capture_deadline(admitted, ssh_client, monkeypatch):  # noqa: F811
     import sys
 
     from dot_bridge import compute_admission, compute_calls
 
     manager, worker, _ = admitted
     (manager.home / "config.toml").write_text('[dot_bridge.compute]\nssh_backend="podssh"\npodssh_reuse=false')
-    exe, (_, *words) = client
+    exe, (_, *words) = ssh_client
     add = login.Mux.add
     monkeypatch.setattr(login.Mux, "add", lambda self, name, *args: add(self, name, *words))
     monkeypatch.setattr(login, "install", lambda home: exe)
