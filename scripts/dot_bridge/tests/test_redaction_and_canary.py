@@ -170,3 +170,11 @@ def test_the_control_probe_catches_an_unrecognised_unknown_method_reply(tmp_path
     report = run_checks(SimpleNamespace(asb=Reworded()), tmp_path, checks=liveness_checks(), persist=False)
     control = next(c for c in report["checks"] if c["name"] == "rpc.control_unknown_method")
     assert control["status"] == "drift" and report["ok"] is False
+
+
+@pytest.mark.parametrize("login", ["sample-login-marker", "reader:" + "x" * 300 + "sample-login-marker"])
+def test_error_hides_url_login_and_preserves_the_destination(login):
+    from dot_bridge.errors import BridgeError
+
+    message = str(BridgeError(f"Failed to reach https://{login}@localhost/repository"))
+    assert message == "Failed to reach https://<redacted>@localhost/repository"

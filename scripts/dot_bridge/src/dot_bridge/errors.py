@@ -308,9 +308,9 @@ _BEARER_PROSE = (
     r"is|was|the|a|an|and|or|of|for|to|in|value|string|prefix"
 )
 _URL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    # Mask URL credentials, including passwords without a username. These rules run
-    # before the email pattern, which would otherwise eat `password@host`.
-    (re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{1,15}://)[^/\s:@]{0,256}:[^/\s]{1,256}@"), r"\1<redacted>@"),
+    # A login can be a token alone or a user/password pair of any length. Stop at
+    # the end of the authority so an @ in the path or query leaves the host intact.
+    (re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{1,15}://)[^/\s?#<>]+@"), r"\1<redacted>@"),
     (re.compile(r"(?i)([?&](?:" + _URL_SECRET_PARAMS + r")=)(?!<redacted)[^&\s#\"'<>]+"), r"\1<redacted>"),
 )
 _TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
