@@ -449,7 +449,7 @@ sys.exit(compute_share.run_carry(Manager(), sys.argv[1], sys.argv[2]))
     names = dict(key=str(folder / "key"), known=str(folder / "known_hosts"))
     text = share_folder.block("dev", "0" * 12, "Linux. Yours until later.", where=where, **names)
     share_folder.put(folder, "dev", "0" * 12, text, host_key)
-    argv = ["ssh", "-F", str(folder / "ssh_config"), *LOGIN, "dev"]
+    argv = ["ssh", "-F", str(folder / "ssh_config"), "-l", LOGIN, "dev"]
     env = {**os.environ, "HOME": str(machine.home)}
     done = subprocess.run([*argv, "echo $DOT_BRIDGE_SHARE"], capture_output=True, text=True, env=env, timeout=60)
     assert (done.returncode, done.stdout, done.stderr) == (0, A + "\n", ""), done
@@ -485,7 +485,8 @@ def test_the_folder_of_a_share_that_was_taken_back_opens_no_later_one(owner, mac
             "ssh",
             "-F",
             str(folder / "ssh_config"),
-            *LOGIN,
+            "-l",
+            LOGIN,
             "-i",
             str(key),
             "-o",

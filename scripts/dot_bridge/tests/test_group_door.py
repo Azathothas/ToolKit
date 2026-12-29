@@ -18,7 +18,7 @@ import pytest
 if not sys.platform.startswith("linux") or not Path("/usr/sbin/sshd").is_file():
     pytest.skip("Needs Linux with an OpenSSH server", allow_module_level=True)
 
-from sshd_place import key_place
+from sshd_place import LOGIN, key_place
 
 from dot_bridge import compute_group, compute_keys
 from dot_bridge import env_access as env
@@ -141,7 +141,7 @@ def team(monkeypatch):
 
     def ssh(own, target, *command, options=(), popen=False, program="ssh"):
         """OpenSSH takes the home folder of its user from the system and not from HOME, so the paths are written out."""
-        given = (top / own / ".ssh/dot-bridge-group.conf").read_text()
+        given = (top / own / ".ssh/dot-bridge-group.conf").read_text().replace("    User agent\n", f"    User {LOGIN}\n")
         config = top / own / "config-of-the-test"
         config.write_text(given.replace('"~/', f'"{top / own}/'))
         argv = [program, "-F", str(config), "-o", "BatchMode=yes", *options, *([target] if target else []), *command]

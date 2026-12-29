@@ -5,7 +5,7 @@ import os
 import tempfile
 from pathlib import Path
 
-LOGIN = ["-l", getpass.getuser()]  # The settings of the bridge name `agent`, the user of every machine.
+LOGIN = getpass.getuser()  # The settings of the bridge name `agent`, the user of every machine.
 
 
 def closed(folder):
