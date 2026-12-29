@@ -79,7 +79,8 @@ def test_owners_from_a_stand_in(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "lstat", lstat)
     found = files.survey(tmp_path)
     assert found["count"] == 3 and [Path(e["path"]).name for e in found["entries"]] == ["file", "data"]
-    assert [Path(top).name for top in found["tops"]] == ["app", "db"]
+    assert [e["kinds"] for e in found["entries"]] == [["owner"], ["service"]]
+    assert [Path(top).name for top in found["tops"]] == ["app"]  # A chown of the database folder would break it.
 
 
 FOUND = dict(
@@ -88,7 +89,7 @@ FOUND = dict(
     listed=2,
     tops=["/workspace/db", "/workspace/my app"],
     entries=[
-        dict(path="/workspace/db", kinds=["owner"], why="belongs to 999:999"),
+        dict(path="/workspace/db", kinds=["service"], why="belongs to 999:999"),
         dict(path="/workspace/my app/x", kinds=["owner"], why="belongs to user:root"),
     ],
 )
@@ -100,8 +101,9 @@ def test_the_words_name_the_paths_and_what_to_do(monkeypatch, guest):
     manager = SimpleNamespace(record=lambda h: row)
     monkeypatch.setattr(work, "remote", lambda m, i, h, verb: FOUND)
     text = "\n".join(work.movable(manager, {"handle": "old"})["lines"])
-    assert "/workspace/db belongs to 999:999" in text and "database" in text and "yourself" in text
-    command = "sudo chown -hR user:user /workspace/db '/workspace/my app/x'"
+    assert "/workspace/db belongs to 999:999" in text and "database" in text
+    command = "sudo chown -hR user:user '/workspace/my app/x'"
+    assert "pg_dump" in text and not any("chown" in l and "/workspace/db" in l for l in text.splitlines())
     assert (command in text) == guest and ("no sudo" in text) == (not guest)
     many = dict(
         FOUND, listed=900, entries=[dict(FOUND["entries"][1], path=f"/workspace/my app/{n}") for n in range(20)]
@@ -205,3 +207,36 @@ def test_a_link_in_a_read_only_folder_arrives(tmp_path):
         for path in (folder, tmp_path / "dest/app/fixed"):
             if path.exists():
                 os.chmod(path, 0o755)
+
+
+def test_a_closed_folder_of_a_database_is_named(tmp_path, monkeypatch):
+    """Seen live: postgres makes its folder with mode 0700 for uid 999. It was refused as "could not complete inventory"."""
+    (tmp_path / "db").mkdir()
+    ours, real = tmp_path.stat(), Path.lstat
+
+    def lstat(path):
+        info = real(path)
+        return (
+            SimpleNamespace(st_mode=info.st_mode & ~0o777 | 0o700, st_uid=999, st_gid=999, st_size=0)
+            if path.name == "db"
+            else info
+        )
+
+    def closed(path):
+        if path.name == "db":
+            raise PermissionError(13, "closed")
+        return listing(path)
+
+    fake = SimpleNamespace(**{n: getattr(os, n) for n in ("access", "R_OK", "W_OK", "X_OK")})
+    fake.getuid, fake.getgid, fake.listxattr = lambda: ours.st_uid, lambda: ours.st_gid, lambda *a, **k: []
+    listing = Path.iterdir
+    monkeypatch.setattr(files, "os", fake)
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(Path, "iterdir", closed)
+    found = files.survey(tmp_path)
+    assert found["count"] == 1 and found["entries"][0]["kinds"] == ["service"] and "999" in found["entries"][0]["why"]
+    monkeypatch.setattr(work, "remote", lambda m, i, h, verb: found)
+    with pytest.raises(BridgeError) as caught:
+        work.require_movable(SimpleNamespace(record=lambda h: {"compute": {"guest_options": {}}}), {"handle": "old"})
+    text = "\n".join([str(caught.value), *caught.value.details["unmovable"]["lines"]])
+    assert "db belongs to 999" in text and "pg_dump" in text and "chown" not in text

@@ -142,22 +142,26 @@ def movable(manager, item):
         return " ".join(printable(shlex.quote(name)) for name in names[:5]) + (" ..." if len(names) > 5 else "")
 
     foreign = [e["path"] for e in entries if "owner" in e["kinds"]]
-    if found["tops"]:
+    service = [e["path"] for e in entries if "service" in e["kinds"]]
+    if foreign or service:
         lines.append(f"The new machine makes every file for {owner}. It cannot give one to somebody else.")
+    if service:
+        lines.append(
+            f"A program in a container needs {paths(service)} as it is, for example a database. With another owner it "
+            "would not start any more. Save the data with its own tool, such as pg_dump, or keep it in a volume of the "
+            "container. Then stop the container and move the folder out of /workspace."
+        )
+    if foreign:
         if "guest_options" in (manager.record(worker) or {}).get("compute", {}):  # Only a guest has sudo.
-            few = found["listed"] <= len(entries) and len(foreign) <= 5
+            few = found["listed"] <= len(entries) and len(foreign) <= 5 or not found["tops"]
             # -h: a link itself changes, never the file that it points to.
             lines.append(
-                f"If no container needs that owner: sudo chown -hR {owner} {paths(foreign if few else found['tops'])}"
+                f"If no container needs that owner: sudo chown -hR {owner} {paths(foreign if few or service else found['tops'])}"
             )
         else:
             lines.append(
                 "This machine has no sudo. Copy the folder under another name, then let the container that made it remove it."
             )
-        lines.append(
-            "If a container needs it, for example a database: stop it, move its folder out of /workspace and copy that "
-            "yourself afterwards. With another owner it would not start any more."
-        )
     for kind, text in ADVICE.items():
         if names := [e["path"] for e in entries if kind in e["kinds"]]:
             lines.append(text.format(paths=paths(names)))

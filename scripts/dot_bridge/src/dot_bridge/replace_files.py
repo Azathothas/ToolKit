@@ -80,7 +80,9 @@ def survey(root, exclude=(), *, whole=True):
             pass  # The file system knows none, or the entry is gone.
         foreign = (info.st_uid, info.st_gid) != me
         if foreign:
-            why.append(("owner", "belongs to " + named(info.st_uid, info.st_gid)))
+            # A program of its own user, such as a database in a container, needs its owner. Root's files mostly do not.
+            kind = "owner" if info.st_uid in (0, me[0]) else "service"
+            why.append((kind, "belongs to " + named(info.st_uid, info.st_gid)))
         elif (
             folder
             and not os.access(path, os.R_OK | os.X_OK)
@@ -88,16 +90,16 @@ def survey(root, exclude=(), *, whole=True):
             and not os.access(path, os.R_OK)
         ):
             why.append(("unreadable", "cannot be read"))
-        elif folder and (path.parent == root or not whole and path == root) and not os.access(path, os.W_OK):
+        elif folder and (path.parent == root if whole else path == root) and not os.access(path, os.W_OK):
             why.append(("fixed", "is a read-only folder directly in /workspace, which cannot be put in place"))
         if why:
             count += 1
-            if not inside or any(kind != "owner" for kind, _ in why):
+            if not inside or any(kind not in ("owner", "service") for kind, _ in why):
                 entries.append(
                     dict(path=str(path), kinds=[kind for kind, _ in why], why=" and ".join(text for _, text in why))
                 )
             top = str(path if not whole else root / path.relative_to(root).parts[0])
-            if foreign and top not in tops:
+            if foreign and kind == "owner" and top not in tops:
                 tops.append(top)
         if folder:
             try:
