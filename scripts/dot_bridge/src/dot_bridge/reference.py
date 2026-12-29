@@ -2686,7 +2686,7 @@ For `compute up --setup FILE`, the PC stages a private copy and uploads the scri
 
 The lease record keeps a request ID for each setup script. With `setup_result_missing`, the machine has the receipt of the request and no result.
 With `setup_request_missing`, it has neither. The PC then compares the mark of the disk with the lease record: `/workspace/.dot-bridge-lease`, or `/etc/machine-id` in a guest.
-On the same disk it sends the same request again. The machine refuses it on another disk with `setup_disk_changed`.
+On the same disk it sends the same request again. If the disk changes in that moment, the machine refuses it with `setup_disk_changed`.
 
 The mark does not prove that the job records are still there. Keep the job folder of the lease while a start is unconfirmed. Without it the script can run twice.
 

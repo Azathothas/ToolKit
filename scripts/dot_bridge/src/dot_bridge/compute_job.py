@@ -601,7 +601,6 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         return {"state": "unknown", "reason": reason, "detail": detail, "next_argv": command}
 
     def prepare(member):
-        key, mark = disk_mark(member)
         attempts = member.setdefault("setup_requests", {})
         prior = attempts.get(digest)
         if prior is None and saved_id:
@@ -616,9 +615,6 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         )
         if prior is None or (prior.get("failed") and not pending):
             attempts[digest] = {"request_id": secrets.token_hex(16), "phase": "prepared"}
-        # The disk that this request is meant for. The machine compares it, also for a request that comes late.
-        if mark and (attempts[digest]["phase"] == "prepared" or "disk" not in attempts[digest]):
-            attempts[digest]["disk"] = {key: mark}
 
     def update(edit):
         return change(manager, lease, edit)["compute"]["setup_requests"][digest]
@@ -664,6 +660,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         if current["request_id"] == request:
             current.update(result=result, failed=result.get("exit_code", 0) != 0 or result["state"] == "not_started")
 
+    again = {}
     try:
         if not starting:
             try:
@@ -676,10 +673,13 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
                 if isinstance(sent, dict):
                     return sent
                 starting = True
+                # The disk can change after that answer. A first start needs no check: `up` has just seen the machine.
+                key, mark = disk_mark((manager.record(lease) or {}).get("compute") or {})
+                if mark:
+                    again["expected_disk"] = {key: mark}
         if starting:
             try:
-                guard = {"expected_disk": attempt["disk"]} if attempt.get("disk") else {}
-                job, code = ask(manager, lease, "start", argv=sent, name="setup", request_id=request, **guard)
+                job, code = ask(manager, lease, "start", argv=sent, name="setup", request_id=request, **again)
             except BridgeError as exc:
                 if exc.code != "request_used":
                     raise
