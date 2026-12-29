@@ -12,6 +12,7 @@ import time
 from collections import deque
 from contextvars import copy_context
 
+from . import compute_network as network
 from .compute_errors import NO_ACTIVE_RECORD, printable
 from .errors import BridgeError, ValidationError
 
@@ -27,7 +28,10 @@ TOOLS = ("git", "curl", "python3", "jq", "tmux", "rsync")
 WEB = {"github": "https://github.com", "pypi": "https://pypi.org/simple/pip/"}
 
 # The same work on each processor, all of them at the same time, twice. No thread: Python runs only one at a time.
-SPEED = r"""
+SPEED = (
+    network.PROBE
+    + r"""
+probe_rows = probe_rounds(json.loads(sys.argv[1]), 3) if len(sys.argv) > 1 else []
 import hashlib,json,os,shutil,time
 def text(path):
     try: return open(path).read()
@@ -70,8 +74,9 @@ rounds,disks=[],[]
 for _ in range(2): rounds.append(everywhere()); disks.append(disk(folder))
 names=[l.split(":",1)[1].strip() for l in text("/proc/cpuinfo").splitlines() if l.startswith("model name")]
 print(json.dumps(dict(rounds=rounds,disks=[d for d in disks if d],cpus=cpus,cpu=names[0] if names else None,load=round(load,2),
-    boot=text("/proc/sys/kernel/random/boot_id").strip())))
+    boot=text("/proc/sys/kernel/random/boot_id").strip(), probes=probe_ages(probe_rows))))
 """
+)
 
 # It runs in a login of the user, so the limits and the way out are those of the user's programs.
 CHECK = r"""
@@ -193,14 +198,17 @@ def change(manager, worker, edit):
             time.sleep(0.2)
 
 
-def read_speed(text):
+def read_speed(text, urls=None):
     """The answer of SPEED. The machine can be in other hands, so a senseless answer is none."""
     seen = json.loads(text)
     rounds = [float(value) for value in seen["rounds"]]
     disks = [int(value) for value in seen.get("disks") or ()]
     if len(rounds) != 2 or not all(0 < value < SPEED_S for value in rounds) or not 0 < int(seen["cpus"]) < 10_000:
         raise ValueError("senseless speed")
+    now = time.time()
+    probes = network.observations(seen.get("probes", []), urls or network.DEFAULT, now)
     return {
+        "network": network.summary(probes),
         "seconds": min(rounds),  # A neighbour that was busy for a moment makes one round longer.
         "rounds": rounds,
         "cpus": int(seen["cpus"]),
@@ -222,17 +230,18 @@ def processor(name):
     return " ".join(w.title() if w.isalpha() and w.isupper() and w not in ("AMD", "EPYC") else w for w in name.split())
 
 
-def measure(manager, lease):
+def measure(manager, lease, urls=None):
     """Measure one machine and keep the result in the record of its lease."""
     from .compute_repeat import steady
 
     worker, row = running(manager, lease)
-    argv = ["/usr/bin/python3", "-IB", "-c", SPEED]
-    reply = steady("The speed measurement", lambda: on_machine(manager, row, argv, SPEED_S))
+    urls = network.targets(urls)
+    argv = ["/usr/bin/python3", "-IB", "-c", SPEED, json.dumps(urls)]
+    reply = steady("The speed measurement", lambda: on_machine(manager, row, argv, SPEED_S + 22))
     if reply.get("exit_code") != 0:
         raise BridgeError(f"The speed measurement ended with exit {reply.get('exit_code')}.", code="env_command_failed")
     try:
-        speed = read_speed(reply["stdout"])
+        speed = read_speed(reply["stdout"], urls)
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         raise BridgeError("The speed measurement gave no usable answer.", code="env_bad_response") from exc
     if speed["cpu"] is None and "guest_options" in row["compute"]:
@@ -317,7 +326,8 @@ def named(manager, names):
 def measure_command(manager, args):
     """`compute measure NAME...`: again on machines that are there, all at the same time."""
     names = named(manager, args.leases)
-    done = side_by_side(lambda name: measure(manager, name), names, 64)
+    urls = network.targets(getattr(args, "probe_url", None))
+    done = side_by_side(lambda name: measure(manager, name, urls), names, 64)
     speeds = {name: None if isinstance(done[name], Exception) else done[name][1] for name in names}
     ratio, rows = compare(speeds), []
     for name in names:
@@ -335,6 +345,11 @@ def measure_table(report):
     rows, notes = [("NAME", *SPEED_COLUMNS)], [SPEED_NOTE] * any("seconds" in one for one in report["machines"])
     for one in sorted(report["machines"], key=lambda row: row.get("seconds", float("inf"))):
         rows.append((one["name"], *speed_cells(one if "seconds" in one else None, one.get("ratio"))))
+        if net := one.get("network"):
+            notes.append(
+                f"{one['name']}: HTTPS {net['asked']} asked, {net['failed']} failed, {net['slow']} slow, "
+                f"worst {net['worst_ms']} ms, codes {net['codes']}."
+            )
         if "reason" in one:
             notes.append(f"{one['name']}: not measured: {one['reason']}: {one['detail']}")
         elif one["load"] > one["cpus"] / 2:
@@ -378,7 +393,7 @@ def disk_fault(row, seen):
     return (None if now == before else "NEW DISK: everything that was on it is gone"), True
 
 
-def judge(row, seen, tools):
+def judge(row, seen, tools, *, endpoints=WEB):
     """The faults of one machine, in words. None is good."""
     web, docker = seen.get("web") or {}, seen.get("docker") or {}
     faults = [f"missing: {', '.join(seen['missing'])}"] if seen["missing"] else []
@@ -388,7 +403,7 @@ def judge(row, seen, tools):
         faults.append(f"only {(seen.get('memory_free_bytes') or 0) / 1e9:.1f} GB of memory free")
     if 0 <= seen["files"] < FILES:
         faults.append(f"only {seen['files']} open files for each program")
-    for name in WEB:
+    for name in endpoints:
         status = web.get(name)
         if type(status) is not int or status >= 500 or status == 407:
             faults.append(f"no way to {name}: {status or 'no answer'}")
@@ -401,7 +416,7 @@ def judge(row, seen, tools):
     return [printable(text) for text in ([fault] if fault else []) + faults]
 
 
-def check(manager, lease, tools):
+def check(manager, lease, tools, *, urls=None):
     """One machine: {"ok", "faults", ...}. It logs in as the user does."""
     from .compute_calls import run
 
@@ -409,7 +424,8 @@ def check(manager, lease, tools):
         worker, row = running(manager, lease)
         if why := lost_disk(row):
             return {"name": lease, "handle": worker, "ok": False, "login": False, "same_disk": False, "faults": [why]}
-        argv = ["python3", "-IB", "-c", CHECK, json.dumps({"tools": tools, "web": WEB})]
+        endpoints = WEB if urls is None else {f"probe_{i}": url for i, url in enumerate(network.targets(urls), 1)}
+        argv = ["python3", "-IB", "-c", CHECK, json.dumps({"tools": tools, "web": endpoints})]
         reply, _ = run(manager, worker, argv, timeout_ms=CHECK_MS)
     except (BridgeError, OSError) as exc:
         return {"name": lease, "ok": False, "login": False, "faults": [f"no login: {failure(exc)['detail']}"]}
@@ -422,7 +438,7 @@ def check(manager, lease, tools):
         if reply["exit_code"] != 0:
             raise ValueError
         seen = json.loads(reply["stdout"])
-        faults = judge(row, seen, tools)
+        faults = judge(row, seen, tools, endpoints=endpoints)
     except (ValueError, TypeError, KeyError, AttributeError):
         why = "python3 is missing" if reply["exit_code"] == 127 else f"exit {reply['exit_code']}"
         return {**out, "faults": [f"the check itself did not finish: {why}"]}

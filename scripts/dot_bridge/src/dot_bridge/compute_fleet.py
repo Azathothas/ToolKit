@@ -393,7 +393,8 @@ def finish(manager, fleet, name, handle, script, note):
                 fault += f". Inspect with dot_bridge compute job log {name} setup"
             return {"name": name, "handle": handle, "ok": False, "setup_failed": True, "faults": [fault]}
     note(name, "check")
-    return {**look.check(manager, handle, fleet.data["tools"]), "name": name}
+    options = {"urls": urls} if (urls := fleet.data.get("probe_urls")) else {}
+    return {**look.check(manager, handle, fleet.data["tools"], **options), "name": name}
 
 
 def hand_over(manager, fleet, handle):
@@ -599,7 +600,9 @@ class Call:
 
     def measure(self, names, rows):
         """Exceptions for machines that could not be measured."""
-        done = self.side(lambda name: look.measure(self.manager, rows[name][0])[1], names, len(names))
+        urls = self.fleet.data.get("probe_urls")
+        options = {"urls": urls} if urls else {}
+        done = self.side(lambda name: look.measure(self.manager, rows[name][0], **options)[1], names, len(names))
         # A failed fresh sample must also supersede any older speed when this call builds its comparison.
         self.speeds.update({name: None if isinstance(speed, Exception) else speed for name, speed in done.items()})
         return {name: result for name, result in done.items() if isinstance(result, Exception)}
@@ -988,6 +991,7 @@ def begin(manager, args, say):
     options = {name: getattr(args, name, None) for name in OPTIONS}
     if path := options["tailscale_credential_file"]:
         options["tailscale_credential_file"] = str(Path(path).expanduser().resolve())
+    urls = look.network.targets(args.probe_url) if args.probe_url else None
     total = plan(manager, args, say, options)
     fleet = Fleet.new(
         manager.home,
@@ -999,6 +1003,7 @@ def begin(manager, args, say):
             "total": total,
             "names": [],
             "cpu": args.cpu or [],
+            "probe_urls": urls,
             "tools": tools,
             "setup": str(args.setup_file.expanduser().resolve()) if args.setup_file else None,
             "setup_done": {},

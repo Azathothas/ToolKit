@@ -935,11 +935,18 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     measure = compute_actions.add_parser(
         "measure",
         parents=[sub_globals],
-        help="Measure the speed of machines at the same time: seconds for one fixed task on all processors.",
+        help="Measure CPU speed, disk writes and HTTPS responses on the named leases at the same time.",
         description="It loads each machine for some seconds, so it asks for names. The result, the processor and the "
         "write speed of the disk stay in the record of the lease. After a restart by the service a machine can be on "
         "another host, so measure it again.",
     )
+    for command_parser in (up, measure):
+        command_parser.add_argument(
+            "--probe-url",
+            action="append",
+            metavar="HTTPS_URL",
+            help="Choose an HTTPS endpoint without credentials, query or fragment. Repeat for up to four endpoints. On up, use with --count.",
+        )
     measure.add_argument("leases", nargs="+", metavar="LEASE", help=lease_help)
     check = compute_actions.add_parser(
         "check",
