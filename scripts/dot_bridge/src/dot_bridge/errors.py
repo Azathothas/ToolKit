@@ -330,11 +330,12 @@ def _mask_login(match: re.Match[str]) -> str:
 _URL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)([?&](?:" + _URL_SECRET_PARAMS + r")=)(?!<redacted)[^&\s#\"'<>]+"), r"\1<redacted>"),
 )
+_BEARER_CHAR = r"[A-Za-z0-9._~+/=-]"
 _TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Bearer tokens of any length (prose words after "Bearer" excepted) and JWT/JWS/JWE compact forms,
     # including unsigned tokens and empty segments.
     (
-        re.compile(r"(?i)\b(Bearer[ \t]{1,8})(?!<redacted)(?!(?:" + _BEARER_PROSE + r")\b)[A-Za-z0-9._~+/=-]+"),
+        re.compile(rf"(?i)\b(Bearer[ \t]+)(?!<redacted)(?!(?:{_BEARER_PROSE})(?!{_BEARER_CHAR})){_BEARER_CHAR}+"),
         r"\1<redacted>",
     ),
     (
