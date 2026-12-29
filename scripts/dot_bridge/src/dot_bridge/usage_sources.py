@@ -374,7 +374,7 @@ class CodexHome:
 
 def gateway_token_counts(usage):
     """Keep measured counters, including a total when the service reports only that."""
-    if not usage or usage.get("estimated"):
+    if not usage or usage.get("estimated") or usage.get("usage_unknown"):
         return {}
     reported = {
         "input_tokens": usage["input_tokens"] if usage.get("input_tokens") is not None else usage.get("prompt_tokens"),

@@ -1412,3 +1412,11 @@ def test_access_counters_match_partial_ledger_evidence(tmp_path, usage):
     counts = gateway_token_counts(usage)
     assert bool(counts) == record["usage_known"]
     assert counts.get("total_tokens") == record["total_tokens"]
+
+
+def test_unknown_usage_is_not_a_measured_zero():
+    from dot_bridge.usage_sources import gateway_token_counts
+
+    zeros = dict(input_tokens=0, output_tokens=0, total_tokens=0)
+    assert gateway_token_counts(zeros) == zeros
+    assert gateway_token_counts(dict(zeros, usage_unknown=True)) == {}
