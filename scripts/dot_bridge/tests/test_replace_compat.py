@@ -80,3 +80,38 @@ def test_changed_source_at_final_discard_cancels_the_durable_retirement(lease, m
     assert row["state"] == "running" and row["compute"]["schema"] == compute_draft.SCHEMA
     assert "saved_source" not in row["compute"] and "discard_revision" not in row
     assert m.record(target)["state"] == "running"
+
+
+def test_later_reap_protects_the_verified_destination_until_discard(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_writers
+    from dot_bridge.errors import BridgeError
+
+    m = lease.m
+    target = "env-" + "f" * 32
+    row = m.record(HANDLE)
+    token = "b" * 24
+    row["compute"].update(replacement_retire=token)
+    m._store(HANDLE, row)
+    m._store(
+        target,
+        dict(row, compute=dict(row["compute"], generation=target, replacement_receipt=token, workspace_id="disk")),
+    )
+    item = dict(id=token, handle=HANDLE, winner="candidate", candidates={"candidate": dict(handle=target, disk="disk")})
+    compute_lifecycle.request_retirement(m, HANDLE, False, saved_source={"replacement": item})
+
+    class Checked(Exception):
+        pass
+
+    def discard_path(manager, worker, row):
+        with pytest.raises(BridgeError, match="inspecting"):
+            with compute_writers.activity(manager, target, "copy"):
+                pass
+        with pytest.raises(BridgeError, match="still running"):
+            compute_writers.require_idle(manager, target)
+        raise Checked()
+
+    monkeypatch.setattr(compute_draft, "settle_lost_create", discard_path)
+    with pytest.raises(Checked):
+        compute_draft.stop(m, HANDLE, m.record(HANDLE))
+    with compute_writers.activity(m, target, "copy"):
+        pass

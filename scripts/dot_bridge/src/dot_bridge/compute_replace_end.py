@@ -264,8 +264,9 @@ def retire(manager, item):
         refuse("conflict", "The source retirement receipt changed. Inspect both leases with dot_bridge compute list.")
     with ExitStack() as stack:
         if row["state"] == "running":
-            stack.enter_context(exclusion(manager, item))
-            inspect(manager, item)
+            stack.enter_context(compute_writers.activity(manager, old, "inspection"))
+            with compute_writers.activity(manager, work.candidate(item), "inspection"):
+                inspect(manager, item)
         report, code = compute_lifecycle.down(manager, old, lambda _: None, saved_source=saved_source(item))
         if code:
             raise BridgeError(

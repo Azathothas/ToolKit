@@ -4,7 +4,7 @@ import json
 import os
 import re
 import uuid
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -116,50 +116,62 @@ def check_final_copy(manager, worker, row):
 
 
 @contextmanager
-def activity(manager, worker, action, *, allow_ssh_loss=False):
-    """One kernel lock per writer, so independent copies and sessions run concurrently."""
-    group = "inspection" if action == "inspection" else "writer"
-    kind = f"{group}-{action}-{os.getpid()}-{uuid.uuid4().hex}"
-    lock = manager._lease_lock(worker, kind)
-    sessions = []
-    with state(manager, worker):
-        row = manager.record(worker)
-        if not row:
-            raise BridgeError(
-                f"No lease {worker} in this profile. Run dot_bridge compute list.", code="no_active_record"
-            )
-        if row.get("state") != "running":
-            raise BridgeError(
-                f"The lease is no longer running. Check dot_bridge compute status {worker}.", code="lease_closing"
-            )
-        if group == "inspection":
-            require_idle(manager, worker)
-            if not (allow_ssh_loss or _end_sessions.get()):
-                sessions = [action for action in SSH if active(manager, worker, "writer", only=action)]
-        elif active(manager, worker, "inspection"):
-            raise BridgeError(
-                f"Retirement is inspecting this lease. Check dot_bridge compute status {worker}.", code="lease_closing"
-            )
-        lock.acquire()
-    token = None
-    try:
-        if group == "inspection":
-            identity = (os.getpid(), lock.lock_file)
-            token = _inspections.set({**_inspections.get(), identity: (worker, tuple(sessions))})
-        if group == "inspection" and row["compute"].get("pending_job_starts"):
-            from .compute_job import reconcile_starts
+def activity(manager, worker, action, *, allow_ssh_loss=False, exclusive=False):
+    """One kernel lock per writer, so independent copies and sessions run concurrently.
 
-            reconcile_starts(manager, worker, row, cancel=bool(allow_ssh_loss or _end_sessions.get()))
-        if sessions:
-            check_sessions(manager, worker, row, sessions)
-        yield
-    finally:
-        if token is not None:
-            _inspections.reset(token)
-        lock.release()
-        # The next probe can remove this unique marker if another state decision is in progress.
-        with suppress(Timeout), state(manager, worker, wait=0):
-            Path(lock.lock_file).unlink(missing_ok=True)
+    An inspection may open another one for the same request, as `compute down` does. `exclusive` refuses that too.
+    `verified-copy` keeps every writer and every retirement away from the disk that holds the only other copy."""
+    groups = {"inspection": ("inspection",), "verified-copy": ("inspection", "writer")}.get(action, ("writer",))
+    marker = f"{action}-{os.getpid()}-{uuid.uuid4().hex}"
+    locks = [manager._lease_lock(worker, f"{group}-{marker}") for group in groups]
+    sessions, inspecting = [], action == "inspection"
+    with ExitStack() as held:
+        with state(manager, worker):
+            row = manager.record(worker)
+            if not row:
+                raise BridgeError(
+                    f"No lease {worker} in this profile. Run dot_bridge compute list.", code="no_active_record"
+                )
+            if row.get("state") != "running":
+                raise BridgeError(
+                    f"The lease is no longer running. Check dot_bridge compute status {worker}.", code="lease_closing"
+                )
+            if "inspection" in groups:
+                if (exclusive or not inspecting) and active(manager, worker, "inspection"):
+                    raise BridgeError(
+                        f"Another retirement inspection is open for {worker}. Wait for it to finish before retrying.",
+                        code="lease_inspection_active",
+                    )
+                require_idle(manager, worker)
+                if inspecting and not (allow_ssh_loss or _end_sessions.get()):
+                    sessions = [plane for plane in SSH if active(manager, worker, "writer", only=plane)]
+            elif active(manager, worker, "inspection"):
+                raise BridgeError(
+                    f"Retirement is inspecting this lease. Check dot_bridge compute status {worker}.",
+                    code="lease_closing",
+                )
+            for lock in locks:
+                held.enter_context(lock)
+        token = None
+        try:
+            if inspecting:
+                identity = (os.getpid(), locks[0].lock_file)
+                token = _inspections.set({**_inspections.get(), identity: (worker, tuple(sessions))})
+                if row["compute"].get("pending_job_starts"):
+                    from .compute_job import reconcile_starts
+
+                    reconcile_starts(manager, worker, row, cancel=bool(allow_ssh_loss or _end_sessions.get()))
+            if sessions:
+                check_sessions(manager, worker, row, sessions)
+            yield
+        finally:
+            if token is not None:
+                _inspections.reset(token)
+            held.close()
+            # The next probe can remove this unique marker if another state decision is in progress.
+            with suppress(Timeout), state(manager, worker, wait=0):
+                for lock in locks:
+                    Path(lock.lock_file).unlink(missing_ok=True)
 
 
 def active(manager, worker, group, *, except_own=False, only=None):

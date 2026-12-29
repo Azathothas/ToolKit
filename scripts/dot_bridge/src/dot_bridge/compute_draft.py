@@ -701,6 +701,19 @@ def draft_ended(manager, row, status):
 
 
 def stop(manager, worker, row):
+    saved = row["compute"].get("saved_source")
+    if isinstance(saved, dict) and "replacement" in saved and not row.get("discard_ack"):
+        from .compute_replace_work import candidate
+        from .compute_writers import activity
+
+        # Includes later timer reaps. Protect the positive verification through the
+        # discard RPC, even if the command that requested retirement has disappeared.
+        with activity(manager, candidate(saved["replacement"]), "verified-copy"):
+            return _stop(manager, worker, row)
+    return _stop(manager, worker, row)
+
+
+def _stop(manager, worker, row):
     from . import compute_writers
     from .compute_admission import authority_check
     from .compute_session import is_surely_empty
