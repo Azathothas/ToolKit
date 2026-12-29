@@ -48,3 +48,106 @@ def test_dotted_policy_retains_layout(tmp_path, inline):
     result = path.read_bytes()
     assert result.startswith(b"# keep\r\n") and result.endswith(b" # policy")
     assert field in result
+
+
+@pytest.mark.parametrize("toml", [True, False])
+@pytest.mark.parametrize("depth", [700, 1500])
+def test_deep_settings_refusal(tmp_path, toml, depth):
+    path = tmp_path / ("config.toml" if toml else "claude_desktop_config.json")
+    nested = b"[" * depth + b"]" * depth
+    raw = b"x=" + nested if toml else b'{"x":' + nested + b"}"
+    path.write_bytes(raw)
+    with pytest.raises(ValidationError, match="nesting"):
+        if toml:
+            install_mcp.update_codex_config(tmp_path, command="dot_bridge")
+        else:
+            install_json(tmp_path)
+    assert path.read_bytes() == raw
+
+
+def test_settings_denied_names_destination(tmp_path, monkeypatch):
+    from dot_bridge import fileio
+
+    path = tmp_path / "config.toml"
+    path.write_bytes(b"# original")
+
+    def denied(*args, **kwargs):
+        raise PermissionError(13, "Permission denied", "random.tmp")
+
+    monkeypatch.setattr(fileio.tempfile, "mkstemp", denied)
+    with pytest.raises(ValidationError, match=r"config.toml.*write access"):
+        fileio.SettingsFile(path).write(b"# changed", b"# original")
+    assert path.read_bytes() == b"# original"
+
+
+def test_mode_change_before_rename(tmp_path, monkeypatch):
+    import os
+    from dot_bridge import fileio
+
+    if os.name == "nt":
+        pytest.skip("POSIX permissions")
+    path = tmp_path / "config.toml"
+    path.write_bytes(b"# original")
+    path.chmod(0o640)
+    replace = fileio.atomic_replace
+
+    def restrict(*args, **kwargs):
+        path.chmod(0o600)
+        return replace(*args, **kwargs)
+
+    monkeypatch.setattr(fileio, "atomic_replace", restrict)
+    with pytest.raises(ValidationError, match="changed"):
+        fileio.SettingsFile(path).write(b"# changed", b"# original")
+    assert path.read_bytes() == b"# original"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("number", [b"1e400", b"9007199254740993", b"-0"])
+def test_refuse_lossy_cli_numbers(tmp_path, monkeypatch, number):
+    import json
+
+    path = tmp_path / ".claude.json"
+    original = b'{"limit":' + number + b"}"
+    path.write_bytes(original)
+    monkeypatch.setattr(hosts, "find_claude_cli", lambda *_: {"path": "stub"})
+
+    def save(command, **kwargs):
+        # A JSON writer with binary64 numbers rounds integers and emits null for overflow.
+        doc = json.loads(original)
+        doc["limit"] = None if number == b"1e400" else int(float(doc["limit"]))
+        doc["mcpServers"] = {"dot_bridge": json.loads(command[-1])}
+        path.write_bytes(json.dumps(doc).encode())
+
+    monkeypatch.setattr(hosts.subprocess, "run", save)
+    with pytest.raises(ValidationError, match="number"):
+        hosts.install_claude(
+            ProfileContext("work", tmp_path, "test"),
+            "claude-code",
+            tmp_path,
+            "user",
+            None,
+            False,
+            False,
+            command=str(tmp_path / "dot_bridge.exe"),
+        )
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("existing_only", [False, True])
+def test_null_diagnostic(tmp_path, existing_only):
+    path = tmp_path / "claude_desktop_config.json"
+    path.write_bytes(b'{"mcpServers":{"dot_bridge":null}}')
+    with pytest.raises(ValidationError, match="null.*Review"):
+        install_json(tmp_path, existing_only=existing_only)
+
+
+def test_subtable_only(tmp_path):
+    path = tmp_path / "config.toml"
+    original = b"# before\n[mcp_servers.dot_bridge.env] # header\nX='x' # end"
+    path.write_bytes(original)
+    install_mcp.update_codex_config(tmp_path, command="dot_bridge")
+    result = path.read_bytes()
+    start = result.index(b"[mcp_servers.dot_bridge]")
+    end = result.index(b"[mcp_servers.dot_bridge.env]")
+    assert result[:start] + result[end:] == original

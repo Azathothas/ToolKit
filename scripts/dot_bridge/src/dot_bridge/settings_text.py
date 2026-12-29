@@ -11,14 +11,32 @@ import tomli_w
 REWRITE_NOTICE = "Rewriting the format of this TOML"
 
 
+def check_nesting(operation, *args, **kwargs):
+    # Verification can exhaust the stack even if the decoder succeeded.
+    try:
+        return operation(*args, **kwargs)
+    except RecursionError as exc:
+        from .errors import ValidationError
+
+        raise ValidationError("Settings exceed the supported nesting depth. Reduce nesting before retrying.") from exc
+
+
+def parse_toml(text):
+    return check_nesting(tomllib.loads, text)
+
+
 def same(a, b):
+    return check_nesting(_same, a, b)
+
+
+def _same(a, b):
     """Equality with distinct booleans, integers and floats, including TOML NaNs."""
     if type(a) is not type(b):
         return False
     if isinstance(a, dict):
-        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
     if isinstance(a, list):
-        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
     if isinstance(a, float):
         return a.hex() == b.hex()
     return a == b
@@ -225,11 +243,19 @@ class Toml:
             else:
                 # Policy-only dotted entries need not have a command yet.
                 # Use the first assignment, before any nested inline members.
-                (start, first, _, inline), depth = min(
-                    (span, len(path) - len(key)) for path, span in self.fields.items() if path[: len(key)] == key
-                )
+                anchors = []
+                for path, (start, first, _, inline) in self.fields.items():
+                    if path[: len(key)] == key:
+                        field = first - 2 * (len(path) - len(key))
+                        if field >= start:
+                            anchors.append((start, field, inline))
+                if not anchors:
+                    # Only child headers exist. Define the implicit parent separately.
+                    block = tomli_w.dumps({key[0]: {key[1]: extra}}).replace("\n", nl)
+                    return self.insert_server(key[1], extra, block, nl)
+                start, field, inline = min(anchors)
                 pos = self.tokens[start].start()
-                prefix = self.text[pos : self.tokens[first - 2 * depth].start()]
+                prefix = self.text[pos : self.tokens[field].start()]
                 sep = ", " if inline else nl
                 addition = "".join(f"{prefix}{k} = {literal(v)}{sep}" for k, v in extra.items())
             edits.append((pos, pos, addition))

@@ -16,7 +16,7 @@ from .fileio import SettingsFile, read_shared, read_shared_bytes
 from .agent_spec import SKILL_PATH as SKILL
 from .distribution import CHECKOUT
 from .errors import ValidationError
-from .settings_text import json_text, same
+from .settings_text import check_nesting, json_text, same
 from .install_mcp import (
     BARE_LAUNCHERS,
     MCP_SERVER_NAME,
@@ -111,7 +111,8 @@ def _config(path, raw=None):
         return result
 
     try:
-        doc = json.loads(
+        doc = check_nesting(
+            json.loads,
             (read_shared_bytes(SettingsFile(path).target) if raw is None else raw).decode("utf-8-sig"),
             object_pairs_hook=unique,
         )
@@ -248,6 +249,29 @@ def find_claude_cli(explicit=None):
     return {"path": str(path), "source": source}
 
 
+def _check_cli_numbers(raw):
+    """The external writer can round numbers before we get to verify its changes."""
+    import math
+    from decimal import Decimal, InvalidOperation
+
+    def check(word):
+        rounded = float(word)
+        try:
+            if (
+                Decimal(word) == Decimal(str(rounded))
+                and math.isfinite(rounded)
+                and not (rounded == 0 and word.startswith("-"))
+            ):
+                return rounded
+        except InvalidOperation:
+            pass
+        raise ValidationError(
+            "The Claude CLI may change a JSON number. Review numeric precision before retrying install-mcp."
+        )
+
+    check_nesting(json.loads, raw, parse_int=check, parse_float=check, parse_constant=check)
+
+
 def install_claude(
     ctx,
     target,
@@ -304,9 +328,11 @@ def install_claude(
         doc = _config(path, raw) if existed else {}
         servers = read_servers(doc)
         current = servers.get(MCP_SERVER_NAME)
-        if existing_only and current is None:
+        if existing_only and MCP_SERVER_NAME not in servers:
             raise ValidationError("The managed Claude entry was removed. Retry the update.")
         if MCP_SERVER_NAME in servers:
+            if current is None:
+                raise ValidationError(f"The dot_bridge launcher entry is null. Review {path} before retrying.")
             args = current.get("args") if isinstance(current, dict) else None
             if not isinstance(args, list) or not all(isinstance(a, str) for a in args) or "mcp" not in args:
                 raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")
@@ -366,6 +392,9 @@ def install_claude(
                 raise ValidationError(
                     f"Local entry already exists. Run `{repair}` in this project. Repeat install-mcp."
                 )
+        use_cli = cli and settings.target == path and (not current or uninstall)
+        if use_cli and out["changed"] and raw:
+            _check_cli_numbers(raw)
         if dry_run or not out["changed"]:
             return out
         project = Path.cwd().as_posix() if scope == "local" else None
@@ -404,7 +433,7 @@ def install_claude(
             servers.pop(MCP_SERVER_NAME, None)
         original = raw
         rendered = json_text(original, doc)
-        if cli and settings.target == path and (not current or uninstall):
+        if use_cli:
             settings.check(raw if existed else None)
             cli_command = [cli["path"], "mcp", "remove" if uninstall else "add-json", "--scope", scope, MCP_SERVER_NAME]
             if not uninstall:
