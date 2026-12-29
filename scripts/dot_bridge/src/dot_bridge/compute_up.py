@@ -39,12 +39,10 @@ def start(manager, args, script):
             }
             code = 130
         except BridgeError as exc:  # The machine is there. Its report must not get lost.
-            repeat = exc.code != "job_runs"
             done = {
                 "state": "not_started" if exc.code == "job_runs" else "unknown",
                 "reason": exc.code,
                 "detail": f"{exc.code}: {exc}",
-                "next_argv": [*prefix(manager), "job", "wait", report["handle"], "setup"],
             }
         if show:
             show(b"", 0)
@@ -54,10 +52,16 @@ def start(manager, args, script):
             done = {**done, "next_argv": [*prefix(manager), *words]}
             if done.get("reason") == "start_unconfirmed":
                 done["detail"] = f"Start was unconfirmed. Recover this setup with {line}."
+            if done.get("reason") == "job_runs":
+                done["wait_argv"] = [*prefix(manager), "job", "wait", report["handle"], "setup"]
+                done["detail"] = (
+                    f"Another setup is still running. This script did not start. After that setup ends, run {line}."
+                )
             action = (
                 "run setup again" if "exit_code" in done or done["state"] == "not_started" else "recover this setup"
             )
-            args.progress(f"To {action}, run {line}")
+            if done.get("reason") != "job_runs":
+                args.progress(f"To {action}, run {line}")
         if done.get("exit_code") == 0 and done.get("detail"):
             args.progress(printable(done["detail"]))
         report["setup"] = done

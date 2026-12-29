@@ -348,8 +348,10 @@ def test_setup_busy_is_a_structured_result_on_resume(run, monkeypatch, tmp_path)
     file.write_text("true")
     result, code = run("compute", "up", "--resume", HANDLE, "--setup", str(file))
     assert code == 1 and result["setup"]["state"] == "not_started"
-    assert result["setup"]["reason"] == "job_runs" and result["setup"]["next_argv"][-2:] == [HANDLE, "setup"]
-    assert result["setup"]["next_argv"] == [*admission.prefix(m), "job", "wait", HANDLE, "setup"]
+    assert result["setup"]["reason"] == "job_runs"
+    assert result["setup"]["wait_argv"] == [*admission.prefix(m), "job", "wait", HANDLE, "setup"]
+    # The end of the other script says nothing about this one, which did not start.
+    assert result["setup"]["next_argv"] == [*admission.prefix(m), "up", "--resume", HANDLE, "--setup", str(file)]
 
 
 def test_json_log_cursor_waits_for_delivered_output(run, monkeypatch):
