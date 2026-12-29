@@ -8,6 +8,7 @@
 - After a finished replacement, `compute replace NAME --end-old --yes` ends the kept machine and leases nothing.
 - After that, `--end-old` refuses while something lies only on the old machine: copy it, then use `compute down NAME-old --yes`.
 - If the new machine ends or loses its disk, `NAME-old` counts as the only copy of the workspace and is not ended unasked.
+- Login keys that you added on the old machine are named before it ends, and an older `NAME-old` from an earlier replacement is named too.
 - Each preview of a replacement begins with the number of machines that it buys.
 - `dot_bridge events --until machine.replaced_has_changes` tells when work on `NAME-old` was found shortly before its end.
 - `dot_bridge compute replace --unfit` snapshots the affected leases, and repeating an interrupted command resumes that batch.

@@ -3047,6 +3047,10 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    After the copy, `--end-old` still refuses, because the files arrive under another name.
    It also refuses when the new machine has ended or lost its disk, because the workspace then exists only on `NAME-old`.
+   Until you end one of them, both machines live and cost.
+
+   The look compares the top level of `/workspace`. A file that is gone from inside a folder of the new machine goes unnoticed.
+   Login keys that you added count as yours. After two replacements the answer also names an older `NAME-old`.
 
    The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.
    An `update --to` 0.2.1 or 0.2.0 stops while `NAME-old` lives, because their timers renew it without an end.
