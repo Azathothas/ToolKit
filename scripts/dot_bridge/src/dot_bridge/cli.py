@@ -907,6 +907,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         default="auto",
         help="auto takes the portal, and the platform's own tunnel if the portal is slow or fails.",
     )
+    proxy.add_argument("--replacement-copy", nargs=2, help=argparse.SUPPRESS)
     proxy.add_argument("--share", metavar="WHO", help="Carry the login of a receiver of compute share.")
     proxy.add_argument("handle", help=f"{lease_help} LEASE.dbr and NAME.dbr work too.")
     known = compute_actions.add_parser(
@@ -4658,7 +4659,8 @@ def main(argv: list[str] | None = None) -> int:
                     elif args.ssh_target == "container":
                         code = run_proxy(manager, *chosen, host_plane=True)
                     else:
-                        code = run_proxy(manager, *chosen)
+                        options = {"replacement_copy": args.replacement_copy} if args.replacement_copy else {}
+                        code = run_proxy(manager, *chosen, **options)
                     report = None
                 elif args.compute_action == "known-host":
                     from .compute_session import run_known_host

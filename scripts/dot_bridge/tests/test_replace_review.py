@@ -184,3 +184,45 @@ def test_new_fault_on_winner_keeps_source(stage, monkeypatch):
             swap.end.transfer(rows, item)
         else:
             swap.end.before_discard(manager, "old", rows["old"], item)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Parse the Unix SSH command")
+def test_internal_copy_proxy_preserves_candidate_but_ordinary_login_takes_it(tmp_path, monkeypatch):
+    import shlex
+    from pathlib import Path
+    from contextlib import nullcontext
+    from dot_bridge import compute_admission, compute_fleet_look, compute_session, compute_switch, compute_writers
+    from dot_bridge.cli import _build_parser
+
+    old, new = ("env-" + c * 32 for c in "ab")
+    ident = "1" * 24
+    member = dict(generation=new, fleet=ident, replacement_id=ident)
+    row = dict(state="running", compute=member)
+    manager = SimpleNamespace(home=tmp_path, records=lambda: {new: row}, record=lambda _: row)
+    item = dict(id=ident, handle=old, winner="spare", candidates={"spare": dict(handle=new)})
+    monkeypatch.setattr(compute_admission, "authorize", lambda *a, **k: (new, row))
+    monkeypatch.setattr(compute_session, "installed_argv", lambda _: ["bridge"])
+    monkeypatch.setattr(compute_session, "_authorized_proxy", lambda *a: 0)
+    monkeypatch.setattr(compute_switch, "refuse", lambda *a: None)
+    monkeypatch.setattr(compute_writers, "activity", lambda *a: nullcontext())
+    monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(member))
+
+    def remote(m, i, h, verb, *args):
+        if verb == "inventory":
+            return {"only": "a" * 64} if h == old else {}
+        return f"/stage/.cache/dot-bridge/replace-{ident}/{args[1]}.tar"
+
+    def connect(ends, argv, forward, *a, **kw):
+        config = Path(forward[2]).read_text()
+        command = next(line for line in config.splitlines() if line.strip().startswith("ProxyCommand "))
+        args = _build_parser().parse_args(shlex.split(command.replace("%n", ends[1].host))[2:])
+        opts = {k: v for k, v in vars(args).items() if k == "replacement_copy" and v}
+        assert compute_session.proxy(manager, args.handle, **opts) == 0
+        return {}, 0
+
+    monkeypatch.setattr(swap.work, "remote", remote)
+    monkeypatch.setattr(swap.work.compute_copy, "one", connect)
+    swap.work.copy(manager, item, lambda: None)
+    assert member.get("fleet") == ident
+    compute_session.proxy(manager, new + ".dbr")
+    assert "fleet" not in member

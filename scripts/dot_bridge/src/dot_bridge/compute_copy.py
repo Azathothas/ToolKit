@@ -512,12 +512,13 @@ STOPPED = "stopped at the keyboard"
 
 
 @contextlib.contextmanager
-def routes(manager):
+def routes(manager, *, replacement_copy=None):
     """What reaches the ends: `argv(end)` starts the program there, `forward` carries a local end into a lease."""
     with tempfile.TemporaryDirectory() as directory:
         conf = Path(directory) / "config"
         compute_session.write_ssh_names(manager.home, manager.records)
-        conf.write_text(compute_session.ssh_config(manager.home), encoding="utf-8")
+        options = {"replacement_copy": replacement_copy} if replacement_copy else {}
+        conf.write_text(compute_session.ssh_config(manager.home, **options), encoding="utf-8")
         ssh = compute_keys.binary("ssh")
         forward = [ssh, "-F", str(conf), "-T", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3"]
         launch = shlex.join(["python3", "-IB", "-c", BOOT])
@@ -882,7 +883,8 @@ def command(manager, args):
                         or re.fullmatch(r"env-[a-f0-9]{32}", name)
                     ):
                         raise compute_session.missing_lease(name)
-        with routes(manager) as (argv, forward):
+        options = {"replacement_copy": args.replacement_copy} if getattr(args, "replacement_copy", None) else {}
+        with routes(manager, **options) as (argv, forward):
             if len(pairs) > 1:
                 return several(args, pairs, argv, forward, manager)
             result, code = one(pairs[0][1], argv, forward, args.streams, via=args.via, manager=manager)

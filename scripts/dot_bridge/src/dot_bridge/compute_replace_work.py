@@ -162,7 +162,12 @@ def copy(manager, item, save, *, remaining=False):
             _, code = compute_copy.command(
                 manager,
                 SimpleNamespace(
-                    source=f"{old}.dbr:{left}", destination=f"{new}.dbr:{right}", streams=None, via=None, as_json=True
+                    source=f"{old}.dbr:{left}",
+                    destination=f"{new}.dbr:{right}",
+                    streams=None,
+                    via=None,
+                    as_json=True,
+                    replacement_copy=(new, item["id"]),
                 ),
             )
             if code == 130:

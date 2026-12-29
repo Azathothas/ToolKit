@@ -1198,7 +1198,7 @@ def setup_notice(stage):
         notice.join()
 
 
-def proxy(manager, host, route="auto", *, host_plane=False):
+def proxy(manager, host, route="auto", *, host_plane=False, replacement_copy=None):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease's SSH server.
 
     `auto` starts with the portal, and the platform route goes on beside it if the portal is slow or fails."""
@@ -1215,7 +1215,18 @@ def proxy(manager, host, route="auto", *, host_plane=False):
         compute_switch.refuse(manager.home)
     with setup_notice("lease authorization"), request_deadline(deadline):
         worker, row = authorize(manager, host, purpose="host-proxy" if host_plane else "proxy")
-        if not bridge_env.get(TICKET_ENV) and row["compute"].get("fleet"):  # ssh or scp of the user, by its name.
+        if replacement_copy and worker == replacement_copy[0]:
+            # The replacement's own copy uses stock SSH. Keep all admission and writer checks.
+            member = row["compute"]
+            if not (
+                member.get("fleet") == member.get("replacement_id") == replacement_copy[1]
+                and not member.get("fleet_ending")
+            ):
+                raise BridgeError(
+                    "The copy destination is no longer reserved. Inspect both leases with dot_bridge compute list.",
+                    code="conflict",
+                )
+        elif not bridge_env.get(TICKET_ENV) and row["compute"].get("fleet"):  # ssh or scp of the user, by its name.
             from .compute_fleet_mark import take
 
             take(manager, [worker])
@@ -1408,12 +1419,14 @@ def write_ssh_names(home, read):
             atomic_write_bytes(path, data, require_private=True)
 
 
-def ssh_config(home, route="auto", *, host=None, worker=None):
+def ssh_config(home, route="auto", *, host=None, worker=None, replacement_copy=None):
     """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr or NAME.dbr with the pinned key."""
     from .compute_rendezvous import selected
 
     base = installed_argv(home)
     proxy = [*base, "compute", "proxy"]
+    if replacement_copy:
+        proxy.extend(["--replacement-copy", *replacement_copy])
     if route in ("portal", compute_platform.ROUTE) or selected(home, route) == "rendezvous":
         proxy.extend(["--route", selected(home, route)])
     keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix().replace("%", "%%")
