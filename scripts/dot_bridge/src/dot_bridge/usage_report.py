@@ -2055,9 +2055,7 @@ def reported_gateway_client_hours(home, since, *, http):
     client = request_client.get() if http else None
     if http and not client:
         return []
-    return gateway_client_hours(
-        [home], parse_bound(since or DEFAULT_WINDOW, tz=None, end=False, now=dt.datetime.now(dt.UTC)), client=client
-    )
+    return gateway_client_hours([home], _parse_since_ts(since or DEFAULT_WINDOW), client=client)
 
 
 def run_usage(

@@ -1335,3 +1335,25 @@ def test_mcp_client_hours_follow_authentication_on_a_kept_connection(tmp_path):
                 thread.join()
     finally:
         dispatcher.close()
+
+
+def test_remote_client_hours_use_the_ledger_date_boundary(tmp_path, monkeypatch):
+    import time
+    from dot_bridge.gateway_share import request_client
+    from dot_bridge.usage_report import reported_gateway_client_hours
+
+    if not hasattr(time, "tzset"):
+        pytest.skip("requires a process-local timezone change")
+    path = tmp_path / ".dot_bridge" / "gateway-access.jsonl"
+    path.parent.mkdir()
+    path.write_text(json.dumps(dict(ts="2026-12-11T01:00:00Z", client="batch-1", status=200)) + "\n")
+    previous = request_client.set("batch-1")
+    try:
+        with monkeypatch.context() as context:
+            context.setenv("TZ", "EST5")
+            time.tzset()
+            rows = reported_gateway_client_hours(tmp_path, "2026-12-11", http=True)
+            assert [row["hour"] for row in rows] == ["2026-12-11T01:00:00Z"]
+    finally:
+        request_client.reset(previous)
+        time.tzset()
