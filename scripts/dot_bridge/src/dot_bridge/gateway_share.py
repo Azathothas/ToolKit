@@ -340,7 +340,7 @@ class Shares:
                 row = (0, None)  # Closed until the operator names a number.
             # A long command must not make room for one more here. The number protects small windows.
             held = RETURN if capped else ACTIVE
-            for conversation in new:
+            for index, conversation in enumerate(new):
                 if row:
                     maximum, until = row
                     active = db.execute(
@@ -350,8 +350,12 @@ class Shares:
                     # A free place belongs to those who have waited longer, also in another process.
                     ahead = self._ahead(db, subject, conversation) if len(active) < maximum else 0
                     if maximum == 0 or len(active) + ahead >= maximum:
-                        if len(active) >= maximum:
-                            retry = active[maximum - 1][0] + held if maximum else (until or now + 60)
+                        if maximum == 0 or len(conversations) > maximum:
+                            retry = until or now
+                        elif len(active) >= maximum:
+                            # Earlier members of the batch already count in active. All remaining ones must fit.
+                            remaining = len(new) - index
+                            retry = active[maximum - remaining][0] + held
                         else:
                             retry = now + SILENT
                         if capped:

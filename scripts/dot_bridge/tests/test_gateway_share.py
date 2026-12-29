@@ -309,3 +309,17 @@ def test_oversized_batch_cannot_fit_after_visit_timeout(tmp_path, until):
     else:
         assert refusal.value.retry_after is None and refusal.value.fields["retry_at"] is None
         shares.admit([subject], "one", now=100)
+
+
+def test_retry_time_fits_the_whole_batch(tmp_path):
+    from dot_bridge.gateway_share import Shares, ShareLimit
+
+    shares = Shares(tmp_path)
+    subject = ("client", "sample")
+    shares.set(*subject, 2, None)
+    shares.admit([subject], "a", now=100)
+    shares.admit([subject], "b", now=140)
+    with pytest.raises(ShareLimit) as refusal:
+        shares.admit_many([subject], ["c", "d"], now=160)
+    shares.admit_many([subject], ["c", "d"], now=160 + refusal.value.retry_after)
+    assert refusal.value.retry_after == 160
