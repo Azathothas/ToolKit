@@ -89,7 +89,7 @@ def public(seen):
 
 
 def anything(seen):
-    return bool(seen["count"] or seen["stopped"] or seen["changed"])
+    return any(seen.get(key) for key in ("count", "stopped", "changed"))
 
 
 def before_end(manager, lease, say, *, quick=False, seen=None):

@@ -385,3 +385,34 @@ def test_second_swap_uses_the_direct_predecessor(swapped):
     report, code = swap.command(swapped.manager, "renamed", yes=True, end_old=True)
     assert not code and report["machines"][0]["source_name"] == "dev-old-2"
     assert set(swapped.rows) == {older, NEW}
+
+
+@pytest.fixture
+def unconfirmed(swapped, monkeypatch):
+    """`compute down dev-old` without --yes, up to the look at the work folder."""
+    from dot_bridge import compute_calls, compute_draft, compute_session
+
+    monkeypatch.setattr(compute_unsaved, "local", lambda *a: None)
+    monkeypatch.setattr(compute_unsaved, "gone", lambda *a: False)
+    monkeypatch.setattr(compute_session, "is_surely_empty", lambda member: False)
+    monkeypatch.setattr(compute_draft, "other_build", lambda row: False)
+    monkeypatch.setattr(
+        compute_unsaved, "refusal", lambda m, r, w, why, *a, **k: (dict(k, reason=why, next_argv=[]), 1)
+    )
+    swapped.outputs, swapped.repositories = [], []
+
+    def look(manager, row, outputs):
+        swapped.outputs += outputs
+        return dict(complete=True, data=[], repositories=swapped.repositories, looked_in=["/workspace"])
+
+    monkeypatch.setattr(compute_unsaved, "look", look)
+    swapped.down = lambda: compute_calls.down(swapped.manager, "dev-old", swapped.order.append)
+    return swapped
+
+
+def test_an_incomplete_comparison_still_names_uncommitted_work(unconfirmed, monkeypatch):
+    unconfirmed.repositories.append(dict(path="/workspace/app", uncommitted=1, files=["a.py"]))
+    monkeypatch.setattr(left, "look", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    report, code = unconfirmed.down()
+    assert code == 1 and report["reason"] == "unsaved_work" and OLD in unconfirmed.rows
+    assert any("/workspace/app: 1 uncommitted file (a.py)" in text for text in unconfirmed.order)

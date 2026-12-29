@@ -452,7 +452,7 @@ def guard(
     `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse."""
     from .compute_session import is_surely_empty, resolve_handle
 
-    from .compute_replace_finish import before_end
+    from .compute_replace_finish import anything, before_end
 
     if yes:
         before_end(manager, lease, say, quick=True, seen=seen)
@@ -508,14 +508,14 @@ def guard(
         if gone(manager, worker, row):
             say(f"{lease} is gone at the service, so there is nothing to look at.")
             return None
-        if previous and not previous[3]["complete"]:
-            raise Undecided("search_incomplete", "the previous disk could not be fully inspected")
         found = look(manager, row, outputs)
         jobs = found.get("unfinished_jobs", [])
         empty = not found["repositories"] and not found["data"] and not jobs
         if empty and not found["complete"]:
             missed = ", ".join(found.get("unfinished") or ()) or "a part of it"
             raise Undecided("search_incomplete", f"these parts could not be looked at: {missed}", found)
+        if empty and previous and not previous[3]["complete"] and not anything(previous[3]):
+            raise Undecided("search_incomplete", "the previous disk could not be fully inspected", found)
     except Undecided as doubt:
         say(f"What is unsaved on {lease} is unknown, because {doubt}.")
         seen.update(state="unknown", why=str(doubt))
