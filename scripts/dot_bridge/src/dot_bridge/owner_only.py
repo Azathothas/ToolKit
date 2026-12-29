@@ -26,6 +26,12 @@ def shared(path, *, readers=True):
     return info.st_uid not in (0, os.getuid()) or bool(info.st_mode & (0o077 if readers else 0o002))
 
 
+def owned_by_user(path):
+    if os.name == "nt":
+        return not _on_windows(path, None)
+    return path.stat().st_uid == os.geteuid()
+
+
 def _on_windows(path, rights):
     import ctypes
 
@@ -55,9 +61,12 @@ def _on_windows(path, rights):
         look, what = advapi32.GetNamedSecurityInfoW, ctypes.c_wchar_p(os.fspath(path))
     owner, entries, found, entry = pointer(), pointer(), pointer(), pointer()
     # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
-    if look(what, 1, 0x1 | 0x4, ref(owner), None, ref(entries), None, ref(found)):
+    flags = 0x1 if rights is None else 0x1 | 0x4
+    if look(what, 1, flags, ref(owner), None, ref(entries) if rights is not None else None, None, ref(found)):
         raise PermissionError("Windows does not show the rights.")
     try:
+        if rights is None:
+            return not advapi32.EqualSid(owner, pointer(user))
         if not entries or not ours(owner.value):  # Without a list everybody can do everything.
             return True
         for index in range(ctypes.cast(entries, ctypes.POINTER(ctypes.c_ushort))[2]):

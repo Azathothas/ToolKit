@@ -293,7 +293,7 @@ def gateway_settings(
         require_codex_credits(
             bool(allow_codex_credits),
             f"Gateway mode {mode!r}",
-            opt_in=f"gateway key {GATEWAY_OPT_IN_KEY}: true (dot_bridge gateway --allow-codex-credits)",
+            opt_in=f"gateway key {GATEWAY_OPT_IN_KEY}: true or the original gateway command with --allow-codex-credits",
         )
     port = _int_setting("port", port, PORT_LIMITS)
     if idle_refresh_days is not None and (type(idle_refresh_days) is not int or idle_refresh_days < 0):

@@ -107,12 +107,14 @@ def ask(manager, lease, verb, **spec):
     )
 
     def unconfirmed():
+        from .compute_admission import prefix
+
         return {
             "state": "unknown",
             "reason": "start_unconfirmed",
             "request_id": spec["request_id"],
             "detail": "The machine may have started the job. Inspect its jobs before retrying.",
-            "next_argv": ["dot_bridge", "compute", "job", "list", lease, "--json"],
+            "next_argv": [*prefix(manager), "job", "list", lease, "--json"],
         }, 1
 
     if verb == "start" and (out.get("transport_failure") or out.get("reason") == "timeout"):

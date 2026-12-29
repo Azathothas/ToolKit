@@ -211,12 +211,15 @@ def test_replaced_machine(farm):
 def test_frozen_connection_moves_to_another_port(farm):
     """Packets are dropped and nothing closes. The old port stays held, and the worker does not notice."""
     host = farm.add("m1")
-    farm.spawn(prompt=farm.count("w") + "SLEEP 1\nMODEL late\nSLEEP 1\nMODEL later")
+    go = farm.folder / "go"
+    farm.spawn(prompt=farm.count("w") + f"UNTIL {go}\nMODEL late\nSLEEP 1\nMODEL later")
+    until(lambda: farm.runs("w"))  # A pending receipt can come before the machine has its model list.
     until(lambda: farm.supervisor.value.states["m1"]["state"] == "up")
     port = farm.supervisor.value.states["m1"]["port"]
     (frozen,) = tunnel_pids(host)
     dump = lambda: json.loads(next(host.rglob("tunnel.json")).read_text())  # noqa: E731
     os.kill(frozen, signal.SIGSTOP)
+    go.touch()
     until(lambda: farm.supervisor.value.states["m1"].get("port") not in (None, port))
     until(lambda: dump().get("port") == farm.supervisor.value.states["m1"]["port"])
     page = farm.one()

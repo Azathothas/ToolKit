@@ -175,10 +175,11 @@ def test_name_collisions_before_clients(tmp_path, backend, names):
         d.close()
 
 
-def test_slot_cooldown(tmp_path, monkeypatch):
+@pytest.mark.parametrize("remaining, delay", [(22, 22), (22.5, 23)])
+def test_slot_cooldown(tmp_path, monkeypatch, remaining, delay):
     d = server(tmp_path, codex_bundle())
-    monkeypatch.setattr("dot_bridge.container_lock.ContainerLock.cooldown_left", lambda self: 22)
-    assert d.team._managed_slot(None) == {"free": False, "state": "cooldown", "retry_after_s": 23}
+    monkeypatch.setattr("dot_bridge.container_lock.ContainerLock.cooldown_left", lambda self: remaining)
+    assert d.team._managed_slot(None) == {"free": False, "state": "cooldown", "retry_after_s": delay}
     d.close()
 
 

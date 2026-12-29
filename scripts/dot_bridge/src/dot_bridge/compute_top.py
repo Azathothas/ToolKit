@@ -101,7 +101,7 @@ def machine(home, profile, handle, row, now, workers=None):
         text = "Another build of dot_bridge looks after this lease. Its values are in the reports of that build."
         found = [{"reason": "other_build", "text": text}]
     grant = row["compute"].get("grant")
-    if isinstance(grant, (int, float)) and (text := expiry_warning(row, grant, now)):
+    if isinstance(grant, (int, float)) and (text := expiry_warning(row, grant, now, handle)):
         found.insert(0, {"reason": "ends_soon", "text": text})
     load = seen.get("load") or (None, None)
     return {

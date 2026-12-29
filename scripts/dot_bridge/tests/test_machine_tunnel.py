@@ -865,3 +865,17 @@ def test_departure_after_upload_closes_the_gateway_connection():
         gateway.close.assert_called_once()
 
     asyncio.run(leave())
+
+
+def test_machine_capacity_advice_respects_gateway_limit():
+    from dot_bridge.gateway import WORKER_MAX_LIMITS, gateway_settings
+
+    facts = dict(client_alive_interval="15", ends_user_processes=False)
+    maximum = WORKER_MAX_LIMITS[1]
+    at_limit = machines._advice(facts, maximum + 1, maximum)[-1]
+    assert "--worker-max" not in at_limit and "wait" in at_limit
+    advice = machines._advice(facts, maximum + 1, 16)[-1]
+    words = advice.split("--worker-max ")[1].rstrip(".")
+    args = cli._build_parser().parse_args(["gateway", "configure", "--port", "18426", "--worker-max", words])
+    settings, _ = gateway_settings(args.mode, args.port, worker_max=args.worker_max, environ={})
+    assert settings.worker_max == maximum

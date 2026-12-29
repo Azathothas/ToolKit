@@ -180,7 +180,7 @@ def test_uninstall_drops_the_servers_key_it_created_and_keeps_the_newline(tmp_pa
     path.write_bytes(b'{"a": 1}')
     _cycle(tmp_path, edit={"b": 2})
     assert json.loads(path.read_text()) == {"a": 1, "b": 2}
-    assert not path.read_bytes().endswith(b"\n")
+    assert path.read_bytes().endswith(b"\n")  # The intervening edit added it.
     assert not (tmp_path / ("claude_desktop_config.json" + hosts.INSTALL_RECORD_SUFFIX)).exists()
 
 
@@ -271,9 +271,9 @@ def test_doctor_gives_a_cached_quota_advisory_and_stays_ok(tmp_path, capsys, mon
     assert any("has passed" in a for a in json.loads(capsys.readouterr().out)["advisories"])
 
 
-def test_uninstall_returns_the_original_missing_final_newline(tmp_path, no_claude_cli):
+def test_uninstall_keeps_the_editors_added_final_newline(tmp_path, no_claude_cli):
     path = tmp_path / "claude_desktop_config.json"
     path.write_bytes(b'{"mcpServers": {"keep": {}}}')
     _cycle(tmp_path, edit={"b": 2})
     assert json.loads(path.read_text()) == {"mcpServers": {"keep": {}}, "b": 2}
-    assert not path.read_bytes().endswith(b"\n")
+    assert path.read_bytes().endswith(b"\n")  # The intervening edit added it.

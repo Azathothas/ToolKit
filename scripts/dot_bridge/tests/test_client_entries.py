@@ -218,8 +218,6 @@ def test_doctor_keeps_json_valid_for_a_help_entry(accounts, isolated_env, capsys
 
 @pytest.mark.parametrize("client", ["toml", "json"])
 def test_install_preserves_linked_client_file(accounts, isolated_env, client):
-    from dot_bridge.errors import ValidationError
-
     launcher, homes = accounts
     home = homes["work"]
     target = isolated_env / "custom-config"
@@ -230,12 +228,23 @@ def test_install_preserves_linked_client_file(accounts, isolated_env, client):
         path.symlink_to(target)
     except OSError:
         pytest.skip("creating symlinks requires platform support")
-    with pytest.raises(ValidationError, match="(?i)link"):
-        if client == "toml":
-            install_mcp.update_codex_config(home, command=str(launcher))
-        else:
-            ctx = ProfileContext("work", home, "test")
-            hosts.install_claude(ctx, "claude-code", None, "user", None, False, False, command=str(launcher))
+    from threading import Timer
+
+    target.chmod(0o640)
+    mode = target.stat().st_mode
+    for remove in (False, True):
+        with target.open("rb") as editor:
+            # A Windows editor can deny delete sharing until it closes.
+            release = Timer(0.2, editor.close)
+            release.start()
+            if client == "toml":
+                install_mcp.update_codex_config(home, command=str(launcher), uninstall=remove)
+            else:
+                ctx = ProfileContext("work", home, "test")
+                hosts.install_claude(ctx, "claude-code", None, "user", None, remove, False, command=str(launcher))
+        release.join()
+        assert path.is_symlink() and target.stat().st_mode == mode
+        assert (b"dot_bridge" in target.read_bytes()) != remove
     assert path.is_symlink() and target.read_bytes() == original
 
 

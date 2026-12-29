@@ -184,6 +184,11 @@ def clients(python, homes, launcher, args, apply=False, documents=None):
         text=True,
         capture_output=True,
     )
+    from .settings_text import REWRITE_NOTICE
+
+    for line in (result.stderr or "").splitlines():
+        if line.startswith(REWRITE_NOTICE):
+            print(line, file=sys.stderr)
     if result.returncode:
         raise ValueError(result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "Client repair failed.")
     return json.loads(result.stdout)

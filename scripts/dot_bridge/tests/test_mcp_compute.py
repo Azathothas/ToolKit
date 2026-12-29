@@ -416,7 +416,8 @@ def test_destructive_tools_over_http_need_the_opt_in(lease, monkeypatch):  # noq
         ):
             out, failed = call(d, name, http=True, scope=scope("s1"), **args)
             assert failed and out["code"] == "destructive_tool_disabled", name
-            assert "--mcp-tool-set compute` with --enable-destructive-tools" in out["error"]
+            assert "dot_bridge" not in out["error"] and "operator" in out["error"]
+            assert "compute" in out["error"] and "--enable-destructive-tools" in out["error"]
         assert not guest.calls and f.m.record(HANDLE)
         # Reads stay available.
         out, failed = call(d, "compute_list", http=True, scope=scope("s1"), offline=True)
@@ -1112,3 +1113,146 @@ def test_stdio_reap_visibility(lease, monkeypatch, verbose):  # noqa: F811
         assert {r["handle"] for r in cli["results"]} == {HANDLE, other}
     finally:
         d.close()
+
+
+def test_refused_extension_can_be_replayed_without_reentering_ttl(running, monkeypatch):  # noqa: F811
+    from dot_bridge.errors import AsbRpcError
+
+    m, row = running.m, running.row
+    monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: m)
+    d = server(m.home)
+    try:
+
+        def refuse(method, *args, **kwargs):
+            if "Resume" in method:
+                raise AsbRpcError(
+                    "environment registry rejected the acquisition request",
+                    method=method,
+                    rpc_code="FAILED_PRECONDITION",
+                    status_code=400,
+                )
+            return spec(row, 1600)
+
+        m.asb.unary.side_effect = refuse
+        out, failed = call(d, "compute_extend", lease=HANDLE, ttl="30m")
+        assert failed and out["reason"] == "renewal_refused", out
+        monkeypatch.setattr(compute_lifecycle.time, "time", lambda: 1100 + out["retry_after_s"])
+        m.asb.unary.side_effect = [spec(row, 1600), {}, spec(row, 9000)]
+        step = out["next"]
+        result, failed = call(d, step["tool"], **step["arguments"])
+        assert not failed and result["requested_expires_at"] == compute_lifecycle.utc(3020), result
+    finally:
+        d.close()
+
+
+@pytest.mark.parametrize("action", ["list", "log", "wait", "stop"])
+def test_draft_job_refusal_offers_a_callable_inspection(tmp_path, action):
+    d = server(tmp_path, bundle=make_bundle(Compute()))
+    try:
+        draft, failed = call(d, "env_start", draft=True)
+        assert not failed
+        worker = draft["worker"]
+        result, failed = call(d, "compute_job", lease=worker, action=action, name="check")
+        assert failed and result["reason"] == "env_draft"
+        step = result["next"]
+        status, failed = call(d, step["tool"], **step["arguments"])
+        assert not failed, status
+        assert step == {"tool": "env_status", "arguments": {"worker": worker}}
+    finally:
+        d.close()
+
+
+def test_stopped_guest_over_http_needs_local_operator(lease, monkeypatch):  # noqa: F811
+    ready_lease(lease, monkeypatch)
+    row = lease.m.record(HANDLE)
+    row["compute"].update(admission="incomplete", guest_stopped=True, guest_options={"net": "passt"})
+    lease.m._store(HANDLE, row)
+    report, code = compute_calls.run(lease.m, HANDLE, ["true"])
+    assert code and report["next_argv"][-3:] == ["guest", "up", HANDLE]
+    local = mcp_compute.compact(report, code)
+    assert local["next"]["command"].endswith("guest up " + HANDLE)
+    remote = mcp_compute.compact(report, code, http=True)
+    assert "command" not in remote.get("next", {})
+    assert "operator" in remote["error"] and "guest up" not in str(remote)
+    assert remote["reason"] == report["reason"]
+
+
+def test_http_unconfirmed_job_only_offers_the_session_tool(lease, monkeypatch):  # noqa: F811
+    ready_lease(lease, monkeypatch)
+    d = server(lease.m.home)
+    try:
+        d._compute_owners = {HANDLE: scope("first")}
+        replies = iter([({"reason": "timeout"}, 1), ({"exit_code": 0, "stdout": '{"jobs":[]}'}, 0)])
+        monkeypatch.setattr(compute_calls, "run", lambda *a, **kw: next(replies))
+        transport = dict(http=True, scope=scope("first"))
+        result, _ = call(d, "compute_job", **transport, lease=HANDLE, action="start", argv=["true"])
+        assert result["reason"] == "start_unconfirmed"
+        assert "next_argv" not in result and str(lease.m.home) not in str(result)
+        step = result["next"]
+        listing, failed = call(d, step["tool"], **transport, **step["arguments"])
+        assert not failed and listing["jobs"] == []
+    finally:
+        d.close()
+
+
+@pytest.mark.parametrize("tool", ["compute_push", "compute_pull", "env_push", "env_pull"])
+def test_transfer_path_guidance_stays_relative_over_http(lease, monkeypatch, tool):  # noqa: F811
+    ready_lease(lease, monkeypatch)
+    d = server(lease.m.home)
+    try:
+        d._compute_owners = {HANDLE: scope("first")}
+        for http in (False, True):
+            result, failed = call(
+                d,
+                tool,
+                http=http,
+                scope=scope("first") if http else "",
+                local="../outside",
+                remote="a",
+                **({"lease": HANDLE} if tool.startswith("compute") else {"worker": HANDLE}),
+            )
+            assert failed and "relative path" in result["error"]
+            assert (str(lease.m.home) in result["error"]) is not http
+    finally:
+        d.close()
+
+
+@pytest.mark.parametrize("http", [False, True])
+@pytest.mark.parametrize("action", ["keep", "extend", "resume", "checkpoint", "grow"])
+def test_lease_warning_names_the_tool_and_arguments(http, action):
+    from dot_bridge import compute_machine
+
+    row = {"compute": {"admission": "admitted"}}
+    if action == "extend":
+        row["compute"]["keep"] = {"until": 5000}
+    if action == "resume":
+        row["compute"]["admission"] = "incomplete"
+    if action == "grow":
+        warning = compute_machine.more_disk(dict(disk_bytes=40 * 10**9, disk_can_grow_to_bytes=80 * 10**9), "dev")
+    elif action == "checkpoint":
+        seen = dict(observed_seconds_ago=0, missed_looks=5, disk_used_percent=0, process_percent=0, cpus=1)
+        warning = compute_machine.warnings(seen, "dev")[0]
+    else:
+        warning = compute_lifecycle.expiry_warning(row, 1600, 1100, HANDLE)
+    expected = {
+        "keep": f'compute_extend(lease="{HANDLE}", keep="1h")',
+        "extend": f'compute_extend(lease="{HANDLE}", ttl="1h")',
+        "resume": f'compute_up(resume="{HANDLE}")',
+        "grow": 'compute_extend(lease="dev", disk="60")',
+        "checkpoint": 'compute_checkpoint(lease="dev")',
+    }[action]
+    report = dict(handle=HANDLE, name="dev", warning=warning)
+    shown = mcp_compute.compact(report, 0, http=http)["warning"]
+    assert expected in shown and "dot_bridge" not in shown
+    assert report["warning"] == warning
+    if http:
+        assert mcp_compute._http_project(report)["warning"] == shown
+
+
+def test_http_connections_warning_refers_to_operator():
+    from dot_bridge.compute_switch import TEXT
+
+    report = dict(warning=TEXT)
+    message = mcp_compute.compact(report, 0, http=True)["warning"]
+    assert "operator" in message and "dot_bridge" not in message
+    assert TEXT in mcp_compute.compact(report, 0)["warning"]

@@ -448,7 +448,7 @@ def diagnosis(exc, stage, code, *, attempts=1, retry_after=None):
         data.update(retry_fields(exc))
     retry = retry_after if retry_after is not None else getattr(exc, "retry_after", None)
     if isinstance(retry, (int, float)) and math.isfinite(retry) and retry >= 0:
-        data["retry_after_ms"] = int(min(retry, 86400) * 1000)
+        data["retry_after_ms"] = math.ceil(min(retry, 86400) * 1000)
     if fault:
         data.update(fault, upstream="network", legacy_upstream=upstream)
     return data

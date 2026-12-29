@@ -270,3 +270,35 @@ def test_quiet_lease_refuses_job_queries_worker_polls_and_program_repair(running
         machines.call(manager.home, "registered", "poll")
     report, code = compute_host.repair(manager, "dev", apply=True)
     assert code and report["reason"] == "lease_quiet"
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_expiry_warning_has_a_runnable_renewal(running, monkeypatch, kept):
+    from dot_bridge import compute_maintenance
+
+    m, row = running.m, running.row
+    row["compute"]["admitted_at"] = 1001
+    if kept:
+        row["compute"]["keep"] = lifecycle.keep_request()
+    m._store(HANDLE, row)
+    warning = lifecycle.projection(m.home, HANDLE, row)["warning"]
+    command = warning.split("dot_bridge ")[1].split(".")[0]
+    args = cli._build_parser().parse_args(command.split())
+    assert args.handle == HANDLE
+    if kept:
+        m.asb.unary.side_effect = [spec(row, 1600), {}, spec(row, 9000)]
+        assert args.compute_action == "extend" and args.ttl
+        result, code = lifecycle.compute_extend(m, args.handle, args.ttl)
+        assert not code and result["reason"] == "lease_extended"
+    else:
+        monkeypatch.setattr(compute_maintenance, "ensure", lambda home: None)
+        assert args.compute_action == "keep" and args.keep_for
+        result, code = lifecycle.keep(m, args.handle, duration=args.keep_for)
+        assert not code and lifecycle.is_kept(m.record(HANDLE), 1600)
+
+
+def test_expiry_warning_for_never_admitted_start(running):
+    warning = lifecycle.projection(running.m.home, HANDLE, running.row)["warning"]
+    assert "compute keep" not in warning
+    args = cli._build_parser().parse_args(warning.split("dot_bridge ")[1].split(".")[0].split())
+    assert args.compute_action == "up" and args.resume == HANDLE

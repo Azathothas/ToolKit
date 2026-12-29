@@ -317,3 +317,30 @@ def test_h8d_older_legacy_evidence_with_active_reservation(two_profiles_env, mon
     assert dispatch
     limits.finish_probe(b, key, dispatch)
     assert not limits.health(a).get("probe_owner")
+
+
+def test_quota_retry_header_never_precedes_the_recheck(monkeypatch):
+    from dot_bridge.http_server import _limit_fields
+
+    fields = dict(observed_at=limits._stamp(REFUSED), retry_after=limits._stamp(REFUSED + 10))
+    clock = Mock(return_value=REFUSED + 8.9995)
+    monkeypatch.setattr(limits, "time", Mock(time=clock))
+    monkeypatch.setattr(limits, "retry_fields", lambda cause: fields.copy())
+    assert limits.refresh_age(fields)["retry_after_ms"] == 1001
+    headers = {}
+    _limit_fields(None, headers)
+    assert headers["Retry-After"] == "2"
+    clock.return_value += int(headers["Retry-After"])
+    assert limits.refresh_age(fields)["retry_after_ms"] == 0
+
+
+@pytest.mark.parametrize("helper", [False, True])
+def test_diagnostics_round_up_partial_milliseconds(helper):
+    from dot_bridge import analytics, dots_workers
+
+    if helper:
+        row = {"_diagnostics": {"one": {"error_code": "cloud_env_busy"}}}
+        data = dots_workers.turn_diagnostics(row, "failed", "cloud_env_busy", None, 1.0005, False)
+    else:
+        data = analytics.diagnosis(None, "acquire", "cloud_env_busy", retry_after=1.0005)
+    assert data["retry_after_ms"] == 1001

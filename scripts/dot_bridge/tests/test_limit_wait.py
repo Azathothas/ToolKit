@@ -923,7 +923,7 @@ def test_empty_quota_names_the_reset_on_every_wire(h, route):
     assert error["code"] == "dot_worker_limit"
     assert error["message"] == (
         "Worker quota exhausted. Service reset at 2026-12-25 14:00 UTC. "
-        "For a Dot worker, force one try with x-dot-bridge-force: 1 or use dot_bridge serve --dot-pool <pool-id>."
+        "For a Dot worker, force one try with x-dot-bridge-force: 1 or ask the gateway operator about pooling."
     )
 
 

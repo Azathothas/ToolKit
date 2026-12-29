@@ -756,18 +756,22 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None):
 WARN_LEAD_S = 1800
 
 
-def expiry_warning(row, deadline, now):
+def expiry_warning(row, deadline, now, worker="LEASE"):
     if not 0 < deadline - now <= WARN_LEAD_S:
         return None
     text = f"Compute lease ends at {utc(deadline)}."
     if row["compute"].get("replaced"):
         return f"{text} The machine was replaced. Retry the final copy with compute down LEASE."
+    from .compute_admission import was_admitted
+
+    if row["compute"].get("admission") == "incomplete" and not was_admitted(row):
+        return f"{text} The timer cannot renew an unfinished start. Run dot_bridge compute up --resume {worker}."
     if is_kept(row, deadline):
         # The timer has tried since KEEP_LEAD_S before the end.
         failure = (row["compute"].get("renewal") or {}).get("failure_type")
         why = f" (last attempt: {failure})" if failure else ""
-        return f"{text} It is to be kept, but the timer has not renewed it{why}. Run dot_bridge compute extend."
-    return f"{text} Save declared outputs now, or keep it with dot_bridge compute keep."
+        return f"{text} It is to be kept, but the timer has not renewed it{why}. Run dot_bridge compute extend {worker} --ttl 1h."
+    return f"{text} Save declared outputs now, or keep it for an hour with dot_bridge compute keep {worker} --for 1h."
 
 
 @contextmanager
@@ -783,7 +787,7 @@ def warn_during_command(manager, worker, say=lambda text: print(text, file=sys.s
             if row and row.get("state") == "running":
                 member = row["compute"]
                 deadline = member["grant"]
-                warning = expiry_warning(row, deadline, time.time())
+                warning = expiry_warning(row, deadline, time.time(), worker)
                 if warning and deadline != last:
                     say(warning)
                     last = deadline
@@ -1238,7 +1242,7 @@ def projection(home, worker, row):
         out["lifetime"] = lifetime_text(row, deadline, now)
         if (until := promised(row)) is not None and until > now:
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
-        if warning := expiry_warning(row, deadline, now):
+        if warning := expiry_warning(row, deadline, now, worker):
             out["warning"] = warning
     now = time.time()
     if isinstance(row.get("create_at"), (int, float)):
@@ -1563,7 +1567,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             out.update(lifetime(row.get("create_at"), row["compute"]["ttl_seconds"], grant, time.time()))
             out["lifetime"] = lifetime_text(row, grant, time.time())
             out.pop("warning", None)
-            if warning := expiry_warning(row, grant, time.time()):
+            if warning := expiry_warning(row, grant, time.time(), worker):
                 out["warning"] = warning
             if is_kept(row, time.time()):
                 out["short_grant"] = False

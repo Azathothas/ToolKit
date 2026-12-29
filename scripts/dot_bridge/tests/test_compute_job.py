@@ -1005,7 +1005,12 @@ def test_missing_start_acknowledgement_offers_inspection(lease, monkeypatch, rep
     lease.answers = [reply, reply, reply]
     out, code = lease.job("start", "dev", "--json", "--", "make")
     assert code and out["state"] == "unknown" and out["reason"] == "start_unconfirmed"
-    assert out["next_argv"] == ["dot_bridge", "compute", "job", "list", "dev", "--json"]
+    args = cli._build_parser().parse_args(out["next_argv"][1:])
+    assert args.codex_home and Path(args.codex_home) == lease.manager.home
+    assert out["next_argv"][-5:] == ["compute", "job", "list", "dev", "--json"]
+    lease.answers.insert(0, {"jobs": []})
+    report, code = compute_job.command(lease.manager, args)
+    assert code == 0 and report["machines"] == [{"name": "dev", "jobs": []}]
     out, code = compute_job.tool(lease.manager, "dev", "start", argv=["make"])
     assert code and out["next"] == {"tool": "compute_job", "arguments": {"action": "list", "lease": "dev"}}
     monkeypatch.setattr(compute_calls, "push", lambda *args: ({"sha256": "ok"}, 0))
@@ -1307,7 +1312,7 @@ def test_setup_reports_the_signal_that_ended_the_script(lease, monkeypatch):
 
 
 @LINUX
-def test_stop_after_keeper_loss_does_not_confirm_descendants_ended(machine, lease, monkeypatch, capsys):
+def test_stop_after_keeper_loss_does_not_confirm_descendants_ended(machine, lease):
     from dot_bridge.job_remote import birth
 
     machine.sh("sleep 90 & echo $! > child; while test ! -e finish; do sleep .05; done", name="tree")
@@ -1320,6 +1325,6 @@ def test_stop_after_keeper_loss_does_not_confirm_descendants_ended(machine, leas
     lost = machine("stop", name="tree")
     assert birth(child) and not lost.get("already")
     lease.answers = [lost, lost]
-    assert lease.job("stop", "dev", "tree")[1] == compute_job.LOST
-    assert "descendants" in capsys.readouterr().out
+    report, code = lease.job("stop", "dev", "tree")
+    assert code == compute_job.LOST and "descendants" in report["reason"]
     assert compute_job.tool(lease.manager, "dev", "stop", name="tree")[1] == compute_job.LOST

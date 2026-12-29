@@ -2408,7 +2408,7 @@ def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry
         if detail["state"] != "released":
             return detail
     if left := slot.cooldown_left():
-        return {"state": "cooldown", "reason": "capacity", "retry_after_s": int(left) + 1}
+        return {"state": "cooldown", "reason": "capacity", "retry_after_s": math.ceil(left)}
     return None
 
 

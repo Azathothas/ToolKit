@@ -20,6 +20,7 @@ explicit field list at every level: no profile paths, command lines, audit rows 
 
 import hashlib
 import json
+import re
 import shlex
 
 from . import compute_calls, compute_job, compute_lifecycle
@@ -351,6 +352,8 @@ def next_call(argv):
                     step["missing"] = ["argv"]
             if verb == "grow":
                 step["arguments"]["disk"] = rest[-1]
+            elif tool == "compute_extend" and "--ttl" in rest[:-1]:
+                step["arguments"]["ttl"] = rest[rest.index("--ttl") + 1]
             elif tool == "compute_extend":
                 step["missing"] = ["ttl"]
             if tool == "compute_reap" and "--dry-run" in rest:
@@ -377,6 +380,27 @@ def _verdicts(group, nested=False):
     }
 
 
+def _tool_warning(report):
+    """Render the CLI's lease warnings for display only. Structured steps still come from next_argv."""
+    text = report["warning"]
+    if "dot_bridge compute " not in text:
+        return text
+    for lease in (report.get("handle"), report.get("name")):
+        if not lease:
+            continue
+        quoted = json.dumps(lease)
+        text = text.replace(f"dot_bridge compute up --resume {lease}", f"compute_up(resume={quoted})")
+        text = text.replace(f"dot_bridge compute checkpoint {lease}", f"compute_checkpoint(lease={quoted})")
+        for verb, option, field in (("extend", "--ttl ", "ttl"), ("keep", "--for ", "keep"), ("grow", "", "disk")):
+            prefix = f"dot_bridge compute {verb} {lease} {option}"
+            text = re.sub(
+                re.escape(prefix) + r"([0-9]+[smhd]?)\b",
+                lambda m: f'compute_extend(lease={quoted}, {field}="{m[1]}")',
+                text,
+            )
+    return text
+
+
 def _http_project(out):
     """Explicit HTTP fields at every level."""
     kept = {}
@@ -384,7 +408,11 @@ def _http_project(out):
         value = out.get(key)
         if value in (None, {}, [], ""):
             continue
-        if key in VERDICT_FIELDS:
+        if key == "warning" and isinstance(value, str):
+            from .compute_switch import TEXT
+
+            value = _tool_warning(out).replace(TEXT, "Connections are off. Ask the gateway operator to enable them.")
+        elif key in VERDICT_FIELDS:
             value = _verdicts(value)
         elif key in HTTP_NESTED:
             value = {k: value[k] for k in HTTP_NESTED[key] if isinstance(value, dict) and k in value} or None
@@ -405,12 +433,19 @@ def _http_project(out):
 def compact(report, code, *, verbose=False, http=False, operation=False):
     """The compute/1 report without nulls, with booleans for verdicts and an MCP next step (see the error policy)."""
     step = next_call(report.get("next_argv"))
+    operator_step = http and step and "command" in step
     if http:
         out = _http_project(report)
+        if operator_step:
+            step = None
+            reason = out.get("reason") or "compute"
+            out["detail"] = f"The next step for {reason} requires local access. Ask the gateway operator to continue."
         if out.get("reason") in GATEWAY_SIGN_IN_TEXT:
             out["detail"] = GATEWAY_SIGN_IN_TEXT[out["reason"]]
     else:
         out = dict(report)
+        if isinstance(out.get("warning"), str):
+            out["warning"] = _tool_warning(report)
         if not verbose:
             out.pop("profile", None)
             for key in ARGV_KEYS:
@@ -440,7 +475,9 @@ def compact(report, code, *, verbose=False, http=False, operation=False):
             message = f"The requested operation is incomplete ({reason})." + (
                 f" The lease now expires at {deadline}." if deadline else ""
             )
-            if step:
+            if operator_step:
+                message += " " + out["detail"]
+            elif step:
                 message += " Next: " + (step.get("command") or step["tool"]) + "."
         out.update(error=compute_calls.scrub(message), code=reason, error_code=reason)
     return out
@@ -529,13 +566,15 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
     return out
 
 
-def _local(dispatcher, tool, path, *, create=False):
+def _local(dispatcher, ctx, tool, path, *, create=False):
     from .workspace_path import checked_path
 
     root = dispatcher._require_file_root(tool)
     try:
         return checked_path(root, path, create=create)
     except (OSError, ValueError, TypeError) as exc:
+        if ctx.http_client is not None:
+            raise ValidationError("local must be a relative path with / under the server file root.") from exc
         raise ValidationError(
             f"local must be a relative path with / under the server file root {root} (--allowed-file-root)."
         ) from exc
@@ -571,7 +610,8 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                         "env_push": ("local", "remote"),
                         "env_pull": ("local", "remote", "force"),
                     }
-                    params = {k: args[k] for k in fields.get(env_tool, ()) if k in args}
+                    target_tool = "env_status" if env_tool == "env_exec" and not args.get("argv") else env_tool
+                    params = {k: args[k] for k in fields.get(target_tool, ()) if k in args}
                     return {
                         "schema": "compute/1",
                         "state": "refused",
@@ -579,8 +619,8 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                         "reason": "env_draft",
                         "error_code": "env_draft",
                         "exit_code": 1,
-                        "error": f"This is an env draft. Use {env_tool}.",
-                        "next": {"tool": env_tool, "arguments": {"worker": worker, **params}},
+                        "error": f"This is an env draft. Use {target_tool}.",
+                        "next": {"tool": target_tool, "arguments": {"worker": worker, **params}},
                     }
             return handler(args, ctx)
 
@@ -680,11 +720,13 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         m, lease = target(args, ctx, use=args.get("action") == "start")
         picked = {k: args[k] for k in ("argv", "name", "since", "timeout_s", "id", "request_id") if k in args}
         report, code = compute_job.tool(m, lease, args["action"], directory=args.get("cwd"), **picked)
+        if ctx.http_client is not None and report.get("reason") == "start_unconfirmed":
+            report.pop("next_argv", None)  # The session already has a compute_job list call.
         return finish("compute_job", args, ctx, report, code, lease)
 
     def h_push(args, ctx):
         m, lease = target(args, ctx, use=True)
-        local = _local(dispatcher, "compute_push", args["local"])
+        local = _local(dispatcher, ctx, "compute_push", args["local"])
         report, code = compute_calls.push(
             m, lease, local, args["remote"], route=args.get("route", "auto"), timeout_ms=args.get("timeout_ms")
         )
@@ -692,7 +734,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
     def h_pull(args, ctx):
         m, lease = target(args, ctx, use=True)
-        local = _local(dispatcher, "compute_pull", args["local"], create=True)
+        local = _local(dispatcher, ctx, "compute_pull", args["local"], create=True)
         report, code = compute_calls.pull(
             m,
             lease,
@@ -929,11 +971,11 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         return _history(dispatcher, ctx, int(args.get("limit", 50)))
 
     def h_push(args, ctx):
-        local = _local(dispatcher, "env_push", args["local"])
+        local = _local(dispatcher, ctx, "env_push", args["local"])
         return access(args, ctx).push(local, str(args["remote"]))
 
     def h_pull(args, ctx):
-        local = _local(dispatcher, "env_pull", args["local"], create=True)
+        local = _local(dispatcher, ctx, "env_pull", args["local"], create=True)
         return access(args, ctx).pull(str(args["remote"]), local, force=bool(args.get("force")))
 
     return [

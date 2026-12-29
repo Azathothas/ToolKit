@@ -712,10 +712,15 @@ def _advice(facts, machines=1, turns=16):
         "More of them wait."
     ]
     if machines > turns:
+        from .gateway import WORKER_MAX_LIMITS
+
+        target = min(machines, WORKER_MAX_LIMITS[1])
         out.append(
             f"The gateway runs {turns} model turns at once and {machines} machines are registered. More turns wait "
-            "and repeat. Raise --worker-max with dot_bridge gateway configure."
+            "and repeat."
         )
+        if target > turns:
+            out[-1] += f" To raise the limit, set the original gateway command's option to --worker-max {target}."
     if facts["client_alive_interval"] == "0":
         out.append(
             "The SSH server never notices a dead connection (ClientAliveInterval 0). The tunnel recovers without it, "

@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -184,7 +185,7 @@ def refresh_age(data):
             deadline = _recheck_at(deadline, observed)
             data["retry_after"] = _stamp(deadline)
         data["age_s"] = max(0, int(now - observed))
-        data["retry_after_ms"] = max(0, int((deadline - now) * 1000))
+        data["retry_after_ms"] = max(0, math.ceil((deadline - now) * 1000))
     return data
 
 

@@ -456,3 +456,46 @@ def _windows_owner_only(path: Path, *, directory: bool) -> None:
             raise ctypes.WinError(rc)
     finally:
         kernel32.LocalFree(descriptor)
+
+
+class SettingsFile:
+    """Pin a settings destination while leaving locks and backup names at the client path."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.target = self.resolve()
+
+    def resolve(self):
+        from .errors import ValidationError
+        from .owner_only import owned_by_user
+
+        if not self.path.is_symlink():
+            return self.path
+        try:
+            target = self.path.resolve(strict=True)
+            if target.is_file() and owned_by_user(target):
+                return target
+        except (OSError, RuntimeError) as exc:
+            raise ValidationError(
+                f"Cannot resolve settings link {self.path}. Check its target before retrying."
+            ) from exc
+        raise ValidationError(f"Settings link {self.path} needs a regular file owned by you. Check its target.")
+
+    def check(self, original):
+        from .errors import ValidationError
+
+        if self.target != self.resolve():
+            raise ValidationError(f"Configuration changed during repair. Review {self.path} and retry.")
+        try:
+            current = read_shared_bytes(self.target)
+        except FileNotFoundError:
+            current = None
+        if current != original:
+            raise ValidationError(f"Configuration changed during repair. Review {self.path} and retry.")
+
+    def write(self, data: bytes, original: bytes | None):
+        import stat
+
+        self.check(original)
+        mode = stat.S_IMODE(self.target.stat().st_mode) if original is not None else None
+        atomic_write_bytes(self.target, data, mode=mode, before_replace=lambda: self.check(original))

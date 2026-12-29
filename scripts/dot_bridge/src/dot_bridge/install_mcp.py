@@ -39,7 +39,8 @@ from .catalog import (
 )
 from .distribution import CHECKOUT, installed_command
 from .errors import ValidationError
-from .fileio import atomic_write_bytes, read_shared, read_shared_bytes
+from .settings_text import REWRITE_NOTICE, Toml, same
+from .fileio import SettingsFile, atomic_write_bytes, read_shared, read_shared_bytes
 from .new_names import TOOL_SETS
 from .profiles import cg_profiles_config_path, discover_profiles, resolve_profile, selected_profiles
 from .registry import process as bridge_env
@@ -379,18 +380,9 @@ def _read_config_text(path: Path) -> tuple[str, bool]:
     return raw[3 if bom else 0 :].decode("utf-8"), bom
 
 
-def _write_config_text(path: Path, text: str, *, bom: bool, original: str | None) -> None:
-    def check_original():
-        try:
-            unchanged = original is not None and _read_config_text(path) == (original, bom)
-            if original is None:
-                path.lstat()
-        except FileNotFoundError:
-            unchanged = original is None
-        if path.is_symlink() or not unchanged:
-            raise ValidationError(f"Configuration changed during repair. Review {path} and retry.")
-
-    atomic_write_bytes(path, (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"), before_replace=check_original)
+def _write_config_text(settings: SettingsFile, text: str, *, bom: bool, original: str | None) -> None:
+    prefix = b"\xef\xbb\xbf" if bom else b""
+    settings.write(prefix + text.encode(), None if original is None else prefix + original.encode())
 
 
 def _with_newline(block: str, newline: str) -> str:
@@ -612,22 +604,55 @@ def _matches_header(header: str, table: str, name: str) -> bool:
     return name in parsed.get(table, {})
 
 
-def _verified_splice(candidate: str, expected: dict[str, Any], original: str) -> str:
+def _verified_splice(candidate: str, expected: dict[str, Any], original: str, rewritten=None) -> str:
     # A header-like line inside a multiline string can fool a line-based splice.
     try:
-        if tomllib.loads(candidate) == expected:
+        if same(tomllib.loads(candidate), expected):
             return candidate
     except tomllib.TOMLDecodeError:
         pass
-    return _with_newline(tomli_w.dumps(expected), _dominant_newline(original))
+    if rewritten is not None:
+        rewritten.append("file")
+    rendered = _with_newline(tomli_w.dumps(expected), _dominant_newline(original))
+    if not same(tomllib.loads(rendered), expected):
+        raise ValidationError("Cannot preserve the configuration values. Review the file before retrying.")
+    return rendered
+
+
+def _warn_rewrite(rewritten, backup):
+    if rewritten:
+        print(
+            f"{REWRITE_NOTICE} {'file' if 'file' in rewritten else 'section'}. Backup: {backup}",
+            file=sys.stderr,
+        )
 
 
 def _render_server_section(entry: dict[str, Any], name: str) -> str:
     return tomli_w.dumps({"mcp_servers": {name: entry}}).strip() + "\n"
 
 
-def _splice_toml_section(original_text: str, *, entry: dict[str, Any] | None, name: str = MCP_SERVER_NAME) -> str:
+def _splice_toml_section(
+    original_text: str, *, entry: dict[str, Any] | None, name: str = MCP_SERVER_NAME, rewritten=None
+) -> str:
     """Insert, replace, or remove [mcp_servers.<name>] while preserving comments & formatting."""
+    data = tomllib.loads(original_text)
+    servers = data.get("mcp_servers", {})
+    nl = _dominant_newline(original_text)
+    try:
+        layout = Toml(original_text)
+        if entry is None:
+            return layout.remove(("mcp_servers", name))
+        if name not in servers:
+            return layout.insert_server(name, entry, _with_newline(_render_server_section(entry, name), nl), nl)
+        previous = servers[name]
+        servers[name] = entry
+        candidate = layout.update(("mcp_servers", name), previous, entry, nl)
+        if same(tomllib.loads(candidate), data):
+            return candidate
+    except (KeyError, IndexError, ValueError, TypeError):
+        pass
+    if rewritten is not None:
+        rewritten.append(name)
     lines = original_text.splitlines(keepends=True)
     new_lines: list[str] = []
     skip = False
@@ -821,8 +846,7 @@ def update_codex_config(
     """Safely update `$CODEX_HOME/config.toml` preserving comments with backup + atomic replace."""
     resolved_home = codex_home.expanduser().resolve()
     config_path = registered_path(resolved_home, "H/config.toml")
-    if config_path.is_symlink():
-        raise ValidationError("Review linked config.toml before running setup.")
+    settings = SettingsFile(config_path)
     existed = config_path.is_file()
     original_text = ""
     bom = False
@@ -917,14 +941,26 @@ def update_codex_config(
         if bootstrap and re.search(r"""(?im)(?:token|api[_-]?key|password|authorization)["']?\s*=""", original_text):
             raise ValidationError("Review possible inline credentials before allowing config backups.")
         # First try comment-preserving section splice; verify round-trip parses to exact expected state.
-        candidate = _splice_toml_section(original_text, entry=desired) if mcp_changed else original_text
+        rewritten = []
+        candidate = (
+            _splice_toml_section(original_text, entry=desired, rewritten=rewritten) if mcp_changed else original_text
+        )
         updated_servers = dict(servers_dict)
         if uninstall:
             del updated_servers[MCP_SERVER_NAME]
         else:
             updated_servers[MCP_SERVER_NAME] = desired
         expected = dict(data)
-        if updated_servers:
+        # An explicit parent table (including an empty inline table) is
+        # user-owned. An implicit table vanishes with its last member.
+        explicit_parent = False
+        if uninstall and not updated_servers:
+            try:
+                layout = Toml(original_text)
+                explicit_parent = ("mcp_servers",) in layout.headers or ("mcp_servers",) in layout.fields
+            except (KeyError, IndexError, ValueError, TypeError):
+                pass  # Use the verified fallback below.
+        if updated_servers or explicit_parent:
             expected["mcp_servers"] = updated_servers
         else:
             expected.pop("mcp_servers", None)
@@ -933,12 +969,13 @@ def update_codex_config(
             candidate = _splice_provider_toml(
                 candidate, provider_id=DEFAULT_MODEL_PROVIDER_ID, entry=provider, set_default=False, clear_default=False
             )
-        rendered = _verified_splice(candidate, expected, original_text)
+        rendered = _verified_splice(candidate, expected, original_text, rewritten)
 
     backup_path: Path | None = None
     if changed and not dry_run:
         backup_path = _tracked_backup(resolved_home, config_path)
-        _write_config_text(config_path, rendered, bom=bom, original=original_text if existed else None)
+        _warn_rewrite(rewritten, backup_path)
+        _write_config_text(settings, rendered, bom=bom, original=original_text if existed else None)
         maintenance = _post_commit_rotation(resolved_home, backup_path)
 
     others = []
@@ -1694,6 +1731,7 @@ def update_codex_provider_config(
     pid = _validate_provider_id(provider_id)
     resolved_home = codex_home.expanduser().resolve()
     config_path = registered_path(resolved_home, "H/config.toml")
+    settings = SettingsFile(config_path)
     existed = config_path.is_file()
     original_text = ""
     bom = False
@@ -1840,7 +1878,7 @@ def update_codex_provider_config(
             catalog_backup = _tracked_backup(resolved_home, catalog_path)
             _atomic_write_text(catalog_path, catalog_data)
         if changed:
-            _write_config_text(config_path, rendered, bom=bom, original=original_text if existed else None)
+            _write_config_text(settings, rendered, bom=bom, original=original_text if existed else None)
         maintenance = _post_commit_rotation(resolved_home, backup_path, catalog_backup)
     changed = changed or catalog_changed
 
@@ -1924,6 +1962,7 @@ def set_profile_defaults(codex_home, *, model=None, effort=None, reset=None, dry
 @config_writer
 def _write_profile_defaults(codex_home, *, model, effort, clearing, dry_run):
     path = registered_path(codex_home, "H/config.toml")
+    settings = SettingsFile(path)
     existed = path.is_file()
     original, bom = _read_config_text(path) if existed else ("", False)
     try:
@@ -1945,7 +1984,7 @@ def _write_profile_defaults(codex_home, *, model, effort, clearing, dry_run):
     maintenance = {}
     if changed and not dry_run:
         backup = _tracked_backup(codex_home, path)
-        _write_config_text(path, rendered, bom=bom, original=original if existed else None)
+        _write_config_text(settings, rendered, bom=bom, original=original if existed else None)
         maintenance = _post_commit_rotation(codex_home, backup)
     return dict(
         maintenance,
@@ -1988,6 +2027,7 @@ def switch_default_provider(
     `model_catalog_json`. Comments, tables and every other setting are kept; a backup precedes a write."""
     resolved_home = codex_home.expanduser().resolve()
     config_path = registered_path(resolved_home, "H/config.toml")
+    settings = SettingsFile(config_path)
     existed = config_path.is_file()
     original_text, bom = _read_config_text(config_path) if existed else ("", False)
     try:
@@ -2011,7 +2051,7 @@ def switch_default_provider(
     backup_path = None
     if changed and not dry_run:
         backup_path = _tracked_backup(resolved_home, config_path)
-        _write_config_text(config_path, rendered, bom=bom, original=original_text if existed else None)
+        _write_config_text(settings, rendered, bom=bom, original=original_text if existed else None)
         maintenance = _post_commit_rotation(resolved_home, backup_path)
     return {
         **(maintenance if changed and not dry_run else {}),
