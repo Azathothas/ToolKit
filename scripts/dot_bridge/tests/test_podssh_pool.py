@@ -274,3 +274,30 @@ def test_missing_master(admitted, monkeypatch, capsys):  # noqa: F811
     args.ssh_backend = "podssh"
     assert login.run(manager, worker, row, "auto", args) is None
     assert capsys.readouterr().err.count("Using OpenSSH") == 1
+
+
+def test_capture_deadline(admitted, daemon, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_admission, compute_calls
+
+    manager, worker, _ = admitted
+    (manager.home / "config.toml").write_text('[dot_bridge.compute]\nssh_backend="podssh"\npodssh_reuse=false')
+    _, client, key, proxy, target = daemon
+    add = login.Mux.add
+    monkeypatch.setattr(login.Mux, "add", lambda self, name, *args: add(self, name, client, key, proxy, target))
+    monkeypatch.setattr(login, "install", lambda home: CANDIDATE)
+    monkeypatch.setattr(compute_calls, "ensure_for_leases", lambda manager: None)
+    monkeypatch.setattr(compute_admission, "prove", lambda manager, worker, row: row["compute"]["grant"])
+    watchers = []
+    launch = pool.launch
+
+    def track(*args):
+        watchers.append(launch(*args))
+        return watchers[-1]
+
+    monkeypatch.setattr(pool, "launch", track)
+    report, code = compute_calls.run(manager, worker, ["sleep", "3"], timeout_ms=1000)
+    assert len(watchers) == 1
+    wait_until(lambda: not pool.alive(watchers[0]))
+    assert code != 0
+    assert report["reason"] == "timeout"
+    assert report["state"] == "unknown" and "may have run" in report["detail"]

@@ -251,7 +251,14 @@ def execute(mux, argv, capture, fence):
                 child, kill = stack.enter_context(_spawn(argv, environment(), subprocess.DEVNULL))
             mux.launched = True
         if capture is not None:
-            return capture._collect(argv, child, kill)
+            try:
+                return capture._collect(argv, child, kill)
+            except subprocess.TimeoutExpired as exc:
+                raise BridgeError(
+                    f"SSH timed out after {exc.timeout:g} s. Command may have run. Check its result before repeating.",
+                    code="command_outcome_unknown",
+                    details={"reason": "timeout"},
+                ) from None
         try:
             return subprocess.CompletedProcess(argv, child.wait())
         except KeyboardInterrupt:

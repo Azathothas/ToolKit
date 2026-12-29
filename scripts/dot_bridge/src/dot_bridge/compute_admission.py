@@ -2489,6 +2489,8 @@ def connect(manager, args, *, attempt=0):
     except FAILURES as exc:
         reason = getattr(exc, "code", type(exc).__name__)
         if reason == "command_outcome_unknown":
+            if isinstance(exc, BridgeError) and exc.details.get("reason") == "timeout":
+                reason = "timeout"
             out.update(state="unknown", reason=reason, detail=str(exc), next_argv=prefix(manager) + ["status", worker])
             return out, 255
         moved = isinstance(exc, LeaseRowChanged) and not isinstance(exc, AdmissionChanged)
