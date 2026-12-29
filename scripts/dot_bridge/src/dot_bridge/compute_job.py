@@ -259,7 +259,9 @@ def ask(manager, lease, verb, *, mcp=False, **spec):
             "next_argv": [*prefix(manager), "job", "list", lease, "--json"],
         }, 1
 
-    if verb == "start" and (out.get("transport_failure") or out.get("reason") == "timeout"):
+    if verb == "start" and (
+        out.get("transport_failure") or out.get("reason") in ("timeout", "command_outcome_unknown")
+    ):
         return unconfirmed()
     if "exit_code" not in out:
         return out, code or 1

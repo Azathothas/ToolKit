@@ -1156,6 +1156,7 @@ def test_parallel_log_readers_preserve_each_jobs_offset(tmp_path, monkeypatch):
     [
         {"raw": {"transport_failure": True, "exit_code": 255, "stderr": "disconnected"}},
         {"refuse": {"reason": "timeout"}},
+        {"refuse": {"state": "unknown", "reason": "command_outcome_unknown"}},
         {"raw": {"exit_code": 0, "stdout": "{", "stderr": ""}},
     ],
 )
@@ -1163,6 +1164,7 @@ def test_missing_start_acknowledgement_offers_inspection(lease, monkeypatch, rep
     lease.answers = [reply, reply, reply]
     out, code = lease.job("start", "dev", "--json", "--", "make")
     assert code and out["state"] == "unknown" and out["reason"] == "start_unconfirmed"
+    assert out["request_id"] == lease.asked[0][1]["request_id"]
     args = cli._build_parser().parse_args(out["next_argv"][1:])
     assert args.codex_home and Path(args.codex_home) == lease.manager.home
     assert out["next_argv"][-5:] == ["compute", "job", "list", "dev", "--json"]
