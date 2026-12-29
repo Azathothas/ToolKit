@@ -223,6 +223,9 @@ def swap_gate(request, monkeypatch: pytest.MonkeyPatch) -> None:
     from dot_bridge import compute_replace_gate
 
     if Path(str(request.node.path)).name.startswith("test_replace_"):
+        # These make their lists once, at the import. Made with the gate open they would stay so for every later test.
+        from dot_bridge import mcp_compute, recipes, reference  # noqa: F401
+
         monkeypatch.setattr(compute_replace_gate, "OFFERED", True)
 
 
