@@ -475,7 +475,7 @@ def _run(args):
                         "--codex-home",
                         str(homes[key][1]),
                         "compute",
-                        "status",
+                        "check",
                         row["subject"],
                     ]
                 if args.as_json:

@@ -233,7 +233,7 @@ def test_status_list_top_check_doctor_and_event_share_the_verdict(cloud, monkeyp
     assert cli.main(args) == 0
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     [alarm] = [r for r in rows if r["kind"] == "machine.unfit"]
-    assert alarm["next_argv"][-2:] == ["status", "box"]
+    assert alarm["next_argv"][-2:] == ["check", "box"]
     cli._build_parser().parse_args(alarm["next_argv"][1:])
     assert "machine.unfit" not in [r["kind"] for r in events.read(cloud.home, None)]  # Legacy journal
     look.change(cloud.manager, name, lambda m: m.update(test_field=1))
