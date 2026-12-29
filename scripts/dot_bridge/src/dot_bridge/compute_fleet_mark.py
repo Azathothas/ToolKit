@@ -35,6 +35,38 @@ def claim(member, why, name):
     unmark(member, why)
 
 
+def open_replacement(manager, member):
+    """The name whose open replacement needs this machine, or None. Its journal decides, so nothing stays shut for ever."""
+    import json
+
+    from .fileio import read_shared
+
+    ident = member.get("replacement_id")
+    if not ident or member.get("fleet") != ident:
+        return None
+    try:
+        data = json.loads(read_shared(manager.path.parent / "compute-replace.json"))
+        item = next((s for s in data["sources"] if s.get("id") == ident), None)
+        if data.get("finished") or item is None or item.get("stage") == "complete":
+            return None
+        return item.get("alias") or item["handle"]
+    except (FileNotFoundError, AttributeError):
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return "another machine"  # An unreadable journal is no proof that the replacement ended.
+
+
+def refuse_open_replacement(manager, member, name):
+    """What is paid for a replacement must bear a person who looks at it by its name."""
+    if source := open_replacement(manager, member):
+        raise BridgeError(
+            f"{name} belongs to the open replacement of {source}, so nobody else can use it yet. What there is to look at "
+            f"or to correct is on {source}. dot_bridge compute replace {source} --yes goes on with it. "
+            f"dot_bridge compute down {name} ends it.",
+            code="conflict",
+        )
+
+
 def take(manager, leases, say=lambda text: None):
     """Somebody names these leases to use them. Refuses one whose end has begun."""
     from .compute_fleet_look import change
@@ -53,6 +85,7 @@ def take(manager, leases, say=lambda text: None):
         def edit(member, name=name):
             if not spare(member):
                 return  # Given out, or taken by somebody else, in this moment.
+            refuse_open_replacement(manager, member, name)
             claim(member, USED, name)
 
         change(manager, worker, edit)

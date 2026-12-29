@@ -240,3 +240,38 @@ def test_a_closed_folder_of_a_database_is_named(tmp_path, monkeypatch):
         work.require_movable(SimpleNamespace(record=lambda h: {"compute": {"guest_options": {}}}), {"handle": "old"})
     text = "\n".join([str(caught.value), *caught.value.details["unmovable"]["lines"]])
     assert "db belongs to 999" in text and "pg_dump" in text and "chown" not in text
+
+
+@pytest.mark.parametrize("words", [["ssh"], ["copy"], ["job", "start"], ["keep"], ["assign"]])
+def test_no_use_by_name_takes_a_paid_machine_out_of_an_open_replacement(tmp_path, monkeypatch, words):
+    """Seen live: a message sent the person to the winner, the login took it, and four machines had to be bought again."""
+    from dot_bridge import cli, compute_fleet_look, compute_fleet_mark as mark, compute_session
+
+    new = "env-" + "b" * 32
+    member = dict(alias="swap-1", generation=new, fleet="op", replacement_id="op")
+    row = dict(state="running", compute=member)
+    manager = SimpleNamespace(
+        home=tmp_path, path=tmp_path / "leases.json", records=lambda **k: {new: row}, record=lambda h, **k: row
+    )
+    monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(member))
+    monkeypatch.setattr(compute_session, "resolve_handle", lambda *a, **k: new)
+    args = SimpleNamespace(
+        compute_action=words[0], handle="swap-1", more_handles=[], lease="swap-1", job_action="start"
+    )
+    args.source, args.destination, args.copy_to = "swap-1.dbr:/x", str(tmp_path), []
+    used = ["swap-1"] if words == ["assign"] else cli._used_leases(args, manager)
+    assert used and not cli._used_leases(
+        SimpleNamespace(compute_action="job", job_action="log", lease="swap-1"), manager
+    )
+    journal = dict(sources=[dict(id="op", alias="dev", handle="old", stage="copy")])
+    (tmp_path / "compute-replace.json").write_text(json.dumps(journal))
+    with pytest.raises(BridgeError) as caught:
+        mark.take(manager, used)
+    text = str(caught.value)
+    assert "open replacement of dev" in text and "on dev." in text and "compute down swap-1 ends it" in text
+    assert member["fleet"] == "op" and "fleet_was" not in member
+    for closed in (dict(journal, finished=True), dict(sources=[dict(journal["sources"][0], stage="complete")])):
+        (tmp_path / "compute-replace.json").write_text(json.dumps(closed))
+        assert mark.open_replacement(manager, member) is None
+    mark.take(manager, used)
+    assert "fleet" not in member

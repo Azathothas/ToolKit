@@ -208,8 +208,9 @@ def test_new_fault_on_winner_keeps_source(stage, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Parse the Unix SSH command")
-def test_internal_copy_proxy_preserves_candidate_but_ordinary_login_takes_it(tmp_path, monkeypatch):
+def test_internal_copy_proxy_preserves_candidate_and_a_login_waits_for_its_end(tmp_path, monkeypatch):
     import shlex
+    from dot_bridge.errors import BridgeError
     from pathlib import Path
     from contextlib import nullcontext
     from dot_bridge import compute_admission, compute_fleet_look, compute_session, compute_switch, compute_writers
@@ -219,7 +220,9 @@ def test_internal_copy_proxy_preserves_candidate_but_ordinary_login_takes_it(tmp
     ident = "1" * 24
     member = dict(generation=new, fleet=ident, replacement_id=ident)
     row = dict(state="running", compute=member)
-    manager = SimpleNamespace(home=tmp_path, records=lambda: {new: row}, record=lambda _: row)
+    manager = SimpleNamespace(
+        home=tmp_path, path=tmp_path / "leases.json", records=lambda: {new: row}, record=lambda _: row
+    )
     item = dict(id=ident, handle=old, winner="spare", candidates={"spare": dict(handle=new)})
     monkeypatch.setattr(compute_admission, "authorize", lambda *a, **k: (new, row))
     monkeypatch.setattr(compute_session, "installed_argv", lambda _: ["bridge"])
@@ -241,10 +244,17 @@ def test_internal_copy_proxy_preserves_candidate_but_ordinary_login_takes_it(tmp
         assert compute_session.proxy(manager, args.handle, **opts) == 0
         return {}, 0
 
+    monkeypatch.setattr(swap.work, "require_movable", lambda *a: None)
     monkeypatch.setattr(swap.work, "remote", remote)
     monkeypatch.setattr(swap.work.compute_copy, "one", connect)
     swap.work.copy(manager, item, lambda: None)
     assert member.get("fleet") == ident
+    journal = dict(target="dev", sources=[dict(item, alias="dev", stage="copy")])
+    (tmp_path / "compute-replace.json").write_text(json.dumps(journal))
+    with pytest.raises(BridgeError, match="open replacement of dev"):
+        compute_session.proxy(manager, new + ".dbr")
+    assert member.get("fleet") == ident  # What is paid stays in the replacement.
+    (tmp_path / "compute-replace.json").write_text(json.dumps(dict(journal, finished=True)))
     compute_session.proxy(manager, new + ".dbr")
     assert "fleet" not in member
 
