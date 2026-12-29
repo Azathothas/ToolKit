@@ -24,7 +24,7 @@ from .errors import BridgeError
 from .fileio import atomic_write_text, read_shared, read_shared_bytes
 from .profiles import resolve_profile
 from .registry import process as bridge_env
-from .release_layout import TAG, VERSIONS, install_root, public_launcher, selected, protect_scheduled_checks
+from .release_layout import TAG, VERSIONS, install_root, public_launcher, reader, selected, protect_scheduled_checks
 from .runtime_env import private_codex
 from .status import gateway_lease_active, lease_active
 from .upgrade_install import EARLIER, NAMES, check_handles, process_users, remove_environment, retirement_due, store
@@ -446,12 +446,31 @@ def install_version(folder, command):
     folder.mkdir()
     (folder / "installing").touch()
     (folder / "lease").touch()
-    subprocess.run(
-        command,
-        check=True,
-        stdout=sys.stderr,
-        env={**bridge_env.copy(), "UV_TOOL_DIR": str(folder / "tools"), "UV_TOOL_BIN_DIR": str(folder / "bin")},
-    )
+    # uv can outlive a killed updater. Its open lease keeps recovery from removing the
+    # destination while uv can still create files there, even when uv runs outside that tree.
+    with reader(folder) as lease:
+        if os.name == "nt":
+            import msvcrt
+
+            handle = msvcrt.get_osfhandle(lease.fileno())
+            os.set_handle_inheritable(handle, True)
+            options = {"startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})}
+        else:
+            options = {"pass_fds": (lease.fileno(),)}
+        installer = subprocess.Popen(
+            command,
+            stdout=sys.stderr,
+            env={**bridge_env.copy(), "UV_TOOL_DIR": str(folder / "tools"), "UV_TOOL_BIN_DIR": str(folder / "bin")},
+            **options,
+        )
+    with installer:
+        try:
+            code = installer.wait()
+        except BaseException:
+            installer.kill()
+            raise
+        if code:
+            raise subprocess.CalledProcessError(code, command)
     # Detached gateway interpreters also retain their version after the public launcher exits.
     python = python_for(folder / "tools/dot-bridge")
     site = Path(

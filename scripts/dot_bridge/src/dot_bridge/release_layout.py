@@ -101,7 +101,7 @@ def reader(folder):
             import fcntl
 
             fcntl.flock(stream, fcntl.LOCK_SH)
-        yield
+        yield stream
 
 
 def reconcile_releases(versions):

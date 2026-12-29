@@ -909,3 +909,47 @@ def test_publication_failure_retries_the_update_with_its_gateway_policy(update, 
     assert selected(root / VERSIONS) == args.to
     assert report["retry"] == f"dot_bridge update --to {args.to} --keep-gateways"
     assert report["error"].endswith(report["retry"])
+
+
+def test_staging_lease_outlives_an_updater_killed_during_install(tmp_path):
+    import subprocess
+    import sys
+    import time
+
+    versions = tmp_path / VERSIONS
+    versions.mkdir()
+    folder = versions / "dot-bridge-v2.0.0"
+    ready, finish, done = (tmp_path / name for name in ("ready", "finish", "done"))
+    child = """
+import os, sys, time
+from pathlib import Path
+ready, finish, done = map(Path, sys.argv[1:])
+ready.touch()
+until = time.monotonic() + 20
+while not finish.exists() and time.monotonic() < until:
+    time.sleep(0.02)
+# A package installer creates its --tool-dir even when recovery has removed it.
+Path(os.environ["UV_TOOL_DIR"]).mkdir(parents=True, exist_ok=True)
+done.touch()
+"""
+    entry = "import sys; from pathlib import Path; from dot_bridge.updater import install_version; install_version(Path(sys.argv[1]), sys.argv[2:])"
+    with subprocess.Popen(
+        [sys.executable, "-c", entry, folder, sys.executable, "-c", child, ready, finish, done]
+    ) as proc:
+        try:
+            until = time.monotonic() + 20
+            while not ready.exists():
+                assert proc.poll() is None and time.monotonic() < until
+                time.sleep(0.02)
+            proc.kill()
+            proc.wait(timeout=10)
+            updater.recover(versions)
+            assert (folder / "lease").is_file()
+        finally:
+            finish.touch()
+    until = time.monotonic() + 20
+    while not done.exists() or folder.exists():
+        assert time.monotonic() < until
+        if done.exists():
+            updater.recover(versions)
+        time.sleep(0.02)
