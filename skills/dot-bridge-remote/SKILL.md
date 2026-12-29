@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=503758b9088ad20b514982a278c23b901e8cd50c8ce752759823b1cee8f41a0c -->
+<!-- bridge-sha256: PinnedSha256=ed36e40ddb4df3d5edb32f3af9f221105963ede2369c1f7c87b7bc6378935a3a -->
 
 # dot-bridge-remote
 
@@ -206,7 +206,9 @@ dot_bridge update --dry-run
 | `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 
-Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
+Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Setup, update and uninstall edit their own entries. A settings link must point to a regular file owned by you. If a TOML section needs reformatting, check the warning for the backup path.
+
+The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 
 Offline upgrade checks read old homes. These are 0.1.20 and 0.2.0 homes. The checks cover worker, lease and checkpoint records. To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.0`.
 
@@ -479,4 +481,4 @@ Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `
 
 Open places across those models with `dot_bridge gateway share set --codex --max 3`. Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new admissions. Running turns keep their places through tool calls. A place also stays one minute after completion.
 
-A full cap returns HTTP 429 `gateway_share_limit` even for streams. Retry after `Retry-After` (at most 60 seconds). Local refusals before dispatch report `x-dot-bridge-billing: none`.
+At a full cap, machine worker streams can queue in arrival order up to `--limit-wait`. Other requests receive HTTP 429 `gateway_share_limit`. Retry after `Retry-After` (at most 60 seconds). Local refusals before dispatch report `x-dot-bridge-billing: none`.
