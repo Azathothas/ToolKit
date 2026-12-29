@@ -1432,7 +1432,7 @@ def projection(home, worker, row):
         out["download"] = download
     if day := compute_network.day_report(member, now):
         out["network_day"] = day
-    if fault := compute_fitness.verdict(member, now):
+    if (fault := compute_fitness.verdict(member, now)) and not member.get("replacement_old"):
         from .compute_replace_plan import notice
 
         out["unfit"] = fault
@@ -1466,6 +1466,11 @@ def projection(home, worker, row):
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):
         out["work"] = {**work, "since": utc(work["since"])}
+    if member.get("replacement_old"):
+        from .compute_replace_old import status as old_status
+
+        out.update(old_status(member))
+        out["warning"] = " ".join(filter(None, (out.get("warning"), out["old_notice"])))
     out["checkpoint"] = member.get("checkpoint")
     if (
         row["compute"].get("replaced")

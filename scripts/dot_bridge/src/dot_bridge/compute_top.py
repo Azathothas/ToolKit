@@ -98,6 +98,8 @@ def machine(home, profile, handle, row, now, workers=None):
     name = lease["name"] or handle
     age = seen.get("observed_seconds_ago")
     found = timer_findings(lease)
+    if lease.get("old_notice"):
+        found.append({"reason": "replacement_old", "text": lease["old_notice"]})
     if fault := lease.get("unfit"):
         from .compute_replace_plan import notice
 

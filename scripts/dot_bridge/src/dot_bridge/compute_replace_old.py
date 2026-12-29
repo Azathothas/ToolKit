@@ -191,3 +191,42 @@ def protect(manager, worker, now):
         note.pop("from_grant")
         manager._store(worker, row)
         return True
+
+
+def status(member):
+    """Public fields only. The stored file manifest never appears in a listing."""
+    from . import compute_lifecycle as life
+
+    note = member.get("replacement_old")
+    if not note:
+        return {}
+    name = compute_session.alias_of(member) or note["handle"]
+    deadline = life.utc(member["grant"]) if member.get("grant") else None
+    message = f"The machine before the replacement, ends at {deadline or 'an unconfirmed time'}, not renewed."
+    kept = life.is_kept({"compute": member}, time.time())
+    if kept:
+        message = f"The machine before the replacement is kept. The current grant ends at {deadline}."
+    elif note.get("pending"):
+        message = f"The machine before the replacement, ends at {deadline}. One renewal is pending."
+    elif note.get("guard"):
+        message += f" It was renewed once because of {note['finding']}."
+    elif note.get("grace"):
+        message += " It was renewed once for recovery time."
+    if not kept:
+        message += f" compute keep {name} keeps it,"
+    message += f" compute down {name} ends it now."
+    return dict(old_expires_at=deadline, old_notice=message, old_finding=note.get("finding"))
+
+
+def forecast(item, member, rows):
+    from .compute_lifecycle import utc
+
+    if member.get("replacement_old"):
+        return status(member)["old_notice"]
+    name = old_name(rows, item)
+    deadline = utc(member["grant"]) if member.get("grant") else "the current grant expires"
+    return (
+        f"After handover two leases remain. The previous machine will hold its place as {name} until {deadline}. "
+        "Under 90 minutes remaining at handover gets one extension. With 30 minutes left, changes or an incomplete check "
+        "trigger one extra renewal. An older timer may keep renewing until upgraded."
+    )

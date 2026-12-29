@@ -12,7 +12,7 @@ from .compute_admission import prefix, was_admitted
 from .compute_calls import scrub
 from .compute_draft import local, other_build
 from .compute_lifecycle import renewal_target
-from . import compute_replace_tailnet as tailnet
+from . import compute_replace_tailnet as tailnet, compute_replace_old
 from .compute_replace_plan import Plan
 from .errors import BridgeError, ValidationError
 from .result_files import check_relative
@@ -203,6 +203,7 @@ def machine(item, rows):
         source=item["handle"],
         source_name=compute_session.alias_of(source) or item["handle"],
         source_retained=bool(source.get("replacement_old")),
+        **compute_replace_old.status(source),
         end_old=bool(item.get("end_old")),
         stage=item["stage"],
         replacement=work.candidate(item) if item.get("winner") else None,
@@ -220,7 +221,7 @@ def stage_after_handover(item):
 
 
 WARNING = (
-    "Each source can add four paid leases. Copy time and charges have no fixed upper bound here. "
+    "During comparison the source and four paid candidates run together. Copy time and charges have no fixed upper bound. "
     "Interrupted leases can keep billing until released or expired. "
     "Expiry or retirement deletes the old disk with no rollback. Only verified /workspace content and recorded settings move. "
     "Back up everything else first, including home files, .config, .ssh, /etc, /opt, /var/lib databases, "
@@ -236,6 +237,8 @@ WARNING = (
 
 def preview(manager, sources, *, confirmation=False):
     machines = []
+    rows = manager.records() if hasattr(manager, "records") else {}
+    capacity = compute_configurations.places(manager) if len(sources) > 1 else None
     for item in sources:
         worker = item["handle"]
         name = item["alias"] or worker
@@ -308,7 +311,15 @@ def preview(manager, sources, *, confirmation=False):
                 "External names can be unavailable for 0 or more seconds. Propagation and interrupted commands have no fixed upper limit."
             )
         if stage != "complete":
-            if item.get("end_old"):
+            if len(sources) > 1:
+                lines.append(
+                    "Sources run one at a time. Each needs four free places. Retained machines hold their places until expiry."
+                )
+                if capacity is not None:
+                    lines.append(f"{capacity['free']} free places now. Sources without room stay in place.")
+            if not item.get("end_old"):
+                lines.append(compute_replace_old.forecast(item, member, rows))
+            else:
                 lines.append(
                     "--end-old deletes the source after final checks. A file that is saved in the last seconds can be lost."
                 )
@@ -320,6 +331,8 @@ def preview(manager, sources, *, confirmation=False):
                 source_name=compute_session.alias_of(member) or name,
                 replacement=replacement,
                 resume_stage=stage,
+                end_old=bool(item.get("end_old")),
+                source_grant=end.compute_lifecycle.utc(member["grant"]) if member.get("grant") else None,
                 name=name,
                 stage="preview",
                 state="blocked" if blocked else "preview",
@@ -519,6 +532,8 @@ def display(report):
     lines = []
     for m in report["machines"]:
         lines.append(f"{m['source_name']} ({m['source']}), {m['stage']}: {m['detail']}")
+        if m.get("old_notice"):
+            lines.append("  " + m["old_notice"])
         if "tailnet_handover_seconds" in m:
             lines.append(
                 f"  Tailnet handover took {m['tailnet_handover_seconds']} seconds from the first rename to confirmation."

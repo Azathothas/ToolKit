@@ -288,3 +288,58 @@ def test_explicit_keep_overrides_retention_without_changing_other_lease(previous
     assert life.is_kept(current, s.now) and life.renewal_due(current, s.grant, s.grant - 300)
     assert not life.keep(s.manager, "dev-old", off=True)[1]
     assert not life.is_kept(s.manager.record(HANDLE), s.now)
+
+
+def test_list_top_and_report_show_deadline_and_commands(previous, monkeypatch):
+    from dot_bridge import compute_machine, compute_replace as swap, compute_top
+
+    s = previous()
+    quiet_checks(monkeypatch)
+    monkeypatch.setattr(end.work, "inventory", lambda *a: {})
+    for changed in (False, True):
+        if changed:
+            life.renew(s.manager, HANDLE, s.grant - 1800)
+        row = s.manager.record(HANDLE)
+        view = life.projection(s.manager.home, HANDLE, row)
+        listed = compute_machine.table(dict(resources=[dict(kind="lease", compute=view)], errors={}))
+        top = compute_top.table(
+            dict(machines=[compute_top.machine(s.manager.home, "current", HANDLE, row, s.now)], errors={})
+        )
+        item = dict(receipt(), handle=HANDLE, stage="complete", names=["spare"])
+        machine = swap.machine(item, s.manager.records())
+        text = swap.display(dict(machines=[dict(machine, detail="complete")]))
+        for report in (text, listed, top):
+            for phrase in (
+                "machine before the replacement",
+                life.utc(s.grant),
+                "compute keep dev-old",
+                "compute down dev-old",
+                "renewed once" if changed else "not renewed",
+            ):
+                assert phrase in report
+        assert machine["old_expires_at"] == life.utc(s.grant)
+
+
+def test_preview_prices_sequential_batches_and_warns_about_end_old(monkeypatch):
+    from dot_bridge import compute_replace as swap
+
+    rows = {str(n): dict(compute={"grant": 2000000000 + n}) for n in range(10)}
+    manager = SimpleNamespace(record=rows.get, records=lambda: rows)
+    sources = [dict(handle=h, alias="work" + h, target="--unfit") for h in rows]
+    monkeypatch.setattr(swap.compute_configurations, "places", lambda m: {"free": 5})
+    report, code = swap.preview(manager, sources)
+    assert not code
+    text = swap.display(report)
+    for phrase in (
+        "5 free",
+        "one at a time",
+        "four paid",
+        "work0-old",
+        "hold",
+        "30 minutes",
+        "90 minutes",
+        life.utc(2000000009),
+    ):
+        assert phrase in text
+    report, _ = swap.preview(manager, [dict(sources[0], end_old=True)])
+    assert "a file that is saved in the last seconds can be lost" in swap.display(report).lower()
