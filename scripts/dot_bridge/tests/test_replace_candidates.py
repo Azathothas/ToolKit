@@ -131,3 +131,20 @@ def test_unconfirmed_create_enters_guarded_cleanup_without_another_start(monkeyp
     monkeypatch.setattr(c.compute_admission, "launch", lambda *a: pytest.fail("another create"))
     c.admit(m, item, lambda: None)
     assert item["outcome"] == "candidate_unconfirmed"
+
+
+def test_a_smaller_guest_is_not_a_same_kind_replacement():
+    from dot_bridge.compute_replace_candidates import same_kind
+
+    src = dict(
+        guest_options={"net": "podnet", "persistent": False},
+        guest_allocation={"cpus": 4, "mem_mib": 20480, "disk_bytes": 30000000000},
+        machine={"image_bytes": 40000000000},
+    )
+    new = dict(src, machine={}, guest_allocation=dict(src["guest_allocation"]))
+    assert not same_kind(src, new)
+    new["guest_allocation"]["disk_bytes"] = 40000000000
+    assert same_kind(src, new)
+    new["guest_allocation"]["cpus"] = 2
+    assert not same_kind(src, new)
+    assert not same_kind(src, {})

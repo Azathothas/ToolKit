@@ -37,6 +37,26 @@ def clean(speed, expected):
     )
 
 
+def same_kind(source, dest):
+    if ("guest_options" in source) != ("guest_options" in dest):
+        return False
+    if "guest_options" not in source:
+        return True
+    for key in ("net", "size", "ram_percent", "persistent", "enrollment_optional"):
+        if source["guest_options"].get(key) != dest["guest_options"].get(key):
+            return False
+
+    def capacity(member):
+        plan = member.get("guest_allocation") or {}
+        return (
+            plan.get("cpus", 0),
+            plan.get("mem_mib", 0),
+            max(plan.get("disk_bytes", 0), (member.get("machine") or {}).get("image_bytes", 0)),
+        )
+
+    return all(0 < old <= new for old, new in zip(capacity(source), capacity(dest), strict=True))
+
+
 def select(source, speeds, causes, *, expected=None):
     """A 20 percent improvement in the affected measurement, or clean probes after a corroborated network fault."""
     expected = source["network"]["asked"] if expected is None else expected
@@ -205,15 +225,27 @@ def measure(manager, item):
     for sample in observations.values():
         if isinstance(sample, Exception):
             raise sample
-    verdicts = compute_fitness.assess(manager, manager.records(), measured=observations)
+    rows = manager.records()
+    verdicts = compute_fitness.assess(manager, rows, measured=observations)
     causes = set(item["causes"]) | set((verdicts.get(old) or {}).get("causes", {}))
     item["source_probe_at"] = source.get("at")
-    speeds = {name: observations[h] for name, h in handles.items() if not verdicts.get(h)}
-    item["winner"] = select(source, speeds, causes, expected=expected)
-    item["measurements"] = {
-        name: dict(cpu_s=s["seconds"], mb_s=(s.get("download") or {}).get("mb_s"), clean=clean(s, expected))
-        for name, s in {old: source, **speeds}.items()
-    }
+    choices = {}
+    evidence = {}
+    for name, handle in {old: old, **handles}.items():
+        speed = observations[handle]
+        fits = same_kind(member, rows.get(handle, {}).get("compute", {}))
+        faults = sorted((verdicts.get(handle) or {}).get("causes", {}))
+        evidence[name] = dict(
+            cpu_s=speed["seconds"],
+            mb_s=(speed.get("download") or {}).get("mb_s"),
+            clean=clean(speed, expected),
+            same_kind=fits,
+            faults=faults,
+        )
+        if handle != old and fits and not faults:
+            choices[name] = speed
+    item["winner"] = select(source, choices, causes, expected=expected)
+    item["measurements"] = evidence
     if not item["winner"]:
         item["outcome"] = "no_better_machine"
 

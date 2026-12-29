@@ -70,6 +70,8 @@ def identity(row, handle, disk, *, source=True):
 
 def transfer(rows, item):
     old, new = item["handle"], work.candidate(item)
+    from .compute_replace_candidates import same_kind
+
     slot = item["candidates"][item["winner"]]
     source = identity(rows[old], old, item["disk"])
     dest = identity(rows[new], new, slot["disk"], source=False)
@@ -80,6 +82,7 @@ def transfer(rows, item):
         or compute_session.alias_of(dest) != item["winner"]
         or dest.get("fleet") != item["id"]
         or dest.get("replacement_id") != item["id"]
+        or not same_kind(source, dest)
         or source.get("fleet")
         or dest.get("fleet_ending")
         or dest.get("assigned_to")
