@@ -8616,3 +8616,54 @@ pytest of the four files on Linux: exit 0. TOTAL first pass: tests=319 passed=31
 - MEASURED with the full suite on Linux: d059da3e, whole suite: 15,679 tests, 15,543 passed, 136 skipped, 0 failed. ShellCheck and the Go tests passed on the same tree.
 - MEASURED with the full suite on Windows: d059da3e, whole suite twice. The second run: 15,257 passed, 288 skipped, 0 failed. In the first run one test of 15,248 failed (test_stop_verified_by_the_janitor_frees_the_name) and passed when it ran alone. 23 of 25 static rules passed, 0 failed. The other two, go and shellcheck, ran on Linux.
 - Not tried live, named in the release notes: a model turn on a machine of one's own, `--direct-tailnet` with the real service, `cg_profile login` with a real sign-in, the renewal after a real restart of a PC, macOS.
+
+## TOOL-112. Stamp 0.2.1: jobs, copy and save on leased machines, pooled profiles and workers on own hosts
+
+**Source** The operator and the issues #96 to #134 and #174, #178, #182, #183, #186.
+**Category** tooling, **Priority** P1, **Effort** XL, **Status** done
+
+---
+
+## Problem
+
+With 0.2.0 users still wrote their own programs for jobs that outlive a connection, for moving trees between machines, for saving unfinished work before a lease ends and for running several accounts as one.
+
+## Approach
+
+- `compute job`, `compute copy`, `compute save`, `compute up --setup` and `--count`, `events`, `compute each` and `compute assign`.
+- One MCP server for several profiles and a gateway pool over several profiles, with limits per client.
+- `machine run` with automatic placement and leads.
+- Repairs of pooled conversations, Windows installations and lease maintenance, as the release notes list them.
+
+## Consumers
+
+Everybody who updates from 0.2.0. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py inventory --tree rel020
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree rel020
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_names_020.py tests/test_setup_recipe.py tests/test_lease_names.py tests/test_lease_repair.py tests/test_release_homes.py tests/test_distribution.py tests/test_release_notes.py
+```
+
+Require exit zero from every command.
+
+## Closing
+
+**Closed 2026-12-29 10:44 UTC.** Joined, reviewed and tried live. Passed. No work was lost, no script ran twice, no made-up secret reached a save. The restart of the PC showed that the lease timer did not come back; that is repaired and proven live.
+
+```text
+-m dot_bridge.docs --check: exit 0. Bridge coverage 100%: 174 commands, 344 options, 29 profile verbs, 70 tools, 158 variants, 25 routes, 188 inputs, 312 files, 250 codes, 1510 examples
+-I -B tools/naming_check.py inventory --tree rel020: exit 0. verdict: PASS
+-I -B tools/naming_check.py fixtures --tree rel020: exit 0. 133 fixtures verified
+pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=375 passed=370 failed=0 errors=0 skipped=5
+```
+
+- MEASURED live: 26 to 29 December on real leased machines and real accounts, on earlier states of this line: an update beside a running lease timer with two guests that kept their boot IDs (9.8 to 12 s); saves of two guests in 28 and 88 s, complete; a clone whose source was deleted, restored from a save with all 408 files and all refs equal; a setup script after eight forced ends of the PC program at 5 to 20 s, once each, also with two machines at once; copies that went on after a forced end; jobs over a broken connection; the end of a machine refused while a job runs; the lease timer ended by force twice and brought back by the scheduler alone; three renewals on time; a restart of the PC. A gateway over four accounts served workers with real models from the evening of 28 December on, moved conversations from a full account to another one, and was replaced several times while they worked.
+- MEASURED with the full suite on Linux: 726d7bd9, whole suite on 26 machines: 19790 tests, 19595 passed, 195 skipped, 0 failed. ShellCheck and the Go tests passed on the same tree.
+- MEASURED with the full suite on Windows: 726d7bd9, whole suite in six parts: 17749 passed, 1753 skipped, 3 failed, and all three passed alone. Their causes: a wait of 2 s in a test, a keep-alive sign every 0.2 s that a test did not expect, and a host whose disk stood still for more than 15 s. For the last one the queue file was locked on purpose for 6 and 12 s during and after a gateway restart, 72 times on both systems: all twelve clients kept their place and their order. 23 of 25 rules passed, 0 failed; the other two, go and shellcheck, passed on Linux.
+- Not tried live: A night with two renewals by exactly this commit (the renewals on time were by earlier states of the line), the way back to 0.2.0 with a job in the record, leaving a tailnet, a guest whose disk was replaced, a sign-in revoked in the middle of a real turn, Windows remote MCP programs of 0.1.x, a company proxy, the printed lines pasted into cmd.exe. The release notes name them, except the night by exactly this commit.
