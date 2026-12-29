@@ -561,7 +561,8 @@ def check_command(manager, args):
     for row in rows:
         source = records.get(row.get("handle") or row["name"]) or by_name.get(row["name"]) or {}
         member = source.get("compute") or {}
-        if download := compute_download.latest(member, time.time(), boot_of(member)):
+        now = time.time()
+        if download := compute_download.latest(member, now, boot_of(member, now)):
             row["download"] = download
         if fault := verdict(member, time.time()):
             row["unfit"] = fault

@@ -15,15 +15,19 @@ WINDOW = 15 * 60
 TOGETHER = 30
 
 
-def boot_of(member):
+def boot_of(member, now):
     machine, speed = member.get("machine") or {}, member.get("speed") or {}
+    if machine.get("at", 0) > now:
+        machine = {}
+    if speed.get("at", 0) > now:
+        speed = {}
     if speed.get("at", 0) > machine.get("at", 0) and speed.get("boot"):
         return speed["boot"]
     return machine.get("boot") or speed.get("boot")
 
 
 def recent(member, now):
-    boot = boot_of(member)
+    boot = boot_of(member, now)
     rows = member.get("network_history") or []
     start = bisect_left(rows, now - WINDOW, key=lambda row: row["at"])
     return [row for row in rows[start:] if now - WINDOW < row["at"] <= now and row["boot"] == boot]
@@ -93,7 +97,7 @@ def burst(rows, hits):
 
 def compare_history(member, rows, peers, now):
     """Reconsider nearby witnesses as they arrive. Keep only corroborated exceptions after that window."""
-    boot = boot_of(member)
+    boot = boot_of(member, now)
     if not boot:
         return None, None
     previous = member.get("network_evidence") or {}
@@ -114,12 +118,12 @@ def compare_history(member, rows, peers, now):
 
 
 def verdict(member, now):
-    boot, speed = boot_of(member), member.get("speed") or {}
+    boot, speed = boot_of(member, now), member.get("speed") or {}
     causes = {}
     compared = member.get("slow_cpu") or speed
-    if boot and compared.get("boot") == boot and is_slow(compared.get("ratio")):
+    if boot and compared.get("boot") == boot and compared.get("at", 0) <= now and is_slow(compared.get("ratio")):
         causes["slow"] = {k: compared[k] for k in ("seconds", "ratio", "at")}
-        causes["slow"]["since"] = compared.get("since", compared["at"])
+        causes["slow"]["since"] = min(compared.get("since", compared["at"]), compared["at"])
     fault = member.get("network_fault")
     if fault and fault["boot"] == boot and fault["since"] <= now < fault["until"]:
         causes["network"] = fault
@@ -173,7 +177,7 @@ def assess(manager, records, *, measured=None, now=None):
         if row.get("state") == "running" and isinstance(row.get("compute"), dict)
     }
     samples = {key: recent(member, now) for key, member in members.items()}
-    transfers = compute_download.histories(members, {key: boot_of(m) for key, m in members.items()}, now)
+    transfers = compute_download.histories(members, {key: boot_of(m, now) for key, m in members.items()}, now)
     batch = {key: value["download"] for key, value in (measured or {}).items() if value and value.get("download")}
     ratios = compare(measured) if measured is not None else {}
     found = {}
@@ -197,7 +201,7 @@ def assess(manager, records, *, measured=None, now=None):
                 if all(
                     current.get(field) == member.get(field)
                     for field in ("network_history", "network_evidence", "network_fault")
-                ) and boot_of(current) == boot_of(member):
+                ) and boot_of(current, now) == boot_of(member, now):
                     for field, result in (("network_evidence", evidence), ("network_fault", fault)):
                         if result:
                             current[field] = result

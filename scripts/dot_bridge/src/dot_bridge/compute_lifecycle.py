@@ -1315,7 +1315,7 @@ def projection(home, worker, row):
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
     from . import compute_download, compute_fitness, compute_network
 
-    if download := compute_download.latest(member, now, compute_fitness.boot_of(member)):
+    if download := compute_download.latest(member, now, compute_fitness.boot_of(member, now)):
         out["download"] = download
     if day := compute_network.day_report(member, now):
         out["network_day"] = day
