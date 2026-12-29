@@ -18,12 +18,21 @@ import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from .fileio import read_shared_bytes
-
 TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 GATEWAY, LEASES = "gateway", "leases"
 # The check itself has no console on Windows. Its children would each open a window without this flag.
 QUIET = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
+def read(path):
+    """The scheduler runs a copy of this file alone, so nothing here comes from the package."""
+    for left in range(20, -1, -1):
+        try:
+            return Path(path).read_bytes()
+        except PermissionError:  # Windows, while another process replaces the file
+            if not left:
+                raise
+            time.sleep(0.05)
 
 
 def run(argv, *, check=True):
@@ -286,7 +295,7 @@ def check(home, launcher, kind=GATEWAY):
     kind = str(kind)
     name = user_id(home, kind)
     try:
-        spec = json.loads(read_shared_bytes(state_dir(name) / "receipt.json"))
+        spec = json.loads(read(state_dir(name) / "receipt.json"))
     except FileNotFoundError:
         if kind != LEASES:
             return 0  # A queued invocation can outlive successful removal.
@@ -326,7 +335,7 @@ def check(home, launcher, kind=GATEWAY):
         if permanent:
             now = time.time()
             try:
-                previous = json.loads(read_shared_bytes(failures))
+                previous = json.loads(read(failures))
                 count, first = int(previous["count"]), float(previous["first"])
                 if not (count >= 1 and 0 < first <= now):
                     raise ValueError("invalid probe history")

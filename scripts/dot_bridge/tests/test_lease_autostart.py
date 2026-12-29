@@ -90,7 +90,7 @@ def test_the_copied_check_runs_alone_as_the_scheduler_starts_it(tmp_path, kind):
     """After a restart of the PC only this copy brings the timer and the gateway back. It has no package around it."""
     home, launcher = tmp_path / "profile", tmp_path / ("dot_bridge.cmd" if os.name == "nt" else "dot_bridge")
     home.mkdir()
-    launcher.write_text('@echo {"version": "1"}\n' if os.name == "nt" else "#!/bin/sh\necho '{\"version\": \"1\"}'\n")
+    launcher.write_text('@echo {"version": "1"}\n' if os.name == "nt" else '#!/bin/sh\necho \'{"version": "1"}\'\n')
     launcher.chmod(0o755)
     env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
     folder = tmp_path / ".local/state/dot_bridge/autostart" / user_scheduler.user_id(home, kind)
@@ -108,6 +108,7 @@ def test_the_copied_check_runs_alone_as_the_scheduler_starts_it(tmp_path, kind):
 def test_the_copied_check_loads_nothing_from_the_package():
     source = ast.parse(Path(user_scheduler.__file__).read_text(encoding="utf-8"))
     assert not [node.lineno for node in source.body if isinstance(node, ast.ImportFrom) and node.level]
+
 
 def test_it_has_its_own_entry_beside_the_gateway(desk):
     gateway = user_scheduler.settings(desk.home, desk.launcher)
