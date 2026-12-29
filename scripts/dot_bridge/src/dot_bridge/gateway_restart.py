@@ -283,7 +283,8 @@ def request_restart(home, port=None, drain=None):
         raise ValidationError(f"Set --drain-seconds from {DRAIN_LIMITS[0]} to {DRAIN_LIMITS[1]}.")
     drain = DRAIN_SECONDS if drain is None else drain
     root = home / ".dot_bridge"
-    with FileLock(root / "gateway.lock"):
+    # Serialize handoffs while the candidate can still take gateway.lock to save its pool.
+    with FileLock(root / "gateway-restart.lock"):
         targets = []
         for marker in root.glob(f"restart-{port if port is not None else '*'}.json"):
             try:

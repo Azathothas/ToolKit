@@ -145,3 +145,12 @@ def test_a_running_older_gateway_keeps_its_conversations(pair):
     assert {thread for name, thread in turns(root) if name == "later"} == {
         "older-1"
     }  # the same worker, with its history
+
+
+@pytest.mark.parametrize("pair", ["0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.2.0", "0.2.1"], indirect=True)
+def test_old_and_new_requests_complete_on_the_same_home(pair):
+    older, start, _ = pair
+    assert older.turn("first", [say("one")]) == (200, "by older")
+    newer = start()
+    assert newer.turn("second", [say("two")]) == (200, "by newer")
+    assert older.turn("third", [say("three")]) == (200, "by older")

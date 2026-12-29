@@ -700,6 +700,12 @@ FILES = {
         "D/managed-token.txt", "Managed gateway, remote plan and logs", "gateway", "Private provider credential"
     ),
     "D/gateway.owner": FileFamily("D/gateway.owner", "Managed gateway, remote plan and logs", "gateway", "Child lease"),
+    "D/gateway-restart.lock": FileFamily(
+        "D/gateway-restart.lock",
+        "Managed gateway, remote plan and logs",
+        "gateway_restart",
+        "Serialize graceful restart requests",
+    ),
     "D/gateway.lock": FileFamily(
         "D/gateway.lock", "Managed gateway, remote plan and logs", "gateway", "Lifecycle serialization"
     ),

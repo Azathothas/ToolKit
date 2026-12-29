@@ -37,6 +37,8 @@
 
 ## Gateway and models
 
+- A gateway started with `serve --pool-profiles` can restart gracefully while its open requests finish.
+
 - Messages requests accept family names such as `claude-sonnet` or `claude-haiku` without setup, and the answer names the model that worked.
 - Set `{"builtin": false}` in `model-aliases.json` to turn these family names off.
 - When the gateway profile has no model list, Messages resolves built-in family names from the pool members' live offers.

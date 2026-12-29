@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import httpx
 import psutil
@@ -107,6 +108,178 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
                 proc.kill()
                 proc.wait()
             proc.stdin.close()
+
+
+START_MODES = {
+    "profiles": ("serve", ("--pool-profiles", "first,second", "--share-history", "--pool-slots", "4")),
+    "named pool": ("serve", ("--dot-pool", "pair")),
+    "single profile": ("serve", ("--host", "127.0.0.1", "--force-plane", "worker")),
+    "separate clients": ("serve", ("--token-file", "{other}")),
+    "named pool clients": (
+        "serve",
+        ("--dot-pool", "pair", "--pool-slots", "2", "--token-file", "{other}", "--token-file", "{third}"),
+    ),
+    "full MCP": ("serve", ("--mcp-tool-set", "full", "--enable-destructive-tools")),
+    "pool credits": ("serve", ("--dot-pool", "pair", "--allow-codex-credits", "--codex-model", "gpt-6.2-sol")),
+    "managed environment": ("serve", ("--worker-environment", "managed")),
+    "read-only environment": ("serve", ("--worker-environment", "pc_readonly", "--worker-pc-root", "{project}")),
+    "managed worker": ("managed", ("--mode", "worker")),
+    "managed room": ("managed", ("--mode", "room")),
+    "managed credits": ("managed", ("--mode", "subagent", "--allow-codex-credits")),
+    "managed container": ("managed", ("--worker-environment", "managed")),
+    "managed pool": ("managed", ("--dot-pool", "pair")),
+}
+
+
+def test_documented_gateway_start_options_have_a_restart_case():
+    from collections import Counter
+    from pathlib import Path
+    import re
+
+    guide = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    commands = [*re.findall(r"`([^`\n]+)`", guide), *guide.splitlines()]
+    from dot_bridge.cli import _build_parser
+    from argparse import _SubParsersAction
+
+    choices = next(a.choices for a in _build_parser()._actions if isinstance(a, _SubParsersAction))
+
+    def flags(mode, words):
+        parser = choices["serve" if mode == "serve" else "gateway"]
+        found = []
+        for i, word in enumerate(words):
+            if not word.startswith("--"):
+                continue
+            action = parser._option_string_actions.get(word)
+            value = words[i + 1] if action and action.choices and i + 1 < len(words) else None
+            found.append((word, value))
+        return Counter(found)
+
+    for command in commands:
+        match = re.fullmatch(r"(?:dot_bridge|\.\\dot_bridge\.ps1) (serve|gateway start)(?: (.*))?", command.strip())
+        if not match:
+            continue
+        words = (match[2] or "").split()
+        # The offline wire fixture has no profile or restart marker. Its lifecycle is in the echo tests.
+        if "--help" in words or "--force-plane echo" in command:
+            continue
+        mode = "serve" if match[1] == "serve" else "managed"
+        common = ["--port", "--token-file"] if mode == "serve" else ["--port"]
+        assert any(
+            kind == mode and flags(mode, words) <= flags(mode, [*common, *options])
+            for kind, options in START_MODES.values()
+        ), command
+
+
+@pytest.mark.parametrize(("kind", "options"), START_MODES.values(), ids=START_MODES)
+def test_restart_start_modes(tmp_path, kind, options, monkeypatch):
+    from conftest import write_auth_json
+    from test_revoked_signin import Service, TAKEN
+    from threading import Thread
+    from dot_bridge.http_server import parse_token_specs
+
+    home = tmp_path / "gateway"
+    root = home / ".dot_bridge"
+    root.mkdir(parents=True)
+    profiles = tmp_path / "profiles.json"
+    profiles.write_text(json.dumps({"root": str(tmp_path), "profiles": {"first": {}, "second": {}}}))
+    monkeypatch.setenv("CG_PROFILES_CONFIG", str(profiles))
+    for member in ("first", "second"):
+        write_auth_json(tmp_path / member / ".codex", account_id=member)
+    write_auth_json(home)
+    token = tmp_path / "alpha.token"
+    token.write_text("synthetic-alpha")
+    other = tmp_path / "beta.token"
+    other.write_text("synthetic-beta")
+    third = tmp_path / "gamma.token"
+    third.write_text("synthetic-gamma")
+    port = free_port()
+    project = tmp_path / "project"
+    project.mkdir()
+    managed = kind == "managed"
+    cli = [sys.executable, "-m", "dot_bridge", "--codex-home", str(home)]
+    options = [word.format(other=other, third=third, project=project) for word in options]
+    if "--dot-pool" in options:
+        from dot_bridge.profiles import MANAGED_PRINCIPAL
+
+        files = [token, other, third] if "--token-file" in options else [token]
+        grants = [p.principal_id for p in parse_token_specs([path.read_text() for path in files])]
+        if managed:
+            grants = [MANAGED_PRINCIPAL]
+        (root / "dot-pools.json").write_text(
+            json.dumps([dict(id="pair", members=["first", "second"], principals=grants, share_history=True)])
+        )
+    with Service() as service:
+        service.answer = TAKEN
+        upstream = f"http://127.0.0.1:{service.server_port}"
+        env = {**os.environ, "DOT_BRIDGE_BASE_URL": upstream, "DOT_BRIDGE_ASB_URL": upstream}
+        thread = Thread(target=service.serve_forever, daemon=True)
+        thread.start()
+        proc = None
+        try:
+            if managed:
+                from dot_bridge.install_mcp import update_codex_provider_config
+
+                update_codex_provider_config(home, base_url=f"http://127.0.0.1:{port}/v1", set_default=True)
+                subprocess.run(
+                    [*cli, "gateway", "configure", "--port", str(port), *options], env=env, check=True, timeout=40
+                )
+                opt_in = ["--allow-codex-credits"] if "--allow-codex-credits" in options else []
+                subprocess.run([*cli, "gateway", "start", *opt_in], env=env, check=True, timeout=40)
+            else:
+                proc = subprocess.Popen(
+                    [*cli, "serve", "--port", str(port), "--token-file", str(token), *options], env=env
+                )
+            marker = root / f"restart-{port}.json"
+            end = time.monotonic() + 30
+            while not marker.exists():
+                assert (proc is None or proc.poll() is None) and time.monotonic() < end
+                time.sleep(0.05)
+            for held in (False, True, False):
+                generation = json.loads(marker.read_bytes())["generation"]
+                with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=60)) as slow:
+                    if held:
+                        bearer = (root / "managed-token.txt" if managed else token).read_text().strip()
+                        body = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+                        slow.putrequest("POST", "/mcp")
+                        slow.putheader("Authorization", "Bearer " + bearer)
+                        slow.putheader("Content-Type", "application/json")
+                        slow.putheader("Content-Length", str(len(body)))
+                        slow.putheader("Expect", "100-continue")
+                        slow.endheaders(body[:-1])
+                        with slow.sock.makefile("rb") as reply:
+                            assert reply.readline().startswith(b"HTTP/1.1 100 ")
+                            assert reply.readline() == b"\r\n"
+                        if "--pool-profiles" in options:
+                            # The candidate must save a new grant, not just read the old pool.
+                            token.write_text("replacement-test-client")
+                    subprocess.run(
+                        [*cli, "gateway", "restart", "--port", str(port), "--graceful"], check=True, env=env, timeout=50
+                    )
+                    assert json.loads(marker.read_bytes())["generation"] != generation
+                    assert httpx.get(f"http://127.0.0.1:{port}/healthz", trust_env=False).status_code == 200
+                    if held:
+                        slow.send(body[-1:])
+                        response = slow.getresponse()
+                        assert response.status == 200 and json.loads(response.read())["id"] == 1
+                        if "--pool-profiles" in options:
+                            grants = json.loads((root / "dot-pools.json").read_bytes())
+                            assert {p for entry in grants for p in entry["principals"]} == {
+                                p.principal_id for p in parse_token_specs([bearer, token.read_text()])
+                            }
+        finally:
+            try:
+                if managed:
+                    subprocess.run([*cli, "gateway", "stop"], env=env, check=True, timeout=40)
+                elif proc:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=20)
+                    finally:
+                        proc.kill()
+                        proc.wait()
+            finally:
+                service.shutdown()
+                thread.join()
 
 
 def test_replacement_opens_the_selected_release(tmp_path, monkeypatch):
