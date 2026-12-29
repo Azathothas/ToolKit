@@ -93,13 +93,13 @@ class Mux:
         self.launched = False
         self.argv = [str(exe), "mux", "--home", str(home)]
 
-    def control(self, *args):
+    def control(self, *args, timeout=8):
         proc = subprocess.run(
             [*self.argv, *args],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             env=environment(),
-            timeout=45 if args[0] == "start" else 8,
+            timeout=45 if args[0] == "start" else timeout,
             creationflags=HIDDEN,
         )
         if proc.returncode:

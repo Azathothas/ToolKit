@@ -391,3 +391,181 @@ def test_killed_mux_knows_no_machine(tmp_path, monkeypatch):
     monkeypatch.setattr(pool, "reap", lambda owners, mux: seen.append((mux.home / "registry.json").exists()))
     pool.watch(tmp_path, exe, mux.home.name)
     assert seen[0] is False and not mux.home.exists()
+
+
+class StandIn:
+    """The machines of a mux in its registry file, with the exit codes of podssh. `broken` answers nothing."""
+
+    def __init__(self, monkeypatch, home):
+        self.calls, self.broken = [], False
+        monkeypatch.setattr(pool, "generation", lambda exe: [0])
+        monkeypatch.setattr(pool, "launch", lambda *a: pool.identity(os.getpid()))
+        monkeypatch.setattr(login.Mux, "control", lambda mux, *args, **options: self.control(mux, *args))
+        self.service = pool.Pool(home, home / "test")
+
+    def control(self, mux, verb, *args):
+        self.calls.append(verb)
+        if self.broken:
+            raise login.subprocess.TimeoutExpired(verb, 3)
+        registry = mux.home / "registry.json"
+        machines = pool.read(registry)["machines"] if registry.exists() else []
+        names = [machine["name"] for machine in machines]
+        if verb == "add":
+            machines.append({"name": args[0]})
+        elif verb == "remove":
+            if args[0] not in names:
+                raise login.Unavailable(78, "unknown")
+            machines = [machine for machine in machines if machine["name"] != args[0]]
+        elif verb == "check":
+            if args[-1] not in names:
+                raise login.Unavailable(69, "nothing runs")
+            return
+        pool.write(registry, {"machines": machines})
+
+    def warm(self, manager, worker, row):
+        name = login.binding(manager.home, worker, row, "auto", False)
+        with login.connection(self.service.exe, manager.home, worker, "auto", False, name) as mux:
+            pass
+        self.calls.clear()
+        return mux, name[0]
+
+
+def finish(manager, worker, row, how):
+    from dot_bridge import compute_admission, compute_lifecycle
+    from dot_bridge.compute_session import Replaced
+
+    if how == "down":
+        compute_lifecycle.request_retirement(manager, worker, True)
+    if how == "replaced":
+        compute_admission.record_failure(manager, worker, row, Replaced(["workspace_id"]))
+    if how == "key":
+        row["compute"]["ssh"]["host_key"] = "ssh-ed25519 " + "A" * 68
+        manager._store(worker, row)
+    if how == "expired":
+        row["compute"]["grant"] = time.time() - 1
+        manager._store(worker, row)
+    if how == "gone":
+        manager._store(worker, None)
+
+
+@pytest.mark.parametrize("how", ["down", "replaced", "key", "expired", "gone"])
+def test_ended_lease_returns_with_empty_queue(admitted, monkeypatch, how):  # noqa: F811
+    manager, worker, row = admitted
+    fake = StandIn(monkeypatch, manager.home)
+    mux, name = fake.warm(manager, worker, row)
+    manager._store(worker, row)
+    assert fake.calls == [] and pool.registered(mux, name)  # An ordinary write leaves the login alone.
+    finish(manager, worker, row, how)
+    assert fake.calls == ["remove", "check"]
+    assert not pool.registered(mux, name) and not pool.read(fake.service.path)["machines"]
+
+
+def test_queue_ends_while_an_installation_holds_the_lock(admitted, monkeypatch):  # noqa: F811
+    from filelock import FileLock
+
+    manager, worker, row = admitted
+    fake = StandIn(monkeypatch, manager.home)
+    mux, name = fake.warm(manager, worker, row)
+    with FileLock(str(fake.service.root / "install.lock")):
+        started = time.monotonic()
+        finish(manager, worker, row, "down")
+        assert time.monotonic() - started < 4
+    assert fake.calls == ["remove", "check"] and not pool.registered(mux, name)
+    data = pool.read(fake.service.path)  # The watcher tidies the list later, and does not ask for the machine again.
+    data["machines"]["other"] = dict(data["machines"][name], worker="other")
+    pool.sweep(fake.service, mux, data, {})
+    assert fake.calls.count("remove") == 1
+
+
+@pytest.mark.parametrize("stays", [False, True])
+def test_silent_mux_ends_whole(admitted, monkeypatch, stays):  # noqa: F811
+    manager, worker, row = admitted
+    fake = StandIn(monkeypatch, manager.home)
+    mux, _ = fake.warm(manager, worker, row)
+    fake.broken = True
+    data = pool.read(fake.service.path)
+    data["owners"] = [pool.identity(os.getpid())]
+    pool.write(fake.service.path, data)
+    ended = []
+
+    def reap(owners, mux):
+        # A client that waits starts a killed mux again. By then the mux may know no machine any more.
+        assert not (mux.home / "registry.json").exists()
+        ended.extend(owners)
+
+    monkeypatch.setattr(pool, "reap", reap)
+    monkeypatch.setattr(pool, "alive", lambda owner: stays)
+    if stays:
+        with pytest.raises(login.BridgeError, match="can still start") as caught:
+            finish(manager, worker, row, "down")
+        assert caught.value.code == "cleanup_pending"
+    else:
+        finish(manager, worker, row, "down")
+        assert not fake.service.path.exists()
+    assert ended and not mux.home.exists()
+    assert manager.record(worker)["state"] == "cleanup_pending"
+
+
+@pytest.fixture
+def silent(admitted, daemon, monkeypatch):  # noqa: F811
+    """A warm login whose line is silent while `gate` exists, and a way to start commands into it."""
+    import subprocess
+    from pathlib import Path
+
+    manager, worker, row = admitted
+    folder, client, key, proxy, target = daemon
+    gate, helper = folder / "gate", Path(proxy[-1])
+    hold = f"import time\ndef held():\n    while os.path.exists({str(gate)!r}): time.sleep(.005)\n"
+    text = helper.read_text().replace("        s.sendall(data)", "        held()\n        s.sendall(data)")
+    text = text.replace("    sys.stdout.buffer.write(data)", "    held()\n    sys.stdout.buffer.write(data)")
+    first, rest = text.split("\n", 1)
+    helper.write_text(first + "\n" + hold + rest)
+    add = login.Mux.add
+    monkeypatch.setattr(login.Mux, "add", lambda self, name, *args: add(self, name, client, key, proxy, target))
+    name = login.binding(manager.home, worker, row, "auto", False)
+    service = pool.Pool(manager.home, CANDIDATE)
+    with login.connection(CANDIDATE, manager.home, worker, "auto", False, name) as mux:
+        subprocess.run(mux.exec(name[0], folder / "warm", "true"), check=True, timeout=10)
+    owners = pool.read(service.path)["owners"]
+    children = []
+
+    def start(number):
+        command = f"echo {number} >> '{folder}/started'"
+        argv = mux.exec(name[0], folder / f"result{number}", command)
+        children.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+
+    def results():
+        for child in children:
+            child.wait(15)
+        return [json.loads((folder / f"result{n}").read_bytes())["sent"] for n in range(len(children))]
+
+    yield manager, worker, row, folder, gate, owners, start, results
+    gate.unlink(missing_ok=True)
+    finish(manager, worker, manager.record(worker), "expired")
+    for child in children:
+        child.kill()
+        child.wait()
+    wait_until(lambda: not service.path.exists())
+
+
+@pytest.mark.parametrize("how", ["down", "replaced", "key", "expired", "stopped"])
+def test_no_late_start(silent, how):
+    import signal
+
+    manager, worker, row, folder, gate, owners, start, results = silent
+    gate.touch()
+    time.sleep(2.2)  # The mux has seen the silence, and keeps what comes now in its own queue.
+    for number in range(5):
+        start(number)
+    time.sleep(0.5)
+    if how == "stopped":
+        for pid, _ in owners:
+            os.kill(pid, signal.SIGSTOP)
+    started = time.monotonic()
+    finish(manager, worker, row, "down" if how == "stopped" else how)
+    assert time.monotonic() - started < 6
+    gate.unlink()
+    if how != "stopped":
+        assert results() == [False] * 5
+    time.sleep(1.5)
+    assert not (folder / "started").exists()

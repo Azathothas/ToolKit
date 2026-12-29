@@ -95,6 +95,71 @@ def end(owners, mux):
     shutil.rmtree(mux.home, ignore_errors=True)
 
 
+def retire(home, worker, row):
+    """Give up what still waits to be sent to a lease that its new record does not carry any more.
+
+    Called after every write of the record, so whoever ends, replaces or repins a lease returns with an empty queue.
+    The mux answers for it: the machine is removed and unknown. Without that answer the whole mux ends, with the
+    commands of other leases, whose callers then hear that the outcome is unknown."""
+    path = home.resolve() / ".dot_bridge" / "podssh" / "active.json"
+
+    def gone():
+        try:
+            data = read(path)
+        except (OSError, ValueError):
+            return None, []  # No mux, or the watcher ends one whose list it cannot read.
+        rows = {worker: row or {}}
+        return data, [
+            name
+            for name, entry in data["machines"].items()
+            if entry["worker"] == worker and not valid(home, entry, rows, time.time())
+        ]
+
+    if not gone()[1]:
+        return
+    # An installation holds this lock during its download. The mux does not need it to forget a machine.
+    lock = FileLock(str(path.with_name("install.lock")), mode=0o600)
+    with suppress(Timeout):
+        lock.acquire(timeout=2)
+    try:
+        data, names = gone()
+        if not names:
+            return
+        mux = Mux(Path(data["version"]), path.parent / data["token"])
+        try:
+            for name in names:
+                if registered(mux, name):
+                    mux.control("remove", name, timeout=3)
+                if registered(mux, name) or not forgotten(mux, name):
+                    raise Unavailable("Machine not removed")
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            owners = [*data["owners"], *owned(mux)]
+            end(owners, mux)
+            if any(map(alive, owners)):
+                raise BridgeError(
+                    f"The SSH client did not stop. Commands that wait for {worker} can still start. "
+                    f"End process {owners[-1][0]}, then run dot_bridge compute status {worker}.",
+                    code="cleanup_pending",
+                ) from None
+            path.unlink(missing_ok=True)
+            return
+        if lock.is_locked:
+            for name in names:
+                del data["machines"][name]
+            write(path, data)
+    finally:
+        lock.release()
+
+
+def forgotten(mux, name):
+    """Its queue ends with the machine: the client answers that nothing of this name runs, or knows no such name."""
+    try:
+        mux.control("check", "--wait", "1", name, timeout=3)
+    except Unavailable as exc:
+        return exc.errno in (69, 78)
+    return False
+
+
 def launch(home, exe, token):
     flags = (
         {"creationflags": HIDDEN | subprocess.CREATE_NEW_PROCESS_GROUP}
@@ -312,7 +377,7 @@ def sweep(pool, mux, data, rows):
                 entry["discard"] = True
         idle = not clients and (entry.get("discard") or data.get("drain") or now - entry["used"] >= IDLE)
         if idle or not valid(pool.home, entry, rows, now):
-            if len(machines) > 1 and entry.get("registered"):
+            if len(machines) > 1 and entry.get("registered") and registered(mux, name):
                 mux.control("remove", name)
             del machines[name]
     if machines:

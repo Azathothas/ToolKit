@@ -1789,7 +1789,8 @@ class Environments:
                     )
             from .managed_usage import save_interval
 
-            save_interval(self.path.parent, worker, rows.get(worker), row)
+            before_write = rows.get(worker)
+            save_interval(self.path.parent, worker, before_write, row)
             if row is None:
                 rows.pop(worker, None)
             else:
@@ -1862,6 +1863,10 @@ class Environments:
                 self._stop_request(worker).unlink(missing_ok=True)
             if isinstance(row, LeaseRow):
                 row.rebase()
+        if "compute" in (row or before_write or {}) and (self.home / ".dot_bridge/podssh/active.json").exists():
+            from .podssh_pool import retire
+
+            retire(self.home, worker, row)
 
     def target(self, worker, *, owner=None, attachment=None, operation_locked=False):
         row = self.record(worker)
