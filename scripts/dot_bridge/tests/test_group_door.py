@@ -141,7 +141,9 @@ def team(monkeypatch):
 
     def ssh(own, target, *command, options=(), popen=False, program="ssh"):
         """OpenSSH takes the home folder of its user from the system and not from HOME, so the paths are written out."""
-        given = (top / own / ".ssh/dot-bridge-group.conf").read_text().replace("    User agent\n", f"    User {LOGIN}\n")
+        given = (
+            (top / own / ".ssh/dot-bridge-group.conf").read_text().replace("    User agent\n", f"    User {LOGIN}\n")
+        )
         config = top / own / "config-of-the-test"
         config.write_text(given.replace('"~/', f'"{top / own}/'))
         argv = [program, "-F", str(config), "-o", "BatchMode=yes", *options, *([target] if target else []), *command]
