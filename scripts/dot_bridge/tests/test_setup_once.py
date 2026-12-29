@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from dot_bridge import compute_calls, compute_job, compute_fleet
+from dot_bridge.errors import BridgeError
 import test_compute_fleet
 import test_compute_job
 
@@ -22,8 +23,10 @@ setup = compute_job.setup
 def setup_transport(cloud, machine, monkeypatch):
     from types import SimpleNamespace
 
-    link = SimpleNamespace(lose_ack=False)
+    link = SimpleNamespace(lose_ack=False, mark=machine.home / "mark")
     staged = machine.home / "script"
+    link.mark.write_text("w\n")  # As in the record of the lease (test_compute_fleet.cloud).
+    machine.change = [("/workspace/.dot-bridge-lease", str(link.mark))]
 
     def push(manager, handle, local, remote):
         staged.write_bytes(Path(local).read_bytes())
@@ -123,12 +126,8 @@ def test_client_killed_during_setup(cloud, machine, setup_transport, monkeypatch
     _, status = os.waitpid(child, 0)
     assert os.waitstatus_to_exitcode(status) == -signal.SIGKILL, (machine.home / "child-error").read_text()
     answer = setup(cloud.manager, handle, "script", data)
-    if cut == "dispatch":
-        assert answer["reason"] == "setup_request_missing"
-        assert not (machine.home / "count").exists()
-    else:
-        assert answer["exit_code"] == 0
-        assert (machine.home / "count").read_text() == "run\n"
+    assert answer["exit_code"] == 0
+    assert (machine.home / "count").read_text() == "run\n"
 
 
 @LINUX
@@ -146,7 +145,7 @@ def test_pruned_setup_returns_terminal_receipt(cloud, machine, setup_transport):
     data = b"echo run >> count; exit 9"
     setup_transport.lose_ack = True
     setup(cloud.manager, handle, "script", data)
-    machine.change = [("KEPT_JOBS = 50", "KEPT_JOBS = 1")]
+    machine.change += [("KEPT_JOBS = 50", "KEPT_JOBS = 1")]
     for name in ("second", "third"):
         machine.sh("true", name=name)
         machine.ended(name)
@@ -170,8 +169,139 @@ def test_restart_or_lost_disk_never_restarts_setup(cloud, machine, setup_transpo
     assert answer["state"] == "lost" and "restarted" in answer["detail"]
     job.parent.rename(job.parent.with_name("previous-disk"))
     answer = setup(cloud.manager, handle, "script", data)
-    assert answer["reason"] == "setup_request_missing" and "job list" in answer["detail"]
+    assert answer["reason"] == "setup_request_missing" and "had started this setup" in answer["detail"]
     assert (machine.home / "count").read_text() == "run\n"
+
+
+class Gone(Exception):
+    """The program on the PC ends here."""
+
+
+@pytest.fixture
+def cut_before_start(setup_transport, monkeypatch):
+    """The program dies after it saved that the request goes out. Returns what it would have sent."""
+    lost, send = [], compute_job.ask
+
+    def ask(manager, handle, verb, **spec):
+        if verb == "start" and not lost:
+            lost.append(lambda: send(manager, handle, verb, **{**spec, "argv": list(spec["argv"])}))
+            raise Gone
+        return send(manager, handle, verb, **spec)
+
+    monkeypatch.setattr(compute_job, "ask", ask)
+    return lost
+
+
+def follow_advice(cloud, answer):
+    """The command that the answer recommends, through the parser of the command line."""
+    from dot_bridge import cli
+
+    args = cli._build_parser().parse_args(answer["next_argv"][1:])
+    args.as_json = True
+    return compute_job.command(cloud.manager, args)
+
+
+@LINUX
+@pytest.mark.parametrize("late", ["after the second", "before the second"])
+def test_a_lost_first_request_that_comes_late_starts_nothing(cloud, machine, cut_before_start, monkeypatch, late):
+    handle, script = cloud.lease("box"), b"echo run >> count"
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "script", script)
+    [first] = cut_before_start
+    send = compute_job.ask
+
+    def ask(manager, lease, verb, **spec):
+        if verb == "start" and late == "before the second":  # Between the answer of the machine and the new start.
+            first()
+        return send(manager, lease, verb, **spec)
+
+    monkeypatch.setattr(compute_job, "ask", ask)
+    assert setup(cloud.manager, handle, "script", script) == {"state": "ended", "exit_code": 0}
+    if late == "after the second":
+        with pytest.raises(BridgeError) as error:
+            first()
+        assert error.value.code == "request_used"
+    assert setup(cloud.manager, handle, "script", script)["exit_code"] == 0
+    assert (machine.home / "count").read_text() == "run\n"
+    assert [job["name"] for job in machine("list")["jobs"]] == ["setup"]
+
+
+@LINUX
+@pytest.mark.parametrize("disk", ["another", "no mark", "in the record"])
+def test_a_setup_never_starts_by_itself_on_a_disk_that_can_be_another(
+    cloud, machine, setup_transport, cut_before_start, disk
+):
+    from dot_bridge import compute_fleet_look
+
+    handle = cloud.lease("box")
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "script", b"echo run >> count")
+    if disk == "another":
+        setup_transport.mark.write_text("another")
+    elif disk == "no mark":
+        setup_transport.mark.unlink()
+    else:
+        new = {"at": 1.0, "reason": "new_disk"}
+        compute_fleet_look.change(cloud.manager, handle, lambda member: member.update(replaced=new))
+    answer = setup(cloud.manager, handle, "script", b"echo run >> count")
+    assert answer["state"] == "unknown" and answer["reason"] == "setup_request_missing"
+    assert not (machine.home / "count").exists()
+    if disk != "no mark":
+        assert answer["next_argv"] == ["dot_bridge", "compute", "down", handle]
+        assert "its disk is not the one" in answer["detail"]
+        return
+    assert "nothing proves" in answer["detail"] and f"compute job start {handle}" in answer["detail"]
+    job, code = follow_advice(cloud, answer)
+    assert code == 0 and job["name"] == "setup"
+    machine.ended("setup")
+    assert (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+def test_the_advice_for_a_setup_that_the_machine_lost_runs_it_again(cloud, machine, setup_transport, monkeypatch):
+    handle, folder = cloud.lease("box"), machine.folder("setup")
+    follow = compute_job.follow
+
+    def restart(*args, **kwargs):
+        meta = json.loads((folder / "job.json").read_text())
+        os.killpg(meta["pid"], signal.SIGKILL)
+        machine.ended("setup")
+        (folder / "end.json").unlink()
+        (folder / "job.json").write_text(json.dumps({**meta, "boot": "old-boot"}))
+        return follow(*args, **kwargs)
+
+    monkeypatch.setattr(compute_job, "follow", restart)
+    answer = setup(cloud.manager, handle, "script", b"echo run >> count; sleep 30")
+    assert answer["state"] == "lost" and "restarted" in answer["detail"]
+    job, code = follow_advice(cloud, answer)
+    assert code == 0 and job["name"] == "setup"
+    test_compute_job.until(lambda: (machine.home / "count").read_text() == "run\nrun\n")
+
+
+@LINUX
+def test_continue_starts_a_setup_whose_request_never_left(cloud, machine, cut_before_start, tmp_path):
+    script = tmp_path / "script"
+    script.write_text("echo run >> count")
+    out, code = cloud.up("box", "--count", "1", "--over", "1", "--setup", str(script))
+    assert code and not (machine.home / "count").exists() and len(cut_before_start) == 1
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and out["given_out"] == ["box-1"]
+    with pytest.raises(BridgeError, match="already received"):
+        cut_before_start[0]()
+    assert (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+def test_a_taken_name_tells_of_the_setup_that_did_not_end(cloud, machine, cut_before_start):
+    from dot_bridge.env_access import taken_name
+
+    handle = cloud.lease("box")
+    assert "setup" not in str(taken_name(cloud.home, "box", cloud.manager.records()))
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "script", b"true")
+    assert "compute up --resume box --setup FILE" in str(taken_name(cloud.home, "box", cloud.manager.records()))
+    assert setup(cloud.manager, handle, "script", b"true")["exit_code"] == 0
+    assert "setup" not in str(taken_name(cloud.home, "box", cloud.manager.records()))
 
 
 @LINUX

@@ -30,9 +30,9 @@ SUBREAPER = 36  # PR_SET_CHILD_SUBREAPER of prctl.
 
 
 class Refused(Exception):
-    def __init__(self, code, text):
+    def __init__(self, code, text, **more):
         super().__init__(text)
-        self.code = code
+        self.code, self.more = code, more
 
 
 def folder():
@@ -500,6 +500,15 @@ def start(spec):
 # --- the other verbs -------------------------------------------------------------------------------------------------
 
 
+def disk():
+    """The marks by which the PC knows whether this is still the disk of its lease."""
+    marks = {}
+    for name, path in (("machine_id", "/etc/machine-id"), ("workspace", "/workspace/.dot-bridge-lease")):
+        with suppress(OSError, ValueError):
+            marks[name] = Path(path).read_text().strip()
+    return marks
+
+
 def setup_request(spec):
     request = spec.get("request_id")
     if not isinstance(request, str) or not re.fullmatch("[0-9a-f]{32}", request):
@@ -515,7 +524,7 @@ def setup_request(spec):
             return {**saved, "output_pruned": True}
         if receipt.exists():
             raise Refused("setup_result_missing", "The machine received the setup request but has no result.")
-        raise Refused("setup_request_missing", "The machine has no record of receiving the setup request.")
+        raise Refused("setup_request_missing", "The machine has no record of receiving the setup request.", disk=disk())
 
 
 def listing(spec):
@@ -633,7 +642,7 @@ def main():
                 {"start": start, "setup_request": setup_request, "list": listing, "log": page, "stop": stop}[verb](spec)
             )
     except Refused as exc:
-        say({"error": str(exc), "code": exc.code})
+        say({"error": str(exc), "code": exc.code, **exc.more})
     except OSError as exc:
         if isinstance(exc, BrokenPipeError):
             os._exit(0)

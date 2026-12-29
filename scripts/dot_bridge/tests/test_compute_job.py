@@ -611,6 +611,82 @@ def test_the_note_of_the_last_reader_is_private_and_bounded(tmp_path):
     assert compute_job.seen(tmp_path, "00000008") == 0
 
 
+def test_a_lost_job_is_one_sentence_with_one_full_stop(lease, capsys):
+    lost = dict(JOB, state="lost", reason="The keeper of the job was ended.")
+    for job, end in ((lost, "job was ended."), ({**lost, "still_runs": True}, "end them with compute job stop.")):
+        lease.answers = [[{"job": job}]]
+        assert lease.job("wait", "dev", "build") == (None, 70)
+        assert capsys.readouterr().err.endswith(f"{end}\n") and ".." not in compute_job.verdict(job) + "."
+
+
+LOG_CALLS = {"page": ("--since-last",), "follow": ("--since-last", "--follow")}
+
+
+def answers_of(way, at=0):
+    head = {"job": ENDED, "output": page(b"text\n"[at:], at=at)}
+    return [head, [{"output": page(b"text\n"[at:], at=at)}, {"job": ENDED}] if way == "follow" else head]
+
+
+@pytest.mark.parametrize("way", LOG_CALLS)
+def test_a_place_that_cannot_be_saved_costs_a_sentence_and_not_the_log(lease, monkeypatch, capsysbinary, way):
+    def held(*args, **options):
+        raise PermissionError(13, "The file is being used by another process")
+
+    monkeypatch.setattr(compute_job, "atomic_write_text", held)
+    lease.answers = answers_of(way)
+    assert lease.job("log", "dev", "build", *LOG_CALLS[way]) == (None, 0)
+    out, err = capsysbinary.readouterr()
+    assert out == b"text\n" and b"build ended with exit 3" in err
+    assert b"could not save the log offset (The file is being used by another process)" in err
+
+
+def test_a_held_temporary_file_gets_a_second_one(tmp_path, monkeypatch, capsys):
+    write, held = compute_job.atomic_write_text, []
+
+    def once(*args, **options):
+        if not held:
+            held.append(PermissionError(13, "The file is being used by another process"))
+            held[0].winerror = 32
+            raise held[0]
+        return write(*args, **options)
+
+    monkeypatch.setattr(compute_job, "atomic_write_text", once)
+    compute_job.save_place(tmp_path, "a/00000001", 5)
+    assert held and compute_job.seen(tmp_path, "a/00000001") == 5 and not capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Only Windows refuses to replace an open file.")
+@pytest.mark.parametrize("way", LOG_CALLS)
+def test_a_log_is_whole_while_another_program_holds_the_saved_places(lease, monkeypatch, capsysbinary, way):
+    monkeypatch.setattr("dot_bridge.fileio.REPLACE_BACKOFF_SECONDS", 0.001)
+    home, key = lease.manager.home, "dev/" + JOB["id"]
+    compute_job.note_seen(home, key, 2)
+    compute_job.note_seen(home, "other/00000001", 9)
+    with open(home / ".dot_bridge" / "job-cursors.json", "rb"):  # Without delete sharing, as some scanners do.
+        lease.answers = answers_of(way, at=2)
+        assert lease.job("log", "dev", "build", *LOG_CALLS[way]) == (None, 0)
+    out, err = capsysbinary.readouterr()
+    assert out == b"xt\n" and b"build ended with exit 3" in err and b"could not save the log offset" in err
+    assert compute_job.seen(home, key) == 2 and compute_job.seen(home, "other/00000001") == 9
+    lease.answers = answers_of(way, at=2)
+    assert lease.job("log", "dev", "build", *LOG_CALLS[way]) == (None, 0)
+    assert compute_job.seen(home, key) == 5
+
+
+def test_a_refused_read_of_the_places_keeps_those_of_the_other_logs(tmp_path, monkeypatch, capsys):
+    compute_job.note_seen(tmp_path, "a/00000001", 5)
+    read = compute_job.read_shared
+
+    def held(path):
+        raise PermissionError(13, "The file is being used by another process")
+
+    monkeypatch.setattr(compute_job, "read_shared", held)
+    assert compute_job.seen(tmp_path, "a/00000001") == 0 and "could not read" in capsys.readouterr().err
+    compute_job.save_place(tmp_path, "b/00000002", 7)
+    monkeypatch.setattr(compute_job, "read_shared", read)
+    assert compute_job.seen(tmp_path, "a/00000001") == 5
+
+
 def test_the_feed_tells_each_end_once_and_no_stop(monkeypatch):
     from dot_bridge.event_sources import lease_changes
 

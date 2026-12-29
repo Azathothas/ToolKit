@@ -20,7 +20,7 @@ from filelock import FileLock
 from . import compute_calls
 from .compute_errors import printable
 from .errors import BridgeError, ValidationError
-from .fileio import atomic_write_bytes, atomic_write_text, read_shared
+from .fileio import atomic_write_bytes, atomic_write_text, in_use, read_shared
 
 LOADER = (
     "import base64,sys,zlib;exec(compile(zlib.decompress(base64.b64decode(sys.argv.pop(1))),'dot_bridge_job','exec'))"
@@ -91,7 +91,9 @@ def refused(answer, manager, lease, mcp):
             if mcp:
                 message = message.replace("compute job list --json", "compute job list")
             message = message.replace("dot_bridge compute job list", _job_listing(manager, lease, mcp))
-        raise BridgeError(message, code=printable(answer.get("code", "job_refused")))
+        error = BridgeError(message, code=printable(answer.get("code", "job_refused")))
+        error.disk = answer.get("disk")
+        raise error
     return answer
 
 
@@ -183,12 +185,18 @@ def _cursors(home):
     try:
         found = json.loads(read_shared(path))
         return path, found if isinstance(found, dict) else {}
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):  # Any other refusal says nothing about the places in it.
         return path, {}
 
 
 def seen(home, job_id):
-    value = _cursors(home)[1].get(job_id)
+    try:
+        value = _cursors(home)[1].get(job_id)
+    except OSError as exc:
+        sys.stderr.write(
+            f"dot_bridge: could not read the saved log offsets ({exc.strerror or exc}). This starts at 0.\n"
+        )
+        return 0
     return value if type(value) is int and value >= 0 else 0
 
 
@@ -200,6 +208,26 @@ def note_seen(home, job_id, offset):
         previous = found.pop(job_id, None)
         found[job_id] = max(previous, offset) if type(previous) is int else offset
         atomic_write_text(path, json.dumps(dict(list(found.items())[-CURSORS:])), private=True)
+
+
+def save_place(home, job_id, offset):
+    """After the text is out. Another program can hold the file for longer than a write waits, and then the reader
+    gets a part of the log again. That is no fault of the log that was just printed.
+
+    Windows gives error 32 if the new temporary file is held, and error 5 for the file that it replaces. So after an
+    error 32 a second write, which makes another temporary file, can succeed."""
+    try:
+        try:
+            note_seen(home, job_id, offset)
+        except OSError as exc:
+            if not in_use(exc):
+                raise
+            note_seen(home, job_id, offset)
+    except OSError as exc:
+        sys.stderr.write(
+            f"dot_bridge: could not save the log offset ({exc.strerror or exc}). The next --since-last starts where "
+            "the last saved one ended.\n"
+        )
 
 
 # --- one connection that stays ----------------------------------------------------------------------------------------
@@ -302,8 +330,9 @@ def verdict(job, now=None):
             return job["phase"]
         return f"running for {span(now - job['started'])}"
     if job["state"] == "lost":
-        more = " Its processes still run: end them with compute job stop." if job.get("still_runs") else ""
-        return f"lost: {printable(job['reason'])}{more}"
+        more = " Its processes still run: end them with compute job stop" if job.get("still_runs") else ""
+        reason = printable(job["reason"])
+        return f"lost: {reason}{more}" if more else f"lost: {reason.removesuffix('.')}"  # The caller ends the sentence.
     after = span(job.get("elapsed", job["ended"] - job["started"]))
     if job["state"] == "stopped":
         return f"stopped after {after}"
@@ -469,8 +498,28 @@ def _compute_command(manager, *words):
     return line or _display_command(argv)["action"]
 
 
+def same_disk(manager, lease, seen):
+    """Whether `seen`, the marks that the machine sent, are those of the disk of this lease. None: nobody can say."""
+    from .compute_session import has_new_disk
+
+    member = (manager.record(lease) or {}).get("compute") or {}
+    if member.get("replaced"):
+        return False if has_new_disk(member) else None
+    seen = seen if isinstance(seen, dict) else {}
+    if "guest_options" in member:
+        before, now = (member.get("uml_identity") or {}).get("machine_id"), seen.get("machine_id")
+    else:
+        before, now = member.get("workspace_id"), seen.get("workspace")
+    return before == now if before and now else None
+
+
 def setup(manager, lease, name, data, on_output=None, *, fleet=None):
-    """Run it as the job `setup` and stay to its end: what the report of `compute up` says of it."""
+    """Run it as the job `setup` and stay to its end: what the report of `compute up` says of it.
+
+    The ID of the request is in the record before anything goes out. `sent` means that the request can have left this
+    PC, and `received` that the machine has answered for it. A program that ends in between leaves `sent`. Then the
+    machine is asked: if it never got this ID and its disk is the same one, the script starts now with the same ID.
+    The machine takes each ID once, so a first request that comes late starts nothing."""
     from .compute_fleet_look import change
 
     digest = hashlib.sha256(data).hexdigest()
@@ -478,13 +527,28 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
     saved = fleet.data["setup_requests"].get(lease, {}) if fleet else {}
     saved_id = saved.get("request_id") if saved.get("digest") == digest else None
 
-    def uncertain(reason, detail):
-        if fleet:
-            command = ["dot_bridge", "compute", "up", "--continue", fleet.ident]
-            detail += " After reviewing and changing the script for a new run, use " + " ".join(command) + "."
+    def uncertain(reason, detail, *, still_runs=False, lost_disk=False):
+        """What happened, and the one command that leads on. Only a person can decide to run the script again."""
+        from .compute_admission import prefix
+        from .owned_compute import _display_command
+
+        base = prefix(manager)
+        if lost_disk:
+            command, then = [*base, "down", lease], "To end this lease and take a new one, run"
+        elif still_runs:
+            command, then = [*base, "job", "stop", lease, "setup"], "Processes of it still run. To end them, run"
         else:
-            command = ["dot_bridge", "compute", "job", "list", lease, "--json"]
-            detail += " To inspect the lease, run " + " ".join(command) + "."
+            try:  # The command below needs the script on the machine, also after its folder was cleaned.
+                sent = upload_setup(manager, lease, name, data, digest)
+            except BridgeError as exc:
+                sent = {"detail": str(exc)}
+            if isinstance(sent, dict):
+                command = [*base, "status", lease]
+                then = f"The script could not be sent again ({printable(sent['detail'])}). To look at the lease, run"
+            else:
+                command = [*base, "job", "start", lease, "--name", "setup", "--", *sent]
+                then = "It can have run in part. To run it again on this lease, run"
+        detail = f"{detail} {then} {_display_command(command)['action']}"
         return {"state": "unknown", "reason": reason, "detail": detail, "next_argv": command}
 
     def prepare(member):
@@ -528,9 +592,20 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
                 current["phase"] = "sent"
 
         starting = False
-        update(claim)
+        attempt = update(claim)
     else:
         starting = False
+
+    def answered(member):
+        current = member["setup_requests"][digest]
+        if current["request_id"] == request:
+            current["phase"] = "received"
+
+    def question():
+        job, code = ask(manager, lease, "setup_request", request_id=request)
+        if not code and job.get("request_id") != request:
+            invalid()
+        return job, code
 
     def remember(member):
         current = member["setup_requests"][digest]
@@ -538,12 +613,25 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
             current.update(result=result, failed=result.get("exit_code", 0) != 0 or result["state"] == "not_started")
 
     try:
+        if not starting:
+            try:
+                job, code = question()
+            except BridgeError as exc:
+                never = exc.code == "setup_request_missing" and attempt["phase"] == "sent" and "result" not in attempt
+                if not never or not same_disk(manager, lease, exc.disk):
+                    raise
+                sent = upload_setup(manager, lease, name, data, digest)
+                if isinstance(sent, dict):
+                    return sent
+                starting = True
         if starting:
-            job, code = ask(manager, lease, "start", argv=sent, name="setup", request_id=request)
-        else:
-            job, code = ask(manager, lease, "setup_request", request_id=request)
-            if not code and job.get("request_id") != request:
-                invalid()
+            try:
+                job, code = ask(manager, lease, "start", argv=sent, name="setup", request_id=request)
+            except BridgeError as exc:
+                if exc.code != "request_used":
+                    raise
+                starting = False  # Another request with this ID came first. It is the same script.
+                job, code = question()
         if code or "started" not in job:
             if job.get("reason") == "start_unconfirmed":
                 return job
@@ -552,6 +640,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
                 "reason": job.get("reason", "start_failed"),
                 "detail": job.get("detail") or job.get("reason"),
             }
+        if attempt["phase"] != "received":
+            attempt = update(answered)
         pruned = job.get("output_pruned")
         if not pruned:
             job, code = follow(manager, lease, "setup", on_output, job_id=job["id"])
@@ -561,7 +651,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
                     "detail": f"Look with: {_compute_command(manager, 'job', 'wait', lease, 'setup')}",
                 }
         if job["state"] == "lost":
-            return {**uncertain("job_lost", job["reason"]), "state": "lost", "id": job["id"]}
+            why = uncertain("job_lost", printable(job["reason"]), still_runs=bool(job.get("still_runs")))
+            return {**why, "state": "lost", "id": job["id"]}
         result = {"state": job["state"], "exit_code": code_of(job)}
         if "signal" in job:
             result["signal"] = job["signal"]
@@ -579,7 +670,15 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
                 **known,
                 "detail": f"The PC recorded exit {known['exit_code']}. The machine no longer has the output.",
             }
-        return uncertain(exc.code, str(exc))
+        if exc.code != "setup_request_missing":
+            return uncertain(exc.code, str(exc))
+        if attempt["phase"] == "received":
+            return uncertain(exc.code, "The machine had started this setup and has no record of it any more.")
+        if same_disk(manager, lease, exc.disk) is False:
+            detail = "The machine has no record of this setup, and its disk is not the one that this lease began with."
+            return uncertain(exc.code, detail, lost_disk=True)
+        detail = "The machine has no record of this setup, and nothing proves that its disk is still the same one."
+        return uncertain(exc.code, detail)
     update(remember)
     return result
 
@@ -690,7 +789,7 @@ def _log(manager, args, after_json):
             found, code = follow(manager, args.lease, args.name, output, since=since, job_id=job["id"])
         finally:
             show(b"", 0)
-            note_seen(manager.home, cursor(job), at[0])
+            save_place(manager.home, cursor(job), at[0])
         if code:
             return found, code
         sys.stderr.write(f"dot_bridge: {args.name} {verdict(found)}.\n")
@@ -705,10 +804,7 @@ def _log(manager, args, after_json):
         out = _page(found)
 
         def delivered():
-            try:
-                note_seen(manager.home, cursor(found["job"]), page["next"])
-            except OSError as exc:
-                sys.stderr.write(f"dot_bridge: could not save the log offset: {exc}\n")
+            save_place(manager.home, cursor(found["job"]), page["next"])
 
         if after_json is None:
             delivered()
@@ -719,7 +815,7 @@ def _log(manager, args, after_json):
     show = _printer(sys.stdout.buffer)
     show(base64.b64decode(page["data"]), page["dropped"])
     show(b"", 0)
-    note_seen(manager.home, cursor(found["job"]), page["next"])
+    save_place(manager.home, cursor(found["job"]), page["next"])
     note = f"dot_bridge: {args.name} {verdict(found['job'])}."
     if left:
         note += f" {left} more bytes: run the same command again with --since-last."

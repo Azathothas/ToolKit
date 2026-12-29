@@ -790,6 +790,50 @@ def test_a_user_taking_a_lease_during_handover_does_not_fill_the_order(cloud):
     assert out["kept"] == ["work-1"] and not cloud.ended
 
 
+@pytest.mark.parametrize("over", ["2", "3"])
+def test_a_list_goes_on_and_ends_after_somebody_used_one_of_its_machines(cloud, over):
+    cloud.at = ("check", None)
+    out, code = cloud.up("work", "--count", "2", "--over", over)
+    assert code == 130
+    compute_fleet_mark.take(cloud.manager, ["work-1"])
+    leases = cloud.leases
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and cloud.leases == leases and "continue_argv" not in out
+    text = compute_fleet.table(out)
+    assert "compute_name_taken" not in text and "Go on:" not in text
+    assert out["kept"] == out["used_by_name"] == ["work-1"] and "work-1" in cloud.names()
+    if over == "2":  # Nothing better is there, so the machine that the user has counts.
+        assert out["given_out"] == ["work-2"] and "work-1 counts as given out, because somebody used it by name" in text
+    else:  # A good spare one fills the order.
+        assert sorted(out["given_out"]) == ["work-2", "work-3"] and "counts as given out" not in text
+    with pytest.raises(BridgeError, match="is done"):
+        cloud.up("--continue", out["id"])
+
+
+def test_a_used_machine_does_not_stop_the_start_of_the_missing_ones(cloud):
+    cloud.at = ("lease", "work-3")
+    out, code = cloud.up("work", "--count", "3", "--over", "3")
+    assert code == 130
+    compute_fleet_mark.take(cloud.manager, ["work-1"])
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and sorted(out["given_out"]) == ["work-2", "work-3"] and out["used_by_name"] == ["work-1"]
+    assert [name for name, _, _ in cloud.starts].count("work-1") == 1
+
+
+def test_a_used_machine_without_its_setup_says_how_to_get_it(cloud, tmp_path):
+    script = tmp_path / "setup.sh"
+    script.write_text("true")
+    cloud.at = ("measure", None)
+    out, code = cloud.up("work", "--count", "2", "--over", "2", "--setup", str(script))
+    assert code == 130
+    compute_fleet_mark.take(cloud.manager, ["work-1"])
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and cloud.setups == ["work-2"]
+    [one] = [one for one in out["machines"] if one["name"] == "work-1"]
+    assert one["state"] == "kept" and "Its setup is not confirmed" in one["detail"]
+    assert "up --resume work-1 --setup" in one["detail"]
+
+
 def test_measurement_retry_uses_the_error_code(cloud, monkeypatch):
     calls = []
     real = look.measure

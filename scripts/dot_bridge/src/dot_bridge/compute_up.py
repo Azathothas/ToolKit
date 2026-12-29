@@ -26,9 +26,11 @@ def start(manager, args, script):
         args.progress(f"ready, checking setup for {args.setup_file.name}")
 
         show = None if args.as_json or args.more_names else compute_job._printer(sys.stderr.buffer)
+        repeat = True  # The same command goes on with the same run, also after a break before its start.
 
         try:
             done = compute_job.setup(manager, report["handle"], args.setup_file.name, script, show)
+            repeat = done.get("reason") == "start_unconfirmed" or "next_argv" not in done
         except KeyboardInterrupt:
             done = {
                 "state": "unknown",
@@ -38,6 +40,7 @@ def start(manager, args, script):
             }
             code = 130
         except BridgeError as exc:  # The machine is there. Its report must not get lost.
+            repeat = exc.code != "job_runs"
             done = {
                 "state": "not_started" if exc.code == "job_runs" else "unknown",
                 "reason": exc.code,
@@ -48,7 +51,7 @@ def start(manager, args, script):
             show(b"", 0)
         from .compute_session import command_text
 
-        if done.get("reason") == "start_unconfirmed" or done.get("exit_code", 0) != 0:
+        if repeat and done.get("exit_code") != 0:
             retry = ["dot_bridge", "compute", "up", "--resume", report["handle"], "--setup", str(args.setup_file)]
             if done.get("reason") == "start_unconfirmed":
                 done = {
@@ -56,7 +59,9 @@ def start(manager, args, script):
                     "next_argv": retry,
                     "detail": f"Start was unconfirmed. Recover this setup with {command_text(retry)}.",
                 }
-            action = "recover this setup" if done.get("reason") == "start_unconfirmed" else "run setup again"
+            action = (
+                "run setup again" if "exit_code" in done or done["state"] == "not_started" else "recover this setup"
+            )
             args.progress(f"To {action}, run {command_text(retry)}")
         if done.get("exit_code") == 0 and done.get("detail"):
             args.progress(printable(done["detail"]))
