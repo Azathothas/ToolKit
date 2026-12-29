@@ -258,6 +258,7 @@ class Evidence:
         self.since = None
         self.bad_looks = 0
         self.burst = False
+        self.recent_failures = []
 
     def observe(self, look, peers):
         if not self.score and not any(m.bad for m in look.masks.values()):
@@ -314,6 +315,7 @@ class Evidence:
             self.sampled_targets.clear()
             self.bad_looks = 0
             self.burst = False
+            self.recent_failures.clear()
         self.score = max(0.0, min(2 * THRESHOLD, self.score + bad * BAD_WEIGHT + (asked - bad) * GOOD_WEIGHT))
         self.last = look.times[-1]
         self.asked += asked
@@ -323,8 +325,12 @@ class Evidence:
         self.targets.update(touched)
         self.sampled_targets.update(look.masks)
         self.bad_looks += bool(bad)
-        times_of_fault.sort()
-        self.burst |= any(end - start <= 45 for start, end in zip(times_of_fault, times_of_fault[5:]))
+        # A collection boundary can fall in the middle of a burst. The last seven
+        # failures suffice for both density checks, independently of batch size.
+        times = self.recent_failures + sorted(times_of_fault)
+        self.burst |= any(end - start <= 45 for start, end in zip(times, times[5:]))
+        self.burst |= any(end - start <= 180 for start, end in zip(times, times[7:]))
+        self.recent_failures = times[-7:]
 
     def fault(self, peers, now):
         if (

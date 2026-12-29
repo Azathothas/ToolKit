@@ -92,3 +92,8 @@ def test_default_timer_detection_targets(machines, scenario):
         assert hits == 0
     else:
         assert hits >= 0.95 * count
+
+
+def test_burst_split_across_two_timer_collections():
+    # Independent controller phases put the burst across two guest batches.
+    assert first_alert(random.Random(825264), 4, "burst") is not None
