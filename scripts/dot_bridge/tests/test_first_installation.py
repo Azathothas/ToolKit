@@ -44,7 +44,7 @@ def test_gateway_advice_matches_released_dispatch(tmp_path, monkeypatch, version
         assert advice is None
 
 
-@pytest.mark.parametrize("action", ["check", "status", "disable"])
+@pytest.mark.parametrize("action", ["check", "status", "disable", "older_target"])
 def test_existing_scheduler_helper_reaches_selection_after_update(tmp_path, monkeypatch, action):
     from types import ModuleType
     from dot_bridge import release_layout
@@ -71,8 +71,13 @@ def test_existing_scheduler_helper_reaches_selection_after_update(tmp_path, monk
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
     monkeypatch.setattr(released, "reconcile_releases", lambda _: None)
     monkeypatch.setattr(released, "public_launcher", lambda _: tmp_path / "dot_bridge")
+    if action != "older_target":
+        target_module = folder / "tools/dot-bridge" / site.relative_to(tmp_path) / "dot_bridge/autostart.py"
+        target_module.parent.mkdir(parents=True)
+        target_module.touch()
+    monkeypatch.syspath_prepend(str(site))
     profile = ["--codex-home", str(tmp_path)] if action == "check" else ["--profile", "check"]
-    argv = ["dot_bridge", *profile, "gateway", "autostart", action, "--json"]
+    argv = ["dot_bridge", *profile, "gateway", "autostart", "check" if action == "older_target" else action, "--json"]
     monkeypatch.setattr(sys, "argv", argv)
     release_layout.protect_scheduled_checks(tmp_path)
     for hook in site.glob("*.pth"):
@@ -228,3 +233,32 @@ def test_version_survives_a_failed_publication_handoff(tmp_path, monkeypatch, fa
     assert info["version"] == distribution.__version__
     assert "dot_bridge update --to " + tag in info["first_installation"]["message"]
     assert intent.read_text() == original
+
+
+def test_private_release_verification_prepares_checks_before_selection(tmp_path, monkeypatch):
+    import json
+    from dot_bridge import distribution
+
+    root = tmp_path / "tool"
+    versions = root / ".bridge-versions"
+    tag = "dot-bridge-v" + distribution.__version__
+    folder = versions / tag
+    candidate = folder / "tools/dot-bridge"
+    candidate.mkdir(parents=True)
+    public = tmp_path / "bin/dot_bridge"
+    (root / "uv-receipt.toml").write_text("[[tool.entrypoints]]\ninstall-path = " + json.dumps(str(public)))
+    monkeypatch.setattr(sys, "prefix", str(candidate))
+    monkeypatch.setattr(sys, "argv", [str(folder / "bin/dot_bridge"), "version", "--json"])
+    monkeypatch.setattr(updater, "installed_base_tag", lambda _: "dot-bridge-v0.1.15")
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.1.15", None))
+    monkeypatch.setattr(updater, "public_launcher", lambda _: public)
+    monkeypatch.setattr(updater, "start_first_publication", lambda: pytest.fail("published before selection"))
+    calls = []
+    monkeypatch.setattr(updater, "protect_scheduled_checks", calls.append)
+    distribution.version_info()
+    assert not calls
+    with updater.writer(root):
+        distribution.version_info()
+    assert calls == [root]
+    assert not (versions / "current").exists()
+    assert not (versions / "first-publication.json").exists()

@@ -70,20 +70,18 @@ def protect_scheduled_checks(root):
     site = modules[0].parents[1]
     if site.resolve() != site.absolute():
         raise ValueError("Cannot install the scheduled check in a linked package directory.")
-    hook = site / "_dot_bridge_scheduled_selection.pth"
-    # Both bridge spellings use run(); only the underscore spelling enters the released autostart special case.
-    text = (
-        "import sys; {'gateway', 'autostart', 'check'}.issubset(sys.argv[1:]) and "
-        "(m := __import__('dot_bridge.release_layout', fromlist=['forward'])) and "
-        "setattr(m, 'forward', lambda entry, forward=m.forward: "
-        "forward('dot-bridge' if entry == 'dot_bridge' and "
-        "(opts := __import__('dot_bridge.cli', fromlist=['_build_parser'])._build_parser().parse_known_args()[0])"
-        ".command == 'gateway' and opts.action == 'autostart' and opts.registration == 'check' else entry))\n"
-    )
-    if hook.is_symlink():
+    helper = site / "_dot_bridge_scheduled_selection.py"
+    hook = helper.with_suffix(".pth")
+    if helper.is_symlink() or hook.is_symlink():
         raise ValueError("Cannot replace a linked scheduled check.")
-    if not hook.exists() or hook.read_text(encoding="utf-8") != text:
-        atomic_write_text(hook, text)
+    source = Path(__file__).with_name("scheduled_selection.py").read_text(encoding="utf-8")
+    startup = (
+        "import sys; {'gateway', 'autostart', 'check'}.issubset(sys.argv[1:]) and "
+        "__import__('_dot_bridge_scheduled_selection').install()\n"
+    )
+    for path, content in ((helper, source), (hook, startup)):
+        if not path.exists() or path.read_text(encoding="utf-8") != content:
+            atomic_write_text(path, content)
 
 
 def has_module(versions, name):

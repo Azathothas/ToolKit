@@ -687,6 +687,28 @@ def resume_first_publication(state):
     return state
 
 
+def released_writer_active(root):
+    try:
+        with writer(root, diagnose=False):
+            return False
+    except BlockingIOError:
+        return True
+
+
+def verify_released_base(root, base):
+    version, _ = base_version(root, public_launcher(root))
+    if base != "dot-bridge-v" + version:
+        raise ValueError("The first installation changed during verification. Retry dot_bridge update.")
+
+
+def prepare_first_checks(root):
+    """The released updater verifies its private candidate under the writer lock before publishing the pointer."""
+    base = installed_base_tag(root)
+    if base and (0, 1, 14) <= number(base) <= (0, 1, 17) and released_writer_active(root):
+        verify_released_base(root, base)
+        protect_scheduled_checks(root)
+
+
 def released_update_probe(root):
     """Released updaters verify the public version while holding the switch journal and writer lock.
     Queue the replacement then; the helper can only commit after that updater commits and releases its lock.
@@ -722,14 +744,9 @@ def released_update_probe(root):
     base = installed_base_tag(root)
     if not base or not needs_first_publication(base, tag):
         return None
-    try:
-        with writer(root, diagnose=False):
-            return None  # An abandoned journal belongs to rollback.
-    except BlockingIOError:
-        pass
-    version, _ = base_version(root, public_launcher(root))
-    if base != "dot-bridge-v" + version:
-        raise ValueError("The first installation changed during verification. Retry dot_bridge update.")
+    if not released_writer_active(root):
+        return None  # An abandoned journal belongs to rollback.
+    verify_released_base(root, base)
     if (0, 1, 14) <= number(base) <= (0, 1, 17):
         protect_scheduled_checks(root)
     state = {"tag": tag, "status": "pending"}

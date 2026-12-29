@@ -156,6 +156,11 @@ def version_info() -> dict:
     from .release_layout import VERSIONS, install_root
 
     root = install_root()
+    candidate = root / VERSIONS / ("dot-bridge-v" + __version__)
+    if Path(sys.prefix) == candidate / "tools/dot-bridge" and Path(sys.argv[0]).parent == candidate / "bin":
+        from .updater import prepare_first_checks
+
+        prepare_first_checks(root)
     if root != Path(sys.prefix) and any(
         (root / VERSIONS / name).is_file() for name in ("previous", "first-publication.json")
     ):
