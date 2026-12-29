@@ -9,6 +9,13 @@ from dot_bridge import client_entries, install_mcp
 BOM = b"\xef\xbb\xbf"
 
 
+@pytest.fixture(autouse=True)
+def plain_environment(monkeypatch):
+    """An installer that finds one of these passes it on in the entry, which is one line more."""
+    for name in install_mcp._UV_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.mark.parametrize("layout", ["section", "inline", "dotted"])
 def test_repair_tokens(tmp_path, layout):
     launcher = str(tmp_path / "dot_bridge.exe")
