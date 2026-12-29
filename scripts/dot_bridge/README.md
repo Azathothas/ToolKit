@@ -8069,8 +8069,11 @@ $names = ($reply | ConvertFrom-Json).given_out
    Back these up yourself. In `/workspace`, hard links arrive as separate files.
 
    After a finished replacement, `compute replace NAME --end-old --yes` ends `NAME-old` and buys nothing.
-   It refuses while something lies only there: files, stopped containers or late changes.
-   Copy what you need, or end the machine anyway with `compute down NAME-old --yes`.
+   It refuses while something lies only there: files, stopped containers or late changes. It names them.
+   Copy what you need with the printed commands. Then end the machine with `compute down NAME-old --yes`.
+   After the copy, `--end-old` still refuses, because the files arrive under another name.
+
+   The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.
 4. **Spread your code from one machine**, not twenty times over the upload line of your PC. Copy it once, then let that
    machine send it on. The group gives it the names and the keys:
 
