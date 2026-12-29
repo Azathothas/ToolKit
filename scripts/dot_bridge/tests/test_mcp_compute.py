@@ -1112,3 +1112,33 @@ def test_stdio_reap_visibility(lease, monkeypatch, verbose):  # noqa: F811
         assert {r["handle"] for r in cli["results"]} == {HANDLE, other}
     finally:
         d.close()
+
+
+def test_refused_extension_can_be_replayed_without_reentering_ttl(running, monkeypatch):  # noqa: F811
+    from dot_bridge.errors import AsbRpcError
+
+    m, row = running.m, running.row
+    monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: m)
+    d = server(m.home)
+    try:
+
+        def refuse(method, *args, **kwargs):
+            if "Resume" in method:
+                raise AsbRpcError(
+                    "environment registry rejected the acquisition request",
+                    method=method,
+                    rpc_code="FAILED_PRECONDITION",
+                    status_code=400,
+                )
+            return spec(row, 1600)
+
+        m.asb.unary.side_effect = refuse
+        out, failed = call(d, "compute_extend", lease=HANDLE, ttl="30m")
+        assert failed and out["reason"] == "renewal_refused", out
+        monkeypatch.setattr(compute_lifecycle.time, "time", lambda: 1100 + out["retry_after_s"])
+        m.asb.unary.side_effect = [spec(row, 1600), {}, spec(row, 9000)]
+        step = out["next"]
+        result, failed = call(d, step["tool"], **step["arguments"])
+        assert not failed and result["requested_expires_at"] == compute_lifecycle.utc(3020), result
+    finally:
+        d.close()

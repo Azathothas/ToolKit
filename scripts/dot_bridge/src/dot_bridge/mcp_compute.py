@@ -351,6 +351,8 @@ def next_call(argv):
                     step["missing"] = ["argv"]
             if verb == "grow":
                 step["arguments"]["disk"] = rest[-1]
+            elif tool == "compute_extend" and "--ttl" in rest[:-1]:
+                step["arguments"]["ttl"] = rest[rest.index("--ttl") + 1]
             elif tool == "compute_extend":
                 step["missing"] = ["ttl"]
             if tool == "compute_reap" and "--dry-run" in rest:
