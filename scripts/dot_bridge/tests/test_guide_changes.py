@@ -206,3 +206,9 @@ def test_registry_guide_names_the_transport_and_storage_boundaries():
     guide = reference.MANAGED_PACKAGES
     assert "guest process environment" in guide
     assert "credential helper" in guide and "Docker configuration file" in guide
+
+
+def test_storage_guide_distinguishes_the_directory_from_its_lifetime():
+    guide = reference.MANAGED_PACKAGES
+    assert "To keep layers after the container ends" in guide
+    assert "mount persistent storage" in guide

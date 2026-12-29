@@ -457,7 +457,7 @@ The provider controls the default daemon.
 
 With rootless Docker and user namespaces, `dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon.
 Add `--driver fuse-overlayfs` if the guest supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
-`--data-dir DIR` names an existing, exclusively mounted volume that outlives the container.
+`--data-dir DIR` selects an existing guest directory. To keep layers after the container ends, mount persistent storage there exclusively.
 Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
 In the guest, build with `docker --context dot-bridge build .`.
 
