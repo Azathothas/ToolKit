@@ -772,15 +772,17 @@ class _Race:
         self.closed = True
         client_gone = client_gone or self.gone
         branch = self.selected
-        branch.stop.set()
-        if self.seconds:
-            self._commit(branch)
-            if client_gone or self.refusal or self.error or self.selected.ex.final_status is None:
-                self.cleanup.append(self._spawn(self._discard, branch, False))
         try:
-            if self.refusal:
-                branch.ex.error_code, branch.ex.final_status = self.refusal.code, "failed"
-            branch.ex.close(client_gone=client_gone and not self.refusal)
+            try:
+                branch.stop.set()
+                if self.seconds:
+                    self._commit(branch)
+                    if client_gone or self.refusal or self.error or self.selected.ex.final_status is None:
+                        self.cleanup.append(self._spawn(self._discard, branch, False))
+            finally:
+                if self.refusal:
+                    branch.ex.error_code, branch.ex.final_status = self.refusal.code, "failed"
+                branch.ex.close(client_gone=client_gone and not self.refusal)
         finally:
             # Cleanup can outlive a short HTTP deadline. Its guarded receipt
             # remains retryable if the process exits while the RPC is pending.

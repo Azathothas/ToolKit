@@ -828,3 +828,18 @@ def test_detached_handoff_failure_unlocks_binding(tmp_path, monkeypatch, fault):
     finally:
         monkeypatch.undo()
         bridge.close()
+
+
+def test_hedge_cleanup_thread_failure_closes_winner(setup, monkeypatch):
+    _, _, ex, prepare = setup
+    race = prepare()
+    assert race.seconds
+
+    def unavailable_thread(*args):
+        raise RuntimeError("cannot start cleanup thread")
+
+    monkeypatch.setattr(race, "_spawn", unavailable_thread)
+    with pytest.raises(RuntimeError, match="cannot start cleanup thread"):
+        race.close(client_gone=True)
+    assert ex.closed == 1
+    assert ex.handle.interrupted.is_set()
