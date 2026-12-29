@@ -650,3 +650,34 @@ def test_two_resumes_finish_the_requested_script(cloud, machine, setup_transport
         report, code = command(report["setup"]["next_argv"][1:])
     assert code == 0
     assert (machine.home / "count").read_text().splitlines() == (["first"] if same else ["first", "second"])
+
+
+@LINUX
+@pytest.mark.parametrize("missing", ["mark on the machine", "mark in the record", "nothing"])
+def test_the_disk_guard_refuses_no_start_that_it_cannot_judge(cloud, machine, setup_transport, missing):
+    """A lease of an older release has no mark, a user can delete one, and an ordinary job is none of its business."""
+    from dot_bridge.compute_fleet_look import change
+
+    handle = cloud.lease("box")
+    if missing == "mark on the machine":
+        setup_transport.mark.unlink()
+    elif missing == "mark in the record":
+        change(cloud.manager, handle, lambda member: member.pop("workspace_id"))
+        setup_transport.mark.write_text("any other")
+    else:
+        setup_transport.mark.write_text("any other")
+        assert machine("start", argv=["sh", "-c", "echo run >> count"], name="build")["state"] == "running"
+        machine.ended("build")
+        assert (machine.home / "count").read_text() == "run\n"
+        return
+    assert setup(cloud.manager, handle, "script", b"echo run >> count")["exit_code"] == 0
+    assert (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+def test_a_setup_is_refused_on_another_disk_and_runs_on_the_marked_one(cloud, machine, setup_transport):
+    handle = cloud.lease("box")
+    setup_transport.mark.write_text("another")
+    answer = setup(cloud.manager, handle, "script", b"echo run >> count")
+    assert answer["reason"] == "setup_disk_changed" and answer["next_argv"][-2:] == ["down", handle]
+    assert not (machine.home / "count").exists()
