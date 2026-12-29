@@ -81,6 +81,8 @@ def emulate(folder, stop):
 
     def remote(m, row, argv, timeout):
         worker = row["compute"]["generation"]
+        if len(argv) == 4:
+            return {"exit_code": 0, "stdout": json.dumps({"pids": [], "complete": True})}
         verb, ident, kind, mark, *args = argv[4:]
         assert mark == worker[4:] and kind == "workspace"
         root = disk(worker)

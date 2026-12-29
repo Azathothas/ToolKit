@@ -181,8 +181,9 @@ def inspect(manager, item):
     identity(row, old, item["disk"])
     if setup_digest(row["compute"]) != item.get("setup"):
         refuse("setup_unverified", "The source setup changed. Inspect the setup job before resuming.")
-    work.verify(manager, item)
     holdings(manager, row, item["files"])
+    work.workspace_idle(manager, item)
+    work.verify(manager, item)
     refused = compute_unsaved.guard(manager, old, verified_outputs=list(item["files"]))
     if refused:
         report, _ = refused
@@ -258,6 +259,7 @@ def before_discard(manager, worker, row, item):
     if not found["complete"] or found["repositories"] or found["data"] or found.get("unfinished_jobs"):
         refuse("unsaved_work", "The final scan found work outside the verified copy.")
     holdings(manager, row, item["files"])
+    work.workspace_idle(manager, item)
     work.verify(manager, item)
 
 

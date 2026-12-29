@@ -176,6 +176,36 @@ def copy(manager, item, save, *, remaining=False):
     item["copy_seconds"] = round(item.get("copy_seconds", 0) + time.monotonic() - started, 2)
 
 
+def workspace_idle(manager, item):
+    from . import replace_writers
+    from .compute_admission import prefix
+
+    worker = item["handle"]
+    row, _ = recorded_disk(manager, item, worker)
+    script = Path(replace_writers.__file__).read_text(encoding="utf8")
+    argv = ["/usr/bin/python3", "-IB", "-c", script]
+    for command in (argv, ["sudo", "-n", "--", *argv]):
+        reply = compute_fleet_look.on_machine(manager, row, command, 25)
+        if reply.get("exit_code") != 0:
+            break
+        found = json.loads(reply["stdout"])
+        pids = found.get("pids")
+        if not isinstance(pids, list) or not all(type(pid) is int and 0 < pid < 2**31 for pid in pids):
+            break
+        if pids:
+            names = ",".join(map(str, pids))
+            raise BridgeError(
+                f"Workspace files are open for writing by process {names}. The source stays open.",
+                code="lease_writer_active",
+                details={"next_argv": [*prefix(manager), "ssh", worker, "--", "ps", "-p", names, "-o", "pid,comm"]},
+            )
+        if found.get("complete") is True:
+            return
+        if found.get("complete") is not False:
+            break
+    raise BridgeError("Open workspace writers could not be inspected. The source stays open.", code="unsaved_unknown")
+
+
 def verify(manager, item):
     old, new = item["handle"], candidate(item)
     before = item["files"]
