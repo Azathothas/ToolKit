@@ -1,0 +1,223 @@
+# SPDX-License-Identifier: 0BSD
+"""Only a profitable, fully replayable next turn may voluntarily leave an open worker."""
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from threading import Event
+
+import pytest
+
+from dot_bridge import analytics, codex_limits, dot_limits, placement, quota_cache
+from dot_bridge.gateway_share import ShareLimit
+from dot_bridge.pool import AdmissionError, DotPool, Windows
+from test_w3_f import ANSWER, CALL, RESULT, base, configure, request, run  # noqa: F401
+
+
+@pytest.fixture
+def scenario(base, monkeypatch):  # noqa: F811
+    config = configure(base)
+    pool = DotPool(config)
+    a, b = config.members
+    state = dict(open=False, due=False, sampled=True, measured=True, used=0.95, end=2_000_000_000)
+
+    def evidence(home):
+        if home == b.profile.codex_home and not state["open"]:
+            return dict(state="refused", count=1, retry_after="2040-01-01T00:00:00+00:00")
+        return dict(state="served", count=0, probe_due=home == b.profile.codex_home and state["due"])
+
+    monkeypatch.setattr(dot_limits, "health", evidence)
+    monkeypatch.setattr(dot_limits, "member_evidence", evidence)
+
+    def observe(m, limits, model, client_home):
+        return [placement.Window(state["end"], state["used"] if m == a else 0, 10_000, state["measured"])], (
+            [1000] if state["sampled"] else []
+        )
+
+    monkeypatch.setattr(placement.Observations, "read", lambda self, *args: observe(*args))
+    window = Windows(lambda attempt: 872000, lambda m, req: 872000, lambda req, size: True)
+
+    def start(name="initial", *, pending=(), waited=True, environment="none"):
+        req = request(name)
+        output = (ANSWER, CALL) if pending else (ANSWER,)
+        assert run(pool, req, waited=waited, pending=pending, output=output, environment=environment).member == a
+        req.items = [
+            *req.items,
+            *output,
+            RESULT if pending else {"type": "message", "role": "user", "content": "continue"},
+        ]
+        return req
+
+    return pool, a, b, state, start, window
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "unmarked",
+        "pending",
+        "delta",
+        "edited",
+        "incomplete",
+        "environment",
+        "artifact",
+        "attachment",
+        "small window",
+        "unknown window",
+        "cannot fit",
+        "reset",
+        "no sample",
+        "uncalibrated",
+        "under budget",
+        "probe due",
+        "cost exceeds relief",
+        "restart",
+        "signed out",
+        "quarantined",
+    ],
+)
+def test_move_guards_keep_the_owner(scenario, guard):
+    pool, a, b, state, start, window = scenario
+    env = "managed" if guard == "environment" else "none"
+    req = start(waited=guard != "unmarked", pending=("c1",) if guard == "pending" else (), environment=env)
+    state.update(open=True, sampled=guard != "no sample", measured=guard != "uncalibrated")
+    options = dict(windows=window, full_history=guard != "incomplete", environment=env)
+    if guard == "delta":
+        req.previous_response_id = "resp"
+        req.items = req.items[-1:]
+    if guard == "edited":
+        req.items[0] = {"type": "message", "role": "user", "content": "edited task"}
+    if guard == "artifact":
+        options["artifact_account"] = a.account
+    if guard == "attachment":
+        req.has_attachments = True
+    if guard in ("small window", "unknown window"):
+        options["windows"] = replace(window, largest=lambda m, req: 20 if guard == "small window" else None)
+    if guard == "cannot fit":
+        options["windows"] = replace(window, fits=lambda req, size: False)
+    if guard == "reset":
+        state["end"] = 1
+    if guard == "under budget":
+        state["used"] = 0.9
+    if guard == "probe due":
+        state["due"] = True
+        pool._test_limit = lambda *args: pytest.fail("a balancing move started a probe")
+    if guard == "cost exceeds relief":
+        req.tools = [{"name": "large", "description": "x" * 4096}]
+    if guard == "restart":
+        pool = DotPool(pool.config)
+    if guard == "signed out":
+        options["compatible"] = lambda m, r: m == a
+    if guard == "quarantined":
+        pool._store.note(b.account, code="auth_error")
+    assert run(pool, req, **options).member == a
+
+
+def test_simultaneous_moves_recompute_the_source(scenario):
+    pool, a, b, state, start, window = scenario
+    first, second = start("first"), start("second")
+    state.update(open=True, used=0.85)
+    reserved, finish = Event(), Event()
+
+    def hold(member, conversation):
+        assert member == b
+        reserved.set()
+        assert finish.wait(10)
+
+    with ThreadPoolExecutor(2) as executor:
+        moved = executor.submit(run, pool, first, windows=window, admit_member=hold)
+        try:
+            assert reserved.wait(10)
+            assert run(pool, second, windows=window).member == a
+        finally:
+            finish.set()
+        turn = moved.result(10)
+        assert turn.member == b and turn.attempt.failover and turn.attempt.request.untrimmed
+
+
+@pytest.mark.parametrize("when", ["share", "submission"])
+def test_declined_move_restores_the_owner_and_its_forecast(scenario, when):
+    pool, a, b, state, start, window = scenario
+    req = start()
+    state.update(open=True)
+    tried = []
+
+    def admit(member, conversation):
+        tried.append(member)
+        if when == "share" and member == b:
+            raise ShareLimit("account", b.profile.name, 1, None, 10, 0)
+
+    def submit(attempt):
+        if when == "submission" and attempt.member == b:
+            raise AdmissionError(dot_limits.WORKER, submission="rejected", retry_after=5)
+        return attempt
+
+    assert run(pool, req, windows=window, admit_member=admit, submit=submit).member == a
+    assert tried == [b, a]
+    with pool._store.transaction() as db:
+        assert db.execute("SELECT account, work, replay, tentative FROM active_work").fetchall() == [
+            (a.account, 1000, 0, 0)
+        ]
+
+
+def test_capped_cost_uses_only_measured_tokens_between_window_readings(base):  # noqa: F811
+    config = configure(base)
+    member = config.members[0]
+    home = member.profile.codex_home
+    ledger = analytics.AnalyticsLedger(home)
+    observe = placement.Observations()
+    now = datetime.now(UTC)
+    end = (now + timedelta(hours=1)).isoformat()
+    model = "capped"
+
+    def read(seconds, used):
+        quota_cache.store_preflight(
+            home, dict(five_hour_window=dict(used_percent=used, reset_at=end)), now=now - timedelta(seconds=seconds)
+        )
+        windows, samples = observe.read(member, codex_limits, model, home)
+        return windows[0], samples
+
+    assert read(120, 10)[0].capacity is None
+    for plane, count in [("subagent", 200), ("worker", 40000)]:
+        ledger.record_turn(
+            profile="first",
+            plane=plane,
+            model=model,
+            status="completed",
+            client_home=home,
+            ts=(now - timedelta(seconds=90)).isoformat(),
+            usage=dict(total_tokens=count),
+        )
+    window, samples = read(60, 12)
+    assert window.capacity == pytest.approx(10000) and samples == [200]
+    ledger.record_turn(
+        profile="first",
+        plane="subagent",
+        model="different",
+        status="completed",
+        client_home=home,
+        ts=(now - timedelta(seconds=30)).isoformat(),
+        usage=dict(total_tokens=100),
+    )
+    assert read(10, 13)[0].capacity is None
+
+
+def test_ordinary_conversations_count_toward_destination_use(scenario):
+    pool, a, b, state, start, window = scenario
+    req = start()
+    state.update(open=True)
+    # This ordinary conversation has no wait marker. Its expected work still occupies the destination.
+    for i in range(10):
+        assert run(pool, request(f"ordinary-{i}"), compatible=lambda m, r: m == b).member == b
+    assert run(pool, req, windows=window).member == a
+
+
+@pytest.mark.parametrize("cost,move", [(1000, False), (999, True)])
+def test_reduction_must_exceed_replay_by_a_positive_amount(scenario, cost, move):
+    pool, a, b, state, start, window = scenario
+    req = start()
+    state.update(open=True)
+    req.tools = [{"name": "tool", "description": ""}]
+    req.tools[0]["description"] = "x" * (4 * (cost - placement.input_tokens(req)))
+    assert placement.input_tokens(req) == cost
+    assert run(pool, req, windows=window).member == (b if move else a)

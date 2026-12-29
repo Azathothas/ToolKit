@@ -254,6 +254,7 @@ class Turn:
     # The window that the conversation began with, and the smaller one that it has now.
     reduced: tuple[int, int] | None = None
     placement_reason: str = ""
+    _track_work: bool = False
 
     @property
     def member(self) -> Member:
@@ -310,6 +311,11 @@ class Turn:
             open_since=0,
             pending=tuple(digest(c) for c in pending),
             replayable=self._replayable and output_items is not None,
+            placed_at=time.time()
+            if (conv.route.placed_at or self.placement_reason)
+            and not (error_code or repeatable)
+            and output_items is not None
+            else 0,
         )
         response = digest(response_id) if response_id and self.attempt.request.store else ""
         detach = conv.key == digest("one", conv.route.intent.fingerprint)
@@ -324,6 +330,7 @@ class Turn:
             response=response,
             prefix=tips[-1] if tips else self._tip,
             detach=detach,
+            finished_work=(not error_code and not repeatable) if self._track_work else None,
             completed=conv.route.intent if self.attempt.keyed and retained else None,
             resume_only=state == "active",
         )
@@ -405,6 +412,9 @@ class DotPool:
         self._load = {m.account: _Load() for m in config.members}
         self._sequence = 0
         self._observations = placement.Observations()
+        self._started = time.time()
+        if len(config.members) > 1:
+            placement.prepare(self._store)
         self._verify_login = verify_login
         self._test_limit = test_limit
         self._closed_member = closed or (lambda member: None)
@@ -597,13 +607,21 @@ class DotPool:
                         )
 
                     member = plan.reserve(available, order) if plan else min(available, key=order)
+                    if member is None:
+                        break
                     load = self._load[member.account]
                     load.running += 1
                 remaining.remove(member)
                 try:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise PoolError()
-                    if not resume and not self._check(member, deadline):
+                    moving = plan and plan.owner and member.account != plan.owner
+                    if moving:
+                        if not plan.verify(member):
+                            continue
+                    elif plan and plan.owner:
+                        remaining.clear()  # Ordinary affinity owns any subsequent refusal.
+                    if not moving and not resume and not self._check(member, deadline):
                         state = self._store.health(member.account)
                         if state.limits:
                             delays.append(state.until - time.time())
@@ -619,7 +637,8 @@ class DotPool:
                         except ShareLimit as exc:
                             if exc.kind != "account":
                                 raise
-                            share_refusals.append(exc)
+                            if not moving:
+                                share_refusals.append(exc)
                             continue
                     yield member
                 finally:
@@ -930,6 +949,7 @@ class DotPool:
             rejected_models = set()
             crowded = set()  # Members whose new worker cannot take the whole history.
             shorten = False
+            considered = False
             while True:
                 if owner and owner not in skipped and not route.intent:
                     current = next(m for m in self.config.members if m.account == owner)
@@ -1067,7 +1087,38 @@ class DotPool:
                     functools.partial(admit_member, conversation=digest(conv.scope, conv.key)) if admit_member else None
                 )
                 plan = None
-                if waited and len(self.config.members) > 1 and not (route.account or route.intent or revision_changed):
+                new_waiter = (
+                    waited and len(self.config.members) > 1 and not (route.account or route.intent or revision_changed)
+                )
+                reconsider = (
+                    route.placed_at
+                    and route.placed_at >= self._started
+                    and 0 <= time.time() - route.placed_at < placement.ACTIVE_SECONDS
+                    and not considered
+                    and not (
+                        rule
+                        or skipped
+                        or rejected_models
+                        or dropped
+                        or route.intent
+                        or req.has_attachments
+                        or req.artifacts
+                    )
+                    and can_move
+                    and anew
+                    and matched
+                    and route.replayable
+                    and conv.prefix in tips[:-1]
+                    and first
+                    and windows
+                    and len(candidates) == 1
+                    and candidates[0].account == owner
+                    and _portable(req)
+                )
+                if reconsider:
+                    considered = True
+                    candidates += [m for m in self.config.members if m.account != owner and self._move_ready(m)]
+                if new_waiter or reconsider and len(candidates) > 1:
                     readings = {
                         m.account: self._observations.read(
                             m,
@@ -1077,7 +1128,27 @@ class DotPool:
                         )
                         for m in candidates
                     }
-                    plan = placement.Placement(conv, readings, placement.input_tokens(req))
+                    replay_tokens = placement.input_tokens(req)
+
+                    def verify(m):
+                        try:
+                            candidate = copy.deepcopy(req)
+                            return (
+                                self._move_ready(m)
+                                and req.model not in self._refused_models(m.profile.codex_home)
+                                and compatible(m, candidate)
+                                and (windows.largest(m, candidate) or 0) >= first
+                                and replay_tokens <= first
+                                and windows.fits(req, first)
+                            )
+                        except PolicyRefusal:
+                            raise
+                        except (BridgeError, OSError):
+                            return False
+
+                    plan = placement.Placement(
+                        conv, readings, replay_tokens, req.model, owner=owner if reconsider else "", verify=verify
+                    )
                 try:
                     place = self._reserve(
                         candidates, deadline, resume=bool(route.intent), preference=preference, admit=admit, plan=plan
@@ -1107,7 +1178,7 @@ class DotPool:
                         # A changed pool or a different owner also leaves the new worker without history.
                         failover or revision_changed or (fresh and bool(route.account)),
                         bool(identity),
-                        anew=advancing or dropped,
+                        anew=advancing or dropped or bool(plan and plan.owner and fresh),
                         substitute=choices[member.account].model if member.account in choices else "",
                         effort=choices[member.account].effort if member.account in choices else "",
                     )
@@ -1133,6 +1204,8 @@ class DotPool:
                             exchange = self._submit(submit, reattach, attempt)
                         except HistoryTooLarge:
                             conv.save(route)
+                            if plan and plan.owner and fresh:
+                                continue
                             crowded.add(member.account)
                             # A member with a larger window takes the whole history, now or after its limit.
                             holders = [
@@ -1164,6 +1237,9 @@ class DotPool:
                                 limited.append(evidence)
                             else:
                                 self._store.note(member.account, code=exc.code, retry_after=exc.retry_after or 0)
+                            if plan and plan.owner and fresh:
+                                conv.save(route)
+                                continue
                             if route.account and not pinned:
                                 route = replace(route, refused=True)
                             conv.save(route)
@@ -1206,6 +1282,10 @@ class DotPool:
                     if exchange is None:
                         raise PoolError("pool_uncertain")
                     try:
+                        forecast = None
+                        if len(self.config.members) > 1 and not plan:
+                            # Its owner stays bound. Count its work when another conversation needs placement.
+                            forecast = digest(conv.scope, attempt.request.model), placement.input_tokens(req)
                         conv.save(
                             replace(
                                 route,
@@ -1214,9 +1294,11 @@ class DotPool:
                                 environment=environment,
                                 intent=intent,
                                 substituted_for=req.model if intent.substitute else "",
+                                placed_at=time.time() if new_waiter else route.placed_at,
                                 refused=False,
                                 open_since=0,
-                            )
+                            ),
+                            forecast=forecast,
                         )
                     except BaseException:
                         if hasattr(exchange, "close"):
@@ -1232,6 +1314,7 @@ class DotPool:
                         replayable,
                         limited[0] if limited else None,
                         placement_reason=plan.reason if plan else "",
+                        _track_work=len(self.config.members) > 1,
                     )
                     return
 
@@ -1240,6 +1323,16 @@ class DotPool:
         error = PoolError(message=MEMBER_SIGN_IN.format(position=position), retry_after=60)
         error.reason = "owner_signed_out"
         return error
+
+    def _move_ready(self, member):
+        """A voluntary move cannot spend a probe or try a quarantined account."""
+        evidence = self._limits.member_evidence(member.profile.codex_home)
+        if not evidence or evidence.get("probe_due") or self._limits.blocked(evidence) or self._closed_member(member):
+            return False
+        if self._limits is dot_limits and evidence.get("state") != "served":
+            return False
+        state = self._store.health(member.account)
+        return not (state.quarantined or state.failures or state.until > time.time())
 
     def _open_now(self, member: Member) -> bool:
         """This account takes new conversations, as far as anybody knows."""

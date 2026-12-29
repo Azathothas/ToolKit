@@ -6,10 +6,14 @@ import math
 import statistics
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 
-from . import analytics, dot_limits, quota_cache
+from filelock import Timeout
+
+from . import analytics, dot_limits, quota_cache, replay
+from .affinity import digest
 
 # Idle conversations eventually stop competing with new ones.
 ACTIVE_SECONDS = 900
@@ -20,6 +24,7 @@ class Window:
     end: float
     used: float  # Fraction of this window already charged.
     capacity: float | None  # Estimated token equivalent of a full window.
+    measured: bool = True
 
 
 def _timestamp(value):
@@ -30,7 +35,9 @@ def _timestamp(value):
 
 
 def input_tokens(req):
-    return analytics.estimate_tokens(json.dumps([req.instructions, req.tools, req.items], ensure_ascii=False))
+    return analytics.estimate_tokens(
+        json.dumps([req.instructions, req.tool_note, req.tools, req.items], ensure_ascii=False)
+    )
 
 
 class Observations:
@@ -43,13 +50,15 @@ class Observations:
     def read(self, member, limits, model, client_home):
         home = member.profile.codex_home
         ledger = analytics.AnalyticsLedger(home)
-        rows = ledger.read_records(since="1h", max_bytes=256 * 1024)
+        coverage = {}
+        rows = ledger.read_records(since="1h", max_bytes=256 * 1024, scope=coverage)
+        rows = [row for _, row in dot_limits._timed_rows(rows, time.time())]
         planes = dot_limits.WORKER_PLANES if limits is dot_limits else ("subagent", "codex_subagent")
+        relevant = [r for r in rows if r.get("plane") in planes and r.get("status") != "started"]
         turns = [
             row
-            for row in rows
-            if row.get("plane") in planes
-            and row.get("usage_known")
+            for row in relevant
+            if row.get("usage_known")
             and not row.get("estimated_tokens")
             and type(row.get("total_tokens")) is int
             and row["total_tokens"] > 0
@@ -67,18 +76,31 @@ class Observations:
         if limits is dot_limits:
             usage = dot_limits.worker_estimate(home)
             capacity = usage["estimated_limit_tokens"]
-            windows = [Window(_timestamp(usage["estimated_end_at"]) or math.inf, usage["tokens"] / capacity, capacity)]
+            windows = [
+                Window(
+                    _timestamp(usage["estimated_end_at"]) or math.inf,
+                    usage["tokens"] / capacity,
+                    capacity,
+                    bool(usage.get("tokens_at_refusals")),
+                )
+            ]
         else:
             cached = quota_cache.load_preflight(home)
             with self.lock:
-                windows = self._capped(home, cached, turns)
+                covered_from = _timestamp(coverage["first"]) if coverage["truncated_bytes"] else 0
+                if coverage.get("read_error") or coverage["malformed"] or coverage["conflicting_terminals"]:
+                    covered_from = math.inf
+                windows = self._capped(home, cached, relevant, model, covered_from)
         return windows, work[-8:]
 
-    def _capped(self, home, cached, turns):
+    def _capped(self, home, cached, turns, model, covered_from):
         now = time.time()
         if not cached or not 0 <= now - (at := _timestamp(cached["fetched_at"])) < ACTIVE_SECONDS:
             return []
-        readings, _ = quota_cache.full_windows(cached["preflight"])
+        try:
+            readings, _ = quota_cache.full_windows(cached["preflight"])
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return []  # A malformed advisory is not an admission failure.
         windows = []
         for slot, reading in readings.items():
             end = _timestamp(reading["reset_at"])
@@ -86,44 +108,130 @@ class Observations:
                 continue
             used = reading["used_percent"] / 100
             key = home, slot
-            prior, last_end, last_used, capacity = self.readings.get(key, (0, 0, 0, None))
+            prior, last_end, last_used, capacity, calibrated, last_model = self.readings.get(
+                key, (0, 0, 0, None, 0, None)
+            )
             if at < prior:
                 continue
-            if end != last_end or at - prior >= ACTIVE_SECONDS or used < last_used:
+            if end != last_end or at - prior >= ACTIVE_SECONDS or used < last_used or model != last_model:
                 capacity = None
             elif at > prior and used > last_used:
-                tokens = sum(r["total_tokens"] for r in turns if prior < _timestamp(r["ts"]) <= at)
+                interval = [r for r in turns if prior < _timestamp(r["ts"]) <= at]
+                tokens = self._tokens(interval, model) if covered_from <= prior else None
                 capacity = tokens / (used - last_used) if tokens else None
-            self.readings[key] = at, end, used, capacity
-            windows.append(Window(end, used, capacity))
+                calibrated = at
+            if now - calibrated >= ACTIVE_SECONDS:
+                capacity = None
+            self.readings[key] = at, end, used, capacity, calibrated, model
+            since = self._tokens([r for r in turns if _timestamp(r["ts"]) > at], model) if covered_from <= at else None
+            if since is None:
+                capacity = None
+            windows.append(Window(end, used + (since / capacity if capacity else 0), capacity))
         return windows
+
+    @staticmethod
+    def _tokens(rows, model):
+        if any(
+            r.get("model") != model
+            or not r.get("usage_known")
+            or r.get("estimated_tokens")
+            or type(r.get("total_tokens")) is not int
+            or r["total_tokens"] < 0
+            for r in rows
+        ):
+            return None
+        return sum(r["total_tokens"] for r in rows)
+
+
+def prepare(store):
+    # A sibling may still own a provisional reservation. Use the same nonblocking lock as dispatch.
+    with store.transaction() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS active_work(
+            scope TEXT, conversation TEXT, account TEXT, work REAL, expires REAL, cohort TEXT, replay REAL, tentative INTEGER,
+            PRIMARY KEY(scope,conversation))""")
+        pending = db.execute("SELECT scope,conversation FROM active_work WHERE tentative=1").fetchall()
+    for scope, key in pending:
+        with suppress(Timeout), replay.owned(store.root, digest(scope, key)), store.transaction() as db:
+            db.execute("DELETE FROM active_work WHERE scope=? AND conversation=? AND tentative=1", (scope, key))
 
 
 class Placement:
-    def __init__(self, conv, readings, replay):
+    def __init__(self, conv, readings, replay, model, *, owner="", verify=None):
         self.conv = conv
+        self.key = conv.scope, conv.key
+        self.group = digest(conv.scope, model)
+        self.owner, self.verify, self.replay = owner, verify, replay
+        self.prior = None
         self.windows = {account: windows for account, (windows, _) in readings.items()}
         samples = [n for _, work in readings.values() for n in work]
-        self.work = max(replay, statistics.median(samples) if samples else 0)
+        self.expected = statistics.median(samples) if samples else 0
+        self.work = self.expected if owner else max(replay, self.expected)
         self.accepted = False
         self.reason = ""
+
+    def _worth_moving(self, dest, active):
+        if not self.expected or not self.prior or self.prior[0] != self.owner or self.prior[5]:
+            return False
+        source, target = self.windows[self.owner], self.windows[dest]
+        if (
+            not source
+            or not target
+            or any(
+                not w.capacity or not w.measured or w.end <= time.time() or not math.isfinite(w.end)
+                for w in (*source, *target)
+            )
+        ):
+            return False
+
+        def peak(windows, work):
+            return max(w.used + work / w.capacity for w in windows)
+
+        own = (self.work if self.prior[3] == self.group else self.prior[1]) + self.prior[4]
+        left = active.get(self.owner, 0) - own
+        right = active.get(dest, 0)
+        before = peak(source, left + self.work)
+        after = max(peak(source, left), peak(target, right + self.work + self.replay))
+        cost = max(self.replay / w.capacity for w in target)
+        gain = before - after
+        return before > 1 and gain > cost and not math.isclose(gain, cost, rel_tol=1e-12)
 
     def reserve(self, available, fallback):
         now = time.time()
         with self.conv.store.transaction() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS placement(
-                scope TEXT, conversation TEXT, account TEXT, work REAL, expires REAL,
-                PRIMARY KEY(scope,conversation))""")
-            db.execute("DELETE FROM placement WHERE expires<=?", (now,))
-            active = dict(db.execute("SELECT account,SUM(work) FROM placement GROUP BY account"))
+            db.execute("DELETE FROM active_work WHERE expires<=?", (now,))
+            # One new sample applies to the other active conversations of that scope and model.
+            active = dict(
+                db.execute(
+                    """SELECT account, SUM(replay + CASE WHEN cohort=? AND ?>0
+                                        THEN CASE WHEN tentative THEN MAX(work,?) ELSE ? END ELSE work END)
+                                        FROM active_work GROUP BY account""",
+                    (self.group, self.expected, self.expected, self.expected),
+                )
+            )
+
+            self.prior = db.execute(
+                "SELECT account,work,expires,cohort,replay,tentative FROM active_work WHERE scope=? AND conversation=?",
+                self.key,
+            ).fetchone()
+            if self.owner:
+                gains = [m for m in available if m.account != self.owner and self._worth_moving(m.account, active)]
+                available = gains or [m for m in available if m.account == self.owner]
+                if not available:
+                    return None
 
             def score(member):
                 account = member.account
-                reserved = active.get(account, 0) + self.work
+                reserved = (
+                    active.get(account, 0) + self.work + (self.replay if self.owner and account != self.owner else 0)
+                )
                 windows = self.windows[account]
                 projected = max((w.used + (reserved / w.capacity if w.capacity else 0) for w in windows), default=0)
                 end = min((w.end for w in windows), default=math.inf)
-                return (projected > 1, end, projected, reserved)
+                # Unknown capacity can rank an account by observed use but cannot prove that the work fits.
+                fit = 0 if windows and all(w.capacity for w in windows) else 1
+                if projected > 1 or any(w.used >= 1 and not w.capacity for w in windows):
+                    fit = 2
+                return (fit, end, projected, reserved)
 
             def rank(m):
                 preference, *load = fallback(m)
@@ -142,13 +250,29 @@ class Placement:
                 self.reason = next(
                     (why for why, a, b in zip(reasons, rank(member), rank(others[0])) if a != b), "pool load tie-break"
                 )
+            moving = self.owner and member.account != self.owner
+            if self.owner:
+                self.reason = "peak reduction exceeds full replay cost" if moving else ""
             db.execute(
-                "INSERT OR REPLACE INTO placement VALUES (?,?,?,?,?)",
-                (self.conv.scope, self.conv.key, member.account, self.work, now + ACTIVE_SECONDS),
+                "INSERT OR REPLACE INTO active_work VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    *self.key,
+                    member.account,
+                    self.work or (self.prior[1] if self.prior else 0),
+                    now + ACTIVE_SECONDS,
+                    self.group,
+                    self.replay if moving else 0,
+                    1,
+                ),
             )
         return member
 
     def release(self):
-        if not self.accepted:
-            with self.conv.store.transaction() as db:
-                db.execute("DELETE FROM placement WHERE scope=? AND conversation=?", (self.conv.scope, self.conv.key))
+        # An unresolved submission keeps its reservation with its durable intent until recovery or expiry.
+        if self.accepted or self.conv.route.intent:
+            return
+        with self.conv.store.transaction() as db:
+            if self.prior:
+                db.execute("INSERT OR REPLACE INTO active_work VALUES (?,?,?,?,?,?,?,?)", (*self.key, *self.prior))
+            else:
+                db.execute("DELETE FROM active_work WHERE scope=? AND conversation=?", self.key)

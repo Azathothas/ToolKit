@@ -229,6 +229,9 @@ Check `limit_wait` in `gateway status` for `waiting`, `since`, `next_try` and th
 After all pooled accounts were unavailable, `last_placement` in `gateway status` names the conversation,
 account and reason for its latest placement. Eligible accounts that fit the expected turn rank by earliest window end,
 then lowest projected use. The estimate uses local observations for the selected credits.
+After a finished turn, a conversation placed this way can move when its owner is projected to run out
+and the reduction in peak use exceeds the cost of replaying the full client history. A pending tool
+call keeps its worker while its account can serve it. Missing usage evidence keeps the current owner.
 For a standalone listener on loopback, check `limit_wait` in `/healthz`. The access log records the reason, and the
 retry time when known, when the wait starts, when the reason changes and every ten minutes while it lasts.
 The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.

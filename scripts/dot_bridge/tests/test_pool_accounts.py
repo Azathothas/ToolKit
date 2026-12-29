@@ -55,7 +55,20 @@ def test_a_new_request_does_not_test_a_closed_account(h, clock, monkeypatch, tmp
     assert not probes(served, "a") and served[-1][0] == "b"
 
 
-def test_a_request_waits_for_a_place(h, clock, monkeypatch, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("managed", [False, True])
+def test_a_request_waits_for_a_place(h, clock, monkeypatch, tmp_path, managed):  # noqa: F811
+    from provider_harness import TOKEN
+    from dot_bridge import gateway
+
+    instance = "a" * 32
+    if managed:
+        h.config["instance"] = instance
+
+    def status():
+        if managed:
+            return gateway._probe(h.server.server_address[1], TOKEN, instance)
+        return h.get("/healthz").json()
+
     clock.return_value = time.time()
     monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.1, raising=False)
     _, served = pooled(h, monkeypatch, tmp_path)
@@ -74,15 +87,17 @@ def test_a_request_waits_for_a_place(h, clock, monkeypatch, tmp_path):  # noqa: 
             )
         )
         assert row["reason"] == "account_full"
-        status = h.get("/healthz").json()["limit_wait"]
-        assert status["next_try"] and status["reasons"] == {"account_full": 1}
+        queue = status()["limit_wait"]
+        assert queue["next_try"] and queue["reasons"] == {"account_full": 1}
         assert datetime.fromisoformat(row["retry_at"]).timestamp() > time.time()
         time.sleep(0.5)
         assert not reply.done() and len(served) == 2
         shares.set("account", "b", 2, None)
         assert completed(reply.result(15))["output_text"] == "DONE"
     assert [s[0] for s in served].count("b") == 2
-    assert " to b: " in h.server.state.last_placement
+    assert until(lambda: any(row.get("placement_reason") for row in h.log(3)))
+    if managed:
+        assert " to b: " in status()["last_placement"]
 
 
 def test_a_conversation_that_lost_its_place_goes_on_elsewhere(h, clock, monkeypatch, tmp_path):  # noqa: F811

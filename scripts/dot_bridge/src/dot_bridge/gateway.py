@@ -729,6 +729,7 @@ class GatewayActivity:
         self._background_since = None
         self._last_finished = time.monotonic()
         self._draining = False
+        self.last_placement = ""
 
     @contextmanager
     def request(self):
@@ -772,6 +773,7 @@ class GatewayActivity:
             return dict(
                 code_version=self.code_version,
                 crash_count=_crashes,
+                **({"last_placement": self.last_placement} if self.last_placement else {}),
                 in_flight=None if retiring else self._in_flight,
                 background=self._background,
                 background_age_s=0 if self._background_since is None else time.monotonic() - self._background_since,

@@ -11,7 +11,8 @@ from dot_bridge import codex_limits, dot_limits
 from dot_bridge.errors import BridgeError
 from dot_bridge.gateway_share import CODEX, Shares
 from dot_bridge.limit_wait import LimitWaits, Wait
-from dot_bridge.pool import DotPool
+from dot_bridge.pool import DotPool, Windows
+from dot_bridge.placement import Window, input_tokens
 from dot_bridge.profiles import ProfileInfo
 
 OPENINGS = (0, 2, 5, 9)
@@ -35,7 +36,7 @@ def installed(request, base, tmp_path, monkeypatch):  # noqa: F811
     def evidence(home):
         opens = openings[int(home.name)]
         if now[0] >= opens:
-            return dict(state="unknown", count=0)
+            return dict(state="served", count=0)
         until = datetime.fromtimestamp(2_000_000_000 + 60 * opens, UTC).isoformat()
         return dict(state="refused", count=1, retry_after=until)
 
@@ -113,6 +114,11 @@ def batches(installed, forecast, proposed):
         queue.join(wait)
         waiters.append(wait)
 
+    # Local observations in units common to the experiment. Only the design arm overrides compatibility.
+    pool._observations.read = lambda member, limits, model, client_home: (
+        [Window(2_000_000_000, forecast.spent[int(member.profile.name)] / 10_000, 10_000)],
+        [100 * (20 - now[0])],
+    )
     for minute in TURNS:
         now[0] = minute
         forecast.advance(minute)
@@ -122,7 +128,13 @@ def batches(installed, forecast, proposed):
         for i, req in enumerate(histories):
             if minute == 0:
                 assert queue._step(homes) and waiters[i].go.is_set()
-            options = {}
+            options = dict(
+                waited=minute == 0, windows=Windows(lambda a: 872000, lambda m, r: 872000, lambda r, n: True)
+            )
+            if minute:
+                # Replay the exact serialized input charged by the simulation, retaining every earlier prefix.
+                req.items[-1]["content"] += "x" * (4 * (replay - input_tokens(req)))
+                assert input_tokens(req) == replay
             if proposed and minute in openings:
                 # Test-only adapter: use the pool's existing full-history failover to enact the model decision.
                 dest = forecast.choose(i, eligible, 100 * (20 - minute), replay)
@@ -146,11 +158,12 @@ def test_reopened_accounts_take_waited_work(installed, proposed):
     assert max(forecast.spent) + forecast.replayed < 12 * 11 * 100
 
 
-def test_only_one_reopens(installed):
+@pytest.mark.parametrize("proposed", [False, True], ids=["installed", "design"])
+def test_only_one_reopens(installed, proposed):
     *_, openings = installed
     openings[1:] = [60, 60, 60]
     forecast = Forecast()
-    for _, owners in batches(installed, forecast, True):
+    for _, owners in batches(installed, forecast, proposed):
         assert owners == [0] * len(PEERS)
     assert forecast.spent == [13_200, 0, 0, 0]
     assert forecast.moves == forecast.replayed == 0

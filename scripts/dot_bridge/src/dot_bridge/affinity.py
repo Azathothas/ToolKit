@@ -76,10 +76,11 @@ class Route:
     # When a request first found that nobody can say how the turn of `intent` stands.
     open_since: float = 0
     substituted_for: str = ""
+    placed_at: float = 0  # Last successful finish of a conversation placed from an all-account wait.
 
 
 # 0.1.17 cannot read a row with a field that it does not know. Such a field is stored only when it says something.
-_LATER_FIELDS = {"anew", "open_since", "substitute", "effort", "substituted_for"}
+_LATER_FIELDS = {"anew", "open_since", "substitute", "effort", "substituted_for", "placed_at"}
 
 
 def _dump(record: Intent | Route | Health) -> str:
@@ -144,6 +145,8 @@ class Conversation:
         prefix: str | None = None,
         detach: bool = False,
         completed: Intent | None = None,
+        forecast: tuple[str, int] | None = None,
+        finished_work: bool | None = None,
         resume_only: bool = False,
     ) -> None:
         """Compare-and-swap the owner and both indexes together, including across restarts."""
@@ -181,6 +184,27 @@ class Conversation:
                     "INSERT INTO completed VALUES (?,?,?,?)",
                     (self.scope, completed.fingerprint, _dump(historical), time.time() + replay.TTL),
                 )
+            if forecast is not None or finished_work is not None:
+                from .placement import ACTIVE_SECONDS
+
+                expiry = time.time() + ACTIVE_SECONDS
+                if forecast is not None:
+                    cohort, work = forecast
+                    db.execute("DELETE FROM active_work WHERE expires<=?", (time.time(),))
+                    db.execute(
+                        """INSERT INTO active_work VALUES (?,?,?,?,?,?,0,1)
+                               ON CONFLICT(scope,conversation) DO UPDATE SET account=excluded.account,
+                               work=CASE WHEN ? AND cohort=excluded.cohort THEN work ELSE excluded.work END,
+                               expires=excluded.expires, cohort=excluded.cohort, replay=0, tentative=1""",
+                        (self.scope, key, route.account, work, expiry, cohort, bool(route.placed_at)),
+                    )
+                elif finished_work and not detach:
+                    db.execute(
+                        "UPDATE active_work SET account=?, expires=?, replay=0, tentative=0 WHERE scope=? AND conversation=?",
+                        (route.account, expiry, self.scope, key),
+                    )
+                else:
+                    db.execute("DELETE FROM active_work WHERE scope=? AND conversation=?", (self.scope, key))
             if detach:
                 # A bare one-shot request has no stable conversation id. Its fingerprint
                 # coordinates ambiguous attempts only. Keep the completed response

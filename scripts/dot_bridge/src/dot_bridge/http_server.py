@@ -837,7 +837,6 @@ class _ServerState:
     codex_pool: pool.DotPool | None = None
     worker_queues: dict = field(default_factory=dict)
     limit_waits: limit_wait.LimitWaits | None = None
-    last_placement: str = ""
     unsaved_hedge_refusals: dict[Path, float] = field(default_factory=dict)
     history: ResponseHistory = field(default_factory=ResponseHistory)
     bridge: WorkerBridge | None = None
@@ -1187,6 +1186,7 @@ class _ServerState:
             "replay_outcome",
             "pool_revision",
             "pool_index",
+            "placement_reason",
             "fallback_from",
             "fallback_reason",
             "models_count",
@@ -2687,8 +2687,6 @@ def create_http_server(
                         from .worker_plane import fork_waiters
 
                         stats = activity.snapshot()
-                        if state.last_placement:
-                            stats["last_placement"] = state.last_placement
                         home = dispatcher.profile_ctx.codex_home
                         if waits := fork_waiters(home / ".dot_bridge" / "workers"):
                             stats["fork_queue"] = waits
@@ -4779,7 +4777,9 @@ def create_http_server(
                 ) as turn:
                     ex = turn.exchange
                     if turn.placement_reason:
-                        state.last_placement = f"{log.get('conv') or 'Conversation'} to {turn.member.profile.name}: {turn.placement_reason}"
+                        log["placement_reason"] = turn.placement_reason
+                        if instance:
+                            activity.last_placement = f"{log.get('conv') or 'Conversation'} to {turn.member.profile.name}: {turn.placement_reason}"
                     if turn.restarted:
                         ex.recovery = "isolated_rebuild"
                     log.update(
