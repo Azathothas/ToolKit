@@ -2543,6 +2543,8 @@ The first use downloads the pinned client when a release provides one, and says 
 A version that no command used for a day is removed.
 Set `podssh_reuse = false` in the same section for a fresh login per command.
 Each command checks the lease and host key again.
+A command leaves only after the machine has answered, so none starts after `compute down`. That costs one round trip
+more, 0.27 s at 285 ms.
 If the client is unavailable before dispatch, the bridge tells you why and uses OpenSSH.
 If a command may have run, check its result before repeating it. A command that a signal ended gives exit code 255 and the
 name of the signal on stderr.
