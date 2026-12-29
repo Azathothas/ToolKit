@@ -87,7 +87,8 @@ def test_a_request_waits_for_a_place(h, clock, monkeypatch, tmp_path, managed): 
             )
         )
         assert row["reason"] == "account_full"
-        queue = status()["limit_wait"]
+        # Each time it asks for a place again, the request leaves the list for a moment.
+        queue = until(lambda: status().get("limit_wait"))
         assert queue["next_try"] and queue["reasons"] == {"account_full": 1}
         assert datetime.fromisoformat(row["retry_at"]).timestamp() > time.time()
         time.sleep(0.5)
