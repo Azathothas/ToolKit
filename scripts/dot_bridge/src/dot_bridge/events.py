@@ -470,12 +470,12 @@ def _run(args):
                 cursor = _cursor(positions)
                 if row["kind"] == "machine.unfit":
                     row["stream"] = "fitness"
-                    row["repair_argv"] = [
+                    row["next_argv"] = [
                         "dot_bridge",
                         "--codex-home",
                         str(homes[key][1]),
                         "compute",
-                        "replace",
+                        "status",
                         row["subject"],
                     ]
                 if args.as_json:
@@ -484,10 +484,10 @@ def _run(args):
                     message = MESSAGES[row["kind"]].format(row.get("value"))
                     if speed := row.get("download"):
                         message += f" (download {speed['mb_s']:.2f} MB/s, median {speed['median_mb_s']:.2f} MB/s)"
-                    if "repair_argv" in row:
+                    if "next_argv" in row:
                         from .compute_copy import command_text
 
-                        message += ". Run " + command_text(row["repair_argv"])
+                        message += ". Run " + command_text(row["next_argv"])
                     label = " ".join(f"{profile} {row['subject']}".split())
                     label = "".join(c for c in label if c.isprintable())
                     print(f"{stamp} {label} {message} [{cursor}]", flush=True)
