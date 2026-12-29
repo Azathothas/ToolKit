@@ -67,7 +67,7 @@
 - A pooled conversation can continue when its client disconnects and the gateway encounters a local error before delivering the answer.
 - If 0.2.1 keeps saying the prior request owns the conversation, restart the gateway and repeat the original request with the same turn ID.
 - A conversation still waiting for its owner after 15 minutes returns a final refusal with the replay command to check the turn.
-
+- A repeated request whose turn still runs is told since when, and when to ask again. The original answer stays retrievable.
 - Messages requests accept family names such as `claude-sonnet` or `claude-haiku` without setup, and the answer names the model that worked.
 - Set `{"builtin": false}` in `model-aliases.json` to turn these family names off.
 - When the gateway profile has no model list, Messages resolves built-in family names from the pool members' live offers.
