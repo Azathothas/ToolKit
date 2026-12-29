@@ -1706,7 +1706,7 @@ The bearer of a managed gateway has the name `managed-token`.
 Raw tokens and multi-entry files still work without a file-based client name.
 For per-client limits, use separate single-entry files with distinct stems and distinct bearers.
 A managed gateway's clients all present the same managed token. To distinguish friends on a pool,
-use the named standalone pool and token files in [Pool consent and cost](#pool-consent-and-cost).
+use the named standalone pool and token files in the bridge manual’s “Pool consent and cost” section.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
