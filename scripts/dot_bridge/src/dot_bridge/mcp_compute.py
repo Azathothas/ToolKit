@@ -407,6 +407,7 @@ def _tool_warning(report):
             continue
         quoted = json.dumps(lease)
         text = text.replace(f"dot_bridge compute up --resume {lease}", f"compute_up(resume={quoted})")
+        text = text.replace(f"dot_bridge compute replace {lease}", f"compute_replace(lease={quoted})")
         text = text.replace(f"dot_bridge compute checkpoint {lease}", f"compute_checkpoint(lease={quoted})")
         for verb, option, field in (("extend", "--ttl ", "ttl"), ("keep", "--for ", "keep"), ("grow", "", "disk")):
             prefix = f"dot_bridge compute {verb} {lease} {option}"

@@ -99,7 +99,9 @@ def machine(home, profile, handle, row, now, workers=None):
     age = seen.get("observed_seconds_ago")
     found = timer_findings(lease)
     if fault := lease.get("unfit"):
-        found.append({"reason": "lease_unfit", "text": compute_fitness.description(fault)})
+        from .compute_replace_plan import notice
+
+        found.append({"reason": "lease_unfit", "text": notice(name, fault)})
     if lease["condition"] == "new disk":
         found.insert(0, {"reason": "new_disk", "text": str(NewDisk.of(row["compute"]))})
     elif lease["condition"] not in GONE:

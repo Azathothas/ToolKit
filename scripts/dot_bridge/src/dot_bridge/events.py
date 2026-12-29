@@ -507,7 +507,7 @@ def _run(args):
                         "--codex-home",
                         str(homes[key][1]),
                         "compute",
-                        *(["check", row["handle"]] if "handle" in row else ["list"]),
+                        *(["replace", row["handle"]] if "handle" in row else ["list"]),
                     ]
                 if args.as_json:
                     print(json.dumps(dict(row, profile=profile, cursor=cursor)), flush=True)

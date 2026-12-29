@@ -64,3 +64,9 @@ class Plan:
 
     def save(self, data):
         _atomic_write_json(self.path, data)
+
+
+def notice(name, fault):
+    from .compute_fitness import description
+
+    return f"{description(fault)}. To try a replacement, run dot_bridge compute replace {name}."

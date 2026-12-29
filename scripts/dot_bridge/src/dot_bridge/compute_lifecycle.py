@@ -1405,8 +1405,10 @@ def projection(home, worker, row):
     if day := compute_network.day_report(member, now):
         out["network_day"] = day
     if fault := compute_fitness.verdict(member, now):
+        from .compute_replace_plan import notice
+
         out["unfit"] = fault
-        out["warning"] = " ".join(filter(None, (out.get("warning"), compute_fitness.description(fault))))
+        out["warning"] = " ".join(filter(None, (out.get("warning"), notice(alias_of(member) or worker, fault))))
     if member.get("shares"):
         from .compute_share import views
 
