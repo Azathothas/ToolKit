@@ -298,6 +298,8 @@ def configured(stack):
 
     inactive = Path("tool") / VERSIONS / "dot-bridge-v0.9.0"
     inactive.mkdir(parents=True)
+    (inactive / "lease").touch()  # Every complete release has one.
+    (Path("tool") / "uv-receipt.toml").touch()  # The updater leaves a tool without a receipt to its own installer.
     os.utime(inactive, (1704196000, 1704196000))
     spec = {"home": "profile", "name": "sample", "helper": "check.py"}
     version = {"version": "1.0", "source": "fixture", "path": "codex"}
@@ -735,6 +737,7 @@ def main():
     # The guard below compares resolved paths. The folder for temporary files can be a link or a short name of Windows.
     with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as temp, chdir(temp):
         home = Path(temp)
+        tempfile.tempdir = temp  # The preview of an update has a folder of its own, which it also removes.
         for name in tuple(os.environ):
             if name.upper().startswith(("DOT_BRIDGE", "RDV_", "CLAUDE", "CG_PROFILE", "CODEX_")):
                 del os.environ[name]
