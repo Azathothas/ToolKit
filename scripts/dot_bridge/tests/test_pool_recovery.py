@@ -2327,3 +2327,17 @@ def test_outage_expiry_preserves_prior_submission(h, monkeypatch):
     assert response and client.take(response)
     assert client.work() == "finished after 1"
     assert len(h.asb.added) == len(h.service.taken) == len(client.ran) == 1
+
+
+def test_legacy_receipt_age_does_not_spend_the_first_refusal(tmp_path, monkeypatch):
+    # Earlier releases use first_seen as the original record's mtime, even before checking a worker.
+    now = Mock(return_value=5000.0)
+    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now))
+    path = tmp_path / ("a" * 64 + ".json")
+    replay.Receipt(path).save(state="active", phase="admitted", first_seen=1000.0, turn_id="turn")
+    for elapsed in (0, 600, 900):
+        now.return_value = 5000.0 + elapsed
+        receipt = replay.Receipt(path)
+        error = receipt.held("Another gateway owns the worker.")
+        assert error.code == ("upstream_unavailable" if elapsed < 900 else "conversation_conflict")
+        assert receipt.age() == 4000 + elapsed

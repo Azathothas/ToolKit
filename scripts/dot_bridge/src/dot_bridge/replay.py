@@ -946,7 +946,7 @@ class Receipt:
         if waited is None:
             now = time.time()
             since = self.data.get("first_seen")
-            if since is None or since > now:
+            if since is None or since > now or "created_at" not in self.data:
                 # Older gateways preserve first_seen and exclude it from the replay resolve reference.
                 fields = {"first_seen": now}
                 if "created_at" not in self.data:
