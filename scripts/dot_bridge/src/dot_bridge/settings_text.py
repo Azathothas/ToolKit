@@ -196,7 +196,10 @@ class Toml:
                 continue
             _, first, end, _ = self.fields[(*key, name)]
             tokens = self.tokens[first:end]
-            if isinstance(value, list) and old[name]:
+            if isinstance(value, list) and old[name] == []:
+                pos = tokens[-1].start()
+                edits.append((pos, pos, literal(value)[1:-1]))
+            elif isinstance(value, list):
                 items = [m.span() for m in tokens[1:-1] if m[0] not in (",", "\n")]
                 commas = [m.span() for m in tokens if m[0] == ","]
                 edits.extend(array_edits(old[name], value, items, commas, literal, trailing=True))
