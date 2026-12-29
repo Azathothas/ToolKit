@@ -410,7 +410,8 @@ class Client:
             if self.give_up and tries % self.give_up == 0:
                 self.turn_id(f"turn-{self.turn}-{len(self.failures)}")
                 self.body["input"] = [*self.body["input"], user("please continue")]
-                self.patience *= 1.5  # On a busy machine no answer might ever come in time.
+                # On a busy machine no answer might ever come in time. A socket takes no unlimited number of seconds.
+                self.patience = min(self.patience * 1.5, max(self.patience, 600.0))
             assert self.failures[-1][0] in (0, 200, 429, 500, 502, 503, 504), (
                 f"lost worker {self.number}: {self.failures} {self.message}"
             )
