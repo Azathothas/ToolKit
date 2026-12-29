@@ -54,6 +54,8 @@ jobs:
           # Where a user finds it. A search could find the copy of a release in the store of the tool.
           $bridge = Join-Path $user '.local\bin\dot_bridge.exe'
           if (!(Test-Path -LiteralPath $bridge)) { throw "No launcher at $bridge" }
+          # As the installer's warning asks a user. update refuses without it.
+          $env:PATH = "$(Split-Path $bridge);$env:PATH"
           $found = & $bridge version --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $found.version -ne $version) { throw "version is '$($found.version)', expected $version" }
           "version $($found.version) commit $($found.commit)"
