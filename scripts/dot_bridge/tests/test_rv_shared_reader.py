@@ -63,7 +63,7 @@ def test_no_right_to_read(tmp_path):
     path = tmp_path / "a.json"
     path.write_text("{}")
     if WINDOWS:
-        subprocess.run(["icacls", str(path), "/deny", "*S-1-1-0:(R)"], check=True, capture_output=True)
+        subprocess.run(["icacls", str(path), "/deny", "*S-1-1-0:(RD)"], check=True, capture_output=True)
     else:
         path.chmod(0)
         if os.geteuid() == 0:

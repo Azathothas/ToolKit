@@ -1219,7 +1219,7 @@ else:
         [sys.executable, "-IBc", script, target, phase], stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as first:
         try:
-            assert first.stdout.readline() == b"held\n"
+            assert first.stdout.readline().strip() == b"held"
             with pytest.raises(OSError), copy_files.staging(target):
                 pytest.fail("two simultaneous receivers")
             assert not target.exists()
