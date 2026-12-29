@@ -10,6 +10,7 @@
 - If the new machine ends or loses its disk, `NAME-old` counts as the only copy of the workspace and is not ended unasked.
 - `compute replace` refuses before it leases anything when files in `/workspace` belong to another user, and it names them.
 - A file that changes during a replacement starts its copy again, and the machine that you already pay for stays in use.
+- `compute replace` also refuses a workspace that is too large for the new machine, with the numbers.
 - While a large entry changes during a swap, the new machine needs about three times its size.
 - `compute down CANDIDATE --yes` gives up an open replacement and leaves the old machine as it is.
 - A second replacement in the same profile is refused while one is open, and the answer names both ways on.

@@ -8064,7 +8064,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    **When a replacement stops**
 
    It leases nothing when `/workspace` holds entries that a copy cannot carry over. It names them with their owner.
-   Files that a container wrote as root are the usual case.
+   Files that a container wrote as root are the usual case. A workspace too large for the new disk is refused too.
    Leave the folder of a database as it is, because its container would not start with another owner.
    Save the data with its own tool, such as pg_dump, and move the folder out of `/workspace`.
 
@@ -8077,6 +8077,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    Giving up needs a source that answers and still has its files. Otherwise the new machine can hold the only copy.
    `compute down CANDIDATE --yes --skip-copy` ends it all the same.
    An earlier copy of a changed file waits there in `~/.cache/dot-bridge/replace-ID` until the newer one has arrived.
+   If the source is lost first, it goes back into `/workspace`, as `FILE.before-swap` when the name is taken.
 
    **What stays on NAME-old**
 
