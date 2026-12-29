@@ -132,9 +132,7 @@ def test_what_else_a_machine_holds_is_told_without_a_word_of_python(lease, monke
     assert compute_fleet_end.holdings(lease.m, lease.m.record(HANDLE)) == (None, "that took too long")
 
 
-@pytest.mark.parametrize(
-    "say", [compute_errors.said, compute_errors.told, scrub, lambda exc: compute_errors.stderr_detail(str(exc))]
-)
+@pytest.mark.parametrize("say", ["said", "told", "scrub", "stderr_detail"])
 @pytest.mark.parametrize(
     ("fault", "words"),
     [
@@ -146,7 +144,11 @@ def test_what_else_a_machine_holds_is_told_without_a_word_of_python(lease, monke
     ],
 )
 def test_no_function_that_makes_a_text_shows_a_command_line(say, fault, words):
-    assert words in plain(say(fault).replace("(ValueError", ""))
+    if say == "stderr_detail":
+        text = compute_errors.stderr_detail(str(fault))
+    else:
+        text = scrub(fault) if say == "scrub" else getattr(compute_errors, say)(fault)
+    assert words in plain(text)
 
 
 SAFE = {"said", "told", "scrub", "stderr_detail", "cause_text", "failure", "failure_line", "_refused", "input_failure"}
