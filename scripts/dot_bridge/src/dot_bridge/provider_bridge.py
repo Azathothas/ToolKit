@@ -2949,27 +2949,10 @@ class WorkerBridge:
                 error.reason = "prior_request_open"
             raise error
         turn = {"turn_id": result.turn_id or prior.data.get("turn_id")}
-        stopped = False
-        if not effects and result.status == "in_progress":
-            # This turn is known to be running. A best-effort stop cannot authorize its replacement.
-            from .upstream import request_deadline
-
+        stopped = not effects and result.status == "in_progress"
+        if stopped:
             thread = thread or (binding.handle and binding.handle.session.thread_id)
-            if thread and turn["turn_id"]:
-                try:
-                    with request_deadline(time.monotonic() + 2):
-                        st.pool.asb.interrupt_turn(thread, turn_id=turn["turn_id"])
-                        checked = replay.lookup(st.pool.asb, thread, prior.data | turn)
-                    stopped = checked.turn_id == turn["turn_id"] and checked.status in replay.TERMINAL_STATUSES
-                except PolicyRefusal:
-                    raise
-                except (BridgeError, OSError):
-                    pass
-            if not stopped:
-                error = prior.prior_error("could not be confirmed stopped", waited=waited)
-                if error.reason != "recovery_wait_expired":
-                    error.reason = "prior_request_open"
-                raise error
+            self._confirm_stop(st, prior, thread, turn["turn_id"], waited=waited)
         if (effects or stopped) and binding.handle:
             binding.handle._driver.detach()
         self._drop_turn(st, binding, over=effects or stopped, prior=turn, thread=thread)
@@ -2978,6 +2961,27 @@ class WorkerBridge:
             raise _environment_effects(open_turn=True)
         if not whole_history:
             raise _no_history()
+
+    @staticmethod
+    def _confirm_stop(st, prior, thread, turn_id, *, waited=None):
+        """A known running turn must actually stop before its replacement can be submitted."""
+        from .upstream import request_deadline
+
+        if thread and turn_id:
+            try:
+                with request_deadline(time.monotonic() + 2):
+                    st.pool.asb.interrupt_turn(thread, turn_id=turn_id)
+                    checked = replay.lookup(st.pool.asb, thread, prior.data | {"turn_id": turn_id})
+                if checked.turn_id == turn_id and checked.status in replay.TERMINAL_STATUSES:
+                    return
+            except PolicyRefusal:
+                raise
+            except (BridgeError, OSError):
+                pass
+        error = prior.prior_error("could not be confirmed stopped", waited=waited)
+        if error.reason != "recovery_wait_expired":
+            error.reason = "prior_request_open"
+        raise error
 
     @staticmethod
     def _detach_terminal(live, fence):
@@ -3421,6 +3425,13 @@ class WorkerBridge:
         # Another gateway on this home can hold the worker, so the thread comes from the registry. Only the lock of a
         # pool proves that no newer request runs on it.
         thread = replay.saved_thread(st.pool.home, saved) if saved and receipt.pooled else None
+        if thread and not over:
+            checked = receipt.evidence(st.pool.asb, thread)
+            if checked.status == "in_progress":
+                self._confirm_stop(st, receipt, thread, checked.turn_id)
+                if live:
+                    live._driver.detach()
+                over = True
         self._drop_turn(st, binding, over=over, prior=saved, thread=thread)
         if receipt:
             # The old submission is closed. A crash from here on proves that the new one was not sent.

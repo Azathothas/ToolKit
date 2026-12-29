@@ -2474,3 +2474,36 @@ def test_memory_error_transferring_member_claim_keeps_binding_recoverable(h, mon
     assert all(not ex.binding.lock.locked() and ex.binding.owner is None for ex in opened)
     assert client.work() == "finished after 0"
     assert len(h.asb.added) == 1
+
+
+@pytest.mark.parametrize("outcome", ["no reply", "still running"])
+def test_repeat_preserves_unstopped_turn_on_another_gateway(h, monkeypatch, outcome):
+    client = lost(h, Client(h, stream=False).say(), silent=True)
+    old = h.service.running()[0]["row"]["id"]
+    h.service.unlisted = h.service.silent = False
+    h.service.steps = 0
+    attempts = []
+
+    def interrupt(thread, turn_id=None):
+        attempts.append(turn_id)
+        if outcome == "no reply":
+            raise OSError("interrupt transport unavailable")
+        return {}
+
+    monkeypatch.setattr(h.asb, "interrupt_turn", interrupt)
+    monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 0)
+    monkeypatch.setattr(provider_bridge, "UNCERTAIN_S", 0)
+    other = http_server.create_http_server(h.dispatcher, http_server.HttpGatewayConfig(**h.config))
+    serving = threading.Thread(target=other.serve_forever, daemon=True)
+    serving.start()
+    first = h.base
+    h.base = f"http://127.0.0.1:{other.server_address[1]}"
+    try:
+        answer = client.post()
+        assert len(h.asb.added) == 1 and answer is None
+        assert attempts == [old] and h.service.running()[0]["row"]["id"] == old
+    finally:
+        h.base = first
+        other.shutdown()
+        other.server_close()
+        serving.join()
