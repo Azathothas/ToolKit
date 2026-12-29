@@ -681,6 +681,7 @@ class DotPool:
         principal_id: str,
         submit: Callable[[Attempt], Any],
         compatible: Callable[[Member, ProviderRequest], bool],
+        move_compatible: Callable[[Member, ProviderRequest], bool] | None = None,
         reattach: Callable[[Attempt], Any] | None = None,
         settle: Callable[[Attempt, float], str] | None = None,
         full_history: bool = False,
@@ -1136,7 +1137,7 @@ class DotPool:
                             return (
                                 self._move_ready(m)
                                 and req.model not in self._refused_models(m.profile.codex_home)
-                                and compatible(m, candidate)
+                                and (move_compatible or compatible)(m, candidate)
                                 and (windows.largest(m, candidate) or 0) >= first
                                 and replay_tokens <= first
                                 and windows.fits(req, first)

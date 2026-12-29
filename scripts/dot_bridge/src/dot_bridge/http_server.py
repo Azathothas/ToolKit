@@ -3526,7 +3526,14 @@ def create_http_server(
             record_turn(pctx, bundle, request_id=self._request_id(), **fields)
 
         def _catalog_rows(
-            self, principal: TokenPrincipal, pctx: ProfileContext, bundle: Any, model: str, *, live_only=False
+            self,
+            principal: TokenPrincipal,
+            pctx: ProfileContext,
+            bundle: Any,
+            model: str,
+            *,
+            live_only=False,
+            cached_only=False,
         ) -> list[list[dict[str, Any]]]:
             hdrs = getattr(self, "headers", None)
             candidates: list[str] = []
@@ -3539,6 +3546,8 @@ def create_http_server(
             ):
                 if ver and ver not in candidates:
                     candidates.append(ver)
+            if cached_only:
+                return [state.catalog.fresh_rows(pctx.codex_home, version) for version in candidates]
             try:
                 catalogs = [
                     catalog_rows(
@@ -4446,7 +4455,7 @@ def create_http_server(
 
             read_rows = partial(self._catalog_rows, live_only=True) if req.builtin_family else self._catalog_rows
 
-            def compatible(member, candidate):
+            def compatible(member, candidate, *, cached_only=False):
                 from .model_health import refused_models
 
                 ctx = member.profile
@@ -4457,7 +4466,7 @@ def create_http_server(
                     member.verify_account(_account_id(bundle, member))
                     if not codex and candidate.model in refused_models(ctx.codex_home):
                         return False
-                    rows = read_rows(principal, ctx, bundle, candidate.model)
+                    rows = read_rows(principal, ctx, bundle, candidate.model, cached_only=cached_only)
                     aliases = profile_aliases(ctx.codex_home)
                     model, effort, size, _ = resolve_model(
                         aliases, candidate.model, candidate.effort, candidate.context_window
@@ -4755,6 +4764,7 @@ def create_http_server(
                 with router.dispatch(
                     req,
                     admit_member=admit_member,
+                    move_compatible=partial(compatible, cached_only=True),
                     waited=bool(self._limit and self._limit.all_accounts),
                     client_home=self._client_home,
                     leave=leave,

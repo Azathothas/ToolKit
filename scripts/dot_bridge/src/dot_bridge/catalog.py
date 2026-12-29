@@ -293,6 +293,14 @@ class ModelCatalog:
             hits = [hit for key, hit in self._rows.items() if key[:2] == scope and hit[2] == "live"]
         return [list(rows) for _at, rows, _src in sorted(hits, key=lambda h: h[0], reverse=True)]
 
+    def fresh_rows(self, home: Path, client_version: str) -> list[dict[str, Any]]:
+        """Use observed model availability for an optional move without scheduling a refresh."""
+        with self._lock:
+            hit = self._rows.get((str(home), client_version))
+            if hit and hit[2] == "live" and self.clock() - hit[0] < self.ttl_s:
+                return list(hit[1])
+        return []
+
     def rows(
         self,
         backend: Any,

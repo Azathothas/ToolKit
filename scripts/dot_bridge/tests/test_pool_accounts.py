@@ -432,3 +432,48 @@ def test_status_and_doctor_name_a_signed_out_member(tmp_path, monkeypatch, capsy
         assert any(a.startswith(f"Pool member {name} is signed out.") and "Run `" in a for a in advice)
     if all_out:
         assert all("other members serve" not in a for a in advice)
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_voluntary_move_needs_no_catalog_fetch(h, clock, monkeypatch, tmp_path, warm):  # noqa: F811
+    from dot_bridge.placement import Window
+
+    clock.return_value = time.time()
+    _, served = pooled(h, monkeypatch, tmp_path)
+    state = h.server.state
+    monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.05)
+    monkeypatch.setattr(
+        state.dot_pool._observations,
+        "read",
+        lambda m, *_: ([Window(time.time() + 3600, 0.95 if m.profile.name == "a" else 0, 10000)], [1000]),
+    )
+    shares = Shares(h.home)
+    for member in state.dot_pool.config.members:
+        shares.set("account", member.profile.name, 0, time.time() + 60)
+    user = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "begin"}]}
+    body = {"model": CAP["body"]["model"], "stream": True, "input": [user]}
+    headers = {"thread-id": "local-conversation"}
+    with clients(h) as executor:
+        first = executor.submit(h.post, PATH, body, headers)
+        held(h, first)
+        shares.remove("account", "a")
+        answer = completed(first.result(15))
+    shares.remove("account", "b")
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda home: dict(state="served", count=0))
+    catalog = state.catalog
+    if warm:
+        for path, version in list(catalog._rows):
+            if path == str(tmp_path / "a"):
+                catalog.rows(h.bundle.backend, tmp_path / "b", version)
+    fetches = []
+    fetch = catalog._fetch
+
+    def counted(backend, home, *args):
+        fetches.append(home)
+        return fetch(backend, home, *args)
+
+    monkeypatch.setattr(catalog, "_fetch", counted)
+    follow = body | {"input": [user, *answer["output"], user]}
+    assert completed(h.post(PATH, follow, headers))["output_text"] == "DONE"
+    assert tmp_path / "b" not in fetches
+    assert [name for name, kind, _ in served if kind == "turn"] == ["a", "b" if warm else "a"]
