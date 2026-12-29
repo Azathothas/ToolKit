@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: 0BSD
+from types import SimpleNamespace
+
+import pytest
+
+from dot_bridge import compute_replace_tailnet as cut
+from dot_bridge.errors import BridgeError
+from dot_bridge.tailnet_worker import sha
+from test_tailnet_worker import FakeApi, FakePc, TAG
+
+
+def enrolled(name, device):
+    return dict(
+        uml_identity=dict(name=name),
+        guest_node=dict(host_sha=sha(name), tag=TAG, node_sha=sha(device), device_ref=device, persistent=True),
+    )
+
+
+def test_preflight_requires_enrollment_authority(monkeypatch):
+    member = enrolled("work", "n-source")
+    service = SimpleNamespace(
+        config=SimpleNamespace(tag=TAG),
+        require_api=lambda: (_ for _ in ()).throw(BridgeError("unavailable", code="upstream_unavailable")),
+    )
+    monkeypatch.setattr(cut.guest, "workers", lambda *a: service)
+    with pytest.raises(BridgeError, match="credential"):
+        cut.preflight(None, member, "a" * 24)
+    assert cut.preflight(None, {}, "a" * 24) is None
+
+
+def test_foreign_dns_suffix_or_ambiguous_device_never_confirms():
+    api, pc = FakeApi(), FakePc()
+    node = dict(device="n1", tag=TAG, suffix="example.ts.net")
+    api.devices["n1"] = dict(nodeId="n1", hostname="work", name="work.example.ts.net", tags=[TAG])
+    pc.peers["p"] = dict(ID="wrong", HostName="work", DNSName="work.example.ts.net.", Tags=[TAG], Online=True)
+    with pytest.raises(BridgeError):
+        cut.confirm(SimpleNamespace(pc=pc, require_api=lambda: api), node, "work")
+    pc.peers["p"]["ID"] = "n1"
+    cut.confirm(SimpleNamespace(pc=pc, require_api=lambda: api), node, "work")
+    api.devices["n1"]["name"] = "work.other.ts.net"
+    with pytest.raises(BridgeError):
+        cut.confirm(SimpleNamespace(pc=pc, require_api=lambda: api), node, "work")

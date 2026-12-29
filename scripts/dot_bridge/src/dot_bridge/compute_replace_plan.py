@@ -22,6 +22,8 @@ STAGES = (
     "inspect",
     "handover",
     "publish",
+    "park",
+    "claim",
     "doors",
     "withdraw",
     "retire",

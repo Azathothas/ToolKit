@@ -135,7 +135,7 @@ def enroll(manager, worker, row, route):
             raise
         return "unconfigured"
     cfg = service.config
-    host = member["uml_identity"]["name"]
+    host = (member.get("guest_node") or {}).get("hostname") or member["uml_identity"]["name"]
     confirmed = bool((member.get("guest_node") or {}).get("node_sha"))
 
     def step_failed(what):
@@ -386,7 +386,7 @@ def ssh_target(manager, member):
 
     record = member.get("guest_node") or {}
     service = workers(manager, member)
-    name = member["uml_identity"]["name"]
+    name = record.get("hostname") or member["uml_identity"]["name"]
     device = record.get("device_ref")
     require(
         isinstance(device, str)

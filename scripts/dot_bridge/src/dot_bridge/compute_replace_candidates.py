@@ -178,7 +178,13 @@ def admit(manager, item, save):
             save()
 
         args.on_compute_claim = bind
-        report, code = compute_admission.launch(manager, args)
+        launcher = manager
+        if member.get("tailscale_credential_file") and not getattr(manager, "tailscale_credential_file", None):
+            from copy import copy
+
+            launcher = copy(manager)
+            launcher.tailscale_credential_file = member["tailscale_credential_file"]
+        report, code = compute_admission.launch(launcher, args)
         handle = owned(manager.records(), name, item["id"])
         if handle:
             slot["handle"] = handle

@@ -35,11 +35,6 @@ def eligible(member):
             "replacement_access_in_use",
             "The service binds its direct tailnet node to one container start and provides no name transfer. Keep this lease.",
         )
-    if member.get("guest_node"):
-        refuse(
-            "replacement_access_in_use",
-            "This lease has a group door, share or tailnet binding. Its access cannot be transferred atomically. Inspect its compute status.",
-        )
 
 
 def group_intent(note):
@@ -106,6 +101,13 @@ def transfer(rows, item):
             "conflict",
             "The source or candidate changed ownership or setup. Inspect both leases with dot_bridge compute list.",
         )
+    from .compute_replace_tailnet import binding
+
+    for m, key in ((source, "tailnet"), (dest, "candidate_node")):
+        if item.get(key) or m is source and m.get("guest_node"):
+            saved = item.get(key) or {}
+            if any(saved.get(k) != v for k, v in binding(m).items()):
+                refuse("conflict", "The enrollment changed before alias handover. Inspect the recorded devices.")
     deadline = compute_lifecycle.renewal_target(rows[old])
     duration = max(1, math.floor(deadline - compute_lifecycle.allocation_time(rows[new])))
     dest["replacement_lifetime"] = {"until": deadline, "ttl_seconds": duration}
@@ -287,6 +289,7 @@ def saved_source(item):
         trial_additions=item.get("trial_additions", []),
         candidates={winner: {k: item["candidates"][winner][k] for k in ("handle", "disk")}},
     )
+    source.update({k: item[k] for k in ("tailnet", "candidate_node") if item.get(k)})
     return {"replacement": source}
 
 
@@ -296,6 +299,11 @@ def before_discard(manager, worker, row, item):
     dest = manager.record(work.candidate(item)) or {}
     if dest.get("state") != "running" or dest.get("compute", {}).get("replacement_receipt") != item["id"]:
         refuse("replacement_disk_changed", "The candidate is no longer the recorded replacement.")
+    from . import compute_replace_tailnet
+
+    compute_replace_tailnet.verify(manager, item)
+    if (row["compute"].get("guest_node") or {}).get("device_ref") != (item.get("tailnet") or {}).get("device"):
+        refuse("conflict", "The source enrollment changed. Inspect the device before retirement.")
     eligible(row["compute"])
     door = row["compute"].get("replacement_door")
     if row["compute"].get("group") or door is not None and not door.get("withdrawn"):

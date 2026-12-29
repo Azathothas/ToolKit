@@ -1,0 +1,182 @@
+# SPDX-License-Identifier: 0BSD
+"""Move a guest MagicDNS name between two independently enrolled, pinned devices."""
+
+import re
+
+from . import compute_guest, compute_guest_tailnet as guest, tailnet_worker as tw
+from .compute_fleet_look import change
+from .compute_replace_work import candidate
+from .errors import BridgeError
+
+
+def pending(detail):
+    raise BridgeError(detail + " Resume the replacement.", code="replacement_unverified")
+
+
+def binding(member):
+    rec = member.get("guest_node") or {}
+    device = rec.get("device_ref")
+    name = rec.get("hostname") or (member.get("uml_identity") or {}).get("name")
+    if not (
+        device
+        and name
+        and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name)
+        and tw.sha(device) == rec.get("node_sha")
+        and tw.sha(name) == rec.get("host_sha")
+        and rec.get("tag")
+        and not rec.get("verified_gone")
+    ):
+        pending("The guest has no confirmed enrollment receipt.")
+    return dict(device=device, name=name, tag=rec["tag"])
+
+
+def observed(service, node):
+    devices = service.require_api().tagged_devices(node["tag"])
+    ours = [d for d in devices if tw._device_id(d) == node["device"]]
+    if len(ours) != 1 or ours[0].get("tags") != [node["tag"]]:
+        pending("The tailnet cannot confirm the recorded device ID and access tag.")
+    return ours[0], devices
+
+
+def confirm(service, node, name):
+    device, devices = observed(service, node)
+    fqdn = name + "." + node["suffix"]
+    owners = [tw._device_id(d) for d in devices if str(d.get("name")).rstrip(".") == fqdn]
+    peers = service.pc.status()
+    visible = [
+        p
+        for p in [peers.get("Self") or {}, *(peers.get("Peer") or {}).values()]
+        if str(p.get("DNSName")).rstrip(".") == fqdn
+    ]
+    if (
+        owners != [node["device"]]
+        or device.get("hostname") != name
+        or len(visible) != 1
+        or visible[0].get("ID") != node["device"]
+        or visible[0].get("Tags") != [node["tag"]]
+        or not visible[0].get("Online")
+    ):
+        pending("The tailnet inventory and this PC have not confirmed the name on the expected device.")
+
+
+def describe(service, member):
+    node = binding(member)
+    if node["tag"] != service.config.tag:
+        pending("Restore the enrollment credential and tag used by the source.")
+    device, _ = observed(service, node)
+    label, _, suffix = str(device.get("name")).rstrip(".").partition(".")
+    if not suffix or label != node["name"]:
+        pending("The published DNS name differs from the guest hostname. Check the device name in the tailnet.")
+    node["suffix"] = suffix
+    confirm(service, node, label)
+    return node
+
+
+def preflight(manager, member, ident):
+    if "guest_node" not in member:
+        return None
+    try:
+        service = guest.workers(manager, member)
+        node = describe(service, member)
+        api = service.require_api()
+        # A read-only inventory token can list devices but cannot enroll the batch.
+        kid, secret = api.mint_key(
+            node["tag"],
+            expiry_s=60,
+            description="compute replacement preflight",
+            persistent=bool(member["guest_node"].get("persistent")),
+        )
+        del secret
+        if not kid or api.revoke_key(kid) not in (200, 204, 404):
+            pending("The tailnet could not confirm revocation of the preflight key.")
+    except (BridgeError, OSError, ValueError) as exc:
+        raise BridgeError(
+            "Guest enrollment preflight failed. Check the enrollment credential and source device. " + str(exc),
+            code="replacement_access_in_use",
+        ) from exc
+    return dict(node, parked="swap-old-" + ident)
+
+
+def prepare(manager, item):
+    source = manager.record(item["handle"])["compute"]
+    old = item.get("tailnet")
+    if not old and not source.get("guest_node"):
+        return
+    if not old or binding(source)["device"] != old["device"]:
+        pending("The source enrollment changed during replacement.")
+    dest = manager.record(candidate(item))["compute"]
+    new = describe(guest.workers(manager, dest), dest)
+    if (
+        new["tag"] != old["tag"]
+        or new["suffix"] != old["suffix"]
+        or new["device"] == old["device"]
+        or new["name"] in (old["name"], old["parked"])
+    ):
+        pending("The candidate needs an independent enrollment in the same tailnet with the source access tag.")
+    confirm(guest.workers(manager, source), old, old["name"])
+    item["candidate_node"] = new
+
+
+# Check the stable identity inside the guest before touching its local daemon.
+RENAME = """
+import json, os, subprocess, sys
+from pathlib import Path
+cli = str(Path.home() / ".dtn/bin/tailscale")
+device, tag, before, after = sys.argv[1:]
+state = json.loads(subprocess.check_output([cli, "status", "--json", "--peers=false"]))
+me = state["Self"]
+if state["BackendState"] != "Running" or me["ID"] != device or me.get("Tags") != [tag]:
+    sys.exit(2)
+if me.get("HostName") == after:
+    sys.exit(0)
+if me.get("HostName") != before:
+    sys.exit(3)
+os.execv(cli, [cli, "set", "--hostname=" + after])
+"""
+
+
+def move(manager, item, *, park):
+    if not (old := item.get("tailnet")):
+        return
+    new = item["candidate_node"]
+    handle = item["handle"] if park else candidate(item)
+    row = manager.record(handle) or {}
+    member = row.get("compute", {})
+    from .compute_replace_end import identity
+
+    identity(row, handle, item["disk"] if park else item["candidates"][item["winner"]]["disk"], source=False)
+    if member.get("replacement_retire" if park else "replacement_receipt") != item["id"]:
+        pending("The alias transfer receipt changed.")
+    node, target = (old, old["parked"]) if park else (new, old["name"])
+    if binding(member)["device"] != node["device"]:
+        pending("The selected guest device changed.")
+    service = guest.workers(manager, member)
+    if not park:
+        confirm(service, old, old["parked"])
+    current, devices = observed(service, node)
+    fqdn = target + "." + node["suffix"]
+    if any(tw._device_id(d) != node["device"] and str(d.get("name")).rstrip(".") == fqdn for d in devices):
+        pending("Another device holds the requested tailnet name. Inspect the device list.")
+    if current.get("hostname") == node["name"]:
+        reply = compute_guest.direct(
+            manager, row, ["python3", "-IB", "-c", RENAME, node["device"], node["tag"], node["name"], target]
+        )
+        if reply.get("exit_code") != 0:
+            pending("The verified guest could not set its tailnet hostname.")
+    confirm(service, node, target)
+
+    def remember(member):
+        if binding(member)["device"] != node["device"]:
+            pending("The enrollment changed before its name receipt was written.")
+        member["guest_node"].update(hostname=target, host_sha=tw.sha(target))
+
+    change(manager, handle, remember)
+
+
+def verify(manager, item):
+    if old := item.get("tailnet"):
+        member = (manager.record(candidate(item)) or {}).get("compute", {})
+        new = item["candidate_node"]
+        if binding(member)["device"] != new["device"] or binding(member)["name"] != old["name"]:
+            pending("The candidate lost its tailnet name receipt.")
+        confirm(guest.workers(manager, member), new, old["name"])

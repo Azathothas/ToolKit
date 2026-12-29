@@ -11,6 +11,7 @@ from .compute_admission import prefix, was_admitted
 from .compute_calls import scrub
 from .compute_draft import local, other_build
 from .compute_lifecycle import renewal_target
+from . import compute_replace_tailnet as tailnet
 from .compute_replace_plan import Plan
 from .errors import BridgeError, ValidationError
 from .result_files import check_relative
@@ -90,6 +91,8 @@ def reserve(manager, item):
         item["group"] = end.group_intent(member.get("group"))
     if (room := compute_configurations.places(manager)) is not None and room["free"] < 4:
         item["outcome"] = "no_free_configuration"
+    elif member.get("guest_node"):
+        item["tailnet"] = tailnet.preflight(manager, member, item["id"])
 
 
 def proceed(manager, plan, data, item):
@@ -123,10 +126,14 @@ def proceed(manager, plan, data, item):
                 work.copy(manager, item, save, remaining=True)
             with end.exclusion(manager, item):
                 end.inspect(manager, item)
+                if stage == "inspect":
+                    tailnet.prepare(manager, item)
                 if stage == "handover":
                     end.handover(manager, item)
         elif stage == "publish":
             compute_session.write_ssh_names(manager.home, manager.records)
+        elif stage in ("park", "claim"):
+            tailnet.move(manager, item, park=stage == "park")
         elif stage == "doors":
             end.confirm_group(manager, item, publish=True)
         elif stage == "withdraw":
