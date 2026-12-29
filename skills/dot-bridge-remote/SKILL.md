@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=2c6d0bdc8dde6804bddf4377a9929340269ef67416babd9353e2788d6a9f3cf5 -->
+<!-- bridge-sha256: PinnedSha256=c0449309401628185d685efda69ea9570a2b6fc28d804fd9e9e04e02ee621400 -->
 
 # dot-bridge-remote
 
@@ -128,6 +128,7 @@ On a configured gateway, run `claude -p "Say OK"` with its normal family name.
 Messages and token counting use catalog-backed family aliases by default, after profile aliases.
 Inspect `alias_patterns` with `dot_bridge models --json`, `GET /v1/models` or `bridge_capabilities`.
 Set `{"builtin": false}` in the profile's `model-aliases.json` to disable the built-in rules.
+
 Use `dot_bridge use claude --claude-aliases recommended` to pin the preset in client settings.
 With `serve --claude-aliases recommended`, Messages, Responses and Chat Completions use the selected preset.
 For worker token counts, `x-dot-bridge-effective-model` names the model that passed validation. The answer names the model reported by the worker when available.

@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=7f693855294b63d9264ece6f53c46b94a32c60049cccf07575a49b13f6204deb -->
+<!-- bridge-sha256: PinnedSha256=5834137268f881b9938a1d5ee89fafd7222a2a0e071ca45309007ec94adfd378 -->
 
 # dot-bridge-compute
 
@@ -418,8 +418,8 @@ For `environment_unverified`, check `env status` and the original worker binding
 Run `dot_bridge env info --worker HANDLE --docker` for the driver, Docker usage and free workspace bytes.
 Commands can reuse an inventory check for 20 seconds. Forks still check the live thread on each attachment.
 
-Run `dot_bridge usage --managed --since 7d` for standalone fork and draft lease hours recorded by this profile.
-Days use UTC, open leases accrue until their release is observed, and older running leases use their recorded creation time.
+Run `dot_bridge usage --managed --since 7d` for standalone fork and draft lease hours of this profile.
+Days use UTC. Open leases accrue until their release is observed. Older running leases use their recorded creation time.
 The service allowance, remaining hours and reset are unknown. A capacity refusal records the retry delay at that time.
 
 A legacy lease can lack the original thread. Never substitute a fork.
@@ -455,7 +455,7 @@ ASSUMED for planning. A 119 MB image used 419 MB. The sample lacks a verified da
 Check image and build cache usage with `docker system df`. Check guest space with `df -h /workspace`.
 The provider controls the default daemon.
 
-With rootless Docker tools and user namespaces, `dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon.
+With rootless Docker and user namespaces, `dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon.
 Add `--driver fuse-overlayfs` if the guest supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
 `--data-dir DIR` names an existing, exclusively mounted volume that outlives the container.
 Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
