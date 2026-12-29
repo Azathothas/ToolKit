@@ -258,6 +258,7 @@ class Evidence:
         self.since = None
         self.bad_looks = 0
         self.burst = False
+        self.dense_burst = False
         self.recent_failures = []
 
     def observe(self, look, peers):
@@ -315,6 +316,7 @@ class Evidence:
             self.sampled_targets.clear()
             self.bad_looks = 0
             self.burst = False
+            self.dense_burst = False
             self.recent_failures.clear()
         self.score = max(0.0, min(2 * THRESHOLD, self.score + bad * BAD_WEIGHT + (asked - bad) * GOOD_WEIGHT))
         self.last = look.times[-1]
@@ -328,8 +330,8 @@ class Evidence:
         # A collection boundary can fall in the middle of a burst. The last seven
         # failures suffice for both density checks, independently of batch size.
         times = self.recent_failures + sorted(times_of_fault)
-        self.burst |= any(end - start <= 45 for start, end in zip(times, times[5:]))
-        self.burst |= any(end - start <= 180 for start, end in zip(times, times[7:]))
+        self.dense_burst |= any(end - start <= 45 for start, end in zip(times, times[5:]))
+        self.burst |= self.dense_burst or any(end - start <= 180 for start, end in zip(times, times[7:]))
         self.recent_failures = times[-7:]
 
     def fault(self, peers, now):
@@ -359,10 +361,16 @@ class Evidence:
                 counts = [peer.control_counts((target,), start, end) for peer in peers]
                 if any(n and k < 0.4 * n for n, k in counts):
                     reference.add(target)
+            # Six failures in 45 seconds affect roughly half the default probes in
+            # that interval. One isolated peer error cannot explain such a burst.
+            comparison_rate = 0.25 if self.dense_burst else 0.03
             for peer in peers:
                 n, k = peer.control_counts(reference, start, end)
                 if n:
-                    weights.append(k * math.log(HEALTHY / 0.03) + (n - k) * math.log((1 - HEALTHY) / 0.97))
+                    weights.append(
+                        k * math.log(HEALTHY / comparison_rate)
+                        + (n - k) * math.log((1 - HEALTHY) / (1 - comparison_rate))
+                    )
             positive = [w for w in weights if w > 0]
             if len(positive) * 2 <= len(weights) or (not self.burst and sum(positive) < 9.0):
                 return None

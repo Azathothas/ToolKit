@@ -133,3 +133,7 @@ def test_scattered_exceptions_in_one_batch_need_the_sparse_peer_check():
     # The comparison group itself has intermittent failures.
     rng = random.Random(1473854)
     assert first_alert(rng, 3, "shared_intermittent", whole_fleet=True) is None
+
+
+def test_isolated_peer_error_does_not_hide_a_dense_burst():
+    assert first_alert(random.Random(12747357), 3, "burst") is not None
