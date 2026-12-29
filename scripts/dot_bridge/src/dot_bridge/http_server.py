@@ -4303,10 +4303,14 @@ def create_http_server(
             windows = {}
             largest = {}
 
+            from .auth import revoked_sign_in
+
             def compatible(member, candidate):
                 from .model_health import refused_models
 
                 ctx = member.profile
+                if revoked_sign_in(ctx.codex_home):
+                    return False
                 bundle = dispatcher._get_clients(ctx)
                 try:
                     member.verify_account(_account_id(bundle, member))
@@ -4581,6 +4585,8 @@ def create_http_server(
                     return state.bridge.starts_anew(ctx, bundle, attempt.request, attempt.principal_id)
 
                 def signed_out(member):
+                    if revoked_sign_in(member.profile.codex_home):
+                        return True
                     try:
                         _account_id(dispatcher._get_clients(member.profile), member)
                     except AuthError:

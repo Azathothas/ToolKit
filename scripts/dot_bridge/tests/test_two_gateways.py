@@ -662,3 +662,22 @@ def test_a_start_with_a_signed_out_member(two):
     result = "result of task-1-1 step 0"
     assert sum(result in text for _, text in gateways.service.taken) == 1
     assert not any(result in row["text"] for row in gateways.remote.asb.added)
+
+
+def test_all_revoked_on_running_gateway_and_restart(two):
+    from dot_bridge.auth import AuthManager, load_auth_file
+
+    gateways = two(deadline=900)
+    for n in "ab":
+        path = gateways.root / n
+        AuthManager(path).refused("token_revoked", load_auth_file(path).access_token)
+    health = httpx.get(gateways.base + "/healthz", timeout=15).json()
+    assert health["signed_out_members"] == [1, 2]
+    gateways.stop()
+    with pytest.raises(AssertionError, match="usable sign-in"):
+        gateways.start()
+    write_auth_json(gateways.root / "b", account_id="acct-b", user_id="user-b")
+    gateways.start()
+    assert httpx.get(gateways.base + "/healthz", timeout=15).json()["signed_out_members"] == [1]
+    assert client(gateways, 1).say().work(45) == "finished after 1"
+    assert not gateways.turns("a") and gateways.turns("b")
