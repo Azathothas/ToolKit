@@ -1181,3 +1181,157 @@ def test_u02_missing_ledger_metadata_retains_rollout_attribution(tmp_path):
     assert record.model == "model-b" and record.ctx_tier >= 272000
     assert record.session_key and record.turn_key
     assert record.source == "codex" and record.route == "dot_worker"
+
+
+def test_gateway_client_hours_use_retained_finished_requests(usage_home):
+    log = usage_home / ".dot_bridge" / "gateway-access.jsonl"
+    log.parent.mkdir(exist_ok=True)
+    first = dict(
+        ts="2026-12-11T09:00:01Z",
+        method="POST",
+        path="/v1/responses",
+        status=200,
+        client="alpha",
+        input_tokens=7,
+        output_tokens=2,
+    )
+    log.with_suffix(".jsonl.previous").write_text(json.dumps(first) + "\n")
+    rows = [
+        dict(first, ts="2026-12-11T08:59:59Z"),
+        dict(first, ts="2026-12-11T11:00:00Z"),
+        dict(first, client="beta", ts="2026-12-11T10:59:59Z"),
+        {k: v for k, v in first.items() if k != "client"},
+        dict(ts=first["ts"], client="alpha", event="limit_wait"),
+        dict(ts=first["ts"], client="alpha", status=200, method="POST", path=first["path"], total_tokens=13),
+        dict(ts=first["ts"], method="POST", path=first["path"], status=429, client="alpha"),
+    ]
+    log.write_text("partial row\n" + "\n".join(map(json.dumps, rows)))
+    args = ["--by", "client", "--offline", "--since", "2026-12-11T09:00Z", "--until", "2026-12-11T11:00Z"]
+    _, doc = _run(usage_home, [*args, "--json"])
+    assert json.loads(doc)["gateway_client_hours"] == [
+        dict(
+            hour="2026-12-11T09:00:00Z",
+            client="alpha",
+            requests=3,
+            refused=1,
+            measured_requests=2,
+            input_tokens=7,
+            output_tokens=2,
+            total_tokens=22,
+        ),
+        dict(
+            hour="2026-12-11T10:00:00Z",
+            client="beta",
+            requests=1,
+            refused=0,
+            measured_requests=1,
+            input_tokens=7,
+            output_tokens=2,
+            total_tokens=9,
+        ),
+    ]
+    _, table = _run(usage_home, args)
+    assert "Gateway requests" in table and "alpha" in table and "beta" in table
+
+
+def test_finished_gateway_request_records_authenticated_client_and_measured_usage(tmp_path):
+    from provider_harness import Harness, TOKEN
+    from test_worker_plane import notif, done
+    from dot_bridge.gateway_share import Shares
+    from dot_bridge.http_server import load_token_file
+
+    file = tmp_path / "first.token"
+    file.write_text(TOKEN)
+    h = Harness(tmp_path, principals=load_token_file(file))
+    h.asb.script = lambda t, u, _: [
+        notif(
+            "threadTokenUsageUpdated", threadId=t, turnId=u, tokenUsage={"last": {"inputTokens": 19, "outputTokens": 5}}
+        ),
+        done(t, u),
+    ]
+    try:
+        body = dict(model="gpt-6.3-astra", input="work")
+        assert h.post("/v1/responses", body, {"thread-id": "first", "User-Agent": "spoofed"}).status_code == 200
+        Shares(h.home).set("client", "first", 0, None)
+        assert h.post("/v1/responses", body, {"thread-id": "second"}).status_code == 429
+        success, refused = h.log(2)
+        assert (success["client"], refused["client"]) == ("first", "first")
+        assert (success["input_tokens"], success["output_tokens"], success["total_tokens"]) == (19, 5, 24)
+        assert "input_tokens" not in refused
+        assert TOKEN not in h.log_path.read_text()
+    finally:
+        h.stop()
+
+
+def test_client_filename_equal_to_a_bearer_is_never_logged(tmp_path):
+    from provider_harness import Harness, TOKEN
+    from dot_bridge.http_server import load_token_file
+
+    file = tmp_path / (TOKEN + ".token")
+    file.write_text(TOKEN)
+    h = Harness(tmp_path, principals=load_token_file(file))
+    try:
+        refusal = h.post("/v1/responses", {"input": []})
+        assert refusal.status_code >= 400
+        assert "client" not in h.log(1)[0]
+        assert TOKEN not in h.log_path.read_text()
+    finally:
+        h.stop()
+
+
+def test_mcp_client_hours_follow_authentication_on_a_kept_connection(tmp_path):
+    from threading import Thread
+    from unittest.mock import Mock
+    import httpx
+    from dot_bridge import http_server
+    from dot_bridge.mcp_stdio import McpDispatcher
+
+    tokens = []
+    for name in ("first", "second"):
+        token = tmp_path / f"{name}.token"
+        token.write_text("synthetic-" + name)
+        tokens.extend(http_server.load_token_file(token))
+    bundle = Mock()
+    bundle.ledger.summarize.side_effect = lambda **kw: {}
+    dispatcher = McpDispatcher(resolve_profile(codex_home=tmp_path), client_factory=lambda _: bundle, tool_set="full")
+    path = tmp_path / ".dot_bridge" / "gateway-access.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        "".join(
+            json.dumps(dict(ts="2026-12-10T12:00:00Z", client=name, method="POST", path="/v1/responses", status=200))
+            + "\n"
+            for name in ("first", "second")
+        )
+    )
+    cfg = http_server.HttpGatewayConfig(port=0, principals=tuple(tokens))
+    message = dict(
+        id=1,
+        jsonrpc="2.0",
+        method="tools/call",
+        params=dict(name="dot_analytics", arguments=dict(group_by="client", since="2026-12-09")),
+    )
+    try:
+        tools = dispatcher.handle_message({"id": 2, "method": "tools/list"})["result"]["tools"]
+        spec = next(entry for entry in tools if entry["name"] == "dot_analytics")
+        assert "client" in spec["inputSchema"]["properties"]["group_by"]["enum"]
+
+        def names(response):
+            return {r["client"] for r in response["result"]["structuredContent"]["gateway_client_hours"]}
+
+        assert names(dispatcher.handle_message(message)) == {"first", "second"}
+        with http_server.create_http_server(dispatcher, cfg) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False) as client:
+                    for label in ("first", "second", "first"):
+                        response = client.post(
+                            "/mcp", json=message, headers={"Authorization": "Bearer synthetic-" + label}
+                        )
+                        assert response.status_code == 200
+                        assert names(response.json()) == {label}
+            finally:
+                server.shutdown()
+                thread.join()
+    finally:
+        dispatcher.close()

@@ -1743,6 +1743,14 @@ For per-client limits, use separate single-entry files with distinct stems and d
 A managed gateway's clients all present the same managed token. To distinguish friends on a pool,
 use the named standalone pool and token files in the bridge manual's 'Pool consent and cost' section.
 
+A streaming machine request waits in order when its client share is full.
+Send `X-Dot-Bridge-Limit-Wait: 0` to receive the refusal immediately.
+Run `dot_bridge usage --by client --since 24h` for requests, refusals and measured tokens per client and UTC hour.
+The report reads retained gateway access logs in the selected profile.
+Refusals count HTTP 4xx responses except disconnects, and metered requests have at least one measured token count.
+In MCP, call `dot_analytics` with `group_by="client"` and `since="24h"`.
+An authenticated HTTP caller sees hourly counts for its own token-file name.
+
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
 

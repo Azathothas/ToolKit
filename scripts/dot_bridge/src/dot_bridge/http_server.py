@@ -166,7 +166,7 @@ from .sessions import clamp_timeout, parse_context_window_arg, parse_optional_in
 from .slot_holders import scoped_quota
 from .upstream import ask_once, circuits, current_deadline, request_deadline
 from .usage_sources import DOT_LEDGER_PLANES as DOT_LEDGER_PLANES
-from .usage_sources import month_bounds
+from .usage_sources import gateway_token_counts, month_bounds
 from .worker_plane import WorkerUnavailable, record_queue_wait, short_hash, worker_timings
 
 log = logging.getLogger(__name__)
@@ -1143,6 +1143,10 @@ class _ServerState:
             "effective_model",
             "model_evidence",
             "usage_pending",
+            "client",
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
             "effort",
             "confirmed_effort",
             "effort_evidence",
@@ -1698,16 +1702,27 @@ def create_http_server(
         _route = _Route.OTHER
         _messages: anthropic.MessagesRequest | None = None
 
-        def handle(self) -> None:
+        def _log_access(self, entry):
+            if gateway_share.request_client.get() is None:
+                state.emit_access_log(entry)
+            else:
+                # A streamed response can send its headers long before its outcome and usage are known.
+                self._finished_access = entry
+
+        def handle_one_request(self):
+            self._finished_access = None
+            self._response_status = None
+            previous = gateway_share.request_client.set(None)
             try:
-                super().handle()
+                super().handle_one_request()
             except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
                 self.close_connection = True
                 if self.server.closing.is_set() or not (self._sending_json or getattr(self, "_stream_started", False)):
                     return
                 path = getattr(self, "_path", None)
-                state.emit_access_log(
+                self._log_access(
                     {
+                        **(self._finished_access or {}),
                         "req_id": self._request_id(),
                         "method": self.command if self.command in ("GET", "POST", "DELETE") else "other",
                         "path": self._access_path or (path if (self.command, path) in DISPATCH else "unknown"),
@@ -1717,9 +1732,27 @@ def create_http_server(
                     }
                 )
             except ConnectionError:
+                self.close_connection = True
                 # The shutdown fence wakes keep-alive reads and writes on purpose.
                 if not self.server.closing.is_set():
                     raise
+            finally:
+                name = gateway_share.request_client.get()
+                gateway_share.request_client.reset(previous)
+                if name is not None:
+                    entry = self._finished_access
+                    if entry is None and self._response_status is not None:
+                        path = (
+                            self._access_path
+                            or self._route.value
+                            or (self._path if (self.command, self._path) in DISPATCH else "unknown")
+                        )
+                        entry = dict(
+                            req_id=self._request_id(), method=self.command, path=path, status=self._response_status
+                        )
+                    if entry is not None:
+                        entry.update(client=name, wall_ms=int((time.monotonic() - self._started) * 1000))
+                        state.emit_access_log(entry)
 
         def setup(self) -> None:
             self.request.settimeout(state.config.socket_timeout)
@@ -1733,6 +1766,7 @@ def create_http_server(
 
         def send_response(self, code, message=None):
             self._answered = True
+            self._response_status = code
             super().send_response(code, message)
 
         def end_headers(self):
@@ -1747,7 +1781,7 @@ def create_http_server(
             # BaseHTTPRequestHandler calls this from send_response. Record only fixed route
             # labels, never the raw request target, MCP client, session, arguments or result.
             if self._access_path and not self._sending_json and self.command in ("GET", "POST"):
-                state.emit_access_log(
+                self._log_access(
                     {
                         "req_id": self._request_id(),
                         "method": self.command,
@@ -2319,6 +2353,9 @@ def create_http_server(
                     extra_headers={"WWW-Authenticate": "Bearer"},
                 )
                 return None
+            # A filename equal to any configured bearer must never put that credential in the log.
+            if gateway_share.valid_name(matched.client_name) and hash_token(matched.client_name) not in principals:
+                gateway_share.request_client.set(matched.client_name)
             self._picture_scope = candidate_digest
             return matched if defer_rate or self._rate_allowed(matched) else None
 
@@ -3136,7 +3173,7 @@ def create_http_server(
                 if patterns:
                     payload["alias_patterns"] = patterns
                 self._send_json(200, payload)
-                state.emit_access_log(
+                self._log_access(
                     {
                         "req_id": self._request_id(),
                         "method": "GET",
@@ -3182,7 +3219,7 @@ def create_http_server(
                 if patterns:
                     payload["alias_patterns"] = patterns
                 self._send_json(200, payload, {"x-dot-bridge-catalog-source": source})
-                state.emit_access_log(
+                self._log_access(
                     {
                         "req_id": self._request_id(),
                         "method": "GET",
@@ -3194,7 +3231,7 @@ def create_http_server(
                 )
             except BridgeError as exc:
                 exc = _for_client(exc)
-                state.emit_access_log(
+                self._log_access(
                     {
                         "req_id": self._request_id(),
                         "method": "GET",
@@ -3216,7 +3253,7 @@ def create_http_server(
                 self._send_bridge_error(exc)
                 return
             self._send_json(200, payload)
-            state.emit_access_log(
+            self._log_access(
                 {
                     "req_id": self._request_id(),
                     "method": "GET",
@@ -3237,6 +3274,12 @@ def create_http_server(
                     client=query.get("client"),
                     surface=query.get("surface"),
                 )
+                if query.get("group_by") == "client" and not (query.get("project") or query.get("surface")):
+                    from .usage_report import reported_gateway_client_hours
+
+                    res["gateway_client_hours"] = reported_gateway_client_hours(
+                        dispatcher.profile_ctx.codex_home, query.get("since"), http=True
+                    )
                 # Strip local server filesystem path from remote HTTP responses.
                 res.pop("ledger_path", None)
                 res["dot"] = scoped_quota(dot_snapshot(pctx.codex_home))
@@ -3474,7 +3517,7 @@ def create_http_server(
                     entry["title_generation"] = "failed"
                 else:
                     entry["title_generation"] = "unknown"
-            state.emit_access_log(entry)
+            self._log_access(entry)
 
         def _record_ledger(self, pctx: ProfileContext, bundle: Any, **fields: Any) -> None:
             fields.setdefault("client", analytics.current_client())
@@ -5305,6 +5348,7 @@ def create_http_server(
             if getattr(ex, "spare_timings", None) is not None:
                 log.setdefault("_attempts", []).append(("hedge", ex.spare_timings))
             usage = usage or ex.response_usage
+            fields.update(gateway_token_counts(usage))
             estimated = ex.final_status == "tool_pause" and not usage
             if estimated:
                 fields["usage_pending"] = True
@@ -5946,6 +5990,8 @@ def create_http_server(
                 item = items[0]
                 room_accounting.finish("completed" if item["type"] == "message" else "tool_pause")
                 estimated = log.get("plane") == "room" or bool(usage.get("estimated")) or not usage
+                if not estimated:
+                    log.update(gateway_token_counts(usage))
                 if not usage:
                     usage = {"input_tokens": estimate_tokens(turn.prompt), "output_tokens": estimate_tokens(text)}
                 hdrs["x-dot-bridge-usage"] = "estimated" if estimated else "reported"

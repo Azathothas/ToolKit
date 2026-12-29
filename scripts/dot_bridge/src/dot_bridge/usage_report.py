@@ -58,6 +58,7 @@ from .usage_sources import (
     conversation_key,
     credit_pool,
     discover_claude_dirs,
+    gateway_token_counts,
     hash_id,
     ledger_credit,
     read_bridge,
@@ -2001,6 +2002,64 @@ def _anchors(grouping, collected, pctx, primary, factory, args, now):
         grouping.anchors[name, "codex"] = codex_anchor(raw, home.codex_home)
 
 
+def gateway_client_hours(homes, since, until=None, *, client=None):
+    """Count named, authenticated requests in the retained access logs by UTC hour."""
+    from .fileio import access_lines
+    from .gateway_share import valid_name
+
+    groups = {}
+    for home in homes:
+        try:
+            for line in access_lines(home / ".dot_bridge" / "gateway-access.jsonl"):
+                try:
+                    row = json.loads(line)
+                except (UnicodeError, ValueError):
+                    continue
+                if not isinstance(row, dict) or row.get("event") or type(row.get("status")) is not int:
+                    continue
+                name = row.get("client")
+                if not valid_name(name) or (client is not None and name != client):
+                    continue
+                stamp = _parse_ts(row.get("ts"))
+                if stamp is None or (since and stamp < since) or (until and stamp >= until):
+                    continue
+                hour = stamp.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:00:00Z")
+                key = (hour, name)
+                if key not in groups:
+                    groups[key] = dict(
+                        hour=hour,
+                        client=name,
+                        requests=0,
+                        refused=0,
+                        measured_requests=0,
+                        input_tokens=0,
+                        output_tokens=0,
+                        total_tokens=0,
+                    )
+                group = groups[key]
+                group["requests"] += 1
+                group["refused"] += 400 <= row["status"] < 500 and row["status"] != 499
+                counts = gateway_token_counts(row)
+                group["measured_requests"] += bool(counts)
+                for counter, value in counts.items():
+                    group[counter] += value
+        except FileNotFoundError:
+            continue
+    return [groups[key] for key in sorted(groups)]
+
+
+def reported_gateway_client_hours(home, since, *, http):
+    """A local operator sees all clients. An HTTP caller sees only its authenticated name."""
+    from .gateway_share import request_client
+
+    client = request_client.get() if http else None
+    if http and not client:
+        return []
+    return gateway_client_hours(
+        [home], parse_bound(since or DEFAULT_WINDOW, tz=None, end=False, now=dt.datetime.now(dt.UTC)), client=client
+    )
+
+
 def run_usage(
     args: argparse.Namespace,
     pctx: ProfileContext,
@@ -2139,6 +2198,10 @@ def run_usage(
         since=since,
         until=until,
     )
+    # The ledger groups client applications. Gateway client names come from authenticated token files.
+    client_hours = None
+    if args.by == "client" and "bridge" in sources and not (wire or project or payer):
+        client_hours = gateway_client_hours((h.codex_home for h in collected.homes), since, until, client=client)
     records = collected.records
     members = [home.profile for home in collected.homes]
     if grouping.quota:
@@ -2249,6 +2312,8 @@ def run_usage(
             **server.network_failure,
             "warnings": warnings,
         }
+        if client_hours is not None:
+            doc["gateway_client_hours"] = client_hours
         if detailed:
             doc["group_levels"] = grouping.levels
             doc["conventions"]["calls"] = "Recorded model calls, using requests where missing (estimated_calls)."
@@ -2345,6 +2410,24 @@ def run_usage(
         parts = ["\n".join(display.lines), render_analytics(collected.ledger_rows, group, style)]
     else:
         parts = [display.render(data, title, selected_by, view, args.limit if by == "session" else None, show_notes)]
+    if client_hours:
+        columns = ("UTC hour", "Client", "Requests", "Refused", "Metered", "Input tokens", "Output tokens", "Tokens")
+        fields = (
+            "hour",
+            "client",
+            "requests",
+            "refused",
+            "measured_requests",
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+        )
+        parts.append(
+            "Gateway requests\n"
+            + render_table(
+                [Column(c) for c in columns], [[row[k] for k in fields] for row in client_hours], style=style
+            )
+        )
     if data["rollout_payers"]:
         parts.append(
             "\n".join(

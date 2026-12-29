@@ -37,6 +37,8 @@
 
 ## Gateway and models
 
+- `dot_bridge usage --by client --since 24h` adds hourly request, refusal and measured token counts from the gateway access log.
+
 - Streaming machine requests wait in order for their client’s conversation share, and `X-Dot-Bridge-Limit-Wait: 0` requests an immediate answer.
 
 - A gateway started with `serve --pool-profiles` can restart gracefully while its open requests finish.

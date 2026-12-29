@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, contextmanager, suppress
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from time import monotonic
 
@@ -19,6 +20,9 @@ from .profile_paths import make_directory
 from .errors import BridgeError, ValidationError
 
 log = logging.getLogger("dot_bridge.gateway_share")
+
+# Set only after a configured bearer authenticates, for the duration of its HTTP request.
+request_client = ContextVar("gateway_client", default=None)
 
 ACTIVE = 180
 RETURN = 900

@@ -2007,6 +2007,14 @@ class McpDispatcher:
                 project=args.get("project"),
                 group_by=args.get("group_by"),
             )
+            if args.get("group_by") == "client" and not args.get("project"):
+                from .usage_report import reported_gateway_client_hours
+
+                http = ctx.http_client is not None
+                gateway_profile = self.profile_ctx if http else ctx.profile_ctx.resolve_target(args.get("profile"))
+                out["gateway_client_hours"] = reported_gateway_client_hours(
+                    gateway_profile.codex_home, args.get("since"), http=http
+                )
             attach_usage_sources(
                 out, b.backend, history=args.get("include_history"), breakdown=args.get("include_breakdown")
             )
@@ -2457,7 +2465,7 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_analytics",
-                "Summarize zero-PII local token, cache, context, latency, and quota analytics.",
+                "Summarize usage, quota and latency. Group by client for hourly counts.",
                 {
                     "since": {"type": "string"},
                     "project": {"type": "string"},
@@ -2474,6 +2482,7 @@ class McpDispatcher:
                             "account",
                             "pool",
                             "surface",
+                            "client",
                         ],
                     },
                     "include_history": {"type": "boolean"},

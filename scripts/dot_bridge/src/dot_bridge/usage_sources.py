@@ -372,6 +372,21 @@ class CodexHome:
     codex_home: Path
 
 
+def gateway_token_counts(usage):
+    """Keep measured counters, including a total when the service reports only that."""
+    if not usage or usage.get("estimated"):
+        return {}
+    reported = {
+        "input_tokens": usage.get("input_tokens", usage.get("prompt_tokens")),
+        "output_tokens": usage.get("output_tokens", usage.get("completion_tokens")),
+        "total_tokens": usage.get("total_tokens"),
+    }
+    counts = {name: value for name, value in reported.items() if type(value) is int and value >= 0}
+    if "total_tokens" not in counts and "input_tokens" in counts and "output_tokens" in counts:
+        counts["total_tokens"] = counts["input_tokens"] + counts["output_tokens"]
+    return counts
+
+
 def _usage_files(root, pattern, warnings):
     def failed(exc):
         if warnings is not None:
