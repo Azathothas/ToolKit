@@ -35,24 +35,34 @@ def model_of(crew):
 
 def test_a_lead_starts_waits_and_reads_and_the_pc_sees_the_same(crew):
     farm = crew.farm
-    part = crew.order("m1", f"{farm.count('part')}SLEEP 2\nMODEL the part\n")
+    part = crew.order("m1", f"{farm.count('part')}MODEL the part\n")
+    finished = farm.folder / "finished"
     calls = (crew.home("m2") / "calls").read_text()
     order = farm.folder / "lead.md"
     order.write_text(
         f"SH dot_bridge machine run m2 part {part} --json\n"
+        f"UNTIL {finished}\n"
+        "SH dot_bridge machine wait --timeout 60s\n"
         "SH dot_bridge machine wait --timeout 60s\n"
         "SH dot_bridge machine answer m2 part\n"
-        "SH dot_bridge machine wait --timeout 60s\n"
     )
     started = crew.pc("run", "m1", "boss", str(order), "--lead", "--model", model_of(crew)[1])
     assert started["submission"] == "confirmed"
+    until(
+        lambda: any(
+            json.loads(path.read_text()).get("terminal") == "completed"
+            for path in crew.home("m2").glob("dir/*/workers/*/turns/*/state.json")
+        )
+    )
+    finished.touch()
     text = farm.one("boss")["text"]
     assert "worker/m2/part" in text and "The turn finished" in text and "model says the part" in text, text
     assert "None of your workers runs" in text  # Each end is told once.
     assert farm.runs("part") == 1
     # The PC was in no connection between the two, and it finds the worker of the lead by itself.
     assert (crew.home("m2") / "calls").read_text() == calls
-    assert (crew.home("m2") / "from-group").read_text().split() == ["m1"] * 4
+    # Start, observe the finished turn, read its answer. The second wait needs no connection.
+    assert (crew.home("m2") / "from-group").read_text().split() == ["m1"] * 3
     (row,) = [row for row in crew.pc("status", "m2") if row["name"] == "part"]
     assert (row["status"], row["started_by"], row["model"]) == ("completed", "boss on m1", started["model"])
     assert "model says the part" in crew.pc("answer", "m2", "part")["text"]
