@@ -25,6 +25,7 @@ from .owner_only import shared
 from .guest_kit import save_collect, save_rules
 from .save_restore import by_folder, prepare_restore, sync_directory
 from .compute_checkpoint import _export_route, check_machine, NOT_WHOLE, read_part, run_in_target
+from .compute_errors import said
 from .compute_draft import check_row, operation, require
 from .compute_session import resolve_handle
 from .compute_errors import printable
@@ -559,13 +560,100 @@ def compute_route(row, route):
     )
 
 
+# The steps of a save, as a user knows them.
+WAIT = "Waiting for the save directory and the lease"
+CHECK = "The check of the machine"
+COLLECT = "Looking for files and collecting them on the machine"
+TRANSFER = "The transfer to this PC"
+VERIFY = "The check of the saved files on this PC"
+CHECK_AGAIN = "The second check of the machine"
+RECHECK_STEP = "The last look at the files on the machine"
+PUBLISH = "Writing the save on this PC"
+
+
+class Progress:
+    """Where a save is: for the one sentence that a user reads when a step does not end."""
+
+    def __init__(self):
+        self.step, self.since, self.dest, self.manifest, self.published = WAIT, time.monotonic(), None, None, False
+
+    def at(self, step):
+        self.step, self.since = step, time.monotonic()
+
+    def saved(self):
+        """(a sentence, bytes that are here already, bytes in all)."""
+        if self.published:
+            return f"The save in {self.dest} is complete", None, None
+        before = self.dest and (self.dest / "manifest.json").exists()
+        earlier = f". The earlier save in {self.dest} is as it was" if before else ""
+        if self.manifest is None:
+            return "Nothing of this save is on this PC yet" + earlier, 0, None
+        have = whole = 0
+        for item in {row["sha256"]: row for row in artifacts(self.manifest)}.values():
+            whole += item["bytes"]
+            if self.here(item["sha256"], item["bytes"]):
+                have += item["bytes"]
+                continue
+            for number, block in enumerate(item["blocks"]):
+                size = min(save_collect.BLOCK, item["bytes"] - number * save_collect.BLOCK)
+                have += size if self.here(block, size) else 0
+        text = f"Nothing of the {size_text(whole)} is on this PC yet"
+        if have:
+            text = f"{size_text(have)} of {size_text(whole)} are on this PC and are not sent again, but the save is not complete"
+        return text + earlier, have, whole
+
+    def here(self, name, size):
+        try:
+            return (self.dest / "objects" / name).stat().st_size == size
+        except OSError:
+            return False
+
+
+def slow(exc):
+    """If a step ran into a time limit: ours, that of a command or that of a transfer."""
+    return isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)) or str(exc).startswith(
+        ("Save time limit reached", "Save transfer time limit reached")
+    )
+
+
+def not_ended(manager, lease, directory, progress, exc, retiring, credentials):
+    """The report of a step that took too long or whose command failed. No word of the program behind it."""
+    from .compute_admission import prefix
+    from .owned_compute import _display_command
+
+    waited = max(1, round(time.monotonic() - progress.since))
+    after = f"after {waited:,} second{'s' if waited > 1 else ''}"
+    if not slow(exc):
+        what = f"failed {after}. {said(exc)}"
+    elif "stopped making progress" in str(exc):
+        what = f"stopped making progress and was ended {after}."
+    else:
+        what = f"took too long and was ended {after}."
+    text, have, whole = progress.saved()
+    words = ["down", lease, "--save"] if retiring else ["save", lease]
+    argv = [*prefix(manager), *words, *([str(directory)] if directory else [])]
+    argv += ["--include-credentials"] if credentials else []
+    again = f"Run {_display_command(argv)['action']} again."
+    return dict(
+        state="failed",
+        reason="save_step_timeout" if slow(exc) else "save_step_failed",
+        step=progress.step,
+        waited_s=waited,
+        saved=dict(bytes=have, of=whole),
+        detail=f"{progress.step} {what} {text}. {lease} keeps running.",
+        handle=lease,
+        recovery=again,
+        next_argv=argv,
+    )
+
+
 def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, for_retirement=False):
     from .compute_fleet_end import holdings
     from .errors import BridgeError
 
     route_reset = _export_route.set(None)
     marks = [("start", time.monotonic())]
-    look = ThreadPoolExecutor(1)
+    look, progress = ThreadPoolExecutor(1), Progress()
 
     def done(phase):
         marks.append((phase, time.monotonic()))
@@ -575,6 +663,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
         dest = Path(directory or manager.home / ".dot_bridge" / "saves" / worker).expanduser().absolute()
         dest.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(not dest.is_symlink(), "Choose a private save directory.")
+        progress.dest = dest
         say("Waiting for the save directory and lease.")
         with FileLock(str(dest / ".save.lock"), timeout=1), save_operation(manager, worker):
             deadline = time.monotonic() + SECONDS
@@ -603,6 +692,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 private_history.touch(mode=0o600, exist_ok=True)
             done("waiting")
             say("Checking the lease.")
+            progress.at(CHECK)
             asked = time.monotonic(), time.time()  # From before the check, so that its own time counts.
             check_machine(manager, worker, row)
             done("lease check")
@@ -635,6 +725,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
 
             try:
                 say("Collecting files and Git history.")
+                progress.at(COLLECT)
                 others = look.submit(holdings, manager, row)
                 response = run_in_target(
                     manager,
@@ -704,8 +795,11 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 def batch(requests):
                     return reader(manager, worker, row, route, remote, requests)
 
+                progress.at(TRANSFER)
+                progress.manifest = manifest
                 say("Checking local objects for reusable bytes.")
                 download(manifest, objects, fetch, batch if route else None)
+                progress.at(VERIFY)
                 try:
                     verify_repos(manifest, objects)
                 except subprocess.CalledProcessError as exc:
@@ -713,17 +807,20 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                         f"Local Git verification failed (exit {exc.returncode}). Check the source repository with git fsck and the Git version on this PC."
                     ) from exc
                 done("transfer")
+                progress.at(CHECK_AGAIN)
                 if not still_proven(manager, worker, row, asked):
                     check_machine(manager, worker, row)
                 done("second lease check")
                 deadline = time.monotonic() + SECONDS
                 keep_check = for_retirement and not any(item["partial"] for item in manifest["skipped"])
                 say("Rechecking the source files.")
+                progress.at(RECHECK_STEP)
                 digest, changed = recheck(manager, row, remote + "/observed", keep_check, deadline)
                 told = {(row["path"], row["partial"]) for row in manifest["skipped"]}  # A torn file is named already.
                 manifest["skipped"] += [row for row in changed if (row["path"], row["partial"]) not in told]
                 keep_check = digest is not None
                 done("recheck")
+                progress.at(PUBLISH)
                 partial = any(item["partial"] for item in manifest["skipped"])
                 omissions = dict(Counter(item["reason"] for item in manifest["skipped"]))
                 manifest.update(credential_policy=credential_policy, omissions=omissions)
@@ -735,6 +832,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 sync_directory(dest)
                 sync_directory(dest.parent)
                 atomic(dest / "manifest.json", data)
+                progress.published = True
                 sync_directory(dest)
                 if keep_check:
                     retirement["saved_source"] = {"token": token, "sha256": digest}
@@ -793,11 +891,15 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
             recovery="Wait for the operation holding the lock to finish, then repeat the save.",
         ), 1
     except (BridgeError, OSError, TransportError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        if slow(exc) or isinstance(exc, subprocess.SubprocessError):
+            report = not_ended(manager, lease, directory, progress, exc, for_retirement, credentials)
+            say(f"{report['detail']} {report['recovery']}")
+            return report, 1
         recovery = (
             "Repeat the save after correcting the reported problem. Keep the lease until you have a verified save. "
             "If verification fails again, copy the needed files with compute copy."
         )
-        report = dict(state="failed", detail=str(exc), handle=lease, recovery=recovery)
+        report = dict(state="failed", detail=said(exc), handle=lease, recovery=recovery)
         if isinstance(exc, BridgeError):
             report["reason"] = exc.code
         return report, 1
