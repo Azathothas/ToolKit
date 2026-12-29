@@ -87,42 +87,62 @@ def test_combined_stdio_starts_on_previous_homes(tmp_path, release):
     original = [path.read_bytes() for path in registries]
     config = tmp_path / "profiles.json"
     config.write_text(json.dumps({"profiles": {name: {"codexHomeDir": str(home)} for name, home in homes.items()}}))
-    request = {"id": 1, "method": "tools/call", "params": {"name": "compute_list", "arguments": {"offline": True}}}
-    run = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "dot_bridge",
-            "--config",
-            str(config),
-            "--codex-home",
-            str(tmp_path),
-            "mcp",
-            "--profiles",
-            "left,right",
-            "--tool-set",
-            "compute",
-        ],
-        input=json.dumps(request) + "\n",
-        text=True,
-        capture_output=True,
-        encoding="utf-8",
-        env={**os.environ, "CODEX_HOME": str(tmp_path)},
-        cwd=tmp_path,
-        check=True,
-        timeout=30,
-    )
-    result = json.loads(run.stdout)["result"]
+
+    def inventory(**selection):
+        request = {
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "compute_list", "arguments": {"offline": True, **selection}},
+        }
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "dot_bridge",
+                "--config",
+                str(config),
+                "--codex-home",
+                str(tmp_path),
+                "mcp",
+                "--profiles",
+                "left,right",
+                "--tool-set",
+                "compute",
+            ],
+            input=json.dumps(request) + "\n",
+            text=True,
+            capture_output=True,
+            encoding="utf-8",
+            env={**os.environ, "CODEX_HOME": str(tmp_path)},
+            cwd=tmp_path,
+            check=True,
+            timeout=30,
+        )
+        result = json.loads(run.stdout)["result"]
+        return result
+
+    result = inventory()
     report = result["structuredContent"]
-    assert not result["isError"] and not report["profile_errors"], report
-    assert set(report["profiles"]) == homes.keys()
+    busy = report["profile_errors"]
+    assert all(code == "busy" for code in busy.values()), report
+    profiles = report.get("profiles", {})
+    assert set(profiles).isdisjoint(busy) and set(profiles) | set(busy) == homes.keys(), report
+    assert not result["isError"] or set(busy) == homes.keys(), report
+    resources = list(report["resources"])
+    for name in busy:
+        # Aggregate inventory has a latency budget. Read each omitted home directly.
+        selected = inventory(profile=name)
+        part = selected["structuredContent"]
+        assert not selected["isError"] and part["profile"] == name, part
+        profiles[name] = part
+        resources.extend(part["resources"])
     for name in homes:
-        assert not report["profiles"][name].get("errors")
+        assert not profiles[name].get("errors")
         visible = {
             handle
             for handle, row in records[name].items()
             if not row.get("owner") and ("compute" not in row or row["compute"].get("session_bound") is False)
         }
-        actual = {r["name"] for r in report["resources"] if r["kind"] == "lease" and r["profile"] == name}
+        actual = {r["name"] for r in resources if r["kind"] == "lease" and r["profile"] == name}
         assert actual == visible
     assert [path.read_bytes() for path in registries] == original
