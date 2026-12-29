@@ -281,6 +281,7 @@ def test_unknown_project_and_delegation_ids_share_unknown_id():
     sessions = ProjectSessionManager.__new__(ProjectSessionManager)
     sessions._get_project_lock = lambda pid: nullcontext()
     sessions.registry = {}
+    sessions.list_hint = "Check dot_project_list."
     with pytest.raises(BridgeError) as archived:
         sessions.archive("nope")
     assert archived.value.code == "unknown_id"
