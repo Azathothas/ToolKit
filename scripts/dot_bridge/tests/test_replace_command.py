@@ -15,6 +15,21 @@ def test_cli_replace_requires_explicit_target(words):
             parser.parse_args(["compute", "replace", *invalid])
 
 
+def test_unfit_with_healthy_leases_changes_and_leases_nothing(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace as replace
+    from dot_bridge.env_access import Environments
+
+    manager = Environments(tmp_path, None, None)
+    worker = "env-" + "1" * 32
+    member = dict(schema=2, generation=worker, workspace_id="d", admission="admitted", alias="dev")
+    manager._store(worker, dict(mode="draft", state="running", compute=member))
+    monkeypatch.setattr(replace.candidates, "admit", lambda *a: pytest.fail("allocated"))
+    before = manager.path.read_bytes()
+    report, code = replace.command(manager, "--unfit", yes=True)
+    assert code == 0 and report["machines"] == []
+    assert manager.path.read_bytes() == before
+
+
 def test_no_capacity_calls_no_admission(monkeypatch, tmp_path):
     from dot_bridge import compute_replace as replace
 
