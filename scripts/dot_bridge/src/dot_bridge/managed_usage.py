@@ -182,15 +182,16 @@ def last_refusal(home):
 
 def render(data):
     lines = [
-        f"Recorded managed lease time: {data['total_s'] / 3600:.3f} hours (this profile).",
+        f"{data['total_s'] / 3600:.3f} lease hours from {data['scope']}.",
         "Service allowance, remaining hours and reset are unknown.",
     ]
     for day, seconds in data["days_utc"].items():
         lines.append(f"{day} UTC  {seconds / 3600:.3f} h")
     for lease in data["leases"]:
+        estimate = " (creation estimate)" if lease["start_source"] == "creation_estimate" else ""
         end = lease["ended_at"] or "release unobserved"
         lines.append(
-            f"{lease['lease_digest']}  {lease['mode']}  {lease['started_at']} to {end}  {lease['duration_s'] / 3600:.3f} h"
+            f"{lease['lease_digest']}  {lease['mode']}  {lease['started_at']}{estimate} to {end}  {lease['duration_s'] / 3600:.3f} h"
         )
     if refusal := data["last_refusal"]:
         lines.append(

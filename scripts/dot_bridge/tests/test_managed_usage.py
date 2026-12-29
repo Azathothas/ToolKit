@@ -151,3 +151,13 @@ def test_backwards_clock_reports_unknown_duration(manager, monkeypatch, closed):
     with pytest.raises(BridgeError, match="clock") as error:
         managed_usage.report(manager.home, now=now)
     assert error.value.code == "invalid_registry"
+
+
+def test_text_report_identifies_legacy_estimates_and_scope(manager):
+    from dot_bridge import managed_usage
+
+    manager._store("env-" + "c" * 32, dict(mode="fork", state="running", created=utc("2026-06-01").timestamp()))
+    report = managed_usage.report(manager.home, now=utc("2026-06-02"))
+    text = managed_usage.render(report)
+    assert report["scope"] in text
+    assert "creation estimate" in text
