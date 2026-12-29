@@ -101,3 +101,34 @@ def test_mode_change_before_rename(tmp_path, monkeypatch):
     assert path.read_bytes() == b"# original"
     assert path.stat().st_mode & 0o777 == 0o600
     assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("number", [b"1e400", b"9007199254740993", b"-0"])
+def test_refuse_lossy_cli_numbers(tmp_path, monkeypatch, number):
+    import json
+
+    path = tmp_path / ".claude.json"
+    original = b'{"limit":' + number + b"}"
+    path.write_bytes(original)
+    monkeypatch.setattr(hosts, "find_claude_cli", lambda *_: {"path": "stub"})
+
+    def save(command, **kwargs):
+        # A JSON writer with binary64 numbers rounds integers and emits null for overflow.
+        doc = json.loads(original)
+        doc["limit"] = None if number == b"1e400" else int(float(doc["limit"]))
+        doc["mcpServers"] = {"dot_bridge": json.loads(command[-1])}
+        path.write_bytes(json.dumps(doc).encode())
+
+    monkeypatch.setattr(hosts.subprocess, "run", save)
+    with pytest.raises(ValidationError, match="number"):
+        hosts.install_claude(
+            ProfileContext("work", tmp_path, "test"),
+            "claude-code",
+            tmp_path,
+            "user",
+            None,
+            False,
+            False,
+            command=str(tmp_path / "dot_bridge.exe"),
+        )
+    assert path.read_bytes() == original

@@ -249,6 +249,29 @@ def find_claude_cli(explicit=None):
     return {"path": str(path), "source": source}
 
 
+def _check_cli_numbers(raw):
+    """The external writer can round numbers before we get to verify its changes."""
+    import math
+    from decimal import Decimal, InvalidOperation
+
+    def check(word):
+        rounded = float(word)
+        try:
+            if (
+                Decimal(word) == Decimal(str(rounded))
+                and math.isfinite(rounded)
+                and not (rounded == 0 and word.startswith("-"))
+            ):
+                return rounded
+        except InvalidOperation:
+            pass
+        raise ValidationError(
+            "The Claude CLI may change a JSON number. Review numeric precision before retrying install-mcp."
+        )
+
+    check_nesting(json.loads, raw, parse_int=check, parse_float=check, parse_constant=check)
+
+
 def install_claude(
     ctx,
     target,
@@ -367,6 +390,9 @@ def install_claude(
                 raise ValidationError(
                     f"Local entry already exists. Run `{repair}` in this project. Repeat install-mcp."
                 )
+        use_cli = cli and settings.target == path and (not current or uninstall)
+        if use_cli and out["changed"] and raw:
+            _check_cli_numbers(raw)
         if dry_run or not out["changed"]:
             return out
         project = Path.cwd().as_posix() if scope == "local" else None
@@ -405,7 +431,7 @@ def install_claude(
             servers.pop(MCP_SERVER_NAME, None)
         original = raw
         rendered = json_text(original, doc)
-        if cli and settings.target == path and (not current or uninstall):
+        if use_cli:
             settings.check(raw if existed else None)
             cli_command = [cli["path"], "mcp", "remove" if uninstall else "add-json", "--scope", scope, MCP_SERVER_NAME]
             if not uninstall:
