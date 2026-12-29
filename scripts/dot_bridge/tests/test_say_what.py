@@ -14,7 +14,13 @@ import dot_bridge
 from dot_bridge import cli, compute_errors, compute_fleet_end, compute_save, compute_unsaved
 from dot_bridge.compute_calls import scrub
 
-ARGV = ["C:/Users/agent/tool/.venv/Scripts/python.exe", "-IB", "-c", "import json\nprint('x')", "/tmp/dot-bridge-save-1"]
+ARGV = [
+    "C:/Users/agent/tool/.venv/Scripts/python.exe",
+    "-IB",
+    "-c",
+    "import json\nprint('x')",
+    "/tmp/dot-bridge-save-1",
+]
 INNER = ("python", "-IB", "import json", "Command '", "Command [", "Traceback", "TimeoutExpired", "CalledProcess")
 
 
