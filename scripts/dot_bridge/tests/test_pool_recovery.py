@@ -1897,3 +1897,42 @@ def test_pooled_previous_response_survives_clock_jump_after_restart(h, monkeypat
     reply = one.post()
     assert reply and reply["output_text"] == "finished after 1", (one.failures, one.message)
     assert len(h.service.taken) == 1 and len(h.asb.added) == 1
+
+
+def test_lost_json_reader_releases_binding_before_delivery(h, monkeypatch):
+    """The client leaves after admission. A local read then fails before the response writer starts."""
+    admitted, leave = threading.Event(), threading.Event()
+    clients = h.dispatcher._get_clients.side_effect
+
+    def fail_once(ctx=None):
+        if h.asb.added and not admitted.is_set():
+            admitted.set()
+            assert leave.wait(20)
+            raise OSError("member unavailable before delivery")
+        return clients(ctx)
+
+    h.dispatcher._get_clients.side_effect = fail_once
+    client = Client(h, 7, stream=False).say()
+    client.patience = 0.5
+    try:
+        assert client.post() is None
+        assert admitted.wait(10) and client.failures[-1][1] == "ReadTimeout"
+    finally:
+        leave.set()
+    # Acquiring the original receipt proves its writer has unwound.
+    (intent,) = intents(h).values()
+    home = h.members[0].profile.codex_home
+    with replay.claim(home, intent["receipt_key"], expire=False) as receipt:
+        assert receipt.data["state"] == "active"
+    client.patience = 20
+    monkeypatch.setattr(replay, "OUTAGE_RETRY_S", 1)
+    original = dict(client.body), dict(client.headers)
+    client.turn_id("turn-1-again")
+    client.body["input"] = [*client.body["input"], user("please continue")]
+    monkeypatch.setattr(provider_bridge, "UNCERTAIN_S", 0)
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 0.15)
+    client.give_up = 2
+    assert client.work(4) == "finished after 1", client.message
+    assert client.ran == ["task-7-1 step 0"]
+    assert len(h.service.taken) == 1 and not intents(h)
+    assert client.post(*original) is None and client.failures[-1][0] == 409
