@@ -1908,7 +1908,8 @@ Stored replies and joins appear in the access log as local work without billing.
 Identical streaming retries join the running request on the same gateway. Keep the same request key.
 With hedging, identical concurrent tool-free requests in one explicit conversation can share the winning stream.
 
-After the last reader leaves, the gateway allows 12 seconds to reconnect. It then interrupts the turn.
+After the last reader leaves, an identical retry can rejoin the live stream for 12 seconds.
+The gateway then detaches the reader. That interval counts toward the five minutes for recovering the original turn.
 Responses sends response.in_progress and Messages sends ping during silence. A missing terminal means delivery failed.
 
 For a quiet continuation after a tool call, the gateway keeps the started turn attached.

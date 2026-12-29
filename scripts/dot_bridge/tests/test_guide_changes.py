@@ -93,3 +93,12 @@ def test_group_and_private_state():
 def test_remote_settings_follow_credential_choice():
     assert "SSH usernames" in reference.COMPUTE
     assert "HTTP" in reference.COMPUTE.split("SSH usernames")[1][:180]
+
+
+def test_live_join_is_shorter_than_turn_recovery():
+    from dot_bridge.replay import READER_GRACE_S
+
+    guide = reference.CLIENTS
+    assert f"{READER_GRACE_S} seconds" in guide
+    assert "It then interrupts the turn" not in guide
+    assert "live stream" in guide.split("After the last reader leaves")[1][:150]
