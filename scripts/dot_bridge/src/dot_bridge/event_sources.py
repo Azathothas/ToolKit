@@ -24,8 +24,8 @@ def lease_changes(worker, old, new, now):
         if not state.get("unfit"):
             state["unfit"] = True
             add("machine.unfit", dict(unfit["causes"], handle=worker))
-    else:
-        state.pop("unfit", None)
+    elif state.pop("unfit", None):
+        add("machine.fit", {"handle": worker})
 
     if quiet_deadline(new) > now:
         if new["quiet_until"] != state.get("quiet_until"):

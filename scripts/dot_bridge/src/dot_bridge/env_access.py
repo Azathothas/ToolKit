@@ -1721,6 +1721,7 @@ class Environments:
     def _store(self, worker, row, *, cancel_saved_retirement=None):
         # Only the operation lock spans RPCs. Merge concurrent updates to unrelated handles.
         from .worker_plane import _check_fork_publication, registry_publication
+        from . import fitness_delivery
 
         if "compute" in (row or {}):
             row.setdefault("identity_conflict", OTHER_RELEASES)  # Also for a machine that a test build made.
@@ -1732,6 +1733,7 @@ class Environments:
             if tid:
                 _check_fork_publication(self.registry_directory, {tid})
             rows = self._read_lease_map()
+            pending_fitness = fitness_delivery.seal(self.home, rows)
             if worker in rows:
                 self._validate_record(worker, rows[worker])
             if row is not None:
@@ -1803,12 +1805,20 @@ class Environments:
                     changes = lease_changes(worker, previous, row["compute"], service_time())
                 except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError):
                     pass
+            fitness_change = next((c for c in changes if c[0] in ("machine.unfit", "machine.fit")), None)
+            if fitness_change:
+                fitness_delivery.prepare(self.home, worker, row["compute"], fitness_change, time.time())
+                changes.remove(fitness_change)
             self._save(rows)
             if row is None or (row.get("compute") or {}).get("grant") != previous.get("grant"):
                 from .lease_space import marker
 
                 with suppress(OSError):
                     marker(self.home, worker).unlink(missing_ok=True)
+            if fitness_change:
+                pending_fitness = fitness_delivery.seal(self.home, rows)
+            if pending_fitness:
+                fitness_delivery.notify(self.home)
             if changes:
                 from .events import publish
 

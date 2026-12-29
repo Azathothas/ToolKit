@@ -200,6 +200,9 @@ def label(report):
 
 def assess(manager, records, *, measured=None, now=None):
     """One snapshot for the comparison. Ignore a decision superseded by a newer measurement."""
+    from . import fitness_delivery
+
+    fitness_delivery.recover(manager)
     now = time.time() if now is None else now
     members = {
         key: row["compute"]

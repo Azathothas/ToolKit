@@ -28,6 +28,7 @@ LIMIT = 512 * 1024
 MAX_LINE = 4096
 MESSAGES = {
     "machine.unfit": "machine is unfit",
+    "machine.fit": "machine is fit again",
     "machine.lost": "lost contact with the machine",
     "machine.back": "machine answers again",
     "machine.restarted": "machine restarted (count {})",
@@ -141,7 +142,7 @@ def _decode(line):
         raise ValidationError("Invalid event journal record.")
     row["subject"] = _label(row["subject"])
     result = {key: row[key] for key in ("seq", "at", "kind", "subject", "value") if key in row}
-    if row["kind"] == "machine.unfit":
+    if row["kind"] in ("machine.unfit", "machine.fit"):
         result.update(_fitness_fields(row))
     return result
 
@@ -187,7 +188,7 @@ def _recorded_period(path, previous, kind, start):
 
 
 def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, on_recorded=None):
-    path = journal(home, fitness=kind == "machine.unfit")
+    path = journal(home, fitness=kind in ("machine.unfit", "machine.fit"))
     previous = path.with_suffix(".1")
     try:
         make_directory(path.parent, mode=0o700, parents=True, exist_ok=True)
@@ -205,27 +206,27 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
                 start = datetime.fromisoformat(since)
                 try:
                     if datetime.fromisoformat(last.decode()) >= start:
-                        return
+                        return True
                 except (TypeError, ValueError):
                     pass  # No record yet, or a stamp that nobody can read.
                 recorded = _recorded_period(path, previous, kind, start)
                 if recorded is not None:
                     atomic_write_text(marker, recorded.isoformat())
-                    return
+                    return True
             if once is not None:
                 if last == str(once).encode():
-                    return
+                    return True
                 key = hashlib.sha256(f"{kind}/{once}".encode()).hexdigest()
                 if _already_recorded(path, previous, key):
                     atomic_write_text(marker, str(once))
-                    return
+                    return True
             seq = _tail(path, repair=True) or _tail(previous)
             row = dict(
                 version=1, seq=seq + 1, at=time.time() if at is None else at, kind=kind, subject=_label(str(subject))
             )
             if since is not None:
                 row["period_through"] = max(start.timestamp(), row["at"])
-            if kind == "machine.unfit" and isinstance(value, dict):
+            if kind in ("machine.unfit", "machine.fit") and isinstance(value, dict):
                 row.update(_fitness_fields(value))
             elif value is not None:
                 row["value"] = value
@@ -238,6 +239,9 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
             fd = retry_sharing_violation(lambda: os.open(path, flags, 0o600))
             with os.fdopen(fd, "ab") as out:
                 out.write(line)
+                if once is not None and kind in ("machine.unfit", "machine.fit"):
+                    out.flush()
+                    os.fsync(out.fileno())
             if on_recorded is not None:
                 on_recorded()
             if since is not None:
@@ -245,7 +249,8 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
             elif once is not None:
                 atomic_write_text(marker, str(once))
     except (OSError, TypeError, ValueError):
-        pass
+        return False
+    return True
 
 
 # Never do journal I/O while the producer owns a lease, gateway or worker lock.
@@ -271,9 +276,9 @@ def _drain():
             if not _pending:
                 _writer = None
                 return
-            args, kwargs = _pending.popleft()
+            function, args, kwargs = _pending.popleft()
         try:
-            _append(*args, **kwargs)
+            function(*args, **kwargs)
         except Exception:
             # Malformed local data or an unavailable filesystem affects only this observation.
             pass
@@ -281,13 +286,17 @@ def _drain():
 
 def publish(home, kind, subject, value=None, *, once=None, since=None, on_recorded=None):
     """`once` names one occasion. `since` is the start of a period, in ISO form, that gets one record of this kind."""
+    _enqueue(
+        _append, (home, kind, subject, value), dict(once=once, since=since, at=time.time(), on_recorded=on_recorded)
+    )
+
+
+def _enqueue(function, args, kwargs):
     global _writer
     with _guard:
         if len(_pending) >= 1024:
             return
-        _pending.append(
-            ((home, kind, subject, value), dict(once=once, since=since, at=time.time(), on_recorded=on_recorded))
-        )
+        _pending.append((function, args, kwargs))
         if _writer is None:
             _writer = threading.Thread(target=_drain, daemon=True, name="event-journal")
             try:
@@ -464,7 +473,7 @@ def _run(args):
                     continue
                 if following:
                     stamp = _stamp(home, fitness)
-                    if not first and stamp == stamps[key]:
+                    if not first and stamp == stamps.get(key):
                         continue
                     stamps[key] = stamp
                 rows = read(home, positions[key], offsets[key], fitness=fitness)
@@ -490,8 +499,9 @@ def _run(args):
                 profile = homes[key][0]
                 stamp = datetime.fromtimestamp(row["at"], UTC).isoformat(timespec="seconds")
                 cursor = _cursor(positions)
-                if row["kind"] == "machine.unfit":
+                if row["kind"] in ("machine.unfit", "machine.fit"):
                     row["stream"] = "fitness"
+                if row["kind"] == "machine.unfit":
                     row["next_argv"] = [
                         "dot_bridge",
                         "--codex-home",

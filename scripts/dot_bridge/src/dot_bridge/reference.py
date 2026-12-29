@@ -2916,7 +2916,9 @@ $names = ($reply | ConvertFrom-Json).given_out
    CPU comparisons use the median of idle measurements for the same processor and expire at the next comparable measurement or boot.
 
    Read transfer rates, medians and verdicts with `compute list`, `compute top`, `compute check` or `compute status NAME --json`.
-   `dot_bridge events --until machine.unfit` waits for a transition.
+   `dot_bridge events --until machine.unfit` waits for a transition. `machine.fit` reports recovery.
+   The lease registry records a transition intent before publishing its new state. The next visit delivers any
+   committed transition left by an interrupted writer. The fitness journal deduplicates delivery on restart.
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.

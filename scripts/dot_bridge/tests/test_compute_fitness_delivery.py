@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: 0BSD
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from dot_bridge import compute_fitness, events
+from dot_bridge.env_access import Environments
+from dot_bridge.compute_draft import SCHEMA
+
+HANDLE = "env-" + "8" * 32
+
+
+def manager(home):
+    return Environments(home, None, None)
+
+
+def create(home):
+    m = manager(home)
+    m.path.parent.mkdir(parents=True, exist_ok=True)
+    m._store(
+        HANDLE,
+        {
+            "state": "running",
+            "mode": "draft",
+            "compute": {"schema": SCHEMA, "class": "dot_draft", "generation": HANDLE, "alias": "sample"},
+        },
+    )
+
+
+def set_fitness(m, unfit):
+    row = m.record(HANDLE)
+    row["compute"]["speed"] = dict(boot="b", at=time.time(), seconds=4, ratio=3 if unfit else 1)
+    m._store(HANDLE, row)
+
+
+def child(home, point):
+    result = subprocess.run(
+        [sys.executable, __file__, str(home), point], env={**os.environ, "HOME": str(home)}, timeout=10
+    )
+    assert result.returncode == 17
+
+
+def visit(home):
+    m = manager(home)
+    compute_fitness.assess(m, m.records())
+    events._flush(5)
+
+
+def kinds(home):
+    return [r["kind"] for r in events.read(home, None, fitness=True)]
+
+
+def test_next_visit_recovers_the_commit_then_publishes_fit_once(tmp_path):
+    create(tmp_path)
+    child(tmp_path, "after_commit")
+    visit(tmp_path)
+    assert kinds(tmp_path) == ["machine.unfit"]
+    child(tmp_path, "after_fit_commit")
+    visit(tmp_path)
+    visit(tmp_path)
+    assert kinds(tmp_path) == ["machine.unfit", "machine.fit"]
+    assert not events.read(tmp_path, None)
+
+
+def test_aborted_state_write_never_emits_a_fitness_transition(tmp_path):
+    create(tmp_path)
+    child(tmp_path, "before_commit")
+    visit(tmp_path)
+    assert not kinds(tmp_path)
+
+
+def test_replay_after_the_journal_append_is_idempotent(tmp_path):
+    create(tmp_path)
+    child(tmp_path, "after_append")
+    visit(tmp_path)
+    set_fitness(manager(tmp_path), False)
+    visit(tmp_path)
+    assert kinds(tmp_path) == ["machine.unfit", "machine.fit"]
+
+
+if __name__ == "__main__":
+    m = manager(Path(sys.argv[1]))
+    point = sys.argv[2]
+    save = m._save
+
+    def fail(data):
+        if point != "before_commit":
+            save(data)
+        os._exit(17)
+
+    if point == "after_append":
+        append = events._append
+
+        def stop(*args, **kwargs):
+            append(*args, **kwargs)
+            os._exit(17)
+
+        events._append = stop
+    else:
+        m._save = fail
+    set_fitness(m, point != "after_fit_commit")
+    events._flush(5)
+
+
+def test_queued_transitions_survive_lease_removal_and_concurrent_replay(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dot_bridge import fitness_delivery
+
+    create(tmp_path)
+    m = manager(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(fitness_delivery, "notify", lambda home: None)
+        for value in (True, False, True, False):
+            set_fitness(m, value)
+        m._store(HANDLE, None)
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda _: fitness_delivery.deliver(tmp_path), range(8)))
+    assert kinds(tmp_path) == ["machine.unfit", "machine.fit"] * 2
+    assert not list(fitness_delivery.directory(tmp_path).glob("*.ready"))
