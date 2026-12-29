@@ -768,7 +768,20 @@ class DotPool:
             matched = bool(conv.prefix and conv.prefix in tips)
             if not previous and not matched and not whole and set(outputs).intersection(route.pending):
                 raise PoolError("pool_replay_required")
-            complete = full_history is True and not previous and (not conv.prefix or (matched and route.replayable))
+            # The client shortened or edited its history. Its own account would start a new worker from this request too.
+            # But one that arrived before the latest request of the conversation is an old one that waited, and no rewrite.
+            rewritten = bool(
+                whole
+                and not previous
+                and conv.prefix
+                and not matched
+                and (not req.received or req.received >= conv.newest)
+            )
+            complete = (
+                full_history is True
+                and not previous
+                and (not conv.prefix or rewritten or (matched and route.replayable))
+            )
             revision_changed = route.revision != self.config.revision
             if revision_changed:
                 old_tips = _prefixes(digest(scope, route.revision), req.items)
@@ -833,9 +846,10 @@ class DotPool:
                     or dropped
                     or not anew
                     or artifact_account is not None
-                    or conv.prefix not in tips
+                    or not (conv.prefix in tips or rewritten and identity)
                     or not _portable(req)
                 ):
+                    # Without its own name a rewritten history could be a late copy of an older request.
                     return False
                 others = [m for m in self.config.members if m.account != owner]
                 if any(self._open_now(m) and takes(m) for m in others):
@@ -843,6 +857,9 @@ class DotPool:
                         held = next(m for m in self.config.members if m.account == owner)
                         old = Intent(owner, route.binding, "", "", False, False, False)
                         leave(_attempt(held, req, seed, old), digest(conv.scope, conv.key))
+                    if rewritten:
+                        # Nothing of the old history is in this request, so nothing of the old route applies to it.
+                        conv.save(Route(self.config.revision), response="", prefix="")
                     raise _Restart(None, "dropped")
                 return True
 
@@ -1031,7 +1048,7 @@ class DotPool:
                         except PoolError as exc:
                             self._still_open(conv, route, exc, anew, environment)
                     else:
-                        conv.save(replace(route, intent=intent, open_since=0))
+                        conv.save(replace(route, intent=intent, open_since=0), received=req.received)
                         if self._closed or (deadline is not None and time.monotonic() >= deadline):
                             conv.save(route)
                             raise PoolError()
