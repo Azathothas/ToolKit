@@ -19,6 +19,7 @@ from .result_files import check_relative
 OUTCOMES = {
     "no_free_configuration": "Fewer than four configurations are free. The source stays in place.",
     "no_capacity": "The service has no capacity for the batch. The source stays in place.",
+    "replacement_access_in_use": "Existing external access cannot be transferred atomically. The source kept its names and no candidate was leased.",
     "no_better_machine": "No clean candidate measured clearly better. The source stays in place.",
 }
 
@@ -78,7 +79,12 @@ def proceed(manager, plan, data, item):
 
     while (stage := item["stage"]) != "complete":
         if stage == "reserve":
-            reserve(manager, item)
+            try:
+                reserve(manager, item)
+            except BridgeError as exc:
+                if exc.code != "replacement_access_in_use":
+                    raise
+                item.update(outcome=exc.code, detail=str(exc))
         elif stage == "admit":
             candidates.admit(manager, item, save)
         elif stage == "measure":
@@ -192,7 +198,8 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                         machine(item),
                         state="kept" if outcome else "replaced",
                         reason=outcome,
-                        detail=OUTCOMES.get(outcome, "The replacement holds the name and the source lease ended."),
+                        detail=item.get("detail")
+                        or OUTCOMES.get(outcome, "The replacement holds the name and the source lease ended."),
                     )
                 )
             data["finished"] = all(s["stage"] == "complete" for s in data["sources"])

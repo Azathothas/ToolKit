@@ -44,3 +44,20 @@ def test_an_active_source_is_kept_before_any_purchase(tmp_path, monkeypatch, act
         with pytest.raises(BridgeError) as exc:
             r.reserve(manager, dict(handle=worker, generation=worker, disk="d"))
         assert exc.value.code == reason
+
+
+def test_unsupported_bindings_leave_other_replacements_available(monkeypatch, tmp_path):
+    from dot_bridge import compute_replace as r
+    from dot_bridge.errors import BridgeError
+
+    manager = SimpleNamespace(path=tmp_path / "leases.json")
+    monkeypatch.setattr(r, "snapshot", lambda m, target, v: [dict(handle="old", alias=target, generation="old")])
+
+    def unsupported(m, item):
+        raise BridgeError("The lease has an enrolled tailnet name.", code="replacement_access_in_use")
+
+    monkeypatch.setattr(r, "reserve", unsupported)
+    report, code = r.command(manager, "first")
+    assert code == 1 and report["machines"][0]["state"] == "kept"
+    report, code = r.command(manager, "second")
+    assert report["machines"][0]["name"] == "second"
