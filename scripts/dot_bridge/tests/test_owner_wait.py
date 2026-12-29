@@ -74,3 +74,49 @@ def test_json_claim_has_one_budget_across_posts(h, monkeypatch, pooled, status):
         assert [r[0] for r in replies] == [503, 503, 409]
     else:
         assert all(reply[0] == 409 for reply in replies)
+
+
+def test_wait_reads_only_the_selected_pool_members_receipt(h, monkeypatch):
+    from test_pool_recovery import dot_limits, pool, typed
+
+    first, second = h.members
+    dot_limits.remember_worker(first.profile.codex_home, typed("limit"), turn="previous turn")
+    original = h.server.bridge.open
+    held, release = Event(), Event()
+    digest = pool.digest
+    keys = []
+
+    def capture(*parts):
+        if len(parts) == 4 and parts[1] == second.account:
+            keys.append(parts)
+        return digest(*parts)
+
+    def hold(*args, **kwargs):
+        ex = original(*args, **kwargs)
+        held.set()
+        assert release.wait(20)
+        return ex
+
+    monkeypatch.setattr(pool, "digest", capture)
+    monkeypatch.setattr(h.server.bridge, "open", hold)
+    monkeypatch.setattr(replay, "OWNER_WAIT_S", 0.1)
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 0)
+    h.service.silent = True
+    h.service.steps = 0
+    with ThreadPoolExecutor(1) as jobs:
+        producer = jobs.submit(Client(h, stream=False).say().post)
+        try:
+            assert held.wait(10)
+            assert h.where() == [second.profile.name]
+            seed, _, conv, fingerprint = keys[-1]
+            stale_key = digest(seed, first.account, conv, fingerprint)
+            with replay.claim(first.profile.codex_home, stale_key) as stale:
+                stale.response_id = "old"
+                stale.publish({}, {"id": "old", "output_text": "stale member"})
+            repeat = Client(h, stream=False).say()
+            assert repeat.post() is None
+            assert repeat.failures[-1][0] == 503 and "still running since" in repeat.message
+        finally:
+            h.service.wake(old=True)
+            release.set()
+        assert producer.result(10) and len(h.asb.added) == 1

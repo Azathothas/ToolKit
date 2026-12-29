@@ -497,7 +497,25 @@ class Affinity:
                 held.enter_context(replay.owned(self.root, fingerprint, wait, suffix=".retry.lock"))
             except Timeout:
                 error = replay.same_request(PoolError())
-                error.owner_receipts = owner_receipts
+                # A failed-over member may retain a receipt for this fingerprint. Only the
+                # affinity pointer identifies which writer can publish the current answer.
+                with self.transaction() as db:
+                    rows = db.execute(
+                        "SELECT json_extract(data, '$.intent.account'), json_extract(data, '$.intent.receipt_key') "
+                        "FROM routes WHERE scope=? AND json_extract(data, '$.intent.fingerprint')=? LIMIT 2",
+                        (scope, fingerprint),
+                    ).fetchall()
+                    if not rows:
+                        rows = db.execute(
+                            "SELECT json_extract(intent, '$.account'), json_extract(intent, '$.receipt_key') "
+                            "FROM completed WHERE scope=? AND fingerprint=? AND expires>?",
+                            (scope, fingerprint, time.time()),
+                        ).fetchall()
+                error.owner_receipts = tuple(
+                    (member, key)
+                    for member, key in (owner_receipts() if owner_receipts else ())
+                    if rows == [(member.account, key)]
+                )
                 error.wait_key = self.root, fingerprint
                 raise error from None
             (self.root / (fingerprint + ".wait")).unlink(missing_ok=True)

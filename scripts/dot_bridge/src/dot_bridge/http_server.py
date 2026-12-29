@@ -4338,7 +4338,7 @@ def create_http_server(
             root = pctx.codex_home / ".dot_bridge" / "replay"
             budget_key = getattr(busy, "wait_key", (root, key))
             since, elapsed = replay.owner_wait(*budget_key)
-            candidates = busy.owner_receipts() if getattr(busy, "owner_receipts", None) else [(None, key)]
+            candidates = getattr(busy, "owner_receipts", [(None, key)])
             result = replay.Lookup()
             for member, receipt_key in candidates:
                 home = member.profile.codex_home if member else pctx.codex_home
@@ -4348,6 +4348,8 @@ def create_http_server(
                 if member:
                     bundle = state.dispatcher._get_clients(member.profile)
                     member.verify_account(_account_id(bundle, member))
+                elif bundle and _account_id(bundle) != req.account_scope:
+                    raise ProfileIsolationError("Account changed during retry.")
                 if receipt.data.get("state") == "complete":
                     self._replay(receipt, log, started)
                     raise _OwnerReplayed
