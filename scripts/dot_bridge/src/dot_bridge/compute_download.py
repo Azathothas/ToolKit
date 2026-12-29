@@ -318,6 +318,8 @@ def fault(rows, now):
             continue
         if 3 * row["mb_s"] > middle:
             break
+        if comparison.get("scope") == "day":
+            continue
         if not slow or slow[-1]["at"] - row["at"] >= 5:
             slow.append(row)
     if len(slow) >= 2:

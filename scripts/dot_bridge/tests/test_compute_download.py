@@ -204,7 +204,7 @@ def test_download_uses_same_target_daily_peers_once_each_and_clears_on_recovery(
     }
     result = download.compare("bad", histories, {})
     assert result[-1]["comparison"] == {"median_mb_s": 5, "machines": 3, "scope": "day"}
-    assert download.fault(result, 1250)
+    assert download.fault(result, 1250) is None
     histories["bad"].append(s(1501, 6))
     assert not download.fault(download.compare("bad", histories, {}), 1550)
     assert not download.fault(result, 90000)
@@ -297,3 +297,15 @@ def test_download_verdict_reaches_cli_reports_mcp_doctor_and_events(cloud, monke
     assert check["machines"][0]["download"]["mb_s"] == 1
     [alarm] = [r for r in events.read(cloud.home, None, fitness=True) if r["kind"] == "machine.unfit"]
     assert alarm["download"]["mb_s"] == 1 and alarm["download"]["median_mb_s"] == 5
+
+
+def test_historical_fast_peers_cannot_identify_the_lease_during_an_endpoint_slowdown():
+    from dot_bridge import compute_download as download
+
+    def samples(times, rate):
+        return [dict(at=t, mb_s=rate, target="blob", boot="b", state="complete") for t in times]
+
+    histories = {"subject": samples([500, 800], 1), "peer1": samples([100], 5), "peer2": samples([100], 5)}
+    compared = download.compare("subject", histories, {})
+    assert compared[-1]["comparison"]["median_mb_s"] == 5
+    assert download.fault(compared, 810) is None
