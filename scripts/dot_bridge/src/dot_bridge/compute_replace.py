@@ -79,11 +79,11 @@ def silent(name, member):
     until = f" until its lease ends at {utc(member['grant'])}" if member.get("grant") else " until its lease ends"
     copied = (member.get("checkpoint") or {}).get("verified_at")
     last = f"The last copy of its outputs is from {utc(copied)}." if copied else "Its outputs were never copied."
+    # A report cuts a message after 500 characters.
     return (
-        f"{name} does not answer, so its workspace cannot be read and nothing can be moved. No candidate was leased and "
-        f"nothing was ended. It keeps its name, and its files stay on it{until}. It can come back by itself: try again "
-        f"in some minutes. If it does not, all work is lost that was neither pushed nor saved. {last} To go on without "
-        "it, start another one with dot_bridge compute up."
+        f"{name} does not answer, so nothing can be moved. Nothing was leased and nothing was ended. Its files stay on "
+        f"it{until}. It can come back by itself, after 18 to 72 minutes in the cases seen: try again later. If it does "
+        f"not, work that was neither pushed nor saved is lost. {last} dot_bridge compute up starts another one."
     )
 
 
