@@ -116,3 +116,21 @@ def test_overlapping_leases_keep_fractional_time_at_midnight(manager):
     assert report["days_utc"] == {"2026-06-01": 0.0004, "2026-06-02": 0.0004}
     assert [lease["duration_s"] for lease in report["leases"]] == [0.0004, 0.0004]
     assert report["total_s"] == 0.0008
+
+
+@pytest.mark.parametrize(("day", "hours"), [("2026-03-08", 23), ("2026-11-01", 25)])
+def test_date_filter_counts_a_whole_local_day(manager, monkeypatch, day, hours):
+    import time
+    from dot_bridge import managed_usage
+
+    if not hasattr(time, "tzset"):
+        pytest.skip("Needs POSIX local timezone rules")
+    manager._store("env-" + "a" * 32, dict(mode="fork", state="running", created=utc("2026-01-01").timestamp()))
+    try:
+        with monkeypatch.context() as zone:
+            zone.setenv("TZ", "EST5EDT,M3.2.0/2,M11.1.0/2")
+            time.tzset()
+            data = managed_usage.report(manager.home, since=day, until=day, now=utc("2026-12-01"))
+        assert data["total_s"] == hours * 3600
+    finally:
+        time.tzset()

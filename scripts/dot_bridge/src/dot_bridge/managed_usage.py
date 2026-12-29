@@ -72,12 +72,12 @@ def read_intervals(home):
 
 
 def report(home, *, since=None, until=None, now=None):
-    from .usage_report import parse_bound, _local_tz
+    from .usage_report import parse_bound
 
     now = now or dt.datetime.now(dt.UTC)
     try:
-        begin = parse_bound(since, tz=_local_tz(), end=False, now=now)
-        end = parse_bound(until, tz=_local_tz(), end=True, now=now) or now
+        begin = parse_bound(since, tz=None, end=False, now=now)
+        end = parse_bound(until, tz=None, end=True, now=now) or now
     except (OverflowError, ValueError):
         raise ValidationError("Invalid usage period. Use ISO dates or a duration such as 7d.") from None
     if begin and begin >= end:

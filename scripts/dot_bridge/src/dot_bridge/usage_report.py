@@ -184,7 +184,9 @@ def _local_tz() -> dt.tzinfo:
     return tz if tz is not None else dt.UTC
 
 
-def parse_bound(raw: str | None, *, tz: dt.tzinfo, end: bool, now: dt.datetime | None = None) -> dt.datetime | None:
+def parse_bound(
+    raw: str | None, *, tz: dt.tzinfo | None, end: bool, now: dt.datetime | None = None
+) -> dt.datetime | None:
     """`24h`/`7d`/`30m` relative to now, a `YYYY-MM-DD` local day, or an ISO-8601 instant."""
     if raw is None or not raw.strip():
         return None
