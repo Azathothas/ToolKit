@@ -211,7 +211,18 @@ def test_quiet_lease_skips_visit_and_renews_beyond_original_lifetime(running, mo
     row["compute"].update(admission="admitted", keep={"off": True})
     m._store(HANDLE, row)
     monkeypatch.setattr(compute_maintenance, "ensure", lambda home: True)
+    from dot_bridge import compute_fleet_look
+    import json
+
+    calls = []
+
+    def confirm(manager, row, argv, limit, **opts):
+        calls.append((limit, opts))
+        return {"exit_code": 0, "stdout": json.dumps({"id": argv[-1], "state": "drained", "wait_s": 0.05})}
+
+    monkeypatch.setattr(compute_fleet_look, "on_machine", confirm)
     receipt, code = lifecycle.quiet(m, HANDLE, lifecycle.utc(5000))
+    assert calls == [(5, {"strict": True})] and receipt["probes_drained"]
     assert code == 0, receipt
     row = m.record(HANDLE)
     assert row["compute"]["keep"] == {"off": True}

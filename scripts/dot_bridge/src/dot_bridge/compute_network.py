@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from urllib.parse import urlsplit
 
+from . import compute_probe_quiet
 from .errors import ValidationError
 
 DEFAULT = ("https://github.com/", "https://pypi.org/simple/pip/")
@@ -14,7 +15,9 @@ TIMER_REQUESTS = 60
 
 # The guest uses its normal egress route, including a transparent proxy. Disable curl startup files,
 # URL globbing, redirects and response bodies. A refused CONNECT has its own HTTP code.
-PROBE = r"""
+PROBE = (
+    compute_probe_quiet.GUEST
+    + r"""
 import concurrent.futures, json, os, subprocess, sys, time
 def cpu_snapshot():
     # Compare cgroup CPU usage with this lease's effective capacity, including fractional quotas.
@@ -37,10 +40,10 @@ def saturated(before):
     return elapsed >= 0.1 and after[1] - before[1] >= 0.9 * elapsed * after[2]
 def probe_one(url):
     try:
-        done = subprocess.run(
+        done = run_request(
             ["curl", "--disable", "--noproxy", "", "--globoff", "--head", "--silent", "--max-time", "6",
              "--output", "/dev/null", "--write-out", "%{http_code} %{http_connect} %{time_total}", "--", url],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=7)
+            timeout=7)
         http, tunnel, elapsed = done.stdout.decode("ascii").split()
         code = tunnel if int(tunnel) >= 400 else ("curl_%d" % done.returncode if done.returncode else http)
         return [code, round(float(elapsed) * 1000)]
@@ -52,7 +55,8 @@ def probe_rounds(urls, count):
     rows = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(urls)) as pool:
         for index in range(count):
-            time.sleep(max(0, first + index * spacing - time.monotonic()))
+            if not probe_wait(first + index * spacing):
+                break
             if time.monotonic() - first >= 232:
                 break
             stamp = time.monotonic()
@@ -64,6 +68,7 @@ def probe_ages(rows):
     now = time.monotonic()
     return [[round(now - stamp, 2), *data] for stamp, *data in rows]
 """
+)
 
 
 def targets(urls):
@@ -176,6 +181,8 @@ def timer_probe(urls):
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
             return []
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if probe_quiet():
+            return []
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         digests = [hashlib.sha256(url.encode()).hexdigest() for url in urls]
         prior = []

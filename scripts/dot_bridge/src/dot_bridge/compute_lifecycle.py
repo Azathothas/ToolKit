@@ -749,24 +749,43 @@ def quiet(manager, lease, until):
         worker = resolve_handle(manager, lease)
         out["handle"] = worker
         # Drain a visit already doing work. Later visits re-read the window under this same lock.
-        with operation(manager, worker, action="quiet"), state(manager, worker):
-            end = keep_request(until=until)["until"]
-            row = manager.record(worker)
-            require(row and row.get("state") == "running", "Choose a running compute lease.")
-            member = local(manager, worker, row)
-            require_same_disk(member)
-            require(
-                was_admitted(row)
-                and not member.get("replaced")
-                and not row.get("release_pending")
-                and member.get("grant", 0) > service_time()
-                and "ttl_seconds" in member,
-                "Choose an admitted lease with an active, renewable grant.",
-            )
-            member["quiet_until"] = end
-            manager._store(worker, row)
+        from uuid import uuid4
+        from . import compute_probe_quiet
+
+        with operation(manager, worker, wait=3, action="quiet"):
+            with state(manager, worker):
+                end = keep_request(until=until)["until"]
+                row = manager.record(worker)
+                require(row and row.get("state") == "running", "Choose a running compute lease.")
+                member = local(manager, worker, row)
+                require_same_disk(member)
+                require(
+                    was_admitted(row)
+                    and not member.get("replaced")
+                    and not row.get("release_pending")
+                    and member.get("grant", 0) > service_time()
+                    and "ttl_seconds" in member,
+                    "Choose an admitted lease with an active, renewable grant.",
+                )
+                pending = member.get("probe_quiet_pending") or {}
+                previous = [member.get("probe_quiet_token"), pending.get("id")]
+                token = pending["id"] if pending.get("until") == end else uuid4().hex
+                member.update(quiet_until=end, probe_quiet_pending={"id": token, "until": end})
+                manager._store(worker, row)
+            waited = compute_probe_quiet.drain(manager, row, worker, end, previous, token, utc(end))
+            with state(manager, worker):
+                local(manager, worker, row)
+                row["compute"].pop("probe_quiet_pending", None)
+                row["compute"]["probe_quiet_token"] = token
+                manager._store(worker, row)
         out = projection(manager.home, worker, row)
-        out.update(reason="lease_quiet", timer_process=ensure(manager.home))
+        out.update(
+            reason="lease_quiet",
+            timer_process=ensure(manager.home),
+            probes_drained=True,
+            probe_drain_seconds=waited,
+            detail=f"Guest probes drained in {waited:.2f} s. Lease renewal continues.",
+        )
         return out, 0
     except Exception as exc:
         return _refused(out, exc), 1
@@ -1307,6 +1326,9 @@ def projection(home, worker, row):
                 (
                     out.get("warning"),
                     f"Quiet until {out['quiet_until']}. Machine visits pause and lease renewal continues.",
+                    "The guest probe drain is unconfirmed. Repeat compute quiet to confirm it."
+                    if member.get("probe_quiet_pending")
+                    else "",
                 ),
             )
         )

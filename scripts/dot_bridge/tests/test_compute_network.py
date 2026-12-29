@@ -52,10 +52,12 @@ def test_timer_samples_on_existing_visit_and_skips_quiet_and_save(monkeypatch):
     facts = compute_machine.look(manager, row)
     assert len(calls) == 1 and "http_connect" in calls[0][3]
     assert len(facts["network_rounds"]) == 1
-    for quiet, saving in ((time.time() + 60, False), (0, True)):
-        row["compute"]["quiet_until"] = quiet
-        compute_machine.look(manager, row, read_only=saving)
-        assert "http_connect" not in calls[-1][3]
+    row["compute"]["quiet_until"] = time.time() + 60
+    assert compute_machine.look(manager, row) == {"probe_quiet": True}
+    assert len(calls) == 1
+    row["compute"]["quiet_until"] = 0
+    compute_machine.look(manager, row, read_only=True)
+    assert len(calls) == 2 and "http_connect" not in calls[-1][3]
 
 
 def test_history_merges_concurrent_rounds_and_expires_old_evidence():

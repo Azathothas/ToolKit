@@ -71,8 +71,7 @@ def fetch_download(url):
     stamp = time.monotonic()
     before = cpu_snapshot()
     try:
-        reply = subprocess.run([sys.executable, "-IB", "-c", DOWNLOAD_PROGRAM, url, str(DOWNLOAD_SIZE)],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+        reply = run_request([sys.executable, "-IB", "-c", DOWNLOAD_PROGRAM, url, str(DOWNLOAD_SIZE)], timeout=10)
         result = json.loads(reply.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         result = dict(code="transport", bytes=0, seconds=0, state="unavailable")

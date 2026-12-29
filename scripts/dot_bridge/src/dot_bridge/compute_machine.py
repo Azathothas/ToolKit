@@ -147,13 +147,16 @@ def told_jobs(said):
 
 def look(manager, row, *, read_only=False):
     """One command on the machine, over the channel that every visit of the timer uses. No login."""
-    from . import compute_download, compute_maintenance, compute_network, rpc_log
+    from . import compute_download, compute_maintenance, compute_network, compute_probe_quiet, rpc_log
     from .compute_record import quiet_deadline
 
     now = time.time()
+    routine = compute_maintenance._in_timer and not read_only
+    if routine and quiet_deadline(row["compute"]) > now:
+        return {"probe_quiet": True}
     previous = row["compute"].get("last_network_probe")
     due = not isinstance(previous, (int, float)) or not 0 <= now - previous < OBSERVE_S
-    sample = compute_maintenance._in_timer and not read_only and due and quiet_deadline(row["compute"]) <= now
+    sample = routine and due
     argv = ["/usr/bin/python3", "-IB", "-c", OBSERVE]
     if sample:
         urls = compute_network.targets(row["compute"].get("probe_urls"))
@@ -163,10 +166,13 @@ def look(manager, row, *, read_only=False):
             compute_network.PROBE
             + compute_download.REMOTE
             + compute_download.TIMER
+            + compute_probe_quiet.SKIP
             + compute_network.TIMER_PROBE
             + OBSERVE
         )
         argv.extend([json.dumps(urls), download_url, "1" if download_due else "0"])
+    elif routine:
+        argv[-1] = compute_probe_quiet.STATE + compute_probe_quiet.SKIP + OBSERVE
     guest = "guest_options" in row["compute"]
     started = time.monotonic()
     with rpc_log.private_probe(
@@ -183,6 +189,8 @@ def look(manager, row, *, read_only=False):
     if reply.get("exit_code") != 0:
         return None
     seen = json.loads(reply["stdout"])
+    if routine and seen.get("probe_quiet") is True:
+        return {"probe_quiet": True}
     facts = {name: number(seen[name], name == "cpus") for name in NUMBERS}
     if sample:
         facts["last_network_probe"] = now
@@ -280,6 +288,8 @@ def observe(manager, worker, row, *, read_only=False, at_once=False):
         else:
             member["first_look_missed_at"] = time.time()
         manager._store(worker, row)
+        return
+    if facts.get("probe_quiet"):
         return
     compare(facts, last)
     if (

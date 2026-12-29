@@ -33,6 +33,8 @@ SPEED = (
     network.PROBE
     + compute_download.REMOTE
     + r"""
+if probe_quiet():
+    print(json.dumps({"probe_quiet":True})); raise SystemExit
 probe_began = time.monotonic()
 probe_rows, download = [], None
 if len(sys.argv) > 2:
@@ -88,8 +90,12 @@ print(json.dumps(dict(rounds=rounds,disks=[d for d in disks if d],cpus=cpus,cpu=
 )
 
 # It runs in a login of the user, so the limits and the way out are those of the user's programs.
-CHECK = r"""
+CHECK = (
+    network.PROBE
+    + r"""
 import json,os,resource,shutil,subprocess,sys,threading,time,urllib.error,urllib.request
+if probe_quiet():
+    print(json.dumps({"probe_quiet":True})); raise SystemExit
 asked=json.loads(sys.argv[1])
 def text(path):
     try: return open(path).read().strip()
@@ -99,7 +105,10 @@ def web(url):
         code, _ = probe_one(url)
         return int(code) if code.isdigit() else code
     for pause in (2,None):
-        try: return urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"curl/8.5.0"}),timeout=20).status
+        try:
+            with request_slot(), urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"curl/8.5.0"}),timeout=20) as reply:
+                return reply.status
+        except BlockingIOError: return "quiet"
         except urllib.error.HTTPError as exc: return exc.code
         except (OSError,ValueError) as exc:
             why=str(getattr(exc,"reason",exc))[:120] or type(exc).__name__
@@ -133,6 +142,7 @@ out.update(disk_free_bytes=shutil.disk_usage(folder).free,memory_free_bytes=memo
     machine_id=text("/etc/machine-id"),workspace=text("/workspace/.dot-bridge-lease"),boot=text("/proc/sys/kernel/random/boot_id"))
 print(json.dumps(out))
 """
+)
 
 
 def side_by_side(call, items, at_once, *, stop=None, tick=None, tick_s=60, limit_s=None):
@@ -220,6 +230,8 @@ def change(manager, worker, edit, *, wait=30.0):
 def read_speed(text, urls=None, download_url=None, *, started=None):
     """The answer of SPEED. The machine can be in other hands, so a senseless answer is none."""
     seen = json.loads(text)
+    if seen.get("probe_quiet") is True:
+        raise BridgeError("The lease is quiet. Measure again after its quiet deadline.", code="lease_quiet")
     rounds = [float(value) for value in seen["rounds"]]
     disks = [int(value) for value in seen.get("disks") or ()]
     if len(rounds) != 2 or not all(0 < value < SPEED_S for value in rounds) or not 0 < int(seen["cpus"]) < 10_000:
@@ -538,7 +550,7 @@ def check(manager, lease, tools, *, urls=None):
         if why := lost_disk(row):
             return {"name": lease, "handle": worker, "ok": False, "login": False, "same_disk": False, "faults": [why]}
         endpoints = WEB if urls is None else {f"probe_{i}": url for i, url in enumerate(network.targets(urls), 1)}
-        program = CHECK if urls is None else network.PROBE + CHECK
+        program = CHECK
         argv = [
             "python3",
             "-IB",
@@ -576,6 +588,8 @@ def check(manager, lease, tools, *, urls=None):
         if reply["exit_code"] != 0:
             raise ValueError
         seen = json.loads(reply["stdout"])
+        if seen.get("probe_quiet") is True:
+            return {**out, "faults": ["The lease is quiet. Check again after its quiet deadline."]}
         if urls is not None:
             # This guest program returns only protocol codes. Arbitrary stderr or reflected URLs
             # are not evidence and must not travel with a fleet report.

@@ -63,6 +63,7 @@ def test_guest_cpu_saturation_marks_background_samples_at_collection(monkeypatch
 
     guest = {}
     exec(network.PROBE + dl.REMOTE, guest)
+    guest["probe_quiet"] = lambda: False
     guest["probe_one"] = lambda url: ["503", 5000]
     # cgroup accounting consumed four processor-seconds per second in each transfer.
     samples = iter([(0, 0, 4), (5, 20, 4), (10, 20, 4), (11, 24, 4)])
@@ -71,7 +72,7 @@ def test_guest_cpu_saturation_marks_background_samples_at_collection(monkeypatch
     [row] = network.observations(guest["probe_ages"](guest["probe_rounds"](urls, 1)), urls, 100)
     assert row.get("busy") and network.summary([row])["failed"] == 1
     answer = dict(code="200", state="complete", bytes=1000000, seconds=1)
-    monkeypatch.setattr(guest["subprocess"], "run", lambda *a, **k: SimpleNamespace(stdout=json.dumps(answer)))
+    monkeypatch.setitem(guest, "run_request", lambda *a, **k: SimpleNamespace(stdout=json.dumps(answer)))
     stamp, raw = guest["fetch_download"](dl.DEFAULT_URL)
     rate = dl.observation([0, raw], dl.DEFAULT_URL, 100)
     assert rate["mb_s"] == 1 and rate.get("busy")
