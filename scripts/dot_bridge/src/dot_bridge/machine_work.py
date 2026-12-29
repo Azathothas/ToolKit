@@ -38,7 +38,7 @@ def shown(machine, w):
                 ],
             )
         ),
-        **{key: w[key] for key in ("error_code", "retry_at", "suggested_action") if key in w},
+        **{key: w[key] for key in ("error_code", "retry_at", "suggested_action", "waiting_since", "phase") if key in w},
         **{key: w[key] for key in ("reason", "started_by", "request_tokens", "also_ran") if w.get(key)},
     )
 

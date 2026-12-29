@@ -280,6 +280,8 @@ def row_of(machine, worker, seen):
     if turn["state"] not in agent.FINAL:
         down = seen.get("tunnel_down_s")
         why = "" if down is None else f"{machine} has no tunnel to the PC for {down:.0f} s. Its model requests wait."
+        if down is None and (since := (turn.get("refusal") or {}).get("waiting_since")):
+            row.update(rules.waiting(since))
         return dict(row, state=turn["state"], code=None, why=why)
     status, code, reason, text = stopped(machine, name, turn, worker)
     if code in rules.LIMITS:
@@ -884,6 +886,17 @@ def listing(args):
             continue
         busy = [worker["name"] for worker in seen["workers"] if current(worker)["state"] not in agent.FINAL]
         facts = {key: seen[key] for key in ("load_1m", "cpus", "memory_used_percent", "free_mb", "tunnel_down_s")}
+        status = {}
+        for worker in seen["workers"]:
+            if current(worker).get("refusal"):
+                view = row_of(name, worker, seen)
+                status[worker["name"]] = {
+                    k: view[k]
+                    for k in ("waiting_since", "phase", "error_code", "retry_at", "suggested_action")
+                    if k in view
+                }
+        if status:
+            facts["worker_status"] = status
         rows.append(dict(name=name, workers=busy, **facts))
     code = int(any("problem" in row for row in rows))
     if args.as_json:
@@ -901,6 +914,9 @@ def listing(args):
             f"{row['name']}: {len(row['workers'])} workers, load {row['load_1m']:.1f} on {row['cpus']} CPUs, memory "
             f"{'unknown' if used is None else f'{used:.0f} %'}, {row['free_mb'] >> 10} GB free, {tunnel}"
         )
+        for worker, status in row.get("worker_status", {}).items():
+            if status.get("phase"):
+                lines.append(f"  {worker} {status['phase']}")
     return "\n".join(lines), code
 
 

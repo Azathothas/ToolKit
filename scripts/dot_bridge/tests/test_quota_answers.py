@@ -277,14 +277,18 @@ def test_a_worker_on_a_machine_keeps_the_code_of_its_limit(gateway, measured, li
     reply = ask(h, "responses", stream=stream)
     if reply.status_code == 200:
         [raw] = [line[5:] for line in reply.text.splitlines() if line.startswith("data:") and "response.failed" in line]
-        assert Supervisor.failure(raw) == (code, None)
+        found, error = Supervisor.failure(raw), json.loads(raw)["response"]["error"]
     else:
-        assert Supervisor.failure(reply.text, whole=True) == (code, None)
+        found, error = Supervisor.failure(reply.text, whole=True), reply.json()["error"]
+    # A window of credits has a time at which it opens. The worker passes it on. The daily limit names none here.
+    opens = error.get("retry_after") or error.get("reset_at")
+    assert found == (code, None, opens if limit != "daily" else None)
+    assert limit == "daily" or opens
     turn = {"state": "done", "exit_code": 1, "error": "You have hit your usage limit"}
     ended = machine_rules.stop(turn, go_on="send", new="new", place="here", refusal={"code": code}, known=ERROR_CODES)
-    assert ended[:3] == ("failed", code, "gateway_refused")
+    assert ended[:3] == ("failed", code, "gateway_refused" if limit == "daily" else "credit_limit")
 
 
 def test_an_invalid_prompt_of_the_service_stays_one():
     failed = {"type": "response.failed", "response": {"error": {"code": "invalid_prompt", "message": "no"}}}
-    assert Supervisor.failure(json.dumps(failed)) == ("invalid_prompt", None)
+    assert Supervisor.failure(json.dumps(failed)) == ("invalid_prompt", None, None)

@@ -125,7 +125,8 @@ def stop(turn, *, go_on, new, place, refusal=None, known=()):
         return "completed", None, None, None
     if code in LIMITS:
         share = code == "gateway_share_limit"
-        cause = "No conversation place was available" if share else f"Credit limit, {opens(refusal)}"
+        label = "Dot limit" if code == LIMIT else "Credit limit"
+        cause = "No conversation place was available" if share else f"{label}, {opens(refusal)}"
         action = next_step(refusal.get("retry_at"), go_on)
         text = f"{cause} ({code}). Its files are in {place}. {action}"
         return "failed", code, "share_limit" if share else "credit_limit", text
@@ -175,6 +176,11 @@ def printable(text):
     return "".join(c if c.isprintable() else " " for c in str(text))
 
 
+def waiting(since):
+    clock = time.strftime("%H:%M", time.gmtime(since))
+    return dict(waiting_since=since, phase=f"waits for a place since {clock} UTC")
+
+
 def table(rows):
     """The WORK column holds what `machine wait` takes. TOKENS is what each model request of the worker costs now."""
     cells, long = [("WORK", "STATE", "TOKENS", "WHY", "LAST LINE")], False
@@ -182,7 +188,8 @@ def table(rows):
         work, tokens = "/".join(row[key] for key in ("kind", "machine", "name")), row.get("request_tokens")
         long = long or (tokens or 0) >= LONG
         count = "-" if tokens is None else f"{tokens:,}{' LONG' if tokens >= LONG else ''}"
-        cells.append(tuple(map(printable, (work, row["state"], count, row["why"], row["last_line"]))))
+        state = row["phase"] if row.get("waiting_since") else row["state"]
+        cells.append(tuple(map(printable, (work, state, count, row["why"], row["last_line"]))))
     widths = [max(len(row[i]) for row in cells) for i in range(4)]
     lines = ["  ".join([*(v.ljust(w) for v, w in zip(row, widths)), row[4]]).rstrip() for row in cells]
     if long:

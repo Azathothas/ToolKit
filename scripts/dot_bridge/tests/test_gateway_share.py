@@ -7,6 +7,7 @@ from provider_harness import Harness, TOKEN
 from test_worker_plane import done
 
 from dot_bridge import cli, http_server
+from dot_bridge.gateway_share import Shares
 
 
 def test_live_client_limit(tmp_path, capsys):
@@ -124,6 +125,45 @@ def test_subject_iterator_applies_to_every_conversation(tmp_path):
     limits.set(*client, 1, None)
     with pytest.raises(ShareLimit):
         limits.admit_many(iter([client]), ["one", "two"], now=100)
+
+
+def test_a_busy_file_delays_a_request_and_does_not_end_it(tmp_path):
+    """Twelve waiting requests and two gateways on a slow disk: one of them got "database is locked" after 5 seconds."""
+    import sqlite3
+    import threading
+    import time
+
+    shares = Shares(tmp_path)
+    shares.set("account", "a", 1, None)
+    held = threading.Event()
+
+    def other_gateway():
+        db = sqlite3.connect(shares.path, isolation_level=None)
+        db.execute("BEGIN IMMEDIATE")
+        held.set()
+        time.sleep(6.5)
+        db.execute("COMMIT")
+        db.close()
+
+    holder = threading.Thread(target=other_gateway)
+    holder.start()
+    assert held.wait(5)
+    errors = []
+
+    def ask(number):
+        try:
+            shares.wait([("account", "a")], f"client {number}", number)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    clients = [threading.Thread(target=ask, args=(n,)) for n in range(12)]
+    for thread in clients:
+        thread.start()
+    for thread in [holder, *clients]:
+        thread.join(40)
+    assert not errors
+    with shares.transaction() as db:
+        assert db.execute("SELECT count(*) FROM queue").fetchone() == (12,)
 
 
 def test_oldest_waiter_keeps_rank_across_client_and_account_admission(tmp_path):

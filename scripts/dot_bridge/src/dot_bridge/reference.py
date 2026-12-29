@@ -2015,6 +2015,8 @@ A turn keeps its place while running or waiting for tools and for one minute aft
 After failure or detection of gateway loss, the return period is fifteen minutes.
 
 A full cap returns HTTP 429 `gateway_share_limit`, even for streams. Follow `Retry-After` (at most 60 seconds).
+Streams of workers on machines wait for a place in place of that, in the order of their arrival, as long as
+`--limit-wait` allows. They also wait for the first window to open when the windows of all members are full.
 
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
 The pool skips that account until reset, for at least one minute or fifteen minutes without a known reset.

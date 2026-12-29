@@ -171,6 +171,27 @@ def running_on(home, machine):
     return [row["name"] for row in _rows(home) if row["machine"] == machine and _active(row)]
 
 
+def worker_status(home, machine, state):
+    """Last known limits and live waits beside the active names in machine list."""
+    result = {}
+    waiting = state.get("waiting", {}).get(machine, {})
+    for row in _rows(home):
+        if row["machine"] != machine or not (turns := _in_order(row)):
+            continue
+        name = row["name"]
+        turn = next((t for t in turns if t["state"] in OPEN), turns[-1])
+        if turn["state"] in OPEN and (since := waiting.get(turn["id"])):
+            result[name] = machine_rules.waiting(since)
+        elif turn.get("error_code") in machine_rules.LIMITS:
+            when = turn.get("retry_at")
+            result[name] = dict(
+                error_code=turn["error_code"],
+                retry_at=when,
+                suggested_action=machine_rules.next_step(when, f"machine send {machine} {name} FILE"),
+            )
+    return result
+
+
 def units_on(home, machine, *, ask=False):
     """How much works there, in the units of machine_rules. The machine also counts what a lead started."""
     rows = [row for row in _rows(home) if row["machine"] == machine and _active(row)]
@@ -1008,6 +1029,10 @@ class MachineWorkers:
             elif self.no_supervisor:
                 text = f"The tunnels do not run: {self.no_supervisor} Run dot_bridge machine check {row['machine']}."
                 out.update(error_code="machine_tunnel_down", error=text)
+            elif now["state"] == "running" and row.get("tunnel", True):
+                state = read_json(machines.folder(self.home) / "supervisor.json")
+                if since := state.get("waiting", {}).get(row["machine"], {}).get(now["id"]):
+                    out.update(machine_rules.waiting(since))
             if turn_start := now.get("started_at"):
                 out["elapsed_s"] = max(0, int(time.time() - turn_start))
         elif now.get("error_code"):

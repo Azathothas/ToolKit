@@ -968,6 +968,7 @@ class DotPool:
                     member = place.__enter__()
                 except ShareLimit as exc:
                     if exc.kind != "account":
+                        exc.conversation = digest(conv.scope, conv.key)
                         raise
                     if owner in ("", *skipped) or not can_move or not _portable(req):
                         raise _all_full([*shut, exc], digest(conv.scope, conv.key)) from None
