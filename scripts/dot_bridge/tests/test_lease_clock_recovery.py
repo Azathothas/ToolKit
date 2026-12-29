@@ -95,3 +95,22 @@ def test_sleep_with_a_synchronized_clock_does_not_cancel_an_urgent_renewal(monke
     row = dict(state="running", create_at=start, compute=dict(ttl_seconds=8 * 3600, grant=grant))
     elapsed[0] = grant - start - 90
     assert lifecycle.timer_renewal_due(row, clock.time(), 1)
+
+
+def test_short_grant_text_and_warning_use_the_service_clock(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_record, runtime_env
+
+    start = 1800000000
+    grant = start + 6 * 3600
+    local_now = grant - 90 - 8 * 3600
+    clock = SimpleNamespace(time=lambda: local_now, monotonic=lambda: 0)
+    monkeypatch.setattr(runtime_env, "time", clock)
+    monkeypatch.setattr(compute_record, "time", clock)
+    runtime_env.note_clock_offset(8 * 3600, "date_header")
+    row = dict(
+        create_at=start - 8 * 3600, compute=dict(service_allocated_at=start, ttl_seconds=8 * 3600, admission="admitted")
+    )
+    text = lifecycle.lifetime_text(row, grant, local_now)
+    assert text.startswith("expires in 1 min, ") and text.endswith("(in 2 h)")
+    assert lifecycle.expiry_warning(row, grant, local_now)

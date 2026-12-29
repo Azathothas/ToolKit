@@ -260,10 +260,15 @@ def lifetime_text(row, grant, now):
         return "kept until you turn it off"
     if until is not None and until > max(now, grant):
         return "kept until " + clock_text(until)
-    left = max(0, int(grant - now) // 60)
+    current = service_time(now)
+    left = max(0, int(grant - current) // 60)
     text = f"expires in {left // 60} h {left % 60} min" if left >= 60 else f"expires in {left} min"
     requested = (allocation_time(row) or 0) + (row["compute"].get("ttl_seconds") or 0)
-    return f"{text}, {RENEWED}{soon_text(requested)}" if requested > max(now, grant) and was_admitted(row) else text
+    return (
+        f"{text}, {RENEWED}{soon_text(requested, current)}"
+        if requested > max(current, grant) and was_admitted(row)
+        else text
+    )
 
 
 def renewal_due(row, grant, now, ahead=0):
@@ -802,7 +807,7 @@ WARN_LEAD_S = 1800
 
 
 def expiry_warning(row, deadline, now, worker="LEASE"):
-    if not 0 < deadline - now <= WARN_LEAD_S:
+    if not 0 < deadline - service_time(now) <= WARN_LEAD_S:
         return None
     text = f"Compute lease ends at {utc(deadline)}."
     if row["compute"].get("replaced"):
