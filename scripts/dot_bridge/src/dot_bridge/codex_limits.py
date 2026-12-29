@@ -14,7 +14,7 @@ from filelock import FileLock, Timeout
 
 from .dot_limits import _ensure_store, scope
 from .errors import BridgeError
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 
 WORKER = "usage_limit_exceeded"
 UNKNOWN_S = 900  # So long an account rests if nobody knows when its window opens.
@@ -38,11 +38,17 @@ def _valid_row(row):
     return True
 
 
-def _read():
+def _read(*, strict=False):
     try:
-        rows = json.loads(_path().read_text(encoding="utf8"))
-        return {key: row for key, row in rows.items() if _valid_row(row)} if isinstance(rows, dict) else {}
+        rows = json.loads(read_shared(_path()))
+        if not isinstance(rows, dict):
+            raise ValueError("Invalid account store.")
+        return {key: row for key, row in rows.items() if _valid_row(row)}
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError):
+        if strict:
+            raise
         return {}
 
 
@@ -60,10 +66,10 @@ def remember(home, reset_at=None):
     try:
         _ensure_store(path.parent)
         with FileLock(str(path) + ".lock", timeout=3):
-            rows = {name: row for name, row in _read().items() if row.get("until", 0) > now}
+            rows = {name: row for name, row in _read(strict=True).items() if row.get("until", 0) > now}
             rows[key] = dict(at=now, until=max(until, now + 60), named=bool(reset_at))
             atomic_write_text(path, json.dumps(rows), private=True)
-    except (OSError, Timeout):
+    except (OSError, Timeout, ValueError):
         pass  # The account refuses the next request again, without any cost.
 
 
