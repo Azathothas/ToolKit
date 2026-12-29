@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=9b8bbd9ccff808c4109aa70519d3f765a7818c1b6ad3b8fe5a5e0c09ca9b9ce8 -->
+<!-- bridge-sha256: PinnedSha256=4f2d26d887668d39c83acf67f262c043c3f0a72f97220355564c106a5cb7d39c -->
 
 # dot-bridge-operator
 
@@ -528,6 +528,10 @@ Use `dot_bridge usage --view activity` for the calendar, peak day, longest strea
 
 Run `dot_bridge usage --source bridge --view health` for errors, trends, throttling, hedging and slow models.
 Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
+The default access log rotates at 32 MiB and keeps one previous file. Reports read both files.
+For a different retention policy, set `serve --log-file` to a different path and manage its rotation.
+After a listener exits mid-stream, the next listener records `stream_lost` for unfinished requests.
+Check the prior turn result before submitting again.
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
 
 For both payers by member and model, run the first command. The next two select
