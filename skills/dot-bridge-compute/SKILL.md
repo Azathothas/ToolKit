@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=610fbd819a01b460e75882f3f642823dc085b566169298fdd716ef62ee1280b1 -->
+<!-- bridge-sha256: PinnedSha256=3b847b625779bb846eb183254a50abc64b526b1b59dadfe8c5bcf33697c383d1 -->
 
 # dot-bridge-compute
 
@@ -457,13 +457,13 @@ The provider controls the default daemon.
 
 With rootless Docker and user namespaces, `dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon.
 Add `--driver fuse-overlayfs` if the guest supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
-`--data-dir DIR` selects an existing guest directory. To keep layers after the container ends, mount persistent storage there exclusively.
+`--data-dir DIR` selects an existing guest directory. To keep layers after the container ends, mount persistent storage there. Use that storage for nothing else.
 Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
 In the guest, build with `docker --context dot-bridge build .`.
 
 Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
 Use `--password-stdin` to pipe a short-lived token. The guest process environment carries the password to the login command.
-Docker may save reversible credentials in its Docker configuration file unless you configure a credential helper.
+Docker may save reversible credentials in its configuration file. A credential helper prevents this.
 
 Check `command -v rootbox` first. Each call starts a fresh inner container with a shared `/workspace`.
 Run the update, install and tool together. Read the output in the guest shell.
