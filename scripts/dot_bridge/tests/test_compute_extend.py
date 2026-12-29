@@ -295,3 +295,10 @@ def test_expiry_warning_has_a_runnable_renewal(running, monkeypatch, kept):
         assert args.compute_action == "keep" and args.keep_for
         result, code = lifecycle.keep(m, args.handle, duration=args.keep_for)
         assert not code and lifecycle.is_kept(m.record(HANDLE), 1600)
+
+
+def test_expiry_warning_for_never_admitted_start(running):
+    warning = lifecycle.projection(running.m.home, HANDLE, running.row)["warning"]
+    assert "compute keep" not in warning
+    args = cli._build_parser().parse_args(warning.split("dot_bridge ")[1].split(".")[0].split())
+    assert args.compute_action == "up" and args.resume == HANDLE

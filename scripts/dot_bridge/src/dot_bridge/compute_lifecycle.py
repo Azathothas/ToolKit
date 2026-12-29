@@ -762,6 +762,10 @@ def expiry_warning(row, deadline, now, worker="LEASE"):
     text = f"Compute lease ends at {utc(deadline)}."
     if row["compute"].get("replaced"):
         return f"{text} The machine was replaced. Retry the final copy with compute down LEASE."
+    from .compute_admission import was_admitted
+
+    if row["compute"].get("admission") == "incomplete" and not was_admitted(row):
+        return f"{text} The timer cannot renew an unfinished start. Run dot_bridge compute up --resume {worker}."
     if is_kept(row, deadline):
         # The timer has tried since KEEP_LEAD_S before the end.
         failure = (row["compute"].get("renewal") or {}).get("failure_type")
