@@ -524,3 +524,11 @@ def test_new_access_log_is_private_under_a_shared_umask(tmp_path, managed):
         os.umask(old)
     assert path.read_bytes() == b"{}\n"
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_no_restart_target_identifies_profile_lookup(tmp_path):
+    from dot_bridge.gateway_restart import request_restart
+
+    (tmp_path / ".dot_bridge").mkdir()
+    with pytest.raises(gateway.BridgeError, match="this profile.*doctor --local-only"):
+        request_restart(tmp_path, free_port())

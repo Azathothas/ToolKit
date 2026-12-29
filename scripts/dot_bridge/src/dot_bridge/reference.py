@@ -1664,7 +1664,8 @@ Check the prior turn result before submitting again.
 ### Restart a gateway without a pause
 
 A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
-It works for a managed gateway and for `serve`. Use another terminal and the same profile.
+Use another terminal and the same profile as the managed gateway or foreground `serve`.
+The offline echo listener runs separately. Stop and relaunch it to reload tokens or code.
 
 With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
 The successor takes the existing listening socket. It also takes the pending connection queue.

@@ -292,7 +292,12 @@ def request_restart(home, port=None, drain=None):
                     targets.append((marker, record))
             except (psutil.Error, OSError, KeyError, ValueError):
                 continue
-        if len(targets) != 1:
+        if not targets:
+            raise BridgeError(
+                "No matching gateway in this profile registered for graceful restart. "
+                "Check serve_gateways in dot_bridge doctor --local-only --json."
+            )
+        if len(targets) > 1:
             raise BridgeError("Select one running restart-capable gateway with --port PORT.")
         marker, record = targets[0]
         request = root / ("restart-" + record["generation"])
