@@ -267,4 +267,6 @@ def test_an_unchanged_client_is_checked_once(tmp_path, monkeypatch):
     os.utime(exe, ns=(info.st_atime_ns, info.st_mtime_ns + 100))
     assert package.install(tmp_path) is None
     exe.write_bytes(b"test executable")
+    # Windows can give this write the time of the first one, and then nothing tells the two files apart.
+    os.utime(exe, ns=(info.st_atime_ns, info.st_mtime_ns + 200))
     assert package.install(tmp_path) == exe and len(started) == 2
