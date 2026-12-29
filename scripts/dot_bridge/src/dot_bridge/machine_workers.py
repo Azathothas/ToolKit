@@ -304,7 +304,9 @@ class MachineWorkers:
             known = ", ".join(sorted(machines.load(self.home)))
             if not known:
                 raise ValidationError("No machines are registered. Ask the operator to register one.")
-            raise ValidationError(f"environment=machine needs machine. Set machine in worker_spawn to one of: {known}.")
+            raise ValidationError(
+                f"environment=machine needs machine. Registered: {known}. Set machine in worker_spawn."
+            )
         if not args.get("name") or not args.get("prompt"):
             raise ValidationError("A machine worker needs its own name and prompt. Call worker_spawn once for each.")
         if args.get("backend", "dots") != "dots":

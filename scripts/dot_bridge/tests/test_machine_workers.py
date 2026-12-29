@@ -464,4 +464,5 @@ def test_missing_machine_offers_a_worker_step(tmp_path, monkeypatch, known):
     assert "dot_bridge" not in str(exc.value)
     assert ("worker_spawn" if known else "operator") in str(exc.value)
     if known:
+        assert "Registered: dev" in str(exc.value)
         machine_workers.MachineWorkers._check_spawn(workers, dict(args, machine="dev"))
