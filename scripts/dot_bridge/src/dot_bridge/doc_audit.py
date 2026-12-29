@@ -18,6 +18,7 @@ DECLARATIONS = {"recipes", "reference", "docs", "doc_audit", "doc_spec", "doc_ex
 REMOTE_PROGRAMS = {
     "env_docker_guest",
     "job_remote",
+    "replace_files",
     "replace_left",
     "group_door",
     "machine_agent",

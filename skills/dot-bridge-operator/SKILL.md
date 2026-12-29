@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=ccedd92b94324da176bd9886d838881fbfc8ef0b781f07c66e4b8ed0d0b1cfbc -->
+<!-- bridge-sha256: PinnedSha256=c7dff06aaadf8baa79c3c2e12dad663adc70d52333cb752d22563fe242df8ea1 -->
 
 # dot-bridge-operator
 
@@ -3102,11 +3102,13 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `W/.agents/skills/{cloud-worker-ops,tailbridge}/SKILL.md` | `Worker installation` | `cloud_worker_env userland.sh` | `Worker skills` |
 | `W/.cache/dot-bridge-cloud-worker/{digest}` | `Worker installation` | `userland.sh` | `Download cache` |
 | `W/.config/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `pre-C8 userland.sh (legacy)` | `Shell settings in snapshots baked before C8; still sourced by their startup hooks, never written or deleted by this version` |
+| `W/.config/systemd/user/cloud-agent-{id}.service` | `Tailnet` | `session-start.sh tailnet_worker` | `Unit that starts ~/.dtn/bridge.sh, with its link in default.target.wants` |
 | `W/.dtn-k/{key,install.log,up.log,id-helper}` | `Tailnet` | `tailnet_worker` | `Private ephemeral join state` |
 | `W/.dtn-tailbridge[.part.*]` | `Tailnet` | `tailnet_worker, userland.sh` | `Verified helper` |
 | `W/.dtn/{bridge.sh,environment.sh,ssh-user-bin/id}` | `Tailnet` | `session-start.sh tailnet_worker` | `Rootless node and compatibility helpers` |
 | `W/.local/share/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `userland.sh` | `Shell settings` |
 | `W/.local/share/dot-bridge-cloud-worker/isolate.sh` | `Worker installation` | `userland.sh` | `Runs tools with their config, caches and data outside the platform's dot directories` |
+| `W/.local/share/tailscale/tailscaled.log.conf` | `Tailnet` | `session-start.sh tailnet_worker` | `Log identity of the tailscaled in ~/.dtn` |
 | `W/.local/state/dot-bridge-cloud-worker/replaced/{file}` | `Worker installation` | `compute repair` | `Changed programs that a repair replaced` |
 | `W/.local/state/dot-bridge-cloud-worker/{xdg,leases/HANDLE/xdg}` | `Worker installation` | `userland.sh, compute-manifest.py, compute admission` | `Isolated tool state for the bake and for each lease's version checks` |
 | `W/.local/{bin,opt}/ and W/.cargo/bin` | `Worker installation` | `userland.sh` | `Installed tools and links` |
@@ -3385,13 +3387,13 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `registry_unavailable` | `agent_spec` | `The bridge could not save worker state. Restore storage access. End this session and use worker_adopt from a new session.` |
 | `replacement_access_in_use` | `compute` | `Inspect the existing access with compute status LEASE.` |
 | `replacement_busy` | `compute` | `Wait for the current replacement to finish.` |
-| `replacement_conflict` | `compute` | `Inspect the conflicting workspace entries on both disks.` |
+| `replacement_conflict` | `compute` | `Rename the named entry on the machine that you replace, then repeat the command.` |
 | `replacement_copy_incomplete` | `compute` | `Repeat the replacement to resume its verified copy.` |
-| `replacement_disk_changed` | `compute` | `Inspect both recorded lease handles.` |
+| `replacement_disk_changed` | `compute` | `See both leases in dot_bridge compute list.` |
 | `replacement_group_pending` | `compute` | `Wait for the group timers, then repeat compute replace.` |
 | `replacement_name_propagating` | `compute` | `Wait for the tailnet name, then repeat compute replace.` |
 | `replacement_pending` | `compute` | `Resume the replacement named in the receipt.` |
-| `replacement_unverified` | `compute` | `Inspect the reported source and candidate before resuming.` |
+| `replacement_unverified` | `compute` | `Look on the machine that you replace. The message names the entry and the command.` |
 | `request_key_conflict` | `agent_spec` | `This key identifies another request. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Use a new request_key for new work with worker_spawn or worker_send.` |
 | `request_key_retired` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Call worker_spawn with a fresh request_key.` |
 | `request_timeout` | `agent_spec http_server` | `Check pending work and retry only after the indicated delay.` |

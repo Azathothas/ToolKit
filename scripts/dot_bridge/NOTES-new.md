@@ -8,6 +8,12 @@
 - After a finished replacement, `compute replace NAME --end-old --yes` ends the kept machine and leases nothing.
 - After that, `--end-old` refuses while something lies only on the old machine: copy it, then use `compute down NAME-old --yes`.
 - If the new machine ends or loses its disk, `NAME-old` counts as the only copy of the workspace and is not ended unasked.
+- `compute replace` refuses before it leases anything when files in `/workspace` belong to another user, and it names them.
+- A file that changes during a replacement starts its copy again, and the machine that you already pay for stays in use.
+- While a large entry changes during a swap, the new machine needs about three times its size.
+- `compute down CANDIDATE --yes` gives up an open replacement and leaves the old machine as it is.
+- A second replacement in the same profile is refused while one is open, and the answer names both ways on.
+- A new machine is not ended while the old one is silent or without its files, unless you add `--skip-copy`.
 - Login keys that you added on the old machine are named before it ends, and an older `NAME-old` from an earlier replacement is named too.
 - Each preview of a replacement begins with the number of machines that it buys.
 - `dot_bridge events --until machine.replaced_has_changes` tells when work on `NAME-old` was found shortly before its end.
