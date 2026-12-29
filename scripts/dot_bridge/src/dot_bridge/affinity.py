@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import secrets
@@ -21,6 +22,9 @@ from filelock import Timeout
 from .profile_paths import make_directory
 from . import replay
 from .errors import BridgeError
+
+
+log = logging.getLogger(__name__)
 
 
 class _HealthWriteFailed(Exception):
@@ -246,6 +250,13 @@ class Conversation:
         self.route, self.response, self.prefix = route, response, prefix
 
 
+def _keep_journal(db):
+    """Each writer must keep the rollback journal. The default deletes it at each commit, and Windows refuses that
+    as long as another connection or gateway holds the file."""
+    if db.execute("PRAGMA journal_mode").fetchone()[0] == "delete":
+        db.execute("PRAGMA journal_mode=PERSIST")
+
+
 def open_intents(root: Path) -> list[tuple[str, str, float]]:
     """Member account, receipt key and start of the wait for each unfinished turn. Reads only."""
     path = root / "affinity.sqlite3"
@@ -332,11 +343,9 @@ class Affinity:
             db = None
             try:
                 db = sqlite3.connect(self.path, timeout=2)
-                # A sibling can hold the file during setup. Its existing journal mode
-                # still permits ordinary admission if the optimization is unavailable.
+                # A sibling can hold the file during setup. The first transaction asks again.
                 with suppress(sqlite3.OperationalError):
-                    if db.execute("PRAGMA journal_mode").fetchone()[0] == "delete":
-                        db.execute("PRAGMA journal_mode=PERSIST")
+                    _keep_journal(db)
             except sqlite3.Error:
                 if db is not None:
                     db.close()
@@ -360,9 +369,11 @@ class Affinity:
             connection = nullcontext(shared) if shared is not None else closing(sqlite3.connect(self.path, timeout=2))
             with connection as db, db:
                 db.execute("PRAGMA foreign_keys=ON")
+                _keep_journal(db)
                 db.execute("BEGIN IMMEDIATE")
                 yield db
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            log.warning("The routes of the pool could not be read or saved: %s", exc)
             raise PoolError() from None
         finally:
             self._writer.release()

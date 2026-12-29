@@ -335,3 +335,29 @@ def test_kill_during_reused_journal_recovers_only_committed_work(tmp_path):
         process.join(10)
         process.close()
         parent.close()
+
+
+def test_writer_keeps_the_journal_that_another_connection_holds(tmp_path, monkeypatch):
+    """Windows cannot delete an open file. A commit that deletes the journal then fails for the second gateway."""
+    import sqlite3
+    from dot_bridge.affinity import Affinity
+
+    first, second = Affinity(tmp_path), Affinity(tmp_path)
+    journal = tmp_path / "affinity.sqlite3-journal"
+    deleting = []
+    connect = sqlite3.connect
+
+    class Watched(sqlite3.Connection):
+        def __exit__(self, *exc):
+            deleting.append(self.execute("PRAGMA journal_mode").fetchone()[0])
+            return super().__exit__(*exc)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kw: connect(*args, **kw, factory=Watched))
+    with first.connected():
+        first.note("one", success=True)
+        assert journal.exists()
+        second.note("two", success=True)
+        assert journal.exists()
+        first.note("one", success=True)
+    assert set(deleting) == {"persist"}
+    assert second.health("one").success and first.health("two").success
