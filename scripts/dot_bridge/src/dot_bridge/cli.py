@@ -5345,6 +5345,10 @@ def main(argv: list[str] | None = None) -> int:
         fault = transport.failure(exc)
         exc = classify_upstream(exc, resources)
         payload = {"error": str(exc), "code": exc.code}
+        if args.command == "machine" and args.machine_action in ("run", "send"):
+            from .machine_rules import limit_times
+
+            payload.update(limit_times(dot_limits.retry_fields(exc), dot_limits.time.time()))
         if fault:
             payload.update(ok=False, **fault)
         if exc.details.get("pre_admission"):

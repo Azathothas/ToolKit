@@ -230,3 +230,119 @@ def test_closed_share_without_retry_time_names_the_operator(farm):
     for result in (page, shown(farm), machines.listing(farm.home)["machines"][0]["worker_status"]["w"]):
         assert result["error_code"] == "gateway_share_limit" and result["retry_at"] is None
         assert "gateway operator" in result["suggested_action"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_reset_and_earlier_recheck_survive_the_tunnel(farm, stream):
+    import time
+    from datetime import UTC, datetime, timedelta, timezone
+    from dot_bridge import machine_work, machines
+
+    host = farm.add("m1")
+    now = int(time.time())
+    reset = datetime.fromtimestamp(now + 7200, UTC)
+    retry = datetime.fromtimestamp(now + 600, UTC)
+    farm.gateway.mode = dict(
+        stream=stream,
+        error=dict(
+            code="dot_worker_limit",
+            reset_at=reset.astimezone(timezone(timedelta(hours=3))).isoformat(),
+            retry_after=retry.isoformat(),
+        ),
+    )
+    farm.spawn(prompt="MODEL x\nFAIL generic failure")
+    page = farm.one()
+    view = shown(farm)
+    note = json.loads(next(host.rglob("refusal.json")).read_text())
+    for result in (
+        note,
+        page,
+        view,
+        machine_work.shown("m1", view),
+        machines.listing(farm.home)["machines"][0]["worker_status"]["w"],
+    ):
+        assert result["reset_at"] == reset.isoformat()
+        assert result["retry_at"] == retry.isoformat()
+        assert 7100 < result["reset_in_s"] <= 7200
+        assert 500 < result["retry_in_s"] <= 600
+    assert reset.isoformat() in page["error"] and retry.isoformat() in page["suggested_action"]
+    assert "remaining" in page["error"]
+    from dot_bridge import mcp_stdio
+
+    compact = mcp_stdio._compact_text_entry(page, "ready")
+    assert compact["reset_at"] == page["reset_at"] and compact["reset_in_s"] == page["reset_in_s"]
+    assert compact["retry_at"] == page["retry_at"] and compact["retry_in_s"] == page["retry_in_s"]
+
+
+def test_a_recorded_limit_names_the_reset_before_launch(tmp_path, monkeypatch, capsys):
+    from dot_bridge import redaction
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    now = 1800000000
+    monkeypatch.setattr(dot_limits, "time", SimpleNamespace(time=lambda: now))
+    fields = dict(
+        retry_after=datetime.fromtimestamp(now + 600, UTC).isoformat(),
+        reset_at=datetime.fromtimestamp(now + 7200, UTC).isoformat(),
+    )
+    error = dot_limits.refusal(fields)
+    payload = redaction.tool_error("worker_spawn", error)
+    assert fields["reset_at"] in payload["error"] and "2 h remaining" in payload["error"]
+    assert fields["retry_after"] in payload["error"] and payload["retry_in_s"] == 600
+    from dot_bridge import cli, machines
+
+    def refuse(*args):
+        raise error
+
+    monkeypatch.setattr(machines, "run", refuse)
+    assert (
+        cli.main(
+            ["--codex-home", str(tmp_path), "machine", "run", "box", "job", "order.md", "--dir", "~/work", "--json"]
+        )
+        == 1
+    )
+    launch = json.loads(capsys.readouterr().out)
+    assert launch["reset_at"] == fields["reset_at"] and launch["reset_in_s"] == 7200
+
+
+def test_running_turn_reports_a_known_reset_while_the_gateway_holds_it(farm):
+    import threading
+    import time
+    from datetime import UTC, datetime
+    from dot_bridge import machine_work, machines
+
+    reset = datetime.fromtimestamp(int(time.time()) + 7200, UTC).isoformat()
+    arrived, finish = threading.Event(), threading.Event()
+
+    def hold(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        facts = json.dumps({"code": "dot_worker_limit", "reset_at": reset}).encode()
+        handler.wfile.write(b": dot-bridge waiting\n\n: dot-bridge limit " + facts + b"\n\n")
+        handler.wfile.flush()
+        arrived.set()
+        finish.wait(20)
+        handler.wfile.write(b': dot-bridge admitted\n\ndata: {"type":"response.completed"}\n\n')
+
+    host = farm.add("m1")
+    farm.gateway.mode = hold
+    farm.spawn(prompt="MODEL x")
+    try:
+        assert arrived.wait(10)
+        until(lambda: shown(farm).get("reset_at") == reset, 8)
+        view = shown(farm)
+
+        def machine_note():
+            path = next(host.rglob("refusal.json"), None)
+            return json.loads(path.read_text()) if path else {}
+
+        until(lambda: machine_note().get("reset_at") == reset, 8)
+        note = machine_note()
+        for row in (view, note, machines.listing(farm.home)["machines"][0]["worker_status"]["w"]):
+            assert row["reset_at"] == reset and 7100 < row["reset_in_s"] <= 7200
+        assert "remaining" in machine_work.shown("m1", view)["phase"]
+    finally:
+        finish.set()
+    assert farm.one()["status"] == "completed"

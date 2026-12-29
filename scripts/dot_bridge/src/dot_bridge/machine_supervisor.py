@@ -31,10 +31,12 @@ import subprocess
 import sys
 import time
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from filelock import Timeout
 
+from . import machine_rules
 from .profile_locks import FileLock
 from .errors import BridgeError, PolicyRefusal, redact_text
 from .fileio import atomic_write_text, read_shared
@@ -333,8 +335,10 @@ class Supervisor:
 
     async def save(self):
         body = dict(instance=self.instance, pid=os.getpid(), version=self.version, tunnels=self.states)
-        for name, turn, since in self.waiting.values():
-            body.setdefault("waiting", {}).setdefault(name, {}).setdefault(turn, since)
+        for name, turn, notice in self.waiting.values():
+            body.setdefault("waiting", {}).setdefault(name, {}).setdefault(turn, notice["waiting_since"])
+            if "limit_code" in notice:
+                body.setdefault("waiting_limits", {}).setdefault(name, {})[turn] = notice
         body.update(control=self.control, secret=self.secret, program=self.program)
         text = json.dumps(body)
         if text != self.saved:
@@ -631,11 +635,11 @@ class Supervisor:
                 async with asyncio.timeout(REFUSAL_WAIT_S):
                     while len(line) < limit and (data := await far.read(min(1 << 16, limit - len(line)))):
                         line += data
-                        if failure := self.failure(line, whole=True):
+                        if failure := self.failure(line, whole=True, timing=True):
                             break
             self.admitted(writer)
-            code, message, retry_at = failure or (f"http_{status}", None, None)
-            self.note(name, turn, status, code, headers.get("retry-after"), message, retry_at)
+            code, message, times = failure or (f"http_{status}", None, None)
+            self.note(name, turn, status, code, headers.get("retry-after"), message, times)
             writer.write(head + line)
             await writer.drain()
             sent = len(line)
@@ -646,7 +650,7 @@ class Supervisor:
                 sent += len(data)
                 if not failure and len(line) < limit:
                     line += data[: limit - len(line)]
-                    if failure := self.failure(line, whole=True):
+                    if failure := self.failure(line, whole=True, timing=True):
                         self.note(name, turn, status, failure[0], headers.get("retry-after"), *failure[1:])
                 writer.write(data)
                 await writer.drain()
@@ -661,24 +665,36 @@ class Supervisor:
                 for item in full:
                     # Gateway SSE comments are outside the JSON carrying client and model text.
                     if turn and item == b": dot-bridge waiting" and writer not in self.waiting:
-                        since = time.time()
-                        self.waiting[writer] = name, turn, since
-                        self.tell(name, turn, dict(waiting_since=since))
+                        notice = dict(waiting_since=time.time())
+                        self.waiting[writer] = name, turn, notice
+                        self.tell(name, turn, notice)
+                    elif writer in self.waiting and item.startswith(b": dot-bridge limit ") and len(item) <= 1024:
+                        try:
+                            fields = json.loads(item[len(b": dot-bridge limit ") :])
+                        except (ValueError, RecursionError):
+                            continue
+                        if isinstance(fields, dict) and fields.get("code") in machine_rules.LIMITS:
+                            notice = dict(
+                                waiting_since=self.waiting[writer][2]["waiting_since"],
+                                limit_code=fields["code"],
+                                **machine_rules.limit_times(fields),
+                            )
+                            self.waiting[writer] = name, turn, notice
+                            self.tell(name, turn, notice)
                     elif item == b": dot-bridge admitted":
                         self.admitted(writer)
-                    elif item.startswith(b"data:") and b"error" in item:
-                        failure = self.failure(item[5:]) or failure
-            if failure:
-                self.admitted(writer)
-                # Publish before the client sees the refusal and can send another request.
-                self.note(name, turn, status, failure[0], headers.get("retry-after"), failure[1], failure[2])
+                    elif not failure and item.startswith(b"data:") and b"error" in item:
+                        if failure := self.failure(item[5:], timing=True):
+                            self.admitted(writer)
+                            # The first terminal event fixes the retry deadline before the client sees it.
+                            self.note(name, turn, status, failure[0], headers.get("retry-after"), *failure[1:])
             writer.write(data)
             await writer.drain()
         if not failure:
             self.note(name, turn, status, None, headers.get("retry-after"))
 
     @staticmethod
-    def failure(raw, whole=False):
+    def failure(raw, whole=False, *, timing=False):
         try:
             data = json.loads(raw)
             if not whole and data.get("type") not in ("response.failed", "error"):
@@ -693,17 +709,20 @@ class Supervisor:
                 reason = redact_text(reason)[:1000] if isinstance(reason, str) else ""
                 message = reason if reason.startswith(PolicyRefusal.message) else str(PolicyRefusal(reason))
                 return PolicyRefusal.code, message, None
-            retry = error.get("retry_at") or error.get("retry_after") or error.get("reset_at")
-            if not isinstance(retry, str):
-                retry = None
-                if isinstance(reset := error.get("resets_at"), (int, float)):
-                    with contextlib.suppress(ValueError, OverflowError, OSError):
-                        retry = datetime.fromtimestamp(reset, UTC).isoformat()
-            return (code if isinstance(code, str) and re.fullmatch("[a-z0-9_]{1,64}", code) else "unknown"), None, retry
+            times = machine_rules.limit_times(error)
+            retry = times.get("retry_at")
+            if not (error.get("retry_at") or error.get("retry_after")):
+                times.pop("retry_at", None)
+                times.pop("retry_in_s", None)
+            return (
+                (code if isinstance(code, str) and re.fullmatch("[a-z0-9_]{1,64}", code) else "unknown"),
+                None,
+                (times or None) if timing else retry,
+            )
         except (ValueError, AttributeError, RecursionError):
             return None
 
-    def note(self, name, turn, status, code, retry_after, message=None, retry_at=None):
+    def note(self, name, turn, status, code, retry_after, message=None, times=None):
         """The last typed refusal of a turn. A later success clears it. A machine cannot fill the disk with them."""
         if not turn:
             return
@@ -731,11 +750,25 @@ class Supervisor:
                         old.unlink(missing_ok=True)
                 else:
                     old.unlink(missing_ok=True)
-            row = dict(at=time.time(), status=status, code=code, retry_after=retry_after)
-            if not retry_at and retry_after and re.fullmatch("[0-9]{1,10}", retry_after):
-                retry_at = datetime.fromtimestamp(row["at"] + int(retry_after), UTC).isoformat()
-            if retry_at:
-                row["retry_at"] = retry_at
+            row = dict(at=time.time(), status=status, code=code, retry_after=None)
+            if times:
+                row.update(times)
+            if retry_after:
+                if re.fullmatch("[0-9]{1,10}", retry_after):
+                    retry = datetime.fromtimestamp(row["at"] + int(retry_after), UTC)
+                    row["retry_after"] = retry_after
+                else:
+                    retry = None
+                    with contextlib.suppress(TypeError, ValueError, OverflowError):
+                        retry = parsedate_to_datetime(retry_after)
+                if retry and retry.tzinfo and not row.get("retry_at"):
+                    row["retry_at"] = retry.astimezone(UTC).isoformat()
+            if code == machine_rules.LIMIT and not (row.get("retry_at") or row.get("reset_at")):
+                from . import dot_limits
+
+                with contextlib.suppress(BridgeError, OSError, ValueError):
+                    row.update(machine_rules.limit_times(dot_limits.health(self.home), row["at"]))
+            row.update(machine_rules.limit_times(row, row["at"]))
             if message:
                 row["message"] = message
             atomic_write_text(path, json.dumps(row), private=True)
@@ -750,16 +783,6 @@ class Supervisor:
         """
         if not (link := self.links.get(name)):
             return
-        if refusal and refusal.get("code") == "dot_worker_limit" and not refusal.get("retry_at"):
-            from . import dot_limits
-
-            try:
-                seen = dot_limits.health(self.home)
-                refusal = dict(
-                    refusal, reset_at=seen.get("reset_at"), retry_at=seen.get("retry_after") or seen.get("reset_at")
-                )
-            except (BridgeError, OSError, ValueError) as exc:
-                log.info("limit reason=%s", type(exc).__name__)
         with contextlib.suppress(OSError, RuntimeError, KeyError):  # The machine was removed, or its link just ended.
             link.send(dict(op="note", dir=self.machines[name]["dir"], turn=turn, refusal=refusal))
 

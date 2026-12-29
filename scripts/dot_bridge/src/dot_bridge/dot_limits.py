@@ -18,6 +18,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from .machine_rules import duration, limit_times
 from .profile_locks import FileLock
 from .agent_spec import ERROR_CODES
 from .errors import redact_text
@@ -149,6 +150,8 @@ def _retry_fields(hint, observed, now, source="ListTurns", *, since=None):
     recheck = _recheck_at(target, observed, since)
     return dict(
         retry_after=_stamp(recheck),
+        retry_in_s=max(0, math.ceil(recheck - now)),
+        reset_in_s=max(0, math.ceil(target - now)),
         retry_after_source=source if recheck == target else "bridge recheck",
         reset_at=_stamp(target),
         reset_source=source,
@@ -168,7 +171,7 @@ def retry_fields(exc):
         if exc is None:
             break
         if fields := getattr(exc, "limit_fields", None):
-            return dict(fields)
+            return {**fields, **limit_times(fields, time.time())}
         if getattr(exc, "retry_hint", None) and hasattr(exc, "retry_observed"):
             return _retry_fields(
                 exc.retry_hint, exc.retry_observed, time.time(), getattr(exc, "limit_source", "ListTurns")
@@ -188,6 +191,7 @@ def refresh_age(data):
             data["retry_after"] = _stamp(deadline)
         data["age_s"] = max(0, int(now - observed))
         data["retry_after_ms"] = max(0, math.ceil((deadline - now) * 1000))
+        data.update(limit_times(dict(data, retry_at=data["retry_after"]), now))
     return data
 
 
@@ -219,18 +223,23 @@ def refusal_text(data, *, option="force=true", pooled=False, routed=None):
     if facts:
         message += " (" + "; ".join(facts) + ")"
     message += ". "
-    if reset := data.get("reset_at"):
+    times = limit_times(data, time.time())
+    if reset := times.get("reset_at"):
         clock = (data.get("retry_hint") or "").removeprefix("Try again at ") or reset[11:16]
         # A time that names its day is shown with the day.
         read = reset[:16].replace("T", " ") if clock[:1].isalpha() else reset[11:16]
-        message += f"The service's reset time {clock} is read as {read} UTC. "
+        remaining = duration(times["reset_in_s"])
+        message += f"The service's reset time {clock} is read as {read} UTC ({remaining} remaining). "
         if data.get("retry_after") and data["retry_after"] < reset:
             message += "The bridge rechecks within an hour of the refusal instead of waiting for that time. "
     else:
         message += "The service gave no reset time. "
+    retry = times.get("retry_at")
+    if retry:
+        retry = f"{retry} ({duration(times['retry_in_s'])} remaining)"
     if routed:
-        if not data.get("reset_at") and data.get("retry_after"):
-            message += f"Bridge will try the next request after {data['retry_after']}. "
+        if not reset and retry:
+            message += f"Bridge will try the next request after {retry}. "
         return message + f"Routed to pool member {routed}."
     if workspace := data.get("workspace"):
         message += workspace["message"] + " "
@@ -238,10 +247,8 @@ def refusal_text(data, *, option="force=true", pooled=False, routed=None):
         message += "No other eligible pool member is available for this request. "
     elif option.startswith("x-dot"):
         message += "Configure .dot_bridge/dot-pools.json and run dot_bridge serve --dot-pool <pool-id>. "
-    if retry := data.get("retry_after"):
-        message += (
-            ("Retry after " if data.get("reset_at") else "Bridge will try the next request after ") + retry + ". "
-        )
+    if retry:
+        message += ("Retry after " if reset else "Bridge will try the next request after ") + retry + ". "
     return message + f"Force one try with {option}."
 
 

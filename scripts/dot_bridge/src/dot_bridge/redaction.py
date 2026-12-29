@@ -98,7 +98,12 @@ def tool_error(name: str, exc: BridgeError, *, http: bool = False) -> dict[str, 
     if code in (dot_limits.WORKER, "usage_limit_exceeded"):
         payload.update(dot_limits.retry_fields(exc))
         if payload.get("retry_after"):
-            payload["error"] = f"The worker reached its limit. Retry {name} at {payload['retry_after']}."
+            reset = ""
+            if payload.get("reset_at") and payload.get("reset_in_s") is not None:
+                reset = (
+                    f" Service reset at {payload['reset_at']} ({dot_limits.duration(payload['reset_in_s'])} remaining)."
+                )
+            payload["error"] = f"The worker reached its limit.{reset} Retry {name} at {payload['retry_after']}."
     status = upstream_status(exc)
     if status is not None:
         payload["status_code"] = status

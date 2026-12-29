@@ -8,6 +8,7 @@ admission fields (no headers, no account data).
 from __future__ import annotations
 
 import datetime as dt
+import math
 import json
 from pathlib import Path
 from typing import Any
@@ -118,6 +119,8 @@ def codex_limit(snapshot, code, *, retry_after=None, now=None):
 
     The service can name the workspace credits although only a window is full. The windows decide.
     Without a reading of the windows nothing is guessed, and the code of the service stays."""
+    from .machine_rules import duration, limit_times
+
     now = now or dt.datetime.now(dt.UTC)
     windows, full = full_windows(snapshot, now=now)
     used = ", ".join(f"{_WINDOW_NAMES[name]} {window['used_percent']:g}%" for name, window in windows.items())
@@ -128,7 +131,11 @@ def codex_limit(snapshot, code, *, retry_after=None, now=None):
     if full:
         names = " and ".join(_WINDOW_NAMES[name] for name in full)
         facts = f"Full: {names} window (used: {used}). "
-        facts += f"It resets at {reset:%Y-%m-%d %H:%M} UTC." if reset else "The service gave no reset time."
+        if reset:
+            remaining = duration(math.ceil((reset - now).total_seconds()))
+            facts += f"It resets at {reset:%Y-%m-%d %H:%M} UTC ({remaining} remaining)."
+        else:
+            facts += "The service gave no reset time."
     elif windows:
         facts = f"No window that could be read is full (used: {used}). "
         facts += (
@@ -144,6 +151,9 @@ def codex_limit(snapshot, code, *, retry_after=None, now=None):
     step = f" Retry after {due.isoformat(timespec='seconds')}." if due else " Check the windows with dot_bridge quota."
     if reset:
         step = ""
+    elif due:
+        remaining = duration(math.ceil((due - now).total_seconds()))
+        step = f" Retry after {due.isoformat(timespec='seconds')} ({remaining} remaining)."
     fields = dict(
         service_code=code,
         full_windows=full,
@@ -152,4 +162,5 @@ def codex_limit(snapshot, code, *, retry_after=None, now=None):
         retry_after=due.isoformat(timespec="seconds") if due else None,
         retryable=False,
     )
+    fields.update(limit_times(fields, now.timestamp()))
     return "usage_limit_exceeded" if full else code, f"Codex limit reached. {facts}{step}", fields

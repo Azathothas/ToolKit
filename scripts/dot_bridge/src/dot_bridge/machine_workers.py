@@ -183,15 +183,13 @@ def worker_status(home, machine, state):
         name = row["name"]
         turn = next((t for t in turns if t["state"] in OPEN), turns[-1])
         if turn["state"] in OPEN and (since := waiting.get(turn["id"])):
-            result[name] = machine_rules.waiting(since)
+            result[name] = machine_rules.waiting(
+                since, state.get("waiting_limits", {}).get(machine, {}).get(turn["id"])
+            )
         elif turn.get("error_code") in machine_rules.LIMITS:
-            when = turn.get("retry_at")
             result[name] = dict(
                 error_code=turn["error_code"],
-                retry_at=when,
-                suggested_action=machine_rules.next_step(
-                    when, f"machine send {machine} {name} FILE", turn["error_code"]
-                ),
+                **machine_rules.limit_status(turn, f"machine send {machine} {name} FILE", turn["error_code"]),
             )
     return result
 
@@ -844,7 +842,7 @@ class MachineWorkers:
             seen = dict(seen, reset_at=health.get("reset_at"), retry_at=retry)
         self._stop(row, turn, now, seen)
         if turn["error_code"] in machine_rules.LIMITS:
-            turn["retry_at"] = seen.get("retry_at")
+            turn.update({"retry_at": None, **machine_rules.limit_times(seen)})
         if turn["error_code"] != "cyber_policy":
             note.unlink(missing_ok=True)
 
@@ -1044,16 +1042,17 @@ class MachineWorkers:
             elif now["state"] == "running" and row.get("tunnel", True):
                 state = read_json(machines.folder(self.home) / "supervisor.json")
                 if since := state.get("waiting", {}).get(row["machine"], {}).get(now["id"]):
-                    out.update(machine_rules.waiting(since))
+                    out.update(
+                        machine_rules.waiting(
+                            since, state.get("waiting_limits", {}).get(row["machine"], {}).get(now["id"])
+                        )
+                    )
             if turn_start := now.get("started_at"):
                 out["elapsed_s"] = max(0, int(time.time() - turn_start))
         elif now.get("error_code"):
             out.update(error_code=now["error_code"], reason=now.get("reason"), error=now["error"])
             if "retry_at" in now:
-                out.update(
-                    retry_at=now["retry_at"],
-                    suggested_action=machine_rules.next_step(now["retry_at"], "worker_send", now["error_code"]),
-                )
+                out.update(**machine_rules.limit_status(now, "worker_send", now["error_code"]))
         if unread:
             out["next_call"] = dict(tool="worker_result", arguments=dict(name=row["name"], turn=unread[0]))
         return out
@@ -1102,10 +1101,7 @@ class MachineWorkers:
         if turn.get("error_code") == "cyber_policy":
             page.update(outcome="refused", retry_safe=False, retryable=False)
         elif "retry_at" in turn:
-            page.update(
-                retry_at=turn["retry_at"],
-                suggested_action=machine_rules.next_step(turn["retry_at"], "worker_send", turn["error_code"]),
-            )
+            page.update(**machine_rules.limit_status(turn, "worker_send", turn["error_code"]))
         elif turn.get("error"):
             lost = turn["error_code"] == "worker_lost" or turn.get("reason") == "too_large"
             page["suggested_action"] = (

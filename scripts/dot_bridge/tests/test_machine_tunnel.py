@@ -1069,3 +1069,45 @@ def test_departure_during_refusal_body_keeps_the_reason(pending_upload):
         server.note.assert_called_once_with("a", "b", 429, "dot_worker_limit", "15", None, None)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("header", ["Tue, 01 Jan 2030 01:00:00 GMT", "3600"])
+def test_retry_header_and_service_reset_have_separate_deadlines(tmp_path, monkeypatch, header):
+    from datetime import UTC, datetime
+    from dot_bridge.machine_link import outcome_path
+
+    now = datetime(2030, 1, 1, tzinfo=UTC)
+    server = object.__new__(machine_supervisor.Supervisor)
+    server.root, server.notes, server.machines, server.links = tmp_path, {}, {}, {}
+    monkeypatch.setattr(machine_supervisor, "time", SimpleNamespace(time=now.timestamp))
+    raw = b'{"error":{"code":"dot_worker_limit","resets_at":1893463200}}'
+    reason, message, times = server.failure(raw, whole=True, timing=True)
+    server.note("a", "b", 429, reason, header, message, times)
+    note = json.loads(outcome_path(tmp_path, "a", "b").read_text())
+    assert note["reset_in_s"] == 7200
+    assert note["retry_in_s"] == 3600
+
+
+def test_terminal_stream_error_records_one_retry_deadline():
+    from unittest.mock import AsyncMock, Mock
+
+    async def run():
+        far = asyncio.StreamReader()
+        far.feed_data(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nRetry-After: 60\r\n\r\n")
+        event = b'data: {"type":"error","error":{"code":"dot_worker_limit"}}\n\n'
+        chunks = iter([event, b": keepalive\n\n", b": bye\n\n", b""])
+
+        def send(_):
+            chunk = next(chunks)
+            if chunk:
+                far.feed_data(chunk)
+            else:
+                far.feed_eof()
+
+        server = object.__new__(machine_supervisor.Supervisor)
+        server.waiting = {}
+        server.note = Mock()
+        await server.download(far, Mock(write=send, drain=AsyncMock()), "a", "b")
+        assert server.note.call_count == 1
+
+    asyncio.run(run())

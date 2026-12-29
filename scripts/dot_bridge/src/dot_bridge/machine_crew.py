@@ -282,19 +282,14 @@ def row_of(machine, worker, seen):
         down = seen.get("tunnel_down_s")
         why = "" if down is None else f"{machine} has no tunnel to the PC for {down:.0f} s. Its model requests wait."
         if down is None and (since := (turn.get("refusal") or {}).get("waiting_since")):
-            row.update(rules.waiting(since))
+            row.update(rules.waiting(since, turn["refusal"]))
         if deadline := turn.get("lead_deadline"):
             row["lead_deadline"] = deadline
             why = " ".join(filter(None, [why, rules.lead_limit(deadline)]))
         return dict(row, state=turn["state"], code=None, why=why)
     status, code, reason, text = stopped(machine, name, turn, worker)
     if code in rules.LIMITS:
-        when = turn["refusal"].get("retry_at")
-        row.update(
-            error_code=code,
-            retry_at=when,
-            suggested_action=rules.next_step(when, f"machine send {machine} {name} FILE", code),
-        )
+        row.update(error_code=code, **rules.limit_status(turn["refusal"], f"machine send {machine} {name} FILE", code))
     return dict(row, state=status, code=reason, why=text or "The turn finished.")
 
 
@@ -958,7 +953,17 @@ def listing(args):
                 view = row_of(name, worker, seen)
                 status[worker["name"]] = {
                     k: view[k]
-                    for k in ("waiting_since", "phase", "error_code", "retry_at", "suggested_action")
+                    for k in (
+                        "waiting_since",
+                        "phase",
+                        "limit_code",
+                        "error_code",
+                        "retry_at",
+                        "retry_in_s",
+                        "reset_at",
+                        "reset_in_s",
+                        "suggested_action",
+                    )
                     if k in view
                 }
         if status:

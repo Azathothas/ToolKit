@@ -2854,6 +2854,21 @@ for the service to confirm startup before the script exits.
 If the machine restarts, the job does not
 start again and is called lost. Each job log rotates in 100 MiB parts. The machine keeps up to two parts per job and retains the last 50 ended jobs. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
 
+### Check a lease and its workers
+
+A damaged neighbouring record no longer blocks a valid lease addressed by name or handle.
+When no fresh service time is available, `compute quiet` reports that its deadline uses the PC clock.
+A gateway identity check waits briefly for a concurrent check to finish and retries one busy reply.
+
+`compute measure` and `compute up --count` sample up to 216 HTTPS HEAD requests per machine over roughly 80 seconds.
+They compare fast proxy refusals with probes on the same endpoint from peers on the same account.
+A shared account failure leaves those candidates eligible.
+
+During an account wait, `machine status` shows the known UTC reset and the time remaining.
+After a refusal, `machine wait` gives the worker and its lead the same deadlines.
+In JSON, `reset_in_s` counts seconds to `reset_at`, and `retry_in_s` counts seconds to `retry_at`.
+A bridge recheck can precede the service reset.
+
 ### Twenty machines for an afternoon
 
 One command leases them, and only good ones reach you:
@@ -2904,7 +2919,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    The table names the shared default endpoint or the position of the custom `--probe-url`. Each selected lease
    must pass its login, disk, tools and other readiness checks.
 
-   Measurements send up to 216 HTTPS HEAD requests over roughly 80 seconds and time a download of up to one megabyte.
+   Measurements send HTTPS HEAD requests and time up to one megabyte of response data through the lease's proxy.
    Use `--download-url HTTPS_URL` to choose a small object or a server supporting byte ranges.
    Repeat `--probe-url HTTPS_URL` to choose up to four HEAD endpoints on `measure` or `up --count`.
    Use public URLs. The controller saves custom addresses, including their paths, in lease or fleet records.
@@ -2932,7 +2947,8 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    When more than 40 percent of participating leases have failed or slow HEAD requests, the endpoint cannot identify
    a single lease. Measurements during the first thirty seconds after admission or a recorded restart remain visible.
-   Fitness comparisons exclude them. Manual measurements and timer visits compare fast refusals with successful probes bracketing them on the same account.
+   Fitness comparisons exclude them. Manual measurements can flag repeated corroborated failures, including a failure
+   rate of at least three percent over ten minutes.
 
    Timer visits compare a lease with peers that sampled the same endpoint around a failed request. Successful peer
    probes at most 24 seconds apart must bracket the failure, so leases can sample at different seconds. A similarly

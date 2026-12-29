@@ -178,6 +178,8 @@ def test_a_lead_reads_a_restart_a_limit_and_an_empty_disk(crew, monkeypatch):
     crew("m1", "run", "m2", "part", crew.order("m1", "MODEL x\nFAIL some words"), *who)
     (row,) = crew("m1", "wait", "--timeout", "30s")["ended"]
     assert row["code"] == "credit_limit" and "open again at 2026-12-29T03:36:00+00:00" in row["why"]
+    assert row["reset_at"] == "2026-12-29T03:36:00+00:00"
+    assert row["reset_in_s"] >= 0 and "remaining" in row["why"]
     farm.gateway.mode = "ok"
     crew("m1", "send", "m2", "part", crew.order("m1", farm.count("part") + "SLEEP 60"))
     until(lambda: farm.runs("part"))

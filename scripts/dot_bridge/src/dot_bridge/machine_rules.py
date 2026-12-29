@@ -7,10 +7,19 @@ A reason comes from typed facts only: the state that the runner wrote, the exit 
 and the error code of the gateway. The words of a model or of its client never decide it. They are only shown.
 """
 
+import math
 import time
+from datetime import datetime, timezone
 
 LIMIT = "dot_worker_limit"
-LIMITS = (LIMIT, "gateway_share_limit", "usage_limit_exceeded")
+LIMITS = (
+    LIMIT,
+    "gateway_share_limit",
+    "usage_limit_exceeded",
+    "insufficient_quota",
+    "out_of_workspace_credits",
+    "orbit_daily_limit",
+)
 POLICY = "cyber_policy"
 # The first words of a worker that `machine run --lead` started.
 LEAD = """You lead workers on other machines of your group: {others}.
@@ -77,13 +86,57 @@ def rank(used, light, cpus, load, memory, name):
     return over, used / room, each, memory if memory is not None else 101, name
 
 
+def limit_times(refusal, now=None):
+    """Keep the service reset and the permitted retry separate, in UTC and seconds from this reading."""
+    now = time.time() if now is None else now
+    result = {}
+    for prefix, keys in (("reset", ("reset_at", "resets_at")), ("retry", ("retry_at", "retry_after"))):
+        for key in keys:
+            value = refusal.get(key)
+            try:
+                if key == "resets_at" and type(value) in (int, float):
+                    stamp = datetime.fromtimestamp(value, timezone.utc)
+                elif isinstance(value, str) and len(value) <= 64:
+                    stamp = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+                    if stamp.tzinfo is None:
+                        continue
+                    stamp = stamp.astimezone(timezone.utc)
+                else:
+                    continue
+                result[prefix + "_in_s"] = max(0, math.ceil(stamp.timestamp() - now))
+                result[prefix + "_at"] = stamp.isoformat()
+                break
+            except (ValueError, OverflowError, OSError):
+                continue
+    if "reset_at" in result and "retry_at" not in result:
+        result.update(retry_at=result["reset_at"], retry_in_s=result["reset_in_s"])
+    return result
+
+
+def duration(seconds):
+    if seconds < 60:
+        return f"{seconds} s"
+    hours, minutes = divmod(math.ceil(seconds / 60), 60)
+    return " ".join(filter(None, (f"{hours} h" if hours else "", f"{minutes} min" if minutes else "")))
+
+
 def opens(refusal):
-    """When the account opens again, in words. The service does not always say it."""
-    when = refusal.get("reset_at") or refusal.get("retry_at") or refusal.get("retry_after")
-    return f"open again at {when}" if when else "the service gave no time"
+    times = limit_times(refusal, refusal.get("at"))
+    if when := times.get("reset_at"):
+        return f"open again at {when} ({duration(times['reset_in_s'])} remaining at refusal)"
+    if when := times.get("retry_at"):
+        return f"the service gave no reset time, retry at {when} ({duration(times['retry_in_s'])} remaining at refusal)"
+    return "the service gave no time"
+
+
+def limit_status(refusal, command, code):
+    times = limit_times(refusal)
+    return {"retry_at": None, **times, "suggested_action": next_step(times.get("retry_at"), command, code)}
 
 
 def next_step(when, command, code=None):
+    if code == "orbit_daily_limit" and not when:
+        return "Ask the gateway operator about account availability."
     if code == "gateway_share_limit" and not when:
         return f"Ask the gateway operator to reopen admissions, then continue the same conversation with {command}."
     wait = f"Wait until {when}" if when else "Wait for capacity"
@@ -129,10 +182,12 @@ def stop(turn, *, go_on, new, place, refusal=None, known=()):
         return "completed", None, None, None
     if code in LIMITS:
         share = code == "gateway_share_limit"
-        label = "Dot limit" if code == LIMIT else "Credit limit"
+        label = "Dot limit" if code in (LIMIT, "orbit_daily_limit") else "Credit limit"
         cause = "No conversation place was available" if share else f"{label}, {opens(refusal)}"
         action = next_step(refusal.get("retry_at"), go_on, code)
         text = f"{cause} ({code}). Its files are in {place}. {action}"
+        if code == "orbit_daily_limit":
+            return "failed", code, "gateway_refused", text
         return "failed", code, "share_limit" if share else "credit_limit", text
     said = turn.get("error") or (turn.get("log_tail") or "").strip().rsplit("\n", 1)[-1]
     detail = f" The client said: {said[:500].rstrip('.')}." if said else ""
@@ -180,9 +235,18 @@ def printable(text):
     return "".join(c if c.isprintable() else " " for c in str(text))
 
 
-def waiting(since):
+def waiting(since, notice=None):
     clock = time.strftime("%H:%M", time.gmtime(since))
-    return dict(waiting_since=since, phase=f"waits for a place since {clock} UTC")
+    phase = f"waits for a place since {clock} UTC"
+    notice = notice or {}
+    if notice.get("limit_code") in LIMITS:
+        times = limit_times(notice)
+        if times.get("reset_at"):
+            phase = f"waits for the reset at {times['reset_at']} ({duration(times['reset_in_s'])} remaining)"
+        elif times.get("retry_at"):
+            phase = f"waits for a recheck at {times['retry_at']} ({duration(times['retry_in_s'])} remaining)"
+        return dict(waiting_since=since, phase=phase, limit_code=notice["limit_code"], **times)
+    return dict(waiting_since=since, phase=phase)
 
 
 def lead_limit(deadline):

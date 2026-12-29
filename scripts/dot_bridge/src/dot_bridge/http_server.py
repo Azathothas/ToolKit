@@ -67,6 +67,7 @@ from . import (
     limit_wait,
     pool,
     quota_cache,
+    machine_rules,
     replay,
     room_protocol,
     wire,
@@ -318,15 +319,18 @@ DAILY_TEXT = (
 
 
 def _quota_message(fields):
-    if reset := fields.get("reset_at"):
-        when = dt.datetime.fromisoformat(reset).astimezone(dt.UTC)
-        clock = f"Service reset at {when:%Y-%m-%d %H:%M} UTC."
-        if (retry := fields.get("retry_after")) and dt.datetime.fromisoformat(retry) > when:
+    times = machine_rules.limit_times(fields, dot_limits.time.time())
+    if reset := times.get("reset_at"):
+        when = dt.datetime.fromisoformat(reset)
+        remaining = machine_rules.duration(times["reset_in_s"])
+        clock = f"Service reset at {when:%Y-%m-%d %H:%M} UTC ({remaining} remaining)."
+        if (retry := times.get("retry_at")) and dt.datetime.fromisoformat(retry) > when:
             clock += f" That is now. Retry after {retry}."
     else:
         clock = "The service gave no reset time."
-        if retry := fields.get("retry_after"):
-            clock += f" Bridge recheck at {retry}."
+        if retry := times.get("retry_at"):
+            remaining = machine_rules.duration(times["retry_in_s"])
+            clock += f" Bridge recheck at {retry} ({remaining} remaining)."
     return (
         f"Worker quota exhausted. {clock} "
         "For a Dot worker, force one try with x-dot-bridge-force: 1 or ask the gateway operator about pooling."
@@ -383,7 +387,10 @@ def _limit_fields(cause, headers):
     fields = dot_limits.retry_fields(cause)
     if fields.get("retry_after"):
         dot_limits.refresh_age(fields)
-        headers["Retry-After"] = str(max(1, math.ceil(fields.pop("retry_after_ms") / 1000)))
+        if (delay := fields.pop("retry_after_ms", None)) is not None:
+            headers["Retry-After"] = str(max(1, math.ceil(delay / 1000)))
+        elif fields.get("retry_in_s") is not None:
+            headers["Retry-After"] = str(max(1, fields["retry_in_s"]))
     return fields | _rpc_fields(cause)
 
 
@@ -3872,6 +3879,14 @@ def create_http_server(
                 self._start_sse({"x-dot-bridge-limit": "waiting; next check " + str(check)})
             if self.headers.get("X-Dot-Bridge-Limit-Wait") == "1":
                 self._write_frame(b": dot-bridge waiting\n\n")
+                code = _client_error_code(exc.code)
+                if code in machine_rules.LIMITS:
+                    facts = dot_limits.retry_fields(exc) or getattr(exc, "fields", {})
+                    if retry := getattr(exc, "retry_at", None):
+                        facts = dict(facts, retry_at=retry)
+                    if times := machine_rules.limit_times(facts, dot_limits.time.time()):
+                        notice = json.dumps(dict(code=code, **times)).encode("ascii")
+                        self._write_frame(b": dot-bridge limit " + notice + b"\n\n")
             if wire == "responses":
                 if self._held_writer is None:
                     if self._opened:
@@ -3901,8 +3916,11 @@ def create_http_server(
                 fields = dict(retry_at=exc.retry_at)
             if code == dot_limits.WORKER:
                 homes = list(self._limit.homes) if self._limit else []
-                fields = dot_limits.member_evidence(homes[0]) if len(homes) == 1 else {}
-                fields = _limit_fields(SimpleNamespace(limit_fields=fields or dot_limits.retry_fields(exc)), {})
+                fields = fields or dot_limits.retry_fields(exc)
+                latest = dot_limits.member_evidence(homes[0]) if len(homes) == 1 else {}
+                fields = _limit_fields(
+                    SimpleNamespace(limit_fields={**fields, **{k: v for k, v in latest.items() if v is not None}}), {}
+                )
                 message = _quota_message(fields)
             if code == dot_limits.DAILY:
                 message, fields = DAILY_TEXT, {"source": "server_notice"}

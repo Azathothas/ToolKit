@@ -217,6 +217,7 @@ def test_two_full_windows_end_with_the_later_reset_and_an_old_reset_is_not_full(
     snapshot = {"five_hour_window": window(1), "weekly_window": window(50)}
     _, message, fields = codex_limit(snapshot, "usage_limit_exceeded", now=now)
     assert fields["full_windows"] == ["five_hour", "weekly"] and "2026-12-30 14:00 UTC" in message
+    assert fields["reset_in_s"] == 50 * 3600 and "50 h remaining" in message
     snapshot["weekly_window"] = {"used_percent": 100, "reset_at": None}
     _, message, fields = codex_limit(snapshot, "usage_limit_exceeded", now=now, retry_after=60)
     assert fields["reset_at"] is None and "gave no reset time" in message

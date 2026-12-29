@@ -924,8 +924,9 @@ def test_empty_quota_names_the_reset_on_every_wire(h, route):
     reply = h.post("/v1/" + route, body, {"anthropic-version": "2023-06-01"})
     error = reply.json()["error"]
     assert error["code"] == "dot_worker_limit"
+    assert error["reset_in_s"] == 7200
     assert error["message"] == (
-        "Worker quota exhausted. Service reset at 2026-12-25 14:00 UTC. "
+        "Worker quota exhausted. Service reset at 2026-12-25 14:00 UTC (2 h remaining). "
         "For a Dot worker, force one try with x-dot-bridge-force: 1 or ask the gateway operator about pooling."
     )
 
@@ -1196,3 +1197,45 @@ def test_full_client_cannot_monopolize_share_rechecks(monkeypatch):
         waits.join(released)
         now += limit_wait.SPACING_S
     pytest.fail("One client's full share used every recheck after the other client's share opened")
+
+
+def test_held_machine_stream_announces_the_known_reset(h, clock, monkeypatch):
+    from threading import Event
+
+    announced = Event()
+    handler = h.server.RequestHandlerClass
+    write = handler._write_frame
+
+    def frame(self, raw):
+        write(self, raw)
+        if raw.startswith(b": dot-bridge limit "):
+            announced.set()
+
+    monkeypatch.setattr(handler, "_write_frame", frame)
+    limit(h, "You've hit your limit. Try again at 12:30 PM.")
+    with clients(h, 1) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], {**person(1), "x-dot-bridge-limit-wait": "1"})
+        held(h, reply)
+        assert announced.wait(5)
+        h.service.limited = False
+        clock.return_value = START + 1801
+        body = reply.result(15).text
+    prefix = ": dot-bridge limit "
+    [notice] = [json.loads(line[len(prefix) :]) for line in body.splitlines() if line.startswith(prefix)]
+    assert notice["code"] == "dot_worker_limit" and notice["reset_in_s"] == 1800
+    assert notice["reset_at"] == "2026-12-25T12:30:00+00:00"
+
+
+def test_held_error_keeps_a_service_reset_when_local_evidence_has_none(h, monkeypatch):
+    from dot_bridge.http_server import _Route
+
+    handler = object.__new__(h.server.RequestHandlerClass)
+    handler._route = _Route.OTHER
+    handler._limit = SimpleNamespace(homes=[h.home])
+    handler._held_writer = None
+    handler._write_sse = Mock()
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda home: {"state": "unknown", "reset_at": None})
+    refusal = dot_limits.refusal({"reset_at": "2026-12-25T14:00:00+00:00", "retry_after": "2026-12-25T13:00:00+00:00"})
+    handler._write_held_error(refusal)
+    error = json.loads(handler._write_sse.call_args.args[0])["error"]
+    assert error["reset_in_s"] == 7200 and error["retry_in_s"] == 3600

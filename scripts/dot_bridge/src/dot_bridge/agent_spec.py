@@ -437,6 +437,10 @@ COMPACT_STATE_FIELDS = (
 )
 COMPACT_DECISION_FIELDS = (
     *COMPACT_STATE_FIELDS,
+    "reset_at",
+    "reset_in_s",
+    "retry_at",
+    "retry_in_s",
     "next_call_ref",
     "error",
     "settings_mismatch",
