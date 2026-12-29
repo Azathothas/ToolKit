@@ -641,15 +641,17 @@ class SettingsFile:
         different homes still coordinate. Neither lock creates a file in the destination folder."""
         import hashlib
 
-        from filelock import FileLock, Timeout
+        from filelock import Timeout
 
         from .errors import ValidationError
+        from .profile_locks import FileLock
+        from .profile_paths import make_directory
 
         with ExitStack() as held:
             key = hashlib.sha256(os.fsencode(os.path.normcase(self.target.resolve()))).hexdigest()
             try:
                 folder = Path.home() / ".dot_bridge" / "settings"
-                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                make_directory(folder, mode=0o700, parents=True, exist_ok=True)
                 held.enter_context(FileLock(str(folder / f"{key}.lock"), timeout=10, mode=0o600))
             except Timeout:
                 raise

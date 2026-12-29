@@ -40,9 +40,10 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
 from .fileio import _ensure_private_dir, read_shared
+from .profile_locks import FileLock
 from . import dot_limits, replay, rpc_log
 from .analytics import estimate_tokens
 from .artifacts import FileScope
