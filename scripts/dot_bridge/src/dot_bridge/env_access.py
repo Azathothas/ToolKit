@@ -1440,10 +1440,11 @@ def taken_name(home, name, rows):
     advice = f" To finish cleanup, run {command}." if command else ""
     setups = (rows[owner].get("compute") or {}).get("setup_requests") or {}
     if rows[owner].get("state") == "running" and any("result" not in setup for setup in setups.values()):
-        advice += (
-            f" Its setup did not end on this PC. To go on with it, run dot_bridge compute up --resume {name} --setup "
-            "FILE with the same script."
-        )
+        from .msys_paths import bridge_command
+
+        words = ["compute", "up", "--resume", name, "--setup", "FILE"]
+        line = bridge_command(["dot_bridge", "--codex-home", str(Path(home).resolve()), *words])
+        advice += f" Its setup did not end on this PC. To go on with it, run {line} with the same script."
     return ConfirmedRefusal(
         f"The name {name} belongs to {owner}, {state}. Choose another name.{advice}",
         code="compute_name_taken",

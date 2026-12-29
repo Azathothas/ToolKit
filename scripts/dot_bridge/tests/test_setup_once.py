@@ -299,7 +299,8 @@ def test_a_taken_name_tells_of_the_setup_that_did_not_end(cloud, machine, cut_be
     assert "setup" not in str(taken_name(cloud.home, "box", cloud.manager.records()))
     with pytest.raises(Gone):
         setup(cloud.manager, handle, "script", b"true")
-    assert "compute up --resume box --setup FILE" in str(taken_name(cloud.home, "box", cloud.manager.records()))
+    said = str(taken_name(cloud.home, "box", cloud.manager.records()))
+    assert f"dot_bridge --codex-home {cloud.home.resolve()} compute up --resume box --setup FILE" in said
     assert setup(cloud.manager, handle, "script", b"true")["exit_code"] == 0
     assert "setup" not in str(taken_name(cloud.home, "box", cloud.manager.records()))
 
