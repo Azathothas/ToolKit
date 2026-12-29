@@ -342,6 +342,12 @@ def user(text):
     return {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
 
 
+# Only a gateway that hangs lets a client wait this long. An answer writes up to 20 files and database rows, one after the
+# other, and each one waits for the disk. On the busy Windows host one answer took 10 s, all of it in fsync (measured). So
+# no test may take a slow disk for a lost answer. A test whose client shall leave sets its own patience.
+ANSWER_S = 60.0
+
+
 class Client:
     """The coding client: it repeats a failed request, runs each tool call that it gets, and sends the whole history."""
 
@@ -350,7 +356,7 @@ class Client:
         self.headers, self.body = json.loads(raw.replace("4000-8000-0000000000", f"4000-8000-0000000{number:03d}"))
         self.h, self.number, self.ran, self.failures = h, number, [], []
         self.body["stream"] = stream
-        self.turn, self.patience, self.token = 0, 6.0, TOKEN
+        self.turn, self.patience, self.token = 0, ANSWER_S, TOKEN
         self.message = ""
         self.padding = ""  # what each tool prints beside its result
         self.give_up = 0  # failed tries of one request, before the client starts a new turn instead
@@ -395,7 +401,7 @@ class Client:
             return None
         return last["response"]
 
-    def send(self, seconds=8):
+    def send(self, seconds=2 * ANSWER_S):
         end, tries = time.monotonic() + seconds, 0
         while (response := self.post()) is None:
             tries += 1
@@ -420,7 +426,7 @@ class Client:
             self.body["input"].append(dict(type="custom_tool_call_output", call_id=call["call_id"], output=text))
         return bool(calls)
 
-    def work(self, seconds=8):
+    def work(self, seconds=2 * ANSWER_S):
         while self.take(response := self.send(seconds)):
             pass
         return response["output_text"]
@@ -479,7 +485,7 @@ def test_lost_answer_ends_by_itself(h, fault, later, known, restart, monkeypatch
     if later == "new" and first is None:
         h.service.silent = False
         client.say()
-    client.patience = 6.0
+    client.patience = ANSWER_S
     h.service.wake(old=later == "repeat")
     if first is None or client.take(first):
         assert client.work() == "finished after 1"
@@ -505,7 +511,7 @@ def test_short_fault_of_the_service(h, fault, later):
         h.service.down = True
     for _ in range(3):
         assert client.post() is None
-    client.patience = 6.0
+    client.patience = ANSWER_S
     h.service.down = False
     h.service.wake(old=True)
     if later == "new":
@@ -553,8 +559,8 @@ def test_result_after_a_lost_reply_reaches_the_model(h, then):
         h.service.fail(1)
         client.turn_id("turn-1-again")
         client.body["input"] = [*client.body["input"], user("please continue")]
-        client.patience = 6.0
-    assert client.work(20) == "finished after 4"
+        client.patience = ANSWER_S
+    assert client.work() == "finished after 4"
     assert client.ran == [f"task-1-1 step {step}" for step in range(4)]
     if then == "repeat":
         assert results(h) == [(f"turn-1-{step}", [f"result of task-1-1 step {step}"]) for step in range(4)]
@@ -636,7 +642,7 @@ def test_lost_reply_to_the_note_sends_no_large_result_again(h, route):
         return respond(*args, **kwargs)
 
     h.asb.respond_server_request = offline
-    assert client.work(20) == "finished after 3"
+    assert client.work() == "finished after 3"
     assert [size > 1_500_000 for rid, size, _ in h.service.offered if rid == "turn-1-1"] == [True, False]
     assert TOO_LARGE in h.service.taken[1][1] and len(h.asb.added) == 1
 
@@ -648,7 +654,7 @@ def test_refusal_that_also_ends_the_call(h, after, monkeypatch):
     h.service.after_refusal = after
     client = large_result(h)
     client.patience = 10.0
-    assert client.work(60) == "finished after 3"
+    assert client.work() == "finished after 3"
     assert client.ran == [f"task-1-1 step {step}" for step in range(3)]
     assert sum(size > 1_500_000 for _, size, _ in h.service.offered) == 1
 
@@ -740,7 +746,7 @@ def test_older_output_is_no_proof_of_a_delivery(h, shows, restart):
     if restart:
         h.restart()
     client.patience = 10.0
-    assert client.work(40) == "finished after 3"
+    assert client.work() == "finished after 3"
     assert client.ran == [f"task-1-1 step {step}" for step in range(3)]
     assert results(h) == [(f"turn-1-{step}", [f"result of task-1-1 step {step}"]) for step in range(3)]
 
@@ -766,7 +772,7 @@ def test_result_during_a_refused_sign_in_reaches_the_model_after_the_next_one(h)
     for _ in range(3):
         assert client.post() is None and client.failures[-1][:2] == (401, "auth_error")
     refused.clear()
-    assert client.work(20) == "finished after 3"
+    assert client.work() == "finished after 3"
     assert client.ran == [f"task-1-1 step {step}" for step in range(3)] and len(h.asb.added) == 1
     assert results(h) == [(f"turn-1-{step}", [f"result of task-1-1 step {step}"]) for step in range(3)]
 
@@ -791,7 +797,7 @@ def test_thread_that_nobody_may_read_goes_on_from_the_history(h, always):
     assert client.post() is None
     refused.append(True)
     h.service.down = False
-    assert client.work(40) == "finished after 3"
+    assert client.work() == "finished after 3"
     assert client.ran == [f"task-1-1 step {step}" for step in range(3)] and len(h.asb.added) == 2
 
 
@@ -827,7 +833,7 @@ def test_only_a_turn_that_still_writes_goes_on_at_the_limit(h, monkeypatch, mode
     h.service.lose["RESPOND_SERVER_REQUEST"] = 1
     if model == "writes":
         client.patience = 30.0
-        assert client.work(60).endswith("finished after 1") and not h.asb.interrupts and len(h.asb.added) == 1
+        assert client.work().endswith("finished after 1") and not h.asb.interrupts and len(h.asb.added) == 1
     else:
         until(lambda: client.post() or h.asb.interrupts[:1] == ["turn-1"], 60)
     assert client.ran == ["task-1-1 step 0"]
@@ -849,7 +855,7 @@ def test_failed_turn_and_then_a_short_fault(h):
     for _ in range(2):
         assert client.post() is None
     h.service.down = False
-    assert client.work(30) == "finished after 1"
+    assert client.work() == "finished after 1"
     assert max(Counter(client.ran).values()) == 1 and not h.service.running()
 
 
@@ -1140,7 +1146,7 @@ def test_unreadable_evidence_has_a_time_limit(h, damage, later):
         client.say()
     assert client.post() is None and len(h.asb.added) == 1
     h.restart()
-    assert client.work(12) == "finished after 1"
+    assert client.work() == "finished after 1"
     assert h.where()[1:] == ["b"] or damage == "receipt"
     assert max(Counter(client.ran).values()) == 1 and not intents(h)
 
@@ -1219,7 +1225,7 @@ def leave(h, client):
     until(lambda: not h.server.answering)
     for turn in h.service.running():
         h.asb.interrupt_turn(turn["thread"], turn["row"]["id"])
-    h.service.silent, client.patience = False, 6.0
+    h.service.silent, client.patience = False, ANSWER_S
 
 
 def test_receipt_that_an_older_version_closed(h):
@@ -1317,12 +1323,12 @@ def test_a_rebuilt_worker_keeps_the_window_of_the_first(h):
     client = Client(h).say()
     assert client.work() == "finished after 1"
     lost(h, client.say())  # The service does not list the turn, so only a new worker can go on.
-    assert client.work(20) == "finished after 1"
+    assert client.work() == "finished after 1"
     assert len(h.asb.forks) == 2
     lost(h, client.say())
     h.stop()  # A new process knows only the records on the disk.
     h.start()
-    assert client.work(20) == "finished after 1"
+    assert client.work() == "finished after 1"
     assert len(h.asb.forks) == 3
 
 
@@ -1332,13 +1338,13 @@ def test_a_large_history_moves_whole_or_not_at_all(h, size, fits):
     h.service.steps = 4
     client = Client(h).say()
     client.patience, client.padding = 60, "x" * size
-    assert client.work(60) == "finished after 4"
+    assert client.work() == "finished after 4"
     [first] = set(h.where())
     h.service.limited.add(first)
     client.padding = ""
     client.say()
     if fits:
-        assert client.work(90) == "finished after 4"
+        assert client.work() == "finished after 4"
         assert h.where()[-1] != first
         text = next(r["text"] for r in reversed(h.asb.added) if "conversation_transcript" in r["text"])
         assert text.count("x" * size) == 4 and "omitted" not in text
@@ -1502,7 +1508,7 @@ def test_running_turn_is_not_started_again_by_the_other_gateway(h, monkeypatch):
         client = lost(h, Client(h).say())
         h.service.unlisted = False
         h.base = f"http://127.0.0.1:{other.server_address[1]}"
-        assert client.work(25) == "finished after 1"
+        assert client.work() == "finished after 1"
     finally:
         h.base = first
         other.shutdown()

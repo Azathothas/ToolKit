@@ -18,6 +18,8 @@ from dot_bridge.http_server import HttpGatewayConfig, create_http_server, parse_
 from dot_bridge.profiles import ProfileContext
 
 TOKEN = "harness-token-not-secret"
+# Only for a gateway that hangs. Many writes of one answer wait for the disk, 10 s on a busy Windows host (measured).
+ANSWER_S = 60.0
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 CATALOG = [
     {
@@ -122,7 +124,7 @@ class Harness:
 
     def post(self, path: str, body: dict[str, Any], headers: dict[str, str] | None = None) -> httpx.Response:
         hdrs = {"Authorization": f"Bearer {TOKEN}", **(headers or {})}
-        return httpx.post(self.base + path, json=body, headers=hdrs, timeout=15.0)
+        return httpx.post(self.base + path, json=body, headers=hdrs, timeout=ANSWER_S)
 
     def get(self, path: str, *, auth: bool = True) -> httpx.Response:
         hdrs = {"Authorization": f"Bearer {TOKEN}"} if auth else {}
