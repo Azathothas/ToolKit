@@ -596,6 +596,35 @@ def test_preview_plans_with_the_target_release(update, monkeypatch):
     assert not (root / VERSIONS).exists()
 
 
+@pytest.mark.parametrize("native", [False, pytest.param(True, marks=pytest.mark.skipif(os.name != "nt", reason="nt"))])
+def test_preview_survives_a_library_that_a_gateway_has_loaded(update, monkeypatch, tmp_path, native):
+    """Seen on Windows build 20348: the preview was complete, and the removal of its temporary folder failed it."""
+    import tempfile
+
+    args, _, _, _ = update
+    args.dry_run = True
+    place = tmp_path / "temp"
+    place.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(place))
+
+    def install_version(folder, _):
+        folder.mkdir()
+        if native:
+            import psutil._psutil_windows as loaded
+
+            os.link(loaded.__file__, folder / "loaded.pyd")
+
+    def denied(path, *_args, **_kwargs):
+        raise PermissionError(13, "Access is denied", str(path))
+
+    monkeypatch.setattr(updater, "install_version", install_version)
+    if not native:
+        monkeypatch.setattr(shutil, "rmtree", denied)
+    result = updater.update_release(args)
+    assert "error" not in result and result["verify"]
+    assert not native or not list(place.iterdir())
+
+
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_keep_gateways_reports_older_process_without_restarting(update, monkeypatch, dry_run):
     from dot_bridge.cli import _build_parser

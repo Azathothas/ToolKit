@@ -36,7 +36,16 @@ from .release_layout import (
 )
 from .runtime_env import private_codex
 from .status import gateway_lease_active, lease_active
-from .upgrade_install import EARLIER, NAMES, check_handles, process_users, remove_environment, retirement_due, store
+from .upgrade_install import (
+    EARLIER,
+    NAMES,
+    check_handles,
+    process_users,
+    remove_environment,
+    remove_tree,
+    retirement_due,
+    store,
+)
 
 REPO = "https://github.com/Azathothas/ToolKit"
 API = "https://api.github.com/repos/Azathothas/ToolKit/releases"
@@ -933,6 +942,20 @@ def leftovers(tools, launcher):
         print(f"Could not check what still uses the previous version: {exc}")
 
 
+@contextmanager
+def preview_folder():
+    """A temporary place for the release that a preview reads. What cannot be deleted never fails the preview."""
+    folder = Path(tempfile.mkdtemp(prefix="dot-bridge-preview-"))
+    try:
+        yield folder
+    finally:
+        try:
+            # uv links the files to its cache, and a running gateway can have loaded one of them through another name.
+            remove_tree(folder)
+        except OSError:
+            pass
+
+
 def left_behind(tag, homes, launcher):
     """The leased machines that the release `tag` would leave without anybody, each with the command that ends it."""
     from .env_access import Environments
@@ -1164,9 +1187,9 @@ def update_release(args, *, ask=None):
                 report["gateways_version_unknown"] = unknown
 
         if args.dry_run:
-            with tempfile.TemporaryDirectory() as tmp:
+            with preview_folder() as tmp:
                 if needs_install:
-                    preview = Path(tmp) / tag
+                    preview = tmp / tag
                     install_version(preview, command)
                     verify(preview / "bin" / launcher.name, tag)
                     candidate_python = python_for(preview / "tools/dot-bridge")
