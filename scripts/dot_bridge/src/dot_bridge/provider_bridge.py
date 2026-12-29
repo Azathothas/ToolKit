@@ -2940,7 +2940,7 @@ class WorkerBridge:
         wait = (effects and result.status == "in_progress") or result.outcome == "unreachable"
         if waited < (replay.MAX_OUTAGE_S if wait else UNCERTAIN_S):
             cause = "is still running" if result.status == "in_progress" else "cannot be verified"
-            error = prior.prior_error(f"lost its client and {cause}")
+            error = prior.prior_error(f"lost its client and {cause}", waited=waited)
             error.reason = "prior_request_open"
             raise error
         if effects and binding.handle:
@@ -3102,12 +3102,6 @@ class WorkerBridge:
             saved = {}
         whole_history = _whole_history(req)
         detached = receipt and receipt.detached()
-        if detached and "reader_since" in saved:
-            # A repeat arrived. It owns the receipt until it publishes or loses its reader again.
-            saved["reader_since"] = time.time()
-            saved["reader_monotonic"] = time.monotonic()
-            receipt.save(**saved)
-            saved = receipt.data
         if receipt:
             receipt.safe = (
                 not detached
@@ -3171,6 +3165,7 @@ class WorkerBridge:
                 except BridgeError as exc:
                     if (
                         "outage_started" in receipt.data
+                        or exc.reason == "recovery_wait_expired"
                         or exc.code != "conversation_conflict"
                         or not exc.details.get("operator_action")
                     ):
@@ -3201,9 +3196,15 @@ class WorkerBridge:
                 if short_hash(session.thread_id, 32) != saved["thread_hash"]:
                     raise _conflict("Worker changed. Check the original thread.", "worker_changed")
                 binding.handle = session.recover_existing(saved["turn_id"], binding.answered, **_file_options(req))
-                if detached and not binding.handle._driver.wait_for_turn(replay.POLL_S):
-                    binding.handle._driver.detach()
-                    raise receipt.unresolved(schedule=False)
+                if detached:
+                    if not binding.handle._driver.wait_for_turn(replay.POLL_S):
+                        binding.handle._driver.detach()
+                        raise receipt.unresolved(schedule=False)
+                    if "reader_since" in saved:
+                        # Only a reader that reached this turn can renew its deadline.
+                        receipt.save(
+                            **(receipt.data | dict(reader_since=time.time(), reader_monotonic=time.monotonic()))
+                        )
                 receipt.answered()
                 if (
                     reported
@@ -3545,8 +3546,8 @@ class WorkerBridge:
             return TurnLost()
         if receipt:
             if exc is None:
-                return BridgeError(
-                    "Cannot verify the tool pause. Check the original turn.", code="upstream_unavailable"
+                return receipt.bounded_wait(
+                    BridgeError("Cannot verify the tool pause. Check the original turn.", code="upstream_unavailable")
                 )
             # Permit an immediate evidence check after the first lost delivery reply.
             if receipt.recovery == "tool_redelivery":
@@ -3692,25 +3693,44 @@ class WorkerBridge:
         if replay.undispatched(saved):
             receipt.rejected()
             return
-        try:
-            session = self._saved_worker(st, binding, req, plane, environment, saved)
-        except BridgeError as exc:
-            if isinstance(exc, PolicyRefusal) or replay.transport_failure(exc) or exc.code == "conversation_conflict":
-                raise
-            receipt.answered()
-            if exc.code != "busy":
-                raise receipt.unresolved() from exc
-            # Another gateway on this home holds the worker. Nobody asked about the turn, so no check has failed.
-            if receipt.uncertain_age() < UNCERTAIN_S:
-                raise receipt.unresolved(schedule=False) from exc
-            raise TurnLost(over=False) from exc
+        for last_check in (False, True):
+            try:
+                session = self._saved_worker(st, binding, req, plane, environment, saved)
+                break
+            except BridgeError as exc:
+                if (
+                    isinstance(exc, PolicyRefusal)
+                    or replay.transport_failure(exc)
+                    or exc.code == "conversation_conflict"
+                ):
+                    raise
+                receipt.answered()
+                if exc.code != "busy":
+                    raise receipt.unresolved() from exc
+                # Another gateway holds the worker. Nobody asked about its turn.
+                remaining = UNCERTAIN_S - receipt.uncertain_age()
+                if remaining <= 0:
+                    raise TurnLost(over=False) from exc
+                refusal = receipt.unresolved(schedule=False)
+                deadline = current_deadline()
+                if (
+                    refusal.reason != "recovery_wait_expired"
+                    or last_check
+                    or deadline is not None
+                    and time.monotonic() + remaining >= deadline
+                ):
+                    raise refusal from exc
+                # No more client retries. Let the existing ownership grace finish, then check once before rebuilding.
+                time.sleep(remaining)
 
         result = receipt.evidence(session.pool.asb, session.thread_id)
         if result.outcome == "incomplete":
             receipt.save(**saved)
-            raise BridgeError(
-                "The history search is incomplete. Retry with the same key to continue checking.",
-                code="upstream_unavailable",
+            raise receipt.bounded_wait(
+                BridgeError(
+                    "The history search is incomplete. Retry with the same key to continue checking.",
+                    code="upstream_unavailable",
+                )
             )
         submitted = saved.get("submitted", [])
         if result.outcome == "not_admitted" and not submitted and not saved.get("turn_id"):

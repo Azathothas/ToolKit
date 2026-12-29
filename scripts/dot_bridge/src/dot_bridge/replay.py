@@ -41,7 +41,7 @@ JOIN_IDLE_S = 60
 PRIOR_WAIT_S = 8
 # `ended`: the service proves that the turn no longer runs, but not how it ended.
 TERMINAL_STATUSES = frozenset({"completed", "interrupted", "failed", "ended"})
-_CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds", "blocked_until")
+_CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds", "blocked_until", "wait_started")
 READER_GRACE_S = 12
 # Tunnels usually return within 13 seconds, a disconnected machine within three minutes.
 READER_TIMEOUT_S = 5 * 60
@@ -779,7 +779,8 @@ class Receipt:
         if self.outage_seconds() >= MAX_OUTAGE_S:
             return self.blocked()
         exc = self.unresolved(schedule=False)
-        exc.details["outage"] = True
+        if exc.code == "upstream_unavailable":
+            exc.details["outage"] = True
         return exc
 
     def evidence(self, asb, thread):
@@ -940,6 +941,29 @@ class Receipt:
             details={"operator_action": MANUAL_ACTION},
         )
 
+    def bounded_wait(self, error, *, waited=None):
+        """A failed recovery check cannot renew the wait. A caller without the receipt lock supplies its own clock."""
+        if waited is None:
+            now = time.time()
+            since = self.data.get("wait_started", now)
+            if "wait_started" not in self.data or since > now:
+                since = now
+                fields = {"wait_started": since}
+                if "first_seen" not in self.data and "created_at" not in self.data:
+                    fields["first_seen"] = self.path.stat().st_mtime
+                self.save(**(self.data | fields))
+            waited = now - since
+        if waited < MAX_OUTAGE_S:
+            return error
+        action = self.command()
+        final = BridgeError(
+            f"The gateway could not verify the prior turn within {MAX_OUTAGE_S:g} seconds. Run {action} to check it.",
+            code="conversation_conflict",
+            details={"operator_action": action},
+        )
+        final.reason = "recovery_wait_expired"
+        return final
+
     def held(self, holder):
         """Another gateway of this home has the worker. Name it, and let the client ask less and less often."""
         tries = min(5, self.data.get("held", 0) + 1)
@@ -951,7 +975,7 @@ class Receipt:
             details={"reconcile_after": delay, "operator_action": self.command()},
         )
         error.retry_after = delay
-        return error
+        return self.bounded_wait(error)
 
     def unresolved(self, *, schedule=True):
         if schedule and self.due():
@@ -980,9 +1004,9 @@ class Receipt:
             details={"reconcile_after": delay, "operator_action": self.command()},
         )
         exc.retry_after = delay
-        return exc
+        return self.bounded_wait(exc)
 
-    def prior_error(self, cause):
+    def prior_error(self, cause, *, waited=None):
         action = self.command()
         error = BridgeError(
             f"Prior request ({self.age()} seconds old) {cause}. Check the result and run {action}.",
@@ -990,7 +1014,7 @@ class Receipt:
             details={"operator_action": action, "reconcile_after": OUTAGE_RETRY_S},
         )
         error.retry_after = OUTAGE_RETRY_S
-        return error
+        return self.bounded_wait(error, waited=waited)
 
     def settle(self, home, asb, deadline):
         """Close this receipt if the service proves that its turn is over. Otherwise return the last lookup."""
@@ -1418,6 +1442,7 @@ class LiveStream:
         self.closed = False
         self.readers = 0
         self.gone_at = None
+        self.join_wait_started = None
         self.owner_gone = False
         self.given_up = False
         self.terminal = False
@@ -1446,6 +1471,7 @@ class LiveStream:
     def start(self, headers):
         with self.changed:
             self.headers = dict(headers or {})
+            self.join_wait_started = None
             self.changed.notify_all()
 
     def append(self, event, data):
@@ -1483,11 +1509,19 @@ class LiveStream:
                 with self.changed:
                     if self.refusal is not None:
                         break
-                    stalled = time.monotonic() - last_progress >= JOIN_IDLE_S
+                    now = time.monotonic()
+                    stalled = now - last_progress >= JOIN_IDLE_S
                     # A producer that gave up has nothing for a new reader, who takes over when it has left.
                     nothing = self.headers is None or (self.given_up and not started)
                     if nothing and not self.closed:
+                        if self.join_wait_started is not None and now - self.join_wait_started >= MAX_OUTAGE_S:
+                            raise BridgeError(
+                                "The original stream is still unavailable. Check the original turn's result.",
+                                code="conversation_conflict",
+                            )
                         if stalled:
+                            if self.join_wait_started is None:
+                                self.join_wait_started = now
                             error = BridgeError(
                                 "Waiting for stream producer headers. Retry the same request.",
                                 code="upstream_unavailable",

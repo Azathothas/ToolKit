@@ -432,3 +432,28 @@ def test_a_worker_that_stays_elsewhere_is_named(tmp_path):
         errors = [receipt.held("This worker key is held by another live process (PID 7).") for _ in range(6)]
     assert [e.retry_after for e in errors] == [2, 4, 8, 16, 32, 32]
     assert all("PID 7" in str(e) and e.code == "upstream_unavailable" for e in errors)
+
+
+def test_failed_repeat_keeps_unread_turn_deadline(gateway, monkeypatch):
+    from dot_bridge.provider_bridge import BindingStore
+
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    folder = h.home / ".dot_bridge" / "replay"
+    (marker,) = (folder / "detached").glob("?" * 64)
+    key = marker.read_text(encoding="utf-8")
+    with replay.claim(h.home, key, expire=False) as receipt:
+        before = receipt.data["reader_monotonic"]
+    with monkeypatch.context() as missing:
+        missing.setattr(BindingStore, "get", lambda *_: None)
+        reply = h.post(PATH, request(PATH, True), HEADERS)
+        assert reply.status_code == 503
+    with replay.claim(h.home, key, expire=False) as receipt:
+        assert receipt.data["reader_monotonic"] == before
+    h.asb.listed_turns[thread] = [dict(id=turn, status="completed", items=[{"agentMessage": {"text": "finished"}}])]
+    monkeypatch.setattr(replay, "READER_TIMEOUT_S", 0)
+    wait_until(lambda: h.server.state.expire_readers() or not marker.exists())
+    reply = h.post(PATH, request(PATH, True), HEADERS)
+    assert streamed_text(reply, PATH) == "finished"
+    assert len(h.asb.added) == 1 and not h.asb.interrupts

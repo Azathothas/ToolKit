@@ -1942,3 +1942,196 @@ def test_lost_json_reader_releases_binding_before_delivery(h, monkeypatch, finis
     assert client.ran == ["task-7-1 step 0"]
     assert len(h.service.taken) == 1 and not intents(h)
     assert client.post(*original) is None and client.failures[-1][0] == 409
+
+
+@pytest.mark.parametrize(
+    "refusal", ["owner", "held", "worker missing", "interrupt failed", "unconfirmed", "outage", "frontier"]
+)
+def test_receipt_refusals_end_from_first_wait(tmp_path, monkeypatch, refusal):
+    now = Mock(return_value=1000.0)
+    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now, monotonic=time.monotonic))
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 60)
+    path = tmp_path / ("a" * 64 + ".json")
+    if refusal != "frontier":
+        replay.Receipt(path).save(state="active", phase="admitted", created_at=500, key="key", turn_id="turn")
+
+    def retry():
+        receipt = replay.Receipt(path)
+        if refusal == "frontier":
+            return receipt.frontier_failure()
+        if refusal == "owner":
+            return receipt.prior_error("still owns the conversation")
+        if refusal == "held":
+            return receipt.held("Another gateway holds the worker.")
+        if refusal == "outage":
+            return receipt.unavailable(now())
+        if refusal == "unconfirmed":
+            return receipt.unresolved(schedule=False)
+        service = Mock()
+        if refusal == "interrupt failed":
+            monkeypatch.setattr(replay, "saved_thread", lambda *_: "thread")
+            monkeypatch.setattr(replay, "lookup", lambda *_: replay.Lookup("admitted", "in_progress", "turn"))
+            service.interrupt_turn.side_effect = OSError("disconnected")
+        with pytest.raises(BridgeError) as refused:
+            receipt.stop_detached(tmp_path, service)
+        return refused.value
+
+    for elapsed in (0, 59, 60, 180):
+        now.return_value = 1000.0 + elapsed
+        error = retry()
+        if elapsed < 60:
+            assert error.code == "upstream_unavailable" and error.retry_after > 0
+        else:
+            assert error.code == "conversation_conflict" and error.details["operator_action"]
+            assert not getattr(error, "retry_after", None)
+    if refusal != "frontier":
+        assert replay.Receipt(path).data["turn_id"] == "turn"
+
+
+@pytest.mark.parametrize("wait", ["binding owner", "history search"])
+def test_pooled_wait_expires_across_requests_and_restart(h, monkeypatch, wait):
+    client = lost(h, Client(h, 7, stream=False).say())
+    home = h.members[0].profile.codex_home
+    (intent,) = intents(h).values()
+    receipt = replay.Receipt(home / ".dot_bridge" / "replay" / (intent["receipt_key"] + ".json"))
+    key = receipt.data["key"]
+    clock = Mock(wraps=time)
+    start = receipt.data.get("wait_started", time.time())
+    monkeypatch.setattr(replay, "time", clock)
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 60.0)
+    monkeypatch.setattr(replay, "PRIOR_WAIT_S", 0)
+    if wait == "history search":
+        monkeypatch.setattr(replay, "lookup", lambda *_: replay.Lookup("incomplete"))
+    for elapsed in (0, 59, 60):
+        clock.time.return_value = start + elapsed
+        if elapsed == 59:
+            h.restart()
+        if wait == "binding owner":
+            client.turn_id(f"later-{elapsed}")
+            client.body["input"].append(user("please continue"))
+            member = h.members[0].profile
+            state = h.server.bridge.state(member, h.dispatcher._get_clients(member))
+            with state.store.get(key).lock:
+                assert client.post() is None
+        else:
+            assert client.post() is None
+        assert client.failures[-1][0] == (503 if elapsed < 60 else 409), (client.failures, client.message)
+    assert len(h.asb.added) == 1 and not h.asb.interrupts
+    assert "replay resolve" in client.message
+
+
+@pytest.mark.parametrize("reader", ["attach", "circuit", "finished history"])
+def test_recovery_driver_ends_at_its_budget(tmp_path, monkeypatch, reader):
+    from dot_bridge import asb
+
+    now = Mock(return_value=1000.0)
+    service = Mock()
+    driver = asb.AsbTurnDriver(service, "thread", drift_home=tmp_path, turn_timeout_s=1, clock=now)
+    if reader == "finished history":
+        missing = asb.AnswerUnreadableError()
+        driver.signals["recovery"] = {"checks": 1}
+        assert not driver._history_failure(missing)
+        now.return_value += replay.MAX_OUTAGE_S
+        assert driver._history_failure(missing)
+        assert driver.signals["outcome"] == "answer_unreadable"
+    else:
+        monkeypatch.setattr(driver, "_recover", lambda: False)
+        monkeypatch.setattr(asb, "backoff", lambda *args, **kwargs: 2)
+        circuit = BridgeError("Attach unavailable.", code="upstream_unavailable")
+        circuit.retry_after = 11
+        driver._on_stream_end(circuit if reader == "circuit" else None)
+        assert driver.error_code == "upstream_unavailable"
+    assert driver.status == "failed"
+    service.add_user_message.assert_not_called()
+    service.interrupt_turn.assert_not_called()
+
+
+@pytest.mark.parametrize("holder", ["receipt", "retired binding", "pause handoff"])
+def test_owner_wait_ends_when_original_owner_releases(tmp_path, monkeypatch, holder):
+    if holder == "receipt":
+        monkeypatch.setattr(replay, "OWNER_WAIT_S", 0)
+        key = "a" * 64
+        with replay.claim(tmp_path, key):
+            with pytest.raises(BridgeError) as busy, replay.claim(tmp_path, key):
+                pytest.fail("two writers")
+            assert busy.value.code == "conversation_conflict" and busy.value.same_request
+        with replay.claim(tmp_path, key) as receipt:
+            assert not receipt.data
+        return
+    member = SimpleNamespace(codex_home=tmp_path, name="member")
+    bridge = provider_bridge.WorkerBridge(lambda *_: Mock(tool_deadline_s=1), janitor=False)
+    st = bridge.state(member, None)
+    req = SimpleNamespace(conv_id="conversation", agent_name="agent", lane="turn", account_scope="scope")
+    owner = provider_bridge._sha(provider_bridge.compact(["principal", member.name, req.account_scope]))
+    key = provider_bridge.binding_key(owner, req.conv_id, req.agent_name, req.lane)
+    binding = st.store.create(key, "header", provider_bridge.binding_scope(owner, req.agent_name, req.lane))
+    if holder == "pause handoff":
+        monkeypatch.setattr(replay, "PRIOR_WAIT_S", 0)
+        with binding.lock, pytest.raises(BridgeError) as busy:
+            bridge.leave_paused(member, None, req, "principal")
+        assert busy.value.code == "conversation_conflict" and busy.value.reason == "prior_request_open"
+        bridge.leave_paused(member, None, req, "principal")
+        assert st.store.get(key) is None
+        return
+    receipt = SimpleNamespace(data={"prefix": [], "turn_id": "turn"})
+    handle = SimpleNamespace(session=SimpleNamespace(thread_id="thread"), status="completed")
+    old = binding.owner = SimpleNamespace(no_readers=lambda: True, _committed=False, handle=handle)
+    with binding.lock:
+        successor = st.store.replace_orphan(binding, old, receipt)
+    successor.lock.release()
+    with pytest.raises(BridgeError) as stale:
+        bridge._lock_binding(st, binding)
+    assert stale.value.code == "upstream_unavailable"
+    monkeypatch.setattr(replay, "lookup", lambda *_: replay.Lookup("admitted", "completed", "turn"))
+    acquired = bridge._lock_binding(st, st.store.get(key))
+    acquired.lock.release()
+    assert acquired is successor and not acquired.orphan
+
+
+@pytest.mark.parametrize("status,limit", [("unreachable", 60), ("in_progress", 20), (None, 20)])
+def test_unkeyed_pause_keeps_its_first_refusal(tmp_path, monkeypatch, status, limit):
+    now = Mock(return_value=1000.0)
+    bridge = provider_bridge.WorkerBridge(lambda *_: None, clock=now, janitor=False)
+    monkeypatch.setattr(provider_bridge, "UNCERTAIN_S", 20)
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 60)
+    binding = provider_bridge.Binding("k", "header", "scope", paused={"calls": {"call": "pending"}})
+    for elapsed in (0, limit - 1, limit):
+        now.return_value = 1000.0 + elapsed
+        store = provider_bridge.BindingStore(tmp_path, clock=now)
+        binding = store.get("k") or binding
+        error = bridge._delivery_unknown(SimpleNamespace(store=store), binding, status)
+        assert binding.paused == {"calls": {"call": "pending"}, "uncertain_since": 1000.0}
+        if elapsed < limit:
+            assert error.code == "upstream_unavailable"
+        elif status == "unreachable":
+            assert error.code == "conversation_conflict"
+        else:
+            assert isinstance(error, provider_bridge.TurnLost) and not error.over
+
+
+@pytest.mark.parametrize("site", ["tool pause", "stream headers"])
+def test_recovery_wait_ends_without_an_answer(tmp_path, monkeypatch, site):
+    now = Mock(return_value=1000.0)
+    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now, monotonic=now))
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 60)
+    monkeypatch.setattr(replay, "JOIN_IDLE_S", 0)
+    stream = replay.LiveStream()
+    handler = SimpleNamespace(_disconnected=lambda: False)
+    path = tmp_path / ("a" * 64 + ".json")
+    replay.Receipt(path).save(state="submitting", phase="tool_delivery", key="key", turn_id="turn", created_at=500)
+    bridge = provider_bridge.WorkerBridge(lambda *_: None, janitor=False)
+    monkeypatch.setattr(bridge, "_turn_evidence", lambda *_: "in_progress")
+    binding = provider_bridge.Binding("key", "header", "scope", paused={"calls": {"call": "pending"}})
+    live = SimpleNamespace(session=SimpleNamespace(origin="fork"), status="running")
+    for elapsed in (0, 59, 60):
+        now.return_value = 1000.0 + elapsed
+        if site == "tool pause":
+            req = SimpleNamespace(receipt=replay.Receipt(path))
+            error = bridge._pause_fault(None, binding, req, live)
+        else:
+            stream.readers += 1
+            with pytest.raises(BridgeError) as refused:
+                stream.follow(handler)
+            error = refused.value
+        assert error.code == ("upstream_unavailable" if elapsed < 60 else "conversation_conflict")
+    assert binding.paused["calls"] == {"call": "pending"} and not stream.closed
