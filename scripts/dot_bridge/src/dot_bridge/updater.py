@@ -548,7 +548,15 @@ def number(tag):
 
 def old_base(base_tag, tag):
     """What an installation from before 0.2.0 refuses below a newer release, and the one command that replaces it."""
-    if number(base_tag) >= FORWARDS_SINCE or number(tag) < FORWARDS_SINCE:
+    base, target = number(base_tag), number(tag)
+    problems = []
+    if base < FORWARDS_SINCE <= target:
+        problems.append("It refuses `dot_bridge configuration update` and `configuration pool update` as unknown.")
+    if (0, 1, 14) <= base <= (0, 1, 17) and target != base:
+        problems.append(
+            "Its `gateway autostart check` can start the first installation's gateway at logon or on the timer."
+        )
+    if not problems:
         return None
     if os.name == "nt":
         url = f"https://raw.githubusercontent.com/Azathothas/ToolKit/{tag}/scripts/dot_bridge/install.ps1"
@@ -566,9 +574,9 @@ def old_base(base_tag, tag):
     return {
         "version": TAG.fullmatch(base_tag)[1],
         "problem": (
-            f"The first installation is still {TAG.fullmatch(base_tag)[1]}. It refuses `dot_bridge configuration "
-            "update` and `configuration pool update` as unknown. Everything else works. "
-            "Close the clients and replace it once with this command."
+            f"The first installation is still {TAG.fullmatch(base_tag)[1]}. "
+            + " ".join(problems)
+            + " To replace it manually, close its clients and run this command."
         ),
         "command": command,
     }

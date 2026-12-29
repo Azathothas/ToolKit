@@ -149,7 +149,7 @@ def test_an_old_first_installation_is_named_with_its_command(layout, monkeypatch
     root, _ = layout
     new = "dot-bridge-v0.2.1"
     assert updater.old_base("dot-bridge-v0.2.0", new) is None
-    assert updater.old_base("dot-bridge-v0.1.15", "dot-bridge-v0.1.20") is None
+    assert "gateway autostart check" in updater.old_base("dot-bridge-v0.1.15", "dot-bridge-v0.1.20")["problem"]
     row = updater.old_base("dot-bridge-v0.1.15", new)
     assert "configuration update" in row["problem"] and new in row["command"]
     site = root / ("Lib/site-packages" if os.name == "nt" else "lib/python3.13/site-packages")
