@@ -53,7 +53,7 @@ Roll back with `dot_bridge update --to dot-bridge-v0.2.0`. Restart gateways and 
 
 ## Repaired
 
-- If you shared an error containing a token-only or very long URL login, replace the exposed credential.
+- Error messages could show a login in a web address if it was a token alone, as in `https://TOKEN@host`, or very long. If you shared one, change that login.
 - The bridge now creates owner-only access logs on POSIX, so check the permissions on any existing logs separately.
 - A pooled conversation could stay on a full account after the client shortened its history or returned a tool result.
 - A new worker could drop early history without reporting how many entries it omitted.
