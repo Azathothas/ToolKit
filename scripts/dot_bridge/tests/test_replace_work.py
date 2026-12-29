@@ -13,6 +13,7 @@ def test_conflict_stops_copy_before_write(monkeypatch):
         assert verb == "inventory"
         return {"file": ("a" if worker == "old" else "b") * 64}
 
+    monkeypatch.setattr(work, "set_aside", lambda *a, **k: [])
     monkeypatch.setattr(work, "require_movable", lambda *a: None)
     monkeypatch.setattr(work, "remote", remote)
     with pytest.raises(Exception, match="conflict"):

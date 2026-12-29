@@ -149,39 +149,110 @@ def test_later_in_the_swap_the_paid_machine_is_named(monkeypatch):
     text = str(caught.value)
     assert "/workspace/db belongs to 999:999" in text and "Nothing on the source was changed" in text
     assert (
-        "slot waits for the same command and costs" in text and "compute down slot ends it" in text and len(text) < 500
+        "slot waits for the same command and costs" in text
+        and "compute down slot --yes ends it" in text
+        and len(text) < 500
     )
 
 
-@pytest.mark.parametrize("change", ["corrected", "arrived", "vanished"])
-def test_the_same_command_goes_on_after_a_correction(monkeypatch, change):
-    """A chown on the source changes its sums. The sums of the first try then refused the paid machine for good."""
-    source, dest, sent = {"app": "a" * 64, "db": "b" * 64}, {"app": "a" * 64}, []
+@pytest.mark.parametrize("change", ["corrected", "arrived", "new", "vanished", "trial", "foreign", "used"])
+def test_the_same_command_goes_on_after_any_change_of_the_source(monkeypatch, change):
+    """Seen live: after a copy that broke off each saved file refused the paid machine, at every repeat."""
+    from dot_bridge import compute_fleet_end
+
+    a, b, c = (letter * 64 for letter in "abc")
+    source, dest, sent = {"app": a, "db": b}, {"app": a}, []
     monkeypatch.setattr(work, "require_movable", lambda *a: None)
     monkeypatch.setattr(work, "inventory", lambda m, i, worker, names=(): dict(source if worker == "old" else dest))
+    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (dict(containers=[], missed=[]), None))
 
-    def remote(m, i, handle, verb, name, value):
-        sent.append((verb, handle, name, value[0]))
+    def remote(m, i, handle, verb, name, value=None):
+        sent.append((verb, handle, name, (value or "-")[0]))
         if verb == "install":
+            assert name not in dest
             dest[name] = value
+        if verb == "aside":
+            assert handle == "new"
+            return change != "used" and bool(dest.pop(name))
         return f"/home/user/.cache/dot-bridge/replace-op/{value}.tar"
 
     monkeypatch.setattr(work, "remote", remote)
     monkeypatch.setattr(work.compute_copy, "command", lambda *a: ({}, 0))
     item = dict(id="op", handle="old", winner="slot", candidates={"slot": {"handle": "new"}})
-    item.update(files=dict(source), transferring="db", copied={"app": "a" * 64})
-    if change == "vanished":  # What was copied and is gone now would come back on the new machine.
+    item.update(files=dict(source), transferring="db", copied={"app": a})
+    if change == "vanished":
         del source["app"]
+    elif change == "corrected":
+        source["db"] = c
+    elif change == "new":
+        source["later"] = c
     else:
-        source["app" if change == "arrived" else "db"] = "c" * 64
-    if change != "corrected":
+        source["app"] = c
+    if change == "trial":
+        item["trial_inputs"] = {"app": a}
+    if change == "foreign":  # Not what was copied: a program on the new machine changed it.
+        dest["app"] = "d" * 64
+    manager = SimpleNamespace(record=lambda h: {"compute": {}})
+    if change in ("trial", "used"):
         with pytest.raises(BridgeError) as caught:
-            work.copy(None, item, lambda: None)
-        assert caught.value.code == ("replacement_conflict" if change == "arrived" else "saved_source_changed")
+            work.copy(manager, item, lambda: None)
+        assert caught.value.code == "replacement_conflict" and "compute down slot --yes" in str(caught.value)
         return
-    work.copy(None, item, lambda: None)
+    work.copy(manager, item, lambda: None)
     assert dest == source == item["files"] and "transferring" not in item
-    assert [s for s in sent if s[3] == "b"] == [("release", h, "db", "b") for h in ("old", "new")]  # The first archive.
+    assert (("aside", "new", "app", "o") in sent) == (change in ("arrived", "vanished"))
+    assert (("aside", "new", "app", "-") in sent) == (change == "foreign")
+
+
+@pytest.mark.parametrize("changes", [1, 2, 3])
+def test_a_file_saved_after_the_copy_begins_it_anew(monkeypatch, changes):
+    from contextlib import nullcontext
+
+    item = dict(id="op", handle="old", alias="dev", stage="inspect", winner="slot", files={"app": "0" * 64})
+    item["candidates"] = {"slot": {"handle": "new"}}
+    seen, state = [], dict(source=1, copied=0)
+    order = ["copy", "trial", "inspect", "complete"]
+    plan = SimpleNamespace(save=lambda d: None, advance=lambda d, i: i.update(stage=order[order.index(i["stage"]) + 1]))
+    manager = SimpleNamespace(record=lambda h: {"state": "running", "compute": {}})
+
+    def inventory(m, i, worker, names=()):
+        return {"app": str(state["source" if worker == "old" else "copied"]) * 64}
+
+    def copy(m, i, save):
+        seen.append("copy")
+        state["copied"] = state["source"]
+        i["files"] = inventory(m, i, "old")
+        state["source"] += seen.count("copy") < changes  # And the user saves once more.
+
+    monkeypatch.setattr(swap.end, "exclusion", lambda *a: nullcontext())
+    monkeypatch.setattr(work, "inventory", inventory)
+    monkeypatch.setattr(work, "remote", lambda *a: {})
+    monkeypatch.setattr(work, "trial", lambda *a: None)
+    monkeypatch.setattr(swap.end, "inspect", lambda m, i: work.verify(m, i))
+    monkeypatch.setattr(swap.tailnet, "prepare", lambda *a: None)
+    monkeypatch.setattr(swap.end, "holdings", lambda *a: seen.append("jobs"))
+    monkeypatch.setattr(work, "workspace_idle", lambda *a: seen.append("editor"))
+    monkeypatch.setattr(work, "copy", copy)
+    if changes == 3:
+        with pytest.raises(BridgeError, match="Files keep changing.*Stop what writes there.*/workspace/app on dev"):
+            swap.proceed(manager, plan, {}, item)
+        assert item["stage"] == "copy"  # The same command goes on later, with the same machine.
+        return
+    swap.proceed(manager, plan, {}, item)
+    assert item["stage"] == "complete" and state["copied"] == state["source"]
+    assert seen == ["jobs", "editor", "copy"] * changes  # Both are looked at again before each copy.
+
+
+@linux
+def test_a_change_while_it_is_read_is_told_apart(tmp_path, monkeypatch):
+    (tmp_path / "file").write_text("1")
+    seen = {tmp_path / "file": files.stamp(tmp_path / "file")}
+    (tmp_path / "file").write_text("22")
+    with pytest.raises(files.Changed):
+        files.unchanged(seen)
+    (tmp_path / "file").unlink()
+    with pytest.raises(files.Changed):
+        files.unchanged(seen)
 
 
 @linux
@@ -304,8 +375,9 @@ def test_no_message_sends_a_person_to_the_new_machine(monkeypatch, broken):
 
     monkeypatch.setattr(compute_fleet_look, "on_machine", on_machine)
     monkeypatch.setattr(work.compute_copy, "command", lambda *a: ({}, 0))
+    monkeypatch.setattr(work, "set_aside", lambda *a, **k: [])  # Something on the new machine uses it.
     if broken == "conflict":
-        dest["db"], item["copied"] = "c" * 64, {"db": "c" * 64}
+        dest["db"] = "c" * 64
     if broken == "removed":
         dest["db"], item["files"] = source.pop("db"), {"db": "b" * 64}
     if broken == "late":
@@ -318,7 +390,7 @@ def test_no_message_sends_a_person_to_the_new_machine(monkeypatch, broken):
     assert broken in ("mount", "removed") or "/workspace/db" in text
 
 
-@pytest.mark.parametrize("case", ["root", "clone", "closed", "refused", "container", "used", "copied", "extra"])
+@pytest.mark.parametrize("case", ["root", "clone", "closed", "refused", "container", "used", "extra"])
 @pytest.mark.parametrize("guest", [True, False])
 def test_what_the_setup_made_gives_way_to_the_entry_of_the_source(monkeypatch, case, guest):
     """Our own advice led there: chown on the source, four machines bought, and the setup made the folder as root again."""
@@ -327,8 +399,6 @@ def test_what_the_setup_made_gives_way_to_the_entry_of_the_source(monkeypatch, c
     source, dest, sent = {"app": "a" * 64}, {"app": "c" * 64, "tools": "d" * 64}, []
     row = {"compute": {"guest_options": {}} if guest else {}}
     item = dict(id="op", alias="dev", handle="old", winner="swap-1", candidates={"swap-1": {"handle": "new"}})
-    if case == "copied":
-        item["copied"] = {"app": "c" * 64}
     if case == "extra":
         source.clear()
     if case == "closed":

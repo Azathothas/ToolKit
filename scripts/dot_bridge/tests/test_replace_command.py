@@ -275,6 +275,7 @@ def test_the_long_steps_are_told_while_they_run(tmp_path, monkeypatch):
 
 def test_a_login_to_the_candidate_ends_the_attempt_and_frees_the_journal(tmp_path, monkeypatch):
     """Seen live: the conflict message asked to inspect the files, and the login took the candidate for good."""
+    from contextlib import nullcontext
     from dot_bridge import compute_replace as r
 
     member = dict(alias="slot", generation="new", workspace_id="d", replacement_id="x", fleet_was={"list": "x"})
@@ -287,6 +288,9 @@ def test_a_login_to_the_candidate_ends_the_attempt_and_frees_the_journal(tmp_pat
     data["sources"][0].update(stage="copy", winner="slot", names=["slot", "b", "c", "e"], candidates=slot)
     plan.save(data)
     monkeypatch.setattr(r.work, "copy", lambda m, item, save, **k: r.work.recorded_disk(m, item, "new"))
+    monkeypatch.setattr(r.end, "exclusion", lambda *a: nullcontext())
+    monkeypatch.setattr(r.end, "holdings", lambda *a: None)
+    monkeypatch.setattr(r.work, "workspace_idle", lambda *a: None)
     report, code = r.command(manager, "dev", yes=True)
     found = report["machines"][0]
     assert code == 1 and found["state"] == "kept" and "compute down slot" in found["detail"]

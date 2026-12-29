@@ -152,7 +152,28 @@ STEPS = {
 }
 
 
+AGAIN = 2  # How often one command begins the copy anew by itself.
+
+
 def proceed(manager, plan, data, item, say=lambda text: None):
+    """Until the handover the user goes on working on the source. A change begins the copy anew, on the same machine."""
+    for again in range(AGAIN + 1):
+        try:
+            return advance(manager, plan, data, item, say)
+        except BridgeError as exc:
+            before = item["stage"] in ("copy", "inspect", "handover")
+            if not before or not (getattr(exc, "details", None) or {}).get("copy_again"):
+                raise
+            item["stage"] = "copy"
+            plan.save(data)
+            if again == AGAIN:
+                raise BridgeError(
+                    f"Files keep changing, so nothing was handed over. Stop what writes there. {exc}", code=exc.code
+                ) from exc
+            say(f"{item.get('alias') or item['handle']}: files changed on it, so the copy begins anew")
+
+
+def advance(manager, plan, data, item, say):
     def save():
         plan.save(data)
 
@@ -176,6 +197,10 @@ def proceed(manager, plan, data, item, say=lambda text: None):
         elif stage == "setup":
             work.setup(manager, item)
         elif stage == "copy":
+            # A repeat can come an hour later. A job or an editor that began since then would only be found after it.
+            with end.exclusion(manager, item):
+                end.holdings(manager, manager.record(item["handle"]), None)
+                work.workspace_idle(manager, item)
             work.copy(manager, item, save)
         elif stage == "trial":
             started = time.monotonic()

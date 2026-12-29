@@ -74,7 +74,7 @@ def go_on(item):
     if not item.get("winner"):
         return "Then repeat."
     new = item["winner"]
-    return f"Then repeat: the new machine {new} is paid and waits. dot_bridge compute down {new} ends it instead."
+    return f"Then repeat: the new machine {new} is paid and waits. To give up: dot_bridge compute down {new} --yes"
 
 
 def remote(manager, item, handle, verb, *args):
@@ -99,6 +99,12 @@ def remote(manager, item, handle, verb, *args):
             f"{printable(found['path'])} on {source_name(item)} {printable(found['why'])}, which a copy cannot carry over. "
             f"Move it out of /workspace there or remove it. {go_on(item)}",
             code="replacement_unverified",
+        )
+    if reply.get("exit_code") == replace_files.CHANGED:
+        raise BridgeError(
+            f"Files in /workspace of {source_name(item)} changed while they were read. {on_source(item, *args[:1])}. {go_on(item)}",
+            code="saved_source_changed",
+            details={"copy_again": True},
         )
     if reply.get("exit_code") != 0:
         raise BridgeError(
@@ -212,7 +218,7 @@ def require_movable(manager, item):
         name = item["winner"]
         text += (
             f"Nothing on the source was changed. The new machine {name} waits for the same command and costs until then. "
-            f"dot_bridge compute down {name} ends it."
+            f"dot_bridge compute down {name} --yes ends it and gives up."
         )
     else:
         text += "Nothing was leased."
@@ -245,16 +251,16 @@ def inventory(manager, item, worker, names=()):
     return {n: d for n, d in found.items() if not names or n in names}
 
 
-def set_aside(manager, item, names):
+def set_aside(manager, item, names, *, own=False):
     """The names among these whose entry the setup or the image of the new machine made, moved out of the way there.
 
     Nobody can log in to that machine while the replacement is open, so no user made them. The source ran the same setup
-    and brings the entry with the work in it. What an earlier copy brought is never moved, nor what a program uses."""
+    and brings the entry with the work in it. What a program uses is never moved. `own`: the names are earlier copies of
+    this replacement, compared and unchanged since. The source has something newer, so they are taken away."""
     from .compute_fleet_end import holdings
 
     new = candidate(item)
-    names = [name for name in names if name not in item.get("copied", {})]
-    if not names or item.get("trial_receipt"):
+    if not names or not own and item.get("trial_receipt"):
         return []
     seen, why = holdings(manager, manager.record(new))
     if why or not seen or seen["containers"] or seen["missed"]:
@@ -263,9 +269,10 @@ def set_aside(manager, item, names):
     done = []
     for name in names:
         with suppress(BridgeError):  # Some file systems refuse the rename. Then it is the conflict that it was.
-            if remote(manager, item, new, "aside", name) is True:
+            if remote(manager, item, new, "aside", name, *(["own"] if own else [])) is True:
                 done.append(name)
-    item.setdefault("set_aside", []).extend(done)
+    if not own:
+        item.setdefault("set_aside", []).extend(done)
     return done
 
 
@@ -289,12 +296,20 @@ def copy(manager, item, save, *, remaining=False):
     if "outputs" in current and "outputs" in dest and dest["outputs"] != current["outputs"]:
         if remote(manager, item, new, "empty_outputs") is True:
             del dest["outputs"]
-    other = [name for name, value in current.items() if name in dest and dest[name] != value]
-    if other and not remaining:
-        for name in set_aside(manager, item, other):
-            other.remove(name)
+    # A user goes on working on the source until the handover. Nothing of a user is on the new machine, so what differs
+    # there from the source gives way and comes anew, and what is gone on the source goes there too. The comparison of
+    # every file before the handover proves the result. The inputs of a trial stay: it proved this machine with those.
+    fixed = item.get("trial_inputs", {})
+    came = {**item.get("files", {}), **item.get("copied", {})}
+    differs = [name for name, value in current.items() if name in dest and dest[name] != value and name not in fixed]
+    gone = [name for name in dest if name in came and name not in current and name not in fixed]
+    ours = [name for name in differs if dest[name] in (came.get(name), item.get("files", {}).get(name))] + gone
+    for own, names in ((True, ours), (False, [name for name in differs if name not in ours])):
+        for name in set_aside(manager, item, names, own=own):
             del dest[name]
-        save()
+            item.get("copied", {}).pop(name, None)
+            save()
+    other = [name for name, value in current.items() if name in dest and dest[name] != value]
     if other:
         raise BridgeError(
             f"Workspace conflict: the new machine already has {named_entries(other)} with other content, from its setup or "
@@ -303,8 +318,8 @@ def copy(manager, item, save, *, remaining=False):
         )
     receipt = "trial_inputs" if selected else "files"
     known = item.get(receipt, current)
-    # Nothing that has arrived differs, that was compared above. What has not arrived may have been corrected since the
-    # last try, for example its owner, and counts as it is now. Only a removed entry must not come back.
+    # Nothing that has arrived differs, that was settled above, and what has not arrived counts as it is now. A removed
+    # entry that could not be taken away there must not come back.
     if (known.keys() - current.keys()) & dest.keys() or any(
         current.get(n) != d for n, d in item.get("trial_inputs", {}).items()
     ):
@@ -433,9 +448,10 @@ def verify(manager, item):
         late = sorted(n for n in now.keys() | before.keys() if now.get(n) != before.get(n))
         raise BridgeError(
             f"{named_entries(late)} on {source_name(item)} changed after the copy, so nothing was handed over. "
-            f"Stop what writes there. {on_source(item, *late)}. If the change has to stay, end the new machine with "
-            f"dot_bridge compute down {item['winner']} and start again.",
+            f"The same command copies that again and goes on. Stop what writes there before. {on_source(item, *late)}. "
+            f"To give up instead: dot_bridge compute down {item['winner']} --yes",
             code="saved_source_changed",
+            details={"copy_again": True},
         )
 
 

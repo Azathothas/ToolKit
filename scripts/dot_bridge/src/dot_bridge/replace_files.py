@@ -20,9 +20,17 @@ def stamp(path):
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_ctime_ns, info.st_mtime_ns
 
 
+class Changed(ValueError):
+    """Somebody wrote while it was read. The next look can be whole."""
+
+
 def unchanged(observed):
-    if any(stamp(path) != before for path, before in observed.items()):
-        raise ValueError("The source changed during inspection.")
+    try:
+        same = all(stamp(path) == before for path, before in observed.items())
+    except FileNotFoundError:
+        same = False
+    if not same:
+        raise Changed("The source changed during inspection.")
 
 
 class Unmovable(ValueError):
@@ -164,7 +172,7 @@ def pack(root, archive, expected):
     if found := survey(root, whole=False)["entries"]:
         raise Unmovable(found[0]["path"], found[0]["why"])
     if digest(root) != expected:
-        raise ValueError("The source changed before copy.")
+        raise Changed("The source changed before copy.")
     with tempfile.TemporaryDirectory(dir=archive.parent) as folder:
         staging = Path(folder) / "archive"
         with Archive.open(staging, mode="w") as tar:
@@ -384,6 +392,7 @@ def first_missing(root, relative):
 
 NESTED_MOUNT = 42  # Only the PC reads it, never a user.
 CANNOT_MOVE = 43  # The same. The path and the reason stand in the output.
+CHANGED = 44  # The same.
 
 # The bridge keeps these for one machine (guest_kit/save_rules.py, RUNTIME_WORK). Two machines never have the same.
 OWN = (".dot-bridge-lease", ".dot-bridge-setup.json", ".dot-bridge-setup", "compute-guest-in")
@@ -445,7 +454,14 @@ def main(verb, ident, disk_kind, disk, *args):
         folder = home / ".cache" / "dot-bridge" / ("replace-" + ident)  # The step before made it, as the login user.
         if Path(args[0]).name != args[0] or args[0] in ("", ".", "..", *OWN) or not folder.is_dir():
             raise ValueError("Invalid workspace entry.")
-        return aside(root / args[0], folder)
+        if not aside(root / args[0], folder):
+            return False
+        if args[1:] == ("own",):  # An earlier copy of the replacement itself. It is made again from the source.
+            newest = max(folder.glob("setup-*"), key=lambda p: int(p.name.rpartition("-")[2]))
+            shutil.rmtree(
+                newest, ignore_errors=True
+            ) if newest.is_dir() and not newest.is_symlink() else newest.unlink()
+        return True
     name, expected = args
     if Path(name).name != name or name in ("", ".", "..") or not re.fullmatch("[a-f0-9]{64}", expected):
         raise ValueError("Invalid workspace entry.")
@@ -471,5 +487,7 @@ if __name__ == "__main__":
     except Unmovable as exc:
         print(json.dumps({"path": exc.path, "why": exc.why}))
         sys.exit(CANNOT_MOVE)
+    except (Changed, FileNotFoundError):  # A file that went away between two looks is such a change.
+        sys.exit(CHANGED if sys.argv[1] in ("inventory", "pack") else 1)
     except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError):
         sys.exit(1)
