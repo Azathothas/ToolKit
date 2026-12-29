@@ -153,8 +153,10 @@ class LimitWaits:
                 return None
             since = min(w.since for w in self._waiting)
             # Quota probes run on the account clock. Share rechecks use a monotonic deadline.
-            poll = max(time.monotonic(), self._poll_at)
-            checks = [w.since + (max(w.not_before, poll) - w.started) for w in self._waiting if w.not_before]
+            now = time.monotonic()
+            wall = dot_limits.time.time()
+            poll = max(now, self._poll_at)
+            checks = [wall + (max(w.not_before, poll) - now) for w in self._waiting if w.not_before]
             if self._next:
                 checks.append(_seconds(self._next))
             return dict(
