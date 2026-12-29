@@ -343,7 +343,8 @@ def test_login_can_supply_stdin_without_a_printf_utility(manager, tmp_path, monk
     assert run() == 0
 
 
-def test_killed_starter_reaps_unready_daemon(tmp_path, monkeypatch):
+@pytest.mark.parametrize("termination", ["kill", "terminate"])
+def test_killed_starter_reaps_unready_daemon(tmp_path, monkeypatch, termination):
     import os
     import subprocess
     import sys
@@ -365,6 +366,8 @@ def test_killed_starter_reaps_unready_daemon(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
     source = Path(env_docker_guest.__file__).read_text()
+    if termination == "terminate":
+        source = "import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + source
     starter = subprocess.Popen(
         [sys.executable, "-c", "import os; os.getuid=lambda:1000\n" + source, "overlay2", str(tmp_path), ""]
     )
@@ -375,7 +378,7 @@ def test_killed_starter_reaps_unready_daemon(tmp_path, monkeypatch):
             assert time.monotonic() < deadline
             time.sleep(0.02)
         pid = int(pidfile.read_text())
-        starter.kill()
+        getattr(starter, termination)()
         starter.wait(timeout=5)
         deadline = time.monotonic() + 6
         while Path(f"/proc/{pid}").exists():

@@ -142,6 +142,7 @@ if __name__ == "__main__":
     # A killed launcher cannot run a finally block. Keep the daemon's waitable
     # parent outside the launcher's session until readiness has been published.
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     starter = os.getpid()
     supervisor = os.fork()
     if supervisor == 0:
@@ -149,5 +150,5 @@ if __name__ == "__main__":
         main(starter)
     else:
         _, status = os.waitpid(supervisor, 0)
-        code = os.waitstatus_to_exitcode(status)
-        sys.exit(code if code >= 0 else 128 - code)
+        exit_status = os.waitstatus_to_exitcode(status)
+        sys.exit(exit_status if exit_status >= 0 else 128 - exit_status)
