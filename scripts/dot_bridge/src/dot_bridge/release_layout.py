@@ -28,7 +28,7 @@ def install_root(prefix=None):
                 public = public_launcher(root)
                 if public.samefile(scripts / public.name):
                     return scripts.parent
-    elif os.name == "nt" and (root.parent / ".dot-bridge-active").exists():
+    elif os.name == "nt":
         return newest_build(root)
     return root
 

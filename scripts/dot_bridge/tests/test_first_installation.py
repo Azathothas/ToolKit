@@ -141,3 +141,29 @@ def test_live_selected_process_sees_the_new_first_installation(tmp_path):
     for prefix in (root, replacement):
         (prefix / "uv-receipt.toml").write_text(receipt)
     assert release_layout.install_root(selected) == replacement
+
+
+def test_running_generation_uses_the_anchor_selection_after_a_second_publication(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from dot_bridge import release_layout
+
+    anchor = tmp_path / "uv/dot-bridge"
+    anchor.mkdir(parents=True)
+    store = tmp_path / "installs"
+    old, new = "a" * 32, "b" * 32
+    first = store / old / "tools/dot-bridge"
+    second = store / new / "tools/dot-bridge"
+    for prefix in (first, second):
+        prefix.mkdir(parents=True)
+        (prefix / "uv-receipt.toml").touch()
+    (anchor.parent / ".dot-bridge-store").write_text(str(store))
+    (anchor.parent / ".dot-bridge-active").write_text(new)
+    retirement = store / (".dot-bridge-retire-" + new)
+    retirement.mkdir()
+    (retirement / "owner.json").write_text(json.dumps([str(anchor), str(tmp_path / "bin")]))
+    monkeypatch.setattr(release_layout, "os", SimpleNamespace(name="nt"))
+    assert release_layout.install_root(first) == second
+    pinned = first / release_layout.VERSIONS / "dot-bridge-v0.2.0/tools/dot-bridge"
+    assert release_layout.install_root(pinned) == second
