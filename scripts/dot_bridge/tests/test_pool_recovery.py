@@ -2507,3 +2507,14 @@ def test_repeat_preserves_unstopped_turn_on_another_gateway(h, monkeypatch, outc
         other.shutdown()
         other.server_close()
         serving.join()
+
+
+def test_recovery_grace_subtracts_outages_before_rounding(tmp_path, monkeypatch):
+    now = Mock(return_value=1004.1)
+    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now))
+    receipt = replay.Receipt(tmp_path / ("a" * 64 + ".json"))
+    receipt.save(state="submitting", phase="dispatching", created_at=1000.0, outage_seconds=3.8)
+    assert receipt.age() == 4
+    remaining = 1.0 - receipt.uncertain_age()
+    now.return_value += remaining + 0.001
+    assert receipt.uncertain_age() >= 1.0

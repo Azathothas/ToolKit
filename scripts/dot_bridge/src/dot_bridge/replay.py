@@ -757,10 +757,13 @@ class Receipt:
         profile = f"--profile {shlex.quote(member)} " if isinstance(member, str) else ""
         return f"dot_bridge {profile}replay resolve {self.reference()}"
 
-    def age(self):
+    def _age_seconds(self):
         created = self.data.get("created_at") or self.data.get("first_seen") or self.path.stat().st_mtime
         # A clock that was set back must not stop the wait.
-        return abs(int(time.time() - created))
+        return abs(time.time() - created)
+
+    def age(self):
+        return int(self._age_seconds())
 
     def outage_seconds(self):
         elapsed = self.data.get("outage_seconds", 0)
@@ -769,7 +772,7 @@ class Receipt:
         return elapsed
 
     def uncertain_age(self):
-        return max(0, self.age() - self.outage_seconds())
+        return max(0, self._age_seconds() - self.outage_seconds())
 
     def unavailable(self, started):
         if "outage_started" not in self.data:
