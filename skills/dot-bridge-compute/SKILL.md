@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=ab9a3a4ede6ef781f2e1a2fcbd9741ed74fad87aaf84e24d79986ecf05123d86 -->
+<!-- bridge-sha256: PinnedSha256=008872959d07243e2611fb65210e529c1af8a2c2fdb21f77aa3bb5cdb90d99e3 -->
 
 # dot-bridge-compute
 
@@ -887,6 +887,7 @@ dot_bridge compute job start dev --name check -- uname -s
 | --- | --- | --- |
 | `[LEASE]` | `optional` | `The name or the handle of a compute lease.` |
 | `--name NAME` | `optional` | `Name of the job (default: job-1, job-2 and so on).` |
+| `--request-id REQUEST_ID` | `optional` | `With an explicit lease, reuse these 32 lowercase hexadecimal digits for retries of one start.` |
 | `--cpu TEXT` | `optional` | `Without LEASE: choose only among machines whose processor has this text, for example 9V74.` |
 | `--dir DIR` | `optional` | `Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.` |
 | `[ARG ...]` | `optional` | `Use -- before the command and its arguments.` |
@@ -1723,13 +1724,13 @@ Check availability for `disk, keep, lease, profile, ttl, verbose`.
 
 ### compute_job
 
-`Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.`
+`Persistent jobs. Follow next for the same run.`
 
 `compute_job({"action": "start", "argv": ["make", "test"], "lease": "LEASE"})`
 
 Required inputs are `lease, action`.
 
-Check availability for `action, argv, cwd, id, lease, name, profile, since, timeout_s`.
+Check availability for `action, argv, cwd, id, lease, name, profile, request_id, since, timeout_s`.
 
 ### compute_list
 

@@ -316,6 +316,7 @@ def _keyed_create(dispatcher, tool, args, ctx, handler, selected, key):
                 raise ValidationError("The original request_key belongs to a different profile.")
             ctx.profile_ctx = router.profiles[label]
             ctx.routed_profile = label
+            router.check_bound_login(record, ctx.profile_ctx.codex_home)
             if receipt := record.get("receipt"):
                 return dict(receipt, profile=label, profile_reason="request_key", replayed=True)
             raise BridgeError(
@@ -325,7 +326,8 @@ def _keyed_create(dispatcher, tool, args, ctx, handler, selected, key):
 
         def submit(arguments, routed):
             home = str(routed.profile_ctx.codex_home)
-            save(home)  # A crash or a lost reply must never cause a second start.
+            login = dot_limits.scope(routed.profile_ctx.codex_home)
+            save(home, login=login)  # A crash or a lost reply must never cause a second start.
             try:
                 result = handler(arguments, routed)
             except BridgeError as exc:
@@ -346,7 +348,7 @@ def _keyed_create(dispatcher, tool, args, ctx, handler, selected, key):
                     "error_code",
                     "error",
                 )
-                save(home, receipt={k: result[k] for k in fields if k in result})
+                save(home, login=login, receipt={k: result[k] for k in fields if k in result})
             elif _safe_refusal(result):
                 save(None)
             return result

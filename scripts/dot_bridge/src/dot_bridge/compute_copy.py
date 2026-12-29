@@ -421,6 +421,9 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
                 failure = event
                 break
             progress()
+            if "notice" in event:
+                print(f"compute copy: {event['notice']}", file=sys.stderr, flush=True)
+                continue
             if "open" in event:
                 opened = event
                 continue

@@ -116,7 +116,17 @@ def memory():
     folder = me()[1] or ROOT / "tools"
     with agent.locked(folder, "crew.lock"):
         path = folder / "crew.json"
-        rows = agent.read_json(path)
+        try:
+            rows = json.loads(path.read_text(encoding="utf8"))
+            if not isinstance(rows, dict) or not all(isinstance(note, dict) for note in rows.values()):
+                raise ValueError
+        except FileNotFoundError:
+            rows = {}
+        except (OSError, ValueError):
+            raise Problem(
+                f"Cannot read the worker records in {path}. Restore a readable crew.json before retrying.",
+                "invalid_registry",
+            ) from None
         before = json.dumps(rows)
         yield rows
         if json.dumps(rows) != before:
@@ -164,12 +174,46 @@ def ask(name, op, /, wait=0, **request):
     source = (TOOLS / "machine_agent.py").read_bytes()
     request.update(op=op, owner=ROOT.name.partition("-")[0], wait=wait)
     data = b"%d\n" % len(source) + source + json.dumps(request).encode() + b"\n"
-    options = ("BatchMode=yes", "ConnectTimeout=30", "ServerAliveInterval=15", "ServerAliveCountMax=4")
-    argv = [shutil.which("ssh") or "ssh", "-T", *(word for option in options for word in ("-o", option)), name, BOOT]
+    if not NAME.fullmatch(name):
+        raise Problem("Invalid machine name. Check machine list.", "machine_unknown")
+    top = Path.home() / agent.GROUP
+    # Group operations use the group's door even when a personal SSH alias has the same name.
+    options = (
+        "BatchMode=yes",
+        "ConnectTimeout=30",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=4",
+        f'ProxyCommand=/usr/bin/python3 -IB "$HOME/{agent.GROUP}/group_door.py" dial %n',
+        "PreferredAuthentications=publickey",
+        "IdentitiesOnly=yes",
+        "IdentityAgent=none",
+        "StrictHostKeyChecking=yes",
+        "GlobalKnownHostsFile=none",
+        "UpdateHostKeys=no",
+        f"IdentityFile={json.dumps(str(top / 'client').replace('%', '%%'), ensure_ascii=False)}",
+        f"UserKnownHostsFile={json.dumps(str(top / 'known_hosts').replace('%', '%%'), ensure_ascii=False)}",
+    )
+    argv = [
+        shutil.which("ssh") or "ssh",
+        "-F/dev/null",
+        "-T",
+        *(word for option in options for word in ("-o", option)),
+        "--",
+        name,
+        BOOT,
+    ]
     said = ""
     for again in range(3):
         if again:
             time.sleep(2)
+        try:
+            one(name)
+        except Problem as exc:
+            if again:
+                raise Problem(
+                    f"{exc} An earlier attempt got no reply. Check machine status on the PC.", exc.code, away=True
+                ) from None
+            raise
         try:
             done = subprocess.run(argv, input=data, capture_output=True, timeout=wait + 90)
         except subprocess.TimeoutExpired:
@@ -641,9 +685,17 @@ def aside(args, text):
 
 
 def kill(args):
-    reply = ask(one(args.name), "stop", called=args.worker)
-    key = f"{args.name}/{args.worker}"
+    machine = one(args.name)
+    key = f"{machine}/{args.worker}"
     turn = notes_of().get(key, {}).get("turn")
+    workers = ask(machine, "list", names=[args.worker])["workers"]
+    if not workers:
+        raise Problem(f"No worker {args.worker} is on {machine}. See machine status.", "unknown_id")
+    worker = workers[-1]
+    turns = [row["id"] for row in worker["turns"]]
+    reply = ask(machine, "stop", worker=worker["id"], through=turns[-1])
+    if turn not in turns:
+        turn = None
     left = f" {reply['processes_left']} programs that it left behind still run." if reply.get("processes_left") else ""
     said = "Stopped. machine send goes on with the same conversation." if reply["stopped"] else "Nothing ran."
     out = dict(kind="worker", machine=args.name, name=args.worker, stopped=reply["stopped"], detail=said + left)
@@ -794,18 +846,18 @@ def judge(machine, name, note, worker, seen, own):
         return None, None if own else f"No worker {name} is on {machine}. See machine status."
     if note and (state == "never" and own or worker is None or own and note["id"] != worker["id"]):
         # The list can be older than the note: a start that was confirmed a moment ago.
-        if state == "sure" and time.time() - note.get("at", 0) < SETTLE_S:
+        if state == "sure" and 0 <= time.time() - note.get("at", 0) < SETTLE_S:
             return "again", None
         return dict(gone(machine, name, note, seen["disk"], seen["closed"]), **mark), None
     if own and note["turn"] not in turns:
-        if len(turns) < agent.LISTED_TURNS and time.time() - note.get("at", 0) < SETTLE_S:
+        if len(turns) < agent.LISTED_TURNS and 0 <= time.time() - note.get("at", 0) < SETTLE_S:
             return "again", None
         if len(turns) < agent.LISTED_TURNS:
             return dict(gone(machine, name, dict(note, never=True), None), **mark), None
     if (turn := current(worker))["state"] not in agent.FINAL:
         return (worker["id"], turn["id"]), None
     row = row_of(machine, worker, seen)
-    if row["code"] == "client_failed" and seen["clock"] - (turn.get("ended_at") or 0) < SETTLE_S:
+    if row["code"] == "client_failed" and 0 <= seen["clock"] - (turn.get("ended_at") or 0) < SETTLE_S:
         return "again", None  # The typed refusal can still be on its way.
     return dict(row, **mark), None
 

@@ -428,14 +428,15 @@ def test_new_message_after_a_disconnect_stops_the_old_turn(h, status):
     assert h.asb.added[-1]["thread"] != old and "turn-1" in h.asb.interrupts
 
 
-def test_missing_binding_record(h, monkeypatch):
+@pytest.mark.parametrize("damage", ["damaged", "null", "[]", pytest.param("[" * 2000, id="truncated-array")])
+def test_missing_binding_record(h, monkeypatch, damage):
     headers = CAP["headers"]
     body, old = pause(h, headers)
     on_thread(h.asb, "respond_server_request", old, lost)
     assert h.post(PATH, body, headers).status_code == 503
     h.stop()
     for path in (h.home / ".dot_bridge" / "bindings").glob("*.json"):
-        path.write_text("damaged")
+        path.write_text(damage)
     h.start()
     answer_with(h.asb, "rebuilt")
     assert h.post(PATH, body, headers).status_code == 503

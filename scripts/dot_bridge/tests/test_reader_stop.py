@@ -289,3 +289,126 @@ def test_bad_receipt_does_not_end_the_sweep(tmp_path, damage):
     connect = Mock()
     replay.expire_readers(tmp_path, connect)
     connect.assert_not_called()
+
+
+def test_damaged_marker_does_not_disable_reader_deadline(gateway, monkeypatch):
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    h.stop()
+    [marker] = (h.home / ".dot_bridge/replay/detached").iterdir()
+    marker.write_bytes(b"truncated")
+    monkeypatch.setattr(replay, "READER_TIMEOUT_S", 0)
+    h.start()
+    h.server.state.expire_readers()
+    wait_until(lambda: not marker.exists())
+    assert h.asb.interrupts == [turn]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_new_turn_during_grace(gateway, monkeypatch, stream):
+    h = gateway
+    monkeypatch.setattr(replay, "READER_GRACE_S", 6)
+    thread, turn = cut(h)
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
+    body = request(PATH, stream)
+    if stream:
+        # A replacement message has its own turn ID but the same history length.
+        body["input"][0]["content"] = "different question"
+    else:
+        body["input"].append(dict(type="message", role="user", content="new message"))
+    started = time.monotonic()
+    reply = h.post(PATH, body, {**HEADERS, "turn-id": "second"})
+    assert reply.status_code == 200, reply.text
+    assert time.monotonic() - started < 3
+    assert (streamed_text(reply, PATH) if stream else reply.json()["output_text"]) == "next"
+    assert h.asb.interrupts == [turn] and len(h.asb.added) == 2
+
+
+@pytest.mark.parametrize("then", ["new message", "nobody comes"])
+def test_crash_between_the_index_and_the_receipt(gateway, monkeypatch, then):
+    """The gateway wrote the receipt first. After a crash before the index, a second turn ran beside the old one."""
+    h = gateway
+    save, crashed = replay.Receipt.save, []
+
+    def crash(receipt, **data):
+        if "reader_since" in data and not crashed:
+            crashed.append(True)
+            raise ConnectionAbortedError("the process ends here")
+        return save(receipt, **data)
+
+    monkeypatch.setattr(replay.Receipt, "save", crash)
+    thread, turn = cut(h)
+    wait_until(lambda: crashed, 5)
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    h.restart()
+    folder = h.home / ".dot_bridge/replay/detached"
+    assert len(list(folder.iterdir())) == 1
+    assert not h.asb.interrupts
+    if then == "new message":
+        h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
+        assert streamed_text(next_message(h), PATH) == "next"
+        assert h.asb.interrupts == [turn] and len(h.asb.added) == 2
+    else:
+        # The first pass completes the receipt and starts the clock. The next one after the deadline stops the turn.
+        h.server.state.expire_readers()
+        assert not h.asb.interrupts
+        monkeypatch.setattr(replay, "READER_TIMEOUT_S", 0)
+        h.server.state.expire_readers()
+        assert h.asb.interrupts == [turn]
+        wait_until(lambda: not list(folder.iterdir()))
+
+
+def test_an_entry_without_a_reader_to_miss_goes_away(tmp_path):
+    """The turn ended before its deadline. Its receipt stays for a repeat, and its entry is not looked at for ever."""
+    root = tmp_path / ".dot_bridge/replay"
+    key = "a" * 64
+    with replay.claim(tmp_path, key) as receipt:
+        receipt.save(state="active", phase="admitted", turn_id="t", key="k", created_at=time.time(), abandoned=False)
+    marker = root / "detached" / replay._digest("k")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(key)
+    replay.expire_readers(tmp_path, lambda account: pytest.fail("nothing to stop"))
+    assert not marker.exists() and (root / (key + ".json")).exists()
+
+
+def test_a_repeat_at_another_gateway_of_the_home(gateway):
+    """The first gateway kept the worker of a turn that nobody read. A repeat at the other one got 503 for ever."""
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    h.asb.listed_turns[thread] = [dict(id=turn, status="TURN_STATUS_IN_PROGRESS")]
+    other = object.__new__(Harness)
+    other.__dict__.update(h.__dict__)
+    other.server, other.pools, other.config = None, [], dict(h.config)
+    other.start()
+    try:
+
+        def reattach(t, **kwargs):
+            assert t == thread
+            kwargs["on_connected"]()
+            yield delta(t, turn, "writing the end")
+            yield done(t, turn)
+
+        h.asb.attach = reattach
+        for _ in range(4):
+            reply = other.post(PATH, request(PATH, True), HEADERS)
+            if reply.status_code == 200:
+                break
+            time.sleep(0.3)
+        assert reply.status_code == 200, reply.text
+        assert streamed_text(reply, PATH) == "writing the end"
+        assert len(h.asb.added) == 1 and not h.asb.interrupts
+    finally:
+        other.stop()
+
+
+def test_a_worker_that_stays_elsewhere_is_named(tmp_path):
+    """It asks less and less often, and the user learns which process has the work."""
+    with replay.claim(tmp_path, "a" * 64) as receipt:
+        receipt.save(state="active", phase="admitted", turn_id="t", key="k", created_at=time.time(), abandoned=True)
+        errors = [receipt.held("This worker key is held by another live process (PID 7).") for _ in range(6)]
+    assert [e.retry_after for e in errors] == [2, 4, 8, 16, 32, 32]
+    assert all("PID 7" in str(e) and e.code == "upstream_unavailable" for e in errors)

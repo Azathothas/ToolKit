@@ -324,6 +324,8 @@ def install_claude(
         return servers
 
     def update():
+        if path.is_symlink():
+            raise ValidationError(f"Configuration is a link. Review {path} before installing.")
         existed = path.is_file()
         raw = read_shared_bytes(path) if existed else b""
         doc = _config(path)
@@ -439,7 +441,7 @@ def install_claude(
             from .fileio import atomic_write_text
 
             def check_original():
-                if path.is_file() != existed or (existed and read_shared_bytes(path) != raw):
+                if path.is_symlink() or path.is_file() != existed or (existed and read_shared_bytes(path) != raw):
                     raise ValidationError(f"Claude configuration changed during repair: {path}")
 
             atomic_write_text(

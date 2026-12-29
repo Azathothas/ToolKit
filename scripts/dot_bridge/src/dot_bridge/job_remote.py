@@ -16,7 +16,7 @@ import shutil
 import signal
 import sys
 import time
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}")
@@ -202,14 +202,24 @@ class Log:
 
 def read(job, since, limit=READ_BYTES):
     """Up to `limit` bytes from `since`, or the last ones. `dropped`: bytes that the machine no longer has."""
-    files = parts(job)
-    end = files[-1][0] + files[-1][1].stat().st_size if files else 0
-    first = files[0][0] if files else 0
-    tail = since is None
-    at = max(first, end - limit) if tail else min(max(since, first), end)
-    data, spot = b"", at
-    for start, path in files:
-        with suppress(FileNotFoundError), path.open("rb") as stream:
+    with ExitStack() as stack:
+        streams = []
+        while files := parts(job):
+            # Pin the newest part first. Rotation removes a prefix of the list.
+            for start, path in reversed(files):
+                try:
+                    stream = stack.enter_context(path.open("rb"))
+                except FileNotFoundError:
+                    break
+                streams.append((start, stream))
+            if streams:
+                break
+        end = streams[0][0] + os.fstat(streams[0][1].fileno()).st_size if streams else 0
+        first = streams[-1][0] if streams else 0
+        tail = since is None
+        at = max(first, end - limit) if tail else min(max(since, first), end)
+        data, spot = b"", at
+        for start, stream in reversed(streams):
             size = os.fstat(stream.fileno()).st_size
             if start <= spot < start + size and len(data) < limit:
                 stream.seek(spot - start)
@@ -238,6 +248,21 @@ def group(pid, number):
     return False
 
 
+def stop_requested(job, meta):
+    return (job / "stop").exists() or (meta.get("stop_reserved") and not (job / "stop.pending").exists())
+
+
+def adopted_children():
+    parent = str(os.getpid()).encode()
+    children = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with suppress(OSError):
+            fields = stat.read_bytes().rpartition(b")")[2].split()
+            if fields[1:2] == [parent]:
+                children.append(int(stat.parent.name))
+    return children
+
+
 def keep(job, meta, ready, lock):
     """Run the job to its end. `ready` tells the starter that the job runs, or why it does not."""
     with suppress(OSError, AttributeError):
@@ -249,6 +274,8 @@ def keep(job, meta, ready, lock):
     began = time.monotonic()
     source, sink = os.pipe()
     log = Log(job)
+    (job / "stop.pending").touch(mode=0o600, exist_ok=False)
+    meta["stop_reserved"] = True
 
     with os.fdopen(os.open(job / "end.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
         stream.write(b" " * END_BYTES)
@@ -327,6 +354,15 @@ def keep(job, meta, ready, lock):
             group(pid, signal.SIGTERM)
         elif now - closing > 2:
             group(pid, signal.SIGKILL)
+        if stop_requested(job, meta):
+            # Once their parent exits, even new-session descendants are adopted by this subreaper.
+            # Until this single-threaded keeper reaps a child, its PID cannot belong to anyone else.
+            children = adopted_children()
+            for child in children:
+                with suppress(ProcessLookupError):
+                    os.kill(child, signal.SIGKILL if now - closing > 2 else signal.SIGTERM)
+            if children:
+                continue
         if (not opened and not group(pid, 0)) or now - closing > 3:
             break
     code = os.waitstatus_to_exitcode(status)
@@ -340,9 +376,48 @@ def keep(job, meta, ready, lock):
         end["signal"] = -code
     if log.lost:
         end["output_lost"] = log.lost
-    if (job / "stop").exists():
+    if stop_requested(job, meta):
         end["stopped"] = True
     write_end(job, end)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def migrate_requests(root):
+    """Before pruning older runs, retain the request IDs from versions without receipts."""
+    directory = root / ".requests"
+    complete = directory / ".migrated"
+    if not complete.exists():
+        directory.mkdir(mode=0o700, exist_ok=True)
+        for record in root.glob("*/job.json"):
+            request = load(record).get("request_id")
+            if isinstance(request, str) and re.fullmatch("[0-9a-f]{32}", request):
+                (directory / request).touch(mode=0o600)
+        sync_directory(directory)
+        complete.touch(mode=0o600)
+        sync_directory(directory)
+        sync_directory(root)
+    return directory
+
+
+def reserve_request(directory, request):
+    """Keep a receipt after job history expires. The caller holds the start lock."""
+    if not isinstance(request, str) or not re.fullmatch("[0-9a-f]{32}", request):
+        raise Refused("invalid_request_id", "Use a start request ID of 32 lowercase hexadecimal digits.")
+    try:
+        (directory / request).touch(mode=0o600, exist_ok=False)
+    except FileExistsError:
+        raise Refused(
+            "request_used",
+            f"Start request {request} was already received. Inspect the retained runs with dot_bridge compute job list --json.",
+        ) from None
+    sync_directory(directory)
 
 
 def start(spec):
@@ -368,6 +443,9 @@ def start(spec):
                 "invalid_name",
                 "Start with an ASCII letter or digit. Use up to 48 ASCII letters, digits, underscores or hyphens.",
             )
+        requests = migrate_requests(root)
+        if "request_id" in spec:
+            reserve_request(requests, spec["request_id"])
         job = root / name
         if job.exists():
             before = state(job)
@@ -446,10 +524,23 @@ def selected(action):
 @selected
 def stop(spec, job, found):
     meta = load(job / "job.json")
+
+    def result(found, *, already=False):
+        if found["state"] == "lost" and meta["boot"] == boot():
+            return {
+                **found,
+                "stop_unconfirmed": True,
+                "reason": "The keeper ended. Some descendants may still run. Inspect the machine's process list.",
+            }
+        return {**found, "already": True} if already else found
+
     if found["state"] != "running" and not found.get("still_runs"):
-        return {**found, "already": True}
-    with suppress(OSError):  # A full disk must not keep a job alive. Then its end says exit 143 and not stopped.
-        (job / "stop").touch(mode=0o600)
+        return result(found, already=True)
+    if meta.get("stop_reserved"):
+        (job / "stop.pending").unlink(missing_ok=True)
+    else:
+        with suppress(OSError):  # Older keepers can only see a newly created stop marker.
+            (job / "stop").touch(mode=0o600)
     for number, wait in ((signal.SIGTERM, STOP_S), (signal.SIGKILL, 5)):
         if runs(meta["pid"], meta["pid_birth"]):
             group(meta["pid"], number)
@@ -459,7 +550,7 @@ def stop(spec, job, found):
             if not found:
                 raise Refused("another_run", "The old job record was removed.")
             if found["state"] != "running" and not found.get("still_runs"):
-                return found
+                return result(found)
             time.sleep(0.1)
     raise Refused(
         "still_runs",

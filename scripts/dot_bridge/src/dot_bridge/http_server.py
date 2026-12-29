@@ -880,7 +880,7 @@ class _ServerState:
 
             def connect(account):
                 bundle = self.dispatcher._get_clients(ctx)
-                if replay._digest(_account_id(bundle, member)) != account:
+                if account and replay._digest(_account_id(bundle, member)) != account:
                     raise ProfileIsolationError("Account changed before reader cleanup.")
                 return self.bridge.state(ctx, bundle).pool.asb
 
@@ -1125,6 +1125,7 @@ class _ServerState:
             "effort_evidence",
             "confirmed_context_window",
             "context_window_reduced",
+            "history_entries_omitted",
             "generation",
             "strategy",
             "billing_basis",

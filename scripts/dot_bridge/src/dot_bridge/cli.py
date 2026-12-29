@@ -946,6 +946,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             )
             action.add_argument("--name", help="Name of the job (default: job-1, job-2 and so on).")
             action.add_argument(
+                "--request-id",
+                help="With an explicit lease, reuse these 32 lowercase hexadecimal digits for retries of one start.",
+            )
+            action.add_argument(
                 "--cpu",
                 metavar="TEXT",
                 help="Without LEASE: choose only among machines whose processor has this text, for example 9V74.",

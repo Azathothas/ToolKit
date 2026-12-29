@@ -21,8 +21,8 @@ import threading
 import time
 from contextlib import contextmanager, suppress
 from copy import copy
-from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
@@ -31,7 +31,7 @@ from .compute_errors import Outcome, printable
 from .compute_fleet_mark import unmark
 from .compute_unsaved import plural
 from .errors import BridgeError, ValidationError
-from .fileio import atomic_write_text, read_shared
+from .fileio import atomic_write_text, read_shared, read_shared_bytes
 
 MOST = 200
 OVER = 1.6  # Told by users on 27 December: of 28 machines 8 were 1.5 to 6 times slower than the best.
@@ -57,6 +57,7 @@ class Fleet:
 
     def __init__(self, home, ident, data):
         self.home, self.ident, self.data = home, ident, data
+        self._write_lock = threading.RLock()
 
     @property
     def path(self):
@@ -64,15 +65,51 @@ class Fleet:
 
     @classmethod
     def new(cls, home, prefix, data):
-        stamp = datetime.now(UTC).strftime("%m%d%H%M%S")
-        fleet = cls(home, f"{prefix[:40]}-{stamp}-{os.getpid() % 10_000}", data)
+        fleet = cls(home, f"{prefix[:40]}-{uuid4().hex}", data)
         fleet.path.parent.mkdir(parents=True, exist_ok=True)
-        lists = sorted(fleet.path.parent.glob("*.json"), key=lambda path: path.stat().st_mtime)
-        for old in lists[:-KEEP_LISTS]:
+        lists = []
+        for path in fleet.path.parent.glob("*.json"):
+            with suppress(OSError):
+                lists.append((path.stat().st_mtime, path))
+        lists.sort()
+        for _, old in lists[:-KEEP_LISTS]:
             with suppress(OSError, ValueError):
-                if json.loads(read_shared(old)).get("state") != "open":
+                data = json.loads(read_shared(old))
+                if isinstance(data, dict) and data.get("state") in ("cancelled", "done"):
                     old.unlink()
         return fleet
+
+    @staticmethod
+    def valid_open(data):
+        from .compute_session import valid_alias
+
+        names, giving, options = (data.get(key) for key in ("names", "giving", "options"))
+        return (
+            type(data.get("count")) is int
+            and type(data.get("total")) is int
+            and 1 <= data["count"] <= MOST
+            and data["count"] <= data["total"] <= 2 * MOST
+            and isinstance(names, list)
+            and len(names) == data["total"]
+            and all(valid_alias(n) for n in names)
+            and len(set(names)) == len(names)
+            and isinstance(giving, dict)
+            and giving.keys() <= set(names)
+            and all(isinstance(h, str) and re.fullmatch(r"env-[0-9a-f]{32}", h) for h in giving.values())
+            and len(set(giving.values())) == len(giving)
+            and isinstance(options, dict)
+            and {"keep", "group", "ttl", "plain", "persistent_tailnet", "tailscale_credential_file"} <= options.keys()
+            and isinstance(data.get("joining", {}), dict)
+            and data.get("joining", {}).keys() <= giving.keys()
+            and all(isinstance(group, str) for group in data.get("joining", {}).values())
+            and isinstance(data.get("setup_done"), dict)
+            and "setup" in data
+            and (data["setup"] is None or isinstance(data["setup"], str))
+            and all(
+                isinstance(data.get(key), list) and all(isinstance(s, str) for s in data[key])
+                for key in ("cpu", "tools")
+            )
+        )
 
     @classmethod
     def read(cls, home, ident):
@@ -80,11 +117,19 @@ class Fleet:
         try:
             if not re.fullmatch(r"[a-z][a-z0-9-]{0,80}", ident):
                 raise ValueError
-            data = json.loads(read_shared(folder(home) / f"{ident}.json"))
-            state = data["state"]
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            text = read_shared_bytes(folder(home) / f"{ident}.json")
+        except (FileNotFoundError, ValueError, TypeError) as exc:
             known = ", ".join(open_lists(home)) or "none"
             raise ValidationError(f"There is no list {printable(ident)} in this profile. Unfinished: {known}.") from exc
+        try:
+            data = json.loads(text)
+            state = data["state"]
+            if state not in ("open", "cancelled", "done") or state == "open" and not cls.valid_open(data):
+                raise ValueError
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValidationError(
+                f"The list {ident} is damaged or unsupported. Preserve it and restore a verified copy."
+            ) from exc
         if state != "open":
             raise ValidationError(
                 f"The list {ident} is {state}. Its machines were given out or ended. To end one that was given out, "
@@ -93,8 +138,14 @@ class Fleet:
         return cls(home, ident, data)
 
     def save(self, **changes):
-        self.data.update(changes)
-        atomic_write_text(self.path, json.dumps(self.data, indent=1))
+        with self._write_lock:
+            self.data.update(changes)
+            atomic_write_text(self.path, json.dumps(self.data, indent=1))
+
+    def record_setup(self, handle, code):
+        with self._write_lock:
+            self.data["setup_done"][handle] = code
+            self.save()
 
     @contextmanager
     def alone(self):
@@ -113,7 +164,8 @@ def open_lists(home):
     found = []
     for path in sorted(folder(home).glob("*.json")):
         with suppress(OSError, ValueError):
-            if json.loads(read_shared(path)).get("state") == "open":
+            data = json.loads(read_shared(path))
+            if isinstance(data, dict) and data.get("state") == "open":
                 found.append(path.stem)
     return found
 
@@ -124,15 +176,21 @@ def mine(manager, ident):
 
     return {
         alias_of(row["compute"]) or handle: (handle, row)
-        for handle, row in manager.records(errors={}).items()
+        for handle, row in manager.records().items()
         if isinstance(row.get("compute"), dict) and row["compute"].get("fleet") == ident
     }
 
 
 def given(manager, fleet):
     """The names that were given out. The list knows whom it meant to give out, and the record whether it happened."""
-    held = {handle for handle, _ in mine(manager, fleet.ident).values()}
-    return [name for name, handle in fleet.data["giving"].items() if handle not in held]
+    rows = manager.records()
+    delivered = []
+    for name, handle in fleet.data["giving"].items():
+        member = (rows.get(handle) or {}).get("compute") or {}
+        taken = member.get("fleet_was") or {}
+        if member.get("fleet") != fleet.ident and taken.get("list") != fleet.ident:
+            delivered.append(name)
+    return delivered
 
 
 # --- before the start -------------------------------------------------------------------------------------------------
@@ -209,12 +267,13 @@ def check_key(manager, options):
         ) from exc
 
 
-def new_names(manager, prefix, total):
+def new_names(manager, prefix, total, reserved=()):
     """PREFIX-1, PREFIX-2 and so on, without the names that a lease of this profile has."""
     from .compute_session import alias_of, lease_name
 
-    rows = manager.records(errors={}).values()
+    rows = manager.records().values()
     taken = {alias_of(row["compute"]) for row in rows if isinstance(row.get("compute"), dict)}
+    taken.update(reserved)
     names, number = [], 0
     while len(names) < total:
         number += 1
@@ -240,6 +299,8 @@ def bring_up(manager, args, fleet, name, handle, note, stop):
     member.name = member.config_name = member.setup_file = None
     member.more_names, member.progress, member.fleet = [], lambda text: note(name, text), fleet.ident
     member.lease_name, member.resume = (None, handle) if handle else (name, None)
+    if handle:
+        member.add_configuration = False
     with manager_for(manager.home, member) as target:
         if path := member.tailscale_credential_file:
             target.tailscale_credential_file = path
@@ -250,6 +311,7 @@ def bring_up(manager, args, fleet, name, handle, note, stop):
                 break
             note(name, f"again on the same machine after {report.get('reason')}")
             member.lease_name, member.resume = None, report["handle"]
+            member.add_configuration = False
             report, code = start(target, member, None)
     return report, code
 
@@ -261,7 +323,7 @@ def finish(manager, fleet, name, handle, script, note):
 
         note(name, "setup")
         done = compute_job.setup(manager, handle, Path(fleet.data["setup"]).name, script)
-        fleet.data["setup_done"][handle] = done.get("exit_code")
+        fleet.record_setup(handle, done.get("exit_code"))
         if done.get("exit_code") != 0:
             why = f"exit {done['exit_code']}" if "exit_code" in done else done.get("detail") or done.get("state")
             fault = f"its setup did not end well: {printable(why)}. See dot_bridge compute job log {name} setup"
@@ -411,12 +473,18 @@ class Call:
         if not ready:
             return []
         self.say(f"measuring {count_text(len(ready))}{' at the same time' * (len(ready) > 1)}, twice each")
+        from .compute_repeat import momentary
+
         failed = self.measure(ready, rows)
-        if failed:
-            self.say(f"measuring {count_text(len(failed))} again")
+        retry = [name for name, exc in failed.items() if momentary(exc)]
+        if retry:
+            self.say(f"measuring {count_text(len(retry))} again")
             self.stop.wait(AGAIN_S)
-            failed = self.measure(failed, rows)
-        self.why.update(failed)
+            for name in retry:
+                del failed[name]
+            failed.update(self.measure(retry, rows))
+        for name, exc in failed.items():
+            self.why[name] = "not measured: " + ": ".join(look.failure(exc).values())
         wanted = [text.casefold() for text in self.fleet.data["cpu"]]
         fits = []
         for name in ready:
@@ -433,14 +501,11 @@ class Call:
         return sorted(fits, key=self.speed_of)
 
     def measure(self, names, rows):
-        """{name: why} for those that could not be measured."""
+        """Exceptions for machines that could not be measured."""
         done = self.side(lambda name: look.measure(self.manager, rows[name][0])[1], names, len(names))
-        self.speeds.update({name: speed for name, speed in done.items() if not isinstance(speed, Exception)})
-        return {
-            name: "not measured: " + ": ".join(look.failure(result).values())
-            for name, result in done.items()
-            if isinstance(result, Exception)
-        }
+        # A failed fresh sample must also supersede any older speed when this call builds its comparison.
+        self.speeds.update({name: None if isinstance(speed, Exception) else speed for name, speed in done.items()})
+        return {name: result for name, result in done.items() if isinstance(result, Exception)}
 
     def choose(self, order, wanted):
         """Set up and check the fastest, and take them from `order`. A bad one makes room for the next. Returns the
@@ -478,7 +543,13 @@ class Call:
             if name not in rows:
                 self.why[name] = "it ended, or somebody took it, while the others were checked"
         names = [name for name in names if name in rows]
+        from .compute_group import asked
+
         giving.update({name: rows[name][0] for name in names})
+        joining = self.fleet.data.setdefault("joining", {})
+        group = asked(self.manager.home, self.fleet.data["options"]["group"])
+        if group is not None:
+            joining.update(dict.fromkeys(names, group))
         self.fleet.save()  # First the intention, then the record of each lease: `given` needs both.
         for name in names:
             try:
@@ -486,19 +557,32 @@ class Call:
             except (BridgeError, Timeout, OSError) as exc:
                 self.why[name] = "it could not be given out: " + ": ".join(look.failure(exc).values())
                 del giving[name]
+                joining.pop(name, None)
         self.fleet.save()
-        self.join([name for name in names if name in giving])
+        self.join()
 
-    def join(self, names):
-        from .compute_group import arrive, asked
+    def join(self):
+        from .compute_group import arrive
 
-        if (group := asked(self.manager.home, self.fleet.data["options"]["group"])) is None:
-            return
-        for name in names:
-            try:
-                arrive(self.manager, self.fleet.data["giving"][name], group, lambda text: None, {})
-            except (BridgeError, Timeout, OSError) as exc:
-                self.why[name] = f"not yet in the group {group}: {look.failure(exc)['detail']}"
+        joining = self.fleet.data.get("joining", {})
+        for name, group in list(joining.items()):
+            handle = self.fleet.data["giving"][name]
+            row = self.manager.record(handle)
+            member = (row or {}).get("compute") or {}
+            if member.get("fleet") == self.fleet.ident:
+                continue  # Handover did not commit.
+            if row and row.get("state") == "running" and not member.get("fleet_was") and not member.get("group"):
+                try:
+                    result = {}
+                    arrive(self.manager, handle, group, lambda text: None, result)
+                    if "group" in result and result["group"] is None:
+                        self.why[name] = result["advice"][-1]
+                        continue
+                except (BridgeError, Timeout, OSError) as exc:
+                    self.why[name] = f"not yet in the group {group}: {look.failure(exc)['detail']}"
+                    continue
+            del joining[name]
+            self.fleet.save()
 
     def end(self, names):
         rows = mine(self.manager, self.fleet.ident)
@@ -523,6 +607,7 @@ class Call:
         def missing():
             return data["count"] - len(given(self.manager, self.fleet))
 
+        self.join()  # A previous process may have stopped just after handover.
         if missing() > 0:
             self.start_all(missing())
             order = self.candidates()
@@ -533,8 +618,9 @@ class Call:
         # processor never fits.
         self.end(list(mine(self.manager, self.fleet.ident)) if enough else self.no_use)
         left = mine(self.manager, self.fleet.ident)
-        self.fleet.save(state="done" if enough and not left else "open")
-        return self.report(), int(not enough)
+        pending = bool(data.get("joining"))
+        self.fleet.save(state="done" if enough and not left and not pending else "open")
+        return self.report(), int(not enough or pending)
 
     # --- what is true now
 
@@ -598,7 +684,7 @@ class Call:
             "machines": machines,
         }
         up = [*prefix(self.manager), "up"]
-        if rows or len(out) < data["count"]:
+        if rows or len(out) < data["count"] or data.get("joining"):
             report["continue_argv"] = [*up, "--continue", self.fleet.ident]
         if rows:
             report["cancel_argv"] = [*up, "--cancel", self.fleet.ident]
@@ -696,7 +782,10 @@ def cancel(manager, fleet, args, say):
     from .compute_autostart import settle_quietly
 
     call = Call(manager, args, fleet, None, say)
-    call.end(list(mine(manager, fleet.ident)))
+    held = mine(manager, fleet.ident)
+    # Remove unfinished handovers before ending their leases. Their absence after an end cannot prove delivery.
+    fleet.save(giving={name: handle for name, handle in fleet.data["giving"].items() if name not in held}, joining={})
+    call.end(list(held))
     left, code = mine(manager, fleet.ident), int(bool(call.why))
     fleet.save(state="open" if left else "cancelled")
     settle_quietly(manager.home)
@@ -782,7 +871,7 @@ def begin(manager, args, say):
             "began": time.time(),
             "count": args.count,
             "total": total,
-            "names": new_names(manager, prefix, total),
+            "names": [],
             "cpu": args.cpu or [],
             "tools": tools,
             "setup": str(args.setup_file.expanduser().resolve()) if args.setup_file else None,
@@ -791,6 +880,15 @@ def begin(manager, args, say):
             "options": options,
         },
     )
-    fleet.save()
+    # Reserve the names before the first lease exists. A second planner can otherwise see the same free names.
+    with FileLock(str(folder(manager.home) / "names.lock")):
+        reserved = set()
+        for path in folder(manager.home).glob("*.json"):
+            with suppress(OSError, ValueError):
+                other = json.loads(path.read_bytes())
+                if isinstance(other, dict) and other.get("state") == "open" and isinstance(other.get("names"), list):
+                    reserved.update(name for name in other["names"] if isinstance(name, str))
+        fleet.data["names"] = new_names(manager, prefix, total, reserved)
+        fleet.save()
     say(f"the list of this call is {fleet.ident}")
     return fleet

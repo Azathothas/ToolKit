@@ -362,3 +362,14 @@ def test_a_guest_starts_its_door_by_itself(team, tmp_path):
     order = (tmp_path / "order").read_text()
     assert f"ExecStart=/usr/bin/python3 -IB {team.folder('a')}/group_door.py run" in order and "Restart=always" in order
     assert json.loads(done.stdout)["up"] is True, done.stderr  # The service was refused, so the door started without.
+
+
+def test_lead_connects_through_the_group_door(team, monkeypatch):
+    from dot_bridge import machine_crew
+
+    team.join("a")
+    team.join("b")
+    monkeypatch.setenv("HOME", str(team.top / "a"))
+    # Keep the real SSH client, door and server. A tiny responder consumes the normal request frame.
+    monkeypatch.setattr(machine_crew, "BOOT", """cat >/dev/null && echo 'DOT-BRIDGE-MACHINE {"result": "ok"}'""")
+    assert machine_crew.ask("b", "list") == "ok"

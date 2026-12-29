@@ -831,24 +831,36 @@ class Receipt:
             return elapsed
         return time.time() - self.data["reader_since"]
 
+    def left_halfway(self):
+        """The index names this admitted turn, but its gateway ended before the receipt said that no reader is left."""
+        return (
+            self.data.get("state") == "active"
+            and self.data.get("phase") == "admitted"
+            and bool(self.data.get("turn_id"))
+            and "abandoned" not in self.data
+        )
+
     def leave_reader(self, account, elapsed):
-        """Index the admitted receipt by conversation while it has no reader."""
+        """Index the admitted receipt by conversation while it has no reader.
+
+        The index comes first. After a crash between the two, whoever finds the entry completes the receipt."""
+        saved = self.data
+        if saved.get("state") == "active" and saved.get("phase") == "admitted" and saved.get("turn_id"):
+            marker = self.path.parent / "detached" / _digest(self.data["key"])
+            with _marker_guard(marker):
+                atomic_write_text(marker, self.path.stem, private=True)
         self.save(
             **(
                 self.data
                 | dict(
                     abandoned=bool(self.data.get("turn_id")),
                     safe=False,
-                    reader_account=_digest(account),
+                    reader_account=account and _digest(account),
                     reader_since=time.time() - elapsed,
                     reader_monotonic=time.monotonic() - elapsed,
                 )
             )
         )
-        if self.detached():
-            marker = self.path.parent / "detached" / _digest(self.data["key"])
-            with _marker_guard(marker):
-                atomic_write_text(marker, self.path.stem, private=True)
 
     def stop_detached(self, home, asb, *, expired=False):
         """Under the receipt lock, stop exactly this turn before another can start."""
@@ -907,6 +919,19 @@ class Receipt:
             code="conversation_conflict",
             details={"operator_action": MANUAL_ACTION},
         )
+
+    def held(self, holder):
+        """Another gateway of this home has the worker. Name it, and let the client ask less and less often."""
+        tries = min(5, self.data.get("held", 0) + 1)
+        self.save(**(self.data | {"held": tries}))
+        delay = 2**tries
+        error = BridgeError(
+            f"{holder} Retry the same request after {delay} seconds.",
+            code="upstream_unavailable",
+            details={"reconcile_after": delay, "operator_action": self.command()},
+        )
+        error.retry_after = delay
+        return error
 
     def unresolved(self, *, schedule=True):
         if schedule and self.due():
@@ -1264,6 +1289,22 @@ def _marker_key(marker):
     return key if re.fullmatch("[a-f0-9]{64}", key) else None
 
 
+def _recover_marker(home, marker):
+    # Only a damaged index warrants a scan. Never guess between turns.
+    matches = []
+    for path in _pending_paths(home):
+        try:
+            candidate = Receipt(path)
+        except BridgeError:
+            continue
+        if candidate.detached() and _digest(candidate.data.get("key")) == marker.name:
+            matches.append(path.stem)
+    if len(matches) != 1:
+        raise BridgeError("Invalid detached receipt. Check the prior result.", code="invalid_binding")
+    key = matches[0]
+    return key
+
+
 def expire_readers(home, connect):
     """A repeat owns its receipt throughout recovery. Skip it even across processes."""
     root = home / ".dot_bridge" / "replay"
@@ -1273,11 +1314,17 @@ def expire_readers(home, connect):
         try:
             key = _marker_key(marker)
             if not key:
-                continue
+                key = _recover_marker(home, marker)
             with owned(root, key):
                 receipt = Receipt(root / (key + ".json"))
+                if receipt.left_halfway() and marker.name == _digest(receipt.data["key"]):
+                    # Under its lock nobody serves it. Its time without a reader starts now.
+                    receipt.leave_reader(None, 0)
+                    continue
                 saved = receipt.data
-                if not saved or saved["state"] in ("complete", "retired", "refused"):
+                # A turn that ended before its deadline has `abandoned` False. Only a repeat still needs its receipt.
+                over = saved.get("state") == "active" and saved.get("abandoned") is False
+                if not saved or over or saved["state"] in ("complete", "retired", "refused"):
                     # A crash can separate publication from index removal.
                     with _marker_guard(marker):
                         if _marker_key(marker) == key:
@@ -1306,19 +1353,10 @@ def detached_reader(home, binding_key):
         yield None
         return
     if not key:
-        # Only a damaged index warrants a scan. Never guess between turns.
-        matches = []
-        for path in _pending_paths(home):
-            try:
-                candidate = Receipt(path)
-            except BridgeError:
-                continue
-            if candidate.detached() and candidate.data.get("key") == binding_key:
-                matches.append(path.stem)
-        if len(matches) != 1:
-            raise BridgeError("Invalid detached receipt. Check the prior result.", code="invalid_binding")
-        key = matches[0]
+        key = _recover_marker(home, marker)
     with claim(home, key, expire=False) as prior:
+        if prior.left_halfway() and prior.data["key"] == binding_key:
+            prior.leave_reader(None, 0)
         yield prior if prior.detached() and prior.data["key"] == binding_key else None
 
 
@@ -1483,9 +1521,8 @@ class LiveStream:
 
 @contextmanager
 def live_stream(home, key, handler, *, req=None, principal=None, account=None, plane=None):
-    if not key:
-        yield True
-        return
+    from .provider_bridge import item_hash
+
     scope = (home.resolve(), key)
     conversation = None
     if req and req.conv_id and req.conv_source != "cache_key":
@@ -1499,11 +1536,19 @@ def live_stream(home, key, handler, *, req=None, principal=None, account=None, p
             with stream.changed:
                 if (
                     not stream.readers
-                    and len(req.items) > stream.length
+                    and (
+                        len(req.items) > stream.length
+                        # An edited message has the same length. A repeat ends with a message that the stream knows.
+                        or item_hash(req.items[-1]) not in stream.items
+                    )
                     and (stream.owner_gone or stream.disconnected())
                 ):
                     stream.given_up = True
                     stream.changed.wait_for(lambda: stream.closed, timeout=2)
+    # A non-streaming successor can stop the old producer but cannot join it.
+    if not key:
+        yield True
+        return
     while True:
         with _stream_lock:
             current = _streams.get(scope)
@@ -1511,6 +1556,7 @@ def live_stream(home, key, handler, *, req=None, principal=None, account=None, p
                 handler._live = current = _streams[scope] = LiveStream()
                 current.conversation = conversation
                 current.length = len(req.items) if req else 0
+                current.items = {item_hash(item) for item in req.items} if conversation else set()
                 current.disconnected = handler._disconnected if conversation else None
                 break
             with current.changed:

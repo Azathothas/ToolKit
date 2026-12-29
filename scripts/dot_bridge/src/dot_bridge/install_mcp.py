@@ -379,8 +379,18 @@ def _read_config_text(path: Path) -> tuple[str, bool]:
     return raw[3 if bom else 0 :].decode("utf-8"), bom
 
 
-def _write_config_text(path: Path, text: str, *, bom: bool) -> None:
-    _atomic_write_bytes(path, (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
+def _write_config_text(path: Path, text: str, *, bom: bool, original: str | None) -> None:
+    def check_original():
+        try:
+            unchanged = original is not None and _read_config_text(path) == (original, bom)
+            if original is None:
+                path.lstat()
+        except FileNotFoundError:
+            unchanged = original is None
+        if path.is_symlink() or not unchanged:
+            raise ValidationError(f"Configuration changed during repair. Review {path} and retry.")
+
+    atomic_write_bytes(path, (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"), before_replace=check_original)
 
 
 def _with_newline(block: str, newline: str) -> str:
@@ -811,7 +821,7 @@ def update_codex_config(
     """Safely update `$CODEX_HOME/config.toml` preserving comments with backup + atomic replace."""
     resolved_home = codex_home.expanduser().resolve()
     config_path = registered_path(resolved_home, "H/config.toml")
-    if bootstrap and config_path.is_symlink():
+    if config_path.is_symlink():
         raise ValidationError("Review linked config.toml before running setup.")
     existed = config_path.is_file()
     original_text = ""
@@ -829,6 +839,8 @@ def update_codex_config(
         raise ValidationError(f"Expected [mcp_servers] table in {config_path}, found {type(servers).__name__}.")
     servers_dict = servers if isinstance(servers, dict) else {}
     current = servers_dict.get(MCP_SERVER_NAME)
+    if current is not None:
+        _bridge_arguments(current)
     previous = launcher_directory(current.get("command")) if isinstance(current, dict) else None
     if bootstrap and uninstall and MCP_SERVER_NAME in servers_dict:
         args, _ = _bridge_arguments(current)
@@ -926,7 +938,7 @@ def update_codex_config(
     backup_path: Path | None = None
     if changed and not dry_run:
         backup_path = _tracked_backup(resolved_home, config_path)
-        _write_config_text(config_path, rendered, bom=bom)
+        _write_config_text(config_path, rendered, bom=bom, original=original_text if existed else None)
         maintenance = _post_commit_rotation(resolved_home, backup_path)
 
     others = []
@@ -1828,7 +1840,7 @@ def update_codex_provider_config(
             catalog_backup = _tracked_backup(resolved_home, catalog_path)
             _atomic_write_text(catalog_path, catalog_data)
         if changed:
-            _write_config_text(config_path, rendered, bom=bom)
+            _write_config_text(config_path, rendered, bom=bom, original=original_text if existed else None)
         maintenance = _post_commit_rotation(resolved_home, backup_path, catalog_backup)
     changed = changed or catalog_changed
 
@@ -1912,7 +1924,8 @@ def set_profile_defaults(codex_home, *, model=None, effort=None, reset=None, dry
 @config_writer
 def _write_profile_defaults(codex_home, *, model, effort, clearing, dry_run):
     path = registered_path(codex_home, "H/config.toml")
-    original, bom = _read_config_text(path) if path.exists() else ("", False)
+    existed = path.is_file()
+    original, bom = _read_config_text(path) if existed else ("", False)
     try:
         expected = tomllib.loads(original)
     except tomllib.TOMLDecodeError as exc:
@@ -1932,7 +1945,7 @@ def _write_profile_defaults(codex_home, *, model, effort, clearing, dry_run):
     maintenance = {}
     if changed and not dry_run:
         backup = _tracked_backup(codex_home, path)
-        _write_config_text(path, rendered, bom=bom)
+        _write_config_text(path, rendered, bom=bom, original=original if existed else None)
         maintenance = _post_commit_rotation(codex_home, backup)
     return dict(
         maintenance,
@@ -1975,7 +1988,8 @@ def switch_default_provider(
     `model_catalog_json`. Comments, tables and every other setting are kept; a backup precedes a write."""
     resolved_home = codex_home.expanduser().resolve()
     config_path = registered_path(resolved_home, "H/config.toml")
-    original_text, bom = _read_config_text(config_path) if config_path.is_file() else ("", False)
+    existed = config_path.is_file()
+    original_text, bom = _read_config_text(config_path) if existed else ("", False)
     try:
         data = tomllib.loads(original_text)
     except tomllib.TOMLDecodeError as exc:
@@ -1997,7 +2011,7 @@ def switch_default_provider(
     backup_path = None
     if changed and not dry_run:
         backup_path = _tracked_backup(resolved_home, config_path)
-        _write_config_text(config_path, rendered, bom=bom)
+        _write_config_text(config_path, rendered, bom=bom, original=original_text if existed else None)
         maintenance = _post_commit_rotation(resolved_home, backup_path)
     return {
         **(maintenance if changed and not dry_run else {}),

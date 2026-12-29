@@ -288,7 +288,9 @@ def clean(versions):
         if path.resolve().parent != versions.resolve() or path.is_symlink():
             raise ValueError(f"Unexpected linked release directory {path}")
         if not path.name.endswith(".retired") and not (path / "lease").is_file():
-            path.rmdir()  # Only an empty directory can predate creation of the release lease.
+            # Before the lease exists the installer has created at most its intent marker.
+            (path / "installing").unlink(missing_ok=True)
+            path.rmdir()
             continue
         retired = path.with_suffix(path.suffix + ".retired") if not path.name.endswith(".retired") else path
         try:
@@ -322,7 +324,7 @@ def clean(versions):
                     shutil.rmtree(child)
                 else:
                     child.unlink()
-            (retired / "lease").unlink()
+            (retired / "lease").unlink(missing_ok=True)
             retired.rmdir()
         except OSError:
             continue  # A reader still uses this version. Retry at the next update.
@@ -411,8 +413,8 @@ def check_windows_locks(prefix):
 
 def install_version(folder, command):
     folder.mkdir()
-    (folder / "lease").touch()
     (folder / "installing").touch()
+    (folder / "lease").touch()
     subprocess.run(
         command,
         check=True,

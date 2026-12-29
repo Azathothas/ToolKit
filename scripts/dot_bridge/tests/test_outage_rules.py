@@ -945,3 +945,15 @@ def test_the_look_reads_the_processor_of_a_real_machine():
     done = subprocess.run([sys.executable, "-IB", "-c", compute_machine.OBSERVE], capture_output=True, text=True)
     with open("/proc/cpuinfo") as text:
         assert json.loads(done.stdout)["cpu_model"] in text.read()
+
+
+@pytest.mark.parametrize("since", ["unknown", -(10**40)])
+def test_damaged_start_of_restart_series_keeps_the_last_observation(tmp_path, since):
+    now = time.time()
+    (tmp_path / ".dot_bridge").mkdir()
+    visits = maintenance.Visits(None)
+    visits.home = tmp_path
+    rows = {"a": hit(now - 60), "b": hit(now - 20), "c": hit(now - 30, series={"since": since})}
+    visits.tell_outage(rows, now)
+    assert visits.outage == now - 60
+    assert kinds(tmp_path) == ["service.outage"]

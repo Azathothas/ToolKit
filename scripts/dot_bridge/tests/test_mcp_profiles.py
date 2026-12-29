@@ -1087,3 +1087,93 @@ def test_a_slow_computer_is_no_busy_account(tmp_path):
             assert time.monotonic() - began < 2
     finally:
         server.close()
+
+
+def test_revoked_profile_is_unavailable_before_and_after_inspection(tmp_path):
+    import json
+    from conftest import write_auth_json
+    from dot_bridge.diagnostic_state import REFRESH_REPORT_NAME, auth_stamp
+
+    server, _ = multi(tmp_path, 2)
+    try:
+        for profile in server.profiles.values():
+            write_auth_json(profile.codex_home)
+        home = server.profiles["p0"].codex_home
+        report = home / ".dot_bridge" / REFRESH_REPORT_NAME
+        report.parent.mkdir(exist_ok=True)
+        report.write_text(json.dumps({"revoked": {"code": "token_revoked", "auth_stamp": auth_stamp(home)}}))
+        labels = list(server.profiles)
+        assert server.router._choose(labels, {}, None)[0] == "p1"
+        rows = invoke(server, "capabilities", slot_only=True)["profiles"]
+        assert [row["ready"] for row in rows] == [False, True]
+        assert server.router._choose(labels, {}, None)[0] == "p1"
+    finally:
+        server.close()
+
+
+def test_keyed_worker_retry_checks_the_login_in_its_home(tmp_path, monkeypatch):
+    from conftest import write_auth_json
+    from dot_bridge import machine_workers
+    from dot_bridge.auth import load_auth_file
+    from dot_bridge.errors import BridgeError
+
+    first, _ = multi(tmp_path, 2)
+    second, _ = multi(tmp_path, 2)
+    home = first.profiles["p1"].codex_home
+    attempts = []
+
+    def uncertain(team, action, args, ctx, **kwargs):
+        attempts.append(load_auth_file(ctx.profile_ctx.codex_home).account_id)
+        raise BridgeError("Lost reply.", code="worker_failed")
+
+    monkeypatch.setattr(machine_workers, "call", uncertain)
+    args = dict(name="job", profile="p1", prompt="work", request_key="same", backend="codex")
+    try:
+        write_auth_json(home, account_id="first")
+        assert invoke(first, "spawn", **args)["code"] == "worker_failed"
+        write_auth_json(home, account_id="second")
+        assert invoke(second, "spawn", **args)["code"] == "request_key_conflict"
+        assert attempts == ["first"]
+        write_auth_json(home, account_id="first")
+        assert invoke(second, "spawn", **args)["code"] == "worker_failed"
+        assert attempts == ["first", "first"]
+    finally:
+        first.close()
+        second.close()
+
+
+@pytest.mark.parametrize("legacy", ["home_path", "route_record"])
+def test_key_with_no_recorded_login_requires_inspection(tmp_path, monkeypatch, legacy):
+    import json
+    from conftest import write_auth_json
+    from dot_bridge import machine_workers
+    from dot_bridge.errors import BridgeError
+
+    server, _ = multi(tmp_path, 2)
+    home = server.profiles["p1"].codex_home
+    attempts = []
+
+    def uncertain(team, action, args, ctx, **kwargs):
+        attempts.append(ctx.profile_ctx.codex_home)
+        raise BridgeError("Reply was lost.", code="worker_failed")
+
+    monkeypatch.setattr(machine_workers, "call", uncertain)
+    args = dict(name="job", profile="p1", prompt="work", backend="codex", request_key="retry")
+    try:
+        write_auth_json(home, account_id="first")
+        assert invoke(server, "spawn", **args)["code"] == "worker_failed"
+        routes = tmp_path / ".dot_bridge" / "mcp-routes"
+        (entry,) = [p for p in routes.iterdir() if len(p.name) == 64 and not p.suffix]
+        route = routes / entry.read_text()
+        if legacy == "home_path":
+            entry.write_text(str(home))
+            route.unlink()
+        else:
+            old = json.loads(route.read_text())
+            del old["login"]
+            route.write_text(json.dumps(old))
+        write_auth_json(home, account_id="second")
+        assert invoke(server, "spawn", **args)["code"] == "submission_unresolved"
+        assert attempts == [home]
+    finally:
+        server.close()
