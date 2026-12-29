@@ -5108,7 +5108,7 @@ Available with `stdio-profiles/full` (any options).
 
 ### dot_analytics
 
-`Summarize zero-PII local token, cache, context, latency, and quota analytics.`
+`Summarize usage, quota and latency. Group by client for hourly counts.`
 
 `dot_analytics({})`
 
@@ -5117,13 +5117,13 @@ Required inputs are `none`.
 Available with `http/full` (any options), `http/legacy` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Summarize zero-PII local token, cache, context, latency, and quota analytics.","inputSchema":{"additionalProperties":false,"properties":{"group_by":{"enum":["model","project","profile","plane","effort","day","host","account","pool","surface"],"type":"string"},"include_breakdown":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"project":{"type":"string"},"since":{"type":"string"}},"type":"object"},"name":"dot_analytics"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Summarize usage, quota and latency. Group by client for hourly counts.","inputSchema":{"additionalProperties":false,"properties":{"group_by":{"enum":["model","project","profile","plane","effort","day","host","account","pool","surface","client"],"type":"string"},"include_breakdown":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"project":{"type":"string"},"since":{"type":"string"}},"type":"object"},"name":"dot_analytics"}
 ```
 
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Summarize zero-PII local token, cache, context, latency, and quota analytics.","inputSchema":{"additionalProperties":false,"properties":{"group_by":{"enum":["model","project","profile","plane","effort","day","host","account","pool","surface"],"type":"string"},"include_breakdown":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"project":{"type":"string"},"since":{"type":"string"}},"type":"object"},"name":"dot_analytics"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Summarize usage, quota and latency. Group by client for hourly counts.","inputSchema":{"additionalProperties":false,"properties":{"group_by":{"enum":["model","project","profile","plane","effort","day","host","account","pool","surface","client"],"type":"string"},"include_breakdown":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"project":{"type":"string"},"since":{"type":"string"}},"type":"object"},"name":"dot_analytics"}
 ```
 
 ### dot_automation_action
@@ -7181,6 +7181,7 @@ Check the prior turn result before submitting again.
 ### Restart a gateway without a pause
 
 A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
+`dot_bridge gateway stop` cuts requests that still run. For a change without a cut use `restart --graceful`.
 Use another terminal and the same profile as the managed gateway or foreground `serve`.
 The offline echo listener runs separately. Stop and relaunch it to reload tokens or code.
 
@@ -7217,6 +7218,17 @@ Raw tokens and multi-entry files still work without a file-based client name.
 For per-client limits, use separate single-entry files with distinct stems and distinct bearers.
 A managed gateway's clients all present the same managed token. To distinguish friends on a pool,
 use the named standalone pool and token files in the bridge manual's 'Pool consent and cost' section.
+
+A streaming machine request waits in order when its client share is full.
+Send `X-Dot-Bridge-Limit-Wait: 0` to receive the refusal immediately.
+
+Run `dot_bridge usage --by client --since 24h` for requests, refusals and measured tokens per client and UTC hour.
+The report reads retained gateway access logs in the selected profile.
+Refusals count HTTP 4xx responses except disconnects, and metered requests have at least one measured token count.
+A hedged request counts only the tokens of the try that answered. The account ledger has both.
+
+In MCP, call `dot_analytics` with `group_by="client"` and `since="24h"`.
+An authenticated HTTP caller sees hourly counts for its own token-file name.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
@@ -9301,6 +9313,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway-exit.json` | `Managed gateway, remote plan and logs` | `gateway` | `Supervisor exit and retry record` |
 | `D/gateway-listening.port` | `Local changes` | `gateway` | `Port of the supervised listener` |
 | `D/gateway-release.json` | `Managed gateway, remote plan and logs` | `gateway` | `Release and start time of the last gateway on this home` |
+| `D/gateway-restart.lock` | `Managed gateway, remote plan and logs` | `gateway_restart` | `Serialize graceful restart requests` |
 | `D/gateway-run-{process}.lock` | `Managed gateway, remote plan and logs` | `gateway_share` | `Shows that a gateway with turns on Codex credits still runs` |
 | `D/gateway-settings.good.json` | `Managed gateway, remote plan and logs` | `gateway` | `Checksummed settings for verified repair` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |

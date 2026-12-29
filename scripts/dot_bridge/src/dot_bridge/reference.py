@@ -1706,6 +1706,7 @@ Check the prior turn result before submitting again.
 ### Restart a gateway without a pause
 
 A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
+`dot_bridge gateway stop` cuts requests that still run. For a change without a cut use `restart --graceful`.
 Use another terminal and the same profile as the managed gateway or foreground `serve`.
 The offline echo listener runs separately. Stop and relaunch it to reload tokens or code.
 
@@ -1745,9 +1746,12 @@ use the named standalone pool and token files in the bridge manual's 'Pool conse
 
 A streaming machine request waits in order when its client share is full.
 Send `X-Dot-Bridge-Limit-Wait: 0` to receive the refusal immediately.
+
 Run `dot_bridge usage --by client --since 24h` for requests, refusals and measured tokens per client and UTC hour.
 The report reads retained gateway access logs in the selected profile.
 Refusals count HTTP 4xx responses except disconnects, and metered requests have at least one measured token count.
+A hedged request counts only the tokens of the try that answered. The account ledger has both.
+
 In MCP, call `dot_analytics` with `group_by="client"` and `since="24h"`.
 An authenticated HTTP caller sees hourly counts for its own token-file name.
 

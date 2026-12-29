@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=8d6e06acaa20f4995f2653b74854a4c779062cccbf54a0457d1ec190d63352a1 -->
+<!-- bridge-sha256: PinnedSha256=dcc7598d3d153d0d34adc45b20ade6cd0768c4ad4073b538095e8bf1e2a3260a -->
 
 # dot-bridge-operator
 
@@ -1944,7 +1944,7 @@ Check availability for `dot, include_personal, profile, topic_id`.
 
 ### dot_analytics
 
-`Summarize zero-PII local token, cache, context, latency, and quota analytics.`
+`Summarize usage, quota and latency. Group by client for hourly counts.`
 
 `dot_analytics({})`
 
@@ -2939,6 +2939,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway-exit.json` | `Managed gateway, remote plan and logs` | `gateway` | `Supervisor exit and retry record` |
 | `D/gateway-listening.port` | `Local changes` | `gateway` | `Port of the supervised listener` |
 | `D/gateway-release.json` | `Managed gateway, remote plan and logs` | `gateway` | `Release and start time of the last gateway on this home` |
+| `D/gateway-restart.lock` | `Managed gateway, remote plan and logs` | `gateway_restart` | `Serialize graceful restart requests` |
 | `D/gateway-run-{process}.lock` | `Managed gateway, remote plan and logs` | `gateway_share` | `Shows that a gateway with turns on Codex credits still runs` |
 | `D/gateway-settings.good.json` | `Managed gateway, remote plan and logs` | `gateway` | `Checksummed settings for verified repair` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |

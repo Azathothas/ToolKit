@@ -3549,7 +3549,7 @@
     "claim worker_plane._inherited_turns": "YzhyYbrX4CqTbH1nhyqxsXEiMDbJGH//HANy/GLC2SQ=",
     "claim worker_plane._strategy_fork_full": "QtSxU+e3fg2ErZsubld08f5ffPIAMHSaG8zasBdiewM=",
     "registry.ENVIRONMENT": "zUPPiHNshGH0a49W9QGIy7vyBhIs4iGHSJyIGMAin2A=",
-    "registry.FILES": "rDXmzewU/r/7QhQGvMQHqauz/vc7D5HEhU4+ElVFxhY=",
+    "registry.FILES": "w3lu+Xjgi8pJGt8Ls3vPOGyOQEkekCRAoNCLqFZpeMw=",
     "registry.RPC_ERRORS": "6M93cpFm3qErxw0xqCz+n3c2N8s72TgNWsTVDy6BCjk=",
     "scripts/cg_profile/cg_profile.ps1 names": "51VLRdhf2FdjJd0Lu/olaPK02gjlJlMCG1q6u0rFpyw=",
     "scripts/cg_profile/cg_profile.ps1 providers": "7D7HKKkL7dT3+82gmitVM03dvlDcN1ZDtCJbKI3HF+0=",
@@ -3984,7 +3984,7 @@
     "scripts/dot_bridge/src/dot_bridge/compute_up.py errors": "9ZbnF2S87A6CvUy0c3WOb7c90or6mzRdnMlqg4OOdCs=",
     "scripts/dot_bridge/src/dot_bridge/machine_work.py errors": "pVeIOHn+uOYx8uA81jNXUAhp+MhqYeqiT+cP60d7H7k=",
     "scripts/dot_bridge/src/dot_bridge/work_placement.py state": "eKhY9wKonW+ST54kHZHdX6uJp//ii79evjzomND0FaI=",
-    "scripts/dot_bridge/src/dot_bridge/gateway_restart.py state": "kStnNLH31PyIleCLiol4zbImiNIAvlLNCWTXtLgMYnw=",
+    "scripts/dot_bridge/src/dot_bridge/gateway_restart.py state": "E9Zp1xr519gnyqzbjlFJSBRASLB+MlHCL0kBzyMBBp8=",
     "scripts/dot_bridge/src/dot_bridge/gateway_share.py errors": "uJZkz8BjKdChU4oj/LJCRd1QKYqYGkE2vclvqr609B0=",
     "scripts/dot_bridge/src/dot_bridge/gateway_share.py state": "W7NxDURhiZWG7STB/Jv/p1lab+RP4p9WhVm3iiS1oQU=",
     "scripts/dot_bridge/src/dot_bridge/compute_repeat.py state": "Q8p6ghj14UWDTDW+hWKoAE982Esd5W7/faVePP5b22c=",
@@ -4032,7 +4032,8 @@
     "scripts/dot_bridge/src/dot_bridge/profile_paths.py state": "JFyOVOwOCcpgXyUhFCJl5GndB1PW2qrGa16hIj+AphQ=",
     "scripts/dot_bridge/src/dot_bridge/compute_probe_quiet.py errors": "cjMZgMwGpCbZg8Ud+wqIO8c9k7UwM4rxvWpku0gd98w=",
     "scripts/dot_bridge/src/dot_bridge/fitness_delivery.py state": "1nAcFF0SbR4F+bDQvl8yzNoFpIPkNobYVF0g2PO9XD8=",
-    "scripts/dot_bridge/src/dot_bridge/compute_ssh_work.py state": "4W85rIMqODV1DVhceIVr2T7/sVwjpooSE/KQb5D1NkU="
+    "scripts/dot_bridge/src/dot_bridge/compute_ssh_work.py state": "4W85rIMqODV1DVhceIVr2T7/sVwjpooSE/KQb5D1NkU=",
+    "scripts/dot_bridge/src/dot_bridge/usage_report.py state": "0CTsy+aFXyIfK4jA3tXJJpsUUlGA91u6F+yNUN0deF4="
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
