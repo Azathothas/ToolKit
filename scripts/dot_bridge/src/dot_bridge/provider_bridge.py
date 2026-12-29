@@ -2919,6 +2919,7 @@ class WorkerBridge:
         if not binding.lock.acquire(timeout=min(replay.PRIOR_WAIT_S, max(0, deadline - time.monotonic()))):
             raise receipt.prior_error("still owns the conversation")
         try:
+            receipt.finish_leaving()
             if news and receipt.detached() and receipt.stop_detached(pctx.codex_home, st.pool.asb):
                 self._drop_turn(st, binding, over=True)
                 return "dropped"
