@@ -1226,7 +1226,7 @@ def test_only_a_file_that_a_job_writes_is_its_own(machine, monkeypatch, mode, en
 def test_a_running_job_is_said_before_it_ends_with_the_machine(machine, live, monkeypatch, capsys, ending):  # noqa: F811
     machine.held["jobs"] = [["server", True], ["setup", False], ["train", True]]
     monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: ({}, 0))
-    words = ["down", "work", "--save"] if ending else ["save", "work"]
+    words = ["down", "work", "--yes", "--save"] if ending else ["save", "work"]
     assert cli.main(["--codex-home", str(live.m.home), "compute", *words, str(machine.dest)]) == 0
     said = capsys.readouterr().err
     assert ("Still running, and ended with the machine: job server, train" in said) is ending
@@ -2860,3 +2860,14 @@ def test_changed_save_retry_keeps_explicit_choices(machine, live, monkeypatch, c
     retry = cli._build_parser().parse_args(receipt["next_argv"][1:])
     assert retry.skip_copy and retry.include_credentials
     assert retry.save == str(machine.dest) and retry.handle == "work"
+
+
+def test_down_save_needs_consent_to_end_unfinished_jobs(machine, live, monkeypatch, capsys):  # noqa: F811
+    ended = []
+    machine.held["jobs"] = [["train", True]]
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: (ended.append(True) or {}, 0))
+    code = cli.main(["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest)])
+    out = json.loads(capsys.readouterr().out)
+    assert not ended and code and Path(out["manifest"]).is_file()
+    assert out["state"] == "partial" and out["next_argv"][-4:] == ["job", "wait", "work", "train"]
+    assert "repeat it with --yes to end it" in out["detail"]

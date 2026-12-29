@@ -258,6 +258,15 @@ def go_on(manager, lease, directory, rows, retiring, *, skip_copy=False, credent
     def shown(argv):
         return _display_command(argv)["action"]
 
+    jobs = [row["path"].removeprefix("job ") for row in rows if row["partial"] and row["path"].startswith("job ")]
+    if retiring and jobs:
+        argv = [*prefix(manager), "job", *(["wait", lease, jobs[0]] if len(jobs) == 1 else ["list", lease])]
+        kept = f"{lease} keeps running, because this is not saved: {left_out(rows)}"
+        them = "it" if len(jobs) == 1 else "them"
+        return (
+            f"{kept}; wait for {them} with {shown(argv)} and repeat this, or repeat it with --yes to end {them}",
+            argv,
+        )
     lost = [row for row in rows if row["partial"]]
     files = [row for row in lost if row["path"].startswith("/")]
     credential = ("Git history: repository history contains excluded paths",)
@@ -650,7 +659,9 @@ def not_ended(manager, lease, directory, progress, exc, retiring, credentials):
     )
 
 
-def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, for_retirement=False):
+def save(
+    manager, lease, directory=None, *, credentials=False, skip_copy=False, for_retirement=False, allow_job_loss=False
+):
     from .compute_fleet_end import holdings
     from .errors import BridgeError
 
@@ -781,7 +792,10 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 rows = beside(*others.result(), manifest)
                 manifest["skipped"] += rows
                 running = [row["path"].removeprefix("job ") for row in rows if row["path"].startswith("job ")]
-                if running and for_retirement:
+                if running and for_retirement and not allow_job_loss:
+                    for item in rows:
+                        item["partial"] |= item["path"].startswith("job ")
+                elif running and for_retirement:
                     say(f"Still running, and ended with the machine: job {', '.join(map(printable, running))}")
                 done("look and collect")
                 credential_policy = (
