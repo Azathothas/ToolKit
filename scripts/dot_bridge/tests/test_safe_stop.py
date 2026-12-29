@@ -728,3 +728,56 @@ def test_unreadable_registry_offers_a_runnable_list_command(box, monkeypatch, da
     report, code = guard(box.m, HANDLE)
     assert code == 1
     assert report["next_argv"][-2:] == ["compute", "list"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the program runs on Linux")
+def test_job_without_an_exit_receipt_blocks_unconfirmed_stop(work, box):
+    job = work.home / ".local/state/dot-bridge/jobs/run"
+    job.mkdir(parents=True)
+    (job / "job.json").write_text("{}")
+    end = job / "end.json"
+    end.write_bytes(b" " * 512)
+
+    def inspect():
+        box.reply = {"exit_code": 0, "stdout": json.dumps(work.look())}
+        return guard(box.m, HANDLE)
+
+    out, code = inspect()
+    assert code == 1 and out["reason"] == "unsaved_work" and out["next_argv"][-3:] == ["wait", HANDLE, "run"]
+    (job / "job.json").write_text(json.dumps({"boot": "before the restart"}))
+    assert inspect() is None  # Nothing of it runs any more, and it never gets an exit code.
+    (job / "job.json").write_text("{}")
+    end.write_text('{"exit_code": 0}')
+    assert inspect() is None
+
+
+JOBS = {**EMPTY, "unfinished_jobs": ["train"]}
+
+
+def test_a_running_job_names_one_command_and_yes_ends_it(box, capsys):
+    from dot_bridge.mcp_compute import next_call
+
+    box.reply = {"exit_code": 0, "stdout": json.dumps(JOBS)}
+    assert box.main() == 1 and not box.stopped
+    report = json.loads(capsys.readouterr().out)
+    assert report["reason"] == "unsaved_work" and report["error_class"] == "local_precondition"
+    assert report["detail"] == (
+        "Nothing was stopped, because this still runs on dev: job train. Wait for it with dot_bridge compute job wait "
+        "dev train, or stop it anyway with --yes."
+    )
+    step = {"tool": "compute_job", "arguments": {"action": "wait", "lease": "dev", "name": "train"}}
+    assert next_call(report["next_argv"]) == step
+    box.reply = {"exit_code": 0, "stdout": json.dumps({**JOBS, "unfinished_jobs": ["a", "b"]})}
+    assert guard(box.m, "dev")[0]["next_argv"][-3:] == ["job", "list", "dev"]
+    assert box.main("--yes") == 0 and box.stopped
+
+
+@pytest.mark.parametrize("answer", [True, False])
+@pytest.mark.parametrize("found", [JOBS, {**WORK, "unfinished_jobs": ["train"]}], ids=["job", "job and files"])
+def test_a_person_gets_one_question_for_jobs_and_files(box, found, answer):
+    from dot_bridge.compute_fleet_end import lost_text
+
+    box.reply, asked, seen = {"exit_code": 0, "stdout": json.dumps(found)}, [], {}
+    refused = guard(box.m, "dev", ask=lambda text: asked.append(text) or answer, say=box.said.append, seen=seen)
+    assert len(asked) == 1 and "job train" in "\n".join(box.said) and "running job train" in lost_text(seen)
+    assert refused is None if answer else refused[0]["reason"] == "not_confirmed"

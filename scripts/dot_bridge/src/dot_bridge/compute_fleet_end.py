@@ -215,6 +215,8 @@ def everything(seen, *, jobs="running"):
     texts = data_text(found) + [unsaved.repository_line(repo) for repo in found["repositories"]]
     if not texts and (found["data"] or found["repositories"]):
         texts = ["some empty files"]
+    if not seen.get("holdings"):  # Else those name the jobs.
+        texts += [f"running job {name}" for name in found.get("unfinished_jobs", [])]
     return texts + held(seen, jobs=jobs)
 
 

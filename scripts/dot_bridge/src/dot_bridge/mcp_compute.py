@@ -330,6 +330,9 @@ def next_call(argv):
         rest = rest[: rest.index("--")] if "--" in rest else rest
         if verb == "up" and "--resume" in rest[:-1]:
             return {"tool": "compute_up", "arguments": {"resume": rest[rest.index("--resume") + 1]}}
+        if verb == "job" and rest[:1] in (["list"], ["wait"]):
+            named = zip(("action", "lease", "name"), (word for word in rest if not word.startswith("-")))
+            return {"tool": "compute_job", "arguments": dict(named)}
         tool = NEXT_TOOLS.get(verb)
         if tool and "--ssh-target" not in rest:
             args = {}

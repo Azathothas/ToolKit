@@ -172,6 +172,7 @@ def check(path,bare=False):
             queue.extend((Path(line),False) for line in found)
     except subprocess.TimeoutExpired: row["problem"]="no time left"; missed(path,"no time left")
     except (OSError,ValueError) as exc: row["problem"]=str(exc)[:200]
+unfinished_jobs=[]
 def walk(root,omit):
     if saving: return  # guest_kit/save_collect.py has a walk of its own.
     try: device=root.stat().st_dev
@@ -224,6 +225,11 @@ def walk(root,omit):
             top=str(root/path.relative_to(root).parts[0])
             item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
 # Shared search rules
+# Inspect the job receipts
+if not saving:
+    jobs,job_misses=job_inventory(home,until)
+    unfinished.extend(job_misses)
+    unfinished_jobs=[name for name,runs in jobs if runs][:50]
 walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
 if home!=work: walk(home,lambda name: (not saving and name==".local") or name in (".config",".git",".sudo_as_admin_successful"))
 # The platform and podman keep files of their own there, on a machine that nobody has used, too.
@@ -238,9 +244,10 @@ lost=repos if saving else [r for r in repos if own_work(r)]
 rows=[dict(path=p,files=n,bytes=b) for p,(n,b) in sorted(data.items(),key=lambda i:(-i[1][1],i[0]))]
 found=dict(looked_in=list(map(str,roots)),complete=not unfinished,unfinished=unfinished[:10],
     repositories=lost[:50],repositories_checked=len(repos),data=rows[:50],data_entries=len(rows))
+if unfinished_jobs: found["unfinished_jobs"]=unfinished_jobs
 # A file name need not be UTF-8, but the report is.
 if not saving: print(json.dumps(json.loads(json.dumps(found,ensure_ascii=False).encode("utf-8","replace"))))
-""".replace("# Shared search rules", search_source())
+""".replace("# Shared search rules", search_source()).replace("# Inspect the job receipts", JOB_INVENTORY)
 
 
 class NoAnswer(Exception):
@@ -302,6 +309,8 @@ def look(manager, row, outputs, limit=None):
         found = sane(json.loads(reply["stdout"]))
         require(isinstance(found["repositories"], list) and isinstance(found["data"], list), "Invalid answer.")
         require(found["complete"] in (True, False), "Invalid answer.")
+        jobs = found.get("unfinished_jobs", [])
+        require(isinstance(jobs, list) and all(isinstance(name, str) for name in jobs), "Invalid job inventory.")
         lines(found, ""), summary(found, False)  # What cannot be told is no answer.
     except Exception as exc:  # noqa: BLE001
         raise Undecided("search_failed", "its list of files could not be read") from exc
@@ -356,6 +365,7 @@ def lines(found, kept):
     hidden = found.get("data_entries", 0) - len(found["data"])
     if hidden > 0:
         out.append(f"{hidden} more entries, {kept}")
+    out += [f"job {name}, which still runs" for name in found.get("unfinished_jobs", [])]
     if not found["complete"]:
         out.append("Not looked at: " + (", ".join(found.get("unfinished") or ()) or "the rest"))
     return out
@@ -368,6 +378,7 @@ def summary(found, skip_copy):
         plural(sum(r.get("stashes") or 0 for r in found["repositories"]), "stash").replace("stashs", "stashes"),
         plural(sum(item["files"] for item in found["data"]), "file")
         + (" that --skip-copy leaves behind" if skip_copy else " outside the outputs"),
+        plural(len(found.get("unfinished_jobs", [])), "running job"),
     ]
     named = [text for text in counts if not text.startswith("0 ")]
     if not found["complete"] or any(r.get("problem") for r in found["repositories"]):
@@ -459,7 +470,8 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
             say(f"{lease} is gone at the service, so there is nothing to look at.")
             return None
         found = look(manager, row, outputs)
-        empty = not found["repositories"] and not found["data"]
+        jobs = found.get("unfinished_jobs", [])
+        empty = not found["repositories"] and not found["data"] and not jobs
         if empty and not found["complete"]:
             missed = ", ".join(found.get("unfinished") or ()) or "a part of it"
             raise Undecided("search_incomplete", f"these parts could not be looked at: {missed}", found)
@@ -482,6 +494,8 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
         say(f"No unsaved work in {' and '.join(found['looked_in'])}.")
         return None
     seen.update(state="found", unsaved=found)
+    if jobs and found["complete"] and not found["repositories"] and not found["data"]:
+        return only_jobs(manager, lease, worker, row, found, ask, say)
     kept = "not copied because of --skip-copy" if skip_copy else f"outside the outputs ({', '.join(outputs)})"
     listed = "\n".join("  " + text for text in lines(found, kept))
     extra = ["--include-outputs"] if skip_copy else []
@@ -500,6 +514,29 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
         )
     report["next_argv"].extend(extra)
     return report, code
+
+
+def only_jobs(manager, lease, worker, row, found, ask, say):
+    """Nothing is lost but jobs that still run. No save keeps those, so the way on is to wait for them."""
+    jobs = found["unfinished_jobs"]
+    running, wait = job_text(jobs), ["wait", lease, jobs[0]] if len(jobs) == 1 else ["list", lease]
+    hint = " ".join(["dot_bridge", "compute", "job", *wait])
+    way = f"Wait for {'it' if len(jobs) == 1 else 'them'} with {hint}"
+    say(f"Still running on {lease}, and would end with it: {running}\n{way}")
+    if ask is not None and ask(f"Stop {lease} and end {'this job' if len(jobs) == 1 else 'these jobs'}?"):
+        return None
+    fields = dict(unsaved=found, error_class="local_precondition")
+    detail = f"Nothing was stopped, because this still runs on {lease}: {running}. {way}, or stop it anyway with --yes."
+    if ask is not None:
+        fields, detail = dict(unsaved=found), f"Nothing was stopped. {way}"
+    report, code = refusal(manager, row, worker, "not_confirmed" if ask else UNSAVED, detail, "job", **fields)
+    report["next_argv"][-1:] = wait
+    return report, code
+
+
+def job_text(jobs):
+    more = f" and {len(jobs) - 5} more" if len(jobs) > 5 else ""
+    return f"{'job' if len(jobs) == 1 else 'jobs'} {', '.join(jobs[:5])}{more}"
 
 
 def terminal_question():
