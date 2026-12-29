@@ -131,13 +131,19 @@ def newest_build(prefix):
     """The tool folder that the Windows installer selected last, for a program that still runs from `prefix`."""
     import json
 
-    from .upgrade_install import current
+    from .upgrade_install import EARLIER, current
 
     prefix = Path(prefix)
     anchors = [prefix]
     if len(prefix.parents) > 2 and GENERATION.fullmatch(prefix.parts[-3]):
+        name = prefix.parts[-3].removeprefix(EARLIER)
         for stage in sorted(prefix.parents[2].glob(".dot-bridge-retire-*")):
             try:
+                if (
+                    stage.name != ".dot-bridge-retire-" + name
+                    and json.loads((stage / "plan.json").read_bytes())["old"] != name
+                ):
+                    continue  # A new private candidate can share the store with an unrelated retirement.
                 anchors.append(Path(json.loads((stage / "owner.json").read_bytes())[0]))
             except (OSError, ValueError, LookupError, TypeError):
                 continue
