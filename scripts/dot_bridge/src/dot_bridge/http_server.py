@@ -669,7 +669,7 @@ class SlidingWindowLimiter:
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
             if len(bucket) >= self.limit:
-                retry_after = max(1, int(self.window_seconds - (ts - bucket[0])) + 1)
+                retry_after = max(1, math.ceil(self.window_seconds - (ts - bucket[0])))
                 return False, retry_after
             bucket.append(ts)
             self._hits.move_to_end(key)
