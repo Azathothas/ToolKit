@@ -1700,3 +1700,33 @@ def test_lost_job_stop_advice_selects_its_lease_and_archived_name(lease, capsys)
     assert Path(args.codex_home) == lease.manager.home and args.lease == "dev" and args.name == "build.1"
     assert compute_job.command(lease.manager, args)[1] == 0
     assert lease.asked[-1] == ("stop", {"name": "build.1"})
+
+
+def test_short_in_place_cursor_write_never_skips_unread_bytes(tmp_path, monkeypatch):
+    import builtins
+    from contextlib import contextmanager
+
+    key = "build/00000001"
+    compute_job.note_seen(tmp_path, key, 1990)
+
+    def held(*args, **kwargs):
+        raise PermissionError("rename refused")
+
+    @contextmanager
+    def short_write(path, *args, **kwargs):
+        with builtins.open(path, *args, **kwargs) as stream:
+
+            class Writer:
+                seek = stream.seek
+
+                def write(self, data):
+                    # Only the first new digit reaches the disk. The old suffix still says 990.
+                    limit = data.index(b"2200") + 1
+                    return stream.write(data[:limit])
+
+            yield Writer()
+
+    monkeypatch.setattr(compute_job, "atomic_write_bytes", held)
+    monkeypatch.setattr(compute_job, "open", short_write, raising=False)
+    compute_job.save_place(tmp_path, key, 2200)
+    assert compute_job.seen(tmp_path, key) in (0, 1990, 2200)

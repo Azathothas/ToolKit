@@ -211,11 +211,16 @@ def seen(home, job_id):
 
 
 def _write_over(path, data):
-    """In one write into the file that is there. Blanks behind a shorter text change nothing for its readers."""
+    """Publish the opening brace last so even a short write cannot splice two valid offsets."""
     with open(path, "r+b", buffering=0) as stream:
         size = stream.seek(0, os.SEEK_END)
         stream.seek(0)
-        stream.write(data.ljust(size))
+        pending = (b"!" + data[1:]).ljust(size)
+        if stream.write(pending) != len(pending):
+            raise OSError("Short write to the saved log offsets.")
+        stream.seek(0)
+        if stream.write(data[:1]) != 1:
+            raise OSError("Could not finish the saved log offsets.")
 
 
 def note_seen(home, job_id, offset, *, invalid_offset=None, wait_s=1):
