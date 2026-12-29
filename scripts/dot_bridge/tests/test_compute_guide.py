@@ -27,7 +27,7 @@ def test_upload_guide_explains_what_happens_after_waiting(monkeypatch, tmp_path)
 def test_configuration_build_attempts():
     from dot_bridge.compute_configurations import BUSY_TRIES
 
-    assert f"at most {BUSY_TRIES} attempts per image, including the first" in reference.COMPUTE
+    assert f"at most {BUSY_TRIES} tries per image, including the first" in reference.COMPUTE
     assert "After two consecutive build failures, queued builds stay unstarted." in reference.COMPUTE
 
 

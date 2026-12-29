@@ -1,0 +1,73 @@
+# Proves that a PUBLISHED dot-bridge tag installs on Windows as a user installs it: install.ps1 from the tag, under
+# Windows PowerShell, in a user folder whose name has a blank and two umlauts. Nothing comes from a checkout.
+# Run it by hand after a release:
+#   gh workflow run dot-bridge-public-install.yml -f tag=dot-bridge-vX.Y.Z
+#
+# ci.yml says why actions are pinned. This workflow uses none.
+
+name: dot-bridge-public-install
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: the published dot-bridge tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: install on Windows from the public tag
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: install.ps1, version, doctor, update preview
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:TAG -notmatch '^dot-bridge-v(\d+\.\d+\.\d+)$') { throw 'Give a tag dot-bridge-vX.Y.Z' }
+          $version = $Matches[1]
+          # A name with a blank and two umlauts, written by code so that no file encoding matters.
+          $user = Join-Path $env:RUNNER_TEMP ('T' + [char]0x00FC + 'r ' + [char]0x00D6 + 'ffnung')
+          $env:USERPROFILE = $user
+          $env:HOME = $user
+          $env:APPDATA = Join-Path $user 'AppData\Roaming'
+          $env:LOCALAPPDATA = Join-Path $user 'AppData\Local'
+          $env:CODEX_HOME = Join-Path $user '.codex'
+          New-Item -ItemType Directory -Force $env:APPDATA, $env:LOCALAPPDATA, $env:CODEX_HOME | Out-Null
+          Set-Location $user
+
+          Invoke-WebRequest "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:TAG/scripts/dot_bridge/install.ps1" -OutFile install.ps1
+          "install.ps1 SHA-256 $((Get-FileHash .\install.ps1).Hash)"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref $env:TAG -Yes
+          # 10 is "installed, and only the sign-in remains", which is all a runner can lack. 5 is not accepted:
+          # install.ps1 also ends with 5 for a tool that it cannot use, and post-install for a check that failed.
+          $installed = $LASTEXITCODE
+          if ($installed -notin 0, 10) { throw "install.ps1 ended with $installed" }
+
+          # Where a user finds it. A search could find the copy of a release in the store of the tool.
+          $bridge = Join-Path $user '.local\bin\dot_bridge.exe'
+          if (!(Test-Path -LiteralPath $bridge)) { throw "No launcher at $bridge" }
+          $found = & $bridge version --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $found.version -ne $version) { throw "version is '$($found.version)', expected $version" }
+          "version $($found.version) commit $($found.commit)"
+
+          # doctor ends with 1 for any issue. The missing sign-in is the only one that may be there.
+          $doctor = & $bridge doctor --local-only --json
+          $code = $LASTEXITCODE
+          $doctor
+          "doctor ended with $code"
+          if ($code -notin 0, 1) { throw "doctor ended with $code" }
+          $report = ($doctor -join "`n") | ConvertFrom-Json
+          $other = @($report.issues | Where-Object { $_ -ne $report.auth.error })
+          if ($other) { throw "doctor found more than the missing sign-in: $($other -join '; ')" }
+
+          & $bridge update --dry-run
+          if ($LASTEXITCODE -ne 0) { throw "update --dry-run ended with $LASTEXITCODE" }
+          'PASS'

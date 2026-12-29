@@ -577,7 +577,7 @@ def test_batch_build_guide_counts_attempts():
     from dot_bridge.compute_configurations import BUSY_TRIES
 
     text = reference.COMPUTE
-    assert f"at most {BUSY_TRIES} attempts per image" in text
+    assert f"at most {BUSY_TRIES} tries per image" in text
     assert "two consecutive build failures" in text
 
 
