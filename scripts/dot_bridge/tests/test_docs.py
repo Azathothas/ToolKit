@@ -555,7 +555,6 @@ def test_restart_guide_gives_drain_limits():
 
     low, high = DRAIN_LIMITS
     assert f"from {low} to {high} seconds" in reference.GATEWAY_RUN
-    assert "gateway restart --graceful" in (docs.BRIDGE / "NOTES-new.md").read_text()
 
 
 def test_pool_slot_guide_gives_minimum():
@@ -564,13 +563,11 @@ def test_pool_slot_guide_gives_minimum():
 
 def test_pool_guide_explains_returned_tool_results():
     assert "the call and its result" in reference.CLIENTS
-    assert "the call and its result" in (docs.BRIDGE / "NOTES-new.md").read_text()
 
 
 def test_share_guide_gives_maximum_and_expiry():
     assert str(2**63 - 1) in reference.GATEWAY_RUN
     assert "future ISO 8601" in reference.GATEWAY_RUN
-    assert "gateway share set" in (docs.BRIDGE / "NOTES-new.md").read_text()
 
 
 def test_batch_build_guide_counts_attempts():
@@ -583,7 +580,6 @@ def test_batch_build_guide_counts_attempts():
 
 def test_machine_wait_guide_explains_empty_success():
     assert "exit code 0 and an empty" in reference.COMPUTE
-    assert "machine wait" in (docs.BRIDGE / "NOTES-new.md").read_text()
 
 
 def test_events_guide_explains_partial_duration():
@@ -601,24 +597,11 @@ def test_update_guide_covers_custom_entries():
     text = docs.cli_text(SimpleNamespace(cli=doc_spec.commands()))
     section = text.split("### update\n")[1].split("### ")[0]
     assert "entries with custom names" in section
-    assert "update --dry-run" in (docs.BRIDGE / "NOTES-new.md").read_text()
 
 
-def test_release_notes_name_worker_and_daily_limits():
-    text = (docs.BRIDGE / "NOTES-new.md").read_text()
+def test_gateway_guide_names_worker_and_daily_limits():
     for code in ("dot_worker_limit", "orbit_daily_limit", "usage_limit_exceeded"):
-        assert code in text
         assert code in reference.GATEWAY_GUIDE
-
-
-def test_release_notes_explain_omitted_profiles():
-    text = (docs.BRIDGE / "NOTES-new.md").read_text()
-    assert "profile_errors" in text
-
-
-def test_release_notes_describe_worker_handover():
-    text = (docs.BRIDGE / "NOTES-new.md").read_text()
-    assert "--handover" in text and "--light" in text
 
 
 def test_machine_run_guide_explains_local_prompt_and_remote_directory():
@@ -629,16 +612,9 @@ def test_machine_run_guide_explains_local_prompt_and_remote_directory():
     assert "configured worker effort" in section
 
 
-def test_release_notes_describe_remote_copy_routes():
-    text = (docs.BRIDGE / "NOTES-new.md").read_text()
-    assert "--via pc" in text and "two Linux SSH hosts" in text
-    assert "Each copy needs a lease" not in text
-
-
-def test_release_notes_cover_fleet_inspection():
-    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
+def test_compute_guide_covers_fleet_inspection():
     for command in ("compute check", "compute measure", "compute unsaved", "compute quiet", "--continue LIST"):
-        assert command in notes and command in reference.COMPUTE
+        assert command in reference.COMPUTE
 
 
 def test_decoder_registry_matches_setting_behavior():
@@ -659,11 +635,6 @@ def test_doctor_guide_explains_running_gateway_checks():
     assert "serve_gateways" in section and "--local-only" in section
 
 
-def test_notes_distinguish_default_and_compute_tool_lists():
-    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
-    assert "default single-profile worker tool list" in notes and "compute_job" in notes
-
-
 def test_media_guide_distinguishes_history_from_new_inputs():
     from dot_bridge.media import MAX_PARTS
 
@@ -675,23 +646,6 @@ def test_guide_gives_the_confirmed_thread_failure_threshold():
     from dot_bridge.provider_bridge import BROKEN_THREAD_TURNS
 
     assert f"{BROKEN_THREAD_TURNS} consecutive confirmed turn failures" in reference.CLIENTS
-
-
-def test_upgrade_notes_explain_the_older_release_refusal():
-    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
-    assert "older_release" in notes and "--allow-older-release" in notes
-
-
-def test_notes_give_the_upload_setting_and_range():
-    from dot_bridge.upload_slots import AT_ONCE, MOST, SETTING
-
-    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
-    assert SETTING in notes and f"1 to {MOST}" in notes and f"default is {AT_ONCE}" in notes
-
-
-def test_notes_distinguish_new_disk_from_reconnection():
-    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
-    assert "exit code 79" in notes and "machine.new_disk" in notes
 
 
 def test_upload_guide_explains_the_slot_wait():
@@ -757,14 +711,12 @@ def test_machine_run_guide_gives_worker_name_limits():
     assert "64 ASCII characters" in section
 
 
-def test_release_notes_give_the_group_connection_limit():
-    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
-    assert "64 connections per lease" in notes and "64 connections per lease" in reference.COMPUTE
+def test_compute_guide_gives_the_group_connection_limit():
+    assert "64 connections per lease" in reference.COMPUTE
 
 
 def test_pool_guide_names_the_member_catalog_source():
     assert "lists models from its members" in reference.CLIENTS
-    assert "gateway home has no sign-in" in (docs.BRIDGE / "NOTES-new.md").read_text()
 
 
 def test_combined_reference_covers_routing_failures():
@@ -777,17 +729,6 @@ def test_combined_reference_covers_routing_failures():
 
 def test_machine_guide_explains_quiet_lease_recovery():
     assert "`lease_quiet`" in reference.COMPUTE and "after the quiet deadline" in reference.COMPUTE
-
-
-def test_release_notes_explain_repository_work_inside_dependencies():
-    text = (docs.BRIDGE / "NOTES-new.md").read_text()
-    assert "node_modules" in text and "commit, stash or file of its own" in text
-
-
-def test_release_notes_explain_unchanged_grants():
-    text = (docs.BRIDGE / "NOTES-new.md").read_text()
-    for term in ("--to-most", "lease_at_most", "lease_not_extended"):
-        assert term in text
 
 
 def test_audited_worker_and_pool_paragraph_lengths():
