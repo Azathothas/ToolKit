@@ -448,6 +448,7 @@ def leave_the_new_one(manager, item):
             unmark(member, "its source is gone")
 
     name = item["winner"]
+    work.put_back(manager, item)  # First: only the replacement can do it.
     change(manager, work.candidate(item), edit)
     item["candidates"][name]["kept"] = True
     text = (

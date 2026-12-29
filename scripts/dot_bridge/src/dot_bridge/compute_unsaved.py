@@ -235,6 +235,14 @@ if not saving:
     unfinished_jobs=[name for name,runs in jobs if runs][:50]
 walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
 if home!=work: walk(home,lambda name: (not saving and name==".local") or name in (".config",".git",".sudo_as_admin_successful",*OWN_HOME))
+# A replacement can have put work of the user there, inside a cache that is not searched otherwise. Its archives are none.
+if not saving:
+    for place in [*(home/".cache/dot-bridge").glob("replace-*/older-*"),*(home/".cache/dot-bridge").glob("replace-*/setup-*")]:
+        files=[place]
+        if place.is_dir() and not place.is_symlink():
+            files=[os.path.join(at,name) for at,_,names in os.walk(place,onerror=lambda exc: missed(exc.filename,"unreadable")) for name in names]
+        if left()<=0: missed(place,"no time left"); break
+        data[str(place)]=[len(files),sum(os.lstat(name).st_size for name in files if os.path.lexists(name))]
 # The platform and podman keep files of their own there, on a machine that nobody has used, too.
 locks=("libpod_lock","libpod_rootless_lock_%d"%getattr(os,"getuid",int)())
 if shm not in (work,home): walk(shm,lambda name: name in locks or name=="codex-orbit-desktop" and (shm/name).is_dir())

@@ -334,7 +334,12 @@ def down(manager, lease, progress, *, yes=False):
     seen = {}  # The look takes up to a minute. Only the lease that it was about ends.
     with ExitStack() as until_end:
         refused = guard(manager, lease, yes=yes, say=progress, seen=seen, until_end=until_end)
-        return refused or compute_lifecycle.down(manager, seen.get("handle") or lease, progress)
+        done = refused or compute_lifecycle.down(manager, seen.get("handle") or lease, progress)
+        if done and done[1] and "--skip-copy" in str(done[0].get("detail")):
+            done[0]["detail"] += (
+                " This tool has no such switch. Only that command line on the PC of the bridge ends it."
+            )
+        return done
 
 
 def extend(manager, lease, ttl):

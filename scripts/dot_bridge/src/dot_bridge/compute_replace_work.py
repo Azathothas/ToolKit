@@ -96,7 +96,7 @@ def remote(manager, item, handle, verb, *args):
     ((kind, mark),) = expected.items()
     script = Path(replace_files.__file__).read_text(encoding="utf-8")
     argv = ["python3", "-IB", "-c", script, verb, item["id"], kind, mark, *args]
-    if verb in ("aside", "forget") and "guest_options" in row["compute"]:
+    if verb in ("aside", "forget", "back") and "guest_options" in row["compute"]:
         argv = ["sudo", "-n", "--", *argv]
     reply = compute_fleet_look.on_machine(manager, row, argv, 300)
     if reply.get("exit_code") == replace_files.NESTED_MOUNT:
@@ -178,12 +178,37 @@ ADVICE = {
 }
 
 
+GB = 10**9
+SYSTEM = 5 * GB  # What a new machine has on its disk before the copy: 3 GB on a guest, less on a plain one (measured).
+
+
+def room(found):
+    """None, or why the copy cannot fit. The new machine has a disk of the same size. An entry lies there as an archive and
+    unpacked, and once more if it changes on the source meanwhile. On the source only the archive is added."""
+    if "disk" not in found:
+        return None
+    (name, largest), (total, free) = found["largest"], found["disk"]
+    need = found["size"] + 2 * largest + SYSTEM
+    if need <= total and largest <= free:
+        return None
+    where = f"needs {need / GB:.0f} GB, and the new machine has {total / GB:.0f} GB" if need > total else ""
+    where = where or f"needs {largest / GB:.0f} GB more on this machine for an archive, and {free / GB:.0f} GB are free"
+    return (
+        f"/workspace is too large for this replacement. It has {found['size'] / GB:.0f} GB, and {name} in it has "
+        f"{largest / GB:.0f} GB. The copy {where}. Move large files out of it or divide that folder. Nothing was leased."
+    )
+
+
 def movable(manager, item):
     """None, or what in the workspace a copy cannot bring over: {"count", "first", "lines"}, in words for everybody."""
     from .compute_errors import printable
 
     worker = item["handle"]
     found = remote(manager, item, worker, "survey")
+    if not item.get("winner") and (text := room(found)):  # Later the disks themselves decide.
+        raise BridgeError(
+            text, code="replacement_unverified", details={"unmovable": dict(count=0, first=text, lines=[])}
+        )
     if not found["count"]:
         return None
     entries, owner = found["entries"], found["owner"]
@@ -302,6 +327,14 @@ def forget_older(manager, item, names):
         with suppress(BridgeError):  # It takes only room.
             remote(manager, item, candidate(item), "forget", name)
         item["away"].remove(name)
+
+
+def put_back(manager, item):
+    """The source is lost and the new machine goes to its user: what waited there lies in /workspace again."""
+    for name in list(item.get("away", ())):
+        with suppress(BridgeError, OSError, ValueError):  # Else it stays where also_there() says.
+            if isinstance(remote(manager, item, candidate(item), "back", name), str):
+                item["away"].remove(name)
 
 
 def also_there(item):

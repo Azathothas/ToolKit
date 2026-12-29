@@ -64,7 +64,7 @@ def survey(root, exclude=(), *, whole=True):
     workspace, else one entry of it. Below a folder with another owner the entries are counted and not listed, but the folder of a
     service is: Docker makes the folders above the data of a database as root, and a chown of those would break it."""
     me = os.getuid(), os.getgid()
-    entries, tops, services, count = [], [], [], 0
+    entries, tops, services, count, sizes = [], [], [], 0, {}
     stack = (
         [(p, False) for p in sorted(root.iterdir(), reverse=True) if p.name not in exclude]
         if whole
@@ -77,6 +77,9 @@ def survey(root, exclude=(), *, whole=True):
         except FileNotFoundError:
             continue  # The sums tell about a change of that moment.
         folder, link = stat.S_ISDIR(info.st_mode), stat.S_ISLNK(info.st_mode)
+        if whole and stat.S_ISREG(info.st_mode):
+            name = path.relative_to(root).parts[0]
+            sizes[name] = sizes.get(name, 0) + info.st_size
         why = []
         if not (folder or link or stat.S_ISREG(info.st_mode)):
             why.append(("special", "is a socket, a pipe or a device"))
@@ -119,7 +122,11 @@ def survey(root, exclude=(), *, whole=True):
                 stack += [(child, below) for child in sorted(path.iterdir(), reverse=True)]
             except OSError:
                 pass  # Named above: such a folder has another owner or cannot be read.
+    disk = shutil.disk_usage(root)
     return dict(
+        size=sum(sizes.values()),
+        largest=max(sizes.items(), key=lambda item: item[1], default=("", 0)),
+        disk=[disk.total, disk.free],
         owner=named(*me),
         count=count,
         entries=entries[:20],
@@ -289,6 +296,18 @@ def forget(path):
         shutil.rmtree(path, ignore_errors=True)
     else:
         path.unlink(missing_ok=True)
+
+
+def back(root, folder, name):
+    """Put a waiting entry back into the workspace, beside one that has its name by now. Returns the name it has there."""
+    waiting = older(folder, name)
+    if not os.path.lexists(waiting):
+        return None
+    free, number = name, 1
+    while os.path.lexists(root / free):
+        free, number = name + ".before-swap" + (f"-{number}" if number > 1 else ""), number + 1
+    os.rename(waiting, root / free)
+    return free
 
 
 def aside(path, folder):
@@ -472,7 +491,7 @@ def main(verb, ident, disk_kind, disk, *args):
         if len(paths) != 1 or paths[0].is_symlink() or not paths[0].is_file():
             raise ValueError("Cannot identify the original setup script.")
         return str(paths[0])
-    if verb in ("aside", "forget"):
+    if verb in ("aside", "forget", "back"):
         # With sudo on a guest: a setup can make folders as root, and only root moves those.
         import pwd
 
@@ -481,6 +500,8 @@ def main(verb, ident, disk_kind, disk, *args):
         if Path(args[0]).name != args[0] or args[0] in ("", ".", "..", *OWN) or not folder.is_dir():
             raise ValueError("Invalid workspace entry.")
         waiting = older(folder, args[0])
+        if verb == "back":
+            return back(root, folder, args[0])
         if verb == "forget":
             forget(waiting)
             return True

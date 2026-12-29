@@ -761,3 +761,96 @@ def test_no_words_of_a_replacement_send_a_person_to_both_machines():
     text = Path(registry.__file__).read_text(encoding="utf-8")
     lines = [line for line in text.splitlines() if re.search(r'"(replacement|setup|trial)_\w+": Failure', line)]
     assert len(lines) > 5 and not [line for line in lines if bad.search(line)]
+
+
+def test_what_waited_lies_in_the_workspace_when_the_source_is_lost(tmp_path, monkeypatch):
+    """The only copy lay in a cache that no look counts, and the message named compute down."""
+    from dot_bridge import compute_fleet_look
+
+    folder, root = tmp_path / "cache", tmp_path / "workspace"
+    folder.mkdir()
+    root.mkdir()
+    for name in ("app", "db", "web"):
+        files.older(folder, name).mkdir()
+        (files.older(folder, name) / "file").write_text("old " + name)
+    for name in ("db", "web", "web.before-swap"):  # These names are taken by now.
+        (root / name).write_text("newer")
+    s = broken_swap(tmp_path, monkeypatch)
+    s.rows.pop("old")
+    item = json.loads(s.plan.path.read_text())["sources"][0]
+    item["away"] = ["app", "db", "gone", "web"]
+    monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(s.rows[h]["compute"]))
+    asked = []
+
+    def remote(m, i, handle, verb, name):
+        assert (handle, verb) == ("n1", "back") and "fleet" in s.rows["n1"]["compute"]  # While it still may.
+        asked.append(name)
+        return files.back(root, folder, name)
+
+    monkeypatch.setattr(work, "remote", remote)
+    swap.leave_the_new_one(s.manager, item)
+    assert (root / "app/file").read_text() == "old app" and (root / "db.before-swap/file").read_text() == "old db"
+    assert (root / "web.before-swap-2/file").read_text() == "old web" and (root / "db").read_text() == "newer"
+    assert not list(folder.iterdir()) and item["away"] == ["gone"] and "fleet" not in s.rows["n1"]["compute"]
+    assert "replace-op" in item["detail"]  # An entry that could not come back is still named with its place.
+
+
+@linux
+def test_the_shutdown_look_counts_what_a_replacement_put_away(tmp_path):
+    import subprocess
+    from dot_bridge import compute_unsaved
+
+    home, empty, shm = (tmp_path / name for name in ("home", "work", "shm"))
+    place = home / ".cache/dot-bridge/replace-x"
+    for folder in (empty, shm, place / "older-1", place / "setup-1", home / ".cache/pip"):
+        folder.mkdir(parents=True)
+    for path in (
+        place / "older-1/thesis.txt",
+        place / "setup-1/tool",
+        place / "older-2",
+        place / ("a" * 64 + ".tar"),
+        place / "left.tar",
+        home / ".cache/pip/x",
+    ):
+        path.write_text("1234")
+    argv = [sys.executable, "-IB", "-c", compute_unsaved.LOOK, "[]", "30", "none", str(empty), str(shm)]
+    done = subprocess.run(argv, env=dict(os.environ, HOME=str(home)), capture_output=True, text=True)
+    found = json.loads(done.stdout)
+    assert {Path(e["path"]).name: (e["files"], e["bytes"]) for e in found["data"]} == {
+        n: (1, 4) for n in ("older-1", "older-2", "setup-1")
+    }
+
+
+@pytest.mark.parametrize(
+    "size,largest,free,fits", [(10, 9, 40, True), (30, 20, 30, False), (30, 2, 1, False), (48, 0.1, 9, True)]
+)
+def test_a_workspace_that_cannot_fit_is_refused_with_numbers(monkeypatch, size, largest, free, fits):
+    gb = 10**9
+    survey = dict(size=size * gb, largest=["model", largest * gb], disk=[57 * gb, free * gb], count=0)
+    monkeypatch.setattr(work, "remote", lambda *a: survey)
+    if fits:
+        assert work.require_movable(None, {"handle": "old"}) is None
+        return
+    with pytest.raises(BridgeError) as caught:
+        work.require_movable(None, {"handle": "old"})
+    text = str(caught.value)
+    assert (
+        f"{largest} GB" in text
+        and "model" in text
+        and "Nothing was leased" in text
+        and ("57 GB" in text) == (size == 30 and largest == 20)
+    )
+    assert work.require_movable(None, {"handle": "old", "winner": "slot"}) is None  # Paid already: the disk decides.
+
+
+def test_the_tool_names_the_command_line_for_what_it_cannot_do(monkeypatch):
+    from dot_bridge import compute_calls, compute_unsaved
+
+    monkeypatch.setattr(compute_unsaved, "guard", lambda *a, **k: None)
+    for detail, said in (
+        ("To end it: dot_bridge compute down slot --yes --skip-copy", True),
+        ("Not confirmed.", False),
+    ):
+        monkeypatch.setattr(compute_calls.compute_lifecycle, "down", lambda *a, d=detail: (dict(detail=d), 1))
+        report, code = compute_calls.down(None, "slot", lambda text: None, yes=True)
+        assert code == 1 and ("This tool has no such switch" in report["detail"]) == said
