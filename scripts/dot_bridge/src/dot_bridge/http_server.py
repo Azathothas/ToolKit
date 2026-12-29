@@ -3666,7 +3666,7 @@ def create_http_server(
             if wait.noted == (entry["error_code"], entry["reason"]) and now - wait.noted_at < WAIT_NOTE_S:
                 return
             wait.noted, wait.noted_at = (entry["error_code"], entry["reason"]), now
-            retry = _limit_fields(exc, {}).get("retry_after") or getattr(exc, "fields", {}).get("until")
+            retry = _limit_fields(exc, {}).get("retry_after") or getattr(exc, "fields", {}).get("retry_at")
             entry.update(retry_at=retry, attempts=wait.attempts, limit_wait_ms=int((now - wait.started) * 1000))
             state.emit_access_log({k: v for k, v in entry.items() if v not in (None, [])})
 

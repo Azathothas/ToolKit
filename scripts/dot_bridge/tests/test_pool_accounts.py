@@ -67,6 +67,14 @@ def test_a_request_waits_for_a_place(h, clock, monkeypatch, tmp_path):  # noqa: 
     with clients(h) as pool:
         reply = pool.submit(h.post, PATH, CAP["body"], person(3))
         held(h, reply)
+        row = until(
+            lambda: next(
+                (r for r in map(json.loads, h.log_path.read_text().splitlines()) if r.get("event") == "limit_wait"),
+                None,
+            )
+        )
+        assert row["reason"] == "account_full"
+        assert datetime.fromisoformat(row["retry_at"]).timestamp() > time.time()
         time.sleep(0.5)
         assert not reply.done() and len(served) == 2
         shares.set("account", "b", 2, None)
