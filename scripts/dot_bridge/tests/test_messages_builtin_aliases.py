@@ -110,3 +110,21 @@ def test_native_model_keeps_its_name(gateway):
     gateway.bundle.backend.get_wham_models.return_value = {"models": [*CATALOG, dict(CATALOG[0], slug=name)]}
     response = gateway.post(COUNT, dict(BODY, model=name), VERSION)
     assert response.status_code == 200 and "x-dot-bridge-model-alias" not in response.headers
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_answer_names_counted_target(gateway, stream):
+    from provider_harness import sse_events
+
+    name = "claude-haiku-4-5"
+    body = dict(BODY, model=name)
+    target = CATALOG[1]["slug"]
+    count = gateway.post(COUNT, body, VERSION)
+    assert count.status_code == 200 and count.headers["x-dot-bridge-model-alias"] == f"{name}->{target}"
+    assert not gateway.asb.added
+    reply = gateway.post(MESSAGES, dict(body, stream=stream), VERSION)
+    assert reply.status_code == 200
+    message = (
+        next(e["message"] for e in sse_events(reply.text) if e["type"] == "message_start") if stream else reply.json()
+    )
+    assert message["model"] == gateway.asb.added[-1]["model"] == target

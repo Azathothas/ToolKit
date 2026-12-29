@@ -5464,6 +5464,7 @@ def create_http_server(
             receipt = req.receipt
             send = receipt.send if receipt else _send_direct
             outputs = self._start_outputs(ex, req, hdrs, send, show_reasoning=enc.thinking)
+            enc.message["model"] = req.model
             try:
                 for event in enc.events(outputs):
                     if event["type"] == "error":
@@ -5899,6 +5900,7 @@ def create_http_server(
                         self._send_json(200, result, hdrs)
                 elif req.wire == "messages":
                     messages = anthropic.MessagesEncoder(self._messages, resp_id, reasoning=False)
+                    messages.message["model"] = label
                     outputs = (
                         [Out("text", text=text)]
                         if item["type"] == "message"
