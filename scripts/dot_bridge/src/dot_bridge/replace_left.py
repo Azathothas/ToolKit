@@ -22,11 +22,19 @@ ARCHIVE = 2 * 10**9
 HOME = {".cache", ".npm/_cacache", ".npm/_logs", ".cargo/registry", ".cargo/git"}
 HOME |= {".local/state/dot-bridge", ".local/share/containers"}
 ETC = {"machine-id", "hostname", "hosts", "resolv.conf", "mtab", "ld.so.cache", "adjtime", ".pwd.lock"}
+ETC |= {"docker/key.json"}
+# Lines that differ on each machine without any work of the user. Every other line of these files is the user's.
+OWN_LINES = {
+    ".ssh/authorized_keys": rb"ssh-ed25519 [A-Za-z0-9+/=]+ dot-bridge-guest",  # And the PC's own keys: `own`.
+    ".ssh/config": rb"Include dot-bridge-group\.conf",
+    "iscsi/initiatorname.iscsi": rb"InitiatorName=iqn\.2004-10\.com\.ubuntu:01:[0-9a-f]+",
+}
 OTHERS = ("/srv", "/opt", "/mnt", "/usr/local", "/root", "/var/spool/cron", "/var/www")
 OTHERS += ("/var/lib/postgresql", "/var/lib/mysql", "/var/lib/redis")
 
 
-def digest(path):
+def digest(path, own=()):
+    """`own`: SHA-256 of the login keys that the PC made for its leases. Each lease has another one."""
     try:
         info = path.lstat()
         if stat.S_ISLNK(info.st_mode):
@@ -35,11 +43,13 @@ def digest(path):
             return "special"
         if info.st_size > BIG:
             return f"size:{info.st_size}:{info.st_mtime_ns}"
-        if path.parts[-2:] == (".ssh", "authorized_keys"):
-            # The start of a guest puts a login key of its own there. The other lines are the user's.
+        if pattern := OWN_LINES.get("/".join(path.parts[-2:])):
             lines = [line.strip() for line in path.read_bytes().splitlines()]
-            lines = [n for n in lines if n and not re.fullmatch(rb"ssh-ed25519 [A-Za-z0-9+/=]+ dot-bridge-guest", n)]
-            return hashlib.sha256(b"\n".join(sorted(lines))).hexdigest()
+            lines = [n for n in lines if n and not re.fullmatch(pattern, n)]
+            lines = [n for n in lines if hashlib.sha256(n).hexdigest() not in own]
+            # The order of login keys says nothing. In a configuration the first match counts.
+            lines = sorted(lines) if path.name == "authorized_keys" else lines
+            return hashlib.sha256(b"\n".join(lines)).hexdigest()
         with path.open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
     except FileNotFoundError:
@@ -160,15 +170,17 @@ def main(verb, *args):
         paths, complete = changed(roots, began(home, args[0]), time.monotonic() + 25)
         chosen = ranked(paths, home)[:MOST]
         containers, asked = stopped(home)
+        own = json.loads(args[2]) if args[2:] else ()
         return dict(
-            files={str(p): digest(p) for p in chosen},
+            files={str(p): digest(p, own) for p in chosen},
             more=len(paths) - len(chosen),
             complete=complete and asked,
             home=str(home),
             stopped=containers,
         )
     if verb == "digests":
-        return {name: digest(Path(name)) for name in json.loads(args[0])}
+        own = json.loads(args[1]) if args[1:] else ()
+        return {name: digest(Path(name), own) for name in json.loads(args[0])}
     if verb == "archive":
         names, first = json.loads(args[1]), args[2] == "first"
         target = home / ".cache/dot-bridge" / ("replace-" + args[0]) / "left.tar"

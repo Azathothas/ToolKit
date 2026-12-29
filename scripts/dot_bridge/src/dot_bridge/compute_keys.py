@@ -69,6 +69,11 @@ def own_pipes(env=None):
     return env if len(kept) == len(given) else kept
 
 
+def made(home, worker):
+    """Whether this PC has a login key for the lease. identity() would make one."""
+    return os.path.lexists(home.absolute() / ".dot_bridge/compute-ssh" / f"{worker}.dbr" / "client")
+
+
 def identity(home, worker):
     """Generate only on the PC. Return the public half through the keygen pipe."""
     with directory(home, worker, create=True) as parent:

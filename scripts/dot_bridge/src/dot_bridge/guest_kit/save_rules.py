@@ -24,6 +24,7 @@ RUNTIME += (".local/state/dot-bridge-cloud-worker", ".local/share/dot-bridge-clo
 # What the bridge itself makes in the home folder of each machine. It is no work of a user, and another machine has its
 # own. The one list for every look that decides or tells what an end would lose.
 OWN_HOME = (*RUNTIME, ".local/state/dot-bridge-group", ".ssh/dot-bridge-group.conf")
+OWN_HOME += (".local/state/dot-bridge-enrollments", ".local/state/dot-bridge-shares")
 RUNTIME_WORK = (".dot-bridge-lease", ".dot-bridge-setup.json", ".dot-bridge-setup", "compute-guest-in")
 # The installation of a machine puts files here. What nobody changed since came with the machine. Elsewhere, and in doubt,
 # a file is the user's.

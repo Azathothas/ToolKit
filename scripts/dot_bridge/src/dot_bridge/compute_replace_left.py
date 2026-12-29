@@ -8,7 +8,7 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 
-from . import compute_fleet_look, replace_left
+from . import compute_fleet_look, compute_keys, replace_left
 from .compute_errors import printable
 from .errors import BridgeError
 from .guest_kit.save_rules import OWN_HOME
@@ -64,15 +64,24 @@ def has_copy(manager, note, *, limit=60):
     return reply.get("exit_code") == 0 and reply["stdout"].strip() == mark
 
 
+def own_keys(manager, *handles):
+    """SHA-256 of the login keys that this PC made for these leases, as the machines have them. The start of a guest
+    writes such a line without a comment, so only the PC can tell it from a key of the user."""
+    made = [handle for handle in handles if handle and compute_keys.made(manager.home, handle)]
+    return [hashlib.sha256(compute_keys.identity(manager.home, handle).encode()).hexdigest() for handle in made]
+
+
 def look(manager, old, new=None, *, limit=60):
     """{"paths", "more", "complete", "home"}. Without `new` nothing is compared: every changed file is named."""
     options = {} if limit == 60 else {"limit": limit}
-    seen = ask(manager, old, "list", old, json.dumps(OWN_HOME), **options)
+    # Both keys for both machines: a user can add the lines of one file to the other.
+    own = json.dumps(own_keys(manager, old, new))
+    seen = ask(manager, old, "list", old, json.dumps(OWN_HOME), own, **options)
     files = seen["files"]
     other = {}
     if new:
         for part in chunks(files):
-            other.update(ask(manager, new, "digests", json.dumps(part), **options))
+            other.update(ask(manager, new, "digests", json.dumps(part), own, **options))
     paths = [
         name
         for name, value in files.items()

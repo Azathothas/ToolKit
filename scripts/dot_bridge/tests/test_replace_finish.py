@@ -298,7 +298,7 @@ def test_the_lost_answer_of_an_immediate_end_comes_again(swapped):
     assert machine["detail"].startswith("This buys 0 machines")
 
 
-def test_the_recheck_before_discard_uses_the_same_list(monkeypatch):
+def test_the_recheck_before_discard_uses_the_same_list(tmp_path, monkeypatch):
     """The tailnet identity of an enrolled guest changes all the time. It is no late work, a file beside it is."""
     from dot_bridge import compute_replace_end as end, compute_replace_tailnet
 
@@ -319,7 +319,7 @@ def test_the_recheck_before_discard_uses_the_same_list(monkeypatch):
         monkeypatch.setattr(end.work, name, lambda *a, **k: None)
     monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[]))
     row = dict(state="running", compute=dict(replacement_retire="op", replacement_receipt="op"))
-    manager = SimpleNamespace(record=lambda handle: row)
+    manager = SimpleNamespace(home=tmp_path, record=lambda handle: row)
     item = dict(id="op", handle=OLD, files={}, end_old=True, stage="handover", winner="slot")
     item["candidates"] = {"slot": {"handle": NEW}}
     end.left_behind(manager, row, item)
