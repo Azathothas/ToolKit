@@ -99,16 +99,26 @@ def transfer(rows, item):
 
 
 def handover(manager, item):
+    from .fileio import _ensure_private_dir, atomic_write_bytes
+    from .profile_locks import FileLock
+
+    path = compute_session.names_file(manager.home)
+    _ensure_private_dir(path.parent)
     handles = sorted([item["handle"], work.candidate(item)])
     with ExitStack() as stack:
         for handle in handles:
             stack.enter_context(compute_draft.state(manager, handle))
-        with manager.lock:
+        with FileLock(str(path) + ".lock", timeout=compute_session.NAMES_WAIT_S), manager.lock:
             rows = manager.records()
+            before = compute_session.ssh_names(manager.home, rows)
             for handle in handles:
                 compute_draft.local(manager, handle, rows[handle])
             if transfer(rows, item):
                 compute_session.guest_aliases(rows)
+                # Both keys are usable across the registry rename. ProxyCommand and
+                # KnownHostsCommand still use the single current registry mapping.
+                moved = compute_session.ssh_names(manager.home, {handle: rows[handle] for handle in handles})
+                atomic_write_bytes(path, (before + moved).encode(), private=True, require_private=True)
                 manager._save(rows)
 
 
