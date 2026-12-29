@@ -379,6 +379,7 @@ def test_private_pool_locks(tmp_path, monkeypatch, mask):
         os.umask(previous)
     assert modes == [0o600, 0o600]
 
+
 def test_killed_mux_knows_no_machine(tmp_path, monkeypatch):
     """A client that waits starts a killed mux again and sends its command, as long as the home names the machine."""
     exe, root = tmp_path / "gone", tmp_path / ".dot_bridge" / "podssh"
@@ -392,6 +393,19 @@ def test_killed_mux_knows_no_machine(tmp_path, monkeypatch):
     monkeypatch.setattr(pool, "reap", lambda owners, mux: seen.append((mux.home / "registry.json").exists()))
     pool.watch(tmp_path, exe, mux.home.name)
     assert seen[0] is False and not mux.home.exists()
+
+
+def test_unreadable_list_does_not_save_the_process(tmp_path, monkeypatch):
+    mux = login.Mux(tmp_path / "exe", tmp_path / "home")
+    seen = []
+
+    def busy(path, missing_ok=False):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(pool.Path, "unlink", busy)
+    monkeypatch.setattr(pool, "reap", lambda owners, mux: seen.append(owners))
+    pool.end([[1, 0]], mux)
+    assert seen == [[[1, 0]]]
 
 
 class StandIn:

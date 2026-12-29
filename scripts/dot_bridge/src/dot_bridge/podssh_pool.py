@@ -90,7 +90,8 @@ def reap(owners, mux):
 
 def end(owners, mux):
     """End the whole mux at once. A client that still waits starts a killed one again, so its machines go first."""
-    (mux.home / "registry.json").unlink(missing_ok=True)
+    with suppress(OSError):  # Windows keeps a file that somebody reads. The process ends all the same.
+        (mux.home / "registry.json").unlink(missing_ok=True)
     reap(owners, mux)
     shutil.rmtree(mux.home, ignore_errors=True)
 
