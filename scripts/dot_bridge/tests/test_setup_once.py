@@ -480,3 +480,25 @@ def test_fleet_recovers_failure_before_permitting_a_fresh_attempt(
         out, code = cloud.up("--continue", out["id"])
         assert code and "exit 7" in out["machines"][0]["detail"]
         assert (machine.home / "count").read_text() == "run\n" * count
+
+
+@LINUX
+@pytest.mark.parametrize("arrival", ["before advice", "after advice"])
+def test_manual_recovery_shares_the_id_of_a_delayed_start(cloud, machine, setup_transport, cut_before_start, arrival):
+    handle, script = cloud.lease("box"), b"echo run >> count"
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "script", script)
+    setup_transport.mark.unlink()
+    answer = setup(cloud.manager, handle, "script", script)
+    assert answer["reason"] == "setup_request_missing"
+    [late] = cut_before_start
+    advice = lambda: follow_advice(cloud, answer)
+    first, second = (late, advice) if arrival == "before advice" else (advice, late)
+    first()
+    machine.ended("setup")
+    try:
+        second()
+    except BridgeError as exc:
+        assert exc.code == "request_used"
+    machine.ended("setup")
+    assert (machine.home / "count").read_text() == "run\n"

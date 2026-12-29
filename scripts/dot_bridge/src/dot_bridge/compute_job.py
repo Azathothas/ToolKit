@@ -559,7 +559,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
     saved = fleet.data["setup_requests"].get(lease, {}) if fleet else {}
     saved_id = saved.get("request_id") if saved.get("digest") == digest else None
 
-    def uncertain(reason, detail, *, still_runs=False, lost_disk=False):
+    def uncertain(reason, detail, *, still_runs=False, lost_disk=False, request_id=None):
         """What happened, and the one command that leads on. Only a person can decide to run the script again."""
         from .compute_admission import prefix
         from .owned_compute import _display_command
@@ -578,7 +578,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
                 command = [*base, "status", lease]
                 then = f"The script could not be sent again ({printable(sent['detail'])}). To look at the lease, run"
             else:
-                command = [*base, "job", "start", lease, "--name", "setup", "--", *sent]
+                options = ["--request-id", request_id] if request_id else []
+                command = [*base, "job", "start", lease, "--name", "setup", *options, "--", *sent]
                 then = "It can have run in part. To run it again on this lease, run"
         detail = f"{detail} {then} {_display_command(command)['action']}"
         return {"state": "unknown", "reason": reason, "detail": detail, "next_argv": command}
@@ -710,7 +711,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
             detail = "The machine has no record of this setup, and its disk is not the one that this lease began with."
             return uncertain(exc.code, detail, lost_disk=True)
         detail = "The machine has no record of this setup, and nothing proves that its disk is still the same one."
-        return uncertain(exc.code, detail)
+        return uncertain(exc.code, detail, request_id=request)
     update(remember)
     return result
 
