@@ -660,6 +660,7 @@ class DotPool:
         refusal_history=None,
         admit_member=None,
         leave: Callable[[Attempt, str], None] | None = None,
+        starts_anew: Callable[[Attempt], bool] | None = None,
         windows: Windows | None = None,
     ) -> Iterator[Turn]:
         self._validate(req, principal_id, pinned_profile, environment)
@@ -768,15 +769,24 @@ class DotPool:
             matched = bool(conv.prefix and conv.prefix in tips)
             if not previous and not matched and not whole and set(outputs).intersection(route.pending):
                 raise PoolError("pool_replay_required")
-            # The client shortened or edited its history. Its own account would start a new worker from this request too.
-            # But one that arrived before the latest request of the conversation is an old one that waited, and no rewrite.
-            rewritten = bool(
+            # The client shortened or edited its history. If its own account would start a new worker from exactly this
+            # request, another account can do the same. Else its worker goes on, and it can know more than the request
+            # says: a client may leave out the answers, and that history must not move.
+            # A request that arrived before the latest one of the conversation is an old one that waited, and no rewrite.
+            rewritten = False
+            if (
                 whole
                 and not previous
                 and conv.prefix
                 and not matched
+                and starts_anew
+                and route.account
+                and not route.intent
                 and (not req.received or req.received >= conv.newest)
-            )
+            ):
+                holder = next(m for m in self.config.members if m.account == route.account)
+                old = Intent(route.account, route.binding, "", "", False, False, False)
+                rewritten = starts_anew(_attempt(holder, req, seed, old))
             complete = (
                 full_history is True
                 and not previous

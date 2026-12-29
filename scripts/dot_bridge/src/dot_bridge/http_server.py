@@ -4560,6 +4560,12 @@ def create_http_server(
                     attempt.request.account_scope = _account_id(bundle, attempt.member)
                     return state.bridge.worker_window(ctx, bundle, attempt.request, attempt.principal_id)
 
+                def starts_anew(attempt):
+                    ctx = attempt.member.profile
+                    bundle = dispatcher._get_clients(ctx)
+                    attempt.request.account_scope = _account_id(bundle, attempt.member)
+                    return state.bridge.starts_anew(ctx, bundle, attempt.request, attempt.principal_id)
+
                 def largest_window(member, candidate):
                     key = member.account, candidate.model
                     if key not in largest:
@@ -4582,6 +4588,7 @@ def create_http_server(
                     admit_member=admit_member,
                     leave=leave,
                     windows=pool.Windows(first_window, largest_window, fits),
+                    starts_anew=starts_anew,
                     refusal_history=self._refusals,
                     principal_id=principal.principal_id,
                     submit=attempt_once,

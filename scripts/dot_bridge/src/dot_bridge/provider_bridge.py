@@ -3333,6 +3333,17 @@ class WorkerBridge:
         binding = st.store.get(key)
         return st.pool.requested_window(binding.worker_key or binding.key) if binding else None
 
+    def starts_anew(self, pctx, bundle, req, principal_id) -> bool:
+        """Would this account begin a new worker from exactly this request? `_admit` decides by the same comparison.
+
+        False: its worker goes on, and it can remember what the request does not repeat, such as its own answer."""
+        owner = _sha(compact([principal_id, getattr(pctx, "name", None), req.account_scope]))
+        key = binding_key(owner, req.conv_id, req.agent_name, req.lane)
+        binding = self.state(pctx, bundle).store.get(key)
+        if binding is None or not binding.prefix or binding.hash_version != 2:
+            return True
+        return [item_hash(item) for item in req.items[: len(binding.prefix)]] != binding.prefix
+
     def leave_paused(self, pctx, bundle, req, principal_id):
         """End the paused turn of a conversation that goes on at another account with its tool result.
 
