@@ -41,3 +41,26 @@ def test_contract_stdout_is_a_report(tmp_path, monkeypatch, capsys):
     out, err = capsys.readouterr()
     report = json.loads(out)
     assert report["next_command"] in err
+
+
+def test_copy_tries_each_configured_destination(tmp_path, monkeypatch, capsys):
+    from dot_bridge import compute_copy
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(compute_copy, "routes", lambda manager: nullcontext((lambda end: [], [])))
+
+    def transfer(ends, *args, **kwargs):
+        if ends[1].host == "bad.dbr":
+            raise OSError("route failed")
+        return {"bytes": 1}
+
+    monkeypatch.setattr(compute_copy, "transfer", transfer)
+    assert (
+        cli.main(
+            ["--codex-home", str(tmp_path), "compute", "copy", "file", "bad.dbr:/a", "--to", "other.dbr:/b", "--json"]
+        )
+        == 1
+    )
+    rows = json.loads(capsys.readouterr().out)["receivers"]
+    assert [r["exit_code"] for r in rows] == [1, 0]
+    assert "route failed" in rows[0]["reason"]

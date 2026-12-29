@@ -200,15 +200,34 @@ def test_no_selection_is_explicit_only_at_terminal(tmp_path, words, monkeypatch,
     [
         ["typo_1.dbr:/input", "file"],
         ["Mistake.dbr:/input", "file"],
-        ["none.dbr:/input", "file"],
-        ["file", "none.dbr:/out"],
-        ["file", "env-" + "a" * 32 + ".dbr:/out"],
     ],
 )
 def test_missing_copy_lease_never_starts_ssh(tmp_path, words, monkeypatch, capsys):
     from dot_bridge import cli, compute_copy
 
     monkeypatch.setattr(compute_copy, "routes", lambda *_: pytest.fail("started SSH setup"))
+    assert cli.main(["--codex-home", str(tmp_path), "compute", "copy", *words]) == 1
+    text = capsys.readouterr().err
+    assert "No lease" in text and "dot_bridge compute list" in text
+    assert len(text.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["none.dbr:/input", "file"],
+        ["file", "none.dbr:/out"],
+        ["file", "env-" + "a" * 32 + ".dbr:/out"],
+    ],
+)
+def test_missing_copy_lease_after_ssh_lookup(tmp_path, words, monkeypatch, capsys):
+    from dot_bridge import cli, compute_copy
+
+    def refused(ends, *args, **kwargs):
+        lease = next(e for e in ends if e.kind == "lease")
+        raise compute_copy.TransferError(compute_copy.no_start(lease), [255])
+
+    monkeypatch.setattr(compute_copy, "transfer", refused)
     assert cli.main(["--codex-home", str(tmp_path), "compute", "copy", *words]) == 1
     text = capsys.readouterr().err
     assert "No lease" in text and "dot_bridge compute list" in text
