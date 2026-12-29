@@ -8,6 +8,7 @@ import json
 from pathlib import Path, PurePosixPath
 
 from . import compute_fleet_look, replace_left
+from .compute_errors import printable
 from .errors import BridgeError
 
 CHUNK = 90_000  # Bytes of names in one command. Linux takes 128 KiB for one argument.
@@ -49,7 +50,9 @@ def look(manager, old, new=None):
         for part in chunks(files):
             other.update(ask(manager, new, "digests", json.dumps(part)))
     paths = [name for name, value in files.items() if value in ("unreadable", "special") or other.get(name) != value]
-    return dict(paths=paths, more=seen["more"], complete=seen["complete"], home=seen["home"])
+    return dict(
+        paths=paths, more=seen["more"], complete=seen["complete"], home=seen["home"], stopped=seen.get("stopped", [])
+    )
 
 
 def pack(manager, item, found):
@@ -69,7 +72,7 @@ def short(found):
         path = PurePosixPath(name)
         depth = len(PurePosixPath(home).parts) + 1 if path.is_relative_to(home) else 3
         groups.setdefault("/".join(path.parts[:depth]).replace("//", "/"), []).append(name)
-    lines = []
+    lines = [f"stopped container {printable(name)}, with what was written in it" for name in found.get("stopped", [])]
     for top, names in groups.items():
         lines += names if len(names) <= 3 else [f"{top}/ ({len(names)} files)"]
     lines = ["~" + line[len(home) :] if line.startswith(home + "/") else line for line in lines]

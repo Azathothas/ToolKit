@@ -440,6 +440,7 @@ def test_previous_machine_does_not_suggest_another_batch(previous, monkeypatch):
     "outside,said",
     [
         (dict(paths=["/home/agent/notes.txt", "/etc/app.conf"]), "~/notes.txt, /etc/app.conf"),
+        (dict(stopped=["box (alpine:3)"]), "stopped container box (alpine:3)"),
         (dict(complete=False), "incomplete inspection"),
         ({}, None),
     ],

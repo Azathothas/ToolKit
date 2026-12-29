@@ -386,3 +386,21 @@ def test_the_programs_of_the_group_do_not_stop_an_immediate_end(monkeypatch):
     )
     with pytest.raises(BridgeError):
         end.holdings(None, row, {"work": "a"})
+
+
+@pytest.mark.parametrize("end_old", [False, True])
+def test_a_stopped_container_is_named_before_and_after(monkeypatch, tmp_path, end_old):
+    """docker ps shows only what runs. The layer of a stopped container stays on the previous disk and ends with it."""
+    from dot_bridge import compute_replace as swap, compute_replace_left as left
+
+    rows, item = records(), receipt()
+    seen = dict(files={}, more=0, complete=True, home="/home/agent", stopped=["box (alpine:3)"])
+    monkeypatch.setattr(left, "ask", lambda *a: seen)
+    row = dict(state="running", compute=dict(alias="dev", grant=2_000_000_000))
+    manager = SimpleNamespace(home=tmp_path, record=lambda h: row, records=lambda: {"old": row})
+    text = swap.display(swap.preview(manager, [dict(handle="old", alias="dev", end_old=end_old)])[0])
+    assert "stopped container box (alpine:3)" in text and "docker commit" in text
+    item.update(files={}, end_old=end_old)
+    found = end.left_behind(SimpleNamespace(record=rows.get), rows["old"], item)
+    said = swap.left_text(dict(left_behind=found, source_name="dev-old", end_old=end_old))
+    assert any("stopped container box" in line for line in said) and ("ends now" in said[0]) == end_old

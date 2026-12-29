@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import time
@@ -100,6 +101,35 @@ def ranked(paths, home):
     return sorted(paths, key=lambda path: (sizes[tops[path]] > 3, sizes[tops[path]], str(path)))
 
 
+def stopped(home):
+    """(names, complete) of containers that do not run. What was written in them is on this disk only."""
+    found, complete = [], True
+    states = [word for state in ("exited", "created", "dead", "paused") for word in ("--filter", "status=" + state)]
+    for tool in ("docker", "podman"):
+        # A program that nobody used has nothing, and asking podman would make its folder.
+        if not shutil.which(tool) or tool == "podman" and not (home / ".local/share/containers/storage").is_dir():
+            continue
+        user = os.environ.get("SUDO_UID") if tool == "podman" else None
+        argv = ["sudo", "-n", "-H", "-u", "#" + user, "--", tool] if user else [tool]
+        try:
+            done = subprocess.run(
+                [*argv, "ps", "-a", *states, "--format", "{{.Names}} ({{.Image}})"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                cwd="/",
+            )
+            found += [line for line in done.stdout.splitlines() if line]
+            used = tool == "podman" or any(Path("/var/lib/docker/containers").glob("*"))
+            complete = complete and (done.returncode == 0 or not used)
+        except PermissionError:
+            pass  # Without sudo this user cannot look there, and so cannot have used it.
+        except (OSError, subprocess.SubprocessError):
+            complete = False
+    return found[:50], complete
+
+
 def main(verb, *args):
     import pwd  # The PC reads this file too, and Windows has no such module.
 
@@ -110,8 +140,13 @@ def main(verb, *args):
         roots.update({Path(name): ((), 0) for name in OTHERS})
         paths, complete = changed(roots, began(home, args[0]), time.monotonic() + 25)
         chosen = ranked(paths, home)[:MOST]
+        containers, asked = stopped(home)
         return dict(
-            files={str(p): digest(p) for p in chosen}, more=len(paths) - len(chosen), complete=complete, home=str(home)
+            files={str(p): digest(p) for p in chosen},
+            more=len(paths) - len(chosen),
+            complete=complete and asked,
+            home=str(home),
+            stopped=containers,
         )
     if verb == "digests":
         return {name: digest(Path(name)) for name in json.loads(args[0])}

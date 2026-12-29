@@ -436,7 +436,12 @@ def preview(manager, sources, *, confirmation=False):
 
             try:
                 seen = left.look(manager, worker)
-                found = dict(paths=left.short(seen), count=len(seen["paths"]) + seen["more"], complete=seen["complete"])
+                found = dict(
+                    paths=left.short(seen),
+                    count=len(seen["paths"]) + seen["more"],
+                    stopped=len(seen.get("stopped", [])),
+                    complete=seen["complete"],
+                )
             except Exception:  # noqa: BLE001 - a preview without an answer says so
                 if answers(manager, row):
                     lines.append("What exists only outside /workspace could not be read now.")
@@ -692,12 +697,16 @@ def left_text(m):
     if not found or m.get("reason") and m.get("stage") == "complete":
         return []
     old = m.get("previous_name") or m["source_name"]
-    if not found["count"] and found["complete"]:
+    if not found["count"] and not found.get("stopped") and found["complete"]:
         return ["Nothing outside /workspace exists only on the previous machine. Installed packages are not compared."]
     until = m.get("old_expires_at") or m.get("source_grant")
     when = "that ends now" if m.get("end_old") else f"that ends at {until}" if until else "that ends with its grant"
     lines = [f"Only on {old}, {when} ({found['count']} files outside /workspace; packages are not compared):"]
     lines += ["  " + text for text in found["paths"]]
+    if found.get("stopped"):
+        lines.append(
+            "  A container is in no archive. Keep it with docker commit and docker save, or docker cp its files."
+        )
     if not found["complete"]:
         lines.append("  and perhaps more, the look was not complete")
     if m.get("copy_left"):

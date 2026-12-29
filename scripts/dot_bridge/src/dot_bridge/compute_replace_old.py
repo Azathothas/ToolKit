@@ -112,7 +112,7 @@ def check(manager, worker, row, note):
 
             end.holdings(manager, row, note["files"], kept=True)
             outside = left.look(manager, worker, note.get("new"))
-            if outside["paths"] or outside["more"]:
+            if outside["paths"] or outside["more"] or outside.get("stopped"):
                 return "files that exist only there: " + left.named(outside)
             if not outside["complete"]:
                 return "incomplete inspection"
