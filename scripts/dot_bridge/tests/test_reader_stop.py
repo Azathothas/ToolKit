@@ -340,6 +340,9 @@ def test_crash_between_the_index_and_the_receipt(gateway, monkeypatch, then):
         return save(receipt, **data)
 
     monkeypatch.setattr(replay.Receipt, "save", crash)
+    if then == "new message":
+        # The regular pass completes the receipt too. The message must not depend on which of the two is first.
+        monkeypatch.setattr(replay, "expire_readers", lambda *_: None)
     thread, turn = cut(h)
     wait_until(lambda: crashed, 5)
     h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
@@ -349,7 +352,9 @@ def test_crash_between_the_index_and_the_receipt(gateway, monkeypatch, then):
     assert not h.asb.interrupts
     if then == "new message":
         h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
-        assert streamed_text(next_message(h), PATH) == "next"
+        reply = next_message(h)
+        assert reply.status_code == 200, reply.text
+        assert streamed_text(reply, PATH) == "next"
         assert h.asb.interrupts == [turn] and len(h.asb.added) == 2
     else:
         # The first pass completes the receipt and starts the clock. The next one after the deadline stops the turn.

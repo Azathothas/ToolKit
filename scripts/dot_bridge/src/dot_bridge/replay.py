@@ -847,6 +847,17 @@ class Receipt:
             and "abandoned" not in self.data
         )
 
+    def finish_leaving(self):
+        """Complete a receipt that was left halfway. The caller has its lock, so nobody serves it.
+
+        Its time without a reader starts now. Without an index entry it is a turn of an ordinary crash."""
+        if self.left_halfway():
+            with suppress(FileNotFoundError):
+                if _marker_key(self.path.parent / "detached" / _digest(self.data["key"])) == self.path.stem:
+                    self.leave_reader(None, 0)
+                    return True
+        return False
+
     def leave_reader(self, account, elapsed):
         """Index the admitted receipt by conversation while it has no reader.
 
@@ -1324,9 +1335,7 @@ def expire_readers(home, connect):
                 key = _recover_marker(home, marker)
             with owned(root, key):
                 receipt = Receipt(root / (key + ".json"))
-                if receipt.left_halfway() and marker.name == _digest(receipt.data["key"]):
-                    # Under its lock nobody serves it. Its time without a reader starts now.
-                    receipt.leave_reader(None, 0)
+                if receipt.finish_leaving():
                     continue
                 saved = receipt.data
                 # A turn that ended before its deadline has `abandoned` False. Only a repeat still needs its receipt.
@@ -1362,8 +1371,7 @@ def detached_reader(home, binding_key):
     if not key:
         key = _recover_marker(home, marker)
     with claim(home, key, expire=False) as prior:
-        if prior.left_halfway() and prior.data["key"] == binding_key:
-            prior.leave_reader(None, 0)
+        prior.finish_leaving()
         yield prior if prior.detached() and prior.data["key"] == binding_key else None
 
 
