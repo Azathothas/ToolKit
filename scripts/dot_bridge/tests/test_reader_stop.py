@@ -325,3 +325,50 @@ def test_new_turn_during_grace(gateway, monkeypatch, stream):
     assert time.monotonic() - started < 3
     assert (streamed_text(reply, PATH) if stream else reply.json()["output_text"]) == "next"
     assert h.asb.interrupts == [turn] and len(h.asb.added) == 2
+
+
+@pytest.mark.parametrize("then", ["new message", "nobody comes"])
+def test_crash_between_the_index_and_the_receipt(gateway, monkeypatch, then):
+    """The gateway wrote the receipt first. After a crash before the index, a second turn ran beside the old one."""
+    h = gateway
+    save, crashed = replay.Receipt.save, []
+
+    def crash(receipt, **data):
+        if "reader_since" in data and not crashed:
+            crashed.append(True)
+            raise ConnectionAbortedError("the process ends here")
+        return save(receipt, **data)
+
+    monkeypatch.setattr(replay.Receipt, "save", crash)
+    thread, turn = cut(h)
+    wait_until(lambda: crashed, 5)
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    h.restart()
+    folder = h.home / ".dot_bridge/replay/detached"
+    assert len(list(folder.iterdir())) == 1
+    assert not h.asb.interrupts
+    if then == "new message":
+        h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
+        assert streamed_text(next_message(h), PATH) == "next"
+        assert h.asb.interrupts == [turn] and len(h.asb.added) == 2
+    else:
+        # The first pass completes the receipt and starts the clock. The next one after the deadline stops the turn.
+        h.server.state.expire_readers()
+        assert not h.asb.interrupts
+        monkeypatch.setattr(replay, "READER_TIMEOUT_S", 0)
+        h.server.state.expire_readers()
+        assert h.asb.interrupts == [turn]
+        wait_until(lambda: not list(folder.iterdir()))
+
+
+def test_an_entry_without_a_reader_to_miss_goes_away(tmp_path):
+    """The turn ended before its deadline. Its receipt stays for a repeat, and its entry is not looked at for ever."""
+    root = tmp_path / ".dot_bridge/replay"
+    key = "a" * 64
+    with replay.claim(tmp_path, key) as receipt:
+        receipt.save(state="active", phase="admitted", turn_id="t", key="k", created_at=time.time(), abandoned=False)
+    marker = root / "detached" / replay._digest("k")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(key)
+    replay.expire_readers(tmp_path, lambda account: pytest.fail("nothing to stop"))
+    assert not marker.exists() and (root / (key + ".json")).exists()

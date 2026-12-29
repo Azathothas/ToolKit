@@ -831,24 +831,36 @@ class Receipt:
             return elapsed
         return time.time() - self.data["reader_since"]
 
+    def left_halfway(self):
+        """The index names this admitted turn, but its gateway ended before the receipt said that no reader is left."""
+        return (
+            self.data.get("state") == "active"
+            and self.data.get("phase") == "admitted"
+            and bool(self.data.get("turn_id"))
+            and "abandoned" not in self.data
+        )
+
     def leave_reader(self, account, elapsed):
-        """Index the admitted receipt by conversation while it has no reader."""
+        """Index the admitted receipt by conversation while it has no reader.
+
+        The index comes first. After a crash between the two, whoever finds the entry completes the receipt."""
+        saved = self.data
+        if saved.get("state") == "active" and saved.get("phase") == "admitted" and saved.get("turn_id"):
+            marker = self.path.parent / "detached" / _digest(self.data["key"])
+            with _marker_guard(marker):
+                atomic_write_text(marker, self.path.stem, private=True)
         self.save(
             **(
                 self.data
                 | dict(
                     abandoned=bool(self.data.get("turn_id")),
                     safe=False,
-                    reader_account=_digest(account),
+                    reader_account=account and _digest(account),
                     reader_since=time.time() - elapsed,
                     reader_monotonic=time.monotonic() - elapsed,
                 )
             )
         )
-        if self.detached():
-            marker = self.path.parent / "detached" / _digest(self.data["key"])
-            with _marker_guard(marker):
-                atomic_write_text(marker, self.path.stem, private=True)
 
     def stop_detached(self, home, asb, *, expired=False):
         """Under the receipt lock, stop exactly this turn before another can start."""
@@ -1292,8 +1304,14 @@ def expire_readers(home, connect):
                 key = _recover_marker(home, marker)
             with owned(root, key):
                 receipt = Receipt(root / (key + ".json"))
+                if receipt.left_halfway() and marker.name == _digest(receipt.data["key"]):
+                    # Under its lock nobody serves it. Its time without a reader starts now.
+                    receipt.leave_reader(None, 0)
+                    continue
                 saved = receipt.data
-                if not saved or saved["state"] in ("complete", "retired", "refused"):
+                # A turn that ended before its deadline has `abandoned` False. Only a repeat still needs its receipt.
+                over = saved.get("state") == "active" and saved.get("abandoned") is False
+                if not saved or over or saved["state"] in ("complete", "retired", "refused"):
                     # A crash can separate publication from index removal.
                     with _marker_guard(marker):
                         if _marker_key(marker) == key:
@@ -1324,6 +1342,8 @@ def detached_reader(home, binding_key):
     if not key:
         key = _recover_marker(home, marker)
     with claim(home, key, expire=False) as prior:
+        if prior.left_halfway() and prior.data["key"] == binding_key:
+            prior.leave_reader(None, 0)
         yield prior if prior.detached() and prior.data["key"] == binding_key else None
 
 
