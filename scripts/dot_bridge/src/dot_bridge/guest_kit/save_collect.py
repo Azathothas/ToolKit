@@ -25,6 +25,7 @@ from .save_rules import (
     BROUGHT_BY,
     extra_root,
     CHANGED,
+    dependency_children,
     GIT_MOVES,
     IGNORE,
     inside,
@@ -86,6 +87,7 @@ def survey(scan, until):
     scan["closed"] = []
     scan["temporary"] = temporary
     counts, loose, empty, left = {}, [], [], set()
+    tallies = []
 
     def note(path, reason, partial, info=None):
         row = counts.setdefault((path, reason), [False, 0, 0])
@@ -148,14 +150,21 @@ def survey(scan, until):
                 note(top, reason, action == NAME, info)
 
     stack = [(root, root.stat().st_dev, "save") for root in [*scan["roots"], *temporary] if root.is_dir()][::-1]
+    root_names = {str(root) for root in (*scan["roots"], *temporary)}
     limit = min(until, scan["until"])
     while stack:
         folder, device, mode = stack.pop()
-        temp = inside(folder, temporary)
         if time.monotonic() > limit:
             for rest, _, _ in [(folder, 0, 0), *stack]:
                 skip(rest, "not looked at, because the time for the look was over", True)
             break
+        if mode == "search" and not bares:
+            children = dependency_children(folder, device, root_names)
+            if children is not None:
+                stack.extend((child, device, mode) for child in children)
+                continue
+        folder = Path(folder)
+        temp = inside(folder, temporary)
         home_of = next((top for top in (folder, *folder.parents) if top in bares), None) if bares else None
         inner = folder.relative_to(home_of).parts if home_of else ()
         fanout = len(inner) == 2 and inner[0] == "objects" and re.fullmatch("[0-9a-f]{2}", inner[1])
@@ -262,7 +271,7 @@ def survey(scan, until):
                     below_it = "search"
                     left.add(path)
                     row = counts.setdefault((top, reason), [False, 0, 0])
-                    row[1:] = map(sum, zip(row[1:], total(path) or (0, 0)))
+                    tallies.append((path, row))
                     if reason in (LEFT, "declared output"):
                         continue
             stack.append((path, device, below_it))
@@ -311,17 +320,26 @@ def survey(scan, until):
             try:
                 if not own(found, path):
                     if temp and not inside(path, left):
-                        counts[path, AGAIN] = [False, *(total(path) or (0, 0))]
+                        counts[path, AGAIN] = [False, 0, 0]
+                        tallies.append((path, counts[path, AGAIN]))
                     watch(path)
                     continue
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 pass  # Nobody knows, so it is collected.
         kept.append(found)
+    other = outside(scan, places, start, until) + stopped(home)
+    # Discovery has a short wall-clock deadline. Yield to other work for the tally and archive afterwards.
+    os.nice(15)
+    if shutil.which("ionice"):
+        subprocess.run(["ionice", "-c3", "-p", str(os.getpid())], capture_output=True)
+    # The size of an excluded tree is for the receipt. Search every root for work before spending time on it.
+    for folder, row in tallies:
+        row[1:] = map(sum, zip(row[1:], total(folder) or (0, 0)))
     rows = [
         dict(path=str(path), reason=reason, partial=partial, **({"files": files, "bytes": size} if files else {}))
         for (path, reason), (partial, files, size) in counts.items()
     ]
-    scan["skipped"] += rows + outside(scan, places, start, until) + stopped(home)
+    scan["skipped"] += rows + other
     scan["loose"], scan["lost"], scan["empty_dirs"] = loose, kept, empty
     # What the last look finds in places that nobody watches file by file.
     since = scan["began"]
@@ -1256,9 +1274,6 @@ def prepare(directory, scanner, credentials):
 
     os.umask(0o077)
     directory.mkdir(mode=0o700)
-    os.nice(15)
-    if shutil.which("ionice"):
-        subprocess.run(["ionice", "-c3", "-p", str(os.getpid())], capture_output=True)
     resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_LIMIT, FILE_LIMIT))
     os.environ.update(
         GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1"

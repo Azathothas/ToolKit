@@ -274,11 +274,14 @@ def test_stays_a_large_node_modules(machine, project, end, count):
 def test_searching_a_dependency_tree_does_not_stat_counted_files_again(machine, project, end, tmp_path):
     leaf = project() / "node_modules/x/index.js"
     reads = tmp_path / "metadata-reads"
+    directory_reads = tmp_path / "directory-metadata-reads"
     machine.instrument.program = f"""
 def count_stat(original):
     def counted(path, *args, **kwargs):
         if str(path) == {str(leaf)!r}:
             with open({str(reads)!r}, "a") as log: log.write("x")
+        if str(path) == {str(leaf.parent)!r}:
+            with open({str(directory_reads)!r}, "a") as log: log.write("x")
         return original(path, *args, **kwargs)
     return counted
 os.stat = count_stat(os.stat)
@@ -286,3 +289,44 @@ os.lstat = count_stat(os.lstat)
 """
     assert end()[0]
     assert reads.read_text() == "x"
+    assert len(directory_reads.read_text()) <= 2
+
+
+def test_counting_rebuildable_files_does_not_consume_the_discovery_budget(machine, project, end):
+    leaf = project() / "node_modules/x/index.js"
+    # Spending the whole look budget on the optional size tally must not hide work in another root.
+    (machine.home / "notes").write_text("keep")
+    machine.instrument.program = f"""
+original_time, original_stat = time.monotonic, os.lstat
+offset = 0
+def counted(path, *args, **kwargs):
+    global offset
+    if str(path) == {str(leaf)!r}: offset = 31
+    return original_stat(path, *args, **kwargs)
+time.monotonic = lambda: original_time() + offset
+os.lstat = counted
+"""
+    ended, saved, rows = end()
+    assert ended and "home/notes" in [row["path"] for row in saved["files"]], rows
+
+
+def test_save_keeps_the_callers_priority_for_discovery_and_yields_for_collection(machine, tmp_path):
+    readings = tmp_path / "priorities"
+    machine.instrument.program = f"""
+def record():
+    with open({str(readings)!r}, "a") as log: print(os.getpriority(os.PRIO_PROCESS, 0), file=log)
+record()
+start, collect = machine_start, Collection.collect
+def starting(scan):
+    record()
+    return start(scan)
+def collecting(self):
+    record()
+    return collect(self)
+machine_start, Collection.collect = starting, collecting
+"""
+    (machine.work / "notes").write_text("work")
+    code, report = machine.save()
+    assert code == 0, report
+    caller, discovery, collection = map(int, readings.read_text().split())
+    assert (discovery, collection) == (caller, min(caller + 15, 19))

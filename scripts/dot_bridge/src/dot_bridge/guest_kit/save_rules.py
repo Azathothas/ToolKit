@@ -599,6 +599,23 @@ def inside(path, places):
     return next((place for place in places if path == place or place in path.parents), None)
 
 
+def dependency_children(folder, device, root_names):
+    """Return ordinary subdirectories. A link, repository marker, mount or read error needs the full survey."""
+    children = []
+    try:
+        with os.scandir(folder) as contents:
+            for item in contents:
+                if item.name in (".git", "HEAD") or item.is_symlink():
+                    return None
+                if item.is_dir(follow_symlinks=False) and item.path not in root_names:
+                    if item.stat(follow_symlinks=False).st_dev != device:
+                        return None
+                    children.append(item.path)
+    except OSError:
+        return None
+    return sorted(children)
+
+
 def extra_root(scan, path):
     """The closest previously followed link target containing this path."""
     extra = scan["extra"]
