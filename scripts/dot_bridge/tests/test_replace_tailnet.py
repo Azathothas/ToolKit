@@ -20,11 +20,14 @@ def test_preflight_requires_enrollment_authority(monkeypatch):
     member = enrolled("work", "n-source")
     service = SimpleNamespace(
         config=SimpleNamespace(tag=TAG),
-        require_api=lambda: (_ for _ in ()).throw(BridgeError("unavailable", code="upstream_unavailable")),
+        require_api=lambda: (_ for _ in ()).throw(
+            BridgeError("sensitive transport detail", code="upstream_unavailable")
+        ),
     )
     monkeypatch.setattr(cut.guest, "workers", lambda *a: service)
-    with pytest.raises(BridgeError, match="credential"):
+    with pytest.raises(BridgeError, match="credential") as failure:
         cut.preflight(None, member, "a" * 24)
+    assert "sensitive transport detail" not in str(failure.value)
     assert cut.preflight(None, {}, "a" * 24) is None
 
 

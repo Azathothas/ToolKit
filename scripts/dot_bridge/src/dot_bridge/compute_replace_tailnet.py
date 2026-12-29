@@ -10,8 +10,14 @@ from .compute_replace_work import candidate
 from .errors import BridgeError
 
 
+class AccessPending(BridgeError):
+    """Only locally authored diagnostics can be saved to the preflight receipt."""
+
+    code = "replacement_unverified"
+
+
 def pending(detail):
-    raise BridgeError(detail + " Resume the replacement.", code="replacement_unverified")
+    raise AccessPending(detail + " Resume the replacement.")
 
 
 def binding(member):
@@ -104,10 +110,12 @@ def preflight(manager, member, ident):
     if "guest_node" not in member:
         return None
     try:
+        step = "read the source device with its enrollment credential"
         service = guest.workers(manager, member)
         node = describe(service, member)
         api = service.require_api()
         # A read-only inventory token can list devices but cannot enroll the batch.
+        step = "mint a one-use key with the source access tag"
         kid, secret = api.mint_key(
             node["tag"],
             expiry_s=60,
@@ -115,13 +123,16 @@ def preflight(manager, member, ident):
             persistent=bool(member["guest_node"].get("persistent")),
         )
         del secret
+        step = "confirm revocation of the preflight enrollment key"
         if not kid or api.revoke_key(kid) not in (200, 204, 404):
             pending("The tailnet could not confirm revocation of the preflight key.")
     except (BridgeError, OSError, ValueError) as exc:
-        raise BridgeError(
-            "Guest enrollment preflight failed. Check the enrollment credential and source device. " + str(exc),
-            code="replacement_access_in_use",
-        ) from exc
+        detail = (
+            str(exc)
+            if isinstance(exc, AccessPending)
+            else f"The tailnet could not {step}. Check the enrollment credential and source device."
+        )
+        raise BridgeError(detail, code="replacement_access_in_use") from exc
     return dict(node, parked="swap-old-" + ident)
 
 
