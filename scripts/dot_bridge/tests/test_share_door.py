@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,10 +47,23 @@ signal.pidfd_send_signal = refusing(signal.pidfd_send_signal, lambda handle: nex
 
 
 @pytest.fixture
-def machine(tmp_path):
+def home(tmp_path):
+    """sshd takes no keys from below a folder that others can write to, as /tmp. It looks no higher than the home folder
+    of the login, where the keys of a share lie on a machine. So the test's home lies there if its own place is no good."""
+    if not any(folder.stat().st_mode & 0o022 for folder in tmp_path.parents):
+        (tmp_path / "home").mkdir(mode=0o700)
+        yield tmp_path / "home"
+        return
+    import pwd  # Windows has none, and skips this file only below the imports.
+
+    real = pwd.getpwuid(os.getuid()).pw_dir
+    with tempfile.TemporaryDirectory(prefix=".dbt-", dir=real, ignore_cleanup_errors=True) as folder:
+        yield Path(folder)
+
+
+@pytest.fixture
+def machine(tmp_path, home):
     """A home folder with the program, and the keys of two receivers."""
-    home = tmp_path / "home"
-    home.mkdir(mode=0o700)
     env = {k: v for k, v in os.environ.items() if k != share_door.MARK}
     env.update(HOME=str(home), HTTPS_PROXY="http://proxy.test:3128", HTTP_PROXY="http://name:word@proxy.test:3128")
     keys = {}
