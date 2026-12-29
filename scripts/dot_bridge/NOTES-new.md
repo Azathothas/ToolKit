@@ -14,6 +14,7 @@
 - Group peers learn the new door through their profile timers, and the old door stays until confirmation or relay pair expiry.
 - Close an open share, replace the lease and share again.
 - A direct service tailnet binding keeps its original lease.
+- `compute up --count` now measures the network of each machine for about 80 seconds before it chooses, so a start takes that much longer.
 - `dot_bridge compute measure work-1 work-2` now also tests HTTPS answers for about 80 seconds and the download speed, and `--probe-url` and `--download-url` choose the addresses.
 - `dot_bridge compute ssh LEASE --ssh-backend podssh -- id` requests a shared login for one command.
 - Under `[dot_bridge.compute]`, `ssh_backend = "podssh"` selects it for CLI and MCP commands and `podssh_reuse = false` requests fresh logins.
@@ -67,7 +68,7 @@
 - A pooled conversation can continue when its client disconnects and the gateway encounters a local error before delivering the answer.
 - If 0.2.1 keeps saying the prior request owns the conversation, restart the gateway and repeat the original request with the same turn ID.
 - A conversation still waiting for its owner after 15 minutes returns a final refusal with the replay command to check the turn.
-- A repeated request whose turn still runs is told since when, and when to ask again. The original answer stays retrievable.
+- A repeated request whose turn still runs is told since when it runs and when to ask again.
 - Messages requests accept family names such as `claude-sonnet` or `claude-haiku` without setup, and the answer names the model that worked.
 - Set `{"builtin": false}` in `model-aliases.json` to turn these family names off.
 - When the gateway profile has no model list, Messages resolves built-in family names from the pool members' live offers.

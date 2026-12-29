@@ -7905,7 +7905,7 @@ A damaged neighbouring record no longer blocks a valid lease addressed by name o
 When no fresh service time is available, `compute quiet` reports that its deadline uses the PC clock.
 A gateway identity check waits briefly for a concurrent check to finish and retries one busy reply.
 
-`compute measure` and `compute up --count` sample up to 216 HTTPS HEAD requests per machine over roughly 80 seconds.
+`compute measure` and `compute up --count` sample up to 216 HTTPS HEAD requests per machine over roughly 80 seconds. A start with `--count` takes that much longer.
 They compare fast proxy refusals with probes on the same endpoint from peers on the same account.
 A shared account failure leaves those candidates eligible.
 
