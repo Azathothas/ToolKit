@@ -1699,7 +1699,9 @@ class BindingStore:
     def renewed(self, binding: Binding) -> bool:
         """Another gateway saved this conversation after the copy here was read."""
         try:
-            return float(json.loads(read_shared(self._path(binding.key)))["updated_at"]) > binding.updated_at
+            record = json.loads(read_shared(self._path(binding.key)))
+            # A later writer can have the same or an earlier wall time. Compare the persisted conversation.
+            return Binding.from_record(binding.key, record).to_record() != binding.to_record()
         except (FileNotFoundError, ValueError, KeyError, TypeError):
             return False
 

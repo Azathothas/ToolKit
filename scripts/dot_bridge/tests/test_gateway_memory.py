@@ -189,3 +189,25 @@ def test_a_sweep_leaves_a_record_that_another_gateway_writes_now(tmp_path):
     assert not pool.release.called and store.known()
     bridge.sweep_all()
     assert pool.release.called and not store.known() and not list(store.root.glob("*.json"))
+
+
+@pytest.mark.parametrize("clock_change", [0, -3600])
+def test_sweep_preserves_replacement_after_clock_adjustment(tmp_path, clock_change):
+    from unittest.mock import Mock
+    from dot_bridge import provider_bridge as pb
+
+    now = [90000]
+    pool = Mock(tool_deadline_s=0)
+    bridge = pb.WorkerBridge(lambda *_: pool, clock=lambda: now[0], janitor=False)
+    store = bridge.state(SimpleNamespace(codex_home=tmp_path), None).store
+    store.save(store.create("conversation", "header", "scope"), required=True)
+    writer = pb.BindingStore(store.root, clock=lambda: now[0])
+    resumed = writer.get("conversation")
+    resumed.last_response_id = "next"
+    now[0] += clock_change
+    writer.save(resumed, required=True)
+    now[0] = 90000 + 86401
+    bridge.sweep_all()
+    assert store._path("conversation").exists()
+    pool.release.assert_not_called()
+    assert pb.BindingStore(store.root).get("conversation").last_response_id == "next"
