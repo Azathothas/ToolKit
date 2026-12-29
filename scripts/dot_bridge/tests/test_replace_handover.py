@@ -227,3 +227,31 @@ def test_publish_checks_the_ack_returned_by_this_sync(monkeypatch):
     monkeypatch.setattr(end.compute_group, "leases", lambda *a: ([("profile", "new", rows["new"])], True))
     monkeypatch.setattr(end.compute_group, "digest", lambda *_: "new")
     end.confirm_group(svc, item, publish=True)
+
+
+def test_generated_guest_ssh_name_follows_handover_and_keeps_disk_identity():
+    from dot_bridge import compute_session as session, compute_replace_end as end
+
+    old, new = ("env-" + c * 32 for c in "ab")
+    rows, item = records(), receipt()
+    rows = {old: rows["old"], new: rows["new"]}
+    original, fresh = ["2v4g8d-draft-" + n * 17 for n in "12"]
+    for h, name in ((old, original), (new, fresh)):
+        m = rows[h]["compute"]
+        m.update(
+            generation=h,
+            guest_options={},
+            guest_allocation=dict(cpus=1, mem_mib=1, disk_bytes=1),
+            uml_identity=dict(name=name, machine_id=m["workspace_id"]),
+        )
+    rows[old]["compute"].pop("alias")
+    rows[old]["compute"]["group"] = item["group"] = {"name": "team"}
+    item.update(alias=None, handle=old)
+    item["candidates"]["spare"]["handle"] = new
+    end.transfer(rows, item)
+    from dot_bridge import compute_group
+
+    assert compute_group.label_of(new, rows[new]) == old
+    assert session.guest_aliases(rows)[original] == new
+    assert session.guest_aliases(rows)[fresh] == old
+    assert rows[new]["compute"]["uml_identity"]["name"] == fresh

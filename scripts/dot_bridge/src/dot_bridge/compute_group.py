@@ -79,7 +79,13 @@ def asked(home, option):
 def label_of(worker, row):
     from .compute_session import alias_of
 
-    return alias_of(row["compute"]) or worker
+    member = row["compute"]
+    if original := (member.get("group") or {}).get("replacement_label"):
+        require(
+            isinstance(original, str) and re.fullmatch(r"env-[0-9a-f]{32}", original), "Invalid original group handle."
+        )
+        return original
+    return alias_of(member) or worker
 
 
 # --- the list ------------------------------------------------------------------------------------------------

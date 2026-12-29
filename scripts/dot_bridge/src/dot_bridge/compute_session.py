@@ -838,6 +838,11 @@ def lease_name(*given):
     return names.pop()
 
 
+def guest_ssh_name(member):
+    name = member.get("replacement_ssh_name") or (member.get("uml_identity") or {}).get("name")
+    return name if isinstance(name, str) and len(name) <= 63 and GUEST_NAME.fullmatch(name) else None
+
+
 def guest_aliases(rows):
     result = {}
     for handle, row in rows.items():
@@ -846,8 +851,7 @@ def guest_aliases(rows):
         if alias is not None:
             require(valid_alias(alias) and alias not in result, "Invalid or ambiguous compute alias.")
             result[alias] = handle_of(handle)
-        name = (member.get("uml_identity") or {}).get("name")
-        if isinstance(name, str) and len(name) <= 63 and GUEST_NAME.fullmatch(name):
+        if name := guest_ssh_name(member):
             require(name not in result, "Ambiguous guest name.")
             result[name] = handle_of(handle)
     return result

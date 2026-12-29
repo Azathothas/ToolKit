@@ -198,8 +198,13 @@ def preview(manager, target, visible):
         name = item["alias"] or worker
         row = manager.record(worker) or {}
         member = row.get("compute", {})
+        ssh_name = item["alias"] or compute_session.guest_ssh_name(member)
         moves = [
-            f"{name}.dbr and its SSH identity (0 seconds of planned downtime)",
+            (
+                f"{ssh_name}.dbr and its SSH identity (0 seconds of planned downtime)"
+                if ssh_name
+                else "a new SSH alias for the replacement (the original handle identifies its original lease)"
+            ),
             "verified setup and workspace files",
             "assignment, keep, quiet time and renewal deadline",
         ]

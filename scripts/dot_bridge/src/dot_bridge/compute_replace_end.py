@@ -39,7 +39,7 @@ def eligible(member):
 
 
 def group_intent(note):
-    return {k: note[k] for k in ("name", "since", "by", "leaving") if k in note} if note else None
+    return {k: note[k] for k in ("name", "since", "by", "leaving", "replacement_label") if k in note} if note else None
 
 
 def setup_digest(member):
@@ -115,6 +115,8 @@ def transfer(rows, item):
     # Every write until this point was only to the journal. These two rows enter one atomic registry replacement.
     if note := source.pop("group", None):
         dest["group"] = group_intent(note)
+        if not item["alias"]:
+            dest["group"].setdefault("replacement_label", old)
         if note.get("revision") or note.get("client"):
             source["replacement_door"] = {
                 k: note[k] for k in ("expires", "others", "host", "client", "pair") if k in note
@@ -124,6 +126,9 @@ def transfer(rows, item):
             dest[key] = source[key]
             if key in ("assigned_to", "group"):
                 source.pop(key)
+    old_name, new_name = (compute_session.guest_ssh_name(m) for m in (source, dest))
+    if old_name and new_name:
+        source["replacement_ssh_name"], dest["replacement_ssh_name"] = new_name, old_name
     if item.get("tailnet") or source.get("replacement_door"):
         source.update(
             schema=compute_draft.REPLACEMENT_SOURCE, replacement_access=item.get("target") or item["alias"] or old
@@ -250,7 +255,7 @@ def confirm_group(manager, item, *, publish=False):
     crew, whole = compute_group.members(manager.home, name)
     rows, read = compute_group.leases(manager.home)
     notes = {(place, h): r.get("compute", {}).get("group") or {} for place, h, r in rows}
-    own = crew.get(item.get("alias") or item["winner"]) or {}
+    own = crew.get(note.get("replacement_label") or item.get("alias") or item["winner"]) or {}
     wanted = compute_group.digest(crew)
     door = ((manager.record(item["handle"]) or {}).get("compute") or {}).get("replacement_door", {})
     if any(door.get(k) and door[k] == note.get(k) for k in ("client", "host", "pair")):
