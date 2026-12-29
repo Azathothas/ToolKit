@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=26587a25921300c52fbaf8074c0d490539c1cbf308d057e8c659ec19f9bd75ed -->
+<!-- bridge-sha256: PinnedSha256=fa129c4613024e1f490f7d32944d34add001c95de2b367430393d9561e2cd119 -->
 
 # dot-bridge-compute
 
@@ -1896,7 +1896,7 @@ Check availability for `compute_configuration, group, keep, name, net, outputs, 
 
 ### env_exec
 
-`Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's workspace.`
+`Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped).`
 
 `env_exec({"argv": ["hostname"], "worker": "review"})`
 

@@ -176,7 +176,7 @@ class ProfileRouter:
                 if name.startswith("env_") and "target" in properties:
                     properties["target"] = {
                         **properties["target"],
-                        "description": "Opt in to the Dot workspace. PC status only, to preserve the desktop guard and recorder.",
+                        "description": "Opt in to the Dot workspace. pc: status only.",
                     }
                 if name in ("compute_up", "env_start"):
                     properties["request_key"] = {

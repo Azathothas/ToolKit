@@ -4101,12 +4101,12 @@
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
-    "http/compute": 16640,
+    "http/compute": 15840,
     "http/workers": 8040,
-    "stdio/compute": 16640,
+    "stdio/compute": 15840,
     "stdio/workers": 8022,
     "stdio-profiles/workers": 8385,
     "stdio-profiles/full": 57296,
-    "stdio-profiles/compute": 16640
+    "stdio-profiles/compute": 15840
   }
 }

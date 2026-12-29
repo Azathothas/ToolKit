@@ -2578,13 +2578,12 @@ class McpDispatcher:
 ENV_TARGET_PROPS: dict[str, Any] = {
     "worker": {
         "type": "string",
-        "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.",
+        "description": "Lease handle, or a container Dot worker's name, key or key-hash prefix.",
     },
     "target": {
         "type": "string",
         "enum": ["dot-workspace", "pc"],
-        "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, "
-        "read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder.",
+        "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only.",
     },
 }
 ENV_CAP_PROP = {
@@ -2869,8 +2868,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
         ToolSpec(
             "env_exec",
             "Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout "
-            "and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's "
-            "workspace.",
+            "and stderr (capped).",
             {
                 **ENV_TARGET_PROPS,
                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
