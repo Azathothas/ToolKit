@@ -398,7 +398,11 @@ def test_machines_find_the_gateway_after_a_graceful_restart(tmp_path):
 
     try:
         first = found()
-        assert (root / f"restart-{port}.json").exists()
+        # The supervisor writes its file a moment after the gateway answers.
+        end = time.monotonic() + 15
+        while not (root / f"restart-{port}.json").exists():
+            assert time.monotonic() < end
+            time.sleep(0.05)
         # A worker in the middle of a request keeps the first process, which opened the socket, for hours if necessary.
         slow = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         slow.putrequest("POST", "/mcp")

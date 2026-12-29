@@ -212,6 +212,7 @@ def test_adversarial_input_is_linear(text):
     for _ in range(3):
         small, big = cost(text), cost(large)
         samples.append((small, big))
-        if big < 10 * small:
+        # Windows counts CPU time in ticks of 1/64 s. Quadratic work on these texts takes seconds.
+        if big < 10 * max(small, 1 / 64):
             return
     pytest.fail(f"Four times the input repeatedly cost at least ten times the CPU: {samples}")
