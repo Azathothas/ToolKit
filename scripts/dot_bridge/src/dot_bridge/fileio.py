@@ -70,7 +70,7 @@ def open_shared(path: Path) -> int:
     open() on Windows does not share deletion. Several programs that read one file again and again then keep its
     writer out until that gives up."""
     if sys.platform != "win32":
-        return os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        return os.open(path, os.O_RDONLY)
     import ctypes
     import msvcrt
     from ctypes import wintypes
