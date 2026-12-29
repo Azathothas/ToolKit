@@ -24,6 +24,43 @@ LOOK_S = 30  # The program stops looking after this time and says what it did no
 ANSWER_S = LOOK_S + 15
 RETRY_S = 3
 UNSAVED, UNKNOWN = "unsaved_work", "unsaved_unknown"
+# Part of the two programs that look at a machine. The keeper of a job reserves end.json before the job starts, so only a
+# readable receipt in it says that the job ended. Without one the job runs as long as its keeper or its first process
+# does (job_remote.state). A job that a restart of the machine ended has nothing left to wait for. A record that nobody
+# can read counts as a job that runs.
+JOB_INVENTORY = r"""
+def job_inventory(home,until):
+    import stat
+    root=os.path.join(home,".local/state/dot-bridge/jobs")
+    jobs,misses=[],[]
+    def load(folder,name):
+        fd=os.open(os.path.join(folder,name),os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+        try: return json.loads(os.read(fd,1<<22)) if stat.S_ISREG(os.fstat(fd).st_mode) else None
+        finally: os.close(fd)
+    def lives(job):
+        with open("/proc/sys/kernel/random/boot_id") as stream: boot=stream.read().strip()
+        if job["boot"]!=boot: return False
+        for pid,born in ((job["keeper"],job["keeper_birth"]),(job["pid"],job["pid_birth"])):
+            try:
+                with open("/proc/%d/stat"%pid) as stream: fields=stream.read().rpartition(")")[2].split()
+            except (FileNotFoundError,ProcessLookupError): continue
+            if fields[0]!="Z" and fields[19]==born: return True
+        return False
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if time.monotonic()>until: misses.append("job inventory timed out"); break
+                if not entry.is_dir(follow_symlinks=False) or not os.path.lexists(os.path.join(entry.path,"job.json")): continue
+                try: runs=type(load(entry.path,"end.json")["exit_code"]) is not int
+                except (OSError,ValueError,KeyError,TypeError,RecursionError): runs=True
+                if runs:
+                    try: runs=lives(load(entry.path,"job.json"))
+                    except (OSError,ValueError,KeyError,IndexError,TypeError,RecursionError): pass
+                jobs.append([entry.name[:64],runs])
+    except FileNotFoundError: pass
+    except OSError: misses.append("job directory")
+    return jobs,misses
+"""
 # Arguments: the declared outputs, the seconds to look, the handle. What came with the machine is older than the host
 # key that its first start made, by the machine's own clock. Without that key every file counts.
 LOOK = r"""

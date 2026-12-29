@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
@@ -102,11 +103,25 @@ def test_the_look_before_the_end_names_containers_volumes_and_large_new_files(tm
         f"*) printf 'pgdata\\t{volume}\\n';; esac\n"
     )
     docker.chmod(0o755)
-    for name, end in (("train", ""), ("setup", '{"exit_code": 0}')):
+    for name, end in (("train", ""), ("active", " " * 512), ("setup", '{"exit_code": 0}')):
         job = home / ".local/state/dot-bridge/jobs" / name
         job.mkdir(parents=True)
         (job / "job.json").write_text("{}")
         (job / "end.json").write_text(end)
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    born = Path(f"/proc/{os.getpid()}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    lives, over = dict(keeper=os.getpid(), keeper_birth=born), dict(keeper=2**22 + 1, keeper_birth="1")
+    runs = {
+        "keeper": {"boot": boot, **lives, "pid": 2**22 + 1, "pid_birth": "1"},
+        "orphan": {"boot": boot, **over, "pid": os.getpid(), "pid_birth": born},
+        "restarted": {"boot": "another", **lives, "pid": os.getpid(), "pid_birth": born},
+        "killed": {"boot": boot, **over, "pid": os.getpid(), "pid_birth": "1"},
+    }
+    for name, meta in runs.items():  # None of them has an exit code.
+        job = home / ".local/state/dot-bridge/jobs" / name
+        job.mkdir()
+        (job / "job.json").write_text(json.dumps(meta))
+        (job / "end.json").write_text(" " * 512)
     path = f"{bin_}:{os.environ['PATH']}"
     # Walk only the fixture. Charge scan time at known roots so a scheduler pause cannot consume the budget.
     fixture = """
@@ -136,7 +151,9 @@ os.walk = local_walk
         door.bind(str(tmp_path / "d"))
         door.listen()
         found = ask(tmp_path / "d")
-    assert found["jobs"] == [["setup", False], ["train", True]] and found["missed"] == []
+    ended = {"killed", "restarted", "setup"}
+    names = sorted({"active", "keeper", "orphan", "train"} | ended)
+    assert found["missed"] == [] and found["jobs"] == [[name, name not in ended] for name in names]
     assert "web (nginx)" in found["containers"] and ["pgdata"] == [name for name, _ in found["volumes"]][:1]
     assert found["volumes"][0][1] >= 300_000
     names = [name for name, _ in found["files"]]
