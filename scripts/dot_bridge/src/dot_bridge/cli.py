@@ -2679,7 +2679,10 @@ def _doctor_report(args, pctx, cli_info, binary):
         checks["auth"] = shown(creds.to_safe_dict())
         advisories.append(creds.last_refresh_advisory)
         if creds.claims.is_expired():
-            issues.append("access_token is expired (run `codex login` or let refresh run)")
+            from .post_install import sign_in_step
+
+            step = sign_in_step(pctx.codex_home, binary)
+            issues.append(f"access_token is expired. Run `{step.command}` or let refresh run.")
         days_left = creds.claims.plan_days_remaining()
         if days_left is not None and days_left <= 7.0:
             if days_left < 0:
@@ -3908,7 +3911,7 @@ def main(argv: list[str] | None = None) -> int:
                 from .post_install import sign_in_step
 
                 step = sign_in_step(pctx.codex_home, report.get("codex_binary")).command
-                print(f"No usable sign-in found for this profile. Run `{step}`.")
+                print(f"No usable sign-in found for this profile. Run `{step}`.", file=sys.stderr)
             _emit_quota_report(report, args.as_json)
             return 0 if report["ok"] else 1
 

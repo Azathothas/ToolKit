@@ -102,7 +102,7 @@ def test_doctor_leads_with_sign_in_step(tmp_path, monkeypatch, capsys, installed
     monkeypatch.setattr(cli, "_emit_quota_report", lambda *args: print("quota"))
     argv = ["--codex-home", str(tmp_path), "doctor"]
     assert cli.main(argv) == 1
-    first = capsys.readouterr().out.splitlines()[0]
+    first = capsys.readouterr().err.splitlines()[0]
     assert ("login" if installed else "post-install") in first
     assert str(tmp_path) in first
     assert cli.main([*argv, "--json"]) == 1

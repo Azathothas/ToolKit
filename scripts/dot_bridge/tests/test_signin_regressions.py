@@ -142,3 +142,14 @@ def test_models_without_defaults_still_emits_json(tmp_path, monkeypatch, capsys)
     assert cli.main(["--codex-home", str(tmp_path), "models"]) == 1
     out, err = capsys.readouterr()
     assert json.loads(out)["next_command"] in err
+
+
+def test_expired_doctor_scopes_recovery(tmp_path, monkeypatch, capsys):
+    from conftest import write_auth_json
+
+    home = tmp_path / "one profile"
+    write_auth_json(home, exp=1)
+    monkeypatch.setattr(runtime_env, "codex_candidates", lambda *a, **kw: [])
+    assert cli.main(["--codex-home", str(home), "doctor", "--local-only", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert any("expired" in item and "post-install" in item and str(home) in item for item in report["issues"])
