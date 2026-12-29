@@ -289,6 +289,11 @@ class Pool:
                     raise Unavailable(69, "Master ended")
             if warm:
                 code = status(mux, name, entry)
+                if code == 77:
+                    # An old answer. The mux itself asks the machine again only after minutes, and a check never does.
+                    # A start does, at most once in 5 s however many commands wait for it.
+                    mux.start(name)
+                    code = 0
                 if not code and data.get("watched") == data["owners"]:
                     return
             else:

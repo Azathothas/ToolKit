@@ -347,10 +347,10 @@ def test_refusal_after_transient_does_not_fall_back(admitted, monkeypatch, capsy
     identity = login.binding(manager.home, worker, row, "auto", False)
     with login.connection(exe, manager.home, worker, "auto", False, identity):
         pass
-    codes = iter([75, 77])
+    codes, calls = iter([75, 77, 77]), []
 
     def control(self, verb, *args):
-        assert verb == "check"
+        calls.append(verb)
         raise login.Unavailable(next(codes), "fixture")
 
     monkeypatch.setattr(login.Mux, "control", control)
@@ -363,6 +363,7 @@ def test_refusal_after_transient_does_not_fall_back(admitted, monkeypatch, capsy
     assert error.value.code == "environment_unverified"
     assert f"compute status {worker}" in str(error.value)
     assert "Using OpenSSH" not in capsys.readouterr().err
+    assert calls == ["check", "check", "start"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
@@ -593,3 +594,93 @@ def test_other_profile_took_over(admitted, monkeypatch):  # noqa: F811
     assert not pool.valid(manager.home, entry, rows, time.time())
     slot.unlink()
     assert not pool.valid(manager.home, entry, rows, time.time())
+
+
+@pytest.mark.parametrize("right", [True, False])
+def test_old_refusal_is_asked_again(admitted, monkeypatch, right):  # noqa: F811
+    from test_compute_routes import args_for
+
+    manager, worker, row = admitted
+    fake = StandIn(monkeypatch, manager.home)
+    fake.warm(manager, worker, row)
+    monkeypatch.setattr(login, "install", lambda _: fake.service.exe)
+
+    def control(self, verb, *args, **options):
+        fake.calls.append(verb)
+        if verb == "check" or not right:
+            raise login.Unavailable(77, "refused")
+
+    def command(self, name, result, command):
+        result.write_text('{"sent":true,"exit_code":0}')
+        return [login.sys.executable, "-c", "pass"]
+
+    monkeypatch.setattr(login.Mux, "control", control)
+    monkeypatch.setattr(login.Mux, "exec", command)
+    args = args_for()
+    args.ssh_backend = "podssh"
+    if right:
+        assert login.run(manager, worker, row, "auto", args).returncode == 0
+    else:
+        with pytest.raises(login.BridgeError, match="login refused") as caught:
+            login.run(manager, worker, row, "auto", args)
+        assert caught.value.code == "environment_unverified" and "Nothing sent" in str(caught.value)
+    assert fake.calls == ["check", "start"]
+
+
+def test_real_host_key_change(admitted, daemon, monkeypatch, capsys):  # noqa: F811
+    """Cold, then warm and broken: refused, never sent, and the right machine works again at once."""
+    import shutil
+    import socket
+    import subprocess
+
+    from test_compute_routes import args_for
+
+    manager, worker, row = admitted
+    folder, client, key, proxy, target = daemon
+    stranger = folder / "stranger"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(stranger)], check=True)
+    text = (folder / "sshd_config").read_text()
+    port = text.split("Port ", 1)[1].split("\n", 1)[0]
+    with socket.socket() as sock:
+        sock.bind((socket.inet_ntoa(socket.INADDR_LOOPBACK.to_bytes(4, "big")), 0))
+        second = str(sock.getsockname()[1])
+    text = text.replace(f"Port {port}", f"Port {second}").replace(f'"{folder}/host"', f'"{stranger}"')
+    with login.subprocess.Popen(
+        [shutil.which("sshd"), "-D", "-e", "-f", "/dev/stdin", "-o", "PidFile=none"],
+        stdin=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as other:
+        try:
+            other.stdin.write(text.encode())
+            other.stdin.close()
+            other.stdin = None
+            helper = folder / "dial.py"
+            right = helper.read_text()
+            wrong = right.replace(port, second)
+            add = login.Mux.add
+            monkeypatch.setattr(login.Mux, "add", lambda self, name, *args: add(self, name, client, key, proxy, target))
+            monkeypatch.setattr(login, "install", lambda _: CANDIDATE)
+            args = args_for(command=["sh", "-c", f"echo x >> '{folder}/ran'"])
+            args.ssh_backend = "podssh"
+
+            def refused():
+                with pytest.raises(login.BridgeError, match="login refused"):
+                    login.run(manager, worker, row, "auto", args)
+
+            time.sleep(0.3)
+            helper.write_text(wrong)
+            refused()
+            helper.write_text(right)
+            assert login.run(manager, worker, row, "auto", args).returncode == 0
+            helper.write_text(wrong)
+            for child in pool.psutil.Process(int((folder / "pid").read_text())).children(recursive=True):
+                child.kill()
+            time.sleep(1)
+            refused()
+            helper.write_text(right)
+            assert login.run(manager, worker, row, "auto", args).returncode == 0
+            assert (folder / "ran").read_text() == "x\nx\n"
+        finally:
+            other.kill()
+            finish(manager, worker, manager.record(worker), "expired")
+            wait_until(lambda: not (manager.home / ".dot_bridge/podssh/active.json").exists())
