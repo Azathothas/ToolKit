@@ -3925,6 +3925,8 @@ def create_http_server(
                     else ({}, False)
                 )
                 row_sets = None
+                families = {}
+                builtin_catalog = None
                 if req.model.startswith("claude-"):
                     families = managed_families(pctx.codex_home)
                     preset = state.config.claude_aliases == "recommended"
@@ -3941,11 +3943,8 @@ def create_http_server(
                             families = recommended_aliases(catalog, default=state.config.default_model)
                         elif not catalog:
                             raise _unknown_model(req.model, (), aliases, pctx.codex_home)
-                        elif not any(row["slug"] == base for row in catalog):
-                            families = builtin_families(
-                                catalog, default=state.config.default_model, home=pctx.codex_home
-                            )
-                    aliases = family_aliases(aliases, families, builtin=automatic)
+                        else:
+                            builtin_catalog = catalog
                 if (
                     row_sets is None
                     and title is None
@@ -3955,6 +3954,12 @@ def create_http_server(
                 req.model, req.effort, cloud = resolve_alias(
                     req.model, req.effort, merged_rows(row_sets or []), configured=aliases
                 )
+                if builtin_catalog and not any(row["slug"] == req.model for row in builtin_catalog):
+                    families = builtin_families(
+                        builtin_catalog, default=state.config.default_model, home=pctx.codex_home
+                    )
+                if families:
+                    aliases = family_aliases(aliases, families, builtin=builtin_catalog is not None)
                 req.model, req.effort, req.context_window, self._model_alias = resolve_model(
                     aliases, req.model, req.effort, req.context_window
                 )

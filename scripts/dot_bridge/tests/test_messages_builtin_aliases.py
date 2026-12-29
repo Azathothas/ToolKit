@@ -262,3 +262,15 @@ def test_models_lists_catalog_with_unreadable_desktop_settings(tmp_path, service
     code, result = invoke(tmp_path, capsys, "models")
     assert code == 0 and result["status"] == "complete"
     assert result["alias_patterns"]["claude-sonnet*"]["model"] in {row["slug"] for row in CATALOG}
+
+
+def test_native_model_keeps_its_picker_suffix(gateway):
+    name = "claude-haiku-native"
+    native = dict(CATALOG[0], slug=name, supported_reasoning_levels=[{"effort": "max"}])
+    gateway.bundle.backend.get_wham_models.return_value = {"models": [*CATALOG, native]}
+    body = dict(BODY, model=name + "-max")
+    count = gateway.post(COUNT, body, VERSION)
+    assert count.status_code == 200 and "x-dot-bridge-model-alias" not in count.headers
+    reply = gateway.post(MESSAGES, body, VERSION)
+    assert reply.status_code == 200
+    assert gateway.asb.added[-1]["model"] == name and gateway.asb.added[-1]["effort"] == "max"
