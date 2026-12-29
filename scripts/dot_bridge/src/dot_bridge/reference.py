@@ -2734,6 +2734,10 @@ Several leases go in one command: `dot_bridge compute quiet dev test --until 202
 
 The timer spreads the renewals of many leases over the hours before their ends. With enough time left it begins one each 10 seconds. The most urgent ones go first.
 
+If the PC cannot save a renewal because its disk is full, commands warn on standard error. In the last ten minutes the
+timer rechecks the service grant and can resume the same environment even while the journal is full. Free space on the
+PC so the timer can record the verified expiry.
+
 `compute down` puts a lease into the state `closing` at once, and `events` says `lease.closing`. A program that watches your machines then raises no alarm.
 
 Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text.

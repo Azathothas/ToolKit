@@ -31,7 +31,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1787,6 +1787,11 @@ class Environments:
                 except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError):
                     pass
             self._save(rows)
+            if row is None or (row.get("compute") or {}).get("grant") != previous.get("grant"):
+                from .lease_space import marker
+
+                with suppress(OSError):
+                    marker(self.home, worker).unlink(missing_ok=True)
             if changes:
                 from .events import publish
 

@@ -61,7 +61,12 @@ def run() -> None:
     from .login_entry import hand_over
 
     # First the selected release: a helper that is asked by another version ends.
-    if (result := hand_over(sys.argv[1:])) is not None or (result := login(sys.argv[1:])) is not None:
+    if (result := hand_over(sys.argv[1:])) is not None:
+        raise SystemExit(result)
+    from .lease_space import warn_command
+
+    warn_command(sys.argv[1:])
+    if (result := login(sys.argv[1:])) is not None:
         raise SystemExit(result)
     from pathlib import Path
 

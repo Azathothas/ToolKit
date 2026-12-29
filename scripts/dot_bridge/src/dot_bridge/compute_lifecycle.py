@@ -387,6 +387,7 @@ def ask_to_renew(manager, row, grant):
 
 
 def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, automatic_ahead=None):
+    from . import lease_space
     from .compute_admission import FAILURES, authority_check, unavailable
 
     member = row["compute"]
@@ -406,10 +407,31 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
             before_dispatch()
         attempt["dispatched"] = True
         member["renewal"] = attempt
-        manager._store(worker, row)
+        warning = lease_space.marker(manager.home, worker)
+        check_grant = warning.exists()
+        try:
+            manager._store(worker, row)
+        except OSError as exc:
+            if exc.errno not in lease_space.CAPACITY_ERRORS:
+                raise
+            lease_space.failed(manager.home, worker)
+            if automatic_ahead is None or not 0 < grant - service_time(now + time.time() - wall) <= 600:
+                raise
+            check_grant = True
         with authority_check(manager, worker, row):
-            ask_to_renew(manager, row, grant)
-            observed = grant_deadline(manager, row)
+            observed = grant
+            if check_grant:
+                # Another timer may already have resumed this same environment
+                # without saving its reply. Never extend an already changed grant.
+                observed = grant_deadline(manager, row)
+                local(manager, worker, row)
+                if row.get("state") != "running" or another_machine(member) or manager._stop_request(worker).exists():
+                    return observed
+                if automatic_ahead is not None and not 0 < grant - service_time(now + time.time() - wall):
+                    return grant
+            if observed == grant:
+                ask_to_renew(manager, row, grant)
+                observed = grant_deadline(manager, row)
     except FAILURES as exc:
         local(manager, worker, row)
         member["renewal"] = {**attempt, "failure_type": type(exc).__name__, "unanswered": unavailable(exc)}
@@ -417,11 +439,18 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
             member["renewal"]["passing"] = True
         if getattr(exc, "code", None) == "reauth_required":
             member["renewal"]["reauth_required"] = True
-        manager._store(worker, row)
+        try:
+            manager._store(worker, row)
+        except OSError as save_error:
+            if save_error.errno not in lease_space.CAPACITY_ERRORS:
+                raise
+            lease_space.failed(manager.home, worker)
         raise
     local(manager, worker, row)
     member["renewal"]["verified_grant"] = observed
     manager._store(worker, row)
+    with suppress(OSError):
+        warning.unlink(missing_ok=True)
     return observed
 
 
