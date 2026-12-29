@@ -455,3 +455,21 @@ def test_end_old_ends_nothing_while_the_new_machine_is_silent(swapped, monkeypat
     with pytest.raises(BridgeError):
         swap.command(swapped.manager, "dev", yes=True, end_old=True)
     assert OLD in swapped.rows
+
+
+def test_a_pair_that_cannot_be_verified_names_the_way_to_end_it(swapped):
+    swapped.rows.pop(NEW)
+    with pytest.raises(BridgeError) as caught:
+        swap.command(swapped.manager, "dev-old", yes=True, end_old=True)
+    assert "Nothing was ended" in str(caught.value)
+    assert str(caught.value).endswith("compute down dev-old") and len(str(caught.value)) < 500
+
+
+def test_an_ambiguous_name_leaves_the_handle_as_a_way(swapped):
+    from dot_bridge import compute_calls
+
+    swapped.rows["env-" + "c" * 32] = dict(state="running", compute=dict(alias="dev-old"))
+    with pytest.raises(BridgeError, match="env- handle"):
+        swap.command(swapped.manager, "dev-old", yes=True, end_old=True)
+    assert compute_calls.down(swapped.manager, OLD, swapped.order.append, yes=True)[1] == 0
+    assert OLD not in swapped.rows

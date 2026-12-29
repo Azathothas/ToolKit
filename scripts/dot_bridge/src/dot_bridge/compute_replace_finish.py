@@ -127,7 +127,10 @@ def previous(manager, target, visible=None):
     name = target.removesuffix(compute_session.SUFFIX)
     matches = [h for h, row in rows.items() if name in compute_session.lease_names(row)]
     if len(matches) > 1:
-        raise BridgeError("Ambiguous lease name. Check dot_bridge compute list.", code="conflict")
+        raise BridgeError(
+            "Two leases have this name. Repeat with the env- handle that dot_bridge compute list shows.",
+            code="conflict",
+        )
     worker = name if name in rows else next(iter(matches), None)
     member = (rows.get(worker) or {}).get("compute") or {}
     if member.get("replacement_old"):
@@ -137,7 +140,11 @@ def previous(manager, target, visible=None):
         return new, worker
     kept = [h for h, r in rows.items() if ((r.get("compute") or {}).get("replacement_old") or {}).get("new") == worker]
     if worker and len(kept) > 1:
-        raise BridgeError("Ambiguous previous lease. Check dot_bridge compute list.", code="conflict")
+        raise BridgeError(
+            "More than one previous lease belongs to this one. End one with dot_bridge compute down and its env- handle "
+            "from dot_bridge compute list.",
+            code="conflict",
+        )
     if worker and (kept or member.get("replacement_receipt")):
         return worker, next(iter(kept), None)
     return None
@@ -186,6 +193,7 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
     )
     from . import compute_writers
     from .compute_admission import prefix
+    from .compute_copy import command_text
 
     if (found := previous(manager, target, visible)) is None:
         return None
@@ -209,6 +217,7 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
     member = original.get("compute") or {}
     note = member.get("replacement_old") or {}
     dest = (row or {}).get("compute") or {}
+    kept = compute_session.alias_of(member) or old
     if (
         not note.get("id")
         or note.get("handle") != old
@@ -222,10 +231,11 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         or any(m.get("restart") or m.get("replaced") for m in (member, dest))
     ):
         raise BridgeError(
-            "The previous disk or its replacement cannot be verified. Check both leases with dot_bridge compute list.",
+            "The previous disk or its replacement cannot be verified. Nothing was ended. Check both leases with "
+            "dot_bridge compute list. This names what only the previous one has, and ends it with --yes: "
+            + command_text([*prefix(manager), "down", kept]),
             code="replacement_disk_changed",
         )
-    kept = compute_session.alias_of(member) or old
     fields = dict(name=name, source=old, source_name=kept, replacement=new)
     begun = original.get("state") != "running"  # An earlier end was interrupted. Only its rest is due.
     if not begun and not replace.answers(manager, manager.record(old)):
