@@ -15,7 +15,7 @@ def test_measure_uses_the_selected_targets_on_the_machine(cloud, monkeypatch):  
 
     def execute(manager, row, argv, limit):
         assert json.loads(argv[-1]) == targets
-        assert "http_connect" in argv[-2]
+        assert "http_connect" in argv[3]
         result = dict(
             rounds=[1, 1],
             cpus=1,

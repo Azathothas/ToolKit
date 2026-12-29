@@ -623,6 +623,8 @@ class Call:
         """Exceptions for machines that could not be measured."""
         urls = self.fleet.data.get("probe_urls")
         options = {"urls": urls} if urls else {}
+        if download_url := self.fleet.data.get("download_url"):
+            options["download_url"] = download_url
         done = self.side(lambda name: look.measure(self.manager, rows[name][0], **options)[1], names, len(names))
         # A failed fresh sample must also supersede any older speed when this call builds its comparison.
         self.speeds.update({name: None if isinstance(speed, Exception) else speed for name, speed in done.items()})
@@ -1024,6 +1026,7 @@ def begin(manager, args, say):
     if path := options["tailscale_credential_file"]:
         options["tailscale_credential_file"] = str(Path(path).expanduser().resolve())
     urls = look.network.targets(args.probe_url) if args.probe_url else None
+    download_url = look.compute_download.target(getattr(args, "download_url", None))
     total = plan(manager, args, say, options)
     fleet = Fleet.new(
         manager.home,
@@ -1036,6 +1039,7 @@ def begin(manager, args, say):
             "names": [],
             "cpu": args.cpu or [],
             "probe_urls": urls,
+            "download_url": download_url if getattr(args, "download_url", None) else None,
             "tools": tools,
             "setup": str(args.setup_file.expanduser().resolve()) if args.setup_file else None,
             "setup_done": {},

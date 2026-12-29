@@ -942,6 +942,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     for command_parser in (up, measure):
         command_parser.add_argument(
+            "--download-url",
+            metavar="HTTPS_URL",
+            help="Measure the first 1 MB of an HTTPS object. On up, use with --count.",
+        )
+        command_parser.add_argument(
             "--probe-url",
             action="append",
             metavar="HTTPS_URL",

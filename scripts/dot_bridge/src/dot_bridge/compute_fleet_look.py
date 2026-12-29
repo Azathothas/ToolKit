@@ -12,6 +12,7 @@ import time
 from collections import deque
 from contextvars import copy_context
 
+from . import compute_download
 from . import compute_network as network
 from .compute_errors import NO_ACTIVE_RECORD, printable
 from .errors import BridgeError, ValidationError
@@ -30,8 +31,14 @@ WEB = {"github": "https://github.com", "pypi": "https://pypi.org/simple/pip/"}
 # The same work on each processor, all of them at the same time, twice. No thread: Python runs only one at a time.
 SPEED = (
     network.PROBE
+    + compute_download.REMOTE
     + r"""
-probe_rows = probe_rounds(json.loads(sys.argv[1]), 3) if len(sys.argv) > 1 else []
+probe_rows, download = [], None
+if len(sys.argv) > 2:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        getting = pool.submit(fetch_download, sys.argv[1])
+        probe_rows = probe_rounds(json.loads(sys.argv[2]), 3)
+        download = getting.result()
 import hashlib,json,os,shutil,time
 def text(path):
     try: return open(path).read()
@@ -74,7 +81,8 @@ rounds,disks=[],[]
 for _ in range(2): rounds.append(everywhere()); disks.append(disk(folder))
 names=[l.split(":",1)[1].strip() for l in text("/proc/cpuinfo").splitlines() if l.startswith("model name")]
 print(json.dumps(dict(rounds=rounds,disks=[d for d in disks if d],cpus=cpus,cpu=names[0] if names else None,load=round(load,2),
-    boot=text("/proc/sys/kernel/random/boot_id").strip(), probes=probe_ages(probe_rows))))
+    boot=text("/proc/sys/kernel/random/boot_id").strip(), probes=probe_ages(probe_rows),
+    download=probe_ages([download])[0] if download else None)))
 """
 )
 
@@ -198,7 +206,7 @@ def change(manager, worker, edit, *, wait=30.0):
             time.sleep(0.2)
 
 
-def read_speed(text, urls=None):
+def read_speed(text, urls=None, download_url=None):
     """The answer of SPEED. The machine can be in other hands, so a senseless answer is none."""
     seen = json.loads(text)
     rounds = [float(value) for value in seen["rounds"]]
@@ -209,6 +217,7 @@ def read_speed(text, urls=None):
     probes = network.observations(seen.get("probes", []), urls or network.DEFAULT, now)
     return {
         "network": network.summary(probes),
+        "download": compute_download.observation(seen.get("download"), compute_download.target(download_url), now),
         "seconds": min(rounds),  # A neighbour that was busy for a moment makes one round longer.
         "rounds": rounds,
         "cpus": int(seen["cpus"]),
@@ -230,25 +239,26 @@ def processor(name):
     return " ".join(w.title() if w.isalpha() and w.isupper() and w not in ("AMD", "EPYC") else w for w in name.split())
 
 
-def measure(manager, lease, urls=None):
+def measure(manager, lease, urls=None, download_url=None):
     """Measure one machine and keep the result in the record of its lease."""
     from .compute_repeat import steady
 
     worker, row = running(manager, lease)
     urls = network.targets(urls)
-    argv = ["/usr/bin/python3", "-IB", "-c", SPEED, json.dumps(urls)]
+    download_url = compute_download.target(download_url or row["compute"].get("download_url"))
+    argv = ["/usr/bin/python3", "-IB", "-c", SPEED, download_url, json.dumps(urls)]
     reply = steady("The speed measurement", lambda: on_machine(manager, row, argv, SPEED_S + 22))
     if reply.get("exit_code") != 0:
         raise BridgeError(f"The speed measurement ended with exit {reply.get('exit_code')}.", code="env_command_failed")
     try:
-        speed = read_speed(reply["stdout"], urls)
+        speed = read_speed(reply["stdout"], urls, download_url)
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         raise BridgeError("The speed measurement gave no usable answer.", code="env_bad_response") from exc
     if speed["cpu"] is None and "guest_options" in row["compute"]:
         speed["cpu"] = container_cpu(manager, row)
 
     def save(member):
-        member.update(speed=speed, probe_urls=urls)
+        member.update(speed=speed, probe_urls=urls, download_url=download_url)
         network.remember(member, speed["network"]["rounds"], speed["boot"], speed["at"])
 
     change(manager, worker, save)
@@ -332,7 +342,10 @@ def measure_command(manager, args):
     """`compute measure NAME...`: again on machines that are there, all at the same time."""
     names = named(manager, args.leases)
     urls = network.targets(getattr(args, "probe_url", None))
-    done = side_by_side(lambda name: measure(manager, name, urls), names, 64)
+    download_url = getattr(args, "download_url", None)
+    if download_url is not None:
+        compute_download.target(download_url)
+    done = side_by_side(lambda name: measure(manager, name, urls, download_url), names, 64)
     speeds = {name: None if isinstance(done[name], Exception) else done[name][1] for name in names}
     from .compute_fitness import assess
 
