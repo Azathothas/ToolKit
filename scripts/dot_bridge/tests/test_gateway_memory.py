@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: 0BSD
 import json
+import threading
 from types import SimpleNamespace
 
+import pytest
 from test_worker_plane import FakeAsb, FakeBackend, make_pool
 
 from dot_bridge import catalog
@@ -134,3 +136,56 @@ def test_draining_listener_leaves_the_successors_binding_on_disk(tmp_path):
     assert pb.BindingStore(store.root, clock=bridge.clock).by_response("returned")
     # Accepted requests may still need profile state during the drain.
     assert bridge.state(profile, None).store is store
+
+
+@pytest.mark.parametrize("saved", ["before the sweep", "while it archives", "after a long archive"])
+def test_a_sweep_keeps_what_another_gateway_has_saved(tmp_path, monkeypatch, saved):
+    from unittest.mock import Mock
+    from dot_bridge import provider_bridge as pb
+
+    now, pool, writer = [1.0], Mock(tool_deadline_s=0), []
+    bridge = pb.WorkerBridge(lambda *_: pool, clock=lambda: now[0], janitor=False)
+    store = bridge.state(SimpleNamespace(codex_home=tmp_path), None).store
+    store.save(store.create("conversation", "header", "scope"), required=True)
+    other = pb.BindingStore(store.root, clock=bridge.clock)
+    resumed = other.get("conversation")
+    resumed.last_response_id = "fresh"
+    now[0] += 86401
+
+    def save():
+        other.save(resumed, required=True)
+
+    def archive(*_, **__):
+        writer.append(threading.Thread(target=save))
+        writer[0].start()
+        writer[0].join(0.5)
+        # It waits for the cleaner, but not for ever.
+        assert writer[0].is_alive() == (saved == "while it archives")
+
+    if saved == "before the sweep":
+        save()
+    else:
+        monkeypatch.setattr(pb, "RECORD_WAIT_S", 30 if saved == "while it archives" else 0.05)
+        pool.release.side_effect = archive
+    bridge.sweep_all()
+    for thread in writer:
+        thread.join(30)
+    assert pool.release.called == bool(writer)
+    assert pb.BindingStore(store.root, clock=bridge.clock).by_response("fresh")
+    assert store.known() == [] and store.by_response("fresh")
+
+
+def test_a_sweep_leaves_a_record_that_another_gateway_writes_now(tmp_path):
+    from unittest.mock import Mock
+    from dot_bridge import provider_bridge as pb
+
+    now, pool = [1.0], Mock(tool_deadline_s=0)
+    bridge = pb.WorkerBridge(lambda *_: pool, clock=lambda: now[0], janitor=False)
+    store = bridge.state(SimpleNamespace(codex_home=tmp_path), None).store
+    store.save(store.create("conversation", "header", "scope"), required=True)
+    now[0] += 86401
+    with pb.BindingStore(store.root).exclusive("conversation", 1):
+        bridge.sweep_all()
+    assert not pool.release.called and store.known()
+    bridge.sweep_all()
+    assert pool.release.called and not store.known() and not list(store.root.glob("*.json"))

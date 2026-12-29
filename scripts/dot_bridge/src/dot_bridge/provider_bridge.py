@@ -34,15 +34,15 @@ import threading
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from filelock import Timeout
+from filelock import FileLock, Timeout
 
-from .fileio import read_shared
+from .fileio import _ensure_private_dir, read_shared
 from . import dot_limits, replay, rpc_log
 from .analytics import estimate_tokens
 from .artifacts import FileScope
@@ -134,6 +134,7 @@ MAX_EMITTED_TEXTS = 256
 MAX_EMITTED_CALLS = 512
 MAX_ANSWER_PROOFS = 2 * MAX_EMITTED_CALLS
 BINDING_LOCK_TIMEOUT_S = 30.0
+RECORD_WAIT_S = 2.0  # A cleaner in another gateway holds a record while it archives the worker.
 HAND_OVER_WAIT_S = 3.0
 # How long a used worker may list no turn before the conversation goes on with a new one.
 UNLISTED_WAITS_S = (0.5, 1.0, 2.0)
@@ -1687,6 +1688,21 @@ class BindingStore:
             return candidate
         return None
 
+    @contextmanager
+    def exclusive(self, key: str, wait: float) -> Iterator[None]:
+        """Several gateways can serve one home. One of them at a time writes or removes the record of a key."""
+        _ensure_private_dir(self.root)
+        guard = FileLock(str(self.root / (_sha(key)[:3] + ".lock")), mode=0o600)
+        with replay._guarded(guard, wait):
+            yield
+
+    def renewed(self, binding: Binding) -> bool:
+        """Another gateway saved this conversation after the copy here was read."""
+        try:
+            return float(json.loads(read_shared(self._path(binding.key)))["updated_at"]) > binding.updated_at
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            return False
+
     def save(self, binding: Binding, *, required=False) -> None:
         with binding.owner_guard:
             if binding.fenced:
@@ -1697,6 +1713,13 @@ class BindingStore:
 
     def _save(self, binding: Binding, *, required=False) -> None:
         binding.updated_at = self.clock()
+        with ExitStack() as held:
+            # Without the lock the record is written all the same: the cleaner looks at it again before it removes it.
+            with suppress(OSError):
+                held.enter_context(self.exclusive(binding.key, RECORD_WAIT_S))
+            self._write(binding, required)
+
+    def _write(self, binding: Binding, required: bool) -> None:
         try:
             current = binding.link_ids()
             # The side index is only a hint. Until the record commits, a new
@@ -1746,15 +1769,19 @@ class BindingStore:
             return new
 
     def forget(self, binding: Binding) -> None:
+        self.drop(binding)
+        self._path(binding.key).unlink(missing_ok=True)
+        for identifier in binding.linked:
+            self._link(identifier).unlink(missing_ok=True)
+
+    def drop(self, binding: Binding) -> None:
+        """Forget the copy in memory only."""
         with self._lock:
             self._bindings.pop(binding.key, None)
             self._evicted.pop(binding.key, None)
             for table in (self._responses, self._prefix):
                 for k in [k for k, v in table.items() if v == binding.key]:
                     table.pop(k, None)
-        self._path(binding.key).unlink(missing_ok=True)
-        for identifier in binding.linked:
-            self._link(identifier).unlink(missing_ok=True)
 
     def note_response(self, response_id: str, binding: Binding) -> None:
         with self._lock:
@@ -2723,10 +2750,18 @@ class WorkerBridge:
                 # Re-checked under the lock: a request may have revived the binding since idle() ran.
                 if binding.live_handle() is not None or now - binding.updated_at < st.store.retention_seconds(binding):
                     continue
-                st.pool.release(binding.worker_key or binding.key, archive=True)
-                st.store.forget(binding)
+                with st.store.exclusive(binding.key, 0):
+                    # Another gateway on this home can have continued the conversation since it was read here.
+                    if not st.store.renewed(binding):
+                        st.pool.release(binding.worker_key or binding.key, archive=True)
+                    if st.store.renewed(binding):
+                        st.store.drop(binding)
+                        continue
+                    st.store.forget(binding)
             except BridgeError as exc:
                 log.warning("idle worker not released: %s", exc.code)
+            except OSError as exc:  # Also a timeout: another gateway writes this record now.
+                log.warning("idle conversation not cleaned yet: %s", type(exc).__name__)
             finally:
                 binding.lock.release()
             yield 1
