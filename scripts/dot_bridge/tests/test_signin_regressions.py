@@ -135,3 +135,10 @@ def test_quota_uses_one_step_per_missing_profile(tmp_path, monkeypatch, capsys):
     assert cli.main(["--codex-home", str(tmp_path), "quota", "--all-profiles", "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)["profiles"]
     assert len(probes) == sum("next_command" in row for row in rows)
+
+
+def test_models_without_defaults_still_emits_json(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: None)
+    assert cli.main(["--codex-home", str(tmp_path), "models"]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out)["next_command"] in err

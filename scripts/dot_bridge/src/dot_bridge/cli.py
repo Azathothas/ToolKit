@@ -4838,7 +4838,7 @@ def main(argv: list[str] | None = None) -> int:
                 view["models"] = refused_last(pctx.codex_home, view["models"], lambda row: row["id"])
                 if args.workers:
                     view = worker_view(pctx.codex_home, view, worker_rows)
-                _emit(view if args.as_json else render_models(view), as_json=args.as_json)
+                _emit(view if args.as_json else render_models(view, guidance=sys.stderr), as_json=args.as_json)
                 return int(view["status"] == "failed")
 
             if args.command == "quota":

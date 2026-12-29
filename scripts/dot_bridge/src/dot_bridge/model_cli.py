@@ -279,7 +279,7 @@ def login_hints(home):
     )
 
 
-def render_models(view):
+def render_models(view, *, guidance=None):
     lines = []
     if view.get("warnings"):
         msg = ", ".join(view["warnings"])
@@ -289,7 +289,10 @@ def render_models(view):
             msg += f". Run in {view.get('next_command_shell', 'sh')}: {cmd}"
             if cmd_sh := view.get("next_command_sh"):
                 msg += f" | Git Bash: {cmd_sh}"
-        lines.append(msg)
+        if guidance is not None and view.get("next_command"):
+            print(msg, file=guidance)
+        else:
+            lines.append(msg)
     if "defaults" not in view:
         import json
 

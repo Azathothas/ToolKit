@@ -193,7 +193,7 @@ def test_scoped_login(tmp_path, services, capsys):
     code, data = invoke(tmp_path, capsys, "models")
     assert code and str(tmp_path) in data["next_command"] and data["next_command"] == sign_in_step(tmp_path).command
     assert cli.main(["--codex-home", str(tmp_path), "models"])
-    assert str(tmp_path) in capsys.readouterr().out.splitlines()[0]
+    assert str(tmp_path) in capsys.readouterr().err.splitlines()[0]
 
 
 @pytest.mark.parametrize(
