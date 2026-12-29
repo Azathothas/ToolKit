@@ -44,6 +44,23 @@ def fake_pool(monkeypatch, calls):
     monkeypatch.setattr(login.Mux, "control", control)
 
 
+@pytest.mark.parametrize("recorded, serves", [("getpid", True), ("getppid", True), ("other", False)])
+def test_watcher_behind_a_launcher(tmp_path, monkeypatch, recorded, serves):
+    """The python.exe of a Windows environment is a launcher. Its process is recorded, its child watches."""
+    exe = tmp_path / "test"
+    exe.write_bytes(b"")
+    service = pool.Pool(tmp_path, exe)
+    token = "0" * 32
+    (service.root / token).mkdir(parents=True)
+    watcher = [0, 0] if recorded == "other" else pool.identity(getattr(os, recorded)())
+    data = dict(token=token, watcher=watcher, generation=pool.generation(exe), machines={}, owners=[])
+    service.path.write_text(json.dumps(data))
+    swept = []
+    monkeypatch.setattr(pool, "sweep", lambda *a: swept.append(a) and False)
+    pool.watch(tmp_path, exe, token)
+    assert bool(swept) is serves
+
+
 def wait_until(predicate):
     for _ in range(160):
         if predicate():

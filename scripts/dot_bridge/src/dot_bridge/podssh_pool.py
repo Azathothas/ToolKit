@@ -334,13 +334,17 @@ def watch(home, exe, token):
     pool = Pool(home, exe)
     mux = Mux(exe, pool.root / token)
     owners = []
+    # A Windows environment starts Python through a launcher: the recorded process is then this one's parent.
+    me = [identity(os.getpid())]
+    with suppress(psutil.Error):
+        me.append(identity(os.getppid()))
     leases = home / ".dot_bridge" / "env" / "leases.json"
     try:
         while pool.path.is_file():
             try:
                 with pool.lock:
                     data = read(pool.path)
-                    if data["token"] != token or data["watcher"] != identity(os.getpid()):
+                    if data["token"] != token or data["watcher"] not in me:
                         return
                     owners = owned(mux) or data["owners"]
                     data["owners"] = owners
@@ -360,7 +364,7 @@ def watch(home, exe, token):
         if pool.path.exists():
             with suppress(OSError, ValueError, KeyError), pool.lock:
                 data = read(pool.path)
-                if data["token"] == token and data["watcher"] == identity(os.getpid()):
+                if data["token"] == token and data["watcher"] in me:
                     reap(owners, mux)
                     shutil.rmtree(mux.home, ignore_errors=True)
                     pool.path.unlink(missing_ok=True)
