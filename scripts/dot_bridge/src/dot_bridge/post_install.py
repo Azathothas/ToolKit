@@ -127,7 +127,7 @@ def plan_codex(yes: bool) -> _CodexPlan:
     elif found and not selection.version:
         out.update(
             action="error",
-            error="Could not determine Codex CLI version. Check codex --version before retrying post-install.",
+            error=f"Could not verify the selected CLI ({found}). Install a stable CLI version {CODEX} or newer there and rerun dot_bridge post-install.",
         )
     elif found and selection.compatible:
         out["message"] = f"Codex CLI: {found} {selection.version} ({selection.source}, compatible)."

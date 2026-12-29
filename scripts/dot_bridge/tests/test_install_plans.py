@@ -384,3 +384,11 @@ def test_every_offline_json_command_prints_one_object(tmp_path, capsys, codex_wo
             code, out, _ = _run(args, capsys)
             assert isinstance(json.loads(out), dict), (name, out[:200])
             assert code in (0, post_install.NEEDS_CONFIRMATION), (name, out[:200])
+
+
+def test_unrecognized_cli_points_to_supported_release(codex_world):
+    codex_world("path", None)
+    plan = post_install.plan_codex(False)
+    assert plan["action"] == "error"
+    assert MIN_CODEX_CLI_VERSION in plan["error"]
+    assert "dot_bridge post-install" in plan["error"]
