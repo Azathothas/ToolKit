@@ -106,8 +106,9 @@ def before_end(manager, lease, say, *, quick=False, seen=None):
     try:
         seen = last_look(manager, worker, limit=QUICK_S if quick else 60, ending=quick)
     except Exception:  # noqa: BLE001 - the words must never stop an end that the person confirmed
-        say(f"What exists only on {lease} could not be read.")
-        return None
+        text = f"What exists only on {lease} could not be read."
+        say(text)
+        return [text], True, [], {"complete": False}
     for text in seen[0]:
         say(text)
     return seen

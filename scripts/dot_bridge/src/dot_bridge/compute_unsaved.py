@@ -508,6 +508,8 @@ def guard(
         if gone(manager, worker, row):
             say(f"{lease} is gone at the service, so there is nothing to look at.")
             return None
+        if previous and not previous[3]["complete"]:
+            raise Undecided("search_incomplete", "the previous disk could not be fully inspected")
         found = look(manager, row, outputs)
         jobs = found.get("unfinished_jobs", [])
         empty = not found["repositories"] and not found["data"] and not jobs

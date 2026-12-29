@@ -331,3 +331,17 @@ def test_confirmed_down_pins_the_inspected_handle(swapped, monkeypatch):
     monkeypatch.setattr(compute_lifecycle, "down", lambda m, worker, progress: ended.append(worker))
     compute_calls.down(swapped.manager, "dev-old", renamed, yes=True)
     assert ended == [OLD]
+
+
+def test_failed_previous_scan_cannot_authorize_down(swapped, monkeypatch):
+    from dot_bridge import compute_calls, compute_draft, compute_session
+
+    monkeypatch.setattr(compute_unsaved, "local", lambda *a: None)
+    monkeypatch.setattr(compute_unsaved, "gone", lambda *a: False)
+    monkeypatch.setattr(compute_session, "is_surely_empty", lambda member: False)
+    monkeypatch.setattr(compute_draft, "other_build", lambda row: False)
+    monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[], looked_in=[]))
+    monkeypatch.setattr(compute_unsaved, "refusal", lambda m, r, w, reason, *a, **k: (dict(reason=reason), 1))
+    monkeypatch.setattr(left, "look", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    report, code = compute_calls.down(swapped.manager, "dev-old", swapped.order.append)
+    assert code == 1 and OLD in swapped.rows and report["reason"] == "unsaved_unknown"
