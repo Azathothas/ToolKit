@@ -1334,3 +1334,16 @@ def test_retry_only_local_receivers_omits_remote_route(many, via):
     assert err.rstrip().endswith(copy.command_text(["dot_bridge", "compute", "copy", "dev:/data", "./local"]))
     many.fate.clear()
     assert many.run("dev:/data", "./local")[1] == 0
+
+
+@pytest.mark.parametrize("receivers", [1, 2])
+def test_copy_errors_scrub_the_entire_url_login(many, receivers):
+    import ipaddress
+
+    host = "[" + str(ipaddress.IPv6Address(1)) + "]"
+    many.fate = {"/bad": "failed to reach https://part%25:continued@" + host + "/data"}
+    extra = ["--to", "second:/ok"] if receivers == 2 else []
+    report, code, err = many.run("./src", "first:/bad", *extra, "--json")
+    text = json.dumps(report) + err
+    assert code == 1 and host in text
+    assert "part%25" not in text and "continued" not in text

@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from . import compute_keys, compute_session
+from .compute_errors import said
 from .errors import BridgeError, ValidationError
 from .msys_paths import windows_line
 from .rendezvous import rdvlib
@@ -570,6 +571,10 @@ def over_pc():
         yield {"via": PC}
 
 
+def copy_error(exc):
+    return rdvlib.redact(said(exc))
+
+
 def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None, via=None):
     """One verified copy: (result, 0), (None, 75) after the third break without progress, or an exception."""
     say = say or (lambda text: print(f"compute copy: {text}", file=sys.stderr, flush=True))
@@ -587,7 +592,7 @@ def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None, v
         except TransferError as exc:
             if not exc.unreached or way == ways[-1]:
                 raise OSError(f"{exc} Before that: {why}") if why else exc
-            why = str(exc).rstrip(".") + "."
+            why = copy_error(exc).rstrip(".") + "."
             say(f"the relay did not work before a byte had moved: {why} It takes the next way.")
         except (BridgeError, ValueError, OSError) as exc:
             if not why:
@@ -769,7 +774,7 @@ def several(args, pairs, argv, forward):
             result = {**found, "exit_code": 0} if found else {"exit_code": code, "reason": "connection_lost"}
         except (BridgeError, ValueError, OSError, RuntimeError) as exc:
             new = isinstance(exc, compute_session.NewDisk)
-            result = {"exit_code": NEW_DISK if new else 1, "reason": rdvlib.redact(str(exc))}
+            result = {"exit_code": NEW_DISK if new else 1, "reason": copy_error(exc)}
         with lock:
             state[name] = {"destination": name, **result}
             left = sum("exit_code" not in s for s in state.values())
@@ -859,5 +864,5 @@ def command(manager, args):
     except compute_session.NewDisk as exc:
         return {"reason": compute_session.NEW_DISK, "detail": str(exc)}, 1
     except (ValueError, OSError, RuntimeError) as exc:
-        print(f"compute copy: {rdvlib.redact(str(exc))}", file=sys.stderr)
+        print(f"compute copy: {copy_error(exc)}", file=sys.stderr)
         return None, 1
