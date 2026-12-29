@@ -622,9 +622,8 @@ def left_text(m):
     if not found["complete"]:
         lines.append("  and perhaps more, the look was not complete")
     if m.get("copy_left"):
-        lines.append(
-            "One command brings them to the new machine as an archive in the home folder. It overwrites nothing:"
-        )
+        what = f"all but the last {found['more']} of them" if found.get("more") else "them"
+        lines.append(f"One command brings {what} to the new machine as an archive. It overwrites nothing:")
         lines.append("  " + m["copy_left"])
     return lines
 

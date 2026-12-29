@@ -249,6 +249,7 @@ def left_behind(manager, row, item):
     return dict(
         paths=left.short(found),
         count=len(found["paths"]) + found["more"],
+        more=found["more"],
         complete=found["complete"],
         home=found["home"],
         archive=path,

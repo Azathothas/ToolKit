@@ -19,7 +19,12 @@ ARCHIVE = 2 * 10**9
 HOME = {".cache", ".dtn", ".dtn-k", ".dtn-tailbridge", ".codex/auth.json", ".codex/tmp"}
 HOME |= {".npm/_cacache", ".npm/_logs", ".cargo/registry", ".cargo/git"}
 HOME |= {".local/state/dot-bridge", ".local/state/dot-bridge-group", ".local/state/dot-bridge-cloud-worker"}
-HOME |= {".local/share/dot-bridge-cloud-worker", ".local/share/containers", ".ssh/authorized_keys"}
+HOME |= {
+    ".local/share/dot-bridge-cloud-worker",
+    ".local/share/containers",
+    ".ssh/authorized_keys",
+    ".ssh/dot-bridge-group.conf",
+}
 ETC = {"machine-id", "hostname", "hosts", "resolv.conf", "mtab", "ld.so.cache", "adjtime", ".pwd.lock"}
 OTHERS = ("/srv", "/opt", "/mnt", "/usr/local", "/root", "/var/spool/cron", "/var/www")
 OTHERS += ("/var/lib/postgresql", "/var/lib/mysql", "/var/lib/redis")

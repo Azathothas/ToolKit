@@ -333,6 +333,7 @@ def test_the_result_names_what_only_the_previous_machine_has(monkeypatch, tmp_pa
     if end_old:
         assert "ends now" in text[0] and "copy_left" not in report
         return
+    assert "all but the last 3 of them" in text[-2]
     assert "dev-old" in text[0] and "2033-05-18" in text[0] and "~/notes0/a.txt" in text[1]
     assert report["copy_left"].endswith("dev.dbr:/home/agent/left-on-dev-old.tar") and report["copy_left"] in text[-1]
 
