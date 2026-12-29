@@ -655,7 +655,8 @@ def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
         return SETUP_FAILED
     plan["doctor"] = {"exit_code": status, "issues": len(issues)}
     if error or expired:
-        detail = f"Sign-in expired or unavailable. Run `{sign_in_step(home, codex).command}`."
+        step = sign_in_step(home, codex).command
+        detail = f"Sign-in expired or unavailable. Run `{step}`. Then run `{bridge} post-install` again."
         action = "sign_in"
         code = 10 if len(issues) == 1 and not pending else 5
     elif issues or pending:
