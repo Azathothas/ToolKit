@@ -191,7 +191,7 @@ class Machine:
             return {**done, "stdout": json.dumps({**started, "boot_id": f"box-{self.boot}"})}
         if argv[2:3] == [compute_session.HOST]:
             return {**done, "stdout": "256 " + pin}
-        if compute_machine.OBSERVE in argv:
+        if any(word.endswith(compute_machine.OBSERVE) for word in argv):  # The network probe can stand before it.
             if self.guest and self.boot not in self.lives:
                 return {**done, "exit_code": 255, "stderr": "Connection refused"}
             text = json.dumps(self.observation())

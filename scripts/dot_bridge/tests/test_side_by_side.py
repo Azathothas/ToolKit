@@ -370,6 +370,7 @@ def test_releases_that_write_at_the_same_moment_lose_no_row_and_no_field(tmp_pat
         saved = json.loads(json.dumps(manager.record(worker)))
         for key in ("managed_started_at", "managed_start_source"):  # The time report notes the start of an older lease.
             saved.pop(key, None)
+            expected[worker].pop(key, None)
         assert worker == HANDLE or saved == expected[worker]
 
 
