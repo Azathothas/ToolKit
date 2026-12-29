@@ -256,6 +256,7 @@ def test_the_daily_limit_is_shown_and_ends_the_client(gateway, plane, wire, stre
     error = error_of(reply)
     assert code_of(error) == dot_limits.DAILY and error["source"] == "server_notice", reply.text
     assert "daily limit" in error["message"] and "gave no reset time" in error["message"]
+    assert "gateway operator" in error["message"]
     assert "Private" not in reply.text and "retry-after" not in reply.headers and "resets_at" not in error
     if reply.status_code != 200:
         check_429(reply, wire)

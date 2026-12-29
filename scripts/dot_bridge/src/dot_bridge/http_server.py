@@ -305,7 +305,9 @@ _CODEX_QUOTA_CODES = {"usage_limit_exceeded", "insufficient_quota", "out_of_work
 # These limits end the coding client at once, with the text. A Dot worker limit may repeat: a pool can have a free account.
 _SHOWN_LIMITS = {*_CODEX_QUOTA_CODES, dot_limits.DAILY}
 # The notice of the service has no typed reset, and its words are private.
-DAILY_TEXT = dot_limits.DAILY_MESSAGE + " The service gave no reset time."
+DAILY_TEXT = (
+    "Dot reached its daily limit. The service gave no reset time. Ask the gateway operator about account availability."
+)
 
 
 def _quota_message(fields):
