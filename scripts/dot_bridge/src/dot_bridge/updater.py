@@ -359,6 +359,7 @@ def point(versions, tag):
 
 
 def recover(versions, *, retry=None):
+    idle_at = 0.0
     journal = versions / "previous"
     pending = {}
     if journal.exists():
@@ -379,6 +380,11 @@ def recover(versions, *, retry=None):
                         raise ValueError("Review the profile before restarting its gateway.")
                     start_checked(python, home)
                     status = gateway_info(home, launcher)
+                    # A retry must not trip its own idle guard immediately after restoring a stopped gateway.
+                    # The actual stop still checks ownership, current activity and the instance under its lock.
+                    idle = status.get("idle_seconds")
+                    if retry and status.get("in_flight") == 0 and idle is not None and idle < 5:
+                        idle_at = max(idle_at, time.monotonic() + 5 - idle)
                 if not status.get("owned") or not status.get("healthy"):
                     raise ValueError("Gateway ownership or health could not be verified.")
                 if status.get("instance") != instance and not gateway_matches(
@@ -403,6 +409,8 @@ def recover(versions, *, retry=None):
         if not record["stops"]:
             journal.unlink()
     clean(versions)
+    if not pending and idle_at and (delay := idle_at - time.monotonic()) > 0:
+        time.sleep(delay)
     return pending
 
 

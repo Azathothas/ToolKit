@@ -507,3 +507,53 @@ def test_retry_after_gateway_restart_keeps_the_requested_build(update, monkeypat
     assert ("error" not in result) == matching_build
     assert (selected(versions) == args.to) == matching_build
     assert (versions / "previous").exists() != matching_build
+
+
+def test_retry_can_switch_an_idle_gateway_it_just_restored(update, monkeypatch):
+    from dot_bridge import gateway
+
+    args, root, home, _ = update
+    versions = root / VERSIONS
+    versions.mkdir()
+    journal = dict(selection=None, version=updater.__version__, stops={str(home): "gone"})
+    (versions / "previous").write_text(json.dumps(journal))
+    state, clock, starts = {"running": False}, [100.0], []
+
+    def start(python, profile):
+        starts.append(python)
+        version = updater.__version__ if len(starts) == 1 else "2.0.0"
+        state.update(
+            running=True,
+            owned=True,
+            healthy=True,
+            instance=str(len(starts)),
+            port=18123,
+            running_version=version,
+            in_flight=0,
+            started=clock[0],
+        )
+
+    def info(*_):
+        return dict(state, idle_seconds=clock[0] - state.get("started", clock[0]))
+
+    def stop(home, action, **options):
+        assert options["expected_instance"] == "1" and options["if_idle"] == 5
+        stopped = info()["idle_seconds"] >= options["if_idle"]
+        state["running"] = not stopped
+        return {"stopped": stopped}
+
+    def sleep(seconds):
+        assert 0 < seconds <= 5
+        clock[0] += seconds
+
+    monkeypatch.setattr(
+        updater, "time", SimpleNamespace(time=updater.time.time, monotonic=lambda: clock[0], sleep=sleep)
+    )
+    monkeypatch.setattr(updater, "start_checked", start)
+    monkeypatch.setattr(updater, "guarded_start_available", lambda _: True)
+    monkeypatch.setattr(updater, "gateway_info", info)
+    monkeypatch.setattr(gateway, "manage", stop)
+    result = updater.update_release(args)
+    assert "error" not in result
+    assert result["gateways"][str(home)].get("running_version") == "2.0.0"
+    assert len(starts) == 2
