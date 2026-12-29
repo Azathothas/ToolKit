@@ -164,7 +164,7 @@ def test_windows_step_uses_the_invoking_shell(tmp_path, monkeypatch):
     client = tmp_path / "a client"
     monkeypatch.delenv("MSYSTEM", raising=False)
     step = post.sign_in_step(home, client)
-    assert "one’’s home" in step.command and step.command == step.argv[-1]
+    assert "one’’s home" in step.command and step.argv[-1] in step.command
     monkeypatch.setenv("MSYSTEM", "MINGW64")
     for binary in (client, None):
         step = post.sign_in_step(home, binary)

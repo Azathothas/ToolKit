@@ -502,6 +502,7 @@ def resolve_codex(
     *,
     avoid_paths: set[Path] | None = None,
     reject_batch_shims: bool = False,
+    package_roots=None,
 ) -> CodexSelection:
     """Select the Codex CLI to run, and say why.
 
@@ -509,7 +510,9 @@ def resolve_codex(
     version among the discovered binaries wins; equal versions keep the `codex_candidates` order. Without any
     readable version, keep the first candidate for diagnostics. Setup refuses an unverified CLI.
     """
-    found = codex_candidates(explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims)
+    found = codex_candidates(
+        explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims, package_roots=package_roots
+    )
     return _select_codex(found)
 
 
@@ -580,9 +583,12 @@ def find_codex_binary(
     explicit: str | None = None,
     avoid_paths: set[Path] | None = None,
     reject_batch_shims: bool = False,
+    package_roots=None,
 ) -> str | None:
     """Return a verified command. Setup keeps an unverified path only for diagnostics."""
-    selection = resolve_codex(explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims)
+    selection = resolve_codex(
+        explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims, package_roots=package_roots
+    )
     return selection.path if selection.version else None
 
 
@@ -614,9 +620,14 @@ def _appx_install_locations() -> list[Path]:
     return [Path(line.strip()) for line in (res.stdout or "").splitlines() if line.strip()]
 
 
+def registered_codex_packages() -> list[Path]:
+    """The package roots that the registry names, without the Appx query. That starts a PowerShell for two seconds."""
+    return [root for _v, _s, root in reversed(_scan_hkcu_codex_packages()) if root is not None]
+
+
 def codex_package_roots() -> list[Path]:
     """Newest-first OpenAI.Codex package roots: HKCU repository, then the Appx query (cached)."""
-    roots = [root for _v, _s, root in reversed(_scan_hkcu_codex_packages()) if root is not None]
+    roots = registered_codex_packages()
     if roots:
         return roots
     cached = _ttl_cached("appx", lambda: {"roots": [str(p) for p in _appx_install_locations()]})

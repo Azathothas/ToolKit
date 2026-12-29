@@ -535,23 +535,35 @@ def uses_powershell():
     return os.name == "nt" and not in_git_bash()
 
 
-def _shell_path(path: Path) -> str:
-    if uses_powershell():
-        from .remote_mcp import _ps_quote
+def _ps_quoted(text) -> str:
+    # PowerShell also takes the typographic single quotes for a quote.
+    return "'" + re.sub(r"['\u2018-\u201b]", r"\g<0>\g<0>", str(text)) + "'"
 
-        return _ps_quote(str(path))
+
+def _shell_path(path: Path) -> str:
+    """In double quotes a path is right in Command Prompt, PowerShell and Git Bash. Command Prompt knows no others."""
+    if uses_powershell():
+        return _ps_quoted(path) if re.search(r"[$`]", str(path)) else f'"{path}"'
     return shlex.quote(str(path))
+
+
+def _login_script(home, codex) -> str:
+    return f"Set-Item Env:CODEX_HOME {_ps_quoted(home)}; & {_ps_quoted(codex)} login"
+
+
+def windows_login(home, codex) -> str:
+    """One line for Command Prompt, both PowerShells and Git Bash. It has no `$`, which some of them would replace."""
+    script = _login_script(home, codex)
+    if re.search(r'[$`"]', script):  # Such a path is only safe in PowerShell.
+        return f"& {{ $oldHome=$env:CODEX_HOME; try {{ {script} }} finally {{ $env:CODEX_HOME=$oldHome }} }}"
+    return f'powershell -NoProfile -Command "{script}"'
 
 
 def _login_command(home: Path, codex: Path, *, powershell=None) -> str:
     if powershell is None:
         powershell = uses_powershell()
     if powershell:
-        folder, binary = _shell_path(home), _shell_path(codex)
-        return (
-            f"& {{ $oldHome=$env:CODEX_HOME; try {{ $env:CODEX_HOME={folder}; & {binary} login }} "
-            "finally { $env:CODEX_HOME=$oldHome } }"
-        )
+        return windows_login(home, codex)
     return f"CODEX_HOME={shlex.quote(str(home))} {shlex.quote(str(codex))} login"
 
 
@@ -564,10 +576,11 @@ class SignInStep(NamedTuple):
 def sign_in_step(home: Path, binary=...) -> SignInStep:
     """Use the same profile and verified executable as doctor, including private installations."""
     if binary is ...:
-        from .runtime_env import find_codex_binary
+        from .runtime_env import find_codex_binary, registered_codex_packages
 
         try:
-            binary = find_codex_binary()
+            # Many commands print this step, so it must not cost seconds. Setup itself searches everywhere.
+            binary = find_codex_binary(package_roots=registered_codex_packages)
         except AuthError:
             binary = None
     if not binary:
@@ -576,7 +589,8 @@ def sign_in_step(home: Path, binary=...) -> SignInStep:
     command = _login_command(home, Path(binary))
     sh = _login_command(home, Path(binary), powershell=False)
     if os.name == "nt":
-        argv = ["powershell.exe", "-NoProfile", "-Command", command] if uses_powershell() else ["bash", "-c", sh]
+        script = ["powershell.exe", "-NoProfile", "-Command", _login_script(home, binary)]
+        argv = script if uses_powershell() else ["bash", "-c", sh]
     else:
         argv = ["env", *shlex.split(sh)]
     return SignInStep(command, argv, sh)

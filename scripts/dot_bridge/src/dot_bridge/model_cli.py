@@ -2,7 +2,6 @@
 """Model discovery and the evidence available before submitting a Dot turn."""
 
 import os
-import re
 import shlex
 import shutil
 from datetime import UTC, datetime
@@ -264,11 +263,9 @@ def login_command(home):
     if os.name != "nt":
         return _login_sh(home)
 
-    def quoted(path):
-        return "'" + re.sub(r"['\u2018-\u201b]", lambda m: "'" + m[0], path) + "'"
+    from .post_install import windows_login
 
-    own = _own_codex()
-    return f"$env:CODEX_HOME = {quoted(str(home))}; {'& ' + quoted(own) if own else 'codex'} login"
+    return windows_login(home, _own_codex() or "codex")
 
 
 def login_hints(home):
