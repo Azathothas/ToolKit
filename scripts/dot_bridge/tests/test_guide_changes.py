@@ -184,3 +184,10 @@ def test_pool_creation_guide_explains_account_bound_replies():
 def test_gateway_guide_distinguishes_recent_requests_from_log_review():
     guide = reference.GATEWAY_RUN
     assert "256 KiB" in guide and "2 MiB" in guide and "10" in guide.split("256 KiB")[1][:120]
+
+
+def test_setup_guide_distinguishes_missing_receipts_from_missing_results():
+    guide = reference.COMPUTE
+    for fact in ("setup_request_missing", "/workspace/.dot-bridge-lease", "/etc/machine-id", "setup_disk_changed"):
+        assert fact in guide
+    assert "receipt" in guide.split("setup_result_missing", 1)[1][:160]

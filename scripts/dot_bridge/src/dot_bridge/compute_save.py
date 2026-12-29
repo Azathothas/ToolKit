@@ -917,7 +917,6 @@ def save(
                 "on the machine": receipt.get("seconds"),
             },
         ), 2 if partial else 0
-
     except (BridgeError, OSError, TransportError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         if slow(exc) or isinstance(exc, subprocess.SubprocessError):
             report = not_ended(

@@ -2661,7 +2661,7 @@ For repeatable starts, generate 32 random lowercase hexadecimal digits before su
 A fresh invocation
 without an ID chooses a new one. The machine reserves each ID in `.requests/` before launching work. A replay
 returns `request_used`; inspect `compute job list LEASE --json` for that ID. A receipt survives output pruning
-and can also identify a try interrupted before launch.
+and reserves the ID even when a refusal or an interruption prevents the launch. Such a receipt can exist without a listed job.
 
 On `start_unconfirmed`, inspect the job list on the original lease and profile before starting more work.
 Over HTTP MCP, use the suggested `compute_job` list call in the same session. Ask the gateway operator for steps that need local access.
@@ -2674,14 +2674,20 @@ The keeper checks Linux boot and process identities before reporting a job as ru
 records can lose output and the ability to stop a job by name.
 
 A job reply with `machine_error` reports an operating system error on the lease.
-Check permissions and free space in the lease job directory, then run `dot_bridge compute job list LEASE`.
+Check permissions and free space in the lease job directory. If the listing itself failed, look at the lease with `dot_bridge compute status LEASE`.
 
 On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds byte offsets by run ID for
 the last 200 logs read. Concurrent readers update offsets under `job-cursors.lock`. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
-If another program holds the file, the bridge tries for about two seconds after it has printed the log. Then stderr says that the offset was not saved.
+If the saved offset is unreadable, damaged or past the end of the log, stderr says so and the log starts at byte zero.
+If another program holds the file, the bridge tries for about two seconds after it has printed the log. Then stderr says that the offset was not saved, and the next read can repeat text.
 
 For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
+
+The lease record keeps a request ID for each setup script. With `setup_result_missing`, the machine has the receipt of the request and no result.
+With `setup_request_missing`, it has neither. The PC then compares the mark of the disk with the lease record: `/workspace/.dot-bridge-lease`, or `/etc/machine-id` in a guest.
+On the same disk it sends the same request again. The machine refuses it on another disk with `setup_disk_changed`.
+The mark does not prove that the job records are still there. If you delete them while a start is unconfirmed, the script can run twice.
 
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
 a running job and its descendants, including processes that create a new session. When the job ends on its own,
