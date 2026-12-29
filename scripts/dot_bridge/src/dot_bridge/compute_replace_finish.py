@@ -3,6 +3,7 @@
 before `compute down NAME-old`. Nothing here leases a machine."""
 
 import json
+import re
 
 from . import compute_replace_left as left, compute_session
 from .compute_errors import printable
@@ -203,8 +204,19 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
     row = manager.record(new) if new else None
     name = compute_session.alias_of((row or {}).get("compute")) or new or target
     if old is None:
+        # After two swaps the first machine belongs to the second one. That one can have ended before it.
+        rows = manager.records() if visible is None else {h: r for h, r in manager.records().items() if h in visible}
+        kept = {compute_session.alias_of(r.get("compute")): (r.get("compute") or {}) for r in rows.values()}
+        older = [
+            command_text([*prefix(manager), "down", alias])
+            for alias, member in kept.items()
+            if alias and re.fullmatch(re.escape(name) + r"-old(-\d+)?", alias) and member.get("replacement_old")
+        ]
+        rest = "so there is nothing to end."
+        if older:
+            rest = f"but one from an earlier replacement still costs. End it with: {'; '.join(older)}."
         text = (
-            f"This buys 0 machines. No previous machine of {name} is left, so there is nothing to end. For another "
+            f"This buys 0 machines. No previous machine of {name} is left, {rest} For another "
             f"replacement run dot_bridge compute measure {name}, then dot_bridge compute replace {name} without --end-old."
         )
         if item := ended_there(plan, target, new):

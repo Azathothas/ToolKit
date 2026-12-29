@@ -473,3 +473,14 @@ def test_an_ambiguous_name_leaves_the_handle_as_a_way(swapped):
         swap.command(swapped.manager, "dev-old", yes=True, end_old=True)
     assert compute_calls.down(swapped.manager, OLD, swapped.order.append, yes=True)[1] == 0
     assert OLD not in swapped.rows
+
+
+def test_an_older_previous_machine_is_not_forgotten(swapped):
+    """Two swaps left two machines. After the end of the later one the first still costs."""
+    swapped.rows.pop(OLD)
+    first = dict(alias="dev-old", replacement_old=dict(id="first", new=OLD))
+    swapped.rows["env-" + "c" * 32] = dict(state="running", compute=first)
+    swapped.rows["env-" + "d" * 32] = dict(state="running", compute=dict(alias="dev-old-2"))
+    report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    text = report["machines"][0]["detail"]
+    assert not code and "compute down dev-old" in text and "dev-old-2" not in text and "nothing to end" not in text
