@@ -990,11 +990,17 @@ def test_abandoned_environment_turn_is_never_replaced_unseen(env, environment, s
     assert reply.status_code == 409 and reply.headers["x-should-retry"] == "false"
     # The refusal also ends the request that lost its client. Its row can come before or after this one.
     refusal = next(row for row in h.log(4) if row["status"] == 409)
-    assert refusal["reason"] == "environment_effects" and "Check them" in reply.json()["error"]["message"]
+    reason = "recovery_wait_expired" if status else "environment_effects"
+    assert refusal["reason"] == reason and "Check them" in reply.json()["error"]["message"]
+    if status:
+        # The service confirms that the work still runs. No message may go past it until it has ended.
+        assert h.post(PATH, body, headers).status_code == 409
+        assert len(h.asb.added) == 1 and not h.asb.interrupts
+        h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_COMPLETED")]
     assert len(h.asb.added) == 1 and not h.asb.interrupts
-    # The refusal comes once. The user decided to go on.
+    # Without such a confirmation the refusal comes once. The user decided to go on.
     assert on_new_worker(h, body, headers) == "next"
-    assert h.asb.added[-1]["thread"] != old
+    assert len(h.asb.added) == 2 and (status or h.asb.added[-1]["thread"] != old)
     # The request that lost its client has its own row.
     assert 499 in [row["status"] for row in h.log(6)]
 
