@@ -54,9 +54,7 @@ def guest(machine, live, tmp_path, monkeypatch):  # noqa: F811
     seed.mkdir(parents=True)
     (seed / "compute-proxy.crt").write_text(pem)
     step = STEP.read_text().replace("to=/usr/local", f"to={tree}/usr/local")
-    script = (
-        f'update-ca-certificates() {{ true; }}; problem() {{ echo "$*" >&2; exit 9; }}; {step}\nauthorities {seed.parent}'
-    )
+    script = f'update-ca-certificates() {{ true; }}; problem() {{ echo "$*" >&2; exit 9; }}; {step}\nauthorities {seed.parent}'
     subprocess.run(["bash", "-c", script], check=True)
     (tree / "root/.ssh/authorized_keys").write_text("ssh-ed25519 AAAAgiven dot-bridge-guest\n")
     # Then the setup of the bridge.
