@@ -8,12 +8,15 @@ import logging
 import math
 import re
 import shlex
+import sys
 import socket
 import ssl
 import threading
 import time
 import uuid
 import weakref
+from pathlib import Path
+from functools import cache
 from collections import deque
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
@@ -54,6 +57,48 @@ CIRCUIT_WAIT_S = 20
 OWNER_WAIT_S = 5
 GUARD_WAIT_S = 5
 current_receipt = ContextVar("provider_receipt", default=None)
+
+
+@cache
+def _boot_id():
+    if sys.platform == "win32":
+        # SystemBootEnvironmentInformation starts with the boot session GUID.
+        import ctypes
+
+        data = ctypes.create_string_buffer(32)
+        if ctypes.windll.ntdll.NtQuerySystemInformation(90, data, len(data), None) == 0:
+            return uuid.UUID(bytes_le=data.raw[:16]).hex
+    elif sys.platform.startswith("linux"):
+        with suppress(OSError, ValueError):
+            return uuid.UUID(Path("/proc/sys/kernel/random/boot_id").read_text().strip()).hex
+    # Without boot evidence, trust monotonic values only within this process.
+    return uuid.uuid4().hex
+
+
+def wait_clock(since, stamp, clock):
+    """Return elapsed time and the anchor a successor on this boot can reuse."""
+    boot, mono = _boot_id(), clock.monotonic()
+    if stamp is not None and (
+        not isinstance(stamp, dict)
+        or not isinstance(stamp.get("boot"), str)
+        or not isinstance(stamp.get("renewed"), bool)
+        or any(
+            not isinstance(stamp.get(k), (int, float)) or not math.isfinite(stamp[k]) for k in ("since", "mono", "wall")
+        )
+    ):
+        raise BridgeError("Damaged wait clock. Check the original result.", code="invalid_binding")
+    if stamp and stamp["since"] == since and stamp["boot"] == boot:
+        return max(0, mono - stamp["mono"]), stamp
+    now = clock.time()
+    renewed = False
+    elapsed = max(0, now - since)
+    if stamp and stamp["since"] == since:
+        renewed = stamp["renewed"]
+        elapsed = now - stamp["wall"]
+        if not 0 <= elapsed <= MAX_OUTAGE_S:
+            elapsed = MAX_OUTAGE_S if renewed else 0
+            renewed = True
+    return elapsed, dict(since=since, wall=now - elapsed, boot=boot, mono=mono - elapsed, renewed=renewed)
 
 
 def _digest(value):
@@ -707,6 +752,10 @@ class Receipt:
         previous = self.data
         atomic_write_text(self.path, json.dumps(data, ensure_ascii=False), private=True)
         self.data = data
+        for name in ("first_seen", "outage_started", "created_at"):
+            if name in previous and name not in data:
+                with suppress(OSError):
+                    self.path.with_suffix("." + name + ".clock").unlink(missing_ok=True)
         if previous.get("abandoned") and not self.detached() and previous.get("key"):
             marker = self.path.parent / "detached" / _digest(previous["key"])
             with suppress(OSError, Timeout), _marker_guard(marker):
@@ -721,7 +770,7 @@ class Receipt:
             self.save(state="frontier", created_at=time.time())
         now = time.time()
         # The list can come back at any time, and nothing was sent. Give up only after a long outage.
-        if now - min(now, self.data.get("created_at", now)) >= MAX_OUTAGE_S:
+        if self._wait_age("created_at") >= MAX_OUTAGE_S:
             return _frontier_error(0)
         left = math.ceil(self.data.get("reconcile_at", 0) - now)
         if 0 < left <= FRONTIER_RETRY_S:
@@ -734,7 +783,12 @@ class Receipt:
     def refuse(self):
         self.save(state="refused", response_id=self.response_id)
 
+    def _clear_clocks(self):
+        for name in ("first_seen", "outage_started", "created_at"):
+            self.path.with_suffix("." + name + ".clock").unlink(missing_ok=True)
+
     def rejected(self):
+        self._clear_clocks()
         self.path.unlink(missing_ok=True)
         self.data = {}
 
@@ -767,7 +821,7 @@ class Receipt:
     def outage_seconds(self):
         elapsed = self.data.get("outage_seconds", 0)
         if "outage_started" in self.data:
-            elapsed += max(0, time.time() - self.data["outage_started"])
+            elapsed += self._wait_age("outage_started")
         return elapsed
 
     def uncertain_age(self):
@@ -947,19 +1001,33 @@ class Receipt:
             details={"operator_action": MANUAL_ACTION},
         )
 
+    def _wait_age(self, field):
+        # Older releases include every unknown receipt field in the operator reference.
+        # Keep clock metadata beside the locked receipt, keyed by its original timestamp.
+        path = self.path.with_suffix("." + field + ".clock")
+        try:
+            stamp = json.loads(read_shared(path))
+        except FileNotFoundError:
+            stamp = None
+        except (ValueError, RecursionError) as exc:
+            raise BridgeError("Damaged wait clock. Check the original result.", code="invalid_binding") from exc
+        elapsed, current = wait_clock(self.data[field], stamp, time)
+        if current is not stamp:
+            atomic_write_text(path, json.dumps(current), private=True)
+        return elapsed
+
     def wait_limit(self, *, waited=None):
         """The first refusal owns the deadline. A caller without the receipt lock supplies its own clock."""
         if waited is None:
             now = time.time()
             since = self.data.get("first_seen")
-            if since is None or since > now or "created_at" not in self.data:
+            if since is None or "created_at" not in self.data:
                 # Older gateways preserve first_seen and exclude it from the replay resolve reference.
                 fields = {"first_seen": now}
                 if "created_at" not in self.data:
                     fields["created_at"] = self.path.stat().st_mtime if since is None else since
                 self.save(**(self.data | fields))
-                since = now
-            waited = now - since
+            waited = self._wait_age("first_seen")
         if waited < MAX_OUTAGE_S:
             return None
         action = self.command()
@@ -1307,7 +1375,7 @@ def claim(home, key, *, expire=True):
                                 prior.data.get("state") in ("complete", "frontier", "refused")
                                 and old.stat().st_mtime < time.time() - TTL
                             ):
-                                old.unlink()
+                                prior.rejected()
                             else:
                                 prior.retire()
                 except (BridgeError, OSError, Timeout):
@@ -1435,7 +1503,11 @@ def owner_wait(root, key):
         if not budget.data:
             budget.save(state="waiting", first_seen=time.time())
         since = budget.data["first_seen"]
-        return since, max(0, time.time() - since)
+        stamp = budget.data.get("clock")
+        elapsed, anchor = wait_clock(since, stamp, time)
+        if anchor is not stamp:
+            budget.save(**(budget.data | {"clock": anchor}))
+        return since, elapsed
 
 
 def same_request(error):

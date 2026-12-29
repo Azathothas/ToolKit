@@ -14,6 +14,7 @@ def test_known_running_effectful_turn_remains_retrievable(h, monkeypatch, tmp_pa
     h.service.unlisted = False
     clock = Mock(wraps=time)
     clock.time.return_value = time.time()
+    clock.monotonic.return_value = time.monotonic()
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 900)
     monkeypatch.setattr(replay, "PRIOR_WAIT_S", 0)
     monkeypatch.setattr(pool, "time", clock)
@@ -21,6 +22,7 @@ def test_known_running_effectful_turn_remains_retrievable(h, monkeypatch, tmp_pa
     client.say()
     for elapsed in (0, 600, 600):
         clock.time.return_value += elapsed
+        clock.monotonic.return_value += elapsed
         assert client.post() is None
     saved = replay.Receipt(receipt).data
     assert len(h.service.running()) == 1 and len(h.asb.interrupts) == 0
@@ -54,10 +56,12 @@ def test_completion_racing_interruption_remains_readable(h, monkeypatch, stream)
     monkeypatch.setattr(replay, "PRIOR_WAIT_S", 0)
     clock = Mock(wraps=time)
     clock.time.return_value = time.time()
+    clock.monotonic.return_value = time.monotonic()
     monkeypatch.setattr(pool, "time", clock)
     client.say()
     assert client.post() is None
     clock.time.return_value += 2
+    clock.monotonic.return_value += 2
     later = client.post()
     assert finished and later
     again = client.post(*original)

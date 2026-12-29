@@ -224,6 +224,7 @@ def _after(route: Route, environment: str) -> Route:
         route,
         intent=None,
         open_since=0,
+        open_clock=None,
         account=prior.account,
         binding=prior.binding,
         environment=environment,
@@ -309,6 +310,7 @@ class Turn:
             conv.route,
             intent=None,
             open_since=0,
+            open_clock=None,
             pending=tuple(digest(c) for c in pending),
             replayable=self._replayable and output_items is not None,
             placed_at=time.time()
@@ -809,7 +811,13 @@ class DotPool:
                 # Still holding the scoped conversation lock. Commit the historical pointer
                 # and clear the old pause atomically, before creating a different intent.
                 try:
-                    how = self._settle(settle, req, digest(scope, route.revision), prior, route.open_since)
+                    waited = 0.0
+                    if route.open_since:
+                        waited, stamp = replay.wait_clock(route.open_since, route.open_clock, time)
+                        if stamp is not route.open_clock:
+                            route = replace(route, open_clock=stamp)
+                            conv.save(route)
+                    how = self._settle(settle, req, digest(scope, route.revision), prior, waited)
                 except _Restart as closed:
                     self._reopen(conv, route, closed, anew, environment, advancing=True)
                 except BridgeError as exc:
@@ -1221,7 +1229,7 @@ class DotPool:
                         except PoolError as exc:
                             self._still_open(conv, route, exc, anew, environment)
                     else:
-                        conv.save(replace(route, intent=intent, open_since=0), received=req.received)
+                        conv.save(replace(route, intent=intent, open_since=0, open_clock=None), received=req.received)
                         if self._closed or (deadline is not None and time.monotonic() >= deadline):
                             conv.save(route)
                             raise PoolError()
@@ -1331,6 +1339,7 @@ class DotPool:
                                 placed_at=time.time() if new_waiter else route.placed_at,
                                 refused=False,
                                 open_since=0,
+                                open_clock=None,
                             ),
                             forecast=forecast,
                         )
@@ -1414,13 +1423,13 @@ class DotPool:
             # A refusal during lookup says nothing about the original submission.
             raise _uncertain(exc) from None
 
-    def _settle(self, settle, req: ProviderRequest, issuer: str, prior: Intent, since: float) -> str:
+    def _settle(self, settle, req: ProviderRequest, issuer: str, prior: Intent, waited: float) -> str:
         """Ask the member of an earlier request about its turn: `unsent`, `ended` or `dropped`."""
         member = next((m for m in self.config.members if m.account == prior.account), None)
         if not settle or not member:
             raise _uncertain()
         try:
-            return settle(_attempt(member, req, issuer, prior), time.time() - since if since else 0)
+            return settle(_attempt(member, req, issuer, prior), waited)
         except OSError:
             raise _uncertain() from None
 
@@ -1436,12 +1445,12 @@ class DotPool:
         # Another process owns the receipt while it works on the request. Its lock ends with it.
         owned = getattr(cause, "code", None) == "conversation_conflict"
         now = time.time()
-        # A start in the future means that somebody set the clock back. The wait then begins again.
-        since = route.open_since if 0 < route.open_since <= now else now
-        rest = replay.MAX_OUTAGE_S - (now - since)
-        if since != route.open_since:
-            conv.save(replace(route, open_since=since))
-        elif not counted and not owned and rest <= 0:
+        since = route.open_since or now
+        age, stamp = replay.wait_clock(since, route.open_clock, time)
+        rest = replay.MAX_OUTAGE_S - age
+        if stamp is not route.open_clock:
+            conv.save(replace(route, open_since=since, open_clock=stamp))
+        if not counted and not owned and rest <= 0:
             closed = _Restart(None, "dropped")
             if environment != "none":
                 closed = _Restart(_environment_effects(open_turn=True), "refused")
@@ -1457,7 +1466,7 @@ class DotPool:
         """Forget a turn that cannot run any more, and dispatch the request again if it may run: always raises."""
         prior, how = route.intent, closed.how
         if how == "unsent":
-            conv.save(replace(route, intent=None, open_since=0))
+            conv.save(replace(route, intent=None, open_since=0, open_clock=None))
             raise closed
         if how == "refused" and not advancing and not prior.keyed:
             # Only the intent can recognize an equal repeat. The next message closes it.

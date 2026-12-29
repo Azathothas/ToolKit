@@ -79,12 +79,13 @@ class Route:
     refused: bool = False
     # When a request first found that nobody can say how the turn of `intent` stands.
     open_since: float = 0
+    open_clock: dict | None = None
     substituted_for: str = ""
     placed_at: float = 0  # Last successful finish of a conversation placed from an all-account wait.
 
 
 # 0.1.17 cannot read a row with a field that it does not know. Such a field is stored only when it says something.
-_LATER_FIELDS = {"anew", "open_since", "substitute", "effort", "substituted_for", "placed_at"}
+_LATER_FIELDS = {"anew", "open_since", "open_clock", "substitute", "effort", "substituted_for", "placed_at"}
 
 
 def _dump(record: Intent | Route | Health) -> str:

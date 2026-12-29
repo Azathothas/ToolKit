@@ -1275,6 +1275,8 @@ def test_client_is_still_there_when_the_long_wait_ends(h, monkeypatch, cause):
     clock = Mock(wraps=time)
     start = time.time()
     clock.time.side_effect = lambda: start + passed
+    epoch = time.monotonic()
+    clock.monotonic.side_effect = lambda: epoch + passed
     monkeypatch.setattr(pool, "time", clock)
     monkeypatch.setattr(replay, "time", clock)
     for _ in range(30):
@@ -1982,7 +1984,7 @@ def test_pooled_previous_response_survives_clock_jump_after_restart(h, monkeypat
 @pytest.mark.parametrize("stamp", ["created_at", "first_seen", None], ids=["dated", "legacy", "undated"])
 def test_earlier_release_can_check_the_printed_wait_reference(tmp_path, monkeypatch, stamp):
     now = Mock(return_value=1100.0)
-    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now))
+    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now, monotonic=now))
     path = tmp_path / ("a" * 64 + ".json")
     receipt = replay.Receipt(path)
     age = {stamp: 1000} if stamp else {}
@@ -2067,7 +2069,7 @@ def test_lost_json_reader_releases_binding_before_delivery(h, monkeypatch, failu
 )
 def test_receipt_refusals_end_from_first_wait(tmp_path, monkeypatch, refusal):
     now = Mock(return_value=1000.0)
-    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now, monotonic=time.monotonic))
+    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now, monotonic=now))
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 60)
     path = tmp_path / ("a" * 64 + ".json")
     if refusal != "frontier":
@@ -2120,7 +2122,11 @@ def test_pooled_wait_expires_across_requests_and_restart(h, monkeypatch, wait):
     monkeypatch.setattr(replay, "PRIOR_WAIT_S", 0)
     if wait == "history search":
         monkeypatch.setattr(replay, "lookup", lambda *_: replay.Lookup("incomplete"))
+    # Reuse the monotonic origin already written by the initial refused request.
+    anchor = receipt.path.with_suffix(".first_seen.clock")
+    epoch = json.loads(anchor.read_text())["mono"] if anchor.exists() else time.monotonic()
     for elapsed in (0, 59, 60):
+        clock.monotonic.return_value = epoch + elapsed
         clock.time.return_value = start + elapsed
         if elapsed == 59:
             h.restart()
@@ -2318,11 +2324,13 @@ def test_outage_expiry_preserves_prior_submission(h, monkeypatch):
     client.say()
     clock = Mock(wraps=time)
     clock.time.return_value = time.time()
+    clock.monotonic.return_value = time.monotonic()
     for module in (pool, replay):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 900)
     for seconds in (0, 600, 600):
         clock.time.return_value += seconds
+        clock.monotonic.return_value += seconds
         assert client.post() is None
     saved = replay.Receipt(path).data
     assert saved["state"] == "submitting" and saved["client_message_id"] == message
@@ -2339,7 +2347,7 @@ def test_outage_expiry_preserves_prior_submission(h, monkeypatch):
 def test_legacy_receipt_age_does_not_spend_the_first_refusal(tmp_path, monkeypatch):
     # Earlier releases use first_seen as the original record's mtime, even before checking a worker.
     now = Mock(return_value=5000.0)
-    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now))
+    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now, monotonic=now))
     path = tmp_path / ("a" * 64 + ".json")
     replay.Receipt(path).save(state="active", phase="admitted", first_seen=1000.0, turn_id="turn")
     for elapsed in (0, 600, 900):
@@ -2443,10 +2451,12 @@ def test_failed_interrupt_keeps_original_turn_open(h, monkeypatch, outcome):
     clock.time.return_value = time.time()
     monkeypatch.setattr(pool, "time", clock)
     monkeypatch.setattr(replay, "PRIOR_WAIT_S", 0)
+    clock.monotonic.return_value = time.monotonic()
     monkeypatch.setattr(h.asb, "interrupt_turn", disconnected)
     client.say()
     assert client.post() is None
     clock.time.return_value += 2
+    clock.monotonic.return_value += 2
     reply = client.post()
     assert attempted == [old] and h.service.running()[0]["row"]["id"] == old
     assert len(h.asb.added) == 1 and reply is None
@@ -2517,7 +2527,7 @@ def test_repeat_preserves_unstopped_turn_on_another_gateway(h, monkeypatch, outc
 
 def test_recovery_grace_subtracts_outages_before_rounding(tmp_path, monkeypatch):
     now = Mock(return_value=1004.1)
-    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now))
+    monkeypatch.setattr(replay, "time", SimpleNamespace(time=now, monotonic=now))
     receipt = replay.Receipt(tmp_path / ("a" * 64 + ".json"))
     receipt.save(state="submitting", phase="dispatching", created_at=1000.0, outage_seconds=3.8)
     assert receipt.age() == 4
