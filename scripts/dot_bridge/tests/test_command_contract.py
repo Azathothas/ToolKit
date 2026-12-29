@@ -385,3 +385,25 @@ def test_job_json_quotes_nonprinting_unicode_without_changing_the_value(run, mon
     monkeypatch.setattr(cli, "_emit", inspect)
     result, code = run("compute", "job", "list", "dev")
     assert code == 0 and result["machines"][0]["jobs"][0]["last_line"] == message
+
+
+def test_unconfirmed_setup_keeps_the_launching_profile(run, monkeypatch, tmp_path):
+    from dot_bridge import compute_job
+
+    manager = run.lease.m
+    monkeypatch.setattr(
+        admission, "launch", lambda *args: (admission.derive(manager, HANDLE, manager.record(HANDLE)), 0)
+    )
+    monkeypatch.setattr(compute_job, "setup", lambda *args: dict(state="unknown", reason="start_unconfirmed"))
+    script = tmp_path / "setup script"
+    script.write_bytes(b"true")
+    report, code = run("compute", "up", "--resume", HANDLE, "--setup", str(script))
+    assert code == 1
+    assert report["setup"]["next_argv"] == [
+        *admission.prefix(manager),
+        "up",
+        "--resume",
+        HANDLE,
+        "--setup",
+        str(script),
+    ]

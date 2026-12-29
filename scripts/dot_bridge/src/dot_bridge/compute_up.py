@@ -49,20 +49,19 @@ def start(manager, args, script):
             }
         if show:
             show(b"", 0)
-        from .compute_session import command_text
-
         if repeat and done.get("exit_code") != 0:
-            retry = ["dot_bridge", "compute", "up", "--resume", report["handle"], "--setup", str(args.setup_file)]
+            words = ["up", "--resume", report["handle"], "--setup", str(args.setup_file.resolve())]
+            retry, line = [*prefix(manager), *words], compute_job._compute_command(manager, *words)
             if done.get("reason") == "start_unconfirmed":
                 done = {
                     **done,
                     "next_argv": retry,
-                    "detail": f"Start was unconfirmed. Recover this setup with {command_text(retry)}.",
+                    "detail": f"Start was unconfirmed. Recover this setup with {line}.",
                 }
             action = (
                 "run setup again" if "exit_code" in done or done["state"] == "not_started" else "recover this setup"
             )
-            args.progress(f"To {action}, run {command_text(retry)}")
+            args.progress(f"To {action}, run {line}")
         if done.get("exit_code") == 0 and done.get("detail"):
             args.progress(printable(done["detail"]))
         report["setup"] = done
