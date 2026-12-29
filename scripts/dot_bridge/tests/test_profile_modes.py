@@ -17,6 +17,15 @@ def mode(path):
     return stat.S_IMODE(path.stat().st_mode)
 
 
+@pytest.fixture
+def ordinary_umask():
+    previous = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(previous)
+
+
 @pytest.mark.parametrize("mask", ["022", "777"])
 def test_lock_creator_and_contender(tmp_path, mask):
     script = """
@@ -62,7 +71,7 @@ def test_old_directory_stays_as_found_and_doctor_quotes_repair(tmp_path):
     assert mode(lock) == 0o644
 
 
-def test_first_lock_without_directory_setup_waits_until_acquisition(tmp_path):
+def test_first_lock_without_directory_setup_waits_until_acquisition(tmp_path, ordinary_umask):
     from dot_bridge.profile_locks import FileLock
 
     path = tmp_path / ".dot_bridge/one/two/first.lock"
@@ -73,16 +82,21 @@ def test_first_lock_without_directory_setup_waits_until_acquisition(tmp_path):
         assert mode(path) == 0o600
 
 
-def test_lock_creation_on_filesystem_without_chmod(tmp_path, monkeypatch):
+def test_lock_creation_on_filesystem_without_chmod(tmp_path, monkeypatch, ordinary_umask):
     import errno
     from dot_bridge.profile_locks import FileLock
 
-    def no_modes(*args):
+    attempted = []
+
+    def no_modes(fd, requested):
+        attempted.append(requested)
         raise OSError(errno.EOPNOTSUPP, "unsupported")
 
     monkeypatch.setattr(os, "fchmod", no_modes)
-    with FileLock(tmp_path / ".dot_bridge/env/sample.lock"):
-        pass
+    path = tmp_path / ".dot_bridge/env/sample.lock"
+    with FileLock(path):
+        assert mode(path) == 0o600
+    assert attempted == [0o600]
 
 
 def test_doctor_reports_existing_lock_at_normal_entry(tmp_path, capsys):
