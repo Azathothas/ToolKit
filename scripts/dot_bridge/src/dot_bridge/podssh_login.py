@@ -52,6 +52,12 @@ def backend(home, override):
     return override or settings(home).get("ssh_backend", "openssh")
 
 
+def owns_stdout(home, args):
+    """The user's command can have written to stdout before the login broke. So no report goes there after it."""
+    command = args.compute_action == "ssh" and args.remote_command and not args.as_json
+    return bool(command) and backend(home, getattr(args, "ssh_backend", None)) == "podssh"
+
+
 def plan(manager, args, out):
     selected = getattr(args, "ssh_backend", None)
     if selected and out.get("ssh_argv"):
@@ -386,7 +392,7 @@ def run(manager, worker, row, route, args, *, container=False):
                 capture.ssh_note = note
             return None
     raise BridgeError(
-        f"SSH result unavailable on {route}. Command may have run. Check dot_bridge compute status {worker} and verify the result before repeating.",
+        f"The connection was lost on {route}. The command may have run. Check its result before you repeat it.",
         code="command_outcome_unknown",
     )
 

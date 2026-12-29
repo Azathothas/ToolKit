@@ -276,6 +276,30 @@ def test_signal_is_no_uncertain_result(admitted, monkeypatch, capsys, signal, ce
     assert said.strip() == f"The signal {signal} ended the command on the machine."
 
 
+@pytest.mark.parametrize("how", ["option", "setting", "openssh"])
+@pytest.mark.parametrize("code", ["command_outcome_unknown", "environment_unverified"])
+def test_no_report_behind_the_output_of_a_command(admitted, monkeypatch, capfd, how, code):
+    """A script reads the stdout of its command. The record of the lease came behind it when the login broke."""
+    from dot_bridge import compute_admission
+
+    manager, worker, _ = admitted
+
+    def broken(*args, **kwargs):
+        os.write(1, b"begun\n")
+        report = dict(state="unknown", reason=code, detail="The connection was lost.", next_argv=["x", "status"])
+        return report, 255 if code == "command_outcome_unknown" else 1
+
+    monkeypatch.setattr(compute_admission, "connect", broken)
+    if how == "setting":
+        (manager.home / "config.toml").write_text('[dot_bridge.compute]\nssh_backend="podssh"')
+    option = [] if how == "setting" else ["--ssh-backend", "podssh" if how == "option" else "openssh"]
+    ended = cli.main(["--codex-home", str(manager.home), "compute", "ssh", worker, *option, "--", "true"])
+    out, err = capfd.readouterr()
+    assert ended == (255 if code == "command_outcome_unknown" else 1)
+    assert "The connection was lost." in err and len(err.splitlines()) == 1
+    assert out.startswith("begun\n") and (out == "begun\n") is (how != "openssh"), out
+
+
 def test_scanner_fallback_and_terminal(admitted, monkeypatch, capsys):
     from test_compute_routes import args_for
 

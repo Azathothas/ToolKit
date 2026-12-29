@@ -4713,6 +4713,10 @@ def main(argv: list[str] | None = None) -> int:
 
                             why += " Run " + _display_command(next_step)["action"]
                         sys.stderr.write(f"dot_bridge compute {args.compute_action}: {report['reason']}: {why}\n")
+                        from .podssh_login import owns_stdout
+
+                        if owns_stdout(pctx.codex_home, args):
+                            report = None
                 else:
                     report, code = command(
                         manager, args.compute_action, args.handle, dry_run=getattr(args, "dry_run", False)
