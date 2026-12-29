@@ -1483,7 +1483,7 @@ class Binding:
 
     @classmethod
     def from_record(cls, key: str, data: dict[str, Any]) -> Binding:
-        if data.get("schema_version") != BINDING_SCHEMA_VERSION:
+        if not isinstance(data, dict) or data.get("schema_version") != BINDING_SCHEMA_VERSION:
             raise BridgeError("Unsupported binding record version.", code="invalid_binding")
         worker_key = data.get("worker_key")
         if worker_key is not None and (
