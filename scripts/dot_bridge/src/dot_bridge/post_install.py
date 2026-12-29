@@ -562,7 +562,7 @@ def windows_login(home, codex) -> str:
 
     There is no form for one shell: nothing tells for sure in which one a person types."""
     script = _login_script(home, codex)
-    if re.search('[$`"\u201c-\u201e]', script):  # Such a path is only safe in PowerShell.
+    if re.search(r'[$`"\u201c-\u201e]', script):  # Such a path is only safe in PowerShell.
         return f"& {{ $oldHome=$env:CODEX_HOME; try {{ {script} }} finally {{ $env:CODEX_HOME=$oldHome }} }}"
     return f'powershell -NoProfile -Command "{script}"'
 

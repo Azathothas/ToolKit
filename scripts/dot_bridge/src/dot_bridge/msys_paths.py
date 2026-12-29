@@ -197,7 +197,7 @@ def windows_line(words):
     for word in words:
         if re.fullmatch(r"[A-Za-z0-9_./:=+-]+", word):
             out.append(word)
-        elif not word or word.endswith("\\") or "\\\\" in word or re.search('[$`%!"\u201c-\u201e\r\n]', word):
+        elif not word or word.endswith("\\") or "\\\\" in word or re.search(r'[$`%!"\u201c-\u201e\r\n]', word):
             return None  # One of them would replace a part or end the word there.
         else:
             out.append(f'"{word}"')
