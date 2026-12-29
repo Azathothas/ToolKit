@@ -21,6 +21,15 @@ from dot_bridge.compute_replace_plan import Plan, STAGES
 from dot_bridge.env_access import Environments
 
 
+def guest_path(path):
+    """A path as the Linux guest reports it. A drive of Windows is its first folder."""
+    return "/" + path.as_posix().lstrip("/")
+
+
+def pc_path(path):
+    return path.removeprefix("/") if os.name == "nt" else path
+
+
 def emulate(folder, stop):
     with linux_files():
         _emulate(folder, stop)
@@ -115,6 +124,7 @@ def _emulate(folder, stop):
             result = "/workspace/.dot-bridge-setup/" + args[0] + "/init.sh"
         elif verb == "missing":
             result = replace_files.first_missing(root, args[0])
+            result = result and Path(result).as_posix()
         elif verb == "recovered":
             result = replace_files.inventory(root, additions=args)
         elif verb == "expect":
@@ -136,14 +146,14 @@ def _emulate(folder, stop):
                 replace_files.remember_archive(stage)
                 replace_files.install(root / name, stage, digest)
                 die("installed-" + name)
-            result = str(stage)
+            result = guest_path(stage)
         return dict(exit_code=0, stdout=json.dumps(result))
 
     def copy(m, args):
         left, right = (v.split(":", 1)[1] for v in (args.source, args.destination))
         if stop == "interrupt-copy":
             return None, 130
-        shutil.copyfile(left, right)
+        shutil.copyfile(pc_path(left), pc_path(right))
         die("copy-ack")
         return {"published": True}, 0
 
