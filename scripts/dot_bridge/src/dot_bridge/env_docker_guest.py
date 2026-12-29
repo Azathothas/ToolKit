@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: 0BSD
 """Start an isolated Docker daemon inside a Linux guest."""
 
+import errno
 import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -46,13 +48,23 @@ def main():
         if not store.parent.is_dir():
             sys.exit(22)
         settings = store / "daemon.json"
+        if not store.exists():
+            # Publish the directory with complete settings; a failed write must not claim the volume.
+            with tempfile.TemporaryDirectory(dir=store.parent) as temporary:
+                prepared = Path(temporary) / "store"
+                prepared.mkdir()
+                (prepared / settings.name).write_text(json.dumps(config))
+                try:
+                    prepared.rename(store)
+                except OSError as exc:
+                    if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                        raise
         try:
-            store.mkdir()
-        except FileExistsError:
-            if not settings.is_file() or json.loads(settings.read_text()) != config:
-                sys.exit(22)
-        else:
-            settings.write_text(json.dumps(config))
+            matches = settings.is_file() and json.loads(settings.read_text()) == config
+        except ValueError:
+            matches = False
+        if not matches:
+            sys.exit(22)
         context = docker("context", "inspect", "dot-bridge", "--format", "{{.Endpoints.docker.Host}}")
         if context.returncode == 0 and context.stdout.strip() != socket:
             sys.exit(23)

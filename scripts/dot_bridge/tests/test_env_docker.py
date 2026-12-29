@@ -248,3 +248,43 @@ def test_login_rejects_another_line_after_maximum_token(manager, monkeypatch, ca
     with pytest.raises(ValidationError):
         run()
     access.service.execute.assert_not_called()
+
+
+def test_failed_config_write_can_be_retried(tmp_path, monkeypatch):
+    import errno
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    from dot_bridge import env_docker_guest as guest
+
+    if sys.platform != "linux":
+        pytest.skip("Rootless daemon runs on Linux")
+    runtime = tmp_path / "run"
+    runtime.mkdir()
+    parent = tmp_path / "storage with spaces"
+    parent.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setattr(os, "getuid", lambda: 1000)
+    monkeypatch.setattr(guest.shutil, "which", lambda name: name)
+    monkeypatch.setattr(sys, "argv", ["guest", "overlay2", str(parent), ""])
+    # Stop at the existing, conflicting context. No daemon needs to run in this test.
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, stdout="other"))
+    original = Path.write_text
+
+    def short_write(path, value, **kwargs):
+        original(path, value[:1], **kwargs)
+        raise OSError(errno.ENOSPC, "full")
+
+    mask = os.umask(0o077)
+    try:
+        with monkeypatch.context() as disk:
+            disk.setattr(Path, "write_text", short_write)
+            with pytest.raises(OSError):
+                guest.main()
+        with pytest.raises(SystemExit) as result:
+            guest.main()
+        assert result.value.code == 23
+        assert json.loads((parent / "dot-bridge-docker/daemon.json").read_text())["storage-driver"] == "overlay2"
+    finally:
+        os.umask(mask)
