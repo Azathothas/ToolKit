@@ -28,3 +28,20 @@ def test_access_guide_and_pending_codes_match_the_workflow():
     assert len([line for line in guide.splitlines() if line.strip()]) <= 12
     assert all(len(line.split()) <= 25 for line in guide.splitlines())
     assert {"replacement_group_pending", "replacement_name_propagating"} <= set(registry.FAILURES)
+
+
+def test_guide_explains_recovery_before_spending():
+    from dot_bridge import reference
+
+    guide = reference.COMPUTE.split("**Replace a lease**")[1].split("During measurement")[0]
+    for word in (
+        "--yes",
+        "--end-old",
+        "NAME-old",
+        "90 minutes",
+        "30 minutes",
+        "last seconds",
+        "compute keep",
+        "compute down",
+    ):
+        assert word in guide

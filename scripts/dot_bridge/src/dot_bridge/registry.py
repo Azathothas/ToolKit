@@ -734,7 +734,7 @@ FILES = {
         "D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp",
         "Local changes",
         "events",
-        "Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 keep unfit notices readable alongside older versions. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
+        "Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness and retained lease notices. machine.replaced_has_changes.stamp deduplicates recovery alerts. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
     ),
     "D/gateway-listening.port": FileFamily(
         "D/gateway-listening.port", "Local changes", "gateway", "Port of the supervised listener"
@@ -1184,6 +1184,12 @@ FILES = {
         "D/env/leases.json.lock", "Workers and cloud", "env_access", "Lease lock before container lock"
     ),
     "D/env/audit.lock": FileFamily("D/env/audit.lock", "Workers and cloud", "env_access", "Audit lock"),
+    "D/env/{handle}.replacement-grant.lock": FileFamily(
+        "D/env/{handle}.replacement-grant.lock",
+        "Workers and cloud",
+        "compute_replace_old",
+        "Serialize recovery grant decisions between the timer and handover.",
+    ),
     "D/env/compute-replace.json[.lock]": FileFamily(
         "D/env/compute-replace.json[.lock]",
         "Workers and cloud",

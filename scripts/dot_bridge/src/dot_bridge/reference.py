@@ -2966,16 +2966,16 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    **Replace a lease**
 
-   Preview names, peer updates and expected gaps with `dot_bridge compute replace NAME --dry-run`.
-   Choose NAME or `--unfit`. Review exclusions, back up other files and stop writers before `--yes` authorizes four paid candidates per source and deletion.
+   Preview names, costs and exclusions with `dot_bridge compute replace NAME --dry-run`, or substitute `--unfit` for sequential batches.
+   Back up other files, close shares and stop writers before `--yes` authorizes four paid candidates per source.
    A clean candidate must improve every diagnosed fault, including 20 percent less CPU time or 25 percent more download throughput when applicable.
    The winner runs the verified setup and receives workspace files through resumable copies.
    Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
-   The SSH alias and client identity move together.
-   Guest enrollment needs a working credential before purchase, and the tailnet must confirm the published name on the new device ID.
-   Each group member learns the new keys through its profile timer before the old door closes, unless its relay pair expires first.
-   Close open shares before replacement and share again afterward because they grant another person access.
-   Direct service tailnet bindings, writers, running jobs and unverified files keep the source.
+   The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
+   Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
+   With under 90 minutes left, handover extends once. At 30 minutes, changes or an incomplete inspection earn one extra renewal.
+   Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
+   With `--end-old`, retirement follows final checks and a file saved in the last seconds can be lost.
    Repeat the original command after interruption, use the reported job wait command, or select the replacement’s handle for a fresh batch.
    Add `--json` for handles and timings. With MCP call `compute_replace` and review the preview before setting `yes=true`.
 
