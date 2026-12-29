@@ -7567,7 +7567,7 @@ OpenSSH is the default. To try a shared login for commands, run
 `dot_bridge compute ssh LEASE --ssh-backend podssh -- id -un`.
 For CLI and MCP commands, set `ssh_backend = "podssh"` under `[dot_bridge.compute]` in the profile's config.toml.
 
-The first use downloads the pinned client when a release provides one, and says how large it is.
+The first use downloads the pinned client, 34 to 59 MB, checks its checksum and says how large it is.
 A version that no command used for a day is removed.
 Set `podssh_reuse = false` in the same section for a fresh login per command.
 

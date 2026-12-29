@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: 0BSD
 import hashlib
+import json
 import os
+import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -11,7 +14,7 @@ from dot_bridge import podssh_package as package
 
 def release(monkeypatch):
     data = b"test executable"
-    pin = dict(version="1.1.0", sha256=hashlib.sha256(data).hexdigest(), url="https://invalid/podssh")
+    pin = dict(version="1.1.0", PinnedSha256=hashlib.sha256(data).hexdigest(), url="https://invalid/podssh")
     monkeypatch.setattr(package, "pin", lambda: pin)
     monkeypatch.setattr(package, "download", lambda url: data)
     monkeypatch.setattr(
@@ -39,15 +42,15 @@ def test_fail_closed(tmp_path, monkeypatch):
     pin = release(monkeypatch)
     pin["version"] = "1.2.0"
     assert package.install(tmp_path) is None
-    pin["sha256"] = "0" * 64
+    pin["PinnedSha256"] = "0" * 64
     assert package.install(tmp_path) is None
-    assert not (tmp_path / ".dot_bridge" / "podssh" / ("1.2.0-" + pin["sha256"]) / package.EXE).exists()
+    assert not (tmp_path / ".dot_bridge" / "podssh" / ("1.2.0-" + pin["PinnedSha256"]) / package.EXE).exists()
 
 
 def test_upgrade_and_rollback(tmp_path, monkeypatch):
     pin = release(monkeypatch)
     first = package.install(tmp_path)
-    pin["sha256"] = hashlib.sha256(b"second").hexdigest()
+    pin["PinnedSha256"] = hashlib.sha256(b"second").hexdigest()
     monkeypatch.setattr(package, "download", lambda url: b"second")
     second = package.install(tmp_path)
     assert second != first and first.exists()
@@ -107,6 +110,12 @@ def server(monkeypatch):
             pass
 
         def do_GET(self):
+            if self.path == "/moved":  # As the page of a release does.
+                self.send_response(302)
+                self.send_header("Location", "/podssh")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             asked.append(self.path)
             self.send_response(200 if self.path == "/podssh" else 503)
             self.send_header("Content-Length", str(len(data)))
@@ -115,14 +124,16 @@ def server(monkeypatch):
 
     fetch = package.download
     pin = release(monkeypatch)
-    pin["sha256"] = hashlib.sha256(data).hexdigest()
+    pin["PinnedSha256"] = hashlib.sha256(data).hexdigest()
     with ThreadingHTTPServer(("127.0.0.1", 0), Answer) as service:
         threading.Thread(target=service.serve_forever, daemon=True).start()
         stream = package.httpx.stream
 
         @contextmanager
         def local(method, url, **kwargs):  # The pin needs https. The words do not depend on it.
-            with stream(method, url.replace("https://invalid", f"http://127.0.0.1:{service.server_port}")) as answer:
+            with stream(
+                method, url.replace("https://invalid", f"http://127.0.0.1:{service.server_port}"), **kwargs
+            ) as answer:
                 yield answer
 
         monkeypatch.setattr(package.httpx, "stream", local)
@@ -142,6 +153,41 @@ def test_first_installation_says_what_and_how_large_once(tmp_path, server):
     assert said[1].startswith("Installed podssh 1.1.0 in ")
 
 
+def test_a_release_page_that_sends_the_download_on(tmp_path, server):
+    pin, asked = server
+    pin["url"] = "https://invalid/moved"
+    assert package.install(tmp_path) and asked == ["/podssh"]
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "file"),
+    [
+        ("Windows", "AMD64", "x86_64-pc-windows-msvc.exe"),
+        ("Windows", "ARM64", "aarch64-pc-windows-msvc.exe"),
+        ("Linux", "x86_64", "x86_64-unknown-linux-musl"),
+        ("Linux", "aarch64", "aarch64-unknown-linux-musl"),
+        ("Darwin", "x86_64", "x86_64-apple-darwin"),
+        ("Darwin", "arm64", "aarch64-apple-darwin"),
+    ],
+)
+def test_this_release_names_one_client_for_each_computer(monkeypatch, system, machine, file):
+    """Reads the pins only. Nothing is downloaded."""
+    monkeypatch.setattr(package.platform, "system", lambda: system)
+    monkeypatch.setattr(package.platform, "machine", lambda: machine)
+    pin = package.pin()
+    assert set(pin) == {"version", "PinnedSha256", "url"}
+    assert re.fullmatch(r"\d+\.\d+\.\d+(-[\w.]+)?", pin["version"])
+    assert re.fullmatch("[0-9a-f]{64}", pin["PinnedSha256"])
+    page = "https://github.com/PodUtils/podssh/releases/download/"
+    assert pin["url"] == f"{page}v{pin['version']}/podssh-{file}"
+
+
+def test_the_pins_are_of_one_release():
+    pins = json.loads(Path(package.__file__).with_name("podssh.json").read_text(encoding="utf8"))
+    assert len(pins) == len({pin["PinnedSha256"] for pin in pins.values()}) == 6
+    assert len({pin["version"] for pin in pins.values()}) == 1
+
+
 def test_reason_for_no_client(tmp_path, server, monkeypatch):
     pin, asked = server
 
@@ -152,10 +198,10 @@ def test_reason_for_no_client(tmp_path, server, monkeypatch):
 
     pin["url"] = "https://invalid/broken"
     assert why() == "the download failed (HTTPStatusError)"
-    pin["url"], right = "https://invalid/podssh", pin["sha256"]
-    pin["sha256"] = "0" * 64
+    pin["url"], right = "https://invalid/podssh", pin["PinnedSha256"]
+    pin["PinnedSha256"] = "0" * 64
     assert "checksum" in why()
-    pin["sha256"] = right
+    pin["PinnedSha256"] = right
     exe = package.install(tmp_path)
     exe.write_bytes(b"other")
     assert "changed" in why() and why().endswith(str(exe.parent))
@@ -175,7 +221,7 @@ def test_old_versions_go_when_nobody_uses_them(tmp_path, monkeypatch):
 
     pin = release(monkeypatch)
     old = package.install(tmp_path)
-    pin["sha256"] = hashlib.sha256(b"second").hexdigest()
+    pin["PinnedSha256"] = hashlib.sha256(b"second").hexdigest()
     monkeypatch.setattr(package, "download", lambda url: b"second")
     new = package.install(tmp_path)
     root = old.parents[1]

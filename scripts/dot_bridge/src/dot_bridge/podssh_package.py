@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 """Optional PC executable. Release keys are linux-x86_64, windows-x86_64, etc.
-Each entry has version (without v), sha256 and url of the uncompressed executable.
+Each entry has version (without v), PinnedSha256 and url of the uncompressed executable.
 """
 
 import hashlib
@@ -59,7 +59,8 @@ def none(reason):
 
 def download(url):
     told = _TOLD.get() or Telling()
-    with httpx.stream("GET", url, timeout=15) as response:
+    # The release page sends each download on to another host. The checksum decides, not the host.
+    with httpx.stream("GET", url, timeout=15, follow_redirects=True) as response:
         response.raise_for_status()
         size = response.headers.get("content-length", "")
         large = f" ({int(size) / 1e6:.0f} MB)" if size.isdecimal() else ""
@@ -113,7 +114,7 @@ def install(home):
         entry = pin()
         if not entry:
             return none("this release brings no client for this computer")
-        version, digest, url = (entry[k] for k in ("version", "sha256", "url"))
+        version, digest, url = (entry[k] for k in ("version", "PinnedSha256", "url"))
         if not (
             re.fullmatch(r"[0-9][\w.-]{0,63}", version)
             and re.fullmatch("[a-f0-9]{64}", digest)

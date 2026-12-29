@@ -1,1 +1,32 @@
-{}
+{
+  "windows-x86_64": {
+    "version": "1.1.0-beta.4",
+    "PinnedSha256": "4c9014568d5be84eb9f33856964a2f394d34da8229ce421c4790f5ba9621c66e",
+    "url": "https://github.com/PodUtils/podssh/releases/download/v1.1.0-beta.4/podssh-x86_64-pc-windows-msvc.exe"
+  },
+  "windows-arm64": {
+    "version": "1.1.0-beta.4",
+    "PinnedSha256": "82e877c2210461b963fc71fcb8bb7ff870399cc88a4d0737c1e66a0482b0f968",
+    "url": "https://github.com/PodUtils/podssh/releases/download/v1.1.0-beta.4/podssh-aarch64-pc-windows-msvc.exe"
+  },
+  "linux-x86_64": {
+    "version": "1.1.0-beta.4",
+    "PinnedSha256": "33ee8575384e045cb959c0594c3d074957427cae4c2851698f17a5a4c9749e71",
+    "url": "https://github.com/PodUtils/podssh/releases/download/v1.1.0-beta.4/podssh-x86_64-unknown-linux-musl"
+  },
+  "linux-arm64": {
+    "version": "1.1.0-beta.4",
+    "PinnedSha256": "833ab24322b71e52a14c8797e6964e1e2b4c175964e3919bc8a4df3961ff7551",
+    "url": "https://github.com/PodUtils/podssh/releases/download/v1.1.0-beta.4/podssh-aarch64-unknown-linux-musl"
+  },
+  "darwin-x86_64": {
+    "version": "1.1.0-beta.4",
+    "PinnedSha256": "819bedd3101abf2f067905b80f545a2c71ee1d0ca0f37167dd166b105e811708",
+    "url": "https://github.com/PodUtils/podssh/releases/download/v1.1.0-beta.4/podssh-x86_64-apple-darwin"
+  },
+  "darwin-arm64": {
+    "version": "1.1.0-beta.4",
+    "PinnedSha256": "18b260593a2d2af81e786b34deb658d5aa525a655d04d649d263cb0cc298fe32",
+    "url": "https://github.com/PodUtils/podssh/releases/download/v1.1.0-beta.4/podssh-aarch64-apple-darwin"
+  }
+}
