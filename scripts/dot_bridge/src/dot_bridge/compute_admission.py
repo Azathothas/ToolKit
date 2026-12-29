@@ -2151,7 +2151,8 @@ def launched(manager, args):
             if ident := getattr(args, "replacement_id", None):
                 request["replacement_id"] = ident
             network = request.get("guest_options", {}).get("net")
-            if asked(manager.home, getattr(args, "direct_tailnet", False), network):
+            direct = getattr(args, "direct_tailnet", False)
+            if direct if request.get("replacement_id") else asked(manager.home, direct, network):
                 request["direct_tailnet"] = True
             say("allocating the machine")
             from .compute_configurations import allocate

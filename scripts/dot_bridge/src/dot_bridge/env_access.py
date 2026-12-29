@@ -2319,6 +2319,43 @@ class Environments:
                 row.pop("environment_config_id", None)
                 row.pop("configuration", None)
 
+    def _ready_container(self, worker, row, slot, *, cancel=None, proxy=False):
+        """Finish an identified allocation. No create request is sent here."""
+        try:
+            from .compute_admission import authority_check
+            from .direct_tailnet import arrived, order
+
+            patient = {"patient": True} if "compute" in row else {}
+            # While the new container still starts, which then costs about 20 s instead of a minute.
+            road = "direct_tailnet" in row.get("compute", {}) and order(self, worker, row)
+            with authority_check(self, worker, row) if "compute" in row else nullcontext():
+                status = self._wait(row["environment_id"], starting=True, cancel=cancel, **patient)
+                if road:
+                    arrived(self, worker, row)
+                    status = self._wait(row["environment_id"], starting=True, cancel=cancel, **patient)
+        except CloudEnvBusyError as exc:
+            from .managed_usage import record_capacity
+
+            exc.retry_after = record_capacity(self.home, row["mode"], slot, exc)
+            raise
+        if "compute" in row:
+            from .compute_draft import access
+
+            with authority_check(self, worker, row):
+                row["compute"]["portal_host_key"] = steady(
+                    "The first check of the machine", lambda: access(self, worker, row)
+                )
+        elif row["mode"] == "draft":
+            from .found_container import mark
+
+            mark(self.service, row["environment_id"], worker)
+        if proxy:
+            from .tailnet_worker import install_proxy
+
+            install_proxy(self.service, row["environment_id"])
+        slot.note_provisioned(row["created"])
+        return status
+
     def _hold_owner(self, worker):
         # A dispatcher can deliver and close on different threads. OS exit releases the lock.
         guard = FileLock(str(self.path.parent / (worker + ".owner")), thread_local=False, timeout=0)
@@ -2508,39 +2545,7 @@ class Environments:
                 failure = None
                 try:
                     slot, verified = self._launch(pool, worker, row, root, cancel, **named)
-                    try:
-                        from .compute_admission import authority_check
-                        from .direct_tailnet import arrived, order
-
-                        patient = {"patient": True} if "compute" in row else {}
-                        # While the new container still starts, which then costs about 20 s instead of a minute.
-                        road = "direct_tailnet" in row.get("compute", {}) and order(self, worker, row)
-                        with authority_check(self, worker, row) if "compute" in row else nullcontext():
-                            status = self._wait(row["environment_id"], starting=True, cancel=cancel, **patient)
-                            if road:
-                                arrived(self, worker, row)
-                                status = self._wait(row["environment_id"], starting=True, cancel=cancel, **patient)
-                    except CloudEnvBusyError as exc:
-                        from .managed_usage import record_capacity
-
-                        exc.retry_after = record_capacity(self.home, row["mode"], slot, exc)
-                        raise
-                    if "compute" in row:
-                        from .compute_draft import access
-
-                        with authority_check(self, worker, row):
-                            row["compute"]["portal_host_key"] = steady(
-                                "The first check of the machine", lambda: access(self, worker, row)
-                            )
-                    elif row["mode"] == "draft":
-                        from .found_container import mark
-
-                        mark(self.service, row["environment_id"], worker)
-                    if proxy:
-                        from .tailnet_worker import install_proxy
-
-                        install_proxy(self.service, row["environment_id"])
-                    slot.note_provisioned(row["created"])
+                    status = self._ready_container(worker, row, slot, cancel=cancel, proxy=proxy)
                     if owner is not None:
                         self._hold_owner(worker)
                         row["guarded"] = True

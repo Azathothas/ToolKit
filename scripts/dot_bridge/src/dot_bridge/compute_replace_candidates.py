@@ -61,6 +61,46 @@ def select(source, speeds, causes, *, expected=None):
     return min(choices)[1] if choices else None
 
 
+def resume_start(manager, worker, name, ident):
+    """Only a positive create receipt or proof that the request never left permits progress here."""
+    from . import compute_draft
+
+    with manager._operation(worker):
+        row = manager.record(worker)
+        if not row or owned({worker: row}, name, ident) != worker or row.get("state") != "starting":
+            raise BridgeError(
+                "The candidate start changed. Resume the replacement to inspect its receipt.", code="conflict"
+            )
+        if manager._stop_request(worker).exists():
+            raise BridgeError(
+                "The candidate has a stop request. Inspect its status before resuming.", code="lease_closing"
+            )
+        compute_draft.local(manager, worker, row)
+        member = row["compute"]
+        if "direct_tailnet" in member:
+            raise BridgeError(
+                "A direct tailnet request is unsettled. Inspect the candidate before resuming.",
+                code="replacement_access_in_use",
+            )
+        if not member.get("response"):
+            if not compute_draft.undispatched(row) or member.get("rejected"):
+                raise BridgeError(
+                    "The candidate create request has no confirmed response. Inspect its lease status before resuming.",
+                    code="cleanup_pending",
+                )
+            with compute_admission.authority_check(manager, worker, row):
+                manager._create(None, row, lambda: manager._store(worker, row))
+        row["draft_id"], row["environment_id"] = compute_draft.identities(row)
+        manager._store(worker, row)
+        manager._ready_container(worker, row, manager._reservation(row))
+        if manager._stop_request(worker).exists():
+            raise BridgeError(
+                "The candidate has a stop request. Inspect its status before resuming.", code="lease_closing"
+            )
+        row["state"] = "running"
+        manager._store(worker, row)
+
+
 def admit(manager, item, save):
     member = manager.record(item["handle"])["compute"]
     guest = member.get("guest_options") or {}
@@ -71,6 +111,10 @@ def admit(manager, item, save):
             raise BridgeError(
                 f"The recorded candidate {name} changed. Inspect it with dot_bridge compute list.", code="conflict"
             )
+        if handle and manager.record(handle).get("state") == "starting":
+            slot["handle"] = handle
+            save()
+            resume_start(manager, handle, name, item["id"])
         if handle and slot.get("ready"):
             continue
         args = SimpleNamespace(

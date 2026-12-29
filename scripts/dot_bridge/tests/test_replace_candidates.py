@@ -60,3 +60,34 @@ def test_binding_survives_lost_create_and_missing_local_row(monkeypatch):
     monkeypatch.setattr(candidates.compute_admission, "launch", lambda *a: pytest.fail("dispatched twice"))
     with pytest.raises(Exception, match="changed"):
         candidates.admit(m, item, persist)
+
+
+def test_confirmed_start_resumes_same_handle_before_admission(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    from dot_bridge import compute_replace_candidates as candidates, compute_draft
+
+    worker = "env-" + "b" * 32
+    row = {
+        "state": "starting",
+        "compute": {
+            "generation": worker,
+            "replacement_id": "op",
+            "fleet": "op",
+            "alias": "spare",
+            "response": {"draft_id": "asdraft_ok", "environment_id": "env_ok"},
+        },
+    }
+    finished = []
+    manager = SimpleNamespace(
+        record=lambda w: row,
+        _operation=lambda w: nullcontext(),
+        _reservation=lambda r: None,
+        _stop_request=lambda w: tmp_path / "stop",
+        _store=lambda w, r: None,
+        _ready_container=lambda *a, **kw: finished.append(a),
+    )
+    monkeypatch.setattr(compute_draft, "local", lambda *a: None)
+    monkeypatch.setattr(compute_draft, "identities", lambda r: ("asdraft_ok", "env_ok"))
+    candidates.resume_start(manager, worker, "spare", "op")
+    assert row["state"] == "running" and row["environment_id"] == "env_ok" and len(finished) == 1

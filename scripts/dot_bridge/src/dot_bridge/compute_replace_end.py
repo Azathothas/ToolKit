@@ -15,10 +15,10 @@ def refuse(reason, detail):
 
 
 def eligible(member):
-    if member.get("group") or member.get("shares") or member.get("guest_node"):
+    if member.get("group") or member.get("shares") or member.get("guest_node") or "direct_tailnet" in member:
         refuse(
             "replacement_access_in_use",
-            "This lease has a group door, share or enrolled tailnet name. Its access cannot be transferred atomically. Inspect it with dot_bridge compute status.",
+            "This lease has a group door, share or tailnet binding. Its access cannot be transferred atomically. Inspect it with dot_bridge compute status.",
         )
     if member.get("replaced") or member.get("restart"):
         refuse(
