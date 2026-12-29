@@ -152,6 +152,33 @@ STEPS = {
 }
 
 
+def only_copy(manager, worker):
+    """Words against the end of a new machine that can have the only copy of a workspace, or None."""
+    import json
+
+    from .fileio import read_shared
+
+    try:
+        worker = compute_session.resolve_handle(manager, worker)
+        member = manager.record(worker)["compute"]
+        if not member.get("replacement_id") or member.get("fleet") != member["replacement_id"]:
+            return None
+        data = json.loads(read_shared(Plan(manager.path.parent).path))
+        item = next(s for s in data["sources"] if s["id"] == member["replacement_id"])
+        won = item["candidates"].get(item.get("winner")) or {}
+        if data.get("finished") or won.get("handle") != worker or not item.get("copied") and not item.get("files"):
+            return None
+        if not work.source_lost(manager, item):
+            return None
+    except (BridgeError, OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return None
+    name, new = item.get("alias") or item["handle"], item["winner"]
+    return (
+        f"Nothing was ended. {name} is gone, and {new} can have the only copy of its workspace. Look at it first: "
+        f"dot_bridge compute ssh {new}. That makes it an ordinary lease, and then dot_bridge compute down {new} ends it."
+    )
+
+
 def give_up(manager, plan, *, beside=None):
     """Close what cannot go on because its new machine has ended. Its other machines end, and the source stays as it is.
 
@@ -175,6 +202,12 @@ def give_up(manager, plan, *, beside=None):
         source = manager.record(item["handle"]) or {}
         slots = item["candidates"]
         if stage_after_handover(item) or source.get("compute", {}).get("replacement_retire") == item["id"]:
+            continue
+        winner = slots.get(item.get("winner")) or {}
+        if winner.get("handle") and manager.record(winner["handle"]) and work.source_lost(manager, item):
+            leave_the_new_one(manager, item)  # The paid machine goes to its user, with what was copied.
+            plan.save(data)
+            given.append(item.get("alias") or item["handle"])
             continue
         needed = [slots[item["winner"]]] if item.get("winner") in slots else list(slots.values())
         gone = [s for s in needed if s.get("handle") and not s.get("ended") and manager.record(s["handle"]) is None]

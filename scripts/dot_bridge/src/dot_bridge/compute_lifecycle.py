@@ -1957,6 +1957,12 @@ def repair_report(manager, worker, out, cause):
 
 def down(manager, worker, progress, *, skip_copy=False, saved_source=None):
     """Wait only for confirmed deletion to propagate. Revalidate ownership on every poll."""
+    from .compute_replace import only_copy
+
+    if saved_source is None and (text := only_copy(manager, worker)):
+        from .compute_unsaved import UNSAVED, refusal
+
+        return refusal(manager, None, worker, UNSAVED, text, "list")
     deadline = time.monotonic() + 360
     progress("Checkpointing and retiring the compute lease.")
     options = {"skip_copy": True} if skip_copy else {}

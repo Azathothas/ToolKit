@@ -241,8 +241,8 @@ def test_the_same_command_goes_on_after_any_change_of_the_source(monkeypatch, ch
         return
     work.copy(manager, item, lambda: None)
     assert dest == source == item["files"] and "transferring" not in item
-    assert (("aside", "new", "app", "o") in sent) == (change in ("arrived", "vanished"))
-    assert (("aside", "new", "app", "-") in sent) == (change == "foreign")
+    assert (("aside", "new", "app", "o") in sent) == (change == "arrived")  # Only what the source has newer is deleted.
+    assert (("aside", "new", "app", "-") in sent) == (change in ("foreign", "vanished"))
 
 
 @pytest.mark.parametrize("changes", [1, 2, 3])
@@ -633,3 +633,54 @@ def test_a_paid_machine_is_free_when_its_source_is_lost(tmp_path, monkeypatch, l
     assert code == 1 and (machine["state"], machine["reason"]) == ("kept", "source_gone")
     assert "compute ssh swap-1" in machine["detail"] and "fleet" not in rows[new]["compute"]
     assert json.loads(plan.path.read_text())["finished"]  # Nothing holds back the next replacement.
+
+
+def test_a_source_that_lost_its_files_empties_nothing(monkeypatch):
+    """The machine answers and its workspace is empty. The paid machine can have the only copy then."""
+    monkeypatch.setattr(work, "require_movable", lambda *a: None)
+    dest = {"app": "a" * 64, "db": "b" * 64}
+    monkeypatch.setattr(work, "inventory", lambda m, i, worker, names=(): {} if worker == "old" else dict(dest))
+    monkeypatch.setattr(work, "remote", lambda *a: pytest.fail("touched the only copy"))
+    item = dict(
+        id="op", handle="old", alias="dev", winner="slot", candidates={"slot": {"handle": "new"}}, files=dict(dest)
+    )
+    with pytest.raises(BridgeError, match="only copy"):
+        work.copy(None, item, lambda: None)
+    assert item["files"] == dest
+
+
+@pytest.mark.parametrize("case", ["lost", "alive", "nothing copied", "given out"])
+def test_the_only_copy_is_never_ended_without_a_word(tmp_path, monkeypatch, case):
+    from dot_bridge import compute_lifecycle as life, compute_session, compute_unsaved
+
+    s = broken_swap(tmp_path, monkeypatch)
+    data = json.loads(s.plan.path.read_text())
+    data["sources"][0].update({} if case == "nothing copied" else {"copied": {"app": "a" * 64}})
+    s.plan.save(data)
+    if case != "alive":
+        s.rows.pop("old")
+    if case == "given out":
+        s.rows["n1"]["compute"].pop("fleet")
+    monkeypatch.setattr(compute_session, "resolve_handle", lambda m, name, **k: "n1")
+    monkeypatch.setattr(
+        compute_unsaved, "refusal", lambda m, r, w, reason, detail, step: (dict(reason=reason, detail=detail), 1)
+    )
+    ended = []
+    monkeypatch.setattr(life, "command", lambda *a, **k: ended.append(1) or (dict(handle="n1"), 0))
+    monkeypatch.setattr(swap, "after_end", lambda *a: None)
+    report, code = life.down(s.manager, "slot", lambda text: None)
+    assert bool(ended) == (case != "lost") and code == int(case == "lost")
+    if case == "lost":
+        assert "only copy" in report["detail"] and "compute ssh slot" in report["detail"]
+
+
+def test_another_command_leaves_the_only_copy_to_its_user(tmp_path, monkeypatch):
+    from dot_bridge import compute_fleet_look
+
+    s = broken_swap(tmp_path, monkeypatch)
+    s.rows.pop("old")
+    monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(s.rows[h]["compute"]))
+    with s.plan.lock:
+        assert swap.give_up(s.manager, s.plan, beside="another") == ["dev"]
+    assert "n1" in s.rows and "fleet" not in s.rows["n1"]["compute"] and not s.ended
+    assert json.loads(s.plan.path.read_text())["finished"]

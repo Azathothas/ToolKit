@@ -268,12 +268,13 @@ def inventory(manager, item, worker, names=()):
     return {n: d for n, d in found.items() if not names or n in names}
 
 
-def set_aside(manager, item, names, *, own=False):
+def set_aside(manager, item, names, *, own=False, delete=False):
     """The names among these whose entry the setup or the image of the new machine made, moved out of the way there.
 
     Nobody can log in to that machine while the replacement is open, so no user made them. The source ran the same setup
     and brings the entry with the work in it. What a program uses is never moved. `own`: the names are earlier copies of
-    this replacement, compared and unchanged since. The source has something newer, so they are taken away."""
+    this replacement, compared and unchanged since. `delete`: the source was just seen with something newer. Everything
+    else is only moved to the private folder of the replacement there."""
     from .compute_fleet_end import holdings
 
     new = candidate(item)
@@ -286,7 +287,7 @@ def set_aside(manager, item, names, *, own=False):
     done = []
     for name in names:
         with suppress(BridgeError):  # Some file systems refuse the rename. Then it is the conflict that it was.
-            if remote(manager, item, new, "aside", name, *(["own"] if own else [])) is True:
+            if remote(manager, item, new, "aside", name, *(["own"] if delete else [])) is True:
                 done.append(name)
     if not own:
         item.setdefault("set_aside", []).extend(done)
@@ -320,9 +321,20 @@ def copy(manager, item, save, *, remaining=False):
     came = {**item.get("files", {}), **item.get("copied", {})}
     differs = [name for name, value in current.items() if name in dest and dest[name] != value and name not in fixed]
     gone = [name for name in dest if name in came and name not in current and name not in fixed]
-    ours = [name for name in differs if dest[name] in (came.get(name), item.get("files", {}).get(name))] + gone
-    for own, names in ((True, ours), (False, [name for name in differs if name not in ours])):
-        for name in set_aside(manager, item, names, own=own):
+    if (
+        gone and not current.keys() & came.keys()
+    ):  # The source answers and has lost its files: this can be the only copy.
+        raise BridgeError(
+            f"/workspace of {source_name(item)} has nothing any more of what was copied, so nothing was taken away on the new "
+            f"machine, which can have the only copy now. {on_source(item)}. If that is what you want, put one of the old entries "
+            f"back. {item['winner']} keeps its copy until dot_bridge compute down {item['winner']} --yes.",
+            code="saved_source_changed",
+        )
+    ours = [name for name in differs if dest[name] in (came.get(name), item.get("files", {}).get(name))]
+    others = [name for name in differs if name not in ours]
+    # The list of the source was read a moment ago from its own disk. What is gone there is moved here, never deleted.
+    for own, delete, names in ((True, True, ours), (True, False, gone), (False, False, others)):
+        for name in set_aside(manager, item, names, own=own, delete=delete):
             del dest[name]
             item.get("copied", {}).pop(name, None)
             save()
