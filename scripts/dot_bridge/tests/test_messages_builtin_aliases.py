@@ -121,6 +121,7 @@ def test_answer_names_counted_target(gateway, stream):
     target = CATALOG[1]["slug"]
     count = gateway.post(COUNT, body, VERSION)
     assert count.status_code == 200 and count.headers["x-dot-bridge-model-alias"] == f"{name}->{target}"
+    assert count.headers["x-dot-bridge-effective-model"] == target
     assert not gateway.asb.added
     reply = gateway.post(MESSAGES, dict(body, stream=stream), VERSION)
     assert reply.status_code == 200

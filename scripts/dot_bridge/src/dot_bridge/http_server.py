@@ -2857,7 +2857,8 @@ def create_http_server(
         def _send_count(self, log, started):
             payload = self._messages.count_tokens()
             self._log_generation(log, started, status=200)
-            self._send_json(200, payload)
+            headers = {"x-dot-bridge-effective-model": log["model"]} if log["plane"] != "room" else {}
+            self._send_json(200, payload, headers)
 
         def _handle_messages(self, principal):
             ok, body = self._read_json_body()
@@ -4414,15 +4415,16 @@ def create_http_server(
                 models = [req]
                 if rule := router.config.model_routes.get(req.model):
                     models.append(replace(req, model=rule.model, effort=rule.effort))
-                if not any(
-                    compatible(member, candidate)
-                    for candidate in models
-                    for member in router.config.members
-                    if self._artifact_account in (None, member.account)
-                ):
-                    raise ValidationError("No pool member offers this model. Check /v1/models.", code="model_not_found")
-                self._send_count(log, started)
-                return
+                for candidate in models:
+                    if any(
+                        compatible(member, candidate)
+                        for member in router.config.members
+                        if self._artifact_account in (None, member.account)
+                    ):
+                        log.update(model=candidate.model, effort=candidate.effort)
+                        self._send_count(log, started)
+                        return
+                raise ValidationError("No pool member offers this model. Check /v1/models.", code="model_not_found")
 
             def log_refusal(winner):
                 if refused:
