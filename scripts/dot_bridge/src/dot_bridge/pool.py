@@ -822,6 +822,43 @@ class DotPool:
             def takes(m):
                 return not (size := room(m, req)) or windows.fits(req, size)
 
+            def leave_open_call():
+                """The turn waits for this tool result at an account that does not take it now. The history holds the
+                call and the result, so another account goes on with them. The old turn ends first: its timer would
+                answer the same call with a failure. A repeat finds nothing left to end."""
+                if (
+                    not route.pending
+                    or route.intent
+                    or advancing
+                    or dropped
+                    or not anew
+                    or artifact_account is not None
+                    or conv.prefix not in tips
+                    or not _portable(req)
+                ):
+                    return False
+                others = [m for m in self.config.members if m.account != owner]
+                if any(self._open_now(m) and takes(m) for m in others):
+                    if leave:
+                        held = next(m for m in self.config.members if m.account == owner)
+                        old = Intent(owner, route.binding, "", "", False, False, False)
+                        leave(_attempt(held, req, seed, old), digest(conv.scope, conv.key))
+                    raise _Restart(None, "dropped")
+                return True
+
+            def nowhere(refusal):
+                """It could go to another account, but all are closed or limited. Wait for the first that opens."""
+                for m in self.config.members:
+                    if m.account == owner:
+                        continue
+                    if found := self._closed_member(m):
+                        shut.append(found)
+                    elif self._limits.blocked(evidence := self._limits.health(m.profile.codex_home)):
+                        limited.append(evidence)
+                if limited and refusal.next_opening() == math.inf:
+                    return self._limits.refusal(min(limited, key=lambda r: r["retry_after"]))
+                return _all_full([refusal, *shut], digest(conv.scope, conv.key))
+
             rule = self.config.model_routes.get(req.model)
             limited = []
             shut = []
@@ -837,28 +874,12 @@ class DotPool:
                     testable = evidence.get("probe_due") or evidence.get("probe_owner")
                     # The operator closed this account, and nobody tests whether its limit is over.
                     refusal = self._closed_member(current) if testable else None
-                    if (
-                        (refusal or self._limits.blocked(evidence))
-                        and route.pending
-                        and not advancing
-                        and not dropped
-                        and anew
-                        and artifact_account is None
-                        and conv.prefix in tips
-                        and _portable(req)
-                        and any(m.account != owner and self._open_now(m) and takes(m) for m in self.config.members)
-                    ):
-                        # Its turn waits for this tool result, and the account takes none for hours. The history holds
-                        # the call and the result, so another account goes on with them. The old turn ends first: its
-                        # timer would answer the same call with a failure. A repeat finds nothing left to end.
-                        if leave:
-                            old = Intent(owner, route.binding, "", "", False, False, False)
-                            leave(_attempt(current, req, seed, old), digest(conv.scope, conv.key))
-                        raise _Restart(None, "dropped")
+                    if refusal or self._limits.blocked(evidence):
+                        waiting = leave_open_call()
                     if refusal:
                         # A test turn would open the window of the closed account too.
                         if not can_move or not _portable(req):
-                            raise refusal
+                            raise nowhere(refusal) if waiting else refusal
                         shut.append(refusal)
                         skipped.add(owner)
                         failover = True
@@ -973,6 +994,8 @@ class DotPool:
                         exc.conversation = digest(conv.scope, conv.key)
                         raise
                     if owner in ("", *skipped) or not can_move or not _portable(req):
+                        if owner and owner not in skipped and leave_open_call():
+                            raise nowhere(exc) from None
                         raise _all_full([*shut, exc], digest(conv.scope, conv.key)) from None
                     # Its place went to another conversation, or the operator closed the account.
                     shut.append(exc)

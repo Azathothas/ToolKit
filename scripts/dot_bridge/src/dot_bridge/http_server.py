@@ -185,6 +185,8 @@ WORKER_TURN_TIMEOUT_S = DEFAULT_TURN_TIMEOUT_S
 # Bounds for both operator settings: a minute to a week.
 DEFAULT_MAX_CONCURRENT = 32
 SHARE_WAIT_S = 10
+# A held request says in the access log why it waits: at the start, at a new reason, and again after this time.
+WAIT_NOTE_S = 600
 DEFAULT_SOCKET_TIMEOUT = 15.0
 SSE_SOCKET_TIMEOUT = 300.0
 # A server that stops waits this long for the last events of its open answers. They look every replay.POLL_S.
@@ -1169,6 +1171,9 @@ class _ServerState:
             "error_code",
             "outcome",
             "limit_wait_ms",
+            "waits_for",
+            "retry_at",
+            "attempts",
             "estimated_threshold",
             "estimated_window_start",
         ):
@@ -2601,6 +2606,9 @@ def create_http_server(
                     health["instance"] = instance
                 if instance:
                     health["crash_count"] = activity.snapshot()["crash_count"]
+                elif self.client_address[0] in LOOPBACK_HOSTS and (waits := state.limit_waits.snapshot()):
+                    # `serve` has no activity report. Requests that wait for hours must not be invisible there.
+                    health["limit_wait"] = waits
                 if opened := circuits(dispatcher.profile_ctx.codex_home):
                     health["upstream_circuits"] = opened
                 nonce = self.headers.get("X-Bridge-Challenge", "")
@@ -3634,6 +3642,25 @@ def create_http_server(
         def _portable_worker(self, req):
             return state.bridge.environment_for(req).mode == "none" and _whole_history(req)
 
+        def _note_wait(self, exc):
+            """Say in the access log why a request is held. It has no row of its own before its end, hours later."""
+            wait = self._limit
+            entry = {"event": "limit_wait", "conv": self._limit_request[2].get("conv"), "error_code": exc.code}
+            if isinstance(exc, gateway_share.ShareLimit):
+                entry["reason"] = f"{exc.kind}_{'full' if exc.fields['max'] else 'closed'}"
+                names = exc.accounts or {exc.fields.get("account")}
+                if members := state.dot_pool and state.dot_pool.config.members:
+                    entry["waits_for"] = [i for i, m in enumerate(members) if m.profile.name in names]
+            else:
+                entry["reason"] = "limit"
+            now = time.monotonic()
+            if wait.noted == (entry["error_code"], entry["reason"]) and now - wait.noted_at < WAIT_NOTE_S:
+                return
+            wait.noted, wait.noted_at = (entry["error_code"], entry["reason"]), now
+            retry = _limit_fields(exc, {}).get("retry_after") or getattr(exc, "fields", {}).get("until")
+            entry.update(retry_at=retry, attempts=wait.attempts, limit_wait_ms=int((now - wait.started) * 1000))
+            state.emit_access_log({k: v for k, v in entry.items() if v not in (None, [])})
+
         def _await_limit(self, exc, wire) -> bool:
             """Wait without a lock or a slot. True: send the request again. False: the request is answered."""
             wait, (req, _, log) = self._limit, self._limit_request
@@ -3646,6 +3673,7 @@ def create_http_server(
             try:
                 beat = self._open_held(wait, req, wire, exc)
                 while outcome is None:
+                    self._note_wait(exc)
                     if self.server.closing.is_set() or self._disconnected():
                         outcome = "client_disconnected"
                     elif wait.over():

@@ -91,8 +91,8 @@ def test_a_conversation_that_lost_its_place_goes_on_elsewhere(h, clock, monkeypa
     assert [s[0] for s in served] == ["a", "b"]
 
 
-@pytest.mark.parametrize("closed", [False, True])
-@pytest.mark.parametrize("others", ["open", "open later"])
+@pytest.mark.parametrize("closed", ["", "for some hours", "without an end"])
+@pytest.mark.parametrize("others", ["open", "open later", "limited until later"])
 def test_a_tool_result_for_a_limited_account_goes_on_elsewhere(h, clock, monkeypatch, tmp_path, others, closed):  # noqa: F811
     """The limit came while a worker ran a command. It then waited a day, although another account was free.
 
@@ -113,8 +113,12 @@ def test_a_tool_result_for_a_limited_account_goes_on_elsewhere(h, clock, monkeyp
     limited["a"] = True
     a = tmp_path / "a"
     dot_limits._record(a, dot_limits.WORKER, dot_limits.scope(a), now, source="worker")
+    b = tmp_path / "b"
+    if others == "limited until later":
+        dot_limits._record(b, dot_limits.WORKER, dot_limits.scope(b), now + 610, source="worker")
+        limited["b"] = True
     if closed:
-        shares.set("account", "a", 0, now + 9000)
+        shares.set("account", "a", 0, now + 9000 if closed == "for some hours" else None)
         clock.return_value = now + 620
         assert dot_limits.member_evidence(a)["probe_due"]
     shares.remove("account", "b")
@@ -122,8 +126,49 @@ def test_a_tool_result_for_a_limited_account_goes_on_elsewhere(h, clock, monkeyp
         shares.set("account", "b", 0, time.time() + 2)
     with clients(h) as pool:
         reply = pool.submit(h.post, PATH, follow_up(CAP["body"], call, "result"), person(1))
+        if others == "limited until later":
+            held(h, reply)
+            limited["b"] = False
+            clock.return_value = now + 1300
+        assert completed(reply.result(15))["output_text"] == "DONE"
+    if not closed and others == "limited until later":
+        return  # Both limits are over, and its own account comes first.
+    assert [s for s in served if s[1] == "turn"] == [("a", "turn", False), ("b", "turn", False)]
+    assert not closed or not probes(served, "a")
+
+
+@pytest.mark.parametrize("own", ["closed", "full"])
+@pytest.mark.parametrize("others", ["open", "open later"])
+def test_a_tool_result_that_lost_its_place_goes_on_elsewhere(h, clock, monkeypatch, tmp_path, own, others):  # noqa: F811
+    """The command took so long that the conversation lost its place. No limit is known at its account."""
+    clock.return_value = time.time()
+    monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.1)
+    _, served = pooled(h, monkeypatch, tmp_path)
+    shares, answer = Shares(h.home), h.asb.script
+
+    def script(thread, turn, text):
+        events = answer(thread, turn, text)
+        if served[-1] != ("a", "turn", False):
+            return events
+        return [tool_req(thread, turn, f"r-{turn}", "exec", {"input": EXEC_INPUT}, ns="local__functions")]
+
+    h.asb.script = script
+    shares.set("account", "b", 0, None)
+    call = completed(h.post(PATH, CAP["body"], person(1)))["output"][-1]
+    shares.set("account", "a", int(own == "full"), None)
+    with shares.transaction() as db:
+        db.execute("DELETE FROM visits WHERE kind='account'")
+        if own == "full":
+            db.execute("INSERT INTO visits VALUES('account','a','somebody else',?)", (time.time(),))
+    shares.set("account", "b", 0, time.time() + 2) if others == "open later" else shares.remove("account", "b")
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, follow_up(CAP["body"], call, "result"), person(1))
         assert completed(reply.result(15))["output_text"] == "DONE"
     assert [s for s in served if s[1] == "turn"] == [("a", "turn", False), ("b", "turn", False)]
+    if others == "open later":
+        [row] = [r for r in map(json.loads, h.log_path.read_text().splitlines()) if r.get("event") == "limit_wait"]
+        assert row["conv"] and row["waits_for"] == [0, 1]
+        assert row["error_code"] == "gateway_share_limit" and row["reason"].startswith("account_")
 
 
 @pytest.mark.parametrize("reader", ["here", "in another process", "in another process, no interrupt"])
