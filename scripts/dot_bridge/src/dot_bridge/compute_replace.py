@@ -211,6 +211,9 @@ def proceed(manager, plan, data, item, say=lambda text: None):
             item["stage"] = "complete"
             save()
         else:
+            if stage in ("retain", "retire"):
+                fresh = (manager.record(work.candidate(item)) or {}).get("compute", {}) if item.get("winner") else {}
+                item["winner_probe_at"] = (fresh.get("speed") or {}).get("at")
             plan.advance(data, item)
 
 
@@ -485,6 +488,13 @@ def command(
                 if visible is not None and new not in visible and item["handle"] not in visible:
                     return False
                 row = manager.record(new) or {}
+                member = row.get("compute", {})
+                # The same answer again after a lost reply. But a later measurement or a fault asks for a new batch.
+                if "winner_probe_at" in item and (
+                    (member.get("speed") or {}).get("at") != item["winner_probe_at"]
+                    or compute_fitness.verdict(member, time.time())
+                ):
+                    return False
                 return row.get("compute", {}).get("replacement_receipt") == item["id"] and (
                     target == item["handle"] or compute_session.resolve_handle(manager, target) == new
                 )
@@ -587,7 +597,8 @@ def command(
                 outcome = item.get("outcome")
                 result = machine(item, manager.records(), manager)
                 success = (
-                    f"The replacement holds the name. The source remains as {result['source_name']}."
+                    f"The replacement holds the name. The source remains as {result['source_name']}. "
+                    f"To replace {result['name']} once more, run dot_bridge compute measure {result['name']} first."
                     if result["source_retained"]
                     else "The replacement holds the name and the source lease ended."
                 )

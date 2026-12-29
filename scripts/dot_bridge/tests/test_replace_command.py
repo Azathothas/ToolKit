@@ -291,3 +291,30 @@ def test_a_login_to_the_candidate_ends_the_attempt_and_frees_the_journal(tmp_pat
     assert code == 1 and found["state"] == "kept" and "compute down slot" in found["detail"]
     monkeypatch.setattr(r, "reserve", lambda m, item: item.update(outcome="no_free_configuration"))
     assert r.command(manager, "another", yes=True)[0]["machines"][0]["name"] == "another"
+
+
+@pytest.mark.parametrize("change", [None, "measured", "unfit"])
+def test_a_name_can_be_replaced_a_second_time(tmp_path, monkeypatch, change):
+    """Seen live: the receipt of the first replacement answered "done" for ever, and nothing was replaced."""
+    from dot_bridge import compute_replace as r
+
+    member = dict(alias="dev", generation="new", replacement_receipt="x", speed={"at": 5})
+    rows = {"new": dict(state="running", compute=member)}
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "l.json", records=lambda: rows, record=rows.get)
+    monkeypatch.setattr(r, "snapshot", lambda m, target, v: [dict(handle="new", alias=target, generation="new")])
+    monkeypatch.setattr(r.compute_session, "resolve_handle", lambda *a: "new")
+    monkeypatch.setattr(r.compute_fitness, "verdict", lambda m, now: {"causes": {}} if change == "unfit" else None)
+    monkeypatch.setattr(r.end, "retire", lambda *a: None)
+    plan = r.Plan(tmp_path)
+    data = plan.open("dev", lambda: [dict(handle="old", alias="dev", target="dev", end_old=True)])
+    item = data["sources"][0]
+    item.update(id="x", stage="retire", winner="slot", candidates={"slot": {"handle": "new"}})
+    r.proceed(manager, plan, data, item)
+    data["finished"] = True
+    plan.save(data)
+    if change == "measured":
+        member["speed"] = {"at": 9}
+    started = []
+    monkeypatch.setattr(r, "reserve", lambda m, i: started.append(1) or i.update(outcome="no_free_configuration"))
+    r.command(manager, "dev", yes=True, end_old=True)
+    assert bool(started) == bool(change)
