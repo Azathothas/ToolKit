@@ -125,3 +125,12 @@ def probe_rounds(urls, count):
     assert network.day_report(member, 1026)["asked"] == len(member["network_history"]) == 1
     visit(340)
     assert (tmp_path / "launches").read_text() == "11"
+
+
+def test_guide_accounts_for_automatic_traffic_on_metered_connections():
+    from dot_bridge import compute_machine, reference
+
+    visits = 86400 // compute_machine.OBSERVE_S
+    heads = visits * 2 * len(network.DEFAULT)
+    assert f"{heads:,} HEAD requests" in reference.COMPUTE
+    assert "4 MB of measured download bodies" in reference.COMPUTE and "metered" in reference.COMPUTE

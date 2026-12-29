@@ -2884,13 +2884,22 @@ $names = ($reply | ConvertFrom-Json).given_out
    Measurements send HTTPS HEAD requests and time up to one megabyte of response data through the lease's proxy.
    Use `--download-url HTTPS_URL` to choose a small object or a server supporting byte ranges.
    Repeat `--probe-url HTTPS_URL` to choose up to four HEAD endpoints on `measure` or `up --count`.
-   The timer reserves one download every six hours, including failed tries, and skips quiet visits.
+   Use public URLs. The controller saves custom addresses, including their paths, in lease or fleet records.
+   Keep private object identifiers and credentials out of both options.
+
+   On a metered connection, allow for automatic probes even without a manual measurement. At the default
+   four-minute interval, two rounds against two endpoints make up to 1,440 HEAD requests per lease per day.
+   The timer reserves one download every six hours, including failed attempts, for up to 4 MB of measured download bodies
+   per lease per day. Headers, TLS and controller traffic add to that total. Manual measurements use additional traffic.
+   Quiet leases skip timer visits. Controllers observing the same running lease share its probe budget.
 
    Each lease contributes one rate to the same-target median, using the measured group or peers sampled in the past day.
-   Two looks at or below one-third of the median across at least three leases in the same measurement or time window mark the download slow. A daily median alone is informational.
-   A look with failures on more than 40 percent of participating leases is excluded for that endpoint.
+   Two looks at or below one-third of the median across at least three leases sampled within thirty seconds mark the download slow. A daily median alone is informational.
+   When more than 40 percent of participating leases have failed or slow HEAD requests, the endpoint cannot identify a single lease.
+   The download comparison similarly excludes looks with failures or body timeouts on more than 40 percent of participants.
    Measurements during the first thirty seconds after admission or a recorded restart remain visible and are excluded from fitness comparisons.
    Repeated corroborated failures can flag a lease, including a failure rate of at least three percent over ten minutes.
+   These percentages describe the sampled probe requests. Intermittent application failures can fall between probes.
    The day rule also detects corroborated faults across six four-minute periods affecting at least one percent of requests.
    CPU comparisons use the median of idle measurements for the same processor and expire at the next comparable measurement or boot.
 
