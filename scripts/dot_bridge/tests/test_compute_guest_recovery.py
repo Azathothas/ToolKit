@@ -484,7 +484,10 @@ def test_timer_retries_ownership_and_rereads_ambiguous_renewal(lease, monkeypatc
     row["compute"].update(ttl_seconds=8000, grant=1000, guest_options={})
     lease.m._store(HANDLE, row)
     now = [first_wake]
-    monkeypatch.setattr(env_access, "time", SimpleNamespace(time=lambda: now[0], monotonic=life.time.monotonic))
+    # The renewal rechecks time after ownership proof. Only a simulated wake advances lease time.
+    clock = SimpleNamespace(time=lambda: now[0], monotonic=life.time.monotonic)
+    monkeypatch.setattr(env_access, "time", clock)
+    monkeypatch.setattr(life, "time", clock)
     proof = Mock(side_effect=[ConnectionError("transient"), None])
     monkeypatch.setattr(life, "proof", proof)
     monkeypatch.setattr(life, "warn_guest", Mock())
@@ -518,9 +521,10 @@ def test_timer_retries_ownership_and_rereads_ambiguous_renewal(lease, monkeypatc
 
     stop.wait.side_effect = wait
     timer.run()
-    assert lease.m.record(HANDLE)["compute"]["grant"] == 2000 and proof.call_count == 2
-    reread.assert_called_once()
+    assert proof.call_count == 2
     lease.m.asb.unary.assert_called_once()
+    reread.assert_called_once()
+    assert lease.m.record(HANDLE)["compute"]["grant"] == 2000
 
 
 @pytest.mark.parametrize("consumed", [False, True])
