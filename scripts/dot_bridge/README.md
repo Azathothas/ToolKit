@@ -7,9 +7,9 @@ any program that speaks the OpenAI or Anthropic API can give work to **Dot worke
 use the credits of your Dot, not your Codex credits.
 
 **You need** a ChatGPT account that has a Dot. Without one, no Dot worker can start. You also need Windows, macOS or
-Linux, [uv](https://docs.astral.sh/uv/) and Git.
+Linux, uv and Git. For `uv: command not found`, [install uv](https://docs.astral.sh/uv/getting-started/installation/) first.
 
-**New here?** Start with [First success in five steps](#first-success-in-five-steps). The table lists separate tasks.
+**New here?** Start with [First success in five steps](#first-success-in-five-steps).
 
 A profile keeps one sign-in and its settings. A gateway lets other programs connect to the bridge.
 A lease is a temporary cloud computer. Before copying from a lease, check its name with
@@ -43,7 +43,7 @@ A lease is a temporary cloud computer. Before copying from a lease, check its na
 | [Review recent usage](#usage-and-quota) | `dot_bridge usage --since 7d` |
 | [Diagnose a problem](#diagnostics-and-resilience) | `dot_bridge doctor` |
 
-Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to preview an update.
+Moving to a new PC? Copy the entire save directory. From that copy on Linux, run `sh ./restore.sh EMPTY_DIRECTORY SNAPSHOT` with the snapshot from `restore_argv[2]`. Follow setup below to sign in.
 
 For a first lease, [prepare the compute configuration](#standalone-compute-and-checkpoints).
 The default needs a tailnet credential. Use `--ephemeral-tailnet` if joining that private network is optional.
@@ -61,7 +61,7 @@ For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an
 
    If the shell does not find `dot_bridge` after that, run `uv tool update-shell` and open a new window.
 
-2. Set it up. This adds the tools to Codex and installs a private copy of Codex CLI if you have none.
+2. Add the tools to Codex (setup installs a private CLI if needed).
 
    ```sh
    dot_bridge post-install
@@ -7023,25 +7023,25 @@ rotations.
 
 ### Your first gateway
 
-Sign in first. Then create a private UTF-8 file named `client.token`. Put it outside the checkout.
+You can check the local connection while signed out. Sign in before starting a worker.
 
-Put one long random bearer token on its own line. Take it from a password manager. Allow only your user to read it.
-Keep the file out of chat and version control. Use the same directory and profile in both terminals.
+Outside the checkout, save one long random bearer from a password manager in a private UTF-8 file named `client.token`.
+Allow only your user to read it. Use the same directory and profile in both terminals.
 
-1. Start the gateway in the first terminal. Leave it running.
+1. Start the gateway in the first terminal and leave it running.
 
 ```sh
 dot_bridge serve --token-file client.token
 ```
 
-2. Check the connection from the second terminal. Look for the tool list. This check spends no worker turn.
+2. Check for the tool list from the second terminal. This spends no worker turn.
 
 ```sh
 dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file client.token
 ```
 
-The default listener is local to this computer. If port 18426 is busy, add `--port 18436` to
-`serve`. Then change the port in the probe URL. Choose a free port if both are busy.
+Behind an HTTP proxy, set `HTTPS_PROXY` to its URL in the gateway shell and include the loopback host in `NO_PROXY`.
+Check the route with `dot_bridge doctor --network`. If the local port is busy, set `serve --port` and the probe URL to the same free port.
 
 For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
 supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
