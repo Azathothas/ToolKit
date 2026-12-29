@@ -3663,6 +3663,7 @@ def create_http_server(
             client_share = (
                 isinstance(exc, gateway_share.ShareLimit)
                 and exc.kind == "client"
+                and exc.fields["max"] > 0
                 and self.headers.get("X-Dot-Bridge-Limit-Wait") == "1"
             )
             opens = 0

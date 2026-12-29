@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -378,5 +379,25 @@ def test_machine_waits_for_its_client_share(tmp_path, monkeypatch):
             held(h, later)
             shares.remove("client", "client")
             assert "response.completed" in later.result(timeout=10).text
+    finally:
+        h.stop()
+
+
+def test_machine_gets_temporary_zero_client_share_immediately(tmp_path):
+    from conftest import write_auth_json
+
+    token = tmp_path / "closed.token"
+    token.write_text(TOKEN)
+    h = Harness(tmp_path, principals=http_server.load_token_file(token), limit_wait_seconds=1)
+    write_auth_json(h.home)
+    try:
+        Shares(h.home).set("client", "closed", 0, time.time() + 3600)
+        response = h.post(
+            "/v1/responses",
+            {"model": "gpt-6.3-astra", "input": "work", "stream": True},
+            {"thread-id": "next", "X-Dot-Bridge-Limit-Wait": "1"},
+        )
+        assert response.status_code == 429
+        assert response.json()["error"]["code"] == "gateway_share_limit"
     finally:
         h.stop()
