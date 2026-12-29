@@ -1757,6 +1757,11 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             out["next_argv"] = out["next_argv"][:-2] + ["down", worker, "--save"]
             return out, 1
         if out["reason"] == "ssh_command_active":
+            # After commit the saved inventory is durable. A new save
+            # requires a running lease and cannot resume cleanup.
+            if row and row.get("state") == "cleanup_pending":
+                out["state"] = "pending"
+                saved_source = None
             out["next_argv"] = (
                 out["next_argv"][:-2] + ["down", worker] + (["--save"] if saved_source else []) + ["--yes"]
             )

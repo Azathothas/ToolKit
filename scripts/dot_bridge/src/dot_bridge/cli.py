@@ -4531,13 +4531,14 @@ def main(argv: list[str] | None = None) -> int:
                     ):
                         again = report.get("next_argv") or []
                         if "compute" in again and again[again.index("compute") + 1 :][:1] == ["down"]:
-                            if args.save is not None:
+                            continuing = report["reason"] == "ssh_command_active" and report.get("state") == "pending"
+                            if args.save is not None and not continuing:
                                 if "--save" not in again:
                                     again.append("--save")
                                 if args.save:
                                     again.insert(again.index("--save") + 1, args.save)
                             for flag, selected in (
-                                ("--include-credentials", args.include_credentials),
+                                ("--include-credentials", args.include_credentials and not continuing),
                                 ("--skip-copy", args.skip_copy),
                                 ("--yes", args.yes),
                             ):

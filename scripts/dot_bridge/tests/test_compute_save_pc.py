@@ -734,3 +734,22 @@ def test_job_dispatch_after_save_invalidates_retirement_decision(pc):
     with pytest.raises(BridgeError, match="job start"):
         compute_lifecycle.request_retirement(pc.manager, HANDLE, False, saved_source=receipt["saved_source"])
     assert pc.manager.record(HANDLE)["state"] == "running"
+
+
+def test_ssh_retry_after_save_commit_continues_the_existing_save(pc, monkeypatch):
+    from dot_bridge import compute_maintenance, compute_writers
+    from dot_bridge.errors import BridgeError
+
+    def busy(*args):
+        raise BridgeError("SSH is running vim.", code="ssh_command_active")
+
+    monkeypatch.setattr(compute_maintenance, "ensure_for_leases", lambda *a: None)
+    monkeypatch.setattr(compute_writers, "check_final_copy", busy)
+    code, report = pc.command("down", "--skip-copy", "--include-credentials")
+    assert code == 1 and report["reason"] == "ssh_command_active"
+    row = pc.manager.record(HANDLE)
+    assert row["state"] == "cleanup_pending" and row["compute"]["saved_source"]
+    words = report["next_argv"]
+    retry = cli._build_parser().parse_args(words[words.index("compute") :])
+    assert retry.compute_action == "down" and retry.handle == HANDLE and retry.yes
+    assert retry.save is None and not retry.include_credentials
