@@ -887,6 +887,8 @@ sys.exit(0 if os.path.samestat(os.fstat(int(sys.argv[1])), os.stat(sys.argv[2]))
 lock_existing() {
     anchor=$1/dot-bridge
     [ -f "$anchor/uv-receipt.toml" ] || return 0
+    # fail ends the script, so nothing else can follow either test.
+    # shellcheck disable=SC2015
     [ ! -L "$anchor" ] && [ ! -L "$anchor/uv-receipt.toml" ] || fail "Refusing a linked installation receipt." 5
     lock_python=$anchor/bin/python
     if [ ! -x "$lock_python" ]; then
@@ -895,6 +897,8 @@ lock_existing() {
         generation=${live#"$anchor/.bridge-first/"}; generation=${generation%/tools/dot-bridge}
         case $generation in */*) fail "Unexpected published generation." 5 ;; esac
         for name in cg_profile dot-bridge dot_bridge; do
+            # fail ends the script here too. POSIX has no -ef, but dash, busybox and bash know it.
+            # shellcheck disable=SC2015,SC3013
             [ -L "$2/$name" ] && [ "$2/$name" -ef "$live/bin/$name" ] || fail "Cannot verify the published command $name." 5
         done
         lock_python=$live/bin/python
