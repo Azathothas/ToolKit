@@ -115,3 +115,98 @@ def observation(raw, url, now):
         state=state,
         mb_s=rate,
     )
+
+
+# Called under the timer's existing probe lock. HEAD results retain their original disk format.
+TIMER = r"""
+import hashlib, os, stat, tempfile
+def read_download_record(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return None
+        return json.load(stream) if os.fstat(stream.fileno()).st_size <= 4096 else None
+
+def write_download_record(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        temporary = stream.name
+        try:
+            json.dump(data, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+def collect_download(path, boot, url):
+    try:
+        data = read_download_record(path)
+        if data is None:
+            return None
+        path.unlink()
+        previous_boot, digest, stamp, answer = data
+        age = time.monotonic() - stamp
+        if boot == previous_boot and digest == hashlib.sha256(url.encode()).hexdigest() and 0 <= age < 86400:
+            return [age, answer]
+    except (OSError, TypeError, ValueError):
+        pass
+    return None
+
+def save_download(path, boot, url):
+    # The existing probe lock serializes reservations on the lease, even across controller restores.
+    budget = path.with_name("network-download-budget")
+    now, wall = time.monotonic(), time.time()
+    try:
+        saved = read_download_record(budget)
+        if saved is not None:
+            old_boot, previous, previous_wall = saved
+            elapsed = now - previous if old_boot == boot else wall - previous_wall
+            if elapsed < 21600:
+                return
+        elif budget.exists():
+            return
+        write_download_record(budget, [boot, now, wall])
+    except (OSError, TypeError, ValueError):
+        return
+    stamp, result = fetch_download(url)
+    write_download_record(path, [boot, hashlib.sha256(url.encode()).hexdigest(), stamp, result])
+"""
+
+
+def reserve(manager, row, now):
+    """Charge the lease before dispatch. Losing the reply or changing the target cannot buy another probe."""
+    from filelock import Timeout
+    from .compute_draft import local, state
+    from .compute_record import quiet_deadline
+    from .errors import BridgeError
+
+    def due(member):
+        last = member.get("download_attempt_at")
+        return (last is None or now - last >= 21600) and quiet_deadline(member) <= now
+
+    worker = row["compute"].get("generation")
+    if not worker or not due(row["compute"]):
+        return False
+    try:
+        with state(manager, worker, wait=0):
+            current = manager.record(worker)
+            if not current or current.get("state") != "running" or not due(current["compute"]):
+                return False
+            local(manager, worker, current)
+            current["compute"]["download_attempt_at"] = now
+            manager._store(worker, current)
+    except (Timeout, OSError, BridgeError):
+        return False
+    return True
+
+
+def remember(member, sample, boot, now):
+    if not sample:
+        return
+    rows = [*member.get("download_history", []), dict(sample, boot=boot)]
+    recent = {(r["at"], r["target"], r["boot"]): r for r in rows if now - 86400 < r["at"] <= now}
+    member["download_history"] = [recent[key] for key in sorted(recent)[-96:]]

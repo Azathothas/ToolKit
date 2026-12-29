@@ -113,6 +113,7 @@ TIMER_PROBE = r"""
 import fcntl, os, stat
 from pathlib import Path
 def timer_probe(urls):
+    global previous_download
     cache = Path.home() / ".cache" / "dot-bridge"
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(cache / "network-probe", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
@@ -123,6 +124,8 @@ def timer_probe(urls):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         prior = []
+        if len(sys.argv) > 2:
+            previous_download = collect_download(cache / "network-download", boot, sys.argv[2])
         try:
             saved_boot, saved_urls, samples = json.loads(os.read(fd, 4096))
             if saved_boot == boot and saved_urls == urls:
@@ -139,8 +142,11 @@ def timer_probe(urls):
                 with open(os.devnull, "r+b") as sink:
                     for dest in range(3): os.dup2(sink.fileno(), dest)
                 os.nice(10)
-                samples = probe_rounds(urls, 2)
-                os.write(3, json.dumps([boot, urls, samples]).encode())
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as downloads:
+                    if len(sys.argv) > 3 and sys.argv[3] == "1":
+                        downloads.submit(save_download, cache / "network-download", boot, sys.argv[2])
+                    samples = probe_rounds(urls, 2)
+                    os.write(3, json.dumps([boot, urls, samples]).encode())
             finally:
                 os._exit(0)
         return prior

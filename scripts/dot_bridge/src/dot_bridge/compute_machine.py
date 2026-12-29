@@ -96,7 +96,8 @@ print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*dis
     disk_free_bytes=disk.f_bavail*disk.f_frsize,processes=sum(n.isdigit() for n in os.listdir("/proc")),
     process_limit=min(limits,default=0),kernel=os.uname().release,portal=portal,load=os.getloadavg()[:2],
     memory_used_bytes=used,memory_largest=largest,busy_us=busy,net_in_bytes=net[0],net_out_bytes=net[1],
-    boot=boot,grows=grows,jobs=jobs,jobs_running=len(running),cpu_model=chip, probes=globals().get("previous_probes", []))))
+    boot=boot,grows=grows,jobs=jobs,jobs_running=len(running),cpu_model=chip, probes=globals().get("previous_probes", []),
+    download=globals().get("previous_download"))))
 """
 MOST = 2**60  # No machine has more bytes or processes. A larger number would break every report that shows it.
 NUMBERS = ("cpus", "memory_bytes", "disk_bytes", "disk_used_bytes", "disk_free_bytes", "processes", "process_limit")
@@ -146,7 +147,7 @@ def told_jobs(said):
 
 def look(manager, row, *, read_only=False):
     """One command on the machine, over the channel that every visit of the timer uses. No login."""
-    from . import compute_maintenance, compute_network
+    from . import compute_download, compute_maintenance, compute_network
     from .compute_record import quiet_deadline
 
     now = time.time()
@@ -156,8 +157,16 @@ def look(manager, row, *, read_only=False):
     argv = ["/usr/bin/python3", "-IB", "-c", OBSERVE]
     if sample:
         urls = compute_network.targets(row["compute"].get("probe_urls"))
-        argv[-1] = compute_network.PROBE + compute_network.TIMER_PROBE + OBSERVE
-        argv.append(json.dumps(urls))
+        download_url = compute_download.target(row["compute"].get("download_url"))
+        download_due = compute_download.reserve(manager, row, now)
+        argv[-1] = (
+            compute_network.PROBE
+            + compute_download.REMOTE
+            + compute_download.TIMER
+            + compute_network.TIMER_PROBE
+            + OBSERVE
+        )
+        argv.extend([json.dumps(urls), download_url, "1" if download_due else "0"])
     guest = "guest_options" in row["compute"]
     started = time.monotonic()
     if guest:
@@ -174,6 +183,7 @@ def look(manager, row, *, read_only=False):
     facts = {name: number(seen[name], name == "cpus") for name in NUMBERS}
     if sample:
         facts["last_network_probe"] = now
+        facts["download"] = compute_download.observation(seen.get("download"), download_url, time.time())
         facts["network_rounds"] = compute_network.observations(seen.get("probes", []), urls, time.time(), max_age=86400)
     if not guest or not facts["process_limit"]:
         facts["process_limit"] = PROCESS_LIMIT
@@ -287,6 +297,10 @@ def observe(manager, worker, row, *, read_only=False, at_once=False):
             from . import compute_network
 
             compute_network.remember(member, rounds, facts["boot"], facts["at"])
+        if download := facts.pop("download", None):
+            from . import compute_download
+
+            compute_download.remember(member, download, facts["boot"], facts["at"])
         member["machine"] = facts
         manager._store(worker, row)
 

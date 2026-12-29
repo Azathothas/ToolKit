@@ -259,6 +259,7 @@ def measure(manager, lease, urls=None, download_url=None):
 
     def save(member):
         member.update(speed=speed, probe_urls=urls, download_url=download_url)
+        compute_download.remember(member, speed["download"], speed["boot"], speed["at"])
         network.remember(member, speed["network"]["rounds"], speed["boot"], speed["at"])
 
     change(manager, worker, save)
