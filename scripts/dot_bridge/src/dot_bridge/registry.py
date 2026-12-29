@@ -746,7 +746,7 @@ FILES = {
         "D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp",
         "Local changes",
         "events",
-        "Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness and retained lease notices. machine.{unfit,fit,replaced_has_changes}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
+        "Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
     ),
     "D/fitness-outbox/{prepare.json,*.ready,sender.lock}": FileFamily(
         "D/fitness-outbox/{prepare.json,*.ready,sender.lock}",
@@ -1622,6 +1622,7 @@ FAILURES = {
     "file_store_full": Failure("other", "artifacts", "Delete unused files or wait for expiry."),
     "invalid_file_upload": Failure("other", "artifacts", "Check multipart fields and file size."),
     "lease_busy": Failure("other", "compute", "Check the reported holder or timer and retry when idle."),
+    "not_in_this_version": Failure("other", "compute", "Follow the numbered steps in the message."),
     "replacement_access_in_use": Failure("other", "compute", "Inspect the existing access with compute status LEASE."),
     "replacement_group_pending": Failure("other", "compute", "Wait for the group timers, then repeat compute replace."),
     "replacement_name_propagating": Failure(

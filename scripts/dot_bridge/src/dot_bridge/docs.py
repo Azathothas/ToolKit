@@ -7,7 +7,7 @@ import json
 import re
 from itertools import groupby
 
-from . import agent_spec, gateway, http_server, registry
+from . import agent_spec, compute_replace_gate, gateway, http_server, registry
 from .agent_spec import is_worker_tool
 from .capabilities import INDEX
 from .doc_audit import audit
@@ -88,7 +88,8 @@ def facts(spec):
             f"reference.TOOL_GROUPS differs from the full set: missing {sorted(set(expected) - set(grouped))}, "
             f"unknown or repeated {sorted({n for n in grouped if grouped.count(n) > 1 or n not in expected})}"
         )
-    if missing := set(DESTRUCTIVE_GATED_TOOLS) - set(grouped):
+    closed = set() if compute_replace_gate.OFFERED else {"compute_replace"}
+    if missing := set(DESTRUCTIVE_GATED_TOOLS) - set(grouped) - closed:
         raise ValueError(f"Destructive tools outside the full set groups: {sorted(missing)}")
     order = [n for n in OWNERS["dot-bridge"]["tools"] if is_worker_tool(n)]
     read = [n for n in order if all(json.loads(ad)["annotations"].get("readOnlyHint") for ad in spec.tools[n].variants)]
@@ -206,6 +207,13 @@ def render_facts(text, known, source="manual"):
 def fill_facts(text, known, source="template"):
     """Substitute every {fact:NAME} placeholder of a template."""
     return _substitute(text, known, source, PLACEHOLDER)
+
+
+def printed(name):
+    """Whether a user can meet a file, an error code or an event. Those of `compute replace` cannot, while it is not offered."""
+    return compute_replace_gate.OFFERED or not re.match(
+        r"replacement_|machine\.replaced_has_changes|.*[/.](?:compute-replace\.|replace-|replacement-)", str(name)
+    )
 
 
 def handwritten(files):
@@ -1244,7 +1252,7 @@ def state_text(spec):
             "F and J mean the worker state and share directories under `.local`. Braces and stars mark variable names.",
             table(
                 ["Location", "Scope", "Owner", "Use"],
-                [(k, v.scope, v.source, v.purpose) for k, v in sorted(registry.FILES.items())],
+                [(k, v.scope, v.source, v.purpose) for k, v in sorted(registry.FILES.items()) if printed(k)],
             ),
             "The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals and recheck times. "
             "`codex_limit.json.lock` serializes writes. Pool routing files for these models live under `D/pools/*/codex/`.\n\n"
@@ -1263,6 +1271,7 @@ def state_text(spec):
                 [
                     (k, "agent_spec" if k in agent_errors else registry.FAILURES[k].source, reason)
                     for k, reason in sorted(spec.errors.items())
+                    if printed(k)
                 ],
             ),
             table(["JSON-RPC", "Meaning"], sorted(registry.RPC_ERRORS.items())),
@@ -1762,7 +1771,7 @@ def coverage(spec, files):
                 raise ValueError(f"Missing MCP recipe {tool.name} in {tool.owner}")
     for collection in (spec.errors, registry.ENVIRONMENT, registry.FILES, registry.RPC_ERRORS):
         for name in collection:
-            if literal(name) not in manual or literal(name) not in skills["dot-bridge-operator"]:
+            if printed(name) and (literal(name) not in manual or literal(name) not in skills["dot-bridge-operator"]):
                 raise ValueError(f"Uncovered registry item {name}")
     for name, (_, _, example) in spec.profile["CommandSpec"].items():
         for output in (files[PROFILE / "README.md"], skills["cg-profile"]):

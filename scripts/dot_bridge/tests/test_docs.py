@@ -478,7 +478,7 @@ def test_feed_guide_names_every_wait_condition():
 
     manual = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
     section = manual.split("## Follow changes\n", 1)[1].split("\n## ", 1)[0]
-    for kind in MESSAGES:
+    for kind in filter(docs.printed, MESSAGES):
         assert f"`{kind}`" in section
 
 

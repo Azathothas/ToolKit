@@ -4,7 +4,7 @@
 import re
 from pathlib import Path
 
-from . import wire
+from . import compute_replace_gate, wire
 from .agent_spec import DEFAULT_MODEL
 from .result_files import CAPTURE_MULTI_KIB, CAPTURE_SINGLE_KIB
 
@@ -3009,69 +3009,28 @@ $names = ($reply | ConvertFrom-Json).given_out
    The lease registry records a transition intent before publishing its new state. The next visit delivers any
    committed transition left by an interrupted writer. The fitness journal deduplicates delivery on restart.
 
-   **Replace a lease**
+   **Move your work to another machine**
 
-   Preview names, peer updates and expected gaps with `dot_bridge compute replace NAME --dry-run`.
-   Choose NAME or `--unfit`, back up other files, close shares and stop writers before `--yes` authorizes four paid candidates per source.
+   The timer names an unfit lease and never moves anything by itself. This moves the work of `dev` to `dev-2`:
 
-   A clean candidate must improve every diagnosed fault, including 20 percent less CPU time or 25 percent more download throughput when applicable.
-   The winner runs the verified setup and receives workspace files through resumable copies. An idle SSH session can stay open.
-   Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
+   ```powershell
+   dot_bridge compute up dev-2
+   dot_bridge compute ssh dev -- tar -C /workspace --exclude=./.dot-bridge-lease --exclude=./.dot-bridge-setup --exclude=./.dot-bridge-setup.json --exclude=./compute-guest-in -cf /tmp/work.tar .
+   dot_bridge compute copy dev.dbr:/tmp/work.tar dev-2.dbr:/tmp/work.tar
+   dot_bridge compute ssh dev-2 -- tar -C /workspace --no-overwrite-dir -xf /tmp/work.tar
+   dot_bridge compute ssh dev-2 -- ls -la /workspace
+   dot_bridge compute down dev
+   ```
 
-   The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
-   Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
-
-   The timer extends once below 90 minutes at handover and once for changes or an incomplete check with 30 minutes left.
-   Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
-
-   With `--end-old`, retirement follows final checks and a file saved in the last seconds can be lost.
-   Repeat the original command after interruption, use the reported job wait command, or select the replacement's handle for a fresh batch.
-   Add `--json` for handles and timings. With MCP call `compute_replace` and review the preview before setting `yes=true`.
+   Stop what writes there first. The four entries that tar leaves out belong to the first machine.
+   A tar file keeps links and executable bits. The pack step names each file that it could not read, for example those
+   of a database in a container. Your home folder, installed packages and containers stay behind.
+   Look at the copy before the last command.
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.
    Check the affected lease with `dot_bridge compute status LEASE` before measuring again.
 
-   **When a replacement stops**
-
-   It leases nothing when `/workspace` holds entries that a copy cannot carry over. It names them with their owner.
-   Files that a container wrote as root are the usual case. A workspace too large for the new disk is refused too.
-   Leave the folder of a database as it is, because its container would not start with another owner.
-   Save the data with its own tool, such as pg_dump, and move the folder out of `/workspace`.
-
-   Correct everything on the source. A file that changes there makes the copy begin again, on the same new machine.
-   The new machine refuses logins, copies and jobs until its replacement is closed.
-
-   Each profile has one open replacement. A command for another machine is refused and names both ways on.
-   `compute replace NAME --yes` goes on. `compute down CANDIDATE --yes` gives up and leaves the source as it is.
-
-   Giving up needs a source that answers and still has its files. Otherwise the new machine can hold the only copy.
-   `compute down CANDIDATE --yes --skip-copy` ends it all the same.
-   An earlier copy of a changed file waits there in `~/.cache/dot-bridge/replace-ID` until the newer one has arrived.
-   If the source is lost first, it goes back into `/workspace`, as `FILE.before-swap` when the name is taken.
-
-   **What stays on NAME-old**
-
-   The report lists files that it found only on `NAME-old`, and a copy command when they fit into one archive.
-   Name an unused destination, because the copy replaces a file that is already there.
-   The archive holds at most 2,000 files and about 2 GB, without containers and installed packages.
-
-   The look has limits: caches, files under 20 MB in `/tmp`, data in `/dev/shm` and everything written after it.
-   Back these up yourself. In `/workspace`, hard links arrive as separate files.
-
-   After a finished replacement, `compute replace NAME --end-old --yes` ends `NAME-old` and buys nothing.
-   It refuses while something lies only there: files, stopped containers or late changes. It names them.
-   Copy what you need with the printed commands. Then end the machine with `compute down NAME-old --yes`.
-
-   After the copy, `--end-old` still refuses, because the files arrive under another name.
-   It also refuses when the new machine has ended or lost its disk, because the workspace then exists only on `NAME-old`.
-   Until you end one of them, both machines live and cost.
-
-   The look compares the top level of `/workspace`. A file that is gone from inside a folder of the new machine goes unnoticed.
-   Login keys that you added count as yours. After two replacements the answer also names an older `NAME-old`.
-
-   The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.
-   An `update --to` 0.2.1 or 0.2.0 stops while `NAME-old` lives, because their timers renew it without an end.
 4. **Spread your code from one machine**, not twenty times over the upload line of your PC. Copy it once, then let that
    machine send it on. The group gives it the names and the keys:
 
@@ -3915,7 +3874,7 @@ TOOL_GROUPS = (
             "compute_push",
             "compute_pull",
             "compute_extend",
-            "compute_replace",
+            *(("compute_replace",) if compute_replace_gate.OFFERED else ()),
             "compute_down",
             "compute_checkpoint",
             "compute_reap",

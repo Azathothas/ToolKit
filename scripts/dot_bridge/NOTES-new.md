@@ -3,34 +3,6 @@
 ## Machines
 
 - A damaged neighbouring lease no longer blocks operations that address one valid lease.
-- `dot_bridge compute replace NAME` compares four candidates, copies the workspace with checks and gives your name to the best one.
-- The machine before the replacement stays as `NAME-old` until its lease ends, and `--end-old` ends it at once.
-- After a finished replacement, `compute replace NAME --end-old --yes` ends the kept machine and leases nothing.
-- After that, `--end-old` refuses while something lies only on the old machine: copy it, then use `compute down NAME-old --yes`.
-- If the new machine ends or loses its disk, `NAME-old` counts as the only copy of the workspace and is not ended unasked.
-- `compute replace` refuses before it leases anything when files in `/workspace` belong to another user, and it names them.
-- A file that changes during a replacement starts its copy again, and the machine that you already pay for stays in use.
-- `compute replace` also refuses a workspace that is too large for the new machine, with the numbers.
-- While a large entry changes during a swap, the new machine needs about three times its size.
-- `compute down CANDIDATE --yes` gives up an open replacement and leaves the old machine as it is.
-- A second replacement in the same profile is refused while one is open, and the answer names both ways on.
-- A new machine is not ended while the old one is silent or without its files, unless you add `--skip-copy`.
-- Login keys that you added on the old machine are named before it ends, and an older `NAME-old` from an earlier replacement is named too.
-- Each preview of a replacement begins with the number of machines that it buys.
-- `dot_bridge events --until machine.replaced_has_changes` tells when work on `NAME-old` was found shortly before its end.
-- `dot_bridge compute replace --unfit` snapshots the affected leases, and repeating an interrupted command resumes that batch.
-- `--trial PROGRAM`, `--input NAME` and `--expect FILE` let you test representative work before recovering the remaining folders.
-- Unfit notices and events now offer the replacement command, and MCP exposes the same operation through `compute_replace`.
-- `compute replace NAME --dry-run` lists name changes, possible interruptions, group updates and access that needs attention.
-- An enrolled guest keeps its access tag while its tailnet name moves to the verified replacement device.
-- Group peers learn the new door through their profile timers, and the old door stays until confirmation or relay pair expiry.
-- Close an open share, replace the lease and share again.
-- `compute replace` reports progress and checks for active terminal programs, open workspace writers and unsupported files before leasing candidates.
-- A replacement preserves symbolic link targets and copies hard links as separate files.
-- The report lists examples of work left on the previous machine and gives a copy command when a recovery archive is available.
-- To replace the same name again after a successful handover, run `compute measure NAME` first.
-- If the source does not answer the initial check, it keeps its name and the report shows the lease deadline when known.
-- A direct service tailnet binding keeps its original lease.
 - `compute up --count` now measures the network of each machine for about 80 seconds before it chooses, so a start takes that much longer.
 - `dot_bridge compute measure work-1 work-2` now also tests HTTPS answers for about 80 seconds and the download speed, and `--probe-url` and `--download-url` choose the addresses.
 - `dot_bridge compute ssh LEASE --ssh-backend podssh -- id` requests a shared login for one command.
@@ -42,6 +14,7 @@
 - The lease timer sends up to 60 small HTTPS requests every four minutes from each lease, and `dot_bridge compute status LEASE --json` counts them.
 - The timer needs three leases or more to name a flaky machine soon, and a fault of ten minutes can stay unseen.
 - An unfit notice names the cause, and `machine.fit` tells when the machine is good again.
+- The notice also names the commands that move your work to another machine by hand, and nothing moves by itself.
 - `dot_bridge compute quiet LEASE --until TIME` now waits until the background requests of that lease have ended.
 - `dot_bridge compute up work --count 3` fills the count when every candidate fails on the same address, and it names that address.
 - Addresses from `--probe-url` and `--download-url` stay out of reports, events and logs, but the private lease records keep them.
@@ -116,7 +89,6 @@
 - An older lease timer can repeat or miss a renewal that this version began, so update every installation that shares a profile.
 - Roll back with `dot_bridge update --to dot-bridge-v0.2.1`.
 - After that, a gateway that you start by hand needs `--allow-older-release` once.
-- The way back stops while a `NAME-old` lives, because an older timer renews it without an end, and it names two commands for that.
 
 ## Updates
 

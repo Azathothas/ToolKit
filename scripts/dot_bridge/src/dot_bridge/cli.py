@@ -176,6 +176,7 @@ def server_cause(issue: dict, message: str) -> str:
 
 
 def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.ArgumentParser:
+    from . import compute_replace_gate
     from .new_names import command_hint, current_words
 
     class ArgumentParser(argparse.ArgumentParser):
@@ -203,6 +204,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             try:
                 return super()._check_value(action, value)
             except argparse.ArgumentError:
+                if (self.prog, value) == ("dot_bridge compute", "replace"):
+                    compute_replace_gate.refuse_words(self._tokens)
                 if isinstance(action, argparse._SubParsersAction):
                     for token in self._tokens:
                         if token in (value, "--"):
@@ -832,50 +835,53 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this "
         "profile until compute autostart enable.",
     )
-    replace = compute_actions.add_parser(
-        "replace",
-        parents=[sub_globals],
-        help="Try four same-kind candidates and replace the lease after a verified copy.",
-    )
-    replace.add_argument(
-        "--dry-run", action="store_true", help="Preview name transfers, group notifications and access blockers."
-    )
-    replace.add_argument(
-        "--yes",
-        action="store_true",
-        help="Authorize paid candidates and the reviewed handover.",
-    )
-    replace.add_argument(
-        "--end-old",
-        action="store_true",
-        help="End the old lease after final checks. A file saved in the last seconds can be lost.",
-    )
+    if compute_replace_gate.OFFERED:
+        replace = compute_actions.add_parser(
+            "replace",
+            parents=[sub_globals],
+            help="Try four same-kind candidates and replace the lease after a verified copy.",
+        )
+        replace.add_argument(
+            "--dry-run", action="store_true", help="Preview name transfers, group notifications and access blockers."
+        )
+        replace.add_argument(
+            "--yes",
+            action="store_true",
+            help="Authorize paid candidates and the reviewed handover.",
+        )
+        replace.add_argument(
+            "--end-old",
+            action="store_true",
+            help="End the old lease after final checks. A file saved in the last seconds can be lost.",
+        )
 
-    def replacement_name(value):
-        if not value or value == "--unfit":
-            raise argparse.ArgumentTypeError("Give a lease name or use the --unfit option.")
-        return value
+        def replacement_name(value):
+            if not value or value == "--unfit":
+                raise argparse.ArgumentTypeError("Give a lease name or use the --unfit option.")
+            return value
 
-    replace_target = replace.add_mutually_exclusive_group(required=True)
-    replace_target.add_argument("handle", type=replacement_name, nargs="?", metavar="NAME", help=lease_help)
-    replace_target.add_argument("--unfit", action="store_true", help="Replace the leases currently measured as unfit.")
-    replace.add_argument(
-        "--trial",
-        metavar="PROGRAM",
-        help="Run this workspace-relative executable on the candidate and require exit zero.",
-    )
-    replace.add_argument(
-        "--input",
-        action="append",
-        metavar="NAME",
-        help="Copy this top-level workspace entry and the trial program first. Repeat for additional inputs.",
-    )
-    replace.add_argument(
-        "--expect",
-        action="append",
-        metavar="FILE",
-        help="Require this workspace-relative trial output. Repeat for multiple files.",
-    )
+        replace_target = replace.add_mutually_exclusive_group(required=True)
+        replace_target.add_argument("handle", type=replacement_name, nargs="?", metavar="NAME", help=lease_help)
+        replace_target.add_argument(
+            "--unfit", action="store_true", help="Replace the leases currently measured as unfit."
+        )
+        replace.add_argument(
+            "--trial",
+            metavar="PROGRAM",
+            help="Run this workspace-relative executable on the candidate and require exit zero.",
+        )
+        replace.add_argument(
+            "--input",
+            action="append",
+            metavar="NAME",
+            help="Copy this top-level workspace entry and the trial program first. Repeat for additional inputs.",
+        )
+        replace.add_argument(
+            "--expect",
+            action="append",
+            metavar="FILE",
+            help="Require this workspace-relative trial output. Repeat for multiple files.",
+        )
     guest = compute_actions.add_parser(
         "guest", parents=[sub_globals], help="Start, stop or inspect the guest of a lease."
     )
@@ -3410,6 +3416,8 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.flush()
             return 1
 
+    from .compute_replace_gate import NotOffered
+
     raw_args = sys.argv[1:] if argv is None else argv
     parser = _build_parser(json_errors="--json" in raw_args)
     try:
@@ -3418,6 +3426,12 @@ def main(argv: list[str] | None = None) -> int:
         if parser.old_names and (args.command != "serve" or _SUPERVISED.get()):
             sys.stderr.write(f"dot_bridge: {'. '.join(parser.old_names)}. The old name still works.\n")
             sys.stderr.flush()
+    except NotOffered as exc:
+        if "--json" in raw_args:
+            _emit({"error": str(exc), "code": exc.code, **exc.details}, as_json=True)
+        else:
+            sys.stderr.write(f"dot_bridge: {exc}\n")
+        return 2
     except ValidationError as exc:
         if getattr(parser, "compute_request", False):
             from .compute_lifecycle import input_failure

@@ -230,8 +230,8 @@ def test_status_list_top_check_doctor_and_event_share_the_verdict(cloud, monkeyp
     row = compute_top.machine(cloud.home, "test", name, cloud.manager.record(name), now)
     assert row["unfit"] == lease["unfit"] and "slow" in compute_top.cells(row)
     monkeypatch.setattr(compute_autostart, "leases", lambda home: cloud.manager.records())
-    assert "compute replace box" in compute_autostart.timer_health(cloud.home)["unfit"][0]
-    assert "compute replace box" in lease["warning"]
+    for text in (compute_autostart.timer_health(cloud.home)["unfit"][0], lease["warning"]):
+        assert "compute down box" in text and "compute replace" not in text
     args = cli._build_parser().parse_args(["compute", "check", "box", "--json"])
     report, code = look.check_command(cloud.manager, args)
     assert code == 1 and report["machines"][0]["unfit"] == lease["unfit"]
@@ -241,7 +241,7 @@ def test_status_list_top_check_doctor_and_event_share_the_verdict(cloud, monkeyp
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     [alarm] = [r for r in rows if r["kind"] == "machine.unfit"]
     assert alarm["slow"] == {"since": now, "at": now, "ratio": 2.0, "seconds": 4.5}
-    assert alarm["next_argv"][-2:] == ["replace", name]
+    assert alarm["next_argv"][-2:] == ["status", name]
     cli._build_parser().parse_args(alarm["next_argv"][1:])
     assert "machine.unfit" not in [r["kind"] for r in events.read(cloud.home, None)]  # Legacy journal
     look.change(cloud.manager, name, lambda m: m.update(test_field=1))

@@ -758,7 +758,7 @@ dot_bridge events --until machine.back=NAME
 
 | Wait for | Event kinds for `--until` |
 | --- | --- |
-| Machine | `machine.lost`, `machine.back`, `machine.restarted`, `machine.replaced`, `machine.new_disk`, `machine.disk_unknown`, `machine.unfit`, `machine.fit`, `machine.replaced_has_changes` |
+| Machine | `machine.lost`, `machine.back`, `machine.restarted`, `machine.replaced`, `machine.new_disk`, `machine.disk_unknown`, `machine.unfit`, `machine.fit` |
 | Service, one event for many machines | `service.outage`, `service.outage_ended` |
 | Quiet measurement window | `lease.quiet`, `lease.quiet_ended` |
 | Lease | `lease.renewed`, `lease.renewal_failed`, `lease.ended`, `lease.ending`, `lease.closing` |
@@ -959,7 +959,7 @@ On the tested Astra catalog, `tool_mode=code_mode_only` sends the client dispatc
 ## MCP agents
 
 <!-- bridge-docs:begin toolsets -->
-`dot_bridge mcp` defaults to `workers` and serves 8 tools. The `full` set serves 70: the 8 worker tools (`worker_*` and `bridge_capabilities`), 11 `env_*` tools, 39 `dot_*` tools and 12 `compute_*` tools. Rooted stdio adds `dot_supervise` (71 in all). The HTTP `legacy` set serves 38. The `compute` set serves only the 23 `env_*` and `compute_*` tools, for compute with no Dot worker, with its own server instructions. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake, after `dot_bridge install-mcp` made the entry.
+`dot_bridge mcp` defaults to `workers` and serves 8 tools. The `full` set serves 69: the 8 worker tools (`worker_*` and `bridge_capabilities`), 11 `env_*` tools, 39 `dot_*` tools and 11 `compute_*` tools. Rooted stdio adds `dot_supervise` (70 in all). The HTTP `legacy` set serves 38. The `compute` set serves only the 22 `env_*` and `compute_*` tools, for compute with no Dot worker, with its own server instructions. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake, after `dot_bridge install-mcp` made the entry.
 <!-- bridge-docs:end toolsets -->
 
 Rooted stdio also offers `dot_supervise` in the full set. The `dot_*` tools hide personal fields by default. Where offered, `include_personal=true` opts in for one call. Worker answers and file contents can still contain personal text.
@@ -1153,7 +1153,7 @@ Use the [mutation tests](tests/test_docs.py) to check failures.
 | Supervision (rooted stdio only) | `dot_supervise` |
 | Local executor | `dot_exec_agents`, `dot_exec_activity`, `dot_exec_command_output`, `dot_exec_kill` |
 | Environments | `env_start`, `env_status`, `env_exec`, `env_read`, `env_write`, `env_stop`, `env_ls`, `env_push`, `env_pull`, `env_info`, `env_history` |
-| Compute | `compute_up`, `compute_list`, `compute_status`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_extend`, `compute_replace`, `compute_down`, `compute_checkpoint`, `compute_reap` |
+| Compute | `compute_up`, `compute_list`, `compute_status`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_extend`, `compute_down`, `compute_checkpoint`, `compute_reap` |
 
 The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag.
 
@@ -1163,7 +1163,7 @@ On HTTP these tools require `--enable-destructive-tools`:
 
 - `dot_elicitation_respond`, `dot_computer_action`, `dot_cloud_computer_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, `dot_delegate_cancel` and `dot_exec_kill`
 - `env_start`, `env_exec`, `env_write`, `env_stop`, `env_push` and `env_pull`
-- `compute_up`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_extend`, `compute_replace`, `compute_down`, `compute_checkpoint` and `compute_reap`
+- `compute_up`, `compute_exec`, `compute_job`, `compute_push`, `compute_pull`, `compute_extend`, `compute_down`, `compute_checkpoint` and `compute_reap`
 <!-- bridge-docs:end toolgroups -->
 
 A `dot_supervise` tool appears on stdio only when `DOT_BRIDGE_WORKSPACE_ROOT` names an existing absolute folder. `dot_start_thread` is onboarding-only on some accounts and may be refused.
@@ -2984,25 +2984,6 @@ dot_bridge compute up dev --ttl 2h --json
 A setup can be interrupted. Then repeat the command with `--resume LEASE --setup FILE`. Use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. 
 
 The outcome can be unknown. Then inspect the lease. Do this before you change the script for a new run.
-
-### compute replace
-
-`Try four same-kind candidates and replace the lease after a verified copy.`
-
-```sh
-dot_bridge compute replace dev --json
-```
-
-| Usage | Requirement and default | Purpose |
-| --- | --- | --- |
-| `--dry-run` | `optional` | `Preview name transfers, group notifications and access blockers.` |
-| `--yes` | `optional` | `Authorize paid candidates and the reviewed handover.` |
-| `--end-old` | `optional` | `End the old lease after final checks. A file saved in the last seconds can be lost.` |
-| `[NAME]` | `choose one in group 1` | `The name or the handle of a compute lease.` |
-| `--unfit` | `choose one in group 1` | `Replace the leases currently measured as unfit.` |
-| `--trial PROGRAM` | `optional` | `Run this workspace-relative executable on the candidate and require exit zero.` |
-| `--input NAME` | `optional, repeatable` | `Copy this top-level workspace entry and the trial program first. Repeat for additional inputs.` |
-| `--expect FILE` | `optional, repeatable` | `Require this workspace-relative trial output. Repeat for multiple files.` |
 
 ### compute guest
 
@@ -5086,26 +5067,6 @@ Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (an
 
 ```json
 {"annotations":{},"description":"Finish pending cleanup of one lease (stdio, no lease: of all).","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"type":"boolean"},"lease":{"description":"Handle or name.","type":"string"},"profile":{"description":"Required for profile-wide reap.","enum":["a","b","c","d"],"type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_reap"}
-```
-
-### compute_replace
-
-`Preview replacement of one lease or the unfit leases. Set yes after review. The original stays until expiry unless end_old is true.`
-
-`compute_replace({"lease": "LEASE"})`
-
-Required inputs are `none`.
-
-Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
-
-```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Preview replacement of one lease or the unfit leases. Set yes after review. The original stays until expiry unless end_old is true.","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"description":"Preview access handover without leasing candidates.","type":"boolean"},"end_old":{"type":"boolean"},"expect":{"items":{"type":"string"},"type":"array"},"inputs":{"items":{"type":"string"},"type":"array"},"lease":{"description":"Handle or name.","type":"string"},"trial":{"type":"string"},"unfit":{"type":"boolean"},"yes":{"type":"boolean"}},"type":"object"},"name":"compute_replace"}
-```
-
-Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
-
-```json
-{"annotations":{},"description":"Preview replacement of one lease or the unfit leases. Set yes after review. The original stays until expiry unless end_old is true.","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"description":"Preview access handover without leasing candidates.","type":"boolean"},"end_old":{"type":"boolean"},"expect":{"items":{"type":"string"},"type":"array"},"inputs":{"items":{"type":"string"},"type":"array"},"lease":{"description":"Handle or name.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"trial":{"type":"string"},"unfit":{"type":"boolean"},"yes":{"type":"boolean"}},"type":"object"},"name":"compute_replace"}
 ```
 
 ### compute_status
@@ -8038,69 +7999,28 @@ $names = ($reply | ConvertFrom-Json).given_out
    The lease registry records a transition intent before publishing its new state. The next visit delivers any
    committed transition left by an interrupted writer. The fitness journal deduplicates delivery on restart.
 
-   **Replace a lease**
+   **Move your work to another machine**
 
-   Preview names, peer updates and expected gaps with `dot_bridge compute replace NAME --dry-run`.
-   Choose NAME or `--unfit`, back up other files, close shares and stop writers before `--yes` authorizes four paid candidates per source.
+   The timer names an unfit lease and never moves anything by itself. This moves the work of `dev` to `dev-2`:
 
-   A clean candidate must improve every diagnosed fault, including 20 percent less CPU time or 25 percent more download throughput when applicable.
-   The winner runs the verified setup and receives workspace files through resumable copies. An idle SSH session can stay open.
-   Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
+   ```powershell
+   dot_bridge compute up dev-2
+   dot_bridge compute ssh dev -- tar -C /workspace --exclude=./.dot-bridge-lease --exclude=./.dot-bridge-setup --exclude=./.dot-bridge-setup.json --exclude=./compute-guest-in -cf /tmp/work.tar .
+   dot_bridge compute copy dev.dbr:/tmp/work.tar dev-2.dbr:/tmp/work.tar
+   dot_bridge compute ssh dev-2 -- tar -C /workspace --no-overwrite-dir -xf /tmp/work.tar
+   dot_bridge compute ssh dev-2 -- ls -la /workspace
+   dot_bridge compute down dev
+   ```
 
-   The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
-   Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
-
-   The timer extends once below 90 minutes at handover and once for changes or an incomplete check with 30 minutes left.
-   Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
-
-   With `--end-old`, retirement follows final checks and a file saved in the last seconds can be lost.
-   Repeat the original command after interruption, use the reported job wait command, or select the replacement's handle for a fresh batch.
-   Add `--json` for handles and timings. With MCP call `compute_replace` and review the preview before setting `yes=true`.
+   Stop what writes there first. The four entries that tar leaves out belong to the first machine.
+   A tar file keeps links and executable bits. The pack step names each file that it could not read, for example those
+   of a database in a container. Your home folder, installed packages and containers stay behind.
+   Look at the copy before the last command.
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.
    Check the affected lease with `dot_bridge compute status LEASE` before measuring again.
 
-   **When a replacement stops**
-
-   It leases nothing when `/workspace` holds entries that a copy cannot carry over. It names them with their owner.
-   Files that a container wrote as root are the usual case. A workspace too large for the new disk is refused too.
-   Leave the folder of a database as it is, because its container would not start with another owner.
-   Save the data with its own tool, such as pg_dump, and move the folder out of `/workspace`.
-
-   Correct everything on the source. A file that changes there makes the copy begin again, on the same new machine.
-   The new machine refuses logins, copies and jobs until its replacement is closed.
-
-   Each profile has one open replacement. A command for another machine is refused and names both ways on.
-   `compute replace NAME --yes` goes on. `compute down CANDIDATE --yes` gives up and leaves the source as it is.
-
-   Giving up needs a source that answers and still has its files. Otherwise the new machine can hold the only copy.
-   `compute down CANDIDATE --yes --skip-copy` ends it all the same.
-   An earlier copy of a changed file waits there in `~/.cache/dot-bridge/replace-ID` until the newer one has arrived.
-   If the source is lost first, it goes back into `/workspace`, as `FILE.before-swap` when the name is taken.
-
-   **What stays on NAME-old**
-
-   The report lists files that it found only on `NAME-old`, and a copy command when they fit into one archive.
-   Name an unused destination, because the copy replaces a file that is already there.
-   The archive holds at most 2,000 files and about 2 GB, without containers and installed packages.
-
-   The look has limits: caches, files under 20 MB in `/tmp`, data in `/dev/shm` and everything written after it.
-   Back these up yourself. In `/workspace`, hard links arrive as separate files.
-
-   After a finished replacement, `compute replace NAME --end-old --yes` ends `NAME-old` and buys nothing.
-   It refuses while something lies only there: files, stopped containers or late changes. It names them.
-   Copy what you need with the printed commands. Then end the machine with `compute down NAME-old --yes`.
-
-   After the copy, `--end-old` still refuses, because the files arrive under another name.
-   It also refuses when the new machine has ended or lost its disk, because the workspace then exists only on `NAME-old`.
-   Until you end one of them, both machines live and cost.
-
-   The look compares the top level of `/workspace`. A file that is gone from inside a folder of the new machine goes unnoticed.
-   Login keys that you added count as yours. After two replacements the answer also names an older `NAME-old`.
-
-   The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.
-   An `update --to` 0.2.1 or 0.2.0 stops while `NAME-old` lives, because their timers renew it without an end.
 4. **Spread your code from one machine**, not twenty times over the upload line of your PC. Copy it once, then let that
    machine send it on. The group gives it the names and the keys:
 
@@ -9451,7 +9371,6 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/autostart.{off\|lock}` | `Workers and cloud` | `compute_autostart` | `The user turned the start of the lease timer off; one registration at a time` |
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
-| `D/env/compute-replace.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `One explicit replacement batch, its immutable lease handles, current step and verified copy receipts.` |
 | `D/env/compute-timer.{lock\|work}` | `Workers and cloud` | `compute_maintenance` | `The one lease timer of a profile; which process it is and which records it reads` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.look` | `Workers and cloud` | `compute_maintenance` | `A connection that broke: the timer looks now` |
@@ -9463,8 +9382,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/env/managed-usage/{digest}.json` | `Sessions and reporting` | `managed_usage` | `Completed standalone managed lease intervals, keyed by a digest.` |
 | `D/env/{handle}.renewal-warning` | `Workers and cloud` | `lease_space` | `Empty. The PC had no space to record a renewal, and commands warn until the next one is stored.` |
-| `D/env/{handle}.replacement-grant.lock` | `Workers and cloud` | `compute_replace_old` | `Serialize recovery grant decisions between the timer and handover.` |
-| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness and retained lease notices. machine.{unfit,fit,replaced_has_changes}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fitness-outbox/{prepare.json,*.ready,sender.lock}` | `Local changes` | `fitness_delivery` | `Fitness notices between the lease list and their journal. A damaged one is dropped.` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
@@ -9674,7 +9592,6 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{install}/AppxManifest.xml and app/resources/*.ico` | `Profile` | `PS` | `MSIX discovery and icon input` |
 | `{local-parent}/.{dest}.{unique}.dot_bridge-partial` | `Workers and cloud` | `env_access` | `Pull scratch` |
 | `{remote-home}/.cache/dot-bridge/podnet-{sha256}` | `Workers and cloud` | `relay_copy` | `The relay program for compute copy between two machines. You can delete it, and the next copy downloads it again` |
-| `{remote-home}/.cache/dot-bridge/replace-{id}/*.tar` | `Workers and cloud` | `compute_replace_work and replace_left` | `Workspace transfers use {digest}.tar and {digest}.receipt for verified cleanup. Optional left.tar holds selected files outside the workspace.` |
 | `{remote-home}/.local/state/dot-bridge-group/` | `Workers and cloud` | `group_door` | `Group keys, members, podnet and relay pairing. ssh-files records the original SSH paths and managed include line.` |
 | `{remote-home}/.local/state/dot-bridge-shares/` | `Workers and cloud` | `share_door` | `On a shared lease: keys, ends and connections of its receivers` |
 | `{remote-home}/.ssh/dot-bridge-group.conf` | `Workers and cloud` | `group_door` | `On a lease in a group: the names of the others for ssh, scp and rsync` |
@@ -9870,6 +9787,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `no_such_job` | `compute` | `Look at the names with compute job list LEASE.` |
 | `not_found` | `worker_plane errors` | `The backend has no such resource or route. Run dot_bridge doctor.` |
 | `not_implemented` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
+| `not_in_this_version` | `compute` | `Follow the numbered steps in the message.` |
 | `not_owner` | `agent_spec` | `The worker or its owner changed. Check worker_list. After the owner exits, call worker_adopt.` |
 | `not_started` | `compute` | `Check the executable, its working directory and free space for the job record.` |
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
@@ -9904,15 +9822,6 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `refresh_unavailable` | `auth runtime_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `registry_busy` | `agent_spec` | `Another process holds the worker registry. Retry shortly.` |
 | `registry_unavailable` | `agent_spec` | `The bridge could not save worker state. Restore storage access. End this session and use worker_adopt from a new session.` |
-| `replacement_access_in_use` | `compute` | `Inspect the existing access with compute status LEASE.` |
-| `replacement_busy` | `compute` | `Wait for the current replacement to finish.` |
-| `replacement_conflict` | `compute` | `Rename the named entry on the machine that you replace, then repeat the command.` |
-| `replacement_copy_incomplete` | `compute` | `Repeat the replacement to resume its verified copy.` |
-| `replacement_disk_changed` | `compute` | `See both leases in dot_bridge compute list.` |
-| `replacement_group_pending` | `compute` | `Wait for the group timers, then repeat compute replace.` |
-| `replacement_name_propagating` | `compute` | `Wait for the tailnet name, then repeat compute replace.` |
-| `replacement_pending` | `compute` | `Resume the replacement named in the receipt.` |
-| `replacement_unverified` | `compute` | `Look on the machine that you replace. The message names the entry and the command.` |
 | `request_key_conflict` | `agent_spec` | `This key identifies another request. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Use a new request_key for new work with worker_spawn or worker_send.` |
 | `request_key_retired` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Call worker_spawn with a fresh request_key.` |
 | `request_timeout` | `agent_spec http_server` | `Check pending work and retry only after the indicated delay.` |

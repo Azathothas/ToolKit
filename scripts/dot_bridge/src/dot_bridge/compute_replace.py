@@ -12,7 +12,7 @@ from .compute_admission import prefix, was_admitted
 from .compute_calls import scrub
 from .compute_draft import local, other_build
 from .compute_lifecycle import renewal_target
-from . import compute_replace_tailnet as tailnet, compute_replace_old
+from . import compute_replace_gate, compute_replace_tailnet as tailnet, compute_replace_old
 from .compute_replace_plan import Plan
 from .errors import BridgeError, ValidationError
 from .result_files import check_relative
@@ -697,6 +697,7 @@ def command(
     end_old=False,
     say=lambda text: None,
 ):
+    compute_replace_gate.refuse(target)
     if not target:
         raise ValidationError("Choose a lease name or --unfit.")
     if inputs and (not trial or any("/" in name for name in inputs)):

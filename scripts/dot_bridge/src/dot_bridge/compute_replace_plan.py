@@ -7,6 +7,7 @@ import secrets
 from .profile_locks import FileLock
 from .fileio import read_shared
 
+from . import compute_replace_gate
 from .errors import BridgeError
 from .sessions import _atomic_write_json
 
@@ -132,4 +133,9 @@ class Plan:
 def notice(name, fault):
     from .compute_fitness import description
 
+    if not compute_replace_gate.OFFERED:
+        return (
+            f"{description(fault)}. To move by hand, use dot_bridge compute up NEW, then dot_bridge compute copy, then "
+            f"dot_bridge compute down {name}. The guide has every command under Move your work to another machine."
+        )
     return f"{description(fault)}. To try a replacement, run dot_bridge compute replace {name}."

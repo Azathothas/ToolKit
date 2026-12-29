@@ -19,6 +19,7 @@ from ipaddress import ip_address
 from pathlib import Path
 
 
+from . import compute_replace_gate
 from .profile_locks import FileLock
 from .profile_paths import make_directory
 from .errors import BridgeError, ValidationError, redact_text
@@ -513,7 +514,8 @@ def _run(args):
                         *(
                             ["status", row["subject"]]
                             if row["kind"] == "machine.replaced_has_changes"
-                            else ["replace", row["handle"]]
+                            # By its handle, because another lease can have the name by now.
+                            else ["replace" if compute_replace_gate.OFFERED else "status", row["handle"]]
                             if "handle" in row
                             else ["list"]
                         ),

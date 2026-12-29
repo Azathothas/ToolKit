@@ -1,17 +1,36 @@
 # SPDX-License-Identifier: 0BSD
+import subprocess
+import sys
+from pathlib import Path
+
 from dot_bridge import recipes, registry
 
 
+OPEN = """
+from dot_bridge import compute_replace_gate
+compute_replace_gate.OFFERED = True
+from dot_bridge import mcp_compute, recipes, reference
+owner = next(s for s in recipes.OWNERS.values() if "compute up" in s["examples"])
+assert owner["examples"]["compute replace"].startswith("compute replace ")
+assert "compute_replace" in owner["tools"] and "compute_replace" in mcp_compute.TOOLS
+assert any("compute_replace" in tools for _, tools in reference.TOOL_GROUPS)
+"""
+
+
+def waiting(part):
+    """The guide and the notes for users wait beside the design until the command is offered."""
+    text = (Path(__file__).resolve().parents[1] / "compute-replace.md").read_text(encoding="utf8")
+    return text.split(f"## {part} for users\n")[1].split("\n## ")[0]
+
+
 def test_replace_has_callable_cli_and_tool_examples():
-    owner = next(s for s in recipes.OWNERS.values() if "compute up" in s["examples"])
-    assert owner["examples"]["compute replace"].startswith("compute replace ")
-    assert "compute_replace" in owner["tools"]
+    # The lists are made once, at the import. Another process sees them with the gate open.
+    subprocess.run([sys.executable, "-c", OPEN], check=True, timeout=60)
     assert recipes.ARGUMENTS["compute_replace"].get("lease")
     assert "D/env/compute-replace.json[.lock]" in registry.FILES
 
 
 def test_replacement_design_lists_the_durable_states_in_order():
-    from pathlib import Path
     import re
 
     from dot_bridge.compute_replace_plan import STAGES
@@ -21,9 +40,7 @@ def test_replacement_design_lists_the_durable_states_in_order():
 
 
 def test_access_guide_and_pending_codes_match_the_workflow():
-    from dot_bridge import reference
-
-    guide = reference.COMPUTE.split("**Replace a lease**")[1].split("During measurement")[0]
+    guide = waiting("Guide").split("**Replace a lease**")[1].split("**When a replacement stops**")[0]
     assert "--dry-run" in guide and "device ID" in guide and "group" in guide
     assert len([line for line in guide.splitlines() if line.strip()]) <= 12
     assert all(len(line.split()) <= 25 for line in guide.splitlines())
@@ -31,9 +48,7 @@ def test_access_guide_and_pending_codes_match_the_workflow():
 
 
 def test_guide_explains_recovery_before_spending():
-    from dot_bridge import reference
-
-    guide = reference.COMPUTE.split("**Replace a lease**")[1].split("During measurement")[0]
+    guide = waiting("Guide").split("**Replace a lease**")[1].split("**When a replacement stops**")[0]
     for word in (
         "--yes",
         "--end-old",
@@ -48,10 +63,7 @@ def test_guide_explains_recovery_before_spending():
 
 
 def test_replacement_notes_explain_copy_limits():
-    from pathlib import Path
-
-    notes = (Path(__file__).resolve().parents[1] / "NOTES-new.md").read_text(encoding="utf8")
-    rows = [line for line in notes.splitlines() if line.startswith("- ")]
+    rows = [line for line in waiting("Notes").splitlines() if line.startswith("- ")]
     assert any("hard link" in row and "separate files" in row for row in rows)
     assert any("archive" in row and "available" in row for row in rows)
 

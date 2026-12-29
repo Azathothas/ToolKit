@@ -150,6 +150,7 @@
     "no_such_job",
     "not_found",
     "not_implemented",
+    "not_in_this_version",
     "not_owner",
     "not_started",
     "not_submitted",
@@ -3548,28 +3549,6 @@
       "registry",
       "--username",
       "--password-stdin"
-    ],
-    "compute replace": [
-      "-h --help",
-      "--json",
-      "--profile",
-      "--codex-home",
-      "--config",
-      "--allow-cross-profile",
-      "--allow-direct-refresh",
-      "--address-family",
-      "--log-level",
-      "--log-file",
-      "--base-url",
-      "--asb-url",
-      "--dry-run",
-      "--yes",
-      "--end-old",
-      "handle",
-      "--unfit",
-      "--trial",
-      "--input",
-      "--expect"
     ]
   },
   "sources": {
@@ -3666,7 +3645,7 @@
     "scripts/dot_bridge/src/dot_bridge/claude.py names": "2IFccNCZz99fFNSQAuSddq2Re2/d5OBHueD7/BIQlxU=",
     "scripts/dot_bridge/src/dot_bridge/claude.py state": "4OwBkwEPmpzqTHNuLpac6uSITuYe1Z/nsDu5Fj4KOMw=",
     "scripts/dot_bridge/src/dot_bridge/cli.py environment": "HwLM6RXY04WwIXs8uBi1vMR91fu0aLwqVrQT5omoSbM=",
-    "scripts/dot_bridge/src/dot_bridge/cli.py errors": "v0vnBHmfkcgAZG06GqIKE4YEuk8R7iExaaWc8WosUbA=",
+    "scripts/dot_bridge/src/dot_bridge/cli.py errors": "uhDbgjRKgYgGOaWWYQdI7GAGlL0ehvquI8Cr1uK1g8o=",
     "scripts/dot_bridge/src/dot_bridge/cli.py names": "pmsFU/UsCtef/890KkpIgGtRT3kFvqrd1qNkkTckO1I=",
     "scripts/dot_bridge/src/dot_bridge/cli.py state": "yQ1+k5aR2ZOBMU9EWqS56P93SFXmi2A8MZq7XIUUjH8=",
     "scripts/dot_bridge/src/dot_bridge/cloud_env.py environment": "gPft0zwZAoAXv1QVTQj8N8HL32c8tzo4PZZPR+5xtf8=",
@@ -4102,7 +4081,8 @@
     "scripts/dot_bridge/src/dot_bridge/compute_replace_left.py state": "4QdBsDoKo0DGxjDLrWjiFsGTosNRMvfWgFOqxG71fGk=",
     "scripts/dot_bridge/src/dot_bridge/replace_left.py state": "Z/ptAXfsT/JIWEkE5ekCLg5O7phvZvo3OWPDxoZst9M=",
     "scripts/dot_bridge/src/dot_bridge/compute_replace_finish.py errors": "CHb8PREHeVX5WcCSTRjvO1+8nZOAevK1VagX8RAnOVA=",
-    "scripts/dot_bridge/src/dot_bridge/compute_fleet_mark.py state": "t7/qC6dMdcjbF/Hr7LkikvMZBhL+NCcvyvDgnMU5hOg="
+    "scripts/dot_bridge/src/dot_bridge/compute_fleet_mark.py state": "t7/qC6dMdcjbF/Hr7LkikvMZBhL+NCcvyvDgnMU5hOg=",
+    "scripts/dot_bridge/src/dot_bridge/compute_replace_gate.py errors": "d4wI6wghk9vHrgbqpPq3iORt4tYyHZPu2gfMM71TJkA="
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",

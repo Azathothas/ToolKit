@@ -23,7 +23,7 @@ import json
 import re
 import shlex
 
-from . import compute_calls, compute_job, compute_lifecycle
+from . import compute_calls, compute_job, compute_lifecycle, compute_replace_gate
 from .errors import GATEWAY_SIGN_IN_TEXT, BridgeError, ValidationError
 from .redaction import without_profile
 
@@ -54,7 +54,7 @@ DESTRUCTIVE = frozenset(
 )
 TOOLS = (
     "compute_up",
-    "compute_replace",
+    *(("compute_replace",) if compute_replace_gate.OFFERED else ()),
     "compute_list",
     "compute_status",
     "compute_exec",
@@ -874,7 +874,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         return finish("compute_down", args, ctx, report, code, lease)
 
     route = {"type": "string", "enum": list(compute_calls.ROUTES), "default": "auto"}
-    return [
+    specs = [
         tool_spec(
             "compute_up",
             "Create a lease: a draft on a compute configuration with a guest, then verify SSH "
@@ -1040,6 +1040,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             draft_hint(h_reap, "env_status"),
         ),
     ]
+    return [s for s in specs if compute_replace_gate.OFFERED or s.name != "compute_replace"]
 
 
 def _history(dispatcher, ctx, limit):

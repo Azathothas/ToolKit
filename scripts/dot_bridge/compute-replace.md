@@ -1,5 +1,7 @@
 # Compute replacement
 
+This command is not offered yet. `compute_replace_gate.py` is the one place that opens it. The guide and the notes for its users wait at the end of this file.
+
 | State | What a repeat does |
 |---|---|
 | `reserve` | Check the source disk, admission, capacity, setup receipt, access bindings, running jobs and local writers. |
@@ -41,3 +43,97 @@ An explicit `compute replace NAME --yes` authorizes one batch of four same-kind 
 The ten-minute manual swap supplies the acceptance case. Copy 386 MB of tools, run the work successfully, then inspect seven work folders. Verify known commits in all seven and recover the uncommitted changes in two before retirement. Record copy duration separately from the application trial. The observed 46 seconds is an example measurement.
 
 Exercise interruptions on either side of each durable transition, including the trial receipt, recovery of the second dirty folder and alias handover. Run from PowerShell and Linux.
+
+## Guide for users
+
+**Replace a lease**
+
+Preview names, peer updates and expected gaps with `dot_bridge compute replace NAME --dry-run`.
+Choose NAME or `--unfit`, back up other files, close shares and stop writers before `--yes` authorizes four paid candidates per source.
+
+A clean candidate must improve every diagnosed fault, including 20 percent less CPU time or 25 percent more download throughput when applicable.
+The winner runs the verified setup and receives workspace files through resumable copies. An idle SSH session can stay open.
+Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
+
+The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
+Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
+
+The timer extends once below 90 minutes at handover and once for changes or an incomplete check with 30 minutes left.
+Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
+
+With `--end-old`, retirement follows final checks and a file saved in the last seconds can be lost.
+Repeat the original command after interruption, use the reported job wait command, or select the replacement's handle for a fresh batch.
+Add `--json` for handles and timings. With MCP call `compute_replace` and review the preview before setting `yes=true`.
+
+**When a replacement stops**
+
+It leases nothing when `/workspace` holds entries that a copy cannot carry over. It names them with their owner.
+Files that a container wrote as root are the usual case. A workspace too large for the new disk is refused too.
+Leave the folder of a database as it is, because its container would not start with another owner.
+Save the data with its own tool, such as pg_dump, and move the folder out of `/workspace`.
+
+Correct everything on the source. A file that changes there makes the copy begin again, on the same new machine.
+The new machine refuses logins, copies and jobs until its replacement is closed.
+
+Each profile has one open replacement. A command for another machine is refused and names both ways on.
+`compute replace NAME --yes` goes on. `compute down CANDIDATE --yes` gives up and leaves the source as it is.
+
+Giving up needs a source that answers and still has its files. Otherwise the new machine can hold the only copy.
+`compute down CANDIDATE --yes --skip-copy` ends it all the same.
+An earlier copy of a changed file waits there in `~/.cache/dot-bridge/replace-ID` until the newer one has arrived.
+If the source is lost first, it goes back into `/workspace`, as `FILE.before-swap` when the name is taken.
+
+**What stays on NAME-old**
+
+The report lists files that it found only on `NAME-old`, and a copy command when they fit into one archive.
+Name an unused destination, because the copy replaces a file that is already there.
+The archive holds at most 2,000 files and about 2 GB, without containers and installed packages.
+
+The look has limits: caches, files under 20 MB in `/tmp`, data in `/dev/shm` and everything written after it.
+Back these up yourself. In `/workspace`, hard links arrive as separate files.
+
+After a finished replacement, `compute replace NAME --end-old --yes` ends `NAME-old` and buys nothing.
+It refuses while something lies only there: files, stopped containers or late changes. It names them.
+Copy what you need with the printed commands. Then end the machine with `compute down NAME-old --yes`.
+
+After the copy, `--end-old` still refuses, because the files arrive under another name.
+It also refuses when the new machine has ended or lost its disk, because the workspace then exists only on `NAME-old`.
+Until you end one of them, both machines live and cost.
+
+The look compares the top level of `/workspace`. A file that is gone from inside a folder of the new machine goes unnoticed.
+Login keys that you added count as yours. After two replacements the answer also names an older `NAME-old`.
+
+The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.
+An `update --to` 0.2.1 or 0.2.0 stops while `NAME-old` lives, because their timers renew it without an end.
+
+## Notes for users
+
+- `dot_bridge compute replace NAME` compares four candidates, copies the workspace with checks and gives your name to the best one.
+- The machine before the replacement stays as `NAME-old` until its lease ends, and `--end-old` ends it at once.
+- After a finished replacement, `compute replace NAME --end-old --yes` ends the kept machine and leases nothing.
+- After that, `--end-old` refuses while something lies only on the old machine: copy it, then use `compute down NAME-old --yes`.
+- If the new machine ends or loses its disk, `NAME-old` counts as the only copy of the workspace and is not ended unasked.
+- `compute replace` refuses before it leases anything when files in `/workspace` belong to another user, and it names them.
+- A file that changes during a replacement starts its copy again, and the machine that you already pay for stays in use.
+- `compute replace` also refuses a workspace that is too large for the new machine, with the numbers.
+- While a large entry changes during a swap, the new machine needs about three times its size.
+- `compute down CANDIDATE --yes` gives up an open replacement and leaves the old machine as it is.
+- A second replacement in the same profile is refused while one is open, and the answer names both ways on.
+- A new machine is not ended while the old one is silent or without its files, unless you add `--skip-copy`.
+- Login keys that you added on the old machine are named before it ends, and an older `NAME-old` from an earlier replacement is named too.
+- Each preview of a replacement begins with the number of machines that it buys.
+- `dot_bridge events --until machine.replaced_has_changes` tells when work on `NAME-old` was found shortly before its end.
+- `dot_bridge compute replace --unfit` snapshots the affected leases, and repeating an interrupted command resumes that batch.
+- `--trial PROGRAM`, `--input NAME` and `--expect FILE` let you test representative work before recovering the remaining folders.
+- Unfit notices and events now offer the replacement command, and MCP exposes the same operation through `compute_replace`.
+- `compute replace NAME --dry-run` lists name changes, possible interruptions, group updates and access that needs attention.
+- An enrolled guest keeps its access tag while its tailnet name moves to the verified replacement device.
+- Group peers learn the new door through their profile timers, and the old door stays until confirmation or relay pair expiry.
+- Close an open share, replace the lease and share again.
+- `compute replace` reports progress and checks for active terminal programs, open workspace writers and unsupported files before leasing candidates.
+- A replacement preserves symbolic link targets and copies hard links as separate files.
+- The report lists examples of work left on the previous machine and gives a copy command when a recovery archive is available.
+- To replace the same name again after a successful handover, run `compute measure NAME` first.
+- If the source does not answer the initial check, it keeps its name and the report shows the lease deadline when known.
+- A direct service tailnet binding keeps its original lease.
+- The way back stops while a `NAME-old` lives, because an older timer renews it without an end, and it names two commands for that.
