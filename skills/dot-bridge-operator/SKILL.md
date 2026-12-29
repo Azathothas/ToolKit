@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=4a745b7f045a67ae6ffef05c327e2c78093601ea93671633176055c4eb3d8ff4 -->
+<!-- bridge-sha256: PinnedSha256=dbfdb48c0b3ac8732085f81725ed763201bddbf8345a6288420066d5ceb5757c -->
 
 # dot-bridge-operator
 
@@ -400,182 +400,15 @@ For each try, check `acquire_ms`, `fork_ms` and `verify_ms` when present.
 Acquisition includes fork queue time, the fork call and verification. Reused sessions can skip acquisition.
 These intervals overlap. Missing timings remain unknown.
 
-### Your first gateway
+### Run a shared gateway
 
-You can check the local connection while signed out. Sign in before starting a worker.
+The manual has the steps: [Run a gateway](https://github.com/Azathothas/ToolKit/blob/main/scripts/dot_bridge/README.md#run-a-gateway).
+It covers a first gateway, client tokens, limits and shared listeners.
 
-Outside the checkout, save one long random bearer from a password manager in a private UTF-8 file named `client.token`.
-Allow only your user to read it. Use the same directory and profile in both terminals.
-
-1. Start the gateway in the first terminal and leave it running.
-
-```sh
-dot_bridge serve --token-file client.token
-```
-
-2. Check for the tool list from the second terminal. This spends no worker turn.
-
-```sh
-dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file client.token
-```
-
-Behind an HTTP proxy, set `HTTPS_PROXY` to its URL in the gateway shell and include the loopback host in `NO_PROXY`.
-Check the route with `dot_bridge doctor --network`. If the local port is busy, set `serve --port` and the probe URL to the same free port.
-
-For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
-supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
-
-On POSIX, Ctrl-C or SIGTERM stops the foreground supervisor and its listener.
-The default access log rotates at 32 MiB and keeps one previous file. Log review reads both files.
-Choose a different filename with `serve --log-file` to manage rotation yourself.
-On POSIX the bridge creates access logs with mode 0600. Check permissions on existing logs separately.
-
-Managed `gateway status` searches the last 256 KiB across both files. It shows up to 10 requests for the current pool revision.
-Live acceptance checks search the last 2 MiB for the requested model and effort.
-
-To investigate a friend's failure yesterday, ask for the response's `X-Request-Id` and approximate time.
-Run `dot_bridge logs review --since 2d` in the gateway profile for counts by status and cause.
-For the individual request, search for that ID as `req_id` in `gateway-access.jsonl` and, if present,
-`gateway-access.jsonl.previous` in the gateway home's `.dot_bridge` directory. With a custom
-`--log-file`, search that file and its retained archives. Read the matching timestamp, `status`,
-`error_code` and `reason` when recorded. Rotation can remove records before yesterday.
-
-If a listener exits during a stream, a listener using the same log can record `stream_lost` with reason `listener_exited`.
-Check the prior turn result before submitting again.
-
-### Restart a gateway without a pause
-
-A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
-Use another terminal and the same profile as the managed gateway or foreground `serve`.
-The offline echo listener runs separately. Stop and relaunch it to reload tokens or code.
-
-With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
-The successor takes the existing listening socket. It also takes the pending connection queue.
-It has 30 seconds to get ready. If it does not, the old process keeps serving.
-
-By default accepted requests get four hours to finish.
-Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. Zero cuts outstanding requests immediately.
-
-The supervisor allows another 10 seconds for cleanup. Then it forces the old process to exit.
-If the old gateway did not confirm draining, read the status. The replacement can already be serving.
-Run `dot_bridge gateway status` before trying another restart.
-
-It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
-A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
-
-An MCP session belongs to the process that made it. The new process answers HTTP 404 `session_not_found`.
-Initialize a new session, as the MCP rules say.
-
-Before you send a pending tool call again, check its outcome.
-After the old process ends, take its unfinished workers with `worker_adopt`.
-Some gateways were started by releases up to 0.2.0. Such a gateway needs one ordinary restart first.
-
-The bearer of a managed gateway stays the same. `dot_bridge gateway token` prints it for a client that reads it by command. Keep it out of logs.
-
-### Limit the conversations of one client
-
-Give each client a bearer of its own. Put it alone in a token file with its own name.
-`dot_bridge serve --token-file client.token` names that bearer `client`. Repeat `--token-file` for more clients.
-
-The bearer of a managed gateway has the name `managed-token`.
-Raw tokens and multi-entry files still work without a file-based client name.
-For per-client limits, use separate single-entry files with distinct stems and distinct bearers.
-A managed gateway's clients all present the same managed token. To distinguish friends on a pool,
-use the named standalone pool and token files in the bridge manual’s “Pool consent and cost” section.
-
-Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
-Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
-
-For all capped models together, use `dot_bridge gateway share set --codex --max 3`.
-Start the pool with `--allow-codex-credits --codex-model MODEL`. Repeat `--codex-model` for each further model.
-Removal or expiry closes admission for new Codex conversations. Running turns keep their places.
-
-Either name has 1 to 128 ASCII characters. Use letters, digits, underscores, periods or hyphens.
-
-Choose a whole number from 0 to 9223372036854775807 for `--max`.
-By default the limit lasts until you change or remove it.
-Use a future ISO 8601 time with a UTC offset for `--until`.
-
-For four members with two Dot slots each, a maximum of four conversations caps one client at half the
-nominal slot count. It limits new admissions without reserving capacity. Member availability and active visits can reduce
-what the client can start. To give another client two and close a third to new conversations until tomorrow,
-replace MIDNIGHT with tomorrow's date and time including your UTC offset, then run in the gateway profile:
-
-```sh
-dot_bridge gateway share set --client a --max 4
-dot_bridge gateway share set --client b --max 2
-dot_bridge gateway share set --client c --max 0 --until MIDNIGHT
-```
-
-Expiry removes the client cap. To give that client a positive cap instead, set the desired maximum.
-
-See all limits with `dot_bridge gateway share list`.
-End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
-A change applies to the next turn. No restart is needed, and a restart keeps the limits.
-
-A client or Dot account visit counts for three minutes. The time starts at its last admission.
-The same conversation can renew its visit within fifteen minutes. That holds even after the maximum falls to zero.
-A zero account limit also suppresses Dot test turns. Codex places use separate timers.
-
-A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.
-Other requests receive the same 429.
-Check `max`, `until` and `retry_at`. Follow `Retry-After` when present. An indefinite closure has no Retry-After.
-Ask the gateway operator to reopen admissions.
-
-For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
-Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.
-Some requests get an immediate share refusal. These are nonstreaming requests and indefinite closures without alternatives.
-
-The oldest waiting conversation gets that account's next place. This holds across gateways in the same profile.
-Later requests cannot jump the queue. Disconnecting normally removes the request.
-
-For a standalone listener on the gateway computer, run `curl -sS http://localhost:18426/healthz`
-using the listener's port. While streams wait on a limit, `limit_wait` gives the count, earliest wait,
-reasons and next check. A managed gateway reports this in `dot_bridge gateway status`.
-The counts do not identify friends by name. Look for `event=limit_wait` in the access log for individual
-waits. For an account share, `reason=account_full` and `waits_for` can identify the member indexes.
-A waiting client can leave the stream open. The next check is an estimate of when the gateway can try again.
-
-After gateway loss, retry the same conversation soon. Within 10 seconds of its last queue update, it keeps priority.
-In `/mcp`, each session counts as one conversation of its client.
-
-### Connect a client to a shared listener
-
-Give each friend only their own bearer through a private channel. In the client's environment, load it
-from private storage. These examples use port 18426. Choose the port of the listener or its SSH forward.
-
-- For Codex, load the bearer into `FRIEND_TOKEN`. In the friend's client profile run
-  `dot_bridge install-provider --port 18426 --env-key FRIEND_TOKEN --set-default`. It connects to the Responses API.
-- For Claude Code or a Messages SDK, set `ANTHROPIC_BASE_URL=http://localhost:18426` and load the bearer
-  into `ANTHROPIC_API_KEY` in a clean client environment. Select a model offered by the pool.
-- With curl in a POSIX shell, read the raw token from the friend's single-line file and list the models:
-
-```sh
-sed 's/^/Authorization: Bearer /' c.token | curl -sS -i -H @- http://localhost:18426/v1/models
-```
-
-From a second computer with authorized SSH forwarding access to the gateway host, run
-`ssh -N -o ExitOnForwardFailure=yes -L localhost:18426:localhost:18426 GATEWAY_HOST` there.
-Keep that terminal open and use the same localhost URLs on the friend's computer. If its port is busy,
-change the first port in the forward and in the client URL. Close the forward with Ctrl-C.
-
-### Two gateways or two releases on one profile
-
-A gateway takes its port before it opens any record. A second one that does not get the port changes nothing.
-It names the process, version and start of the living gateway. A supervisor can leave that one running.
-`/healthz` gives `version` and `started_at` to callers on the same computer. A release up to 0.2.0 gives neither.
-
-Two gateways running this release can use one profile on two ports. Stop older listeners before sharing the profile.
-A 0.2.0 listener can erase a newer response ID when it cleans up an idle conversation.
-Send each conversation to one of them. Its gateway can end. The other one then goes on with the same worker.
-
-A worker can be idle in the other gateway. A request for it waits three seconds.
-It then continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
-Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
-
-A newer version may have served the profile last. This release then refuses to start with `older_release`.
-Version 0.2.0 does not check this.
-To go back on purpose, add `--allow-older-release` once to `serve` or `dot_bridge gateway start`.
+- `dot_bridge gateway restart --graceful` loads new files without a pause.
+- `dot_bridge gateway share set` caps a client or a member.
+- `dot_bridge gateway share list` shows each cap.
+- `dot_bridge gateway share remove` ends a cap.
 
 ### Reading the usage report
 
@@ -602,7 +435,7 @@ Use `dot_bridge usage --view activity` for the calendar, peak day, longest strea
 
 Run `dot_bridge usage --source bridge --view health` for errors, trends, throttling, hedging and slow models.
 Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
-See [gateway checks](#your-first-gateway) for log retention and interrupted streams.
+See [gateway checks](https://github.com/Azathothas/ToolKit/blob/main/scripts/dot_bridge/README.md#your-first-gateway) for log retention and interrupted streams.
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
 
 For both payers by member and model, run the first command. The next two select
@@ -1928,7 +1761,7 @@ dot_bridge pool create team --members primary,secondary --same-workspace --share
 | `--same-workspace` | `required` | `Require distinct users of one workspace.` |
 | `--share-history` | `required` | `History sharing is inside dot_bridge only. On failover, dot_bridge sends this conversation's history to the other member's account as that user's own private thread. Nothing is shared in the ChatGPT workspace.` |
 
-To move a conversation to another account, send both sides of the history and each tool call and result. If the client resends user messages without assistant replies, it stays on the original account. Responses clients can continue there with `previous_response_id`.
+A conversation can move to another account. Send both sides of the history. Send each tool call and result too. A client may resend user messages without assistant replies. That conversation stays on the original account. Responses clients can continue there with `previous_response_id`.
 
 ### acp
 

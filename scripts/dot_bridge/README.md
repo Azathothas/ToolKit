@@ -2348,7 +2348,9 @@ dot_bridge update --dry-run
 | `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 
-Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Setup, update and uninstall edit their own entries. A settings link must point to a regular file. That file must be owned by you. If its permissions change during the edit, review the file and retry. A TOML section can need reformatting. Then check the warning for the backup path.
+Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Setup, update and uninstall edit their own entries. A settings link must point to a regular file. That file must be owned by you. 
+
+A permissions change can happen during the edit. Then review the file and retry. A TOML section can need reformatting. Then check the warning for the backup path.
 
 The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 
@@ -2932,7 +2934,9 @@ dot_bridge compute up dev --ttl 2h --json
 | `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with anything on it stays and is named.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
-After an interrupted setup, repeat the command with `--resume LEASE --setup FILE` or use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. If the outcome is unknown, inspect the lease before changing the script for a new run.
+A setup can be interrupted. Then repeat the command with `--resume LEASE --setup FILE`. Use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. 
+
+The outcome can be unknown. Inspect the lease then. Do this before you change the script for a new run.
 
 ### compute guest
 
@@ -3024,7 +3028,7 @@ dot_bridge compute copy dev.dbr:/workspace/file ./file
 | `--via {relay,rendezvous,pc}` | `optional` | `The way between two other machines. Without it: the relay, and rendezvous if the relay does not work.` |
 | `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional` | `Connections at once. Without it: up to 16 over the relay, else 1.` |
 
-When copying into an existing directory, the bridge keeps files found only at the destination. A tree copy reports their count when it finds any. If the count fails, check `extra_files_error` in the JSON receipt.
+You can copy into an existing directory. The bridge keeps files found only at the destination. A tree copy reports their count when it finds any. If the count fails, check `extra_files_error` in the JSON receipt.
 
 ### compute ssh-config
 
@@ -4443,7 +4447,7 @@ dot_bridge pool create team --members primary,secondary --same-workspace --share
 | `--same-workspace` | `required` | `Require distinct users of one workspace.` |
 | `--share-history` | `required` | `History sharing is inside dot_bridge only. On failover, dot_bridge sends this conversation's history to the other member's account as that user's own private thread. Nothing is shared in the ChatGPT workspace.` |
 
-To move a conversation to another account, send both sides of the history and each tool call and result. If the client resends user messages without assistant replies, it stays on the original account. Responses clients can continue there with `previous_response_id`.
+A conversation can move to another account. Send both sides of the history. Send each tool call and result too. A client may resend user messages without assistant replies. That conversation stays on the original account. Responses clients can continue there with `previous_response_id`.
 
 ### mcp
 
@@ -4595,7 +4599,9 @@ Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `
 
 Open places across those models with `dot_bridge gateway share set --codex --max 3`. Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new admissions. Running turns keep their places through tool calls. A place also stays one minute after completion.
 
-At a full cap, machine worker streams can queue. They wait in arrival order up to `--limit-wait`. Other requests receive HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds). A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions. Local refusals before dispatch report `x-dot-bridge-billing: none`.
+At a full cap, machine worker streams can queue. They wait in arrival order up to `--limit-wait`. Other requests receive HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds). 
+
+A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions. Local refusals before dispatch report `x-dot-bridge-billing: none`.
 
 ### exec
 
@@ -6815,6 +6821,7 @@ Keep provider dot_bridge. Pooling is off by default. For distinct users of one B
 or aliases from CG_PROFILES_CONFIG or ~/.cg_profiles.json. Each must resolve to one distinct signed-in home.
 Check the resolved names, homes and auth_exists with `dot_bridge profiles --json`. In a custom registry,
 `profiles` is an object keyed by name. Each entry can set `codexHomeDir` to its home.
+
 On failover dot_bridge sends conversation history to the other account as that user's private thread.
 The bridge does not publish a shared thread to the workspace.
 
@@ -6864,6 +6871,7 @@ print(json.dumps(ids))
 Start it with `dot_bridge serve --dot-pool dev --pool-slots 2 --token-file a.token --token-file b.token --token-file c.token`.
 The pool grant uses the token IDs. Share limits use the filename stems. When rotating a raw bearer, replace
 its ID in the grant and its private token file before the graceful restart. Give the client the new bearer privately.
+
 Use a distinct signed-in home for each member.
 If some members share a workspace and others do not, set `member_key` to `user`. `--pool-profiles` chooses the key by itself.
 
@@ -6886,7 +6894,9 @@ A turn keeps its place while running or waiting for tools and for one minute aft
 After failure or detection of gateway loss, the return period is fifteen minutes.
 
 At a full cap, machine worker streams wait in arrival order up to `--limit-wait`. A waiting stream can move to a
-member with room. If all credit windows are full, it can wait for one to open. Other requests receive HTTP 429
+member with room. If all credit windows are full, it can wait for one to open.
+
+Other requests receive HTTP 429
 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds).
 A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions.
 
@@ -7139,7 +7149,7 @@ The bearer of a managed gateway has the name `managed-token`.
 Raw tokens and multi-entry files still work without a file-based client name.
 For per-client limits, use separate single-entry files with distinct stems and distinct bearers.
 A managed gateway's clients all present the same managed token. To distinguish friends on a pool,
-use the named standalone pool and token files in the bridge manual’s “Pool consent and cost” section.
+use the named standalone pool and token files in the bridge manual's 'Pool consent and cost' section.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
@@ -7177,6 +7187,7 @@ A zero account limit also suppresses Dot test turns. Codex places use separate t
 
 A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.
 Other requests receive the same 429.
+
 Check `max`, `until` and `retry_at`. Follow `Retry-After` when present. An indefinite closure has no Retry-After.
 Ask the gateway operator to reopen admissions.
 
@@ -7190,6 +7201,7 @@ Later requests cannot jump the queue. Disconnecting normally removes the request
 For a standalone listener on the gateway computer, run `curl -sS http://localhost:18426/healthz`
 using the listener's port. While streams wait on a limit, `limit_wait` gives the count, earliest wait,
 reasons and next check. A managed gateway reports this in `dot_bridge gateway status`.
+
 The counts do not identify friends by name. Look for `event=limit_wait` in the access log for individual
 waits. For an account share, `reason=account_full` and `waits_for` can identify the member indexes.
 A waiting client can leave the stream open. The next check is an estimate of when the gateway can try again.
@@ -7877,6 +7889,7 @@ A file goes to the named path, or into an existing directory under its source na
 the named directory. Copy handles regular files and directories and refuses source symlinks and special files.
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
 older files.
+
 Copy keeps files found only at the destination. When you copy a tree into an existing directory, the receipt reports any extra files.
 If the bridge cannot count them, the copy can still succeed. Check `extra_files_error` in the receipt.
 

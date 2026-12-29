@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=b69aa5176d3c235d8513ec03b6d643c9b4859da997241c9ed0203fa59a051105 -->
+<!-- bridge-sha256: PinnedSha256=52f306607192faeb9a5543bcde67f6f4b92a9b4cdd9d8a2ff9b0c124c1109c98 -->
 
 # dot-bridge-compute
 
@@ -681,7 +681,9 @@ dot_bridge compute up dev --ttl 2h --json
 | `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with anything on it stays and is named.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
-After an interrupted setup, repeat the command with `--resume LEASE --setup FILE` or use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. If the outcome is unknown, inspect the lease before changing the script for a new run.
+A setup can be interrupted. Then repeat the command with `--resume LEASE --setup FILE`. Use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. 
+
+The outcome can be unknown. Inspect the lease then. Do this before you change the script for a new run.
 
 ### compute guest
 
@@ -773,7 +775,7 @@ dot_bridge compute copy dev.dbr:/workspace/file ./file
 | `--via {relay,rendezvous,pc}` | `optional` | `The way between two other machines. Without it: the relay, and rendezvous if the relay does not work.` |
 | `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional` | `Connections at once. Without it: up to 16 over the relay, else 1.` |
 
-When copying into an existing directory, the bridge keeps files found only at the destination. A tree copy reports their count when it finds any. If the count fails, check `extra_files_error` in the JSON receipt.
+You can copy into an existing directory. The bridge keeps files found only at the destination. A tree copy reports their count when it finds any. If the count fails, check `extra_files_error` in the JSON receipt.
 
 ### compute ssh-config
 
