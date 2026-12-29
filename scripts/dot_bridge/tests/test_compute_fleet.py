@@ -889,6 +889,7 @@ def test_cancel_between_list_creation_and_first_start(cloud, monkeypatch):
 
 def unfinished(cloud, names=("work-1",), total=1):
     """A list whose program was killed between the record of a start and its machine."""
+    cloud.seconds["work-2"] = 9.0  # So the first one is given out and keeps its record.
     out, code = cloud.up("work", "--count", "1", "--over", str(total))
     path = compute_fleet.folder(cloud.home) / f"{out['id']}.json"
     data = json.loads(path.read_text())

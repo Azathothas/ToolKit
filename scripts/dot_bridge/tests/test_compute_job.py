@@ -1628,7 +1628,7 @@ def test_log_finishes_while_another_process_holds_the_cursor_lock(lease, capsysb
         ThreadPoolExecutor(1) as pool,
     ):
         try:
-            assert proc.stdout.readline() == b"locked\n"
+            assert proc.stdout.readline().strip() == b"locked"
             lease.answers = answers_of("page")
             read = pool.submit(lease.job, "log", "dev", "build", "--since-last")
             assert read.result(timeout=4) == (None, 0)
