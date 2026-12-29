@@ -1174,3 +1174,21 @@ def test_stopped_guest_over_http_needs_local_operator(lease, monkeypatch):  # no
     assert "command" not in remote.get("next", {})
     assert "operator" in remote["error"] and "guest up" not in str(remote)
     assert remote["reason"] == report["reason"]
+
+
+def test_http_unconfirmed_job_only_offers_the_session_tool(lease, monkeypatch):  # noqa: F811
+    ready_lease(lease, monkeypatch)
+    d = server(lease.m.home)
+    try:
+        d._compute_owners = {HANDLE: scope("first")}
+        replies = iter([({"reason": "timeout"}, 1), ({"exit_code": 0, "stdout": '{"jobs":[]}'}, 0)])
+        monkeypatch.setattr(compute_calls, "run", lambda *a, **kw: next(replies))
+        transport = dict(http=True, scope=scope("first"))
+        result, _ = call(d, "compute_job", **transport, lease=HANDLE, action="start", argv=["true"])
+        assert result["reason"] == "start_unconfirmed"
+        assert "next_argv" not in result and str(lease.m.home) not in str(result)
+        step = result["next"]
+        listing, failed = call(d, step["tool"], **transport, **step["arguments"])
+        assert not failed and listing["jobs"] == []
+    finally:
+        d.close()

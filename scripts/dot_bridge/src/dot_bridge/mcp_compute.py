@@ -690,6 +690,8 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         m, lease = target(args, ctx, use=args.get("action") == "start")
         picked = {k: args[k] for k in ("argv", "name", "since", "timeout_s", "id", "request_id") if k in args}
         report, code = compute_job.tool(m, lease, args["action"], directory=args.get("cwd"), **picked)
+        if ctx.http_client is not None and report.get("reason") == "start_unconfirmed":
+            report.pop("next_argv", None)  # The session already has a compute_job list call.
         return finish("compute_job", args, ctx, report, code, lease)
 
     def h_push(args, ctx):
