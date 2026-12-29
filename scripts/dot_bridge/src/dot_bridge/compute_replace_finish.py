@@ -201,8 +201,8 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         after = f"To end it, repeat with --yes. {name} stays."
         if only:
             after = (
-                f"With --yes it ends nothing as long as these lie only there, and prints the commands that copy them. "
-                f"dot_bridge compute down {kept} --yes ends it with everything on it."
+                f"With --yes it ends nothing, but prints the commands that copy these. Copy what you need, then end it "
+                f"with: dot_bridge compute down {kept} --yes. A repeat of --end-old after a copy ends nothing either."
             )
         text = " ".join([buys, *lines, *([after] if only or not dry_run else [])])
         reason = None if dry_run else "confirmation_required"
@@ -224,7 +224,11 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
                 first = f"This buys 0 machines, and nothing was ended. {kept} has what no other machine has:"
                 if copies:
                     lines += [f"To bring it to {name} (choose an unused destination):", *copies]
-                lines += [f"To end {kept} with everything on it:", down]
+                # The copies lie under other names, so this option would refuse again.
+                lines += [
+                    f"{'Copy what you need, then end' if copies else 'Save what you need, then end'} {kept} with:",
+                    down,
+                ]
                 why = "unsaved_unknown" if not seen["complete"] and not anything(seen) else "unsaved_work"
                 text = "\n  ".join([first, *lines])
                 more = dict(copy_commands=copies, end_command=down)
