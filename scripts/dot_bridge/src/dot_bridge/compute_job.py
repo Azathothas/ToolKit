@@ -530,6 +530,13 @@ def _compute_command(manager, *words):
     return line or _display_command(argv)["action"]
 
 
+def disk_mark(member):
+    """(name, value) of the mark on the disk of this lease. The value is None for a lease of an older release."""
+    if "guest_options" in member:
+        return "machine_id", (member.get("uml_identity") or {}).get("machine_id")
+    return "workspace", member.get("workspace_id")
+
+
 def same_disk(manager, lease, seen):
     """Whether `seen`, the marks that the machine sent, are those of the disk of this lease. None: nobody can say."""
     from .compute_session import has_new_disk
@@ -538,10 +545,8 @@ def same_disk(manager, lease, seen):
     if member.get("replaced"):
         return False if has_new_disk(member) else None
     seen = seen if isinstance(seen, dict) else {}
-    if "guest_options" in member:
-        before, now = (member.get("uml_identity") or {}).get("machine_id"), seen.get("machine_id")
-    else:
-        before, now = member.get("workspace_id"), seen.get("workspace")
+    key, before = disk_mark(member)
+    now = seen.get(key)
     return before == now if before and now else None
 
 
@@ -585,11 +590,11 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         return {"state": "unknown", "reason": reason, "detail": detail, "next_argv": command}
 
     def prepare(member):
+        key, mark = disk_mark(member)
         attempts = member.setdefault("setup_requests", {})
         prior = attempts.get(digest)
         if prior is None and saved_id:
-            attempts[digest] = {"request_id": saved_id, "phase": "sent"}
-            return
+            prior = attempts[digest] = {"request_id": saved_id, "phase": "sent"}
         # Recover a failed run until the fleet has actually checkpointed its exit.
         pending = (
             saved_id
@@ -600,6 +605,9 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         )
         if prior is None or (prior.get("failed") and not pending):
             attempts[digest] = {"request_id": secrets.token_hex(16), "phase": "prepared"}
+        # The disk that this request is meant for. The machine compares it, also for a request that comes late.
+        if mark and (attempts[digest]["phase"] == "prepared" or "disk" not in attempts[digest]):
+            attempts[digest]["disk"] = {key: mark}
 
     def update(edit):
         return change(manager, lease, edit)["compute"]["setup_requests"][digest]
@@ -659,7 +667,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
                 starting = True
         if starting:
             try:
-                job, code = ask(manager, lease, "start", argv=sent, name="setup", request_id=request)
+                guard = {"expected_disk": attempt["disk"]} if attempt.get("disk") else {}
+                job, code = ask(manager, lease, "start", argv=sent, name="setup", request_id=request, **guard)
             except BridgeError as exc:
                 if exc.code != "request_used":
                     raise
@@ -692,6 +701,9 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         if pruned:
             result["detail"] = "The machine pruned the output of this setup."
     except BridgeError as exc:
+        if exc.code == "setup_disk_changed":
+            return uncertain(exc.code, str(exc), lost_disk=True)
+
         if starting and exc.code in ("not_started", "job_runs"):
             result = {"state": "not_started"}
             update(remember)
