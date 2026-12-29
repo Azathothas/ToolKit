@@ -4650,7 +4650,9 @@ def create_http_server(
                     refused.clear()
                 else:
                     log_refusal(False)
-                with ExitStack() as claim:
+                # Reserve cleanup before entering the member receipt or admitting any work.
+                claim = claims.enter_context(ExitStack())
+                try:
                     receipt = claim.enter_context(replay.claim(ctx.codex_home, attempt.receipt_key))
                     held.append(receipt)
                     request.receipt = receipt
@@ -4664,7 +4666,6 @@ def create_http_server(
                     response_id = (not self._limit and saved.get("response_id")) or response_id
                     receipt.response_id = response_id
                     if saved.get("state") == "complete" or "terminal_limit" in saved:
-                        claims.enter_context(claim.pop_all())
                         return receipt
                     if attempt.completed or (
                         (resume or saved)
@@ -4727,8 +4728,11 @@ def create_http_server(
                             fields["diagnostics"] = dict(log["_attempts"][-1][1])
                             refused.append((ctx, bundle, fields, exc))
                         raise
-                    claims.enter_context(claim.pop_all())
                     return ex
+                except BaseException:
+                    # A refused member must release its receipt before the next attempt.
+                    claim.close()
+                    raise
 
             with ExitStack() as claims:
                 claims.callback(log_refusal, True)

@@ -2445,3 +2445,32 @@ def test_failed_interrupt_keeps_original_turn_open(h, monkeypatch, outcome):
     assert attempted == [old] and h.service.running()[0]["row"]["id"] == old
     assert len(h.asb.added) == 1 and reply is None
     assert replay.Receipt(receipt).data["state"] in ("submitting", "active")
+
+
+def test_memory_error_transferring_member_claim_keeps_binding_recoverable(h, monkeypatch):
+    client = Client(h, stream=False).say()
+    h.service.steps = 0
+    refused = []
+    opened = []
+    admission = h.server.bridge.open
+
+    def remember(*args, **kwargs):
+        ex = admission(*args, **kwargs)
+        opened.append(ex)
+        return ex
+
+    class FailStack(http_server.ExitStack):
+        def enter_context(self, manager):
+            if isinstance(manager, FailStack) and not refused:
+                refused.append(True)
+                raise MemoryError("cannot register member claim")
+            return super().enter_context(manager)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(http_server, "ExitStack", FailStack)
+        patch.setattr(h.server.bridge, "open", remember)
+        assert client.post() is None
+    assert refused
+    assert all(not ex.binding.lock.locked() and ex.binding.owner is None for ex in opened)
+    assert client.work() == "finished after 0"
+    assert len(h.asb.added) == 1
