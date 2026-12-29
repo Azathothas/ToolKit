@@ -379,8 +379,10 @@ def test_unrecoverable_attachment_requires_reconciliation(client, managed, monke
         patch.setattr(managed.backend, "list_computers", Mock(side_effect=OSError("unavailable")))
         spawn(client)
         assert wait(client)["status"] == "completed"
-        patch.setattr(managed.asb, "read_thread", Mock(side_effect=[OSError("down"), {"thread": {}}]))
-        tool(client, "close", name="ci")
+        patch.setattr(managed.asb, "read_thread", Mock(side_effect=OSError("down")))
+        first = tool(client, "close", name="ci")["structuredContent"]
+        assert first["status"] == "cleanup_pending"
+        patch.setattr(managed.asb, "read_thread", Mock(return_value={"thread": {}}))
         close = tool(client, "close", name="ci")["structuredContent"]
         assert close["status"] == "cleanup_pending"
         assert close.get("reconciliation_required") is True
