@@ -3358,6 +3358,11 @@ If work would be lost, `compute down` lists it and asks whether to continue. Wit
 `unsaved_work` and exit 1. A clean scan lets retirement proceed without a prompt. If the scan cannot finish,
 `unsaved_unknown` gives the cause. Fix it and retry while the lease is available.
 
+A job that still runs also counts as work. The answer names it and the command that waits for it, for example
+`dot_bridge compute job wait dev train`. `down --save` saves the files first and then keeps the machine for the job.
+Repeat either command with `--yes` to end the job with the machine. A job that has ended does not hold the machine.
+Let copies to the machine end before you run `compute down`. A file that arrives after the last look is lost.
+
 To keep the work, stop writers and run `dot_bridge compute down dev --save`, using your lease name in place of dev.
 Use `--yes` on ordinary retirement only when you have saved what you need or intend to discard it. `env stop` checks compute leases too. Its `--yes` skips that check entirely.
 
