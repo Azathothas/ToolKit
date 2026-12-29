@@ -226,3 +226,13 @@ def test_login_uses_private_file_modes(manager, tmp_path, monkeypatch, capsys):
     assert run() == 0
     assert credential.stat().st_mode & 0o077 == 0
     assert credential.read_bytes() == b"sample-value"
+
+
+def test_login_without_exit_code_reports_unknown_outcome(manager, monkeypatch, capsys):
+    monkeypatch.setattr("getpass.getpass", lambda *args: "sample-value")
+    access, run = call(manager, monkeypatch, capsys, "configure", "registry", "--username", "build")
+    access.service.execute.return_value["exit_code"] = None
+    with pytest.raises(BridgeError, match="unknown") as error:
+        run()
+    assert error.value.code == "exit_code_missing"
+    assert access.audit.tail(1)[0]["error_code"] == "exit_code_missing"

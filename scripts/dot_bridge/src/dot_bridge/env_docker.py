@@ -103,6 +103,11 @@ printf '%s' "$token" | docker login --username "$1" --password-stdin "$2" >/dev/
             raise BridgeError(
                 "Registry login outcome is unknown. Check registry access from the guest.", code="env_command_failed"
             ) from None
+        if result["exit_code"] is None:
+            raise BridgeError(
+                "Registry login returned no exit code. Its outcome is unknown. Check registry access from the guest.",
+                code="exit_code_missing",
+            )
         if result["exit_code"] != 0:
             raise BridgeError(
                 "Docker did not confirm registry login. Check the registry credentials.", code="env_command_failed"
