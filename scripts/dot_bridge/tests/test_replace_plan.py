@@ -50,3 +50,17 @@ def test_unreadable_receipt_never_authorizes_a_fresh_batch(tmp_path, contents):
         p.open("work", lambda: pytest.fail("selected again"))
     assert exc.value.code == "invalid_registry"
     assert p.path.read_text() == contents
+
+
+def test_a_corrected_setup_script_is_the_one_to_replay():
+    from dot_bridge.compute_replace_end import setup_digest
+    from dot_bridge.errors import BridgeError
+
+    def ended(code):
+        return {"phase": "received", "result": {"state": "ended", "exit_code": code}}
+
+    assert setup_digest({"setup_requests": {"a": ended(127), "b": ended(0)}}) == "b"
+    for unclear in ({"a": ended(1)}, {"a": ended(0), "b": ended(0)}, {"a": {"phase": "sent"}, "b": ended(0)}):
+        with pytest.raises(BridgeError) as exc:
+            setup_digest({"setup_requests": unclear})
+        assert exc.value.code == "setup_unverified"

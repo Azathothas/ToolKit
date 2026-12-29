@@ -46,12 +46,15 @@ def setup_digest(member):
     requests = member.get("setup_requests", {})
     if not requests:
         return None
-    if len(requests) != 1 or any(req.get("result", {}).get("exit_code") != 0 for req in requests.values()):
+    # A corrected script replaces its failed attempts. An attempt without an exit code stays unclear.
+    codes = {digest: req.get("result", {}).get("exit_code") for digest, req in requests.items()}
+    good = [digest for digest, code in codes.items() if code == 0]
+    if len(good) != 1 or None in codes.values():
         refuse(
             "setup_unverified",
             "The original setup has no unique successful receipt. Inspect the setup job before replacing this lease.",
         )
-    return next(iter(requests))
+    return good[0]
 
 
 def identity(row, handle, disk, *, source=True):
