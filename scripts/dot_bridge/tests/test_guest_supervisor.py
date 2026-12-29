@@ -18,7 +18,9 @@ SETUP = Path(guest_up.__file__).with_name("vm") / "setup.bash"
 pytestmark = pytest.mark.skipif(
     os.name != "posix" or not shutil.which("bash") or not os.path.isdir("/proc/self/task"), reason="Linux processes"
 )
-# What runs in place of the two programs. `sleep` is copied to bin/linux, so /proc/PID/exe names the guest's kernel.
+# What runs in place of the two programs. bash is copied to bin/linux, so /proc/PID/exe names the guest's kernel. A copy
+# of `sleep` does not run under another name where all of the coreutils are one program, as in Ubuntu 26.04.
+WAITS = """-c 'read -rt 300 <> "$0"' "$W"/never"""  # Nobody writes to this pipe.
 STANDINS = """
 SILENT=2 FIRST=3 DISK=8 LOOK=0.2 JOIN=2
 decoy_start() { :; }
@@ -27,10 +29,10 @@ answers() { [ -e "$W"/answers ]; }
 user() {
   case "$*" in
     */bin/passt*) exec bash "$W"/router ;;
-    */bin/linux*) exec "$W"/bin/linux 300 ;;
+    */bin/linux*) exec "$W"/bin/linux WAITS ;;
   esac
 }
-"""
+""".replace("WAITS", WAITS)
 ROUTER = """cd "$DOT_BRIDGE_GUEST_HOME/run" && python3 -c 'import socket; socket.socket(1).bind("net.sock")'
 exec sleep 300
 """
@@ -41,7 +43,8 @@ def vm(tmp_path):
     home = tmp_path / "vm"
     for name in ("bin", "run", "seed/rw"):
         (home / name).mkdir(parents=True)
-    shutil.copy(shutil.which("sleep"), home / "bin/linux")
+    shutil.copy(shutil.which("bash"), home / "bin/linux")
+    os.mkfifo(home / "never")
     (home / "bin/passt").write_text("#!/bin/sh\n")
     (home / "conf").write_text("name=g\nmem=1G\ncpus=1\nssh_port=2022\nmtu=1500\nextra=\nspare=1\nforward=\n")
     (home / "router").write_text(ROUTER)
@@ -142,7 +145,7 @@ def test_a_thread_held_in_the_kernel_counts_as_waiting_for_the_disk(vm):
     python = Path("/usr/bin/python3").resolve()
     if not python.is_file():
         pytest.skip("needs the system's Python")
-    idle = bash(vm, '\n"$W"/bin/linux 300 & sleep 0.5; lives disk && echo waits || echo free\n')
+    idle = bash(vm, f'\n"$W"/bin/linux {WAITS} & sleep 0.5; lives disk && echo waits || echo free\n')
     (vm / "bin/linux").unlink()
     shutil.copy(python, vm / "bin/linux")
     held = "import ctypes,time; ctypes.CDLL(None).syscall(58); time.sleep(300)"
@@ -257,9 +260,9 @@ runs "$p" && echo "it watches"; kill -KILL "$(cat "$W"/super)"; sleep 1.5; runs 
 def test_only_a_process_that_runs_counts(vm, name, keeps):
     """Its name can hold brackets and spaces, and look like a state."""
     program = vm / "bin" / name
-    shutil.copy(shutil.which("sleep"), program)
+    shutil.copy(shutil.which("bash"), program)
     body = f"""
-( "$W/bin/{name}" 300 & echo $! > "$W"/pid ); p=$(cat "$W"/pid); sleep 0.2
+( "$W/bin/{name}" {WAITS} & echo $! > "$W"/pid ); p=$(cat "$W"/pid); sleep 0.2
 runs "$p" && echo "it runs"; kill -KILL "$p"; sleep 0.5; runs "$p" || echo "it has ended"
 [ ! -d "/proc/$p" ] || echo "its folder is there"; runs 999999999 || echo "nobody"; runs $$ && echo "this one runs"
 """
@@ -268,7 +271,31 @@ runs "$p" && echo "it runs"; kill -KILL "$p"; sleep 0.5; runs "$p" || echo "it h
     assert "its folder is there" in said or not keeps
 
 
-KERNEL_LINE = STANDINS.replace('exec "$W"/bin/linux 300', 'printf "%s\\n" "$@" > "$W"/kernel; exec "$W"/bin/linux 300')
+def test_two_decoys_wait_under_their_own_name(vm):
+    """When the RAM runs out, the system ends them before the guest. `up` and `check` count them by their name."""
+    # In Ubuntu 26.04 all of the coreutils are one program, which ends under a name that it does not know.
+    (vm / "tools").mkdir()
+    (vm / "tools/sleep").write_text('#!/bin/sh\nPATH=${PATH#*:}; exec sleep "$@"\n')
+    (vm / "tools/sleep").chmod(0o755)
+    body = """
+PATH=$W/tools:$PATH
+"$W"/bin/linux WAITS & kernel=$!
+decoys $kernel & d=$!
+named() { pgrep -s $$ -f '^dot-bridge-guest-decoy'; }
+for _ in $(seq 50); do [ "$(named | wc -l)" != 2 ] || break; sleep 0.1; done
+first=$(named | paste -sd,); sleep 4; echo "stay $([ "$(named | paste -sd,)" = "$first" ] && echo same)"
+for p in $(named); do echo "adj $(cat /proc/$p/oom_score_adj)"; done
+kill -KILL "$(named | head -n 1)"; sleep 4; echo "again $(named | wc -l)"
+kill $d; wait $d || true; sleep 0.3; echo "left $(named | wc -l)"
+""".replace("WAITS", WAITS)
+    code, said = bash(vm, body, timeout=60)
+    assert code == 0 and "stay same" in said and "again 2" in said and "left 0" in said, said
+    assert "ended a decoy" in said
+    adjusted = [int(n) for n in re.findall(r"adj (\d+)", said)]
+    assert len(adjusted) == 2 and min(adjusted) >= 70, said
+
+
+KERNEL_LINE = STANDINS.replace('exec "$W"/bin/linux', 'printf "%s\\n" "$@" > "$W"/kernel; exec "$W"/bin/linux')
 
 
 @pytest.mark.parametrize("disk", ["", "colab"], ids=["a new disk", "a disk of before"])
@@ -534,12 +561,14 @@ def swept(tmp_path):
 
 def test_the_sweep_ends_the_programs_of_a_killed_test_run(tmp_path):
     (tmp_path / "bin").mkdir()
-    shutil.copy(shutil.which("sleep"), tmp_path / "bin/linux")
+    shutil.copy(shutil.which("bash"), tmp_path / "bin/linux")
+    os.mkfifo(tmp_path / "never")
+    kernel = [str(tmp_path / "bin/linux"), "-c", 'read -rt 300 <> "$0"', str(tmp_path / "never")]
     run = f"""
 import subprocess, sys
 sweeper = [sys.executable, "-c", {SWEEP!r}, {str(tmp_path)!r}]
 subprocess.Popen(sweeper, stdin=subprocess.PIPE, cwd="/", start_new_session=True)
-kernel = subprocess.Popen([{str(tmp_path / "bin/linux")!r}, "300"], cwd="/", start_new_session=True)
+kernel = subprocess.Popen({kernel!r}, cwd="/", start_new_session=True)
 print(kernel.pid, flush=True)
 import time; time.sleep(300)
 """
