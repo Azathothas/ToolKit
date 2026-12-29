@@ -183,6 +183,10 @@ ADVERSARIAL = [
     "'" * 100_000,
     "e" * 100_000,
     "https://a:" + "b" * 100_000,
+    "://" * 33_000,
+    "://%" + "a\n" * 50_000,
+    "://%\n" * 20_000,
+    "ssh://a@" * 12_000,
     "k=" + "v" * 100_000,
 ]
 
@@ -217,3 +221,34 @@ def test_adversarial_input_is_linear(text):
         if big < 10 * max(small, 1 / 64):
             return
     pytest.fail(f"Four times the input repeatedly cost at least ten times the CPU: {samples}")
+
+
+@pytest.mark.parametrize("fold", ["\r", "\n", "\r\n", "\t"])
+def test_wrapped_url_login_is_fully_masked(fold):
+    scheme = "https://"
+    destination = "[::1]/data"
+    for login in ("part%25:" + fold + "continued", "part:" + fold + "continued", "part%25" + fold + "a" + fold + "b@c"):
+        assert redact_text(scheme + login + "@" + destination) == scheme + "<redacted>@" + destination
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["https://host:8080\nroot@build-1:", "https://[::1]:80\r\nroot@build-1:", "open 'https://host',\nroot@build-1:"],
+)
+def test_the_line_after_a_whole_address_is_another_text(text):
+    assert redact_text(text) == text
+
+
+def test_a_login_on_one_line_keeps_the_host_before_the_next():
+    text = "https://part:more@host-1\nroot@host-2:"
+    assert redact_text(text) == "https://<redacted>@host-1\nroot@host-2:"
+
+
+def test_encoded_ssh_login_is_masked():
+    assert redact_text("ssh://" + "id%3Avalue" + "@[::1]/data") == "ssh://<redacted>@[::1]/data"
+
+
+@pytest.mark.parametrize("scheme", ["x", "example+" + "x" * 25, "notssh", "git+ssh+x"])
+def test_url_login_is_hidden_independent_of_scheme_length(scheme):
+    assert redact_text(scheme + "://part%25:more@destination/path") == scheme + "://<redacted>@destination/path"
+    assert redact_text(scheme + "://token@destination/path") == scheme + "://<redacted>@destination/path"
