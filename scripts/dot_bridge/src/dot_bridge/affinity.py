@@ -92,6 +92,8 @@ def _load(cls, data: dict):
 
 
 WINDOW_TTL_S = 30 * 86400
+IDLE_TTL_S = 86400
+ENVIRONMENT_IDLE_TTL_S = 1800
 PENDING_TTL_S = 7 * 86400
 
 
@@ -146,7 +148,7 @@ class Conversation:
         """Compare-and-swap the owner and both indexes together, including across restarts."""
         response = self.response if response is None else response
         prefix = self.prefix if prefix is None else prefix
-        ttl = 1800 if route.environment != "none" else 86400
+        ttl = ENVIRONMENT_IDLE_TTL_S if route.environment != "none" else IDLE_TTL_S
         values = (_dump(route), response, prefix, time.time() + ttl, self.scope, self.key)
         key = self.key
         with self.store.transaction() as db:
@@ -351,8 +353,10 @@ class Affinity:
             now = time.time()
             db.execute(
                 "DELETE FROM routes WHERE expires <= ? AND json_extract(data,'$.intent') IS NULL "
-                "AND (expires <= ? OR coalesce(json_array_length(data,'$.pending'),0) = 0)",
-                (now, now - PENDING_TTL_S),
+                "AND (coalesce(json_array_length(data,'$.pending'),0) = 0 OR expires <= ? + "
+                "CASE WHEN coalesce(json_extract(data,'$.environment'),'none')='none' THEN ? ELSE ? END)",
+                # expires includes the idle lifetime. Measure the week from the save, including for legacy rows.
+                (now, now - PENDING_TTL_S, IDLE_TTL_S, ENVIRONMENT_IDLE_TTL_S),
             )
             db.commit()
             # A changed or abbreviated transcript cannot make a live tool pause portable.

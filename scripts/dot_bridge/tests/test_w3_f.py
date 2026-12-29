@@ -812,7 +812,7 @@ def _shifted(monkeypatch, seconds):
     monkeypatch.setattr(affinity, "time", clock)
 
 
-@pytest.mark.parametrize(("days", "stays"), [(2, True), (8, False)])
+@pytest.mark.parametrize(("days", "stays"), [(2, True), (7, False), (8, False)])
 def test_a_route_with_an_open_tool_call_outlives_an_idle_one(config, monkeypatch, days, stays):
     pool = DotPool(config)
     asked = request()
