@@ -200,6 +200,8 @@ def _foreign(name, row):
     if row.get("lease"):
         options = dict(lease=row["lease"], client=row.get("client"))
     options["ssh_program"] = row.get("ssh_program")
+    if base in ("", "~") and "/" in row.get("dir", ""):
+        base += "/"
     options["dir"] = base if base != DEFAULT_DIR else None
     given = [_quote(f"--{key.replace('_', '-')}={value}") for key, value in options.items() if value]
     return (

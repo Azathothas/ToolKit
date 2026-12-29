@@ -926,3 +926,13 @@ def test_unregistered_invalid_name_cannot_be_recommended(tmp_path, name):
     for operation in (machines.machine, machines.add):
         with pytest.raises(ValidationError, match="start with a letter or digit"):
             operation(tmp_path, name)
+
+
+@pytest.mark.parametrize("directory", ["/", "~/"])
+def test_copied_registration_keeps_root_directory(directory):
+    import shlex
+
+    message = machines._foreign("dev", dict(dir=directory + "old-dev", host="dev"))
+    words = shlex.split(message.split("Run dot_bridge ")[1].split(" to register")[0])
+    args = cli._build_parser().parse_args(words)
+    assert args.machine_folder == directory
