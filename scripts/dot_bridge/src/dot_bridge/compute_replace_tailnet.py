@@ -62,7 +62,7 @@ def public_name(node):
 def confirm(service, node, name, *, hostname=None):
     device, devices = observed(service, node)
     fqdn = name + "." + node["suffix"]
-    owners = [tw._device_id(d) for d in devices if str(d.get("name")).rstrip(".") == fqdn]
+    owners = [tw._device_id(d) for d in devices if str(d.get("name")).rstrip(".").lower() == fqdn.lower()]
     if owners != [node["device"]] or device.get("hostname") != (hostname or name):
         propagating()
     try:
@@ -74,7 +74,7 @@ def confirm(service, node, name, *, hostname=None):
     visible = [
         p
         for p in [peers.get("Self") or {}, *(peers.get("Peer") or {}).values()]
-        if str(p.get("DNSName")).rstrip(".") == fqdn
+        if str(p.get("DNSName")).rstrip(".").lower() == fqdn.lower()
     ]
     if (
         len(visible) != 1
@@ -199,7 +199,9 @@ def move(manager, item, *, park):
         confirm(service, old, old["parked"])
     current, devices = observed(service, node)
     fqdn = target + "." + node["suffix"]
-    if any(tw._device_id(d) != node["device"] and str(d.get("name")).rstrip(".") == fqdn for d in devices):
+    if any(
+        tw._device_id(d) != node["device"] and str(d.get("name")).rstrip(".").lower() == fqdn.lower() for d in devices
+    ):
         pending("Another device holds the requested tailnet name. Inspect the device list.")
     if current.get("hostname") == node["name"]:
         reply = compute_guest.direct(

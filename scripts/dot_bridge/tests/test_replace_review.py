@@ -277,3 +277,17 @@ def test_positional_name_never_authorizes_a_batch(word):
 
     with pytest.raises(SystemExit):
         _build_parser().parse_args(["compute", "replace", "--yes", "--", word])
+
+
+def test_dns_ownership_includes_mixed_case_competitors():
+    from dot_bridge.errors import BridgeError
+
+    cut = swap.tailnet
+    rows = [
+        dict(nodeId="one", hostname="work", name="work.test", tags=["tag:x"]),
+        dict(nodeId="two", hostname="other", name="WORK.TEST.", tags=[]),
+    ]
+    pc = SimpleNamespace(status=lambda: {"Self": dict(ID="one", DNSName="work.test.", Tags=["tag:x"], Online=True)})
+    service = SimpleNamespace(pc=pc, require_api=lambda: SimpleNamespace(list_devices=lambda: rows))
+    with pytest.raises(BridgeError):
+        cut.confirm(service, dict(device="one", suffix="test", tag="tag:x"), "work")
