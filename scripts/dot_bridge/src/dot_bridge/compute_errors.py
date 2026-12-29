@@ -67,9 +67,8 @@ def _without_commands(text, ended):
 # The folder of a person in what another program says. A name with spaces needs the separator after it, so that the
 # reason behind a path stays. Python writes a backslash twice.
 _NAME = r"[^\s/\\'\":;,]+"
-_HOME = re.compile(
-    rf"(?:(?i:\b[a-z]:[\\/]{{1,2}}users[\\/]{{1,2}})|(?<![\w.-])/(?:Users|home)/)(?:{_NAME}(?: {_NAME}){{1,3}}(?=[/\\])|{_NAME})"
-)
+_HOMES = r"(?:(?i:\b[a-z]:[\\/]{1,2}users[\\/]{1,2})|(?<![\w.-])/(?:Users|home)/)"
+_HOME = re.compile(_HOMES + "(?:" + _NAME + "(?: " + _NAME + r"){1,3}(?=[/\\])|" + _NAME + ")")
 
 
 def _ended(seconds=None, status=None):

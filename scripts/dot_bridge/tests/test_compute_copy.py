@@ -1341,7 +1341,7 @@ def test_copy_errors_scrub_the_entire_url_login(many, receivers):
     import ipaddress
 
     host = "[" + str(ipaddress.IPv6Address(1)) + "]"
-    many.fate = {"/bad": "failed to reach https://part%25:continued@" + host + "/data"}
+    many.fate = {"/bad": "failed to reach https://part%25:" + "continued@" + host + "/data"}
     extra = ["--to", "second:/ok"] if receivers == 2 else []
     report, code, err = many.run("./src", "first:/bad", *extra, "--json")
     text = json.dumps(report) + err

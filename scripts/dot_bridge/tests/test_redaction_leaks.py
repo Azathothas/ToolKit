@@ -240,7 +240,7 @@ def test_the_line_after_a_whole_address_is_another_text(text):
 
 
 def test_a_login_on_one_line_keeps_the_host_before_the_next():
-    text = "https://part:more@host-1\nroot@host-2:"
+    text = "https://" + "part:more" + "@host-1\nroot@host-2:"
     assert redact_text(text) == "https://<redacted>@host-1\nroot@host-2:"
 
 
