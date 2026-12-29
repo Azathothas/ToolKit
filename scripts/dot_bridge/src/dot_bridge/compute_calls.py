@@ -160,11 +160,6 @@ class Capture:
             )
 
     def __call__(self, argv, env):
-        if (until := current_deadline()) is not None:
-            remaining = until - time.monotonic()
-            if remaining <= 0:
-                raise BridgeError("The time limit expired before SSH started. Check the lease status.", code="timeout")
-            self.timeout_s = min(self.timeout_s, remaining)
         stdin = subprocess.PIPE if self.source is not None else subprocess.DEVNULL
         self.check_deadline()
         with _spawn(argv, env, stdin) as (proc, kill):
@@ -233,6 +228,9 @@ LEASE_BUSY_WAIT_S = 5
 
 def _connect(manager, lease, argv, route, capture):
     """`compute ssh LEASE -- ARGV` through `capture`: (report, code, finished process or None, handle)."""
+    if (until := current_deadline()) is not None:
+        # The mux and its stock SSH fallback share the budget that started before admission.
+        capture.deadline = min(until, time.monotonic() + capture.timeout_s, capture.deadline or until)
     ensure_for_leases(manager)
     from .compute_admission import connect
     from .compute_session import resolve_handle

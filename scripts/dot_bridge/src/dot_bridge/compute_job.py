@@ -472,9 +472,16 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
         if last.get("again"):
             failed_since, tries = None, 0
             continue
+        now = time.monotonic()
+        if (
+            proc is None
+            and until is not None
+            and now >= until
+            and report.get("reason") in ("timeout", "TimeoutError", "ReadTimeout", "ConnectTimeout", "lease_busy")
+        ):
+            return None, STILL_RUNS
         if proc is None and report.get("error_class") != "transient" and report.get("reason") != "timeout":
             return report, code or 1
-        now = time.monotonic()
         if last or failed_since is None:
             failed_since, tries = now, 0
         if now - failed_since > GIVE_UP_S:

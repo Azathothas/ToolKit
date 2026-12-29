@@ -26,6 +26,7 @@ from filelock import Timeout
 from .profile_locks import FileLock
 from . import compute_network
 from .fileio import read_shared
+from .upstream import current_deadline
 
 # A change of one of these means another lease, another allocation or another certified listener. An operation that
 # sampled the record before such a change has to start again.
@@ -382,13 +383,20 @@ class LeaseFileLock(FileLock):
         finally:
             os.close(fd)
 
-    def acquire(self, *args, **kwargs):
+    def acquire(self, timeout=None, *args, **kwargs):
+        # Explicitly unbounded writes publish an invalidation before any subsequent login.
+        wait = self.timeout if timeout is None else timeout
+        until = current_deadline() if wait >= 0 else None
+
+        def remaining():
+            return timeout if until is None else min(wait, max(0, until - time.monotonic()))
+
         try:
-            held = super().acquire(*args, **kwargs)
+            held = super().acquire(remaining(), *args, **kwargs)
         except PermissionError:
             if not self._repair_interrupted_creation():
                 raise
-            held = super().acquire(*args, **kwargs)
+            held = super().acquire(remaining(), *args, **kwargs)
         if os.name == "posix":
             try:
                 # Use the descriptor filelock actually locked. Never chmod a replacement, link target or sibling.

@@ -2576,7 +2576,8 @@ def connect(manager, args, *, attempt=0):
             # The timer or a repair moved the record while this proof was read. Nothing ran yet.
             return connect(manager, args, attempt=attempt + 1)
         if isinstance(exc, Timeout):
-            if attempt + 1 < LEASE_BUSY_ATTEMPTS:
+            until = current_deadline()
+            if attempt + 1 < LEASE_BUSY_ATTEMPTS and (until is None or time.monotonic() + LEASE_BUSY_WAIT_S < until):
                 time.sleep(LEASE_BUSY_WAIT_S)
                 return connect(manager, args, attempt=attempt + 1)
             out = dict(
