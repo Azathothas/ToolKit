@@ -499,7 +499,9 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
     kept = "not copied because of --skip-copy" if skip_copy else f"outside the outputs ({', '.join(outputs)})"
     listed = "\n".join("  " + text for text in lines(found, kept))
     extra = ["--include-outputs"] if skip_copy else []
-    hint = " ".join(["dot_bridge", "compute", "save", lease, *extra])
+    from .compute_job import _compute_command
+
+    hint = _compute_command(manager, "save", lease, *extra)
     say(f"These exist only on {lease} and would be lost:\n{listed}\nSave them with {hint}")
     if ask is not None:
         if ask(f"Stop {lease} and lose this?"):
@@ -518,9 +520,11 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
 
 def only_jobs(manager, lease, worker, row, found, ask, say):
     """Nothing is lost but jobs that still run. No save keeps those, so the way on is to wait for them."""
+    from .compute_job import _compute_command
+
     jobs = found["unfinished_jobs"]
     running, wait = job_text(jobs), ["wait", lease, jobs[0]] if len(jobs) == 1 else ["list", lease]
-    hint = " ".join(["dot_bridge", "compute", "job", *wait])
+    hint = _compute_command(manager, "job", *wait)
     way = f"Wait for {'it' if len(jobs) == 1 else 'them'} with {hint}"
     say(f"Still running on {lease}, and would end with it: {running}\n{way}")
     if ask is not None and ask(f"Stop {lease} and end {'this job' if len(jobs) == 1 else 'these jobs'}?"):

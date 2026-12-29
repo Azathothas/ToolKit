@@ -307,14 +307,27 @@ _BEARER_PROSE = (
     r"token|tokens|auth|authentication|authorization|scheme|header|headers|credential|credentials|realm|error|"
     r"is|was|the|a|an|and|or|of|for|to|in|value|string|prefix"
 )
+# A login can be a token alone or a user/password pair of any length. Stop at the end of the authority, so that an @
+# in the path or query leaves the host intact. URL parsers drop a tab or a line end inside an address, so a login can
+# go on after one (the second half). Where a whole host stands before it, the next line is another text.
+_URL_LOGIN = re.compile(
+    r"://(?:([^/\s?#<>]+)@"
+    r"|(?!(?:[\w.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?[\"'),;]*[\t\r\n])"
+    r"[^/\s?#<>@]*(?:[\t\r\n]+[^/\s?#<>@]+)*[\t\r\n]+[^/\s?#<>]+@)"
+)
+_SSH_SCHEME = re.compile(r"(?i)(?<![a-z0-9+.-])(?:git\+)?ssh$")
+
+
+def _mask_login(match: re.Match[str]) -> str:
+    # An SSH user name alone is no secret, and a command to repeat needs it. An escape can hide a password in it.
+    start = match.start()
+    name = match[1] and re.fullmatch(r"[^:@%]+", match[1])
+    if name and _SSH_SCHEME.search(match.string[max(0, start - 9) : start]):
+        return match[0]
+    return f"://{_REDACTED}@"
+
+
 _URL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    # A login can be a token alone or a user/password pair of any length. Stop at
-    # the end of the authority so an @ in the path or query leaves the host intact. An SSH user
-    # name alone is no secret, and a command to repeat needs it.
-    (
-        re.compile(r"(?i)(\b(?!(?:git\+)?ssh://[^/\s:@]+@[^/\s@]*(?:[/\s]|$))[a-z][a-z0-9+.-]{1,15}://)[^/\s?#<>]+@"),
-        r"\1<redacted>@",
-    ),
     (re.compile(r"(?i)([?&](?:" + _URL_SECRET_PARAMS + r")=)(?!<redacted)[^&\s#\"'<>]+"), r"\1<redacted>"),
 )
 _TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -376,6 +389,7 @@ def redact_text(value: str) -> str:
     provider tokens, account identifiers and email addresses from text."""
     text = value if isinstance(value, str) else str(value)
     text = _redact_pem(text)
+    text = _URL_LOGIN.sub(_mask_login, text)
     for pattern, replacement in _URL_PATTERNS:
         text = pattern.sub(replacement, text)
     text = _redact_pairs(text)

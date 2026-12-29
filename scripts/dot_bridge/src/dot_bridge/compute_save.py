@@ -19,7 +19,7 @@ import time
 import zlib
 
 from filelock import FileLock, Timeout
-from httpx import TransportError
+from httpx import TimeoutException, TransportError
 
 from .owner_only import shared
 from .guest_kit import save_collect, save_rules
@@ -250,6 +250,20 @@ def left_out(rows):
     return ", ".join(texts)
 
 
+def repeat_argv(manager, lease, directory, retiring, *, skip_copy, credentials):
+    """The save again, with the options that decide what it holds. Never with --yes: that is a new decision."""
+    from .compute_admission import prefix
+
+    argv = [*prefix(manager), *(["down", lease, "--save"] if retiring else ["save", lease])]
+    if directory:
+        argv.append(str(directory))
+    if skip_copy:
+        argv.append("--skip-copy" if retiring else "--include-outputs")
+    if credentials:
+        argv.append("--include-credentials")
+    return argv
+
+
 def go_on(manager, lease, directory, rows, retiring, *, skip_copy=False, credentials=False):
     """One sentence about a partial save, and the command that goes on."""
     from .compute_admission import prefix
@@ -272,12 +286,9 @@ def go_on(manager, lease, directory, rows, retiring, *, skip_copy=False, credent
     credential = ("Git history: repository history contains excluded paths",)
     changed = all(row["reason"].startswith("changed ") for row in lost)
     if changed or all(row["reason"].startswith("credential") or row["reason"] in credential for row in lost):
-        words = ["down", lease, "--save"] if retiring else ["save", lease]
-        argv = [*prefix(manager), *words, *([str(directory)] if directory else [])]
-        if skip_copy:
-            argv.append("--skip-copy" if retiring else "--include-outputs")
-        if credentials or not changed:
-            argv.append("--include-credentials")
+        argv = repeat_argv(
+            manager, lease, directory, retiring, skip_copy=skip_copy, credentials=credentials or not changed
+        )
         step = (
             f"stop what writes there and run {shown(argv)} again" if changed else f"to save this too, run {shown(argv)}"
         )
@@ -573,7 +584,8 @@ def compute_route(row, route):
 
 
 # The steps of a save, as a user knows them.
-WAIT = "Waiting for the save directory and the lease"
+WAIT = "Waiting for the lock of the save directory"
+LEASE_LOCK = "Waiting for the lock of the lease"
 CHECK = "The check of the machine"
 COLLECT = "Looking for files and collecting them on the machine"
 TRANSFER = "The transfer to this PC"
@@ -581,6 +593,7 @@ VERIFY = "The check of the saved files on this PC"
 CHECK_AGAIN = "The second check of the machine"
 RECHECK_STEP = "The last look at the files on the machine"
 PUBLISH = "Writing the save on this PC"
+SYNC_MANIFEST = "The last sync of the save to the disk"
 
 
 class Progress:
@@ -595,7 +608,7 @@ class Progress:
     def saved(self):
         """(a sentence, bytes that are here already, bytes in all)."""
         if self.published:
-            return f"The save in {self.dest} is complete", None, None
+            return f"The new manifest is in {self.dest}, but the disk did not confirm it", None, None
         before = self.dest and (self.dest / "manifest.json").exists()
         earlier = f". The earlier save in {self.dest} is as it was" if before else ""
         if self.manifest is None:
@@ -616,21 +629,20 @@ class Progress:
 
     def here(self, name, size):
         try:
-            return (self.dest / "objects" / name).stat().st_size == size
+            return complete(self.dest / "objects" / name, size)
         except OSError:
             return False
 
 
 def slow(exc):
     """If a step ran into a time limit: ours, that of a command or that of a transfer."""
-    return isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)) or str(exc).startswith(
+    return isinstance(exc, (subprocess.TimeoutExpired, TimeoutError, TimeoutException)) or str(exc).startswith(
         ("Save time limit reached", "Save transfer time limit reached")
     )
 
 
-def not_ended(manager, lease, directory, progress, exc, retiring, credentials):
+def not_ended(manager, lease, directory, progress, exc, retiring, *, skip_copy=False, credentials=False):
     """The report of a step that took too long or whose command failed. No word of the program behind it."""
-    from .compute_admission import prefix
     from .owned_compute import _display_command
 
     waited = max(1, round(time.monotonic() - progress.since))
@@ -642,9 +654,7 @@ def not_ended(manager, lease, directory, progress, exc, retiring, credentials):
     else:
         what = f"took too long and was ended {after}."
     text, have, whole = progress.saved()
-    words = ["down", lease, "--save"] if retiring else ["save", lease]
-    argv = [*prefix(manager), *words, *([str(directory)] if directory else [])]
-    argv += ["--include-credentials"] if credentials else []
+    argv = repeat_argv(manager, lease, directory, retiring, skip_copy=skip_copy, credentials=credentials)
     again = f"Run {_display_command(argv)['action']} again."
     return dict(
         state="failed",
@@ -679,7 +689,11 @@ def save(
         require(not dest.is_symlink(), "Choose a private save directory.")
         progress.dest = dest
         say("Waiting for the save directory and lease.")
-        with FileLock(str(dest / ".save.lock"), timeout=1), save_operation(manager, worker):
+        with ExitStack() as locks:
+            progress.at(WAIT)
+            locks.enter_context(FileLock(str(dest / ".save.lock"), timeout=1))
+            progress.at(LEASE_LOCK)
+            locks.enter_context(save_operation(manager, worker))
             deadline = time.monotonic() + SECONDS
             row = manager.record(worker)
             require(row and row.get("state") == "running", "Save requires a running lease.")
@@ -850,6 +864,7 @@ def save(
                 sync_directory(dest.parent)
                 atomic(dest / "manifest.json", data)
                 progress.published = True
+                progress.at(SYNC_MANIFEST)
                 sync_directory(dest)
                 if keep_check:
                     retirement["saved_source"] = {"token": token, "sha256": digest}
@@ -902,16 +917,17 @@ def save(
                 "on the machine": receipt.get("seconds"),
             },
         ), 2 if partial else 0
-    except Timeout as exc:
-        return dict(
-            state="failed",
-            detail=f"Could not acquire the save lock: {exc}",
-            handle=lease,
-            recovery="Wait for the operation holding the lock to finish, then repeat the save.",
-        ), 1
     except (BridgeError, OSError, TransportError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         if slow(exc) or isinstance(exc, subprocess.SubprocessError):
-            report = not_ended(manager, lease, directory, progress, exc, for_retirement, credentials)
+            report = not_ended(
+                manager, lease, directory, progress, exc, for_retirement, skip_copy=skip_copy, credentials=credentials
+            )
+            if isinstance(exc, Timeout) and progress.step in (WAIT, LEASE_LOCK):
+                from .compute_record import LeaseBusy, describe
+
+                if isinstance(exc, LeaseBusy):  # Also without a note: its holder can end before it writes one.
+                    report["detail"] += f" The lease is busy: {describe(exc.work)}."
+                report["recovery"] = "Wait for the end of what holds the lock. " + report["recovery"]
             say(f"{report['detail']} {report['recovery']}")
             return report, 1
         recovery = (
@@ -922,7 +938,11 @@ def save(
         if isinstance(exc, BridgeError):
             report["reason"] = exc.code
             if exc.code == NO_ACTIVE_RECORD:
-                report["recovery"] = "Check the lease name with dot_bridge compute list --offline."
+                from .compute_admission import prefix
+                from .owned_compute import _display_command
+
+                report["next_argv"] = [*prefix(manager), "list", "--offline"]
+                report["recovery"] = f"Check the lease name with {_display_command(report['next_argv'])['action']}."
         return report, 1
     finally:
         look.shutdown(wait=False)

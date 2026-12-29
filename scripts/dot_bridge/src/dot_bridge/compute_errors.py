@@ -45,11 +45,30 @@ def printable(text):
 
 
 # What Python says of a command that ended badly begins with its whole command line.
-_COMMAND = re.compile(
-    r"Command (?:'.*?'|\[.*?\]) (?:timed out after (?P<seconds>[\d.]+) seconds"
-    r"|returned non-zero exit status (?P<status>-?\d+)|died with (?P<signal><Signals\.\w+|unknown signal \d+))",
-    re.S,
+_COMMAND_END = re.compile(
+    r"(?P<close>['\]]) (?:timed out after (?P<seconds>[\d.]+) seconds"
+    r"|returned non-zero exit status (?P<status>-?\d+)|died with (?P<signal><Signals\.\w+(?:: -?\d+)?>|unknown signal \d+))"
 )
+
+
+def _without_commands(text, ended):
+    """`text` with ended(seconds=, status=) for each such command line. One pass, also over a long log."""
+    out, at, seen = [], 0, {"'": 0, "]": 0}
+    for end in _COMMAND_END.finditer(text) if "Command " in text else ():
+        close = end["close"]
+        begin = text.find("Command " + ("'" if close == "'" else "["), max(at, seen[close]), end.start())
+        seen[close] = end.end()
+        if begin >= 0:
+            out += text[at:begin], ended(seconds=end["seconds"], status=end["status"])
+            at = end.end()
+    return "".join([*out, text[at:]])
+
+
+# The folder of a person in what another program says. A name with spaces needs the separator after it, so that the
+# reason behind a path stays. Python writes a backslash twice.
+_NAME = r"[^\s/\\'\":;,]+"
+_HOMES = r"(?:(?i:\b[a-z]:[\\/]{1,2}users[\\/]{1,2})|(?<![\w.-])/(?:Users|home)/)"
+_HOME = re.compile(_HOMES + "(?:" + _NAME + "(?: " + _NAME + r"){1,3}(?=[/\\])|" + _NAME + ")")
 
 
 def _ended(seconds=None, status=None):
@@ -65,12 +84,9 @@ def said(exc):
     if isinstance(exc, subprocess.TimeoutExpired):
         return _ended(seconds=exc.timeout) + "."
     if isinstance(exc, subprocess.CalledProcessError):
-        why = stderr_detail(exc.stderr)
+        why = _HOME.sub("<home>", stderr_detail(exc.stderr))
         return _ended(status=exc.returncode) + (f": {why.rstrip('.')}." if why else ".")
-    text = str(exc)
-    if "Command " in text:
-        text = _COMMAND.sub(lambda found: _ended(found["seconds"], found["status"]), text)
-    return redact_text(text)
+    return redact_text(_without_commands(str(exc), _ended))
 
 
 def stderr_detail(raw, *, bake=False, limit=400):
@@ -84,17 +100,17 @@ def stderr_detail(raw, *, bake=False, limit=400):
     text = raw.decode(errors="replace") if isinstance(raw, bytes) else str(raw or "")
     text = re.sub(r"-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|$)", "[redacted]", text, flags=re.S)
     text = re.sub(r"((?:ssh|ecdsa|sk)-[\w@.-]+\s+)[A-Za-z0-9+/=]+", r"\1[redacted]", text)
-    if "Command " in text and "timed out after" in text:
-        text = _COMMAND.sub(
-            lambda found: _ended(found["seconds"], found["status"]) if found["seconds"] else found[0], text
-        )
+    text = _without_commands(
+        text,
+        lambda seconds, status: f"Child process exited with status {status}" if status else _ended(seconds=seconds),
+    )
     lines = redact_text(text).strip().splitlines()
     if not lines:
         return ""
     line = redact_addresses(lines[-1])
     # A raw subprocess traceback line embeds argv; a kit line that only names the type is kept (CMP-17).
     if re.match(r"(?:subprocess\.)?CalledProcessError:", line) or "Command '[" in line:
-        match = re.search(r"returned non-zero exit status (\d+)", line)
+        match = re.search(r"(?:returned non-zero exit|exited with) status (-?\d+)", line)
         return f"Child process exited with status {match[1]}." if match else "Child process failed."
     return printable(" ".join(line.split())[:limit])
 

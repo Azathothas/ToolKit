@@ -943,10 +943,37 @@ def test_unregistered_invalid_name_cannot_be_recommended(tmp_path, name):
 
 
 @pytest.mark.parametrize("directory", ["/", "~/"])
-def test_copied_registration_keeps_root_directory(directory):
+def test_copied_registration_keeps_root_directory(tmp_path, directory):
     import shlex
 
-    message = machines._foreign("dev", dict(dir=directory + "old-dev", host="dev"))
+    message = machines._foreign(tmp_path, "dev", dict(dir=directory + "old-dev", host="dev"))
     words = shlex.split(message.split("Run dot_bridge ")[1].split(" to register")[0])
     args = cli._build_parser().parse_args(words)
     assert args.machine_folder == directory
+
+
+@pytest.mark.parametrize("copied", [False, True])
+def test_machine_registration_advice_writes_the_selected_profile(tmp_path, monkeypatch, copied):
+    import shlex
+    from pathlib import Path
+
+    home = tmp_path / "profile with spaces"
+    if copied:
+        original = tmp_path / "original"
+        machines.add(original, "dev", directory="~/")
+        shutil.copytree(original, home)
+    else:
+        home.mkdir()
+    with pytest.raises(BridgeError) as refused:
+        machines.machine(home, "dev")
+    message = str(refused.value)
+    line = message.split("Run ")[1].removesuffix(" on the PC.").removesuffix(" to register it anew for this one.")
+    words = shlex.split(line)[1:]
+    args = cli._build_parser().parse_args(words)
+    assert args.codex_home and Path(args.codex_home) == home
+    monkeypatch.setattr(machines, "check", lambda *a, **kw: {"ready": True})
+    monkeypatch.setattr(machines, "_signin_note", lambda *a: None)
+    assert cli.main([*words, "--json"]) == 0
+    row = machines.machine(home, "dev")
+    if copied:
+        assert row["dir"].startswith("~/") and row["dir"] != machines.machine(original, "dev")["dir"]

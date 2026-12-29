@@ -25,13 +25,11 @@ def forward(directory, command):
 
     def charge(count):
         with FileLock(str(directory / "bandwidth.lock")):
-            with ledger.open("a+") as stream:
-                stream.seek(0)
-                old = float(stream.read() or 0)
-                end = max(old, time.monotonic() if real else 0) + count / RATE
-                stream.seek(0)
-                stream.truncate()
-                stream.write(str(end))
+            old = float(ledger.read_text()) if ledger.exists() else 0
+            end = max(old, time.monotonic() if real else 0) + count / RATE
+            # The bridge ends this program when it breaks a transfer off. That may leave no empty file behind.
+            (directory / "wire.new").write_text(str(end))
+            os.replace(directory / "wire.new", ledger)
         if real:
             time.sleep(max(0, end - time.monotonic()))
 

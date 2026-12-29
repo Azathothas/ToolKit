@@ -13,6 +13,7 @@ import tempfile
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 
 from filelock import FileLock
@@ -20,7 +21,7 @@ from filelock import FileLock
 from . import compute_calls
 from .compute_errors import printable
 from .errors import BridgeError, ValidationError
-from .fileio import atomic_write_bytes, atomic_write_text, in_use, read_shared
+from .fileio import atomic_write_bytes, in_use, read_shared
 
 LOADER = (
     "import base64,sys,zlib;exec(compile(zlib.decompress(base64.b64decode(sys.argv.pop(1))),'dot_bridge_job','exec'))"
@@ -77,15 +78,18 @@ def page_bytes(page):
     return data
 
 
-def refused(answer, manager, lease, mcp):
+def refused(answer, manager, lease, mcp, *, verb=None):
     if not isinstance(answer, dict):
         raise BridgeError("The machine sent an invalid job reply.", code="job_failed")
     if "error" in answer:
         message = printable(answer["error"])
         if answer.get("code") == "machine_error":
-            message += (
-                " Check permissions and free space in the lease job directory, then run dot_bridge compute job list."
-            )
+            if verb == "list":
+                message += " Check permissions and free space in the lease job directory. " + _inspection(
+                    manager, lease, verb, mcp
+                )
+            else:
+                message += " Check permissions and free space in the lease job directory, then run dot_bridge compute job list."
         hinted = ("machine_error", "invalid_name", "no_such_job", "another_run", "still_runs", "request_used")
         if answer.get("code") in hinted:
             if mcp:
@@ -161,7 +165,7 @@ def ask(manager, lease, verb, *, mcp=False, **spec):
         raise BridgeError(
             f"The machine sent an invalid job reply. {_inspection(manager, lease, verb, mcp)}", code="job_failed"
         )
-    refused(answer, manager, lease, mcp)
+    refused(answer, manager, lease, mcp, verb=verb)
     if verb == "list":
         if not isinstance(answer.get("jobs"), list):
             invalid()
@@ -184,50 +188,81 @@ def _cursors(home):
     path = home / ".dot_bridge" / "job-cursors.json"
     try:
         found = json.loads(read_shared(path))
-        return path, found if isinstance(found, dict) else {}
-    except (FileNotFoundError, ValueError):  # Any other refusal says nothing about the places in it.
+        return path, found if isinstance(found, dict) else None
+    except FileNotFoundError:
         return path, {}
+    except (ValueError, RecursionError):
+        return path, None
 
 
 def seen(home, job_id):
     try:
-        value = _cursors(home)[1].get(job_id)
+        _, offsets = _cursors(home)
+        if offsets is None or job_id in offsets and (type(offsets[job_id]) is not int or offsets[job_id] < 0):
+            sys.stderr.write("dot_bridge: the saved log offset is damaged. Reading from byte 0.\n")
+            return 0
+        value = offsets.get(job_id, 0)
     except OSError as exc:
         sys.stderr.write(
             f"dot_bridge: could not read the saved log offsets ({exc.strerror or exc}). This starts at 0.\n"
         )
         return 0
-    return value if type(value) is int and value >= 0 else 0
+    return value
 
 
-def note_seen(home, job_id, offset):
+def _write_over(path, data):
+    """In one write into the file that is there. Blanks behind a shorter text change nothing for its readers."""
+    with open(path, "r+b", buffering=0) as stream:
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(0)
+        stream.write(data.ljust(size))
+
+
+def note_seen(home, job_id, offset, *, invalid_offset=None, wait_s=1):
     directory = home / ".dot_bridge"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with FileLock(directory / "job-cursors.lock"):
+    with FileLock(directory / "job-cursors.lock", timeout=wait_s):
         path, found = _cursors(home)
+        found = found or {}
         previous = found.pop(job_id, None)
-        found[job_id] = max(previous, offset) if type(previous) is int else offset
-        atomic_write_text(path, json.dumps(dict(list(found.items())[-CURSORS:])), private=True)
-
-
-def save_place(home, job_id, offset):
-    """After the text is out. Another program can hold the file for longer than a write waits, and then the reader
-    gets a part of the log again. That is no fault of the log that was just printed.
-
-    Windows gives error 32 if the new temporary file is held, and error 5 for the file that it replaces. So after an
-    error 32 a second write, which makes another temporary file, can succeed."""
-    try:
+        found[job_id] = max(previous, offset) if type(previous) is int and previous != invalid_offset else offset
+        data = json.dumps(dict(list(found.items())[-CURSORS:])).encode()
         try:
-            note_seen(home, job_id, offset)
+            atomic_write_bytes(path, data, private=True, attempts=2)
+        except PermissionError as exc:
+            # On Windows a scanner can hold the new file for longer than anybody waits, and then it gets no other name.
+            # The old file needs none. A cut in this write costs a repeated part of a log, no more.
+            for old in path.parent.glob(f".{path.name}.*.tmp"):  # Under this lock they are nobody's.
+                with suppress(OSError):
+                    old.unlink()
+            try:
+                _write_over(path, data)
+            except OSError:
+                raise exc from None
+
+
+SAVE_S = 2
+
+
+def save_place(home, job_id, offset, *, invalid_offset=None):
+    """After the text is out, so the end of the command waits for this, and not the text. Another program can hold the
+    files for all of that time. Then the reader gets a part of the log again. That is no fault of the log."""
+    until, pause = time.monotonic() + SAVE_S, 0.05
+    while True:
+        try:
+            left = max(0, until - time.monotonic())
+            return note_seen(home, job_id, offset, invalid_offset=invalid_offset, wait_s=left)
         except OSError as exc:
-            if not in_use(exc):
-                raise
-            note_seen(home, job_id, offset)
-    except OSError as exc:
-        sys.stderr.write(
-            f"dot_bridge: could not save the log offset ({exc.strerror or exc}). The next --since-last starts where "
-            "the last saved one ended.\n"
-        )
+            # Windows: 32 and 33 for the new file, 5 for the one that it replaces.
+            if (in_use(exc) or getattr(exc, "winerror", None) == 5) and time.monotonic() + pause < until:
+                time.sleep(pause)
+                pause *= 2
+                continue
+            sys.stderr.write(
+                f"dot_bridge: could not save the log offset ({exc.strerror or exc}). The next --since-last starts "
+                "where the last saved one ended.\n"
+            )
+            return None
 
 
 # --- one connection that stays ----------------------------------------------------------------------------------------
@@ -322,7 +357,7 @@ def span(seconds):
     return f"{seconds // 60} min" if seconds < 5400 else f"{seconds // 3600} h {seconds % 3600 // 60} min"
 
 
-def verdict(job, now=None):
+def verdict(job, now=None, *, manager=None, lease=None, name=None):
     """`running for 4 min`, `ended with exit 0 after 12 s`, `lost after ...: why`."""
     now = time.time() if now is None else now
     if job["state"] == "running":
@@ -330,9 +365,13 @@ def verdict(job, now=None):
             return job["phase"]
         return f"running for {span(now - job['started'])}"
     if job["state"] == "lost":
-        more = " Its processes still run: end them with compute job stop" if job.get("still_runs") else ""
-        reason = printable(job["reason"])
-        return f"lost: {reason}{more}" if more else f"lost: {reason.removesuffix('.')}"  # The caller ends the sentence.
+        reason = printable(job["reason"]).removesuffix(".")
+        if job.get("still_runs"):
+            reason += ". Its processes still run"
+            if manager is not None:
+                stop = _compute_command(manager, "job", "stop", lease, name or job["name"])
+                reason += f". To end them, run {stop}"
+        return f"lost: {reason}"  # The caller ends the sentence.
     after = span(job.get("elapsed", job["ended"] - job["started"]))
     if job["state"] == "stopped":
         return f"stopped after {after}"
@@ -345,12 +384,13 @@ def verdict(job, now=None):
     return f"ended with exit {printable(job['exit_code'])}{by} after {after}{lost}"
 
 
-def table(machines):
+def table(machines, manager=None):
     if not machines:
         from .compute_machine import NO_SELECTION
 
         return NO_SELECTION
     rows = [("MACHINE", "JOB", "STATE", "LAST LINE")]
+    steps = []
     for machine in machines:
         if "jobs" not in machine:
             rows.append(
@@ -363,12 +403,20 @@ def table(machines):
             )
         for job in machine.get("jobs", ()):
             # The text comes from the machine. Nothing in it may steer the terminal of the reader.
+            if manager is not None and job.get("still_runs"):
+                steps.append(
+                    "To end its processes, run "
+                    + _compute_command(manager, "job", "stop", machine["name"], job["name"])
+                    + "\n"
+                )
             row = (machine["name"], job["name"], verdict(job), job.get("last_line", ""))
             rows.append(tuple("".join(c for c in str(cell) if c.isprintable()) for cell in row))
     if len(rows) == 1:
         return "No jobs. Start one with: dot_bridge compute job start LEASE -- COMMAND\n"
     wide = [max(len(row[i]) for row in rows) for i in range(3)]
-    return "".join("  ".join([*(c.ljust(w) for c, w in zip(row, wide)), row[3]])[:200].rstrip() + "\n" for row in rows)
+    return "".join(
+        "  ".join([*(c.ljust(w) for c, w in zip(row, wide)), row[3]])[:200].rstrip() + "\n" for row in rows
+    ) + "".join(steps)
 
 
 def code_of(job):
@@ -488,14 +536,16 @@ def setup_script(path):
 
 def _compute_command(manager, *words):
     from .compute_admission import prefix
-    from .msys_paths import windows_line
-    from .owned_compute import _display_command
+    from .msys_paths import bridge_command
 
-    argv = [*prefix(manager), *words]
-    # The bare name of the program and a home in quotes: every shell on Windows reads this line. A quoted program
-    # would need the call operator of PowerShell.
-    line = windows_line(["dot_bridge", *argv[1:]]) if os.name == "nt" else None
-    return line or _display_command(argv)["action"]
+    return bridge_command([*prefix(manager), *words], windows=os.name == "nt")
+
+
+def disk_mark(member):
+    """(name, value) of the mark on the disk of this lease. The value is None for a lease of an older release."""
+    if "guest_options" in member:
+        return "machine_id", (member.get("uml_identity") or {}).get("machine_id")
+    return "workspace", member.get("workspace_id")
 
 
 def same_disk(manager, lease, seen):
@@ -506,10 +556,8 @@ def same_disk(manager, lease, seen):
     if member.get("replaced"):
         return False if has_new_disk(member) else None
     seen = seen if isinstance(seen, dict) else {}
-    if "guest_options" in member:
-        before, now = (member.get("uml_identity") or {}).get("machine_id"), seen.get("machine_id")
-    else:
-        before, now = member.get("workspace_id"), seen.get("workspace")
+    key, before = disk_mark(member)
+    now = seen.get(key)
     return before == now if before and now else None
 
 
@@ -527,7 +575,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
     saved = fleet.data["setup_requests"].get(lease, {}) if fleet else {}
     saved_id = saved.get("request_id") if saved.get("digest") == digest else None
 
-    def uncertain(reason, detail, *, still_runs=False, lost_disk=False):
+    def uncertain(reason, detail, *, still_runs=False, lost_disk=False, request_id=None):
         """What happened, and the one command that leads on. Only a person can decide to run the script again."""
         from .compute_admission import prefix
         from .owned_compute import _display_command
@@ -546,7 +594,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
                 command = [*base, "status", lease]
                 then = f"The script could not be sent again ({printable(sent['detail'])}). To look at the lease, run"
             else:
-                command = [*base, "job", "start", lease, "--name", "setup", "--", *sent]
+                options = ["--request-id", request_id] if request_id else []
+                command = [*base, "job", "start", lease, "--name", "setup", *options, "--", *sent]
                 then = "It can have run in part. To run it again on this lease, run"
         detail = f"{detail} {then} {_display_command(command)['action']}"
         return {"state": "unknown", "reason": reason, "detail": detail, "next_argv": command}
@@ -555,8 +604,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         attempts = member.setdefault("setup_requests", {})
         prior = attempts.get(digest)
         if prior is None and saved_id:
-            attempts[digest] = {"request_id": saved_id, "phase": "sent"}
-            return
+            prior = attempts[digest] = {"request_id": saved_id, "phase": "sent"}
         # Recover a failed run until the fleet has actually checkpointed its exit.
         pending = (
             saved_id
@@ -612,6 +660,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         if current["request_id"] == request:
             current.update(result=result, failed=result.get("exit_code", 0) != 0 or result["state"] == "not_started")
 
+    again = {}
     try:
         if not starting:
             try:
@@ -624,9 +673,13 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
                 if isinstance(sent, dict):
                     return sent
                 starting = True
+                # The disk can change after that answer. A first start needs no check: `up` has just seen the machine.
+                key, mark = disk_mark((manager.record(lease) or {}).get("compute") or {})
+                if mark:
+                    again["expected_disk"] = {key: mark}
         if starting:
             try:
-                job, code = ask(manager, lease, "start", argv=sent, name="setup", request_id=request)
+                job, code = ask(manager, lease, "start", argv=sent, name="setup", request_id=request, **again)
             except BridgeError as exc:
                 if exc.code != "request_used":
                     raise
@@ -659,6 +712,9 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         if pruned:
             result["detail"] = "The machine pruned the output of this setup."
     except BridgeError as exc:
+        if exc.code == "setup_disk_changed":
+            return uncertain(exc.code, str(exc), lost_disk=True)
+
         if starting and exc.code in ("not_started", "job_runs"):
             result = {"state": "not_started"}
             update(remember)
@@ -678,7 +734,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
             detail = "The machine has no record of this setup, and its disk is not the one that this lease began with."
             return uncertain(exc.code, detail, lost_disk=True)
         detail = "The machine has no record of this setup, and nothing proves that its disk is still the same one."
-        return uncertain(exc.code, detail)
+        return uncertain(exc.code, detail, request_id=request)
     update(remember)
     return result
 
@@ -764,7 +820,7 @@ def _printer(raw):
 
 
 def _log(manager, args, after_json):
-    since = None
+    since = invalid_offset = None
 
     def cursor(job):
         return f"{args.lease}/{job['id']}"
@@ -775,6 +831,14 @@ def _log(manager, args, after_json):
             return head, code
         job = head["job"]
         since = seen(manager.home, cursor(job)) if args.since_last else max(0, head["output"]["at"])
+        if since > head["output"]["end"]:
+            # The log may have grown between the first page and the cursor read.
+            current, code = ask(manager, args.lease, "log", name=args.name, since=0, id=job["id"])
+            if "job" not in current:
+                return current, code
+            if since > current["output"]["end"]:
+                sys.stderr.write("dot_bridge: the saved log offset is past the end. Reading from byte 0.\n")
+                invalid_offset, since = since, 0
     if args.follow:
         if args.as_json:
             raise ValidationError("--follow prints the output itself. Leave out --json.")
@@ -789,10 +853,12 @@ def _log(manager, args, after_json):
             found, code = follow(manager, args.lease, args.name, output, since=since, job_id=job["id"])
         finally:
             show(b"", 0)
-            save_place(manager.home, cursor(job), at[0])
+            save_place(manager.home, cursor(job), at[0], invalid_offset=invalid_offset)
         if code:
             return found, code
-        sys.stderr.write(f"dot_bridge: {args.name} {verdict(found)}.\n")
+        sys.stderr.write(
+            f"dot_bridge: {args.name} {verdict(found, manager=manager, lease=args.lease, name=args.name)}.\n"
+        )
         return None, 0
     found, code = ask(
         manager, args.lease, "log", name=args.name, **({} if since is None else {"since": since, "id": job["id"]})
@@ -804,7 +870,7 @@ def _log(manager, args, after_json):
         out = _page(found)
 
         def delivered():
-            save_place(manager.home, cursor(found["job"]), page["next"])
+            save_place(manager.home, cursor(found["job"]), page["next"], invalid_offset=invalid_offset)
 
         if after_json is None:
             delivered()
@@ -815,8 +881,8 @@ def _log(manager, args, after_json):
     show = _printer(sys.stdout.buffer)
     show(base64.b64decode(page["data"]), page["dropped"])
     show(b"", 0)
-    save_place(manager.home, cursor(found["job"]), page["next"])
-    note = f"dot_bridge: {args.name} {verdict(found['job'])}."
+    save_place(manager.home, cursor(found["job"]), page["next"], invalid_offset=invalid_offset)
+    note = f"dot_bridge: {args.name} {verdict(found['job'], manager=manager, lease=args.lease, name=args.name)}."
     if left:
         note += f" {left} more bytes: run the same command again with --since-last."
     elif page["at"] and since is None:
@@ -846,7 +912,7 @@ def _wait(manager, args):
         return found, code
     if args.as_json:
         return {"job": found}, code_of(found)
-    sys.stderr.write(f"dot_bridge: {args.name} {verdict(found)}.\n")
+    sys.stderr.write(f"dot_bridge: {args.name} {verdict(found, manager=manager, lease=args.lease, name=args.name)}.\n")
     return None, code_of(found)
 
 
@@ -877,7 +943,11 @@ def command(manager, args, *, after_json=None):
         name = found["name"]
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name):
             raise BridgeError("The machine returned an invalid job name.", code="job_failed")
-        status = f"runs on {args.lease} and goes on without this PC" if found["state"] == "running" else verdict(found)
+        status = (
+            f"runs on {args.lease} and goes on without this PC"
+            if found["state"] == "running"
+            else verdict(found, manager=manager, lease=args.lease, name=name)
+        )
         sys.stdout.write(
             f"{name} {status}.\n"
             f"  Output:   {_compute_command(manager, 'job', 'log', args.lease, name)}\n"
@@ -886,7 +956,7 @@ def command(manager, args, *, after_json=None):
         return None, 0
     if args.job_action == "list":
         found, code = _list(manager, args)
-        return (table(found["machines"]) if "machines" in found and wants_table(args) else found), code
+        return (table(found["machines"], manager) if "machines" in found and wants_table(args) else found), code
     if args.job_action == "log":
         return _log(manager, args, after_json)
     if args.job_action == "wait":
@@ -894,5 +964,7 @@ def command(manager, args, *, after_json=None):
     found, code = ask(manager, args.lease, "stop", name=args.name)
     if code or "state" not in found or args.as_json:
         return found, code
-    sys.stdout.write(f"{args.name} {verdict(found)}.{' It had ended before.' if found.get('already') else ''}\n")
+    sys.stdout.write(
+        f"{args.name} {verdict(found, manager=manager, lease=args.lease, name=args.name)}.{' It had ended before.' if found.get('already') else ''}\n"
+    )
     return None, code

@@ -148,7 +148,8 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
     rows, changes = _plan(_groups(_config(path)), launcher, managed)
     if not apply or not changes:
         return rows
-    with nullcontext() if locked else FileLock(str(path) + ".bridge.lock", timeout=10):
+    client = nullcontext() if locked else FileLock(str(path) + ".bridge.lock", timeout=10)
+    with client, nullcontext() if locked else settings.writer():
         raw = read_shared_bytes(path)
         doc = _config(path, raw)
         rows, changes = _plan(_groups(doc), launcher, managed)

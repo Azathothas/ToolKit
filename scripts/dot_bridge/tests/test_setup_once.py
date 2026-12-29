@@ -299,7 +299,8 @@ def test_a_taken_name_tells_of_the_setup_that_did_not_end(cloud, machine, cut_be
     assert "setup" not in str(taken_name(cloud.home, "box", cloud.manager.records()))
     with pytest.raises(Gone):
         setup(cloud.manager, handle, "script", b"true")
-    assert "compute up --resume box --setup FILE" in str(taken_name(cloud.home, "box", cloud.manager.records()))
+    said = str(taken_name(cloud.home, "box", cloud.manager.records()))
+    assert f"dot_bridge --codex-home {cloud.home.resolve()} compute up --resume box --setup FILE" in said
     assert setup(cloud.manager, handle, "script", b"true")["exit_code"] == 0
     assert "setup" not in str(taken_name(cloud.home, "box", cloud.manager.records()))
 
@@ -480,3 +481,215 @@ def test_fleet_recovers_failure_before_permitting_a_fresh_attempt(
         out, code = cloud.up("--continue", out["id"])
         assert code and "exit 7" in out["machines"][0]["detail"]
         assert (machine.home / "count").read_text() == "run\n" * count
+
+
+@LINUX
+@pytest.mark.parametrize("arrival", ["before advice", "after advice"])
+def test_manual_recovery_shares_the_id_of_a_delayed_start(cloud, machine, setup_transport, cut_before_start, arrival):
+    handle, script = cloud.lease("box"), b"echo run >> count"
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "script", script)
+    setup_transport.mark.unlink()
+    answer = setup(cloud.manager, handle, "script", script)
+    assert answer["reason"] == "setup_request_missing"
+    [late] = cut_before_start
+    advice = lambda: follow_advice(cloud, answer)
+    first, second = (late, advice) if arrival == "before advice" else (advice, late)
+    first()
+    machine.ended("setup")
+    try:
+        second()
+    except BridgeError as exc:
+        assert exc.code == "request_used"
+    machine.ended("setup")
+    assert (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+@pytest.mark.parametrize("cut", ["before_id", "after_send", "exit_failure"])
+def test_printed_setup_retry_recovers_on_the_selected_profile(
+    cloud, machine, setup_transport, tmp_path, monkeypatch, cut
+):
+    from dot_bridge import cli, compute_admission, compute_up
+    import shlex
+
+    handle = cloud.lease("box")
+    monkeypatch.chdir(tmp_path)
+    script = tmp_path / "setup file.sh"
+    data = b"echo run >> count"
+    if cut == "exit_failure":
+        data = b"if test ! -e tried; then touch tried; exit 7; fi\n" + data
+    script.write_bytes(data)
+    monkeypatch.setattr(compute_admission, "launch", lambda *a: ({"state": "ready", "handle": handle}, 0))
+    monkeypatch.setattr(compute_admission, "prefix", lambda m: ["dot_bridge", "--codex-home", str(m.home), "compute"])
+    parser = cli._build_parser()
+    args = parser.parse_args(["compute", "up", "--resume", handle, "--setup", script.name, "--json"])
+    messages = []
+    args.progress = messages.append
+    with monkeypatch.context() as patch:
+        if cut == "before_id":
+
+            def interrupt(*a):
+                raise KeyboardInterrupt
+
+            patch.setattr(compute_job, "setup", interrupt)
+        setup_transport.lose_ack = cut == "after_send"
+        report, code = compute_up.start(cloud.manager, args, data)
+    assert code
+    retry = report["setup"]["next_argv"]
+    parsed = parser.parse_args(retry[1:])
+    assert parsed.codex_home and Path(parsed.codex_home) == cloud.home
+    assert parsed.resume == handle and parsed.setup_file == script
+    assert any(shlex.join(retry) in message for message in messages)
+    monkeypatch.chdir(machine.home)
+    parsed.progress = messages.append
+    report, code = compute_up.start(cloud.manager, parsed, compute_job.setup_script(parsed.setup_file))
+    assert code == 0 and report["setup"]["exit_code"] == 0
+    assert (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+@pytest.mark.parametrize("legacy", [True, False])
+def test_disk_changes_between_absent_receipt_and_start(
+    cloud, machine, setup_transport, cut_before_start, monkeypatch, legacy
+):
+    from dot_bridge.compute_fleet_look import change
+
+    handle, script = cloud.lease("box"), b"echo run >> count"
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "script", script)
+    if legacy:
+
+        def keep_old_fields(member):
+            for digest, attempt in member["setup_requests"].items():
+                member["setup_requests"][digest] = {"request_id": attempt["request_id"], "phase": "sent"}
+
+        change(cloud.manager, handle, keep_old_fields)
+    push = compute_calls.push
+
+    def replace_disk_then_upload(*args):
+        setup_transport.mark.write_text("replacement")
+        return push(*args)
+
+    monkeypatch.setattr(compute_calls, "push", replace_disk_then_upload)
+    answer = setup(cloud.manager, handle, "script", script)
+    assert not (machine.home / "count").exists()
+    assert answer["next_argv"] == ["dot_bridge", "compute", "down", handle]
+
+
+@LINUX
+@pytest.mark.parametrize("same", [True, False])
+def test_two_resumes_finish_the_requested_script(cloud, machine, setup_transport, tmp_path, monkeypatch, same):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from dot_bridge import cli, compute_admission, compute_up
+
+    handle = cloud.lease("box")
+    monkeypatch.setattr(compute_admission, "launch", lambda *a: ({"state": "ready", "handle": handle}, 0))
+    first = tmp_path / "first.sh"
+    first.write_text("echo first >> count; while test ! -e release; do sleep .05; done")
+    second = first if same else tmp_path / "second.sh"
+    if not same:
+        second.write_text("echo second >> count")
+
+    # Each staged digest has its own remote path, as on the actual lease.
+    def push(manager, handle, local, remote):
+        (machine.home / Path(remote).name).write_bytes(Path(local).read_bytes())
+        return {"sha256": "ok"}, 0
+
+    following = Event()
+
+    def ask(manager, lease, verb, **spec):
+        if verb == "start":
+            spec["argv"][-1] = str(machine.home / Path(spec["argv"][-1]).name)
+        result = machine(verb, **spec)
+        compute_job.refused(result, manager, lease, False)
+        return result, 0
+
+    def command(words):
+        args = cli._build_parser().parse_args(words)
+        args.as_json = True
+        if args.compute_action == "job":
+            return compute_job.command(cloud.manager, args)
+        args.progress = lambda text: None
+        return compute_up.start(cloud.manager, args, compute_job.setup_script(args.setup_file))
+
+    monkeypatch.setattr(compute_calls, "push", push)
+    monkeypatch.setattr(compute_job, "ask", ask)
+    follow = compute_job.follow
+
+    def watch(*args, **kwargs):
+        kwargs.pop("until", None)
+        if len(args) == 3:
+            args = (*args, None)
+        if "job_id" not in kwargs:
+            kwargs["job_id"] = machine.state("setup")["id"]
+        if following.is_set():
+            (machine.home / "release").touch()
+        else:
+            following.set()
+        return follow(*args, **kwargs)
+
+    monkeypatch.setattr(compute_job, "follow", watch)
+    base = ["compute", "up", "--resume", handle, "--json", "--setup"]
+    with ThreadPoolExecutor(1) as pool:
+        left = pool.submit(command, [*base, str(first)])
+        try:
+            assert following.wait(10)
+            report, code = command([*base, str(second)])
+        finally:
+            (machine.home / "release").touch()
+        assert left.result(timeout=10)[1] == 0
+    if code:
+        assert not same and report["setup"]["reason"] == "job_runs"
+        report, code = command(report["setup"]["next_argv"][1:])
+    assert code == 0
+    assert (machine.home / "count").read_text().splitlines() == (["first"] if same else ["first", "second"])
+
+
+@LINUX
+@pytest.mark.parametrize("disk", ["no mark there", "an empty mark", "another mark", "no mark in the record"])
+@pytest.mark.parametrize("cut", [False, True])
+def test_the_disk_check_refuses_no_start_that_it_cannot_judge(
+    cloud, machine, setup_transport, cut_before_start, monkeypatch, disk, cut
+):
+    """A lease of an older release has no mark, and a user can lose or replace one. `up` has just seen the machine, so
+    a first start is never refused for it. After a break only the start that is sent again looks at the mark."""
+    from dot_bridge.compute_fleet_look import change
+
+    handle, script = cloud.lease("box"), b"echo run >> count"
+    push = compute_calls.push
+
+    def alter():
+        if disk == "no mark there":
+            setup_transport.mark.unlink()
+        elif disk == "no mark in the record":
+            change(cloud.manager, handle, lambda member: member.pop("workspace_id"))
+        else:
+            setup_transport.mark.write_text("" if disk == "an empty mark" else "another")
+
+    if cut:
+        with pytest.raises(Gone):
+            setup(cloud.manager, handle, "script", script)
+
+        def alter_then_upload(*args):
+            alter()
+            return push(*args)
+
+        monkeypatch.setattr(compute_calls, "push", alter_then_upload)
+    else:
+        cut_before_start.append(None)  # Nothing is cut.
+        alter()
+    answer = setup(cloud.manager, handle, "script", script)
+    if cut and disk == "another mark":
+        assert answer["reason"] == "setup_disk_changed" and not (machine.home / "count").exists()
+    else:
+        assert answer["exit_code"] == 0 and (machine.home / "count").read_text() == "run\n"
+
+
+@LINUX
+def test_an_ordinary_job_knows_nothing_of_the_disk_mark(machine, cloud, setup_transport):
+    setup_transport.mark.write_text("any other")
+    machine("start", argv=["sh", "-c", "echo run >> count"], name="build")
+    machine.ended("build")
+    assert (machine.home / "count").read_text() == "run\n"

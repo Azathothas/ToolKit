@@ -218,3 +218,15 @@ def test_place_wait_is_live_and_scoped_to_the_request(farm):
         open_place.set()
         finish.set()
     assert farm.one()["status"] == "completed"
+
+
+def test_closed_share_without_retry_time_names_the_operator(farm):
+    from dot_bridge import machines
+
+    farm.add("m1")
+    farm.gateway.mode = dict(error={"code": "gateway_share_limit", "max": 0, "until": "2030-01-01T00:00:00Z"})
+    farm.spawn(prompt="MODEL x\nFAIL unrelated client error")
+    page = farm.one()
+    for result in (page, shown(farm), machines.listing(farm.home)["machines"][0]["worker_status"]["w"]):
+        assert result["error_code"] == "gateway_share_limit" and result["retry_at"] is None
+        assert "gateway operator" in result["suggested_action"]

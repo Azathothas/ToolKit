@@ -204,6 +204,15 @@ def windows_line(words):
     return " ".join(out)
 
 
+def bridge_command(words, *, windows=None):
+    """One line that starts this program: for every shell on Windows where there is one, else for PowerShell."""
+    from .owned_compute import _display_command
+
+    # The bare name of the program: a quoted one would need the call operator of PowerShell.
+    line = windows_line(["dot_bridge", *words[1:]]) if (os.name == "nt" if windows is None else windows) else None
+    return line or _display_command(words)["action"]
+
+
 def maybe_convert(argv: list[str], build_parser: Callable[[], argparse.ArgumentParser]) -> list[str]:
     """Convert when the launcher marked a Git Bash run on Windows; the markers never reach a child."""
     marked = bridge_env.pop(MARKER_ENV, None) == "1"

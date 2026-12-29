@@ -127,6 +127,7 @@ def test_save_step_recovery_in_command_guide():
 def test_setup_recovery_with_an_older_fleet_list():
     guide = reference.COMPUTE.split("When the lease is ready, the bridge runs the script", 1)[1].split("**HTTPS", 1)[0]
     assert "older fleet list" in guide and "exit code" in guide and "--continue LIST" in guide
+    assert "An end by a signal is a confirmed failure too." in guide
 
 
 def test_copy_receipt_with_an_unreadable_directory():
@@ -170,9 +171,9 @@ def test_compute_skill_explains_uncertain_setup_and_extra_files():
 
 
 def test_save_retry_keeps_the_selected_outputs():
-    guide = command_text("compute save")
-    assert "--include-outputs" in guide.split("next_argv", 1)[1]
-    assert "--skip-copy" in guide.split("next_argv", 1)[1]
+    guide = command_text("compute save").split("next_argv", 1)[1].split("\n\n", 1)[0]
+    assert all(option in guide for option in ("--include-credentials", "--include-outputs", "--skip-copy", "--yes"))
+    assert "restore" not in guide  # The command has them now. Nobody has to add one.
 
 
 def test_pool_creation_guide_explains_account_bound_replies():
@@ -183,3 +184,10 @@ def test_pool_creation_guide_explains_account_bound_replies():
 def test_gateway_guide_distinguishes_recent_requests_from_log_review():
     guide = reference.GATEWAY_RUN
     assert "256 KiB" in guide and "2 MiB" in guide and "10" in guide.split("256 KiB")[1][:120]
+
+
+def test_setup_guide_distinguishes_missing_receipts_from_missing_results():
+    guide = reference.COMPUTE
+    for fact in ("setup_request_missing", "/workspace/.dot-bridge-lease", "/etc/machine-id", "setup_disk_changed"):
+        assert fact in guide
+    assert "receipt" in guide.split("setup_result_missing", 1)[1][:160]

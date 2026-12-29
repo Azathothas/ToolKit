@@ -328,8 +328,9 @@ def test_interrupted_setup_keeps_the_ready_report(run, monkeypatch, tmp_path):
     file.write_text("sleep 300")
     report, code = run("compute", "up", "--resume", HANDLE, "--plain", "--no-autostart", "--setup", str(file))
     assert code == 130 and report["handle"] == HANDLE
-    assert report["setup"]["reason"] == "interrupted" and report["setup"]["next_argv"][-2:] == [HANDLE, "setup"]
-    assert report["setup"]["next_argv"] == [*admission.prefix(m), "job", "wait", HANDLE, "setup"]
+    assert report["setup"]["reason"] == "interrupted"
+    # Nobody can wait for a job that did not start yet. This one waits for the run or starts it.
+    assert report["setup"]["next_argv"] == [*admission.prefix(m), "up", "--resume", HANDLE, "--setup", str(file)]
 
 
 def test_setup_busy_is_a_structured_result_on_resume(run, monkeypatch, tmp_path):
@@ -347,8 +348,10 @@ def test_setup_busy_is_a_structured_result_on_resume(run, monkeypatch, tmp_path)
     file.write_text("true")
     result, code = run("compute", "up", "--resume", HANDLE, "--setup", str(file))
     assert code == 1 and result["setup"]["state"] == "not_started"
-    assert result["setup"]["reason"] == "job_runs" and result["setup"]["next_argv"][-2:] == [HANDLE, "setup"]
-    assert result["setup"]["next_argv"] == [*admission.prefix(m), "job", "wait", HANDLE, "setup"]
+    assert result["setup"]["reason"] == "job_runs"
+    assert result["setup"]["wait_argv"] == [*admission.prefix(m), "job", "wait", HANDLE, "setup"]
+    # The end of the other script says nothing about this one, which did not start.
+    assert result["setup"]["next_argv"] == [*admission.prefix(m), "up", "--resume", HANDLE, "--setup", str(file)]
 
 
 def test_json_log_cursor_waits_for_delivered_output(run, monkeypatch):
@@ -385,3 +388,25 @@ def test_job_json_quotes_nonprinting_unicode_without_changing_the_value(run, mon
     monkeypatch.setattr(cli, "_emit", inspect)
     result, code = run("compute", "job", "list", "dev")
     assert code == 0 and result["machines"][0]["jobs"][0]["last_line"] == message
+
+
+def test_unconfirmed_setup_keeps_the_launching_profile(run, monkeypatch, tmp_path):
+    from dot_bridge import compute_job
+
+    manager = run.lease.m
+    monkeypatch.setattr(
+        admission, "launch", lambda *args: (admission.derive(manager, HANDLE, manager.record(HANDLE)), 0)
+    )
+    monkeypatch.setattr(compute_job, "setup", lambda *args: dict(state="unknown", reason="start_unconfirmed"))
+    script = tmp_path / "setup script"
+    script.write_bytes(b"true")
+    report, code = run("compute", "up", "--resume", HANDLE, "--setup", str(script))
+    assert code == 1
+    assert report["setup"]["next_argv"] == [
+        *admission.prefix(manager),
+        "up",
+        "--resume",
+        HANDLE,
+        "--setup",
+        str(script),
+    ]

@@ -83,7 +83,9 @@ def opens(refusal):
     return f"open again at {when}" if when else "the service gave no time"
 
 
-def next_step(when, command):
+def next_step(when, command, code=None):
+    if code == "gateway_share_limit" and not when:
+        return f"Ask the gateway operator to reopen admissions, then continue the same conversation with {command}."
     wait = f"Wait until {when}" if when else "Wait for capacity"
     return f"{wait}, then continue the same conversation with {command}."
 
@@ -127,7 +129,7 @@ def stop(turn, *, go_on, new, place, refusal=None, known=()):
         share = code == "gateway_share_limit"
         label = "Dot limit" if code == LIMIT else "Credit limit"
         cause = "No conversation place was available" if share else f"{label}, {opens(refusal)}"
-        action = next_step(refusal.get("retry_at"), go_on)
+        action = next_step(refusal.get("retry_at"), go_on, code)
         text = f"{cause} ({code}). Its files are in {place}. {action}"
         return "failed", code, "share_limit" if share else "credit_limit", text
     said = turn.get("error") or (turn.get("log_tail") or "").strip().rsplit("\n", 1)[-1]

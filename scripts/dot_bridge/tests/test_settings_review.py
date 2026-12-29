@@ -151,3 +151,123 @@ def test_subtable_only(tmp_path):
     start = result.index(b"[mcp_servers.dot_bridge]")
     end = result.index(b"[mcp_servers.dot_bridge.env]")
     assert result[:start] + result[end:] == original
+
+
+def test_cli_install_preserves_integral_json_float(tmp_path, monkeypatch):
+    import json
+
+    path = tmp_path / ".claude.json"
+    original = b'{\n "limit" : 1.00e+0\n}'
+    path.write_bytes(original)
+    monkeypatch.setattr(hosts, "find_claude_cli", lambda *_: {"path": "stub"})
+
+    def write_settings(command, **kwargs):
+        doc = {"limit": 1, "mcpServers": {"dot_bridge": json.loads(command[-1])}}
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    monkeypatch.setattr(hosts.subprocess, "run", write_settings)
+    result = hosts.install_claude(
+        ProfileContext("work", tmp_path, "test"),
+        "claude-code",
+        tmp_path,
+        "user",
+        None,
+        False,
+        False,
+        command=str(tmp_path / "dot_bridge.exe"),
+    )
+    assert result["changed"] and original[:-2] in path.read_bytes()
+
+
+def test_incomplete_settings_backup_is_removed(tmp_path, monkeypatch):
+    import errno
+
+    path = tmp_path / "config.toml"
+    original = b"# keep this whole file\n"
+    path.write_bytes(original)
+
+    def full(source, destination):
+        destination.write(source.read(2))
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(install_mcp.shutil, "copyfileobj", full)
+    with pytest.raises(OSError) as caught:
+        install_mcp.update_codex_config(tmp_path, command="dot_bridge")
+    assert caught.value.errno == errno.ENOSPC
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob("config.toml.dot_bridge-backup-*"))
+
+
+@pytest.mark.parametrize("kind", ["json", "toml", "config.toml"])
+def test_linked_settings_have_one_writer(tmp_path, monkeypatch, kind):
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    filename = "claude_desktop_config.json" if kind == "json" else "config.toml"
+    target = tmp_path / kind
+    target.write_bytes(b'{"preference":42}' if kind == "json" else b"preference = 42")
+
+    for home in (first, second):
+        home.mkdir()
+        try:
+            (home / filename).symlink_to(target)
+        except OSError:
+            pytest.skip("creating symlinks requires platform support")
+
+    # Attempt the second install between the first writer's final check and rename.
+    # Try each real lock once, so the test can wait for a definite result.
+    second_install = """
+from pathlib import Path
+import sys
+from filelock import FileLock, Timeout
+sys.path.insert(0, sys.argv[1])
+from test_settings_review import install_json
+acquire = FileLock.acquire
+FileLock.acquire = lambda lock, *a, **kw: acquire(lock, timeout=0)
+try:
+    if sys.argv[3] == "json":
+        install_json(Path(sys.argv[2]))
+    else:
+        from dot_bridge.install_mcp import set_profile_defaults
+        set_profile_defaults(Path(sys.argv[2]), effort="high")
+except Timeout:
+    print("busy")
+else:
+    print("installed")
+"""
+    outcomes = []
+    replace = os.replace
+
+    def publish(source, destination):
+        if Path(destination) == target:
+            outcomes.append(
+                subprocess.check_output(
+                    [sys.executable, "-c", second_install, str(Path(__file__).parent), str(second), kind],
+                    text=True,
+                    timeout=15,
+                ).strip()
+            )
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", publish)
+    if kind == "json":
+        assert install_json(first)["changed"]
+    else:
+        assert install_mcp.update_codex_config(first, command="dot_bridge")["changed"]
+    assert outcomes == ["busy"]
+    assert not list(tmp_path.glob("*.lock"))  # The folder of the target can be a repository of the user.
+
+
+def test_settings_without_a_writable_home_folder(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    (tmp_path / "home").write_text("no folder")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    path = tmp_path / "settings.json"
+    settings = hosts.SettingsFile(path)
+    with settings.writer():
+        settings.write(b"{}", None)
+    assert path.read_bytes() == b"{}"

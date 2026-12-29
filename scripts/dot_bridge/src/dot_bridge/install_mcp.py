@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, suppress
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
@@ -382,7 +382,9 @@ def _read_config_text(path: Path) -> tuple[str, bool]:
 
 def _write_config_text(settings: SettingsFile, text: str, *, bom: bool, original: str | None) -> None:
     prefix = b"\xef\xbb\xbf" if bom else b""
-    settings.write(prefix + text.encode(), None if original is None else prefix + original.encode())
+    # Links in two profiles can lead to one file, and each profile has its own lock.
+    with settings.writer():
+        settings.write(prefix + text.encode(), None if original is None else prefix + original.encode())
 
 
 def _with_newline(block: str, newline: str) -> str:
@@ -413,9 +415,14 @@ def _backup_file(path: Path) -> Path | None:
             counter += 1
         else:
             break
-    with dest, path.open("rb") as source:
-        shutil.copyfileobj(source, dest)
-    shutil.copystat(path, backup)
+    try:
+        with dest, path.open("rb") as source:
+            shutil.copyfileobj(source, dest)
+        shutil.copystat(path, backup)
+    except BaseException:
+        with suppress(OSError):  # The first fault is the one to report.
+            backup.unlink()
+        raise
     return backup
 
 

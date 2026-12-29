@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import TypeVar
 
@@ -201,6 +201,32 @@ def _replace_open(src: Path | str, dst: Path | str) -> bool:
         kernel.CloseHandle(wintypes.HANDLE(handle))
 
 
+def _half_row(fd: int, path: Path) -> bool:
+    """If the file ends within a row: a full disk took the rest of it. The next row must not become a part of it.
+
+    Another process can be in the middle of its write, so the same end counts only when it is still there a moment
+    later. A pipe or a file that cannot be read has no answer here."""
+    import stat
+
+    with suppress(OSError):
+        ends = []
+        for pause in (0, 0.005):
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not info.st_size:
+                return False
+            if pause:
+                time.sleep(pause)
+            reader = open_shared(path)
+            try:
+                ends.append(os.lseek(reader, -1, os.SEEK_END))
+                if os.read(reader, 1) == b"\n":
+                    return False
+            finally:
+                os.close(reader)
+        return ends[0] == ends[1]
+    return False
+
+
 def append_shared(path: Path, data: bytes) -> None:
     """Append one row to a file that other processes append to at the same time.
 
@@ -230,6 +256,8 @@ def append_shared(path: Path, data: bytes) -> None:
             raise ctypes.WinError(ctypes.get_last_error())
         fd = msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
     try:
+        if _half_row(fd, path):
+            data = b"\n" + data
         if os.write(fd, data) != len(data):
             raise OSError(errno.ENOSPC, "Short append", str(path))
     finally:
@@ -535,6 +563,33 @@ class SettingsFile:
                 f"Cannot resolve settings link {self.path}. Check its target before retrying."
             ) from exc
         raise ValidationError(f"Settings link {self.path} needs a regular file owned by you. Check its target.")
+
+    @contextmanager
+    def writer(self):
+        """One writer for the file at a time, also when several clients reach it through links.
+
+        The lock lies in a folder of ours, by the name of the file: a lock file stays behind on Linux, and the target
+        of a link can be in a repository or in a folder of another program. Take this lock last. Nothing else is
+        acquired while it is held, so two writers cannot wait for each other."""
+        import hashlib
+
+        from filelock import FileLock, Timeout
+
+        from .errors import ValidationError
+
+        with ExitStack() as held:
+            try:
+                key = hashlib.sha256(os.fsencode(os.path.normcase(self.target.resolve()))).hexdigest()
+                folder = Path.home() / ".dot_bridge" / "settings"
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                held.enter_context(FileLock(str(folder / f"{key}.lock"), timeout=10, mode=0o600))
+            except Timeout:
+                raise
+            except (OSError, RuntimeError):
+                pass  # No home that can be written. The last look before the replacement still stands.
+            if self.target != self.resolve():
+                raise ValidationError(f"Configuration changed during repair. Review {self.path} and retry.")
+            yield
 
     def check(self, original, *, mode=None):
         import stat

@@ -557,6 +557,12 @@ FILES = {
         "upload_slots",
         "One place each among the uploads that all programs of this user run at once",
     ),
+    "~/.dot_bridge/settings/*.lock": FileFamily(
+        "~/.dot_bridge/settings/*.lock",
+        "Setup and client",
+        "fileio",
+        "One writer for each client settings file, also when links lead to it",
+    ),
     "D/dot_worker_limit.json": FileFamily(
         "D/dot_worker_limit.json",
         "Setup and client",

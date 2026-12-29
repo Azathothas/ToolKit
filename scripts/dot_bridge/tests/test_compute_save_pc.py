@@ -519,7 +519,8 @@ def test_a_lock_that_never_says_who_has_it_ends_the_wait(pc, monkeypatch):
         compute_save, "operation", lambda *a, **kw: SimpleNamespace(acquire=lambda: _raise(LeaseBusy("lock")))
     )
     report, code = compute_save.save(pc.manager, HANDLE, pc.dest)
-    assert code == 1 and "busy" in report["detail"]
+    assert code == 1 and "The lease is busy: another process." in report["detail"]
+    assert report["step"] == compute_save.LEASE_LOCK and report["next_argv"][-2:] == [HANDLE, str(pc.dest)]
 
 
 def _raise(error):
@@ -639,3 +640,65 @@ def test_save_missing_alias_lists_available_leases(lease):  # noqa: F811
     report, code = compute_save.save(lease.m, "absent")
     assert code == 1 and report["reason"] == "no_active_record"
     assert "compute list --offline" in report["recovery"]
+
+
+def test_transfer_timeout_counts_only_reusable_bytes(pc, monkeypatch):
+    assert pc.command()[0] == 0
+    digest = hashlib.sha256(b"note").hexdigest()
+    (pc.dest / "objects" / digest).write_bytes(b"oops")
+    read = pc.read
+
+    def timeout(path):
+        if path.endswith("/" + digest):
+            raise TimeoutError()
+        return read(path)
+
+    pc.read = timeout
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
+    code, receipt = pc.command("down")
+    assert code == 1 and receipt["step"] == compute_save.TRANSFER
+    assert receipt["saved"]["of"] - receipt["saved"]["bytes"] == len(b"note")
+
+
+@pytest.mark.parametrize("when", ["partial", "timeout"])
+@pytest.mark.parametrize("action,flag", [("down", "--skip-copy"), ("save", "--include-outputs")])
+def test_save_retry_keeps_the_options_of_the_first_call(pc, monkeypatch, when, action, flag):
+    def recheck(*args, **kwargs):
+        if when == "timeout":
+            raise TimeoutError()
+        return None, [dict(path="/workspace/file", reason="changed after the look", partial=True)]
+
+    monkeypatch.setattr(compute_save, "recheck", recheck)
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
+    code, receipt = pc.command(action, flag, "--include-credentials")
+    assert code == (1 if when == "timeout" else 2)
+    assert receipt["next_argv"][-3:] == [str(pc.dest), flag, "--include-credentials"]
+    code, receipt = pc.command(action, "--include-credentials")
+    assert receipt["next_argv"][-2:] == [str(pc.dest), "--include-credentials"]
+
+
+def test_manifest_sync_timeout_does_not_claim_a_complete_save(pc, monkeypatch):
+    sync = compute_save.sync_directory
+
+    def delayed(path):
+        if path == pc.dest and (path / "manifest.json").is_file():
+            raise TimeoutError()
+        sync(path)
+
+    monkeypatch.setattr(compute_save, "sync_directory", delayed)
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *args, **kwargs: pytest.fail("retired"))
+    code, report = pc.command("down", "--include-credentials")
+    assert (pc.dest / "manifest.json").is_file()
+    assert code == 1 and "sync" in report["step"].lower()
+    assert "manifest" in report["detail"].lower() and "is complete" not in report["detail"]
+
+
+def test_missing_lease_recovery_lists_the_selected_profile(lease):  # noqa: F811
+    from dot_bridge.compute_admission import prefix
+    from dot_bridge.owned_compute import _display_command
+
+    report, code = compute_save.save(lease.m, "absent")
+    assert code == 1
+    expected = [*prefix(lease.m), "list", "--offline"]
+    assert report["next_argv"] == expected
+    assert _display_command(expected)["action"] in report["recovery"]

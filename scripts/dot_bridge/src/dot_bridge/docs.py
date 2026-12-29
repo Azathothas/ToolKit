@@ -447,10 +447,11 @@ def cli_text(spec, owner=None):
         if key == "compute save":
             out.append(
                 "On `save_step_timeout` or `save_step_failed`, the report names the step and the time spent. "
-                "Check how many bytes reached this computer. Repeat your original command to reuse them. "
-                "If you use `next_argv`, restore `--include-outputs` for a save or `--skip-copy` for retirement "
-                "if you supplied that option originally.\n\n"
-                "On `no_active_record`, check the lease name with `dot_bridge compute list --offline`.\n\n"
+                "Check how many bytes reached this computer. Run `next_argv` to reuse them. "
+                "It keeps the profile, the directory and your choice of `--include-credentials`, `--include-outputs` "
+                "or `--skip-copy`. It leaves out `--yes`.\n\n"
+                "On `no_active_record`, check the lease name with `next_argv`. It runs "
+                "`dot_bridge compute list --offline` for the same profile.\n\n"
                 "After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. "
                 "Restore leaves those hooks inactive.\n\n"
                 "Save screens unreachable Git objects. It skips unnamed blobs. It masks sensitive Git setting values. "

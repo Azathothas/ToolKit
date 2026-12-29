@@ -289,7 +289,7 @@ def row_of(machine, worker, seen):
         row.update(
             error_code=code,
             retry_at=when,
-            suggested_action=rules.next_step(when, f"machine send {machine} {name} FILE"),
+            suggested_action=rules.next_step(when, f"machine send {machine} {name} FILE", code),
         )
     return dict(row, state=status, code=reason, why=text or "The turn finished.")
 

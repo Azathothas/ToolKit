@@ -491,12 +491,34 @@ class Call:
     def speed_of(self, name):
         return (self.speeds.get(name) or {}).get("seconds", math.inf)
 
+    def give_up_starts(self):
+        """End what is left of a start that nobody goes on with: `--resume` takes only a machine that runs, and the
+        record would hold its name for good. Returns the names that are not free yet."""
+        rows = mine(self.manager, self.fleet.ident)
+        begun = {name: handle for name, (handle, row) in rows.items() if row.get("state") == "starting"}
+        left = {
+            name: "another program works on its start" for name, handle in begun.items() if self.manager.busy(handle)
+        }
+        idle = [name for name in begun if name not in left]
+        if idle:
+            self.say(f"ending {plural(len(idle), 'start')} that did not finish: {', '.join(idle)}")
+        for name, result in self.side(
+            lambda name: end_one(self.manager, self.fleet, begun[name]), idle, ENDS_AT_ONCE
+        ).items():
+            if result is not None:
+                left[name] = f"its start did not finish, and it is not free yet: {look.failure(result)['detail']}"
+        for name, text in left.items():
+            self.why[name] = text
+            self.say(f"{name}: {text}")
+        return left
+
     def start_all(self, wanted):
         """Lease what is missing, and go on with a machine whose start did not end."""
         from .compute_admission import was_admitted
 
+        waiting = self.give_up_starts()
         data, there = self.fleet.data, mine(self.manager, self.fleet.ident)
-        missing = max(0, math.ceil(wanted * data["total"] / data["count"]) - len(there))
+        missing = max(0, math.ceil(wanted * data["total"] / data["count"]) - len(there.keys() - waiting.keys()))
         held = {*there, *data["giving"], *claimed(self.manager, self.fleet)}
         fresh = [name for name in data["names"] if name not in held]
         todo = dict.fromkeys(fresh[:missing])
@@ -648,10 +670,11 @@ class Call:
             self.fleet.save()
 
     def end(self, names):
+        """Returns the names whose end failed. A machine that is kept because of what is on it is none of them."""
         rows = mine(self.manager, self.fleet.ident)
         names = [name for name in names if name in rows]
         if not names:
-            return
+            return []
         was = "was" if len(names) == 1 else "were"
         self.say(f"ending {count_text(len(names))} that {was} not given out, after a look at each")
         done = self.side(lambda name: end_one(self.manager, self.fleet, rows[name][0]), names, ENDS_AT_ONCE)
@@ -663,6 +686,7 @@ class Call:
                 self.why[name] = f"its end is not confirmed yet: {look.failure(result)['detail']}"
             if result is not None:
                 self.say(f"{name}: {self.why[name]}")
+        return [name for name, result in done.items() if result is not None and not isinstance(result, Kept)]
 
     def run(self):
         data = self.fleet.data
@@ -683,11 +707,13 @@ class Call:
         enough = filled()
         # A machine that failed its check can be good in a minute, so it stays while some are missing. One with another
         # processor never fits.
-        self.end(list(mine(self.manager, self.fleet.ident)) if enough else self.no_use)
+        failed = self.end(list(mine(self.manager, self.fleet.ident)) if enough else self.no_use)
         left = mine(self.manager, self.fleet.ident)
         pending = bool(data.get("joining"))
         self.fleet.save(state="done" if enough and not left and not pending else "open")
-        return self.report(), int(not enough or pending)
+        # The lease timer completes an end that has begun. A spare machine that still runs costs until somebody goes on.
+        costs = any(name in left and left[name][1].get("state") == "running" for name in failed)
+        return self.report(), int(not enough or pending or costs)
 
     # --- what is true now
 

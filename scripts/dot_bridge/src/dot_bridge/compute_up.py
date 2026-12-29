@@ -35,34 +35,33 @@ def start(manager, args, script):
             done = {
                 "state": "unknown",
                 "reason": "interrupted",
-                "detail": "Setup was interrupted on this PC. Check the job on the machine.",
-                "next_argv": [*prefix(manager), "job", "wait", report["handle"], "setup"],
+                "detail": "Setup was interrupted on this PC before its result was recorded.",
             }
             code = 130
         except BridgeError as exc:  # The machine is there. Its report must not get lost.
-            repeat = exc.code != "job_runs"
             done = {
                 "state": "not_started" if exc.code == "job_runs" else "unknown",
                 "reason": exc.code,
                 "detail": f"{exc.code}: {exc}",
-                "next_argv": [*prefix(manager), "job", "wait", report["handle"], "setup"],
             }
         if show:
             show(b"", 0)
-        from .compute_session import command_text
-
         if repeat and done.get("exit_code") != 0:
-            retry = ["dot_bridge", "compute", "up", "--resume", report["handle"], "--setup", str(args.setup_file)]
+            words = ["up", "--resume", report["handle"], "--setup", str(args.setup_file.resolve())]
+            line = compute_job._compute_command(manager, *words)
+            done = {**done, "next_argv": [*prefix(manager), *words]}
             if done.get("reason") == "start_unconfirmed":
-                done = {
-                    **done,
-                    "next_argv": retry,
-                    "detail": f"Start was unconfirmed. Recover this setup with {command_text(retry)}.",
-                }
+                done["detail"] = f"Start was unconfirmed. Recover this setup with {line}."
+            if done.get("reason") == "job_runs":
+                done["wait_argv"] = [*prefix(manager), "job", "wait", report["handle"], "setup"]
+                done["detail"] = (
+                    f"Another setup is still running. This script did not start. After that setup ends, run {line}."
+                )
             action = (
                 "run setup again" if "exit_code" in done or done["state"] == "not_started" else "recover this setup"
             )
-            args.progress(f"To {action}, run {command_text(retry)}")
+            if done.get("reason") != "job_runs":
+                args.progress(f"To {action}, run {line}")
         if done.get("exit_code") == 0 and done.get("detail"):
             args.progress(printable(done["detail"]))
         report["setup"] = done

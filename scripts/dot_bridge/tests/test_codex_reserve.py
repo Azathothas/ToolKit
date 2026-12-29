@@ -478,6 +478,10 @@ def test_machine_stream_does_not_wait_for_closed_codex_places(reserve, until):
     error = reply.json()["error"]
     assert error["code"] == "gateway_share_limit" and "operator" in error["message"]
     assert not error.get("retry_at") and "retry-after" not in reply.headers
+    # Responses clients display this type and stop at the first refusal.
+    assert reply.headers["x-should-retry"] == "false"
+    assert error["type"] == "usage_limit_reached"
+    assert reply.headers["x-codex-promo-message"] == error["message"].rstrip(".")
 
 
 def test_machine_stream_deadline_and_disconnect(reserve):
