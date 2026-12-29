@@ -20,6 +20,9 @@ def test_faster_resource_visits_do_not_multiply_https_requests(monkeypatch):
     row = {"environment_id": "env", "compute": {"last_network_probe": time.time() - 60}}
     compute_machine.look(manager, row)
     assert len(calls) == 1 and "http_connect" not in calls[0][3]
+    row["compute"]["last_network_probe"] = time.time() - compute_machine.OBSERVE_S
+    compute_machine.look(manager, row)
+    assert len(calls) == 2 and "http_connect" in calls[1][3]
 
 
 def test_keep_daily_counts_without_a_day_of_requests_in_the_shared_lease_list():
