@@ -2368,7 +2368,9 @@ def connect_host(manager, worker, args):
         next_argv=argv,
     )
     if args.as_json:
-        return out, 0
+        from .podssh_login import plan
+
+        return plan(manager, args, out)
     with compute_session.ticket(token):
         local(manager, worker, row)
         require(row.get("state") == "running" and not member.get("replaced"), "Container lease changed.")
@@ -2470,11 +2472,15 @@ def connect(manager, args, *, attempt=0):
                     route_reason="opt_in_bulk" if way == "rendezvous" else "named",
                     next_argv=out["ssh_argv"] if next_is_ssh else out["next_argv"],
                 )
-                return out, 0
+                from .podssh_login import plan
+
+                return plan(manager, args, out)
             with compute_session.ticket(token):
                 return attach_or_run(manager, worker, member, grant, way, args)
         if args.as_json:
-            return out, 0
+            from .podssh_login import plan
+
+            return plan(manager, args, out)
         chosen = derived["route_chosen"]
         if args.route == "auto" and chosen in ("portal", compute_platform.ROUTE):
             chosen = "auto"  # The login itself takes another way if the portal is slow or fails (`race`).
@@ -2595,18 +2601,16 @@ def attach_or_run(manager, worker, member, grant, route, args):
             if booked and exc.code != "command_outcome_unknown":
                 receipt.confirmed(manager)  # Surely nothing was sent, so no start can arrive later.
             raise
-        if proc is not None:
-            if capture is not None:
-                args.completed = proc
-        elif capture is not None:
-            invocation = compute_session.ssh_invocation(manager, worker, current, route, command, **options)
-            if receipt and not booked:
-                receipt.dispatch(manager, worker)
-            proc = capture(*invocation)
+        if capture is not None:
+            if proc is None:
+                invocation = compute_session.ssh_invocation(manager, worker, current, route, command, **options)
+                if receipt and not booked:
+                    receipt.dispatch(manager, worker)
+                proc = capture(*invocation)
             args.completed = proc
         else:
             tty = attach or not (command or getattr(args, "no_command", False))
-            proc = compute_session.ssh(manager, worker, current, route, command, tty=tty, **options)
+            proc = proc or compute_session.ssh(manager, worker, current, route, command, tty=tty, **options)
             if guest and proc.returncode == 127 and command and command[0] in GUEST_TOOL_INSTALL:
                 name = command[0]
                 print(f"{name} is not in the guest. Install it there: {GUEST_TOOL_INSTALL[name]}", file=sys.stderr)

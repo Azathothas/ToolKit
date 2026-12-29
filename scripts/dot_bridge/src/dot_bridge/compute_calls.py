@@ -382,6 +382,8 @@ def run(
         stderr_truncated=proc.stderr_bytes > cap,
         duration_ms=round((time.monotonic() - started) * 1000),
     )
+    if getattr(capture, "ssh_note", None):
+        out["note"] = capture.ssh_note
     failed = proc.returncode == SSH_FAILED and not getattr(proc, "remote_exit", False)
     for stream in ("stdout", "stderr"):
         if stream == "stderr" and failed:

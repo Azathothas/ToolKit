@@ -1226,6 +1226,21 @@ FILES = {
         "compute_fleet",
         "One call of compute up --count: names, options and whom it gave out. The last 20 stay.",
     ),
+    "D/podssh/{version-digest}/": FileFamily(
+        "D/podssh/{version-digest}/", "Workers and cloud", "podssh_package", "Verified client and installation marker"
+    ),
+    "D/podssh/install.lock": FileFamily(
+        "D/podssh/install.lock",
+        "Workers and cloud",
+        "podssh_package",
+        "Serialize installation and mux registry changes",
+    ),
+    "D/podssh/active.json": FileFamily(
+        "D/podssh/active.json", "Workers and cloud", "podssh_pool", "Process identities and lease bindings for cleanup"
+    ),
+    "D/podssh/{generation}/": FileFamily(
+        "D/podssh/{generation}/", "Workers and cloud", "podssh_pool", "Private mux state and temporary command results"
+    ),
     "D/compute-ssh/connections-off": FileFamily(
         "D/compute-ssh/connections-off", "Workers and cloud", "compute_switch", "Present while connections are off"
     ),
@@ -1667,6 +1682,9 @@ FAILURES = {
     "duplicate_job": Failure("other", "mcp_stdio", "Inspect the redacted cause and operation status before retrying."),
     "empty_bearer_token": Failure(
         "other", "http_server", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "command_outcome_unknown": Failure(
+        "other", "compute", "The command may have run. Check lease status and verify the result before repeating it."
     ),
     "command_too_long": Failure(
         "other", "cloud_env compute_admission", "Send long data as a file, for example with dot_bridge env push."

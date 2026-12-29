@@ -164,10 +164,21 @@ def test_dispatch_once(admitted, monkeypatch, case, capsys):
     manager, worker, row = admitted
     args = args_for()
     args.ssh_backend = "podssh"
+    (manager.home / "config.toml").write_text("[dot_bridge.compute]\npodssh_reuse=false")
+    from dot_bridge import podssh_pool
+
+    monkeypatch.setattr(podssh_pool, "launch", lambda *a: podssh_pool.identity(os.getpid()))
     args.capture = Capture(5)
+    (manager.home / "test").touch()
     monkeypatch.setattr(login, "install", lambda home: home / "test")
     calls = []
-    monkeypatch.setattr(login.Mux, "control", lambda self, *a: calls.append(a[0]))
+
+    def control(self, *a):
+        calls.append(a[0])
+        if a[0] == "add":
+            podssh_pool.write(self.home / "registry.json", {"machines": [{"name": a[1]}]})
+
+    monkeypatch.setattr(login.Mux, "control", control)
 
     def stand_in(self, name, path, command):
         calls.append("exec")
@@ -191,7 +202,7 @@ def test_dispatch_once(admitted, monkeypatch, case, capsys):
         if case == "remote":
             assert proc.remote_exit and proc.returncode == 255
         else:
-            assert proc is None and capsys.readouterr().err.count("Using OpenSSH") == 1
+            assert proc is None and args.capture.ssh_note.count("Using OpenSSH") == 1
     assert calls == ["add", "start", "exec", "stop"]
 
 
@@ -238,3 +249,110 @@ def test_mcp_exit(monkeypatch, code):
     monkeypatch.setattr(compute_calls, "_connect", lambda *a: (None, code, proc, "lease"))
     out, _ = compute_calls.run(None, "lease", ["true"])
     assert out["stderr"] == "remote" and out["exit_code"] == code and "transport_failure" not in out
+
+
+@pytest.mark.parametrize("backend", ["openssh", "podssh"])
+def test_terminal_resize_interrupt(daemon, admitted, backend):
+    """A home mux refuses PTYs. Exercise the selected stock terminal on both settings."""
+    import pty
+    import select
+    import shlex
+    import signal
+    import termios
+
+    from test_compute_routes import args_for
+
+    manager, worker, row = admitted
+    args = args_for(command=[])
+    args.ssh_backend = backend
+    assert login.run(manager, worker, row, "portal", args) is None
+    folder, client, key, proxy, target = daemon
+    known = folder / "terminal"
+    known.write_text("lease " + key + "\n")
+    argv = [
+        "ssh",
+        "-tt",
+        "-F",
+        "none",
+        "-o",
+        f'UserKnownHostsFile="{known}"',
+        "-o",
+        "GlobalKnownHostsFile=none",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "IdentityAgent=none",
+        "-o",
+        "ProxyCommand=" + shlex.join(proxy),
+        "-i",
+        str(client),
+        target,
+        """trap 'echo interrupted; exit 23' INT; stty size; read line; stty size; read line""",
+    ]
+    master, slave = pty.openpty()
+    termios.tcsetwinsize(slave, (26, 81))
+    child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+
+    def until(marker):
+        output = b""
+        deadline = time.monotonic() + 6
+        while marker not in output and time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                output += os.read(master, 4096)
+        assert marker in output
+
+    try:
+        until(b"26 81")
+        termios.tcsetwinsize(slave, (37, 90))
+        child.send_signal(signal.SIGWINCH)
+        time.sleep(0.2)
+        os.write(master, b"\n")
+        until(b"37 90")
+        os.write(master, b"\x03")
+        until(b"interrupted")
+        assert child.wait(5) == 23
+    finally:
+        child.kill()
+        child.wait()
+        os.close(master)
+        os.close(slave)
+
+
+def test_windows_arguments_and_hidden_child(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    exe = tmp_path / "ü space" / "podssh.exe"
+    mux = login.Mux(exe, tmp_path / "ü mux")
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, b""))
+    monkeypatch.setattr(login.subprocess, "run", run)
+    mux.add("test", tmp_path / "ü client", "public", [str(exe), "ü space"], "target")
+    argv = run.call_args.args[0]
+    assert argv[0] == str(exe) and argv[3] == str(mux.home)
+    assert 'ProxyCommand=exec:"' + exe.as_posix() + '" "ü space"' in argv
+    if os.name == "nt":
+        assert run.call_args.kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
+
+
+def test_json_plan_keeps_override(admitted):
+    from test_compute_routes import args_for
+
+    manager, worker, row = admitted
+    args = args_for(as_json=True)
+    args.ssh_backend = "podssh"
+    out, code = login.plan(manager, args, {"next_argv": ["ssh", worker], "ssh_argv": ["ssh", worker]})
+    assert code == 0 and out["ssh_backend"] == "podssh"
+    assert out["next_argv"][-2:] == ["--ssh-backend", "podssh"]
+
+
+def test_keep_file_transfer_on_stock(admitted, monkeypatch):
+    from test_compute_routes import args_for
+    from dot_bridge.compute_calls import Capture
+
+    manager, worker, row = admitted
+    args = args_for()
+    args.ssh_backend = "podssh"
+    args.capture = Capture(1, sink=lambda b: None)
+    monkeypatch.setattr(login, "install", lambda _: pytest.fail("file transfer entered mux path"))
+    assert login.run(manager, worker, row, "portal", args) is None

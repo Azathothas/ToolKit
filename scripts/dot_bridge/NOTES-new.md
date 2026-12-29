@@ -15,6 +15,10 @@
 - Close an open share, replace the lease and share again.
 - A direct service tailnet binding keeps its original lease.
 - `dot_bridge compute measure work-1 work-2` now also tests HTTPS answers for about 80 seconds and the download speed, and `--probe-url` and `--download-url` choose the addresses.
+- `dot_bridge compute ssh LEASE --ssh-backend podssh -- id` requests a shared login for one command.
+- Under `[dot_bridge.compute]`, `ssh_backend = "podssh"` selects it for CLI and MCP commands and `podssh_reuse = false` requests fresh logins.
+- If the pinned client is unavailable before dispatch, the bridge announces the switch to OpenSSH.
+- If a command may have run, the bridge asks you to check its result before repeating it.
 - A lease with a slow processor or a flaky network is marked unfit in `dot_bridge compute top`, and `dot_bridge events --until machine.unfit` waits for such a notice.
 - Measurements compare up to 216 HTTPS answers per machine with peers on the same account, including fast proxy refusals.
 - The lease timer sends up to 60 small HTTPS requests every four minutes from each lease, and `dot_bridge compute status LEASE --json` counts them.

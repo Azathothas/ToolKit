@@ -2536,7 +2536,18 @@ proof.
 The pinned host key is checked on every connection. The portal's session is kept beside the
 keys of the lease for at most an hour, readable by you alone.
 
-Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy LEASE.dbr`. It opens one
+OpenSSH is the default. To try a shared login for commands, run
+`dot_bridge compute ssh LEASE --ssh-backend podssh -- id -un`.
+For CLI and MCP commands, set `ssh_backend = "podssh"` under `[dot_bridge.compute]` in the profile's config.toml.
+The first use downloads the pinned client when a release provides one.
+Set `podssh_reuse = false` in the same section for a fresh login per command.
+Each command checks the lease and host key again.
+If the client is unavailable before dispatch, the bridge tells you and uses OpenSSH.
+If a command may have run, check its result before repeating it.
+Shells, tmux, forwards, direct tailnet sessions, file transfers and saved SSH configurations keep using OpenSSH.
+Choose `--ssh-backend openssh` for one command or set `ssh_backend = "openssh"` to switch back.
+
+Each OpenSSH call starts a fresh process, whose ProxyCommand is `dot_bridge compute proxy LEASE.dbr`. It opens one
 owner-portal WebSocket with the per-lease token, or the platform route. The relay behind the portal accepts at most
 32 connections at once. A new boot with the same lease host key and workspace is a restart: the timer admits the
 lease again and status shows `restarted`.

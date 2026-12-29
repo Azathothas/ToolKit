@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import compute_keys, compute_switch
@@ -20,7 +20,7 @@ from .registry import process as bridge_env
 
 
 class Unavailable(OSError):
-    pass
+    """Known failure before dispatch. The optional errno is the control command's exit code."""
 
 
 def environment():
@@ -33,20 +33,37 @@ def environment():
     return compute_keys.own_pipes(env)
 
 
-def backend(home, override):
-    if override:
-        return override
+def settings(home):
+    from .fileio import read_shared
+
     try:
-        config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
-        return config.get("dot_bridge", {}).get("compute", {}).get("ssh_backend", "openssh")
+        config = tomllib.loads(read_shared(home / "config.toml", encoding="utf-8-sig"))
+        compute = config.get("dot_bridge", {}).get("compute", {})
+        return compute if isinstance(compute, dict) else {}
     except (OSError, ValueError, AttributeError):
-        return "openssh"
+        return {}
+
+
+def backend(home, override):
+    return override or settings(home).get("ssh_backend", "openssh")
+
+
+def plan(manager, args, out):
+    selected = getattr(args, "ssh_backend", None)
+    if selected and out.get("ssh_argv"):
+        same = out.get("next_argv") == out["ssh_argv"]
+        out["ssh_argv"] = [*out["ssh_argv"], "--ssh-backend", selected]
+        if same:
+            out["next_argv"] = out["ssh_argv"]
+    if selected or backend(manager.home, None) == "podssh":
+        out["ssh_backend"] = backend(manager.home, selected)
+    return out, 0
 
 
 def outcome(path, code):
     try:
         result = json.loads(path.read_bytes())
-        if result.get("sent") is False:
+        if result.get("sent") is False and not result.get("lost") and result.get("exit_code") is None:
             return "unsent"
         if result.get("sent") is True and not result.get("lost") and result.get("exit_code") == code:
             return "remote"
@@ -58,6 +75,8 @@ def outcome(path, code):
 class Mux:
     def __init__(self, exe, home):
         self.home = home
+        self.launched = False
+        self.lost = False
         self.argv = [str(exe), "mux", "--home", str(home)]
 
     def control(self, *args):
@@ -66,7 +85,7 @@ class Mux:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             env=environment(),
-            timeout=45,
+            timeout=45 if args[0] == "start" else 8,
             creationflags=HIDDEN,
         )
         if proc.returncode:
@@ -125,8 +144,12 @@ def binding(home, worker, row, route, container):
         key,
         info.st_ino,
         info.st_mtime_ns,
+        member.get("host_ssh") if container else None,
+        {way: proof.get("ok") for way, proof in member.get("routes", {}).items() if isinstance(proof, dict)},
     ]
-    fields.extend(member.get(k) for k in ("context", "generation", "reservation", "ssh", "admission_revision"))
+    fields.extend(
+        member.get(k) for k in ("context", "generation", "workspace_id", "reservation", "ssh", "admission_revision")
+    )
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:32], client, key
 
 
@@ -196,7 +219,7 @@ def dial(home, worker, route, plane, expected):
 
 @contextmanager
 def connection(exe, home, worker, route, container, login):
-    name, client, key = login
+    name = login[0]
     proxy = [
         sys.executable,
         "-I",
@@ -208,18 +231,14 @@ def connection(exe, home, worker, route, container, login):
         "container" if container else "guest",
         name,
     ]
-    with tempfile.TemporaryDirectory(dir=exe.parent, ignore_cleanup_errors=True) as folder:
-        mux = Mux(exe, Path(folder))
-        try:
-            mux.add(name, client, key, proxy, "agent@" + worker + ".dbr")
-            mux.start(name)
-            yield mux
-        finally:
-            with suppress(OSError, subprocess.SubprocessError):
-                mux.stop()
+    from .podssh_pool import Pool
+
+    reuse = settings(home).get("podssh_reuse", True) is not False
+    with Pool(home, exe).use(worker, route, container, login, proxy, reuse=reuse) as mux:
+        yield mux
 
 
-def execute(argv, capture, fence):
+def execute(mux, argv, capture, fence):
     """Release the lease lock at process launch, before waiting for any output."""
     with ExitStack() as stack:
         with fence:
@@ -229,6 +248,7 @@ def execute(argv, capture, fence):
                 from .compute_calls import _spawn
 
                 child, kill = stack.enter_context(_spawn(argv, environment(), subprocess.DEVNULL))
+            mux.launched = True
         if capture is not None:
             return capture._collect(argv, child, kill)
         try:
@@ -246,7 +266,10 @@ def run(manager, worker, row, route, args, *, container=False):
         return None
     capture = getattr(args, "capture", None)
     if capture is not None and (
-        getattr(capture, "activity", "command") != "command" or not hasattr(capture, "_collect")
+        getattr(capture, "activity", "command") != "command"
+        or not hasattr(capture, "_collect")
+        or getattr(capture, "source", None) is not None
+        or getattr(capture, "sink", None) is not None
     ):
         return None
     command = args.remote_command
@@ -261,29 +284,40 @@ def run(manager, worker, row, route, args, *, container=False):
     name = login[0]
     exe = install(home)
     authorize(manager, worker, route, container, name)
-    started = False
+    mux = None
     try:
         if exe is None:
             raise Unavailable("No verified SSH client")
         with connection(exe, home, worker, route, container, login) as mux:
             with tempfile.TemporaryDirectory(dir=mux.home, ignore_cleanup_errors=True) as folder:
                 result = Path(folder) / "result"
-                argv = mux.exec(name, result, shlex.join(command))
-                started = True
-                proc = execute(argv, capture, dispatch(manager, worker, route, container, name))
+                argv = mux.exec(mux.machine, result, shlex.join(command))
+                proc = execute(mux, argv, capture, dispatch(manager, worker, route, container, name))
                 status = outcome(result, proc.returncode)
                 if status == "remote":
                     proc.remote_exit = True
                     return proc
+                mux.lost = status == "unknown"
                 if status == "unsent":
-                    started = False
+                    mux.launched = False
                     raise Unavailable(proc.returncode, "Command not sent")
-    except (OSError, subprocess.SubprocessError) as exc:
-        if not started or (isinstance(exc, OSError) and exc.filename == str(exe)):
-            print("podssh unavailable. Nothing sent. Using OpenSSH (--ssh-backend openssh).", file=sys.stderr)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        if mux is None or not mux.launched:
+            if isinstance(exc, Unavailable) and exc.errno in (77, 78):
+                raise BridgeError(
+                    f"SSH login refused on {route}. Nothing sent. Check dot_bridge compute status {worker}.",
+                    code="environment_unverified",
+                ) from None
+            with dispatch(manager, worker, route, container, name):
+                pass
+            note = f"podssh unavailable on {route}. Nothing sent. Using OpenSSH (--ssh-backend openssh)."
+            if capture is None:
+                print(note, file=sys.stderr)
+            else:
+                capture.ssh_note = note
             return None
     raise BridgeError(
-        f"Connection lost. Command may have run. Check dot_bridge compute status {worker} and verify the result before repeating.",
+        f"SSH result unavailable on {route}. Command may have run. Check dot_bridge compute status {worker} and verify the result before repeating.",
         code="command_outcome_unknown",
     )
 

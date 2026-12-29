@@ -57,18 +57,20 @@ def install(home):
         _ensure_private_dir(folder)
         exe = folder / EXE
         marker = folder / "installed"
-        with FileLock(str(folder / "install.lock"), timeout=20):
-            if not exe.exists():
-                if marker.exists():
-                    return None
-                data = download(url)
-                if hashlib.sha256(data).hexdigest() != digest:
-                    return None
-                atomic_write_bytes(exe, data, mode=0o700, require_private=True)
-            if hashlib.sha256(exe.read_bytes()).hexdigest() != digest:
+        if not marker.exists():
+            with FileLock(str(root / "install.lock"), timeout=20):
+                if not exe.exists():
+                    if marker.exists():
+                        return None
+                    data = download(url)
+                    if hashlib.sha256(data).hexdigest() != digest:
+                        return None
+                    atomic_write_bytes(exe, data, mode=0o700, require_private=True)
+                if not marker.exists():
+                    atomic_write_bytes(marker, b"", require_private=True)
+        with exe.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 return None
-            if not marker.exists():
-                atomic_write_bytes(marker, b"", require_private=True)
         check = subprocess.run(
             [str(exe), "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=5, creationflags=HIDDEN
         )
