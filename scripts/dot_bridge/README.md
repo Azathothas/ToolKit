@@ -1262,7 +1262,7 @@ After close, check `container: stopped` and the slot state. A confirmed archive 
 | Disconnect from a long shell job and return (#120) | For a batch job on a ready lease, run `dot_bridge compute job start dev --name check -- uname -s`. Read its [log or exit code](#run-a-long-job-on-a-lease) after reconnecting. For an interactive shell, use `dot_bridge compute attach dev` and detach with Ctrl-B then D. On a retained managed container, redirect the output and save the exit code in a file. |
 | Sync a tree or copy between machines (#121) | Copy a tree from a lease with `dot_bridge compute copy dev:/workspace/data ./data`. Repeat the command after an interruption. See [Copy a file or directory](#copy-a-file-or-directory) for remote destinations. Use rsync over lease SSH for ongoing synchronization with exclusions. A managed container supports single files through `env push` and `env pull`. |
 | Stage a project, build it and collect results (#122) | Copy the local project to a ready lease with `dot_bridge compute copy ./project dev:/workspace/project`. Build it with `dot_bridge compute ssh dev -- make -C /workspace/project test`, then copy the result directory back. For a managed container, push an archive, unpack and build it there, then pull the results. |
-| Inspect Docker or choose its storage (#126) | Inspect the default daemon with `dot_bridge env info --worker HANDLE --docker`. See [Docker and packages in a managed container](#docker-and-packages-in-a-managed-container) for `env docker start` and `env docker configure`. |
+| Inspect Docker or choose its storage (#126) | Inspect the default daemon with `dot_bridge env info --worker HANDLE --docker`. For large builds, lease a guest: its own Docker shares image layers. See [Docker and packages in a managed container](#docker-and-packages-in-a-managed-container) for that, for `env docker configure` and for what `env docker start` needs. |
 
 ```powershell
 .\dot_bridge.ps1 env exec --worker my-agent -- python3 -m unittest -q
@@ -1330,8 +1330,17 @@ ASSUMED for planning. A 119 MB image used 419 MB. The sample lacks a verified da
 Check image and build cache usage with `docker system df`. Check guest space with `df -h /workspace`.
 The provider controls the default daemon.
 
-With rootless Docker and user namespaces, `dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon.
-Add `--driver fuse-overlayfs` if the guest supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
+For large builds, lease a guest with `dot_bridge compute up NAME`. It has a Docker daemon of its own.
+MEASURED in one guest with `docker info`. The storage driver was `overlayfs`, which shares image layers.
+Build there with `dot_bridge compute ssh NAME -- docker build DIRECTORY`.
+
+`dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon in a container.
+It needs the rootless setup of Docker.
+The user also needs a runtime directory and subordinate IDs.
+Today's managed container has none of these.
+The command ends with an error there.
+
+Where the command works, add `--driver fuse-overlayfs` if the container supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
 `--data-dir DIR` selects an existing guest directory. To keep layers after the container ends, mount persistent storage there. Use that storage for nothing else.
 Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
 In the guest, build with `docker --context dot-bridge build .`.
@@ -1945,7 +1954,7 @@ The bridge can translate them into a different process exit.
 
 | Helper code | Meaning |
 | --- | --- |
-| `20` | A separate rootless daemon needs docker, dockerd-rootless.sh and a user runtime directory. Use a prepared guest. |
+| `20` | A separate rootless daemon needs docker, dockerd-rootless.sh and a user runtime directory. The managed container of today lacks them. For large builds, lease a guest with dot_bridge compute up NAME and use its own Docker. |
 | `21` | Another daemon start is in progress. Check docker --context dot-bridge info. |
 | `22` | The storage directory is missing or has different daemon settings. Select an existing exclusive directory for these settings. |
 | `23` | The Docker context could not be selected. Inspect docker context inspect dot-bridge inside the guest. |
@@ -8039,24 +8048,26 @@ $names = ($reply | ConvertFrom-Json).given_out
    The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
    Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
 
-   The report lists files that it found only on `NAME-old`, and a copy command when they fit into one archive.
-   Name an unused destination, because the copy replaces a file that is already there.
-   The archive holds at most 2,000 files and about 2 GB, without containers and installed packages.
-
-   The look has limits: caches, files under 20 MB in `/tmp`, data in `/dev/shm` and everything written after it.
-   Back these up yourself. In `/workspace`, hard links arrive as separate files.
-
    The timer extends once below 90 minutes at handover and once for changes or an incomplete check with 30 minutes left.
    Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
 
    With `--end-old`, retirement follows final checks and a file saved in the last seconds can be lost.
-   It refuses while a stopped container remains or when files outside `/workspace` changed after the handover.
    Repeat the original command after interruption, use the reported job wait command, or select the replacement's handle for a fresh batch.
    Add `--json` for handles and timings. With MCP call `compute_replace` and review the preview before setting `yes=true`.
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.
    Check the affected lease with `dot_bridge compute status LEASE` before measuring again.
+
+   **What stays on NAME-old**
+
+   The report lists files that it found only on `NAME-old`, and a copy command when they fit into one archive.
+   Name an unused destination, because the copy replaces a file that is already there.
+   The archive holds at most 2,000 files and about 2 GB, without containers and installed packages.
+
+   The look has limits: caches, files under 20 MB in `/tmp`, data in `/dev/shm` and everything written after it.
+   Back these up yourself. In `/workspace`, hard links arrive as separate files.
+   `--end-old` refuses while a stopped container remains or when files outside `/workspace` changed after the handover.
 4. **Spread your code from one machine**, not twenty times over the upload line of your PC. Copy it once, then let that
    machine send it on. The group gives it the names and the keys:
 

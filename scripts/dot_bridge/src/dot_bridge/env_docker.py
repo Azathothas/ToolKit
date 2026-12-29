@@ -12,7 +12,8 @@ from .errors import BridgeError, ValidationError
 from .rpc_log import private_request
 
 START_ERRORS = {
-    20: "A separate rootless daemon needs docker, dockerd-rootless.sh and a user runtime directory. Use a prepared guest.",
+    20: "A separate rootless daemon needs docker, dockerd-rootless.sh and a user runtime directory. The managed container of "
+    "today lacks them. For large builds, lease a guest with dot_bridge compute up NAME and use its own Docker.",
     21: "Another daemon start is in progress. Check docker --context dot-bridge info.",
     22: "The storage directory is missing or has different daemon settings. Select an existing exclusive directory for these settings.",
     23: "The Docker context could not be selected. Inspect docker context inspect dot-bridge inside the guest.",

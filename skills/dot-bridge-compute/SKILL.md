@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=8933dc29a6e4a9c09f9e70ff4b90f59b538718c0a10822dfe9d32ad8650bbf36 -->
+<!-- bridge-sha256: PinnedSha256=950886159b055749835d7658eaedc38091a7f0b9e1dbf8c9aeb3d43a9c5f2869 -->
 
 # dot-bridge-compute
 
@@ -457,8 +457,17 @@ ASSUMED for planning. A 119 MB image used 419 MB. The sample lacks a verified da
 Check image and build cache usage with `docker system df`. Check guest space with `df -h /workspace`.
 The provider controls the default daemon.
 
-With rootless Docker and user namespaces, `dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon.
-Add `--driver fuse-overlayfs` if the guest supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
+For large builds, lease a guest with `dot_bridge compute up NAME`. It has a Docker daemon of its own.
+MEASURED in one guest with `docker info`. The storage driver was `overlayfs`, which shares image layers.
+Build there with `dot_bridge compute ssh NAME -- docker build DIRECTORY`.
+
+`dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon in a container.
+It needs the rootless setup of Docker.
+The user also needs a runtime directory and subordinate IDs.
+Today's managed container has none of these.
+The command ends with an error there.
+
+Where the command works, add `--driver fuse-overlayfs` if the container supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
 `--data-dir DIR` selects an existing guest directory. To keep layers after the container ends, mount persistent storage there. Use that storage for nothing else.
 Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
 In the guest, build with `docker --context dot-bridge build .`.

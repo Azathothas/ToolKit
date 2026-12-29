@@ -47,7 +47,8 @@
 - A job started after a save requires a fresh save before retirement.
 - A wrong clock on your PC no longer makes the lease timer miss a renewal.
 - A quiet window corrects its guest deadline if the first service clock sample arrives during the drain.
-- `dot_bridge env docker start --worker HANDLE` starts a second Docker daemon with overlay storage for large builds.
+- `dot_bridge env docker start --worker HANDLE` starts a second Docker daemon with overlay storage where rootless Docker is installed, which today's managed container lacks.
+- For large builds, lease a guest with `dot_bridge compute up NAME`, because its own Docker daemon shares image layers.
 - Interrupting a daemon start before readiness stops the daemon created by that attempt.
 - `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` passes the password through the guest environment and a pipe to Docker.
 - `dot_bridge usage --managed --since 7d` lists the hours of the standalone leases that this profile recorded.
