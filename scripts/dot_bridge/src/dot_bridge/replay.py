@@ -142,6 +142,10 @@ class Lookup:
     turn_id: str | None = field(default=None, repr=False)
 
 
+# The longest wait between two looks at a list of turns that is not complete.
+FRONTIER_RETRY_S = 60
+
+
 def _frontier_error(delay=2):
     message = "Turn history is incomplete. The gateway sent nothing. "
     exc = BridgeError(
@@ -713,12 +717,15 @@ class Receipt:
             return _frontier_error(0)
         if not self.data:
             self.save(state="frontier", created_at=time.time())
-        if self.due():
+        now = time.time()
+        # The list can come back at any time, and nothing was sent. Give up only after a long outage.
+        if now - min(now, self.data.get("created_at", now)) >= MAX_OUTAGE_S:
             return _frontier_error(0)
-        if delay := self.delay():
-            return _frontier_error(delay)
+        left = math.ceil(self.data.get("reconcile_at", 0) - now)
+        if 0 < left <= FRONTIER_RETRY_S:
+            return _frontier_error(left)
         checks = self.data.get("checks", 0) + 1
-        delay = 2**checks
+        delay = min(FRONTIER_RETRY_S, 2**checks)
         self.save(**(self.data | dict(checks=checks, reconcile_at=time.time() + delay)))
         return _frontier_error(delay)
 

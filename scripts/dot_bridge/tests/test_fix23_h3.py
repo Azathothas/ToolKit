@@ -301,7 +301,7 @@ def test_incomplete_frontier(h, monkeypatch, path):
     original = replay.recent_turns
     client = NS(list_turns=lambda *a, **kw: {"turns": [{"id": "same"}] * 2})
     monkeypatch.setattr(replay, "recent_turns", lambda session: original(NS(pool=NS(asb=client), thread_id="thread")))
-    for delay in (2, 4):
+    for delay in (2, 4, 8, 16, 32, 60, 60):
         reply = h.post(path, body(path), KEY)
         assert reply.status_code == (529 if path == MESSAGES else 503) and "dot_bridge" not in reply.text
         assert reply.headers.get("Retry-After") == str(delay), (
@@ -309,9 +309,24 @@ def test_incomplete_frontier(h, monkeypatch, path):
             rows(h)[-1].get("error_code"),
         )
         now += delay
+    now += replay.MAX_OUTAGE_S
     final = h.post(path, body(path), KEY)
     assert final.status_code == (400 if path == MESSAGES else 409) and final.headers["x-should-retry"] == "false"
     assert not h.asb.added and rows(h, 3)[0]["operator_action"]
+
+
+def test_a_list_that_comes_back_ends_the_refusal(h, monkeypatch):
+    """After six seconds without a list the conversation was told to end, for good."""
+    now = time.time()
+    monkeypatch.setattr(replay, "time", Mock(time=lambda: now, monotonic=time.monotonic))
+    original = replay.recent_turns
+    client = NS(list_turns=lambda *a, **kw: {"turns": None})
+    with monkeypatch.context() as patch:
+        patch.setattr(replay, "recent_turns", lambda session: original(NS(pool=NS(asb=client), thread_id="thread")))
+        for delay in (2, 4, 8, 16):
+            assert h.post(RESPONSES, body(RESPONSES), KEY).status_code == 503
+            now += delay
+    assert h.post(RESPONSES, body(RESPONSES), KEY).status_code == 200 and len(h.asb.added) == 1
 
 
 @pytest.mark.parametrize("path", WIRES)
@@ -441,10 +456,11 @@ def test_frontier_pool(pooled, monkeypatch):  # noqa: F811
     original = replay.recent_turns
     client = NS(list_turns=lambda *a, **kw: {"turns": None})
     monkeypatch.setattr(replay, "recent_turns", lambda session: original(NS(pool=NS(asb=client), thread_id="thread")))
-    for delay in (2, 4):
+    for delay in (2, 4, 8, 16):
         reply = pooled.post(RESPONSES, body(RESPONSES), KEY)
         assert reply.status_code == 503 and int(reply.headers["Retry-After"]) == delay
         now += delay
+    now += replay.MAX_OUTAGE_S
     assert pooled.post(RESPONSES, body(RESPONSES), KEY).status_code == 409
     assert not pooled.asb.added
 
