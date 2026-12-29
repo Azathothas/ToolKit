@@ -155,15 +155,23 @@ def expire_work(db, now):
 
 
 def prepare(store):
-    # A sibling may still own a provisional reservation. Use the same nonblocking lock as dispatch.
     with store.transaction() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS active_work(
             scope TEXT, conversation TEXT, account TEXT, work REAL, expires REAL, cohort TEXT, replay REAL, tentative INTEGER,
             PRIMARY KEY(scope,conversation))""")
-        pending = db.execute("SELECT scope,conversation FROM active_work WHERE tentative=1").fetchall()
+
+
+def discard_abandoned(store):
+    # A durable intent may already be running. Only reap a reservation before submission,
+    # and only while holding the same conversation lock as the dispatch that reserved it.
+    before_intent = """tentative=1 AND NOT EXISTS (
+        SELECT 1 FROM routes WHERE routes.scope=active_work.scope AND routes.conversation=active_work.conversation
+        AND json_extract(routes.data,'$.intent') IS NOT NULL)"""
+    with store.transaction() as db:
+        pending = db.execute(f"SELECT scope,conversation FROM active_work WHERE {before_intent}").fetchall()
     for scope, key in pending:
         with suppress(Timeout), replay.owned(store.root, digest(scope, key)), store.transaction() as db:
-            db.execute("DELETE FROM active_work WHERE scope=? AND conversation=? AND tentative=1", (scope, key))
+            db.execute(f"DELETE FROM active_work WHERE scope=? AND conversation=? AND {before_intent}", (scope, key))
 
 
 class Placement:

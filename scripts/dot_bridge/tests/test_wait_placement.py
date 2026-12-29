@@ -68,12 +68,14 @@ def _place_from_gateway(config, connection):
         run(DotPool(config), request("first"), waited=True, admit_member=admitted)
 
 
+@pytest.mark.parametrize("running_peer", [True, False], ids=["already-running", "new-peer"])
 @pytest.mark.parametrize("crash", [False, True], ids=["reserved", "crashed-before-admission"])
-def test_simultaneous_gateway_processes_reserve_different_accounts(base, monkeypatch, crash):  # noqa: F811
+def test_simultaneous_gateway_processes_reserve_different_accounts(base, monkeypatch, crash, running_peer):  # noqa: F811
     from multiprocessing import get_context
     import sys
 
     config = configure(base)
+    peer = DotPool(config) if running_peer else None
     ctx = get_context("fork" if sys.platform == "linux" else "spawn")
     parent, child = ctx.Pipe()
     process = ctx.Process(target=_place_from_gateway, args=(config, child))
@@ -88,7 +90,7 @@ def test_simultaneous_gateway_processes_reserve_different_accounts(base, monkeyp
                 process.join(15)
                 assert not process.is_alive()
             monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="unknown", count=0))
-            second = run(DotPool(config), request("second"), waited=True).member.account
+            second = run(peer or DotPool(config), request("second"), waited=True).member.account
             if crash:
                 assert second == first
             else:

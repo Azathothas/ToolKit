@@ -1120,6 +1120,7 @@ class DotPool:
                     considered = True
                     candidates += [m for m in self.config.members if m.account != owner and self._move_ready(m)]
                 if new_waiter or reconsider and len(candidates) > 1:
+                    placement.discard_abandoned(conv.store)
                     readings = {
                         m.account: self._observations.read(
                             m,
