@@ -17,14 +17,14 @@ def test_conflict_stops_copy_before_write(monkeypatch):
         work.copy(None, item, lambda: None)
 
 
-def test_failed_setup_never_gets_a_fresh_request(monkeypatch):
+def test_failed_setup_never_gets_a_fresh_request(tmp_path):
     from dot_bridge import compute_replace_work as work
 
     digest = "a" * 64
     row = {"compute": {"setup_requests": {digest: {"result": {"exit_code": 1}, "failed": True}}}}
     item = dict(handle="old", winner="new", setup=digest, candidates={"new": {"handle": "candidate"}})
     with pytest.raises(Exception, match="setup"):
-        work.setup(SimpleNamespace(record=lambda w: row), item)
+        work.setup(SimpleNamespace(home=tmp_path, record=lambda w: row), item)
 
 
 @pytest.mark.parametrize("bad", [{"/": "a" * 64}, {"../home": "a" * 64}, {"repo": None}])
@@ -128,3 +128,22 @@ def test_nested_trial_output_can_coexist_with_verified_input(tmp_path, monkeypat
     (tmp_path / "new/tools/input").write_text("later edit")
     with pytest.raises(Exception, match="changed"):
         work.verify(None, item)
+
+
+def test_failed_setup_continuation_names_the_existing_job(tmp_path):
+    from dot_bridge import compute_replace_work as work, mcp_compute
+    from dot_bridge.errors import BridgeError
+
+    digest = "a" * 64
+    manager = SimpleNamespace(
+        home=tmp_path, record=lambda _: {"compute": {"setup_requests": {digest: {"failed": True}}}}
+    )
+    item = dict(winner="candidate", setup=digest, candidates={"candidate": {"handle": "new"}})
+    with pytest.raises(BridgeError) as caught:
+        work.setup(manager, item)
+    argv = caught.value.details["next_argv"]
+    assert argv[-4:] == ["job", "log", "new", "setup"]
+    assert mcp_compute.next_call(argv) == {
+        "tool": "compute_job",
+        "arguments": {"action": "log", "lease": "new", "name": "setup"},
+    }

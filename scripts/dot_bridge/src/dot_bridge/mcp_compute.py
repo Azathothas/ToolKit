@@ -342,7 +342,7 @@ def next_call(argv):
             }
         if verb == "up" and "--resume" in rest[:-1]:
             return {"tool": "compute_up", "arguments": {"resume": rest[rest.index("--resume") + 1]}}
-        if verb == "job" and rest[:1] in (["list"], ["wait"]):
+        if verb == "job" and rest[:1] in (["list"], ["wait"], ["log"]):
             named = zip(("action", "lease", "name"), (word for word in rest if not word.startswith("-")))
             return {"tool": "compute_job", "arguments": dict(named)}
         tool = NEXT_TOOLS.get(verb)

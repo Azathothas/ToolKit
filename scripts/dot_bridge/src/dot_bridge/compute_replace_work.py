@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import compute_calls, compute_copy, compute_fleet_look, compute_job, replace_files
+from .compute_admission import prefix
 from .errors import BridgeError
 
 
@@ -70,6 +71,7 @@ def setup(manager, item):
         raise BridgeError(
             f"The original setup failed on this disk. Inspect it with dot_bridge compute job log {target} setup.",
             code="setup_failed",
+            details={"next_argv": [*prefix(manager), "job", "log", target, "setup"]},
         )
     _, expected = recorded_disk(manager, item, target)
     original = remote(manager, item, item["handle"], "setup", digest)
@@ -93,6 +95,7 @@ def setup(manager, item):
         raise BridgeError(
             f"Setup has no successful exit. Inspect it with dot_bridge compute job log {target} setup.",
             code="setup_unverified",
+            details={"next_argv": [*prefix(manager), "job", "log", target, "setup"]},
         )
 
 
@@ -181,7 +184,6 @@ def copy(manager, item, save, *, remaining=False):
 
 def workspace_idle(manager, item):
     from . import replace_writers
-    from .compute_admission import prefix
 
     worker = item["handle"]
     row, _ = recorded_disk(manager, item, worker)
@@ -270,12 +272,14 @@ def trial(manager, item):
                 raise BridgeError(
                     f"Trial start is unconfirmed. Inspect it with dot_bridge compute job list {target}.",
                     code="trial_unverified",
+                    details={"next_argv": [*prefix(manager), "job", "list", target]},
                 )
         done, code = compute_job.follow(manager, target, job["name"], job_id=job["id"])
         if code or not done or compute_job.code_of(done):
             raise BridgeError(
                 f"The trial has no successful exit. Inspect it with dot_bridge compute job log {target} {job['name']}.",
                 code="trial_failed",
+                details={"next_argv": [*prefix(manager), "job", "log", target, job["name"]]},
             )
         item["trial_receipt"] = {"id": job["id"], "exit_code": 0}
     elif not compute_fleet_look.check(manager, target, [])["ok"]:
