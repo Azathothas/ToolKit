@@ -119,6 +119,8 @@ def read_probe_reply(text, urls=None, download_url=None):
     from .compute_download import DEFAULT_URL
 
     values = json.loads(text)
+    if not isinstance(values, dict):
+        raise ValueError("The guest returned an invalid observation.")
     private = [url for url in [*(urls or ()), download_url] if url and url not in (*DEFAULT, DEFAULT_URL)]
     if not private:
         return values
