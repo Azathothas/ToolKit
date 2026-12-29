@@ -298,7 +298,7 @@ def test_capture_deadline(admitted, client, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(pool, "launch", track)
     report, code = compute_calls.run(
-        manager, worker, [sys.executable, "-c", "import time;time.sleep(3)"], timeout_ms=1000
+        manager, worker, [sys.executable, "-c", "import time;time.sleep(30)"], timeout_ms=6000
     )
     assert len(watchers) == 1
     wait_until(lambda: not pool.alive(watchers[0]))
