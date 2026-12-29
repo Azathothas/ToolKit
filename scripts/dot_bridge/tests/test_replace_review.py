@@ -305,3 +305,18 @@ def test_non_utf8_top_level_name_stops_before_journal_encoding(tmp_path, monkeyp
     with pytest.raises(BridgeError, match="UTF-8"):
         swap.work.copy(None, item, lambda: plan.save(data))
     assert "files" not in item
+
+
+def test_malformed_ordinary_save_still_cancels_retirement(tmp_path):
+    from dot_bridge import compute_save
+    from dot_bridge.env_access import Environments
+    from dot_bridge.errors import BridgeError
+
+    manager = Environments(tmp_path, None, None)
+    worker = "env-" + "a" * 32
+    row = dict(mode="draft", state="cleanup_pending", compute=dict(saved_source=7, schema=2, generation=worker))
+    manager._save({worker: row})
+    with pytest.raises(BridgeError) as caught:
+        compute_save.check_before_discard(manager, worker, manager.record(worker))
+    assert caught.value.code == "saved_source_unverified"
+    assert manager.record(worker)["state"] == "running"

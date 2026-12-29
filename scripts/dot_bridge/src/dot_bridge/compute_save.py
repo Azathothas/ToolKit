@@ -1019,7 +1019,7 @@ def check_before_discard(manager, worker, row):
             "final_copy_first_failure",
         ):
             member.pop(key, None)
-        if "replacement" in source:
+        if isinstance(source, dict) and "replacement" in source:
             from .compute_draft import REPLACEMENT_SOURCE, SCHEMA
 
             member["schema"] = REPLACEMENT_SOURCE if member.get("replacement_access") else SCHEMA

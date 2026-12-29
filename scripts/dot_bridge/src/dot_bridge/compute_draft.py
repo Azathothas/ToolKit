@@ -716,7 +716,7 @@ def stop(manager, worker, row):
             f"External access handover is pending. Resume dot_bridge compute replace {row['compute']['replacement_access']}.",
             code="replacement_pending",
         )
-    if "replacement" in saved and not row.get("discard_ack"):
+    if isinstance(saved, dict) and "replacement" in saved and not row.get("discard_ack"):
         from .compute_replace_work import candidate
         from .compute_writers import activity
 
