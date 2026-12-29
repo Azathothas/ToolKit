@@ -301,3 +301,33 @@ def test_capture_deadline(admitted, daemon, monkeypatch):  # noqa: F811
     assert code != 0
     assert report["reason"] == "timeout"
     assert report["state"] == "unknown" and "may have run" in report["detail"]
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_login_consumes_command_budget(admitted, monkeypatch, fallback):  # noqa: F811
+    import sys
+    from test_compute_routes import args_for
+    from dot_bridge.compute_calls import Capture
+
+    manager, worker, row = admitted
+    args = args_for()
+    args.ssh_backend = "podssh"
+    args.capture = Capture(1)
+    fake_pool(monkeypatch, [])
+    monkeypatch.setattr(login, "install", lambda home: home / "test")
+
+    def slow_start(self, name):
+        time.sleep(1.1)
+        if fallback:
+            raise login.Unavailable(69, "unavailable")
+
+    def command(self, name, result, command):
+        result.write_text('{"sent":true,"exit_code":0}')
+        return [sys.executable, "-c", "pass"]
+
+    monkeypatch.setattr(login.Mux, "start", slow_start)
+    monkeypatch.setattr(login.Mux, "exec", command)
+    with pytest.raises(login.BridgeError, match="Nothing sent") as caught:
+        if login.run(manager, worker, row, "auto", args) is None:
+            args.capture([sys.executable, "-c", "pass"], None)
+    assert caught.value.code == "timeout"

@@ -164,9 +164,21 @@ class Capture:
     def __init__(self, timeout_s, *, stdout_cap=STDERR_CAP, stderr_cap=STDERR_CAP, source=None, sink=None):
         self.timeout_s, self.stdout_cap, self.stderr_cap = timeout_s, stdout_cap, stderr_cap
         self.source, self.sink = source, sink
+        self.deadline = None
+
+    def remaining(self):
+        return self.timeout_s if self.deadline is None else max(0, self.deadline - time.monotonic())
+
+    def check_deadline(self):
+        if self.deadline is not None and not self.remaining():
+            raise BridgeError(
+                f"SSH setup exceeded {self.timeout_s:g} s. Nothing sent. Increase timeout_ms.",
+                code="timeout",
+            )
 
     def __call__(self, argv, env):
         stdin = subprocess.PIPE if self.source is not None else subprocess.DEVNULL
+        self.check_deadline()
         with _spawn(argv, env, stdin) as (proc, kill):
             return self._collect(argv, proc, kill)
 
@@ -177,7 +189,7 @@ class Capture:
             fired.set()
             kill()
 
-        timer = threading.Timer(self.timeout_s, expire)
+        timer = threading.Timer(self.remaining(), expire)
         timer.daemon = True
         out = _Drain(proc.stdout, self.stdout_cap, self.sink, on_error=kill)
         err = _Drain(proc.stderr, self.stderr_cap)

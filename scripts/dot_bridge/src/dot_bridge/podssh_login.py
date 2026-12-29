@@ -248,6 +248,7 @@ def execute(mux, argv, capture, fence):
             else:
                 from .compute_calls import _spawn
 
+                capture.check_deadline()
                 child, kill = stack.enter_context(_spawn(argv, environment(), subprocess.DEVNULL))
             mux.launched = True
         if capture is not None:
@@ -294,6 +295,7 @@ def run(manager, worker, row, route, args, *, container=False):
     if capture is not None and (
         getattr(capture, "activity", "command") != "command"
         or not hasattr(capture, "_collect")
+        or not hasattr(capture, "check_deadline")
         or getattr(capture, "source", None) is not None
         or getattr(capture, "sink", None) is not None
     ):
@@ -306,6 +308,10 @@ def run(manager, worker, row, route, args, *, container=False):
         route in ("auto", "portal", "platform", "rendezvous") and (not container or route == "portal"),
         "Unverified SSH route.",
     )
+    # OpenSSH setup runs inside the timed child. Charge the separate mux login
+    # to the same budget, including any subsequent stock fallback.
+    if capture is not None and capture.deadline is None:
+        capture.deadline = time.monotonic() + capture.timeout_s
     login = binding(home, worker, row, route, container)
     name = login[0]
     exe = install(home)
@@ -337,6 +343,8 @@ def run(manager, worker, row, route, args, *, container=False):
                 ) from None
             with dispatch(manager, worker, route, container, name):
                 pass
+            if capture is not None:
+                capture.check_deadline()
             if exe is None and not update_missing_notice(home, exe):
                 return None
             note = f"podssh unavailable on {route}. Nothing sent. Using OpenSSH (--ssh-backend openssh)."
