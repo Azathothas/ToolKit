@@ -19,7 +19,7 @@ import time
 import zlib
 
 from filelock import FileLock, Timeout
-from httpx import TransportError
+from httpx import TimeoutException, TransportError
 
 from .owner_only import shared
 from .guest_kit import save_collect, save_rules
@@ -623,7 +623,7 @@ class Progress:
 
 def slow(exc):
     """If a step ran into a time limit: ours, that of a command or that of a transfer."""
-    return isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)) or str(exc).startswith(
+    return isinstance(exc, (subprocess.TimeoutExpired, TimeoutError, TimeoutException)) or str(exc).startswith(
         ("Save time limit reached", "Save transfer time limit reached")
     )
 

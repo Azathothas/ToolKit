@@ -190,3 +190,17 @@ def test_the_sweep_sees_a_raw_text(tmp_path, monkeypatch):
     monkeypatch.setattr(dot_bridge, "__file__", str(tmp_path / "__init__.py"))
     with pytest.raises(AssertionError, match="compute_x.py:4"):
         test_no_handler_of_the_compute_commands_prints_such_a_fault_raw()
+
+
+def test_transfer_transport_timeout_has_a_save_receipt(pc, monkeypatch):  # noqa: F811
+    import httpx
+
+    def expired(*args, **kwargs):
+        raise httpx.ReadTimeout("read deadline")
+
+    monkeypatch.setattr(compute_save, "download", expired)
+    code, receipt = pc.command("down")
+    assert code == 1 and receipt["reason"] == "save_step_timeout"
+    assert receipt["step"] == compute_save.TRANSFER
+    assert receipt["saved"]["bytes"] == 0
+    assert receipt["next_argv"][-3:] == ["work", "--save", str(pc.dest)]
