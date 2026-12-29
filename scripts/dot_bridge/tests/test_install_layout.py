@@ -324,7 +324,7 @@ def test_the_uninstall_goes_on_where_uv_took_the_tools_folder_away(tmp_path, she
     text = (ROOT / "install.ps1").read_text(encoding="utf-8")
     after = text.split("& $uv tool uninstall dot-bridge", 1)[1].split("\n        exit 0\n", 1)[0]
     assert "[IO.File]::Delete" not in after and after.count("Remove-BridgeFile") == 4
-    remove = "function Remove-BridgeFile" + text.split("function Remove-BridgeFile", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+    remove = re.search(r"(?ms)^function Remove-BridgeFile.*?^\}\n", text)[0]
     there = tmp_path / ".lock"
     there.write_text("")
     program = tmp_path / "remove.ps1"

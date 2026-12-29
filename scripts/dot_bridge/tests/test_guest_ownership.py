@@ -241,7 +241,7 @@ def machine(tmp_path, monkeypatch):
             root(trust.BUNDLE).write_bytes(pem)
         if argv[:2] == ["/usr/sbin/sshd", "-t"] and state.__dict__.get("sshd_broken") and kwargs["check"]:
             raise subprocess.CalledProcessError(1, argv)
-        code = 255 if argv[1] == "-G" and state.__dict__.get("sshd_old") else 0
+        code = 255 if argv[1:2] == ["-G"] and state.__dict__.get("sshd_old") else 0
         return NS(stdout=state.unit if argv[:3] == ["systemctl", "show", "tailscaled"] else "", returncode=code)
 
     def check():

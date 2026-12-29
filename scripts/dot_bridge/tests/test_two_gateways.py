@@ -121,7 +121,7 @@ class Gateways:
         """The success of a turn that has just ended can still be on its way to the record. The limit is the last word."""
         self.service.limited.add(name)
         home = self.root / name
-        # A gateway on a busy computer writes it later than the look below lasts. The record names each turn it has seen.
+        # On a busy computer it is written later than the look below lasts. The record names the turns it has seen.
         ended = {t["row"]["id"] for t in self.turns(name) if t["row"]["status"] == "TURN_STATUS_COMPLETED"}
         missing = {hashlib.sha256(turn.encode()).hexdigest() for turn in ended}
         until(lambda: missing <= self.recorded(home), 30)
