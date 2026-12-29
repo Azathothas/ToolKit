@@ -808,12 +808,16 @@ def released_update_probe(root):
     return resume_first_publication(state)
 
 
-def publication_under_way(root):
-    """The replacement of `root` has its verified files. Its own helper or the next public command finishes it."""
+def replacement_stage(root):
     from .release_layout import GENERATION
 
     generated = len(root.parents) > 2 and GENERATION.fullmatch(root.parts[-3])
-    stage = store(root.parents[2] / "dot-bridge" if generated else root) / ".dot-bridge-rollback"
+    return store(root.parents[2] / "dot-bridge" if generated else root) / ".dot-bridge-rollback"
+
+
+def publication_under_way(root):
+    """The replacement of `root` has its verified files. Its own helper or the next public command finishes it."""
+    stage = replacement_stage(root)
     try:
         plan = json.loads(read_shared_bytes(stage / "plan.json"))
     except FileNotFoundError:
@@ -983,6 +987,91 @@ def left_behind(tag, homes, launcher):
     return found
 
 
+REPLACEMENT_WAIT_S = 120
+HELPER_START_S = 10
+
+
+def replacement_runs(root):
+    """Whether the helper of an update still replaces the first installation `root`, or was queued just now.
+
+    Until it ends, the public commands and the receipt can belong to different installations."""
+    from filelock import FileLock, Timeout
+
+    intent = root / VERSIONS / "first-publication.json"
+    try:
+        queued = time.time() - intent.stat().st_mtime
+        if json.loads(read_shared(intent)).get("status") != "pending":
+            return False
+    except (OSError, ValueError, AttributeError):
+        return False
+    if 0 <= queued < HELPER_START_S:
+        return True  # Do not try its lock yet: the helper gives up if it finds the lock taken.
+    try:
+        with FileLock(str(root / ".bridge-first-publication.lock"), timeout=0):
+            return False
+    except Timeout:
+        return True
+
+
+def settled_root(retry):
+    """The first installation, after an earlier update has finished replacing it in the background."""
+    before = install_root()  # The selection moves on before the helper has ended.
+    if not replacement_runs(before):
+        return before
+    if os.name == "nt":  # The helper has to replace the very launcher that started this command.
+        raise ValueError(still_replacing(retry))
+    print(
+        f"Waiting up to {REPLACEMENT_WAIT_S} s for the previous update, which still replaces the first installation.",
+        file=sys.stderr,
+        flush=True,
+    )
+    until = time.monotonic() + REPLACEMENT_WAIT_S
+    while time.monotonic() < until:
+        time.sleep(0.25)
+        if not replacement_runs(before):
+            return install_root()
+    raise ValueError(still_replacing(retry))
+
+
+def still_replacing(retry, owners=()):
+    if owners:
+        return (
+            "The previous update cannot finish while older dot_bridge programs run, started by "
+            f"{', '.join(owners)}. Nothing was changed. Close them, wait a minute, then repeat: {retry}"
+        )
+    return (
+        "The previous update still replaces the first installation in the background, and that needs this command to "
+        f"end. Nothing was changed. Repeat it in a minute: {retry}"
+    )
+
+
+def blocking_owners(root):
+    """The programs that hold a launcher which the replacement needs, by the name that a person knows."""
+    import psutil
+
+    try:
+        pids = {
+            pid
+            for held in json.loads(read_shared_bytes(replacement_stage(root) / "pending.json"))["blocked"].values()
+            for pid in held
+        }
+        own = {process.pid for process in [psutil.Process(), *psutil.Process().parents()]}
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, psutil.Error):
+        return []
+    owners = set()
+    for pid in pids - own:
+        try:
+            process = psutil.Process(pid)
+            if own & {parent.pid for parent in process.parents() if parent.name() in LAUNCHERS}:
+                continue  # A part of this command.
+            while process and (process.name() in LAUNCHERS or process.name().lower().startswith("python")):
+                process = process.parent()
+            owners.add(f"{process.name()} (process {process.pid})" if process else f"process {pid}")
+        except psutil.Error:
+            continue  # It has ended since.
+    return sorted(owners)
+
+
 def update_release(args, *, ask=None):
     report = {"retry": "dot_bridge update" + (f" --to {args.to}" if args.to and TAG.fullmatch(args.to) else "")}
     keep_gateways = getattr(args, "keep_gateways", False)
@@ -1000,7 +1089,7 @@ def update_release(args, *, ask=None):
                 )
 
     try:
-        root = install_root()
+        root = settled_root(report["retry"])
         try:
             with (root / "uv-receipt.toml").open("rb") as stream:
                 requirements = tomllib.load(stream).get("tool", {}).get("requirements", [])
@@ -1029,7 +1118,13 @@ def update_release(args, *, ask=None):
             )
         check_recovery(root / VERSIONS)
         launcher = public_launcher(root)
-        version, base_commit = base_version(root, launcher)
+        try:
+            version, base_commit = base_version(root, launcher)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            if not publication_under_way(root):
+                raise
+            # Some public launchers are new already and others are still in use, so they fit no installation.
+            raise ValueError(still_replacing(report["retry"], blocking_owners(root))) from exc
         base_tag = "dot-bridge-v" + version
         if os.name == "posix" and needs_first_publication(base_tag, tag):
             from .upgrade_install import posix_publication_directory

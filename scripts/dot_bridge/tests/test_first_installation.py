@@ -297,3 +297,106 @@ def test_private_release_verification_prepares_checks_before_selection(tmp_path,
     assert calls == [root]
     assert not (versions / "current").exists()
     assert not (versions / "first-publication.json").exists()
+
+
+@pytest.fixture
+def replaced_in_the_background(tmp_path, monkeypatch):
+    """An update has ended, and its helper still replaces the first installation. The commands are mixed until it ends."""
+    import json
+    from types import SimpleNamespace
+
+    root = tmp_path / "tools/dot-bridge"
+    versions = root / ".bridge-versions"
+    versions.mkdir(parents=True)
+    (root / "uv-receipt.toml").write_text('[tool]\nrequirements = [{ name = "dot-bridge" }]\n')
+    intent = versions / "first-publication.json"
+    intent.write_text(json.dumps({"tag": "dot-bridge-v0.2.2", "status": "pending"}))
+    os.utime(intent, (os.stat(intent).st_atime, os.stat(intent).st_mtime - 60))
+
+    def base_version(*_):
+        if intent.exists():
+            raise subprocess.CalledProcessError(1, [str(root / "python"), "-IB", "-c", "verify_tool"])
+        return "0.2.2", None
+
+    monkeypatch.setattr(updater, "install_root", lambda: root)
+    monkeypatch.setattr(updater, "release", lambda tag: tag)
+    monkeypatch.setattr(updater, "public_launcher", lambda _: tmp_path / "bin/dot_bridge")
+    monkeypatch.setattr(updater, "base_version", base_version)
+    monkeypatch.setattr(updater, "path_launcher", lambda: None)  # The update stops here, after the critical question.
+    if os.name == "posix":
+        from dot_bridge import posix_install, upgrade_install
+
+        monkeypatch.setattr(posix_install, "staging_advice", lambda _: None)
+        monkeypatch.setattr(upgrade_install, "posix_publication_directory", lambda _: None)
+    args = SimpleNamespace(to="dot-bridge-v0.2.1", dry_run=False, keep_gateways=False)
+    return root, intent, args
+
+
+@pytest.mark.skipif(os.name != "posix", reason="A waiting command on Windows holds the launcher that is replaced")
+def test_update_waits_for_the_replacement_of_the_previous_one(replaced_in_the_background, capsys):
+    """Seen on Windows: the way back, seconds after an update, answered with the command line of a failed check."""
+    import threading
+    import time
+    from filelock import FileLock
+
+    root, intent, args = replaced_in_the_background
+    held = threading.Event()
+
+    def helper():
+        with FileLock(str(root / ".bridge-first-publication.lock")):
+            held.set()
+            time.sleep(1)
+            intent.unlink()
+
+    worker = threading.Thread(target=helper)
+    worker.start()
+    held.wait(5)
+    report = updater.update_release(args)
+    worker.join()
+    assert report["error"].endswith("first on PATH and retry.")
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert "previous update" in lines[0]
+
+
+def test_update_names_the_command_when_the_replacement_goes_on(replaced_in_the_background, monkeypatch):
+    from filelock import FileLock
+
+    root, _, args = replaced_in_the_background
+    monkeypatch.setattr(updater, "REPLACEMENT_WAIT_S", 0.5, raising=False)
+    with FileLock(str(root / ".bridge-first-publication.lock")):
+        report = updater.update_release(args)
+    assert "Nothing was changed" in report["error"]
+    assert report["error"].endswith("dot_bridge update --to dot-bridge-v0.2.1")
+
+
+@pytest.mark.parametrize("held_by_others", [False, True])
+def test_half_replaced_launchers_are_no_raw_error(replaced_in_the_background, monkeypatch, held_by_others):
+    """The helper has ended, but an open program holds a launcher. Then the launchers fit no installation."""
+    import json
+
+    root, intent, args = replaced_in_the_background
+    stage = root.parent / ".dot-bridge-rollback"
+    stage.mkdir()
+    (stage / "plan.json").write_text(json.dumps({"old": "", "new": "0" * 32, "finish": True}))
+    (stage / "publishing").touch()
+    with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE) as program:
+        pid = program.pid if held_by_others else os.getpid()
+        (stage / "pending.json").write_text(json.dumps({"blocked": {"dot_bridge.exe": [pid]}}))
+        report = updater.update_release(args)
+        program.communicate(b"\n")
+    assert "Nothing was changed" in report["error"]
+    assert "verify_tool" not in report["error"]
+    assert ("started by" in report["error"]) == held_by_others
+    assert report["error"].endswith("dot_bridge update --to dot-bridge-v0.2.1")
+
+
+def test_only_a_running_replacement_is_waited_for(replaced_in_the_background):
+    import json
+
+    root, intent, _ = replaced_in_the_background
+    assert not updater.replacement_runs(root)  # Its helper is gone. The update itself takes the work over.
+    os.utime(intent)
+    assert updater.replacement_runs(root)  # Queued just now. The helper starts.
+    intent.write_text(json.dumps({"status": "manual"}))
+    assert not updater.replacement_runs(root)
