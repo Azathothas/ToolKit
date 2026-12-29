@@ -1613,8 +1613,9 @@ FEATURES = [
 # In the manual and in the operator skill.
 GATEWAY_RUN = """### Your first gateway
 
-After sign-in, create a private UTF-8 file named `client.token` outside the checkout.
-Put one long random bearer token from a password manager on its own line. Allow only your user to read it.
+Sign in first. Then create a private UTF-8 file named `client.token`. Put it outside the checkout.
+
+Put one long random bearer token on its own line. Take it from a password manager. Allow only your user to read it.
 Keep the file out of chat and version control. Use the same directory and profile in both terminals.
 
 1. Start the gateway in the first terminal. Leave it running.
@@ -1630,7 +1631,8 @@ dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file client.token
 ```
 
 The default listener is local to this computer. If port 18426 is busy, add `--port 18436` to
-`serve` and change the port in the probe URL to match. Choose a free port if both are busy.
+`serve`. Then change the port in the probe URL. Choose a free port if both are busy.
+
 For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
 supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
 
@@ -1640,7 +1642,7 @@ A running gateway can load new code, tokens or files. Run `dot_bridge gateway re
 It works for a managed gateway and for `serve`. Use another terminal and the same profile.
 
 With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
-The successor uses the existing listening socket and its pending connection queue.
+The successor takes the existing listening socket. It also takes the pending connection queue.
 It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
 The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
@@ -1668,7 +1670,8 @@ Raw tokens and files with several entries work as before. Entries for a profile 
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
-Use 1 to 128 ASCII letters, digits, underscores, periods or hyphens for either name.
+Either name has 1 to 128 ASCII characters. Use letters, digits, underscores, periods or hyphens.
+
 Choose a whole number from 0 to 9223372036854775807 for `--max`.
 By default the limit lasts until you change or remove it.
 Use a future ISO 8601 time with a UTC offset for `--until`.
@@ -1682,10 +1685,14 @@ It can return within fifteen minutes. That also holds if the limit is zero by th
 
 A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
 Take an open end and a maximum of zero. That time is then one minute.
-In a pool, a streaming request waits for a place on an account, as long as `--limit-wait` allows.
-The one that has waited longest goes first, also after a restart of the gateway. A request that does not stream never
-waits: it gets HTTP 429 at once, also when a place is free and others wait for it. Send it again after `Retry-After`.
-A member with a maximum of zero gets no request and no test turn before its `--until` time.
+
+In a pool, a streaming request waits for an account place. The `--limit-wait` setting limits that wait.
+The longest waiting request goes first, also after a restart.
+
+A request that does not stream never waits. It gets HTTP 429 at once.
+That also holds with a free place and waiting requests. Send it again after `Retry-After`.
+
+A member with a maximum of zero waits for `--until`. Before that time it gets no request and no test turn.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile

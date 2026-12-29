@@ -428,7 +428,7 @@ def cli_text(spec, owner=None):
             )
         if key == "machine run":
             out.append(
-                "Use up to 64 ASCII characters for a machine or worker name. "
+                "A machine or worker name has at most 64 ASCII characters. "
                 "Start with a letter or digit. Later characters may also include periods, underscores and hyphens.\n\n"
                 "Save a nonempty UTF-8 prompt file on this computer. "
                 "Use an absolute remote path or a path starting with `~/` for `--dir`. "
@@ -438,16 +438,19 @@ def cli_text(spec, owner=None):
         if key == "update":
             out.append(
                 "Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. "
-                "The updater checks saved MCP entries with custom names in known client files. "
+                "The updater also checks saved MCP entries with custom names. It reads the known client files. "
                 "It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. "
                 "Run `dot_bridge doctor` for the reason a saved entry cannot start.\n\n"
-                "Offline upgrade checks read worker, lease and checkpoint records from saved 0.1.20 and 0.2.0 homes. "
+                "Offline upgrade checks read old homes. These are 0.1.20 and 0.2.0 homes. "
+                "The checks cover worker, lease and checkpoint records. "
                 "To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.0`."
             )
         if key == "events":
             out.append(
-                "For `--since`, use a cursor from the same profiles or one to ten digits followed by `s`, `m`, `h` or `d`. "
-                "If the requested period begins before retained history, the command can still succeed. "
+                "For `--since`, use a cursor from the same profiles. "
+                "One to ten digits with `s`, `m`, `h` or `d` also work. "
+                "The requested period can begin before the retained history. "
+                "The command can still succeed then. "
                 "After rotation it reports the oldest retained event on standard error. "
                 "Without `--since`, both `--follow` and `--until` start with new events."
             )
@@ -546,7 +549,8 @@ def cli_text(spec, owner=None):
                 "\n\n"
                 "For `submission_unresolved`, the original start has no confirmed receipt. Inspect the named profile before starting again.\n\n"
                 "For `compute_name_taken`, the requested lease name belongs to another profile. Select its owning profile. "
-                "For `missing_home`, check that the configured profile directory exists before repeating the read."
+                "For `missing_home`, check that the configured profile directory exists. "
+                "Then repeat the read."
                 "\n\n"
                 "A lease stays in that account for its lifetime. Use its name or handle for later calls. "
                 "That includes resume and adoption. If two profiles have the same name or handle, supply `profile`."
