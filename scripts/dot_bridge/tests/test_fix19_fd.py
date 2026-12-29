@@ -213,7 +213,9 @@ def test_login_home(binaries, tmp_path, monkeypatch, capsys):
     assert post.post_install(home, yes=False, dry_run=False, uninstall=False, as_json=True) == 10
     notice = json.loads(capsys.readouterr().out)["sign_in"]["detail"]
     assert "CODEX_HOME" in notice and str(home) in notice and "login" in notice
-    assert post._login_command(home, binaries[1]) in notice and notice.count(str(home)) == 1
+    assert post._login_command(home, binaries[1]) in notice
+    # The guide says so too: without the setup once more nothing checks the cloud.
+    assert notice.endswith(f"Then run `dot_bridge --codex-home {post._shell_path(home)} post-install` again.")
     if os.name == "nt":
         assert "& '" in notice
 
