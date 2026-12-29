@@ -89,6 +89,11 @@ def report(home, *, since=None, until=None, now=None):
         for key, item in sorted(read_intervals(home).items()):
             start = dt.datetime.fromtimestamp(item["started_at"], dt.UTC)
             stop = dt.datetime.fromtimestamp(item["ended_at"], dt.UTC) if item["ended_at"] is not None else None
+            if (stop or now) < start:
+                raise BridgeError(
+                    "The lease end precedes its start, so the duration is unknown. Check the profile clock and lease records.",
+                    code="invalid_registry",
+                )
             cursor = max(start, begin) if begin else start
             right = min(stop or now, end)
             if cursor >= right:

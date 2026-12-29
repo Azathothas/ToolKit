@@ -134,3 +134,20 @@ def test_date_filter_counts_a_whole_local_day(manager, monkeypatch, day, hours):
         assert data["total_s"] == hours * 3600
     finally:
         time.tzset()
+
+
+@pytest.mark.parametrize("closed", [True, False])
+def test_backwards_clock_reports_unknown_duration(manager, monkeypatch, closed):
+    from dot_bridge import managed_usage
+    from dot_bridge.errors import BridgeError
+
+    now = utc("2026-06-02T00:01")
+    monkeypatch.setattr(managed_usage, "clock", lambda: now.timestamp())
+    handle = manager.start()["worker"]
+    now = utc("2026-06-01T23:59")
+    if closed:
+        manager.stop(handle)
+        now = utc("2026-06-02T01:00")
+    with pytest.raises(BridgeError, match="clock") as error:
+        managed_usage.report(manager.home, now=now)
+    assert error.value.code == "invalid_registry"
