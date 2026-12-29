@@ -61,6 +61,9 @@ BLOCK = 512 * 1024
 UNREACHED_COUNT, UNREACHED_BYTES = 20_000, 16 * 1024 * 1024
 UNREACHED = "Git objects that nothing reaches"
 LIKE_SECRETS = "credential, by its content: Git objects without a name that look like one"
+TOO_LONG = (
+    f"larger than the {FILE_LIMIT // 1024**2} MiB for one file, and no remote has it. Push it, or copy the folder"
+)
 CUT = "older history, which is on the remote"
 LFS_LINE = re.compile(rb"^version https://git-lfs\.github\.com/spec/v1\r?$", re.M)
 
@@ -560,9 +563,15 @@ class Collection:
             isolated("update-ref", "--stdin", data=lines(f"create refs/rescue/{kind}/{oid} {oid}" for oid in ids))
             path = scratch / (kind + ".bundle")
             cut = ["--not", f"--glob=refs/rescue/{without}/*"] if without else []
-            isolated("bundle", "create", str(path), f"--glob=refs/rescue/{kind}/*", *cut)
+            asked = (f"--glob=refs/rescue/{kind}/*", *cut)
+            try:
+                isolated("bundle", "create", str(path), *asked)
+            except ValueError:  # The system ends Git at that size, and Git does not say why.
+                if int(isolated("rev-list", "--objects", "--disk-usage", *asked)) > FILE_LIMIT * 0.9:
+                    raise ValueError(TOO_LONG) from None
+                raise
             if path.stat().st_size > FILE_LIMIT:
-                raise ValueError("bundle size limit")
+                raise ValueError(TOO_LONG)
             return dict(kind="base" if kind == "base" else "local", **self.artifact(path.read_bytes()))
 
         shared = set()

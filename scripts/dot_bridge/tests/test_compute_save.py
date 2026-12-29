@@ -1842,6 +1842,18 @@ Collection.git = slow
     assert git_bytes(app, "rev-list", "HEAD") == git_bytes(repo, "rev-list", "HEAD")
 
 
+def test_a_history_over_the_limit_that_no_remote_has_says_so(machine):
+    repo = repository(machine.work / "app")
+    for n in range(2):
+        (repo / "data").write_bytes(os.urandom(200_000))
+        git(repo, "add", "data")
+        git(repo, "commit", "-qm", f"data {n}")
+    machine.instrument.program = "FILE_LIMIT = 300_000"
+    code, receipt = machine.save()
+    (row,) = [row for row in receipt["excluded"] if row["reason"].startswith("Git history")]
+    assert code == 2 and "no remote has it. Push it" in row["reason"], receipt
+
+
 def test_new_and_changed_files_come_before_any_history(machine):
     """A history that takes all the time does not cost the work of today its place."""
     repo = repository(machine.work / "app")
