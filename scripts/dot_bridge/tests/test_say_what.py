@@ -204,3 +204,18 @@ def test_transfer_transport_timeout_has_a_save_receipt(pc, monkeypatch):  # noqa
     assert receipt["step"] == compute_save.TRANSFER
     assert receipt["saved"]["bytes"] == 0
     assert receipt["next_argv"][-3:] == ["work", "--save", str(pc.dest)]
+
+
+@pytest.mark.parametrize("prefix,separator", [("/home/", "/"), ("/Users/", "/"), ("C:\\Users\\", "\\")])
+def test_child_failure_does_not_publish_a_home_directory(prefix, separator):
+    location = prefix + "private directory" + separator + "cache"
+    fault = subprocess.CalledProcessError(1, ARGV, stderr="could not read " + location)
+    result = compute_errors.said(fault)
+    assert "could not read" in result and "status 1" in result
+    assert "private directory" not in result
+    # The reason stays, also where no file follows the folder. An address on the web is no folder.
+    for path in (prefix + "somebody", (prefix + "somebody").replace("\\", "\\\\")):
+        fault = subprocess.CalledProcessError(1, ARGV, stderr=f"cannot open '{path}': No such file, see https://x/home/y")
+        assert compute_errors.said(fault).endswith("cannot open '<home>': No such file, see https://x/home/y.")
+    # Our own words go through the same function, and a command to repeat names the profile.
+    assert compute_errors.stderr_detail(f"Run dot_bridge --codex-home {prefix}me list") == f"Run dot_bridge --codex-home {prefix}me list"

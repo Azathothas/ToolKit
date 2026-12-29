@@ -52,6 +52,14 @@ _COMMAND = re.compile(
 )
 
 
+# The folder of a person in what another program says. A name with spaces needs the separator after it, so that the
+# reason behind a path stays. Python writes a backslash twice.
+_NAME = r"[^\s/\\'\":;,]+"
+_HOME = re.compile(
+    rf"(?:(?i:\b[a-z]:[\\/]{{1,2}}users[\\/]{{1,2}})|(?<![\w.-])/(?:Users|home)/)(?:{_NAME}(?: {_NAME}){{1,3}}(?=[/\\])|{_NAME})"
+)
+
+
 def _ended(seconds=None, status=None):
     if seconds is not None:
         return f"A command did not end within {float(seconds):,.0f} seconds"
@@ -65,7 +73,7 @@ def said(exc):
     if isinstance(exc, subprocess.TimeoutExpired):
         return _ended(seconds=exc.timeout) + "."
     if isinstance(exc, subprocess.CalledProcessError):
-        why = stderr_detail(exc.stderr)
+        why = _HOME.sub("<home>", stderr_detail(exc.stderr))
         return _ended(status=exc.returncode) + (f": {why.rstrip('.')}." if why else ".")
     text = str(exc)
     if "Command " in text:
