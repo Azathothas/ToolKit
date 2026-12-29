@@ -675,6 +675,13 @@ class _Race:
                 break
         self.header_deadline = math.inf
 
+    def _binding_owner(self):
+        # Adoption transfers the mutex before the race records its winner.
+        spare = self.spare
+        if spare and getattr(self.primary.ex, "_closed", False) and spare.ex.binding is self.primary.ex.binding:
+            return spare
+        return self.selected
+
     def _select(self):
         try:
             branch = yield from self._choose()
@@ -688,7 +695,7 @@ class _Race:
             # second branch reaching the shared deadline must not erase it.
             self.error = self.primary.error or exc if exc.code == "turn_timeout" else exc
         finally:
-            self._commit(self.primary)
+            self._commit(self._binding_owner())
         if self.error:
             self.selected.ex.error_code = self.error.code
             self.selected.ex.final_status = "timeout" if self.error.code == "turn_timeout" else "failed"
@@ -771,7 +778,7 @@ class _Race:
             return
         self.closed = True
         client_gone = client_gone or self.gone
-        branch = self.selected
+        branch = self._binding_owner()
         try:
             try:
                 branch.stop.set()

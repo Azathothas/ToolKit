@@ -923,3 +923,51 @@ def test_interrupt_while_checking_binding_ownership():
         with pytest.raises(MemoryError):
             bridge._lock_binding(None, binding)
         assert binding.lock.locked()
+
+
+def test_interruption_after_spare_adoption_releases_transferred_owner(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    req = provider.parse_request(
+        {"model": "fixture", "input": "hello"}, {}, wire="responses", defaults=provider.RequestDefaults()
+    )
+    state = SimpleNamespace(store=provider.BindingStore(tmp_path), pool=Mock())
+
+    def make(key):
+        b = provider.Binding(key, "one_shot", "scope")
+        session = SimpleNamespace(key=key, thread_id=key, generation=1, origin="fork")
+        handle = SimpleNamespace(session=session, status="completed", signals={}, error_code=None)
+        return provider.Exchange(
+            None, state, b, req, handle, mode="new_turn", binding_kind="one_shot", hashes=[], requested_effort=None
+        )
+
+    first = make("gw1:" + "a" * 40)
+    second = make("gw1:hedge:" + "b" * 32)
+    first.binding.lock.acquire()
+    first.binding.owner = first
+    second._spare_of = first
+    second._committed = True
+    race = hedge.prepare(
+        first, ledger=Mock(), profile="fixture", started=time.monotonic(), deadline=time.monotonic() + 10
+    )
+    spare = race.spare = hedge._Branch(second, time.monotonic(), "hedge", "hedge")
+
+    def ready():
+        yield from ()
+        return spare
+
+    monkeypatch.setattr(race, "_choose", ready)
+    monkeypatch.setattr(race, "_discard", lambda *args: None)
+    commit = race._commit
+
+    def once(branch):
+        race._commit = commit
+        assert branch is spare and first._closed and second.binding is first.binding
+        raise MemoryError("winner recording interrupted")
+
+    monkeypatch.setattr(race, "_commit", once)
+    with pytest.raises(MemoryError):
+        list(race._select())
+    race.close()
+    assert race.selected is spare
+    assert not first.binding.lock.locked()
