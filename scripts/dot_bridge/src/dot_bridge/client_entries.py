@@ -17,7 +17,6 @@ from pathlib import Path
 from .fileio import SettingsFile, read_shared_bytes
 from .errors import ValidationError
 
-BARE = ("dot_bridge", "dot_bridge.cmd", "dot_bridge.exe")
 PYTHON_FORM = ["-P", "-m", "dot_bridge"]
 CREDENTIALS = re.compile(r"""(?im)(?:token|api[_-]?key|password|authorization)["']?\s*=""")
 
@@ -28,7 +27,7 @@ def _same(left, right):
 
 def _owner(command, args, launcher):
     """ours, other (another existing installation), missing (its program is gone) or None for another program."""
-    from .install_mcp import launcher_directory
+    from .install_mcp import BARE_LAUNCHERS, launcher_directory
 
     if not isinstance(command, str) or not command:
         return None
@@ -40,7 +39,7 @@ def _owner(command, args, launcher):
         if _same(command, sys.executable):
             return "ours"
         return "missing" if Path(command).is_absolute() and not Path(command).is_file() else "other"
-    if command in BARE:
+    if command in BARE_LAUNCHERS:
         found = shutil.which(command)
         return "ours" if found is None or Path(found).resolve() == Path(launcher).resolve() else "other"
     if not launcher_directory(command):
@@ -273,6 +272,7 @@ def still_connected(home, launcher):
             own = row["name"] == MCP_SERVER_NAME and not row.get("project")
             if row["name"] is None or row.get("skipped") or (own and _same(path, config)):
                 continue  # The detach itself removes the entry of this home.
+            own = own and bool(row["codex_home"])  # The installer refuses an entry that names no home.
             if row["codex_home"] and not _same(row["codex_home"], home):
                 continue
             end = f"Run `{bridge} install-mcp --target claude-code --uninstall`." if own else "Remove that entry."

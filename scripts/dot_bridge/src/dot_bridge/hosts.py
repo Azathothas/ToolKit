@@ -18,6 +18,7 @@ from .distribution import CHECKOUT
 from .errors import ValidationError
 from .settings_text import json_text, same
 from .install_mcp import (
+    BARE_LAUNCHERS,
     MCP_SERVER_NAME,
     _atomic_write_text,
     _backup_file,
@@ -311,9 +312,7 @@ def install_claude(
                 raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")
             if args[:3] == ["-P", "-m", "dot_bridge"]:
                 args = args[3:]
-            elif not launcher_directory(current.get("command")) and not (
-                existing_only and current.get("command") in ("dot_bridge", "dot_bridge.exe", "dot_bridge.cmd")
-            ):
+            elif not launcher_directory(current.get("command")) and current.get("command") not in BARE_LAUNCHERS:
                 raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")
             if (
                 len(args) < 2

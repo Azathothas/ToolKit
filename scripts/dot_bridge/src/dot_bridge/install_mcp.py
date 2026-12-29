@@ -683,12 +683,15 @@ def _splice_toml_section(
     return "".join(new_lines)
 
 
+# Each release installs both names. A PATH name has no folder, so a .ps1 can only be meant with one.
+BARE_LAUNCHERS = tuple(name + end for name in ("dot_bridge", "dot-bridge") for end in ("", ".cmd", ".exe"))
+
+
 def launcher_directory(command: Any) -> Path | None:
     """Recognize checkout launchers even after the previous checkout disappeared."""
     if isinstance(command, str):
         path = Path(command)
-        names = ("dot_bridge.cmd", "dot_bridge", "dot_bridge.ps1", "dot_bridge.exe")
-        if path.is_absolute() and path.name.lower() in names:
+        if path.is_absolute() and path.name.lower() in (*BARE_LAUNCHERS, "dot_bridge.ps1"):
             return path.parent
     return None
 
@@ -706,7 +709,7 @@ def _bridge_arguments(current: dict[str, Any]) -> tuple[list[str], int]:
         raise ValidationError("Expected a list of arguments for dot_bridge MCP.")
     command = current.get("command")
     refusal = "Another command owns this MCP entry. Review config.toml."
-    native = launcher_directory(command) or command in ("dot_bridge", "dot_bridge.cmd", "dot_bridge.exe")
+    native = launcher_directory(command) or command in BARE_LAUNCHERS
     if (native or command is None) and not args:
         return [], 0
     # Older policy-only tables left the command to setup.

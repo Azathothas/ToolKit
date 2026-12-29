@@ -31,7 +31,7 @@ def other_installation(command, launcher):
     path = Path(command)
     return (
         path.is_absolute()
-        and path.name.lower() in ("dot_bridge", "dot_bridge.exe", "dot_bridge.cmd", "dot_bridge.ps1")
+        and path.name.lower().replace("-", "_") in ("dot_bridge", "dot_bridge.exe", "dot_bridge.cmd", "dot_bridge.ps1")
         and path.is_file()
         and path.resolve() != Path(launcher).resolve()
     )
