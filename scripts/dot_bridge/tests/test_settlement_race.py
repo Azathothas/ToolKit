@@ -96,3 +96,15 @@ def test_detached_stop_records_timeout_only_after_confirmation(tmp_path, monkeyp
     service.interrupt_turn.side_effect = confirmed
     assert receipt.stop_detached(tmp_path, service, expired=True)
     assert replay.Receipt(receipt.path).data["reader_timeout"] == replay.READER_TIMEOUT_S
+
+
+def test_legacy_chat_stream_replays_on_the_first_read(tmp_path):
+    from types import SimpleNamespace
+
+    receipt = replay.Receipt(tmp_path / ("a" * 64 + ".json"))
+    receipt.save(state="retired", phase="terminal", settled_text="answer", response_id="chatcmpl-original")
+    req = SimpleNamespace(wire="chat", model="model", artifacts=False, include_usage=True, stream=True)
+    receipt.render_settled(req, None)
+    writer = Mock()
+    receipt.replay(writer)
+    assert writer._write_sse.call_args.args == ("[DONE]",)

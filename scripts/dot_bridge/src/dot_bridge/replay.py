@@ -1328,7 +1328,7 @@ class Receipt:
             identity = self.data["response_id"]
             if not isinstance(identity, str) or not identity:
                 raise invalid
-            if events[-1] == [None, "[DONE]"]:
+            if tuple(events[-1]) == (None, "[DONE]"):
                 _check_chat(events[:-1], identity, self.data["output_items"])
                 return
             frames = []
