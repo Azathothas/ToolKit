@@ -1019,6 +1019,10 @@ def check_before_discard(manager, worker, row):
             "final_copy_first_failure",
         ):
             member.pop(key, None)
+        if "replacement" in source:
+            from .compute_draft import SCHEMA
+
+            member["schema"] = SCHEMA
         manager._store(worker, row, cancel_saved_retirement=source)
         if path is not None:
             with suppress(Exception):

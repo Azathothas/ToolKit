@@ -13,6 +13,7 @@ from .runtime_env import server_clock_offset
 # The record format of this build. Leases of the builds before it use other locks for the same record, so the two
 # builds must not manage one lease together.
 SCHEMA = 2
+REPLACEMENT_RETIREMENT = "compute-replace-retirement/1"
 OTHER_BUILD = "lease_from_other_build"
 
 
@@ -37,6 +38,14 @@ def side_lock(manager, worker, kind, wait=30.0):
 
 def other_build(row):
     receipt = row.get("compute")
+    if isinstance(receipt, dict) and receipt.get("schema") == REPLACEMENT_RETIREMENT:
+        source = (receipt.get("saved_source") or {}).get("replacement") or {}
+        return not (
+            row.get("state") == "cleanup_pending"
+            and source.get("id")
+            and source["id"] == receipt.get("replacement_retire")
+            and source.get("handle") == receipt.get("generation")
+        )
     return isinstance(receipt, dict) and receipt.get("schema") != SCHEMA
 
 

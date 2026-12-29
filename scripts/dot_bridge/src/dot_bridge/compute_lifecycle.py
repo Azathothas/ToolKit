@@ -1846,6 +1846,11 @@ def _commit_retirement(manager, worker, skip_copy, saved_source):
             begin_cleanup(row)
         elif may_end_sessions(row):
             row["compute"]["allow_ssh_loss"] = True
+        if saved_source and "replacement" in saved_source:
+            from .compute_draft import REPLACEMENT_RETIREMENT
+
+            # Older cleanup paths cannot recheck the replacement disk after a process exit.
+            row["compute"]["schema"] = REPLACEMENT_RETIREMENT
         if skip_copy:
             row["compute"]["skip_final_copy"] = True
         if not told:
