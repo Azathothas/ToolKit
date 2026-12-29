@@ -31,7 +31,7 @@ def shells(line, folder):
 
 
 @windows
-@pytest.mark.parametrize("name", ["plain", "Jane Doe", "Pat O'Neil & Co", "Jürgen Müller"])
+@pytest.mark.parametrize("name", ["plain", "Jane Doe", "Pat O'Neil & Co", "T\u00fcr \u00d6ffnung"])
 def test_the_printed_sign_in_runs_in_every_shell(tmp_path, monkeypatch, name):
     """`& { $oldHome=...` was printed also in Command Prompt, which cannot run it."""
     user = tmp_path / name
