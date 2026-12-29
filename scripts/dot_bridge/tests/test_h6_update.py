@@ -979,3 +979,51 @@ def test_refused_publication_creates_no_store_through_a_link(tmp_path):
     with pytest.raises(ValueError, match="linked"):
         upgrade_install.replace_posix(link, tmp_path / "bin", None, None)
     assert not list(real.iterdir())
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_preview_preserves_pending_selection_when_path_is_a_wrapper(update, monkeypatch, keep):
+    args, root, _, launcher = update
+    args.dry_run = True
+    args.keep_gateways = keep
+    versions = root / VERSIONS
+    versions.mkdir()
+    journal = versions / "previous"
+    state = json.dumps({"selection": None, "stops": {}, "version": "0.2.0"})
+    journal.write_text(state)
+    wrapper = launcher.with_name("shell-wrapper")
+    wrapper.touch()
+    monkeypatch.setattr(updater, "path_launcher", lambda: wrapper)
+
+    def launch(_):
+        updater.recover(versions)
+        return {"launcher": str(launcher)}
+
+    monkeypatch.setattr(updater, "launcher_info", launch)
+    report = updater.update_release(args)
+    assert journal.is_file() and journal.read_text() == state
+    assert str(wrapper) in report["error"] and str(launcher.parent) in report["error"]
+
+
+def test_probe_of_verified_wrapper_cannot_retire_a_release_during_preview(update, monkeypatch):
+    from dot_bridge.release_layout import reconcile_releases
+
+    args, root, _, launcher = update
+    args.dry_run = True
+    versions = root / VERSIONS
+    cached = versions / "dot-bridge-v0.1.17"
+    cached.mkdir(parents=True)
+    (cached / "lease").touch()
+    (cached / "inactive-since").write_text("1")
+    wrapper = launcher.with_name("shell-wrapper")
+    wrapper.touch()
+    monkeypatch.setattr(updater, "path_launcher", lambda: wrapper)
+
+    def launch(_):
+        reconcile_releases(versions)
+        return {"launcher": str(launcher)}
+
+    monkeypatch.setattr(updater, "launcher_info", launch)
+    report = updater.update_release(args)
+    assert "error" not in report and report["path_wrapper"] == str(wrapper)
+    assert (cached / "lease").is_file()

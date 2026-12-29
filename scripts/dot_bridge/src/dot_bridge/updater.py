@@ -15,7 +15,7 @@ import tomllib
 import urllib.error
 import urllib.request
 from functools import partial
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
 from . import __version__
@@ -936,7 +936,16 @@ def update_release(args, *, ask=None):
         if not on_path:
             raise ValueError(f"Put {launcher.parent} first on PATH and retry.")
         if not os.path.samefile(on_path, launcher):
-            identity = launcher_info(on_path).get("launcher")
+            with writer(root) if args.dry_run else nullcontext():
+                if args.dry_run and any(
+                    (root / VERSIONS / name).exists() for name in ("previous", "first-publication.json")
+                ):
+                    raise ValueError(
+                        f"Checking the PATH wrapper {on_path} can resume the interrupted update. "
+                        f"Put {launcher.parent} first on PATH and rerun the preview."
+                    )
+                # An ordinary version query also retires expired releases unless a writer holds the receipt.
+                identity = launcher_info(on_path).get("launcher")
             if not identity or Path(identity).resolve() != launcher.resolve():
                 raise ValueError(f"Put {launcher.parent} first on PATH and retry.")
             report["path_wrapper"] = str(on_path)
