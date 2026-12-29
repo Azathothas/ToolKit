@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=dd8635c8565bd2f881b6a4d049c299c141d709bb9e4cc5d9a84e39c7f025e993 -->
+<!-- bridge-sha256: PinnedSha256=b16206ea9fc0873b01b45546b7881a313b755b769bcdfcf0b7b6bd9614d56988 -->
 
 # dot-bridge-operator
 
@@ -420,6 +420,17 @@ Check the route with `dot_bridge doctor --network`. If the local port is busy, s
 For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
 supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
 
+On POSIX, Ctrl-C or SIGTERM stops the foreground supervisor and its listener.
+The default access log rotates at 32 MiB and keeps one previous file. Log review reads both files.
+Choose a different filename with `serve --log-file` to manage rotation yourself.
+On POSIX the bridge creates access logs with mode 0600. Check permissions on existing logs separately.
+
+Managed `gateway status` searches the last 256 KiB across both files. It shows up to 10 requests for the current pool revision.
+Live acceptance checks search the last 2 MiB for the requested model and effort.
+
+If a listener exits during a stream, a listener using the same log can record `stream_lost` with reason `listener_exited`.
+Check the prior turn result before submitting again.
+
 ### Restart a gateway without a pause
 
 A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
@@ -534,11 +545,7 @@ Use `dot_bridge usage --view activity` for the calendar, peak day, longest strea
 
 Run `dot_bridge usage --source bridge --view health` for errors, trends, throttling, hedging and slow models.
 Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
-The default access log rotates at 32 MiB and keeps one previous file. Reports read both files.
-For a different retention policy, set `serve --log-file` to a different path and manage its rotation.
-
-After a listener exits mid-stream, the next listener records `stream_lost` for unfinished requests.
-Check the prior turn result before submitting again.
+See [gateway checks](#your-first-gateway) for log retention and interrupted streams.
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
 
 For both payers by member and model, run the first command. The next two select
@@ -1861,8 +1868,10 @@ dot_bridge pool create team --members primary,secondary --same-workspace --share
 | --- | --- | --- |
 | `NAME` | `required` | `name` |
 | `--members MEMBERS` | `required` | `Comma-separated cg_profile names or aliases.` |
-| `--same-workspace` | `optional` | `Require distinct users of one workspace.` |
-| `--share-history` | `optional` | `History sharing is inside dot_bridge only. On failover, dot_bridge sends this conversation's history to the other member's account as that user's own private thread. Nothing is shared in the ChatGPT workspace.` |
+| `--same-workspace` | `required` | `Require distinct users of one workspace.` |
+| `--share-history` | `required` | `History sharing is inside dot_bridge only. On failover, dot_bridge sends this conversation's history to the other member's account as that user's own private thread. Nothing is shared in the ChatGPT workspace.` |
+
+To move a conversation to another account, send both sides of the history and each tool call and result. If the client resends user messages without assistant replies, it stays on the original account. Responses clients can continue there with `previous_response_id`.
 
 ### acp
 

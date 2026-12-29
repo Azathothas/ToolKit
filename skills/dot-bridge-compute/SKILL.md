@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=756b0749d29efd13b74a7548ea0e711fffd0d14e9dfa84484c428df03cba59ad -->
+<!-- bridge-sha256: PinnedSha256=5785a21b9d90efb51c6ee95dfb4ab88e8e307bbf34a7f2e07366c82b9034bdbd -->
 
 # dot-bridge-compute
 
@@ -681,6 +681,8 @@ dot_bridge compute up dev --ttl 2h --json
 | `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with anything on it stays and is named.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
+After an interrupted setup, repeat the command with `--resume LEASE --setup FILE` or use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. If the outcome is unknown, inspect the lease before changing the script for a new run.
+
 ### compute guest
 
 `Start, stop or inspect the guest of a lease.`
@@ -770,6 +772,8 @@ dot_bridge compute copy dev.dbr:/workspace/file ./file
 | `--to DST` | `optional, repeatable` | `Copy to this place too. Repeat it. Up to four copies run at once.` |
 | `--via {relay,rendezvous,pc}` | `optional` | `The way between two other machines. Without it: the relay, and rendezvous if the relay does not work.` |
 | `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional` | `Connections at once. Without it: up to 16 over the relay, else 1.` |
+
+When copying into an existing directory, the bridge keeps files found only at the destination. A tree copy reports their count when it finds any. If the count fails, check `extra_files_error` in the JSON receipt.
 
 ### compute ssh-config
 
@@ -890,7 +894,7 @@ dot_bridge compute job start dev --name check -- uname -s
 | `--request-id REQUEST_ID` | `optional` | `With an explicit lease, reuse these 32 lowercase hexadecimal digits for retries of one start.` |
 | `--cpu TEXT` | `optional` | `Without LEASE: choose only among machines whose processor has this text, for example 9V74.` |
 | `--dir DIR` | `optional` | `Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.` |
-| `[ARG ...]` | `optional` | `Use -- before the command and its arguments.` |
+| `ARG ...` | `required` | `Use -- before the command and its arguments.` |
 
 ### compute job list
 
@@ -1016,6 +1020,10 @@ dot_bridge compute save dev
 | `[DIR]` | `optional` | `Local recovery directory.` |
 | `--include-outputs` | `optional` | `Include declared outputs under the save limits.` |
 | `--include-credentials` | `optional` | `Include credential-like files, Git objects without a name and all values of Git settings in the save.` |
+
+On `save_step_timeout` or `save_step_failed`, the report names the step and the time spent. Check how many bytes reached this computer. Repeat your original command to reuse them. If you use `next_argv`, restore `--include-outputs` for a save or `--skip-copy` for retirement if you supplied that option originally.
+
+On `no_active_record`, check the lease name with `dot_bridge compute list --offline`.
 
 After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. Restore leaves those hooks inactive.
 

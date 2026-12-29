@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=ae8c57c3bf2d981ff3e77652454a70705725cff14cdfa4867714caae8a7138b9 -->
+<!-- bridge-sha256: PinnedSha256=b45d4695d14e7b0732e3eb28c1fd943cf067d8ebf0ac4ce18eebcdc5e05d15d2 -->
 
 # dot-bridge-remote
 
@@ -206,7 +206,7 @@ dot_bridge update --dry-run
 | `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 
-Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Setup, update and uninstall edit their own entries. A settings link must point to a regular file. That file must be owned by you. A TOML section can need reformatting. Then check the warning for the backup path.
+Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Setup, update and uninstall edit their own entries. A settings link must point to a regular file. That file must be owned by you. If its permissions change during the edit, review the file and retry. A TOML section can need reformatting. Then check the warning for the backup path.
 
 The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 

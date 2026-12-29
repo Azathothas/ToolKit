@@ -2348,7 +2348,7 @@ dot_bridge update --dry-run
 | `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 
-Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Setup, update and uninstall edit their own entries. A settings link must point to a regular file. That file must be owned by you. A TOML section can need reformatting. Then check the warning for the backup path.
+Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Setup, update and uninstall edit their own entries. A settings link must point to a regular file. That file must be owned by you. If its permissions change during the edit, review the file and retry. A TOML section can need reformatting. Then check the warning for the backup path.
 
 The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 
@@ -2932,6 +2932,8 @@ dot_bridge compute up dev --ttl 2h --json
 | `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with anything on it stays and is named.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
+After an interrupted setup, repeat the command with `--resume LEASE --setup FILE` or use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. If the outcome is unknown, inspect the lease before changing the script for a new run.
+
 ### compute guest
 
 `Start, stop or inspect the guest of a lease.`
@@ -3021,6 +3023,8 @@ dot_bridge compute copy dev.dbr:/workspace/file ./file
 | `--to DST` | `optional, repeatable` | `Copy to this place too. Repeat it. Up to four copies run at once.` |
 | `--via {relay,rendezvous,pc}` | `optional` | `The way between two other machines. Without it: the relay, and rendezvous if the relay does not work.` |
 | `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional` | `Connections at once. Without it: up to 16 over the relay, else 1.` |
+
+When copying into an existing directory, the bridge keeps files found only at the destination. A tree copy reports their count when it finds any. If the count fails, check `extra_files_error` in the JSON receipt.
 
 ### compute ssh-config
 
@@ -3141,7 +3145,7 @@ dot_bridge compute job start dev --name check -- uname -s
 | `--request-id REQUEST_ID` | `optional` | `With an explicit lease, reuse these 32 lowercase hexadecimal digits for retries of one start.` |
 | `--cpu TEXT` | `optional` | `Without LEASE: choose only among machines whose processor has this text, for example 9V74.` |
 | `--dir DIR` | `optional` | `Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.` |
-| `[ARG ...]` | `optional` | `Use -- before the command and its arguments.` |
+| `ARG ...` | `required` | `Use -- before the command and its arguments.` |
 
 ### compute job list
 
@@ -3267,6 +3271,10 @@ dot_bridge compute save dev
 | `[DIR]` | `optional` | `Local recovery directory.` |
 | `--include-outputs` | `optional` | `Include declared outputs under the save limits.` |
 | `--include-credentials` | `optional` | `Include credential-like files, Git objects without a name and all values of Git settings in the save.` |
+
+On `save_step_timeout` or `save_step_failed`, the report names the step and the time spent. Check how many bytes reached this computer. Repeat your original command to reuse them. If you use `next_argv`, restore `--include-outputs` for a save or `--skip-copy` for retirement if you supplied that option originally.
+
+On `no_active_record`, check the lease name with `dot_bridge compute list --offline`.
 
 After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. Restore leaves those hooks inactive.
 
@@ -4432,8 +4440,10 @@ dot_bridge pool create team --members primary,secondary --same-workspace --share
 | --- | --- | --- |
 | `NAME` | `required` | `name` |
 | `--members MEMBERS` | `required` | `Comma-separated cg_profile names or aliases.` |
-| `--same-workspace` | `optional` | `Require distinct users of one workspace.` |
-| `--share-history` | `optional` | `History sharing is inside dot_bridge only. On failover, dot_bridge sends this conversation's history to the other member's account as that user's own private thread. Nothing is shared in the ChatGPT workspace.` |
+| `--same-workspace` | `required` | `Require distinct users of one workspace.` |
+| `--share-history` | `required` | `History sharing is inside dot_bridge only. On failover, dot_bridge sends this conversation's history to the other member's account as that user's own private thread. Nothing is shared in the ChatGPT workspace.` |
+
+To move a conversation to another account, send both sides of the history and each tool call and result. If the client resends user messages without assistant replies, it stays on the original account. Responses clients can continue there with `previous_response_id`.
 
 ### mcp
 
@@ -6882,7 +6892,9 @@ header `x-dot-bridge-context-window-reduced` then names both sizes, for example 
 If no member can hold the whole history, a new worker can start without the oldest entries.
 The response header `x-dot-bridge-history-entries-omitted` gives their count. The access log calls it `history_entries_omitted`.
 
-A move to another account or model requires the whole history, including attachments and tool results.
+If a client resends its user messages but omits the assistant replies, the conversation stays on its account even when that account is full.
+To allow a move, send both sides of the conversation, including attachments and tool results. With the Responses API, use `previous_response_id` to continue on the original account.
+If the client replaces earlier messages with a summary, another member can use it when the original worker would also start fresh.
 For `pool_replay_required`, send portable history without `previous_response_id`.
 
 The gateway skips members with a recorded worker block when work can move.
@@ -7046,6 +7058,17 @@ Check the route with `dot_bridge doctor --network`. If the local port is busy, s
 
 For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
 supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
+
+On POSIX, Ctrl-C or SIGTERM stops the foreground supervisor and its listener.
+The default access log rotates at 32 MiB and keeps one previous file. Log review reads both files.
+Choose a different filename with `serve --log-file` to manage rotation yourself.
+On POSIX the bridge creates access logs with mode 0600. Check permissions on existing logs separately.
+
+Managed `gateway status` searches the last 256 KiB across both files. It shows up to 10 requests for the current pool revision.
+Live acceptance checks search the last 2 MiB for the requested model and effort.
+
+If a listener exits during a stream, a listener using the same log can record `stream_lost` with reason `listener_exited`.
+Check the prior turn result before submitting again.
 
 ### Restart a gateway without a pause
 
@@ -7611,7 +7634,7 @@ On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds 
 the last 200 logs read. Concurrent readers update offsets under `job-cursors.lock`. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
 If another program holds the file, the log is still printed and stderr says that the offset was not saved.
 
-For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
+For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
@@ -7771,7 +7794,8 @@ A file goes to the named path, or into an existing directory under its source na
 the named directory. Copy handles regular files and directories and refuses source symlinks and special files.
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
 older files.
-Copy keeps files found only at the destination and reports their count when copying a tree into an existing directory.
+Copy keeps files found only at the destination. When you copy a tree into an existing directory, the receipt reports any extra files.
+If the bridge cannot count them, the copy can still succeed. Check `extra_files_error` in the receipt.
 
 A file that a program writes at the moment can arrive in a mixed state, for example a database. Stop the program first.
 
@@ -7887,11 +7911,15 @@ dot_bridge compute up dev --setup ./setup-tools.sh
 ```
 
 When the lease is ready, the bridge runs the script as the job `setup`. It uses the `#!` interpreter of the script, or `sh`.
-It shows the output and waits for the exit code. On failure, the command exits with 1 and keeps the lease.
-Repeat `dot_bridge compute up --resume LEASE --setup FILE` or `dot_bridge compute up --continue LIST` to recover the same run, or start a fresh one after a confirmed failure.
+It shows the output and waits for the exit code. If the script fails on a single lease, the command exits with 1 and keeps the lease.
+
+When you recover a run, the bridge can report its saved exit code even after the machine removes the output.
+Use `dot_bridge compute up --resume LEASE --setup FILE` for one lease or `dot_bridge compute up --continue LIST` for a fleet.
+After a confirmed failure, the next attempt can start a fresh run.
 
 If the PC stopped before the script started, the same command starts it now. The machine starts each request only once.
 If the result is unknown, the report says what happened and names one command that goes on.
+An older fleet list may have neither a setup request ID nor an exit code. The bridge leaves that setup alone.
 
 **HTTPS in containers of a guest.** The network around a guest ends HTTPS and makes certificates of its own. The guest
 trusts them, and a container in it does not: `pip`, `npm` or `curl` there say `self-signed certificate in certificate
