@@ -128,6 +128,11 @@ def handover(manager, item):
             rows = manager.records()
             before = compute_session.ssh_names(manager.home, rows)
             for handle in handles:
+                if handle not in rows:
+                    refuse(
+                        "replacement_disk_changed",
+                        "A lease disappeared before handover. Inspect the recorded handles with dot_bridge compute list.",
+                    )
                 compute_draft.local(manager, handle, rows[handle])
             if transfer(rows, item):
                 compute_session.guest_aliases(rows)

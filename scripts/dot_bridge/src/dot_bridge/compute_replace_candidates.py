@@ -119,7 +119,11 @@ def resume_start(manager, worker, name, ident):
 
 
 def admit(manager, item, save):
-    member = manager.record(item["handle"])["compute"]
+    row = manager.record(item["handle"])
+    if row is None:
+        item["outcome"] = "source_gone"
+        return
+    member = row["compute"]
     guest = member.get("guest_options") or {}
     for name in item["names"]:
         slot = item["candidates"].setdefault(name, {})
@@ -201,7 +205,11 @@ def measure(manager, item):
     if item.get("outcome"):
         return
     old = item["handle"]
-    member = manager.record(old)["compute"]
+    row = manager.record(old)
+    if row is None:
+        item["outcome"] = "source_gone"
+        return
+    member = row["compute"]
     urls, download = member.get("probe_urls"), member.get("download_url")
 
     def probe(handle):

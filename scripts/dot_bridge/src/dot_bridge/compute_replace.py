@@ -19,6 +19,7 @@ from .result_files import check_relative
 OUTCOMES = {
     "no_free_configuration": "Fewer than four configurations are free. The source stays in place.",
     "candidate_unconfirmed": "A candidate start or release could not be confirmed. The source kept its name. Inspect the reported leases with dot_bridge compute list.",
+    "source_gone": "The recorded source lease is gone. Inspect the current leases with dot_bridge compute list.",
     "no_capacity": "The service has no capacity for the batch. The source stays in place.",
     "replacement_access_in_use": "Existing external access cannot be transferred atomically. The source kept its names and no candidate was leased.",
     "no_better_machine": "No clean candidate measured clearly better. The source stays in place. Measure it again before requesting a fresh batch.",
@@ -69,6 +70,9 @@ def snapshot(manager, target, visible=None):
 
 def reserve(manager, item):
     row = manager.record(item["handle"])
+    if row is None:
+        item["outcome"] = "source_gone"
+        return
     local(manager, item["handle"], row)
     member = end.identity(row, item["generation"], item["disk"])
     if not was_admitted(row) or member.get("fleet"):

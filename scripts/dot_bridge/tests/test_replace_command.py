@@ -102,3 +102,14 @@ def test_unfit_retry_after_a_lost_no_better_receipt_never_buys_again(tmp_path, m
     monkeypatch.setattr(r, "reserve", lambda *a: pytest.fail("authorized the same batch a second time"))
     report, code = r.command(manager, "--unfit")
     assert code == 1 and report["machines"][0]["reason"] == "no_better_machine"
+
+
+def test_source_gone_while_waiting_does_not_block_other_swaps(tmp_path):
+    from dot_bridge import compute_replace as r
+
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases.json", record=lambda w: None, records=lambda: {})
+    plan = r.Plan(tmp_path)
+    plan.open("old", lambda: [dict(alias="old", handle="first", generation="first", disk="disk")])
+    report, code = r.command(manager, "old")
+    assert code == 1 and report["machines"][0]["reason"] == "source_gone"
+    assert plan.open("--unfit", lambda: [])["sources"] == []
