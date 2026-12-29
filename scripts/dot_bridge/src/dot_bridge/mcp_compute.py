@@ -831,6 +831,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             dry_run=bool(args.get("dry_run")),
             expect=args.get("expect", []),
             inputs=args.get("inputs", []),
+            end_old=args.get("end_old") is True,
             yes=args.get("yes") is True,
             visible=visible,
             scope=hashlib.sha256(owner.encode()).hexdigest(),
@@ -847,7 +848,11 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                             owners.pop(handle)
                     else:
                         owners.setdefault(handle, owner)
-                if machine["state"] == "replaced" and owners.get(machine["source"]) == owner:
+                if (
+                    machine["state"] == "replaced"
+                    and not machine.get("source_retained")
+                    and owners.get(machine["source"]) == owner
+                ):
                     owners.pop(machine["source"])
             if argv := machine.pop("next_argv", None):
                 machine["next"] = next_call(argv)
@@ -896,10 +901,11 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_replace",
-            "Preview replacement of one lease or the unfit leases. After review set yes to buy candidates and delete verified sources.",
+            "Preview replacement of one lease or the unfit leases. Set yes after review. The original stays until expiry unless end_old is true.",
             {
                 "lease": LEASE,
                 "unfit": {"type": "boolean"},
+                "end_old": {"type": "boolean"},
                 "yes": {"type": "boolean"},
                 "dry_run": {"type": "boolean", "description": "Preview access handover without leasing candidates."},
                 "trial": {"type": "string"},

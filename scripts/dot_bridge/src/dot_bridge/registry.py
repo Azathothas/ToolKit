@@ -1559,7 +1559,7 @@ FAILURES = {
         "other", "compute", "Wait for the tailnet name, then repeat compute replace."
     ),
     "confirmation_required": Failure(
-        "other", "compute", "Review replacement exclusions before authorizing deletion with --yes."
+        "other", "compute", "Review replacement exclusions before authorizing the handover with --yes."
     ),
     "replacement_pending": Failure("other", "compute", "Resume the replacement named in the receipt."),
     "replacement_busy": Failure("other", "compute", "Wait for the current replacement to finish."),

@@ -94,3 +94,65 @@ def test_claim_recovers_without_moving_ssh_back(tmp_path, monkeypatch, failure):
     tail.move(m, item, park=False)
     tail.verify(m, item)
     assert rig.inventory()[old_node["device"]]["hostname"] == old_node["parked"]
+
+
+@pytest.mark.parametrize("occupied", [0, 1, 2])
+def test_old_alias_and_policy_commit_together(occupied):
+    from dot_bridge import compute_lifecycle as life, compute_replace as swap
+
+    rows, item = records(), receipt()
+    item.update(files={"work": "a" * 64}, end_old=False)
+    rows["old"]["compute"].update(grant=8000, quiet_until=50000, keep={"until": None}, ttl_seconds=30000)
+    for n in range(occupied):
+        rows[str(n)] = dict(compute=dict(alias="dev-old" if n == 0 else "dev-old-2"))
+    assert end.transfer(rows, item)
+    old = rows["old"]["compute"]
+    assert old["alias"] == ("dev-old" if not occupied else f"dev-old-{occupied + 1}")
+    assert old["replacement_old"]["files"] == item["files"]
+    assert not life.renewal_due(rows["old"], 8000, 7400)
+    assert life.kept_until(rows["old"]) is None and not old.get("quiet_until")
+    assert life.is_kept(rows["new"], 7400) and rows["new"]["compute"]["quiet_until"] == 50000
+    assert not end.transfer(rows, item)
+    assert swap.snapshot(SimpleNamespace(records=lambda: {"old": rows["old"]}), "--unfit") == []
+
+
+def test_end_old_is_explicit_and_pinned(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace as swap
+    from dot_bridge.cli import _build_parser
+
+    parser = _build_parser()
+    assert parser.parse_args(["compute", "replace", "dev", "--end-old"]).end_old
+    assert not parser.parse_args(["compute", "replace", "dev", "--yes"]).end_old
+    m = SimpleNamespace(path=tmp_path / "leases", records=lambda: {}, record=lambda h: {})
+    data = swap.Plan(tmp_path).open("dev", lambda: [dict(handle="old", alias="dev", end_old=False)])
+    monkeypatch.setattr(swap, "proceed", lambda *a: pytest.fail("changed the decision"))
+    with pytest.raises(BridgeError, match="end-old"):
+        swap.command(m, "dev", yes=True, end_old=True)
+    assert swap.Plan(tmp_path).open("dev", lambda: []) == data
+
+
+def test_retained_lease_stays_in_tool_scope(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace as swap, mcp_compute
+    from test_mcp_compute import call, scope, server
+
+    d = server(tmp_path)
+    me = scope("one")
+    owners = mcp_compute._owners(d, tmp_path)
+    owners["old"] = me
+
+    def command(m, target, **opts):
+        return {
+            "machines": [
+                dict(
+                    state="replaced", source="old", source_retained=not opts["end_old"], candidates=[dict(handle="new")]
+                )
+            ]
+        }, 0
+
+    monkeypatch.setattr(swap, "command", command)
+    try:
+        for immediate in (False, True):
+            _, failed = call(d, "compute_replace", http=True, scope=me, lease="dev", yes=True, end_old=immediate)
+            assert not failed and owners["new"] == me and ("old" in owners) == (not immediate)
+    finally:
+        d.close()

@@ -37,7 +37,8 @@ The profile journal records the next state for each source handle. Each repeat r
 | `claim` | Rename the verified candidate device to the released name, then check its device ID in the tailnet inventory and peer map. |
 | `doors` | Publish the candidate’s own group keys and pair. Wait for peer receipts, including other profiles, or for the old pair to expire. |
 | `withdraw` | Remove the old door by immutable handle and confirm the candidate still serves the group. |
-| `retire` | Recheck both disks through guarded shutdown, including on a later reap. Match the source release receipt before releasing the destination fence. |
+| `retain` | Finish publication with the previous disk reachable by its old-machine alias. Skip retirement. |
+| `retire` | Only with `--end-old`.  Recheck both disks through guarded shutdown, including on a later reap. Match the source release receipt before releasing the destination fence. |
 | `complete` | Return the recorded handles, measurements, timings and disposition. |
 
 The old lease remains available by handle throughout external publication. Repeat the original command after any interruption.

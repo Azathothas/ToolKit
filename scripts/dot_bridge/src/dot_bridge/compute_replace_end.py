@@ -151,7 +151,11 @@ def transfer(rows, item):
         )
     source.update(alias=item["winner"], replacement_retire=item["id"])
     dest.update(alias=item["alias"] or item["winner"], ttl_seconds=duration, replacement_receipt=item["id"])
-    if not item["alias"]:
+    if not item.get("end_old"):
+        from .compute_replace_old import retain
+
+        retain(rows, item, source)
+    elif not item["alias"]:
         source.pop("alias")
     dest["schema"] = compute_draft.REPLACEMENT_DESTINATION
     dest.pop("fleet")
@@ -395,8 +399,6 @@ def retire(manager, item):
 
 
 def finish_target(manager, item):
-    from .compute_fleet_look import change
-
     if manager.record(item["handle"]) is not None:
         refuse("cleanup_pending", "The source still has a lease record. Resume the replacement to confirm retirement.")
 
@@ -406,6 +408,12 @@ def finish_target(manager, item):
             "cleanup_pending",
             "The source record is gone but this replacement has no confirmed release receipt. Inspect both lease handles with dot_bridge compute list.",
         )
+
+    release_target(manager, item)
+
+
+def release_target(manager, item):
+    from .compute_fleet_look import change
 
     def release(member):
         if member.get("replacement_receipt") != item["id"] or member.get("schema") not in (

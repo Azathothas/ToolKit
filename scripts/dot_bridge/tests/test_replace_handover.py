@@ -52,7 +52,7 @@ def test_switch_preserves_absolute_deadline_and_recovers_ack():
 
     rows, item = records(), receipt()
     assert transfer(rows, item)
-    assert rows["old"]["compute"]["alias"] == "spare"
+    assert rows["old"]["compute"]["alias"] == "dev-old"
     got = rows["new"]["compute"]
     assert got["alias"] == "dev" and got["ttl_seconds"] == 890
     assert got["assigned_to"] == "task" and got["quiet_until"] == 100
@@ -177,6 +177,7 @@ def test_published_group_transfers_intent_and_keeps_source_pair_until_ack():
     from dot_bridge.compute_replace_end import transfer
 
     rows, item = records(), receipt()
+    item["end_old"] = True
     intent = {"name": "team", "since": 10, "by": "owner"}
     rows["old"]["compute"]["group"] = dict(intent, revision=8, client="old-key", pair="old-pair", expires=100)
     item["group"] = intent.copy()

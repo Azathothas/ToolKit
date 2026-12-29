@@ -26,6 +26,7 @@ STAGES = (
     "claim",
     "doors",
     "withdraw",
+    "retain",
     "retire",
     "complete",
 )
@@ -100,7 +101,12 @@ class Plan:
         return data
 
     def advance(self, data, item):
-        item["stage"] = STAGES[STAGES.index(item["stage"]) + 1]
+        if item["stage"] == "withdraw" and item.get("end_old"):
+            item["stage"] = "retire"
+        elif item["stage"] == "retain":
+            item["stage"] = "complete"
+        else:
+            item["stage"] = STAGES[STAGES.index(item["stage"]) + 1]
         self.save(data)
 
     def save(self, data):

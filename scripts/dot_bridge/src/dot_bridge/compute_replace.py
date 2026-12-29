@@ -49,6 +49,8 @@ def snapshot(manager, target, visible=None):
         member = row.get("compute") or {}
         if row.get("state") != "running" or not member or other_build(row) or member.get("fleet"):
             continue
+        if member.get("replacement_old") or member.get("replacement_retire"):
+            continue
         fault = compute_fitness.verdict(member, time.time())
         if not named and not fault:
             continue
@@ -123,6 +125,15 @@ def proceed(manager, plan, data, item):
             started = time.monotonic()
             work.trial(manager, item)
             item["trial_seconds"] = round(time.monotonic() - started, 2)
+        elif (
+            stage == "handover"
+            and (manager.record(work.candidate(item)) or {}).get("compute", {}).get("replacement_receipt") == item["id"]
+        ):
+            # A lost registry acknowledgement must not rehash the now independent disks.
+            if (manager.record(item["handle"]) or {}).get("compute", {}).get("replacement_retire") != item["id"]:
+                raise BridgeError(
+                    "The handover records disagree. Inspect both handles with compute list.", code="conflict"
+                )
         elif stage in ("inspect", "handover"):
             if stage == "inspect" and item.get("inputs"):
                 work.copy(manager, item, save, remaining=True)
@@ -146,7 +157,16 @@ def proceed(manager, plan, data, item):
         elif stage == "withdraw":
             if item.get("group"):
                 end.withdraw(manager, item)
+        elif stage == "retain":
+            from .compute_replace_old import finish
+
+            finish(manager, item)
         elif stage == "retire":
+            if not item.get("end_old"):
+                raise BridgeError(
+                    "This older retirement has no --end-old decision. Inspect both handles with compute list.",
+                    code="conflict",
+                )
             end.retire(manager, item)
         else:
             raise ValidationError("Unrecognized replacement stage. Preserve the replacement receipt.")
@@ -178,6 +198,8 @@ def machine(item, rows):
         name=item["alias"] or item["handle"],
         source=item["handle"],
         source_name=compute_session.alias_of(source) or item["handle"],
+        source_retained=bool(source.get("replacement_old")),
+        end_old=bool(item.get("end_old")),
         stage=item["stage"],
         replacement=work.candidate(item) if item.get("winner") else None,
         candidates=candidates,
@@ -190,13 +212,13 @@ def machine(item, rows):
 
 
 def stage_after_handover(item):
-    return item["stage"] in ("publish", "park", "claim", "doors", "withdraw")
+    return item["stage"] in ("publish", "park", "claim", "doors", "withdraw", "retain", "retire")
 
 
 WARNING = (
     "Each source can add four paid leases. Copy time and charges have no fixed upper bound here. "
     "Interrupted leases can keep billing until released or expired. "
-    "Retirement deletes the old disk with no rollback. Only verified /workspace content and recorded settings move. "
+    "Expiry or retirement deletes the old disk with no rollback. Only verified /workspace content and recorded settings move. "
     "Back up everything else first, including home files, .config, .ssh, /etc, /opt, /var/lib databases, "
     "cron, systemd units, installed packages, Docker images, containers, volumes and mount settings. "
     "Links, sockets, special permissions or unreadable files can block the copy. Sparse files may expand. "
@@ -204,7 +226,7 @@ WARNING = (
     "Unmanaged work and late writes can be lost. "
     "The new machine has a different SSH host key. Personal known_hosts files stay unchanged. "
     "Clients with saved keys may refuse access. Verify the new key independently before updating them. "
-    "After review repeat with --yes (yes=true in the tool) to authorize purchase and deletion."
+    "After review repeat with --yes (yes=true in the tool) to authorize this purchase and handover."
 )
 
 
@@ -259,7 +281,7 @@ def preview(manager, sources, *, confirmation=False):
         replacement = work.candidate(item) if item.get("winner") else None
         if stage == "complete":
             lines = [item.get("detail") or OUTCOMES.get(item.get("outcome"), "This replacement is already complete.")]
-        elif stage in ("publish", "park", "claim", "doors", "withdraw", "retire") or (
+        elif stage in ("publish", "park", "claim", "doors", "withdraw", "retain", "retire") or (
             stage == "handover" and member.get("replacement_retire") == item["id"]
         ):
             lines = [f"The alias handover is already committed. Resume at {stage} on the recorded leases."]
@@ -282,6 +304,10 @@ def preview(manager, sources, *, confirmation=False):
                 "External names can be unavailable for 0 or more seconds. Propagation and interrupted commands have no fixed upper limit."
             )
         if stage != "complete":
+            if item.get("end_old"):
+                lines.append(
+                    "--end-old deletes the source after final checks. A file that is saved in the last seconds can be lost."
+                )
             lines.append(WARNING)
         lines += blocked
         machines.append(
@@ -305,7 +331,19 @@ def preview(manager, sources, *, confirmation=False):
     return dict(schema="compute-replace/1", machines=machines), int(any(m["reason"] for m in machines))
 
 
-def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, scope=None, dry_run=False, yes=False):
+def command(
+    manager,
+    target,
+    *,
+    trial=None,
+    expect=(),
+    inputs=(),
+    visible=None,
+    scope=None,
+    dry_run=False,
+    yes=False,
+    end_old=False,
+):
     if not target:
         raise ValidationError("Choose a lease name or --unfit.")
     if inputs and (not trial or any("/" in name for name in inputs)):
@@ -324,7 +362,7 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                 if selection is not None:
                     return selection
                 return [
-                    dict(s, target=target, trial=trial, expect=list(expect), inputs=list(inputs))
+                    dict(s, target=target, end_old=end_old, trial=trial, expect=list(expect), inputs=list(inputs))
                     for s in snapshot(manager, target, visible)
                 ]
 
@@ -373,6 +411,8 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
             data = plan.open(target, select, scope=scope, completed=completed, read_only=preview_only)
             if preview_only:
                 return preview(manager, data["sources"], confirmation=not dry_run)
+            if any(s["stage"] != "complete" and bool(s.get("end_old")) != end_old for s in data["sources"]):
+                raise ValidationError("The saved --end-old decision differs. Resume with the original options.")
             pause_admission = False
             for index, item in enumerate(data["sources"]):
                 if pause_admission and item["stage"] in ("reserve", "admit"):
@@ -445,13 +485,18 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                     )
                     continue
                 outcome = item.get("outcome")
+                result = machine(item, manager.records())
+                success = (
+                    f"The replacement holds the name. The source remains as {result['source_name']}."
+                    if result["source_retained"]
+                    else "The replacement holds the name and the source lease ended."
+                )
                 machines.append(
                     dict(
-                        machine(item, manager.records()),
+                        result,
                         state="kept" if outcome else "replaced",
                         reason=outcome,
-                        detail=item.get("detail")
-                        or OUTCOMES.get(outcome, "The replacement holds the name and the source lease ended."),
+                        detail=item.get("detail") or OUTCOMES.get(outcome, success),
                     )
                 )
             data["finished"] = all(s["stage"] == "complete" for s in data["sources"])

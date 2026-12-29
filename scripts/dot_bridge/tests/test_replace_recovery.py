@@ -34,6 +34,10 @@ def emulate(folder, stop):
                 os.kill(os.getpid(), signal.SIGKILL)
             os._exit(73)
 
+    if stop.startswith("retain-"):
+        (folder / "retain-test").touch()
+        stop = stop.removeprefix("retain-")
+    retained = (folder / "retain-test").exists()
     if stop.startswith("access-"):
         (folder / "access-test").touch()
         stop = stop.removeprefix("access-")
@@ -53,6 +57,7 @@ def emulate(folder, stop):
             admission="admitted",
             service_allocated_at=time.time(),
             ttl_seconds=86400,
+            grant=time.time() + 18000,
             class_name="dot_draft",
             **(rig.enroll(worker) if access else {}),
             **extra,
@@ -235,7 +240,13 @@ def emulate(folder, stop):
 
                 mp.setattr(compute_guest_tailnet, "workers", credentials)
         report, code = replace.command(
-            manager, "work", yes=True, trial="first/untracked", expect=["first/trial-result"], inputs=["first"]
+            manager,
+            "work",
+            yes=True,
+            end_old=not retained,
+            trial="first/untracked",
+            expect=["first/trial-result"],
+            inputs=["first"],
         )
         if access and stop == "missing-credential":
             found = report["machines"][0]
@@ -250,7 +261,7 @@ def emulate(folder, stop):
             assert "work.dbr" in found["detail"] and "credential" in found["detail"]
             assert manager.record(found["replacement"])["compute"]["alias"] == "work" and manager.record(old)
             mp.setattr(compute_guest_tailnet, "workers", rig.service)
-            report, code = replace.command(manager, "work", yes=True)
+            report, code = replace.command(manager, "work", yes=True, end_old=not retained)
         if access and code and report["machines"][0]["stage"] == "doors":
             machine = report["machines"][0]
             assert machine["reason"] == "replacement_group_pending" and manager.record(old)
@@ -259,7 +270,7 @@ def emulate(folder, stop):
                 and rig.machine(FOREIGN).list["known_hosts"].find(rig.machine(old).says["host"]) >= 0
             )
             replace.end.compute_group.tend(rig.remote, FOREIGN, rig.remote.record(FOREIGN))
-            report, code = replace.command(manager, "work", yes=True)
+            report, code = replace.command(manager, "work", yes=True, end_old=not retained)
     if stop in ("no-capacity", "no-better", "job-runs", "interrupt-copy"):
         found = report["machines"][0]
         assert manager.record(old)["compute"]["alias"] == "work"
@@ -277,7 +288,16 @@ def emulate(folder, stop):
     assert code == 0, report
     machine = report["machines"][0]
     assert machine["source"] == old
-    if access:
+    if retained:
+        assert manager.record(old)["state"] == "running"
+        assert manager.record(old)["compute"]["alias"] == "work-old"
+        assert machine["source_name"] == "work-old" and machine["source_retained"]
+        assert manager.record(machine["replacement"])["compute"]["schema"] == 2
+        assert "saved_source" not in manager.record(old)["compute"]
+        assert len(manager.records()) == (3 if access else 2)
+        if access:
+            assert rig.machine(old).list is None
+    elif access:
         assert set(manager.records()) == {LOCAL, machine["replacement"]}
         rig.after(machine["replacement"])
     else:
@@ -291,9 +311,13 @@ def emulate(folder, stop):
 @pytest.mark.parametrize(
     "border",
     [
-        *("before-" + s for s in STAGES[:-1]),
-        *("after-" + s for s in STAGES[1:]),
+        *(("retain-" if s == "retain" else "") + "before-" + s for s in STAGES[:-1]),
+        *(("retain-" if s == "retain" else "") + "after-" + s for s in STAGES[1:]),
         "claim",
+        "retain-before-handover",
+        "retain-after-publish",
+        "retain-final-reply",
+        "retain-access-door-withdrawn",
         *("access-before-" + s for s in ("park", "claim", "doors", "withdraw")),
         *("access-after-" + s for s in ("park", "claim", "doors", "withdraw")),
         *("access-" + s for s in ("rename-source", "rename-candidate", "door-published", "door-withdrawn")),
@@ -322,6 +346,10 @@ def test_refused_replacement_keeps_original_name(tmp_path, outcome):
 @pytest.mark.parametrize("failure", ["missing-credential", "lost-credential"])
 def test_access_failure_preserves_the_current_alias_and_disks(tmp_path, failure):
     emulate(tmp_path, "access-" + failure)
+
+
+def test_replacement_keeps_both_leases(tmp_path):
+    emulate(tmp_path, "retain-normal")
 
 
 if __name__ == "__main__":

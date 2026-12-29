@@ -843,7 +843,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     replace.add_argument(
         "--yes",
         action="store_true",
-        help="Authorize paid candidates and deletion of the original after reviewing the preview.",
+        help="Authorize paid candidates and the reviewed handover.",
+    )
+    replace.add_argument(
+        "--end-old",
+        action="store_true",
+        help="End the old lease after final checks. A file saved in the last seconds can be lost.",
     )
 
     def replacement_name(value):
@@ -4469,6 +4474,7 @@ def main(argv: list[str] | None = None) -> int:
                         trial=args.trial,
                         expect=args.expect or [],
                         inputs=args.input or [],
+                        end_old=args.end_old,
                         yes=args.yes,
                         dry_run=args.dry_run,
                     )
