@@ -4,7 +4,8 @@
 import json
 import secrets
 
-from filelock import FileLock
+from .profile_locks import FileLock
+from .fileio import read_shared
 
 from .errors import BridgeError
 from .sessions import _atomic_write_json
@@ -31,9 +32,9 @@ class Plan:
         self.path = directory / "compute-replace.json"
         self.lock = FileLock(str(self.path) + ".lock", timeout=0, mode=0o600)
 
-    def open(self, target, select, *, scope=None):
+    def open(self, target, select, *, scope=None, completed=None):
         try:
-            current = json.loads(self.path.read_bytes())
+            current = json.loads(read_shared(self.path))
         except FileNotFoundError:
             current = None
         if current and not current.get("finished"):
@@ -46,6 +47,14 @@ class Plan:
                     f"Replacement is already in progress. Resume with dot_bridge compute replace {current['target']}.",
                     code="replacement_pending",
                 )
+            return current
+        if (
+            current
+            and completed
+            and target == current["target"]
+            and (scope is None or scope == current.get("scope"))
+            and completed(current)
+        ):
             return current
         sources = []
         for source in select():

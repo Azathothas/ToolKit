@@ -151,7 +151,21 @@ def command(manager, target, *, trial=None, expect=(), visible=None, scope=None)
             def select():
                 return [dict(s, trial=trial, expect=list(expect)) for s in snapshot(manager, target, visible)]
 
-            data = plan.open(target, select, scope=scope)
+            def completed(previous):
+                if target == "--unfit" or len(previous["sources"]) != 1:
+                    return False
+                item = previous["sources"][0]
+                if item.get("outcome") or not item.get("winner"):
+                    return False
+                new = work.candidate(item)
+                if visible is not None and new not in visible and item["handle"] not in visible:
+                    return False
+                row = manager.record(new) or {}
+                return row.get("compute", {}).get("replacement_receipt") == item["id"] and (
+                    target == item["handle"] or compute_session.resolve_handle(manager, target) == new
+                )
+
+            data = plan.open(target, select, scope=scope, completed=completed)
             for item in data["sources"]:
                 if trial and trial != item.get("trial") or expect and list(expect) != item.get("expect"):
                     raise ValidationError("The saved trial differs. Resume the original replacement.")
