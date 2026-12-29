@@ -65,21 +65,9 @@ def reserve(manager, item):
             "The source was not admitted or belongs to an unfinished fleet. Inspect it with dot_bridge compute status.",
             code="conflict",
         )
-    # Check jobs before setup receipts, so a running setup also gives its wait command.
-    jobs, code = compute_job.ask(manager, item["handle"], "list")
-    if code:
-        raise BridgeError(
-            "Could not confirm whether jobs are running. Inspect the source with dot_bridge compute job list.",
-            code=jobs.get("reason") or "job_unverified",
-        )
-    if running := [j["name"] for j in jobs["jobs"] if j["state"] == "running"]:
-        wait = ["job", "wait", item["handle"], running[0]]
-        raise BridgeError(
-            "Jobs still running: " + ", ".join(running) + ". Wait with dot_bridge compute " + " ".join(wait) + ".",
-            code="job_runs",
-            details={"wait": wait},
-        )
-    item["setup"] = end.setup_digest(member)
+    with end.compute_writers.activity(manager, item["handle"], "inspection"):
+        end.holdings(manager, row, None)
+        item["setup"] = end.setup_digest(member)
     if (room := compute_configurations.places(manager)) is not None and room["free"] < 4:
         item["outcome"] = "no_free_configuration"
 

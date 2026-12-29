@@ -26,3 +26,21 @@ def test_no_capacity_calls_no_admission(monkeypatch, tmp_path):
     assert code == 1
     assert report["machines"][0]["reason"] == "no_free_configuration"
     assert not report["machines"][0]["candidates"][0].get("handle")
+
+
+@pytest.mark.parametrize("action,reason", [("copy", "lease_writer_active"), ("inspection", "lease_inspection_active")])
+def test_an_active_source_is_kept_before_any_purchase(tmp_path, monkeypatch, action, reason):
+    from dot_bridge import compute_replace as r, compute_writers
+    from dot_bridge.env_access import Environments
+    from dot_bridge.errors import BridgeError
+
+    manager = Environments(tmp_path, None, None)
+    worker = "env-" + "1" * 32
+    member = dict(schema=2, generation=worker, workspace_id="d", admission="admitted", quiet_until=10**10)
+    manager._store(worker, dict(mode="draft", state="running", compute=member))
+    monkeypatch.setattr(r, "local", lambda *a: None)
+    monkeypatch.setattr(r.compute_job, "ask", lambda *a: pytest.fail("probed during active source operation"))
+    with compute_writers.activity(manager, worker, action):
+        with pytest.raises(BridgeError) as exc:
+            r.reserve(manager, dict(handle=worker, generation=worker, disk="d"))
+        assert exc.value.code == reason

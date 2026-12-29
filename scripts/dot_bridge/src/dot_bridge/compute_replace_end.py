@@ -144,6 +144,12 @@ def holdings(manager, row, files):
             code="job_runs",
             details={"wait": ["job", "wait", worker, jobs[0]]},
         )
+    if files is None:  # Before leasing candidates, files still have to be copied.
+        if seen["containers"] or seen["volumes"]:
+            refuse(
+                "unsaved_work", "The source has containers or volumes. Inspect them with dot_bridge compute unsaved."
+            )
+        return
     extra = []
     for path, _ in seen["files"]:
         parts = PurePosixPath(path).parts
