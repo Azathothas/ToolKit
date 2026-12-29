@@ -55,6 +55,7 @@ Check user, project and local overrides together. After an interrupted write, re
 
 Use `--model` for a visible Dot model or configured alias.
 Use `--haiku-model` for a separate model that supports low effort. Omit the effort suffix.
+
 On a configured gateway, run `claude -p "Say OK"` with its normal family name.
 Messages and token counting use catalog-backed family aliases by default, after profile aliases.
 Inspect `alias_patterns` with `dot_bridge models --json`, `GET /v1/models` or `bridge_capabilities`.
@@ -114,10 +115,11 @@ Pending leases cannot execute commands. Only verified deletion retires a provisi
 The bridge stores short-lived verification digests in `.dot_bridge/env/attachment.json`.
 For `environment_unverified`, check `env status` and the original worker binding.
 Run `dot_bridge env info --worker HANDLE --docker` for the driver, Docker usage and free workspace bytes.
+Commands can reuse an inventory check for 20 seconds. Forks still check the live thread on each attachment.
+
 Run `dot_bridge usage --managed --since 7d` for standalone fork and draft lease hours recorded by this profile.
 Days use UTC, open leases accrue until their release is observed, and older running leases use their recorded creation time.
 The service allowance, remaining hours and reset are unknown. A capacity refusal records the retry delay at that time.
-Commands can reuse an inventory check for 20 seconds. Forks still check the live thread on each attachment.
 
 A legacy lease can lack the original thread. Never substitute a fork.
 After new evidence, use `dot_bridge env gc --recheck HANDLE`. Verify the original binding.
@@ -451,10 +453,15 @@ ASSUMED for planning. A 119 MB image used 419 MB. The sample lacks a verified da
 
 Check image and build cache usage with `docker system df`. Check guest space with `df -h /workspace`.
 The provider controls the default daemon.
-With rootless Docker tools and user namespaces available, run `dot_bridge env docker start --worker HANDLE` for a separate overlay2 daemon, or add `--driver fuse-overlayfs` if the guest supports FUSE.
-Add `--mirror-url URL` for a Docker Hub pull-through cache and `--data-dir DIR` for an existing, exclusively mounted volume that outlives the container.
-Inspect it with `dot_bridge env info --worker HANDLE --docker-context dot-bridge` and build inside the guest with `docker --context dot-bridge build .`.
-Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt, or pipe a short-lived token with `--password-stdin`. Docker stores the credential in the guest until logout.
+
+With rootless Docker tools and user namespaces, `dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon.
+Add `--driver fuse-overlayfs` if the guest supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
+`--data-dir DIR` names an existing, exclusively mounted volume that outlives the container.
+Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
+In the guest, build with `docker --context dot-bridge build .`.
+
+Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
+To pipe a short-lived token, add `--password-stdin`. Docker stores the credential in the guest until logout.
 
 Check `command -v rootbox` first. Each call starts a fresh inner container with a shared `/workspace`.
 Run the update, install and tool together. Read the output in the guest shell.
@@ -2729,6 +2736,7 @@ Exit codes 0, 1 and 75 mean success, failure and no end yet.
 A reported worker outcome includes the corresponding `verdict` string in JSON.
 Without selectors, `dot_bridge machine wait` reports each newly ended worker once, including workers started by a lead.
 When all ends were reported and no worker runs, it returns exit code 0 and an empty `ended` list in JSON.
+
 On a lead machine, overlapping waits for the same end give it to one reader. If that reader dies before printing,
 the next wait can report the end. A later wait with an explicit selector can still read the outcome again.
 
@@ -2874,12 +2882,14 @@ $names = ($reply | ConvertFrom-Json).given_out
    Use `--download-url HTTPS_URL` to choose a small object or a server supporting byte ranges.
    Repeat `--probe-url HTTPS_URL` to choose up to four HEAD endpoints on `measure` or `up --count`.
    The timer reserves one download every six hours, including failed attempts, and skips quiet visits.
+
    Each lease contributes one rate to the same-target median, using the measured group or peers sampled in the past day.
    Two looks at or below one-third of the median across at least three leases mark the download slow.
    A look with failures on more than 40 percent of participating leases is excluded for that endpoint.
    More than three percent failed in two corroborated looks can flag a lease.
    The day rule also detects corroborated faults across six four-minute periods affecting at least one percent of requests.
    CPU comparisons use the median for the same processor and expire at the next comparable measurement or boot.
+
    Read transfer rates, medians and verdicts with `compute list`, `compute top`, `compute check` or `compute status NAME --json`.
    `dot_bridge events --until machine.unfit` waits for a transition.
 
@@ -3496,6 +3506,7 @@ secrets.
 Use `--include-credentials` to include credential-like files, Git objects without a name and all values of Git settings. Choose a fresh directory when switching back
 to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if they changed.
 Stop writers before saving because work written after the final check can still be lost.
+
 A copy to or from the lease, an upload, or a foreground command started by this version in the same profile keeps the lease open. Repeat retirement after it finishes.
 Finish commands started by older versions before retiring the lease.
 Stop writers on the machine and transfers from other computers before saving because this PC cannot see them.
@@ -3507,7 +3518,6 @@ If work would be lost, `compute down` lists it and asks whether to continue. Wit
 A job that still runs also counts as work. The answer names it and the command that waits for it, for example
 `dot_bridge compute job wait dev train`. `down --save` saves the files first and then keeps the machine for the job.
 Repeat either command with `--yes` to end the job with the machine. A job that has ended does not hold the machine.
-Let copies to the machine end before you run `compute down`. A file that arrives after the last look is lost.
 
 To keep the work, stop writers and run `dot_bridge compute down dev --save`, using your lease name in place of dev.
 Use `--yes` on ordinary retirement only when you have saved what you need or intend to discard it. `env stop` checks compute leases too. Its `--yes` skips that check entirely.
