@@ -111,6 +111,33 @@ def changed(roots, since, until):
     return found, complete
 
 
+UNIT = re.compile(r"cloud-agent-[0-9a-f]{12}\.service")
+
+
+def of_the_enrollment(path, home):
+    """Files that the enrollment writes beside ~/.dtn, under names that a user could take. Their content decides."""
+    try:
+        name = path.relative_to(home).as_posix()
+    except ValueError:
+        return False
+    try:
+        units = home / ".config/systemd/user"
+        if path.parent in (units, units / "default.target.wants") and UNIT.fullmatch(path.name):
+            unit = units / path.name
+            if path != unit and Path(os.readlink(path)).name != path.name or unit.is_symlink():
+                return False
+            starts = re.findall(r"(?m)^\s*Exec\w+\s*=\s*(.*)$", unit.read_text()[:65536])
+            return bool(starts) and all(re.search(r"/\.dtn/bridge\.sh(\s|\"|'|$)", line) for line in starts)
+        if name == ".local/share/tailscale/tailscaled.log.conf":
+            # A tailscaled of the user keeps its identity there too.
+            other = shutil.which("tailscaled")
+            inside = other is None or Path(other).resolve().is_relative_to((home / ".dtn").resolve())
+            return inside and (home / ".dtn/bin/tailscale").exists() and "PrivateID" in json.loads(path.read_text())
+    except (OSError, ValueError, TypeError):
+        pass
+    return False
+
+
 def ranked(paths, home):
     """Folders with few changes first. An installed program has thousands, and must not hide one note of the user."""
     depth = len(home.parts) + 1
@@ -168,6 +195,7 @@ def main(verb, *args):
         }
         roots.update({Path(name): ((), 0) for name in OTHERS})
         paths, complete = changed(roots, began(home, args[0]), time.monotonic() + 25)
+        paths = [path for path in paths if not of_the_enrollment(path, home)]
         chosen = ranked(paths, home)[:MOST]
         containers, asked = stopped(home)
         own = json.loads(args[2]) if args[2:] else ()

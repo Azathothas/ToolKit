@@ -489,3 +489,76 @@ def test_an_older_previous_machine_is_not_forgotten(swapped):
 def test_the_refusal_says_that_both_machines_cost(swapped):
     report, _ = swap.command(swapped.manager, "dev", yes=True, end_old=True)
     assert "dev and dev-old both live and cost" in "\n".join(swap.display(report).splitlines()[-3:])
+
+
+# Families of registry.FILES in the home folder of a lease that a look has to see, and why.
+COMPARED = {
+    "W/.profile and W/.bashrc": "a user changes them too, so their content is compared",
+    "W/.local/{bin,opt}/ and W/.cargo/bin": "a user installs programs there too, so their content is compared",
+    "W/.config/dot-bridge-cloud-worker/env.sh": "the same on each machine, compared by content",
+    "W/.agents/skills/{cloud-worker-ops,tailbridge}/SKILL.md": "the same on each machine, compared by content",
+}
+
+
+def test_no_file_of_the_bridge_is_forgotten():
+    """Seen live: three files of the enrollment counted as the user's, so --end-old never went through on a guest."""
+    import itertools
+    import re
+
+    from dot_bridge import replace_left
+    from dot_bridge.registry import FILES
+
+    def spelled(name):
+        parts = [
+            p.split(",") if "," in p else ["{" + p + "}"] if i % 2 else [p]
+            for i, p in enumerate(re.split(r"[{}]", name))
+        ]
+        return ["".join(words) for words in itertools.product(*parts)]
+
+    left_out = set(OWN_HOME) | replace_left.HOME
+    missing = []
+    for family in FILES:
+        for home in ("W/", "{remote-home}/"):
+            if not family.startswith(home + ".") or family in COMPARED:
+                continue
+            for name in spelled(family.removeprefix(home).split("[")[0].rstrip("/")):
+                known = any(name == own or name.startswith(own + "/") for own in left_out)
+                if not known and "cloud-agent-" not in name and not name.endswith("tailscaled.log.conf"):
+                    missing.append(family)
+    assert not missing, "Put these into OWN_HOME, or into COMPARED with a reason"
+    assert any("cloud-agent-" in f for f in FILES) and any("tailscaled.log.conf" in f for f in FILES)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Runs on a Linux lease")
+def test_content_decides_whose_unit_and_log_identity_it_is(tmp_path, monkeypatch):
+    from dot_bridge import replace_left
+
+    units, wants = tmp_path / ".config/systemd/user", tmp_path / ".config/systemd/user/default.target.wants"
+    wants.mkdir(parents=True)
+    (tmp_path / ".dtn/bin").mkdir(parents=True)
+    (tmp_path / ".dtn/bin/tailscale").write_text("")
+    texts = {
+        "cloud-agent-0123456789ab.service": f"[Service]\nExecStart={tmp_path}/.dtn/bridge.sh up\nExecStop={tmp_path}/.dtn/bridge.sh down\n",
+        "cloud-agent-aaaaaaaaaaaa.service": "[Service]\nExecStart=/home/user/mine.sh\n",
+        "cloud-agent-bbbbbbbbbbbb.service": f"[Service]\nExecStartPre=/home/user/mine.sh\nExecStart={tmp_path}/.dtn/bridge.sh\n",
+        "my-app.service": f"[Service]\nExecStart={tmp_path}/.dtn/bridge.sh\n",
+    }
+    for name, text in texts.items():
+        (units / name).write_text(text)
+        os.symlink(units / name, wants / name)
+    conf = tmp_path / ".local/share/tailscale/tailscaled.log.conf"
+    conf.parent.mkdir(parents=True)
+    conf.write_text('{"PrivateID": "x"}')
+    monkeypatch.setattr(replace_left.shutil, "which", lambda name: None)
+
+    def ours():
+        return {
+            p.relative_to(tmp_path).as_posix()
+            for p in tmp_path.rglob("*")
+            if replace_left.of_the_enrollment(p, tmp_path)
+        }
+
+    unit, log = "cloud-agent-0123456789ab.service", ".local/share/tailscale/tailscaled.log.conf"
+    assert ours() == {f".config/systemd/user/{unit}", f".config/systemd/user/default.target.wants/{unit}", log}
+    monkeypatch.setattr(replace_left.shutil, "which", lambda name: "/usr/sbin/tailscaled")  # A user has one of his own.
+    assert log not in ours()

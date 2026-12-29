@@ -1385,6 +1385,18 @@ FILES = {
         "session-start.sh tailnet_worker",
         "Rootless node and compatibility helpers",
     ),
+    "W/.config/systemd/user/cloud-agent-{id}.service": FileFamily(
+        "W/.config/systemd/user/cloud-agent-{id}.service",
+        "Tailnet",
+        "session-start.sh tailnet_worker",
+        "Unit that starts ~/.dtn/bridge.sh, with its link in default.target.wants",
+    ),
+    "W/.local/share/tailscale/tailscaled.log.conf": FileFamily(
+        "W/.local/share/tailscale/tailscaled.log.conf",
+        "Tailnet",
+        "session-start.sh tailnet_worker",
+        "Log identity of the tailscaled in ~/.dtn",
+    ),
     "W/.dtn-tailbridge[.part.*]": FileFamily(
         "W/.dtn-tailbridge[.part.*]", "Tailnet", "tailnet_worker, userland.sh", "Verified helper"
     ),
