@@ -75,7 +75,7 @@ def test_machine_token_allows_model_requests_only(place):
     assert headers["authorization"] == "Bearer " + place.gateway.token
     # The PC adds this one itself: a machine gets no container of the account and no folder of the PC.
     dots = {name: value for name, value in headers.items() if name.startswith("x-dot")}
-    assert dots == {"x-dot-bridge-environment": "none"}
+    assert dots == {"x-dot-bridge-environment": "none", "x-dot-bridge-limit-wait": "1"}
     assert ask(place, "GET", "/v1/codex/models?client_version=1", "b" * 64, machine="b")[0] == 200
     assert ask(place, "GET", "/healthz", "a" * 64)[0] == 200
     seen = len(place.gateway.seen)
@@ -846,3 +846,22 @@ def test_check_names_a_gateway_without_the_service_at_once(place, monkeypatch, c
         "no model list from the service" in problems[0]["what"] and "The machine itself answers" in problems[0]["what"]
     )
     assert not any("tunnel" in item["what"] for item in problems)
+
+
+def test_departure_after_upload_closes_the_gateway_connection():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    async def leave():
+        client = asyncio.StreamReader()
+        client.feed_data(b"order")
+        gateway = Mock(drain=AsyncMock())
+        task = asyncio.create_task(machine_supervisor.Supervisor.upload(client, gateway, 5))
+        await asyncio.sleep(0)
+        gateway.write.assert_called_once_with(b"order")
+        gateway.close.assert_not_called()
+        client.feed_eof()
+        await asyncio.wait_for(task, 2)
+        gateway.close.assert_called_once()
+
+    asyncio.run(leave())

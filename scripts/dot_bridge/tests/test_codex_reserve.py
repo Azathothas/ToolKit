@@ -426,3 +426,116 @@ def test_local_codex_cap_reports_no_payer(reserve):
     assert row["error_code"] == "gateway_share_limit"
     assert row["billing"] == "none"
     assert reply.headers["x-dot-bridge-billing"] == "none"
+
+
+def machine_stream(reserve, name):
+    body = dict(model=CODEX_MODEL, stream=True, input="hello")
+    headers = {"thread-id": name, "turn-id": "one", "x-dot-bridge-limit-wait": "1"}
+    return reserve.h.post(PATH, body, headers)
+
+
+def test_machine_stream_waits_in_order(reserve, monkeypatch):
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+
+    monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.25)
+    wall = Clock(monkeypatch)
+    reserve.shares.set(*CODEX, 1, None)
+    assert reserve.ask("first").status_code == 200
+    ended(reserve.shares)
+    with clients(reserve.h, 2) as pool:
+        second = pool.submit(machine_stream, reserve, "second")
+        held(reserve.h, second)
+        third = pool.submit(machine_stream, reserve, "third")
+        held(reserve.h, second, third)
+        assert len(reserve.turns) == 1
+        wall.ahead += 70
+        assert reserve.ask("late").status_code == 429
+        assert completed(second.result(8))["output_text"] == "OK"
+        ended(reserve.shares)
+        assert len(reserve.turns) == 2 and not third.done()
+        wall.ahead += 70
+        assert completed(third.result(8))["output_text"] == "OK"
+    assert len(reserve.turns) == 3
+
+
+def test_machine_stream_deadline_and_disconnect(reserve):
+    import httpx
+    from provider_harness import TOKEN, sse_events
+    from test_limit_wait import waits
+
+    reserve.h.config["limit_wait_seconds"] = 0.6
+    reserve.h.restart()
+    reserve.shares.set(*CODEX, 1, None)
+    assert reserve.ask("first").status_code == 200
+    reply = machine_stream(reserve, "second")
+    assert reply.status_code == 200
+    error = sse_events(reply.text)[-1]["response"]["error"]
+    assert error["reason"] == "gateway_share_limit" and error["retry_at"]
+    assert error["code"] == "invalid_prompt"  # End the client retry loop once the gateway wait is spent.
+    headers = {"Authorization": f"Bearer {TOKEN}", "thread-id": "gone", "x-dot-bridge-limit-wait": "1"}
+    with httpx.stream(
+        "POST", reserve.h.base + PATH, headers=headers, json=dict(model=CODEX_MODEL, input="hello", stream=True)
+    ) as stream:
+        assert stream.status_code == 200
+        assert waits(reserve.h)
+
+    def departed():
+        with reserve.shares.transaction() as db:
+            return not waits(reserve.h) and not db.execute("SELECT * FROM queue").fetchall()
+
+    until(departed)
+    assert len(reserve.turns) == 1
+
+
+def test_machine_stream_waits_for_recorded_reset(reserve, monkeypatch):
+    from datetime import UTC, datetime
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+
+    reserve.shares.set(*CODEX, 1, None)
+    opens = None
+
+    def evidence(home):
+        nonlocal opens
+        if opens is None:
+            opens = time.time() + 0.7
+        if time.time() < opens:
+            until_time = datetime.fromtimestamp(opens, UTC).isoformat()
+            return dict(state="refused", count=1, retry_after=until_time, reset_at=until_time)
+        return dict(state="unknown", count=0)
+
+    monkeypatch.setattr(codex_limits, "member_evidence", evidence)
+    monkeypatch.setattr(codex_limits, "health", evidence)
+    with clients(reserve.h) as pool:
+        reply = pool.submit(machine_stream, reserve, "first")
+        held(reserve.h, reply)
+        assert not reserve.turns
+        assert completed(reply.result(8))["output_text"] == "OK"
+    assert len(reserve.turns) == 1
+
+
+def test_queue_rank_survives_client_admission(tmp_path):
+    shares = Shares(tmp_path)
+    shares.set(*CODEX, 1, None)
+    shares.wait([CODEX], "first", 1)
+    shares.wait([CODEX], "second", 2)
+    shares.admit([("client", "agent"), CODEX], "first")
+
+
+def test_machine_stream_waits_after_empty_quota_refusal(reserve, monkeypatch):
+    from datetime import UTC, datetime
+    from test_provider_bridge import completed
+    from dot_bridge import quota_cache
+
+    reserve.shares.set(*CODEX, 1, None)
+    reserve.full.update("ab")
+
+    def window(*args, **kwargs):
+        reserve.full.clear()
+        reset = datetime.fromtimestamp(time.time() + 0.5, UTC).isoformat()
+        return "usage_limit_exceeded", "limit", dict(reset_at=reset, retry_after=reset)
+
+    monkeypatch.setattr(quota_cache, "codex_limit", window)
+    assert completed(machine_stream(reserve, "one"))["output_text"] == "OK"
+    assert len(reserve.turns) == 2

@@ -102,5 +102,6 @@ class RecordedLimit(BridgeError):
 def refusal(evidence):
     until = evidence["retry_after"]
     error = RecordedLimit(f"The pool is waiting after a recorded Codex usage limit. Retry at {until}.")
+    error.retry_at = until
     error.retry_after = max(1, datetime.fromisoformat(until).timestamp() - time.time())
     return error

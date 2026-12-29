@@ -326,7 +326,8 @@ class Shares:
                             retry = min(retry, now + REST)
                         raise ShareLimit(*subject, maximum, until, min(retry, until) if until else retry, now)
                 db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
-                db.execute("DELETE FROM queue WHERE conversation=?", (conversation,))
+        # Each subject needs the original rank. Remove it only after the whole admission succeeds.
+        db.executemany("DELETE FROM queue WHERE conversation=?", ((key,) for key in conversations))
 
 
 def command(home, args):

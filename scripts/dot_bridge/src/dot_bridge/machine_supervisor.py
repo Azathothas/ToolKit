@@ -547,6 +547,7 @@ class Supervisor:
             # account or a folder of this PC.
             kept.append("x-dot-bridge-environment: none")
             if asked["method"] == "POST":
+                kept.append("x-dot-bridge-limit-wait: 1")
                 kept.append(f"content-length: {asked['size']}")
             head = f"{asked['method']} {asked['target']} HTTP/1.1\r\n" + "\r\n".join(kept) + "\r\n\r\n"
             out.write(head.encode("latin-1"))
@@ -580,6 +581,12 @@ class Supervisor:
             size -= len(data)
             out.write(data)
             await out.drain()
+
+        # One request per TLS connection. Propagate a departure even while the gateway is quiet.
+        try:
+            await reader.read(1)
+        finally:
+            out.close()
 
     async def download(self, far, writer, name, turn):
         """Copy the answer. One request per connection keeps the two sides in step."""

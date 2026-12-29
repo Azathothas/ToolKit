@@ -1879,7 +1879,7 @@ def create_http_server(
                 headers = {**(headers or {}), **hedge.queue_headers(attempts[-1][1])}
             self._send_classified_error(shown, headers)
 
-        def _codex_refusal(self, code, cause=None, headers=None):
+        def _codex_refusal(self, code, cause=None, headers=None, *, empty_response=None):
             """A Codex limit in its one form, from the windows that the service shows now."""
             snapshot = None
             try:
@@ -1892,6 +1892,15 @@ def create_http_server(
             )
             if self._codex_member:
                 codex_limits.remember(self._codex_member, fields["reset_at"])
+            if (
+                empty_response
+                and fields["retry_after"]
+                and self._codex_route()
+                and not getattr(cause, "details", {}).get("unkeyed_submission")
+            ):
+                # A confirmed quota rejection before any output. The existing receipt and
+                # portability checks still decide whether this request can continue.
+                self._hold_limit(codex_limits.refusal(fields), response_id=empty_response, admitted=True)
             if headers is not None and fields["retry_after"]:
                 left = dt.datetime.fromisoformat(fields["retry_after"]).timestamp() - time.time()
                 headers["Retry-After"] = str(max(1, math.ceil(left)))
@@ -1899,13 +1908,27 @@ def create_http_server(
 
         def _turn_failure(self, ex, code, message, headers):
             if code in _CODEX_QUOTA_CODES and self._codex_quota is not None:
-                return self._codex_refusal(code, getattr(ex.handle, "upstream_error", None), headers)
+                return self._codex_refusal(
+                    code,
+                    getattr(ex.handle, "upstream_error", None),
+                    headers,
+                    empty_response=None if ex._output_seen else ex.response_id,
+                )
             return code, *_worker_failure(ex, code, message, headers, pooled=bool(state.dot_pool))
 
-        def _send_classified_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
-            if exc.code in _CODEX_QUOTA_CODES and self._codex_quota is not None and not self._held_writer:
+        def _send_classified_error(
+            self, exc: BridgeError, headers: dict[str, str] | None = None, *, empty_response=None
+        ) -> None:
+            if (
+                exc.code in _CODEX_QUOTA_CODES
+                and self._codex_quota is not None
+                and (not self._held_writer or empty_response)
+            ):
                 headers = dict(headers or {})
-                code, message, fields = self._codex_refusal(exc.code, exc, headers)
+                code, message, fields = self._codex_refusal(exc.code, exc, headers, empty_response=empty_response)
+                if self._held_writer:
+                    self._write_held_error(BridgeError(message, code=code), fields)
+                    return
                 self._send_error(
                     429,
                     message,
@@ -3472,13 +3495,18 @@ def create_http_server(
             once = self.headers.get("x-dot-bridge-force-once")
             if once and re.fullmatch("[0-9a-f]{32}", once) and self._route != _Route.COUNT and not state.dot_pool:
                 force = dot_limits.fleet_force(self._resolve_principal_profile(principal).codex_home, once)
-            while True:
-                try:
-                    with dot_limits.request(force=force):
-                        return self._generate(principal, body, wire=wire)
-                except limit_wait.Held as held:
-                    if not self._await_limit(held.args[0], wire):
-                        return
+            try:
+                while True:
+                    try:
+                        with dot_limits.request(force=force):
+                            return self._generate(principal, body, wire=wire)
+                    except limit_wait.Held as held:
+                        if not self._await_limit(held.args[0], wire):
+                            return
+            finally:
+                # A retry can end before reaching admission, for example if the operator closed the model.
+                if self._queue and not self.server.closing.is_set():
+                    self._leave_queue()
 
         def _wait_enabled(self, req):
             return bool(config.limit_wait_seconds and req.stream and self.headers.get("X-Dot-Bridge-Limit-Wait") != "0")
@@ -3505,9 +3533,17 @@ def create_http_server(
 
         def _hold_limit(self, exc, *, response_id=None, admitted=False):
             """Raise Held if this refusal can wait here for the end of the limit. Otherwise the caller answers."""
-            if not self._limit_request or dot_limits.forced() or self._codex_route():
+            if not self._limit_request or dot_limits.forced():
                 return
             req, contexts, _ = self._limit_request
+            codex = self._codex_route()
+            recorded = isinstance(exc, codex_limits.RecordedLimit)
+            if codex:
+                if self.headers.get("X-Dot-Bridge-Limit-Wait") != "1":
+                    return
+                if not recorded and not (isinstance(exc, gateway_share.ShareLimit) and exc.kind == "codex"):
+                    return
+                contexts = ()
             if (
                 admitted
                 and state.dot_pool
@@ -3537,10 +3573,10 @@ def create_http_server(
                     self._holding = True
                     raise limit_wait.Held(exc)
                 return
-            full = isinstance(exc, gateway_share.ShareLimit) and exc.kind == "account" and state.dot_pool
+            full = isinstance(exc, gateway_share.ShareLimit) and exc.kind in ("account", "codex") and state.dot_pool
             if full and not (exc.fields["max"] or exc.fields["until"]):
                 return  # Closed without an end. Nobody knows how long to wait.
-            if exc.code != dot_limits.WORKER and not (crossed and self._limit) and not full:
+            if exc.code != dot_limits.WORKER and not (crossed and self._limit) and not full and not recorded:
                 return
             if not self._wait_enabled(req) or self.server.closing.is_set():
                 return
@@ -3549,6 +3585,10 @@ def create_http_server(
             if (admitted or getattr(exc, "submission", None) == "started") and not self._continuable(req):
                 return
             wait = self._limit or limit_wait.Wait(contexts, config.limit_wait_seconds)
+            if recorded:
+                wait.not_before = time.monotonic() + exc.retry_after
+                if wait.not_before >= wait.end:
+                    return
             if not state.limit_waits.accepts(wait):
                 return
             if self._limit is None:
@@ -3561,7 +3601,8 @@ def create_http_server(
                 self._limit.not_before = time.monotonic() + min(exc.retry_after, SHARE_WAIT_S)
             if full and exc.conversation:
                 since = self._queue[2] if self._queue else self._limit.started
-                self._queue = [("account", name) for name in exc.accounts], exc.conversation, since
+                subjects = [gateway_share.CODEX] if codex else [("account", name) for name in exc.accounts]
+                self._queue = subjects, exc.conversation, since
                 self._stay_in_queue()
             else:
                 self._leave_queue()
@@ -3620,9 +3661,9 @@ def create_http_server(
                 wait.attempts += 1
                 return True
             log = {k: v for k, v in log.items() if k != "_attempts"}
-            log.update(route="local", error_code=dot_limits.WORKER)
+            log.update(route="local", error_code=exc.code)
             if outcome == "over":
-                self._log_generation(log, wait.started, status=400, reason="worker_limit_wait_over")
+                self._log_generation(log, wait.started, status=_status_for(exc), reason="worker_limit_wait_over")
                 try:
                     self._write_held_error(exc)
                 except OSError:
@@ -3639,8 +3680,12 @@ def create_http_server(
             """Open the stream, or go on with the open one. Return the sign of life of this protocol."""
             self.server.answering.add(self.connection)
             if not self._stream_started:
-                fields = _limit_fields(exc, {})
-                self._start_sse({"x-dot-bridge-limit": "waiting; next check " + str(fields.get("retry_after"))})
+                check = getattr(exc, "retry_at", None)
+                if isinstance(exc, gateway_share.ShareLimit):
+                    check = exc.fields["retry_at"]
+                elif not check:
+                    check = _limit_fields(exc, {}).get("retry_after")
+                self._start_sse({"x-dot-bridge-limit": "waiting; next check " + str(check)})
             if wire == "responses":
                 if self._held_writer is None:
                     if self._opened:
@@ -3660,10 +3705,14 @@ def create_http_server(
             chunk = {"id": wait.response_id, "object": "chat.completion.chunk", "model": req.model, "choices": []}
             return lambda: self._write_sse(json.dumps(chunk))
 
-        def _write_held_error(self, exc):
+        def _write_held_error(self, exc, fields=None):
             """The error of a request whose stream the wait already opened."""
-            status, fields, message = _status_for(exc), {}, redact_text(str(exc))
+            status, fields, message = _status_for(exc), fields or {}, redact_text(str(exc))
             code = _client_error_code(exc.code)
+            if isinstance(exc, gateway_share.ShareLimit):
+                fields = exc.fields
+            elif isinstance(exc, codex_limits.RecordedLimit):
+                fields = dict(retry_at=exc.retry_at)
             if code == dot_limits.WORKER:
                 homes = list(self._limit.homes) if self._limit else []
                 fields = dot_limits.member_evidence(homes[0]) if len(homes) == 1 else {}
@@ -3680,7 +3729,13 @@ def create_http_server(
                 self._write_sse(json.dumps(body), event="error")
             elif self._held_writer:
                 # Preserve the quota code for a reconnect. Other permanent failures stop the client.
-                final = permanent_client_status(status) or code in _SHOWN_LIMITS
+                final = (
+                    permanent_client_status(status)
+                    or code in _SHOWN_LIMITS
+                    or (
+                        isinstance(exc, gateway_share.ShareLimit) and self.headers.get("X-Dot-Bridge-Limit-Wait") == "1"
+                    )
+                )
                 events, result = self._held_encoder.failed(
                     "invalid_prompt" if final and code != dot_limits.WORKER else code, message
                 )
@@ -4938,7 +4993,11 @@ def create_http_server(
                     if failure.code == dot_limits.WORKER:
                         limit_wait.recorded(ex.handle)
                     self._hold_limit(failure, response_id=response_id, admitted=True)
-                    self._send_classified_error(failure, {**extra, **hedge.queue_headers(ex.timings)})
+                    self._send_classified_error(
+                        failure,
+                        {**extra, **hedge.queue_headers(ex.timings)},
+                        empty_response=None if ex._output_seen else response_id,
+                    )
                     return
                 hdrs["x-dot-bridge-usage"] = "pending"
                 if fallback:

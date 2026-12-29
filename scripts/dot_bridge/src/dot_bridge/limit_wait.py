@@ -109,10 +109,13 @@ class LimitWaits:
         """False if waiting cannot help: no verified login, too many, or a named reset after the wait."""
         # A member of the pool without a login serves nobody, and it must not end the wait for the others.
         states = [state for home in wait.homes if (state := self._state(home))]
-        if self._closed or not states or wait.over():
+        if self._closed or wait.over():
             return False
         if len(self._waiting) >= MAX_WAITING:
             return False
+        if not wait.homes:
+            # A capped model waits on the share clock or a recorded window, never a Dot probe.
+            return True
         latest_reset = dot_limits.time.time() + (wait.end - time.monotonic())
         return any(usable(s) or not s.get("reset_at") or _seconds(s["reset_at"]) <= latest_reset for s in states)
 
@@ -210,7 +213,7 @@ class LimitWaits:
                     continue
                 able = ready.intersection(wait.homes)
                 wait.tried &= able
-                if able - wait.tried or able and now - wait.released >= AGAIN_S:
+                if not wait.homes or able - wait.tried or able and now - wait.released >= AGAIN_S:
                     wait.tried, wait.released = able, now
                     self._waiting.remove(wait)
                     wait.go.set()
