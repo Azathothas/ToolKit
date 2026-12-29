@@ -343,11 +343,15 @@ class Evidence:
             and len(self.targets) < 2
         ):
             return None
-        if peers and not self.burst:
+        if peers:
             # Sparse failures need evidence that the comparison group itself is healthy.
             # At onset a few successful controls alone cannot rule out a new fleet-wide problem.
             weights = []
             start, end = max(self.since, self.last - 1800), self.last + 120
+            if self.burst:
+                # Include the overlapping comparison batches even when the first failure
+                # fell after their midpoint. Concentrated faults still need healthy peers.
+                start = self.last - 360
             # Choose the comparison independently of which subject requests failed. Selecting
             # only its worst endpoint would make a shared sparse fault look machine-specific.
             reference = set()
@@ -360,7 +364,7 @@ class Evidence:
                 if n:
                     weights.append(k * math.log(HEALTHY / 0.03) + (n - k) * math.log((1 - HEALTHY) / 0.97))
             positive = [w for w in weights if w > 0]
-            if len(positive) * 2 <= len(weights) or sum(positive) < 9.0:
+            if len(positive) * 2 <= len(weights) or (not self.burst and sum(positive) < 9.0):
                 return None
         return dict(
             since=self.since,

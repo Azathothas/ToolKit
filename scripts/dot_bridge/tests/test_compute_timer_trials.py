@@ -55,7 +55,7 @@ def make_look(rng, start, subject, scenario, probability):
     return trials.Look(times, 1.05, masks)
 
 
-def first_alert(rng, machines, scenario):
+def first_alert(rng, machines, scenario, *, whole_fleet=False):
     rate, deadline = CASES[scenario]
     streams = [trials.Series(None, None, 0) for _ in range(machines)]
     collections = defaultdict(list)
@@ -68,8 +68,10 @@ def first_alert(rng, machines, scenario):
     for tick, completed in sorted(collections.items()):
         for member, start in completed:
             streams[member].add(make_look(rng, start, member == 0, scenario, rate))
-        if tick >= 0 and trials.evaluate(streams[0], streams[1:], tick):
-            return tick
+        if tick >= 0:
+            for member in range(machines if whole_fleet else 1):
+                if trials.evaluate(streams[member], streams[:member] + streams[member + 1 :], tick):
+                    return tick
     return None
 
 
@@ -124,3 +126,10 @@ def test_peer_baseline_starts_with_first_corroborated_failure():
             peer.add(sample(start))
         peers.append(peer)
     assert trials.evaluate(subject, peers, 330) is None
+
+
+def test_scattered_exceptions_in_one_batch_need_the_sparse_peer_check():
+    # One of three equally affected leases returns eight scattered exceptions.
+    # The comparison group itself has intermittent failures.
+    rng = random.Random(1473854)
+    assert first_alert(rng, 3, "shared_intermittent", whole_fleet=True) is None
