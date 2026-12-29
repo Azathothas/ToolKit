@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=ec188fffa270afa36b6c35370289bffc12add3fa12359d23edb2f3b061149d72 -->
+<!-- bridge-sha256: PinnedSha256=fd3062e304a365ecea2f5cd09835f4546870b4b6902638a9d7143b080cad2b41 -->
 
 # dot-bridge-operator
 
@@ -290,9 +290,9 @@ Requests without streaming and forced requests do not wait. A started turn that 
 After the wait, a Responses stream ends with `response.failed` and code `dot_worker_limit`.
 Check `reset_at` for a service reset and `retry_after` for the next check.
 
-Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
-For a standalone listener on loopback, check `limit_wait` in `/healthz`. The access log records the reason
-when the wait starts, when the reason changes and every ten minutes while it lasts.
+Check `limit_wait` in `gateway status` for `waiting`, `since`, `next_try` and the `reasons` with their counts.
+For a standalone listener on loopback, check `limit_wait` in `/healthz`. The access log records the reason, and the
+retry time when known, when the wait starts, when the reason changes and every ten minutes while it lasts.
 The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
 
 Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
