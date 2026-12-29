@@ -373,3 +373,26 @@ def test_timer_reply_delay_keeps_counts_without_supplying_a_time_control(monkeyp
     target = next(iter(row["targets"]))
     peer = {"at": row["at"], "targets": {target: ["200", 50]}}
     assert not compute_fitness.controls(target, row, [[peer], [peer]])[0]
+
+
+def test_custom_endpoint_transport_errors_keep_retry_type_and_hide_the_address(cloud, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_repeat
+
+    handle = cloud.lease("sample")
+    marker = "fixture-private-object"
+    url = look.network.DEFAULT[0] + marker
+    for flag in ("--probe-url", "--download-url"):
+        attempts, notices = [], []
+
+        def fail(*args):
+            attempts.append(1)
+            raise ConnectionError("transport lost for " + url)
+
+        monkeypatch.setattr(look, "on_machine", fail)
+        monkeypatch.setattr(compute_repeat, "WAITS", (0,))
+        args = cli._build_parser().parse_args(["compute", "measure", handle, flag, url, "--json"])
+        with compute_repeat.telling(notices.append):
+            report, code = look.measure_command(cloud.manager, args)
+        assert code == 1 and report["machines"][0]["reason"] == "ConnectionError"
+        assert len(attempts) == 2 and len(notices) == 1
+        assert marker not in json.dumps([report, notices])

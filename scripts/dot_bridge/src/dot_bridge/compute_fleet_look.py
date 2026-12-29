@@ -257,8 +257,20 @@ def measure(manager, lease, urls=None, download_url=None):
     urls = network.targets(urls)
     download_url = compute_download.target(download_url or row["compute"].get("download_url"))
     argv = ["/usr/bin/python3", "-IB", "-c", SPEED, download_url, json.dumps(urls)]
+
+    def dispatch():
+        try:
+            return on_machine(manager, row, argv, SPEED_S + 22)
+        except Exception as exc:
+            if tuple(urls) != network.DEFAULT or download_url != compute_download.DEFAULT_URL:
+                # Keep the transport exception itself for retry classification.
+                exc.compute_public_detail = (
+                    f"The transport did not confirm a measurement. Run dot_bridge compute check {worker}."
+                )
+            raise
+
     started = time.time(), time.monotonic()
-    reply = steady("The speed measurement", lambda: on_machine(manager, row, argv, SPEED_S + 22))
+    reply = steady("The speed measurement", dispatch)
     if reply.get("exit_code") != 0:
         raise BridgeError(f"The speed measurement ended with exit {reply.get('exit_code')}.", code="env_command_failed")
     try:
@@ -324,7 +336,10 @@ def is_slow(ratio):
 def failure(exc):
     from .compute_calls import scrub
 
-    return {"reason": getattr(exc, "code", type(exc).__name__), "detail": scrub(exc)}
+    return {
+        "reason": getattr(exc, "code", type(exc).__name__),
+        "detail": scrub(getattr(exc, "compute_public_detail", exc)),
+    }
 
 
 def aligned(rows):

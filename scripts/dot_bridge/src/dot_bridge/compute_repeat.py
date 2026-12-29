@@ -228,7 +228,7 @@ def momentary(exc):
 def cause_text(exc):
     from .compute_errors import stderr_detail
 
-    return (stderr_detail(str(exc)) or type(exc).__name__)[:160].rstrip(".")
+    return (stderr_detail(str(getattr(exc, "compute_public_detail", exc))) or type(exc).__name__)[:160].rstrip(".")
 
 
 def steady(step, call, *, safe=momentary):
