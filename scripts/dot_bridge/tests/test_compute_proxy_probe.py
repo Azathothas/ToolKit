@@ -78,8 +78,9 @@ def test_custom_fleet_check_uses_the_bounded_head_probe(cloud, monkeypatch):  # 
     def check(manager, handle, argv, **options):
         # Exercise selection of the HTTP client without opening a socket.
         prefix = """
-import urllib.request, subprocess
+import sys, urllib.request, subprocess
 from types import SimpleNamespace
+sys.modules["resource"] = SimpleNamespace()  # A guest has it, a PC with Windows does not.
 def curl(argv, **kwargs):
     assert "--head" in argv and "--location" not in argv
     return SimpleNamespace(stdout=b"204 200 0.05", returncode=0)

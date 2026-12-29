@@ -1,4 +1,7 @@
+import os
+
 import pytest
+from guest_files import guest_files  # noqa: F401
 
 
 def test_recover_dirty_tree_and_keep_competing_destination(tmp_path):
@@ -28,6 +31,7 @@ def test_recover_dirty_tree_and_keep_competing_destination(tmp_path):
         files.pack(tree, tar, digest)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows allows links to administrators only.")
 def test_link_is_kept_for_inspection(tmp_path):
     from dot_bridge import replace_files as files
 
@@ -78,7 +82,7 @@ def test_late_write_to_an_already_hashed_entry_never_earns_a_receipt(tmp_path, m
 
     def observed(stream, algorithm):
         if stream.name.endswith("second"):
-            (tmp_path / "first").write_text("new")
+            (tmp_path / "first").write_text("newer")  # Another size: two writes can have one time on Windows.
         return hash_file(stream, algorithm)
 
     monkeypatch.setattr(files.hashlib, "file_digest", observed)

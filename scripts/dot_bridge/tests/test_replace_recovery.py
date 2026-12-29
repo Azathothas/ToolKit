@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from guest_files import linux_files
 
 from dot_bridge import compute_replace as replace
 from dot_bridge import compute_save, compute_unsaved, replace_files
@@ -21,6 +22,11 @@ from dot_bridge.env_access import Environments
 
 
 def emulate(folder, stop):
+    with linux_files():
+        _emulate(folder, stop)
+
+
+def _emulate(folder, stop):
     manager = Environments(folder, None, None)
     manager.path.parent.mkdir(parents=True, exist_ok=True)
     old = "env-" + "a" * 32

@@ -16,13 +16,24 @@ def test_unscanned_settings_require_consent_before_reservation(tmp_path, monkeyp
     (home / ".config" / "settings").write_text("only copy")
     work = tmp_path / "work"
     work.mkdir()
-    scan = json.loads(
-        subprocess.check_output(
-            [sys.executable, "-IB", "-c", compute_unsaved.LOOK, "[]", "10", "old", str(work), str(tmp_path / "shm")],
-            env=dict(os.environ, HOME=str(home), USERPROFILE=str(home)),
+    if sys.platform.startswith("linux"):  # The look itself runs on the guest. The question is asked on each PC.
+        scan = json.loads(
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    "-IB",
+                    "-c",
+                    compute_unsaved.LOOK,
+                    "[]",
+                    "10",
+                    "old",
+                    str(work),
+                    str(tmp_path / "shm"),
+                ],
+                env=dict(os.environ, HOME=str(home), USERPROFILE=str(home)),
+            )
         )
-    )
-    assert scan["complete"] and not scan["data"]
+        assert scan["complete"] and not scan["data"]
     manager = SimpleNamespace(path=tmp_path / "leases.json", record=lambda _: {"compute": {}}, records=lambda: {})
     monkeypatch.setattr(swap, "snapshot", lambda *a: [dict(handle="old", alias="work")])
     monkeypatch.setattr(swap, "reserve", lambda *a: pytest.fail("began replacement without consent"))

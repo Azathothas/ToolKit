@@ -3,6 +3,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from guest_files import guest_files  # noqa: F401
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import spec
 from test_replace_handover import records, receipt

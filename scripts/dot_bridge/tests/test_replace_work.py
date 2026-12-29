@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+from guest_files import guest_files  # noqa: F401
 
 
 def test_conflict_stops_copy_before_write(monkeypatch):
