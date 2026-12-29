@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=76b1e0c325383486b1417569697ec082ae7cb2090169ab295d500db4bd31bde2 -->
+<!-- bridge-sha256: PinnedSha256=c6af3375935d54b20f4217cd3d7f51370057171ccebef252fe2bb3005676b39d -->
 
 # dot-bridge-operator
 
@@ -565,7 +565,8 @@ A gateway takes its port before it opens any record. A second one that does not 
 It names the process, version and start of the living gateway. A supervisor can leave that one running.
 `/healthz` gives `version` and `started_at` to callers on the same computer. A release up to 0.2.0 gives neither.
 
-Two gateways can use one profile on two ports. Release 0.1.20 works beside this one. So does 0.2.0.
+Two gateways running this release can use one profile on two ports. Stop older listeners before sharing the profile.
+A 0.2.0 listener can erase a newer response ID when it cleans up an idle conversation.
 Send each conversation to one of them. Its gateway can end. The other one then goes on with the same worker.
 
 A worker can be idle in the other gateway. A request for it waits three seconds.
