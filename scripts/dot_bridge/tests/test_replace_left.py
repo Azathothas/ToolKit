@@ -70,3 +70,18 @@ def test_large_file_metadata_is_not_a_content_match(monkeypatch):
 
     monkeypatch.setattr(left, "ask", ask)
     assert left.look(None, "old", "new")["paths"] == list(files)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux lease")
+def test_plain_lease_cannot_declare_its_unreadable_folder_empty(tmp_path, monkeypatch):
+    from dot_bridge import replace_left as files
+
+    monkeypatch.setattr(os, "getuid", lambda: tmp_path.stat().st_uid or 1000)
+    monkeypatch.setattr(files.shutil, "which", lambda *a: None)
+
+    def denied(root, onerror):
+        onerror(PermissionError(13, "denied", str(root)))
+        return []
+
+    monkeypatch.setattr(os, "walk", denied)
+    assert files.changed({tmp_path: ((), 0)}, 0, float("inf")) == ([], False)

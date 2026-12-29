@@ -68,9 +68,16 @@ def changed(roots, since, until):
 
     def missed(error):
         nonlocal complete
-        # Without sudo this user cannot have written into a folder that it cannot even read.
-        fine = isinstance(error, FileNotFoundError) or alone and isinstance(error, PermissionError)
-        complete = complete and fine
+        if isinstance(error, FileNotFoundError):
+            return
+        if alone and isinstance(error, PermissionError) and error.filename:
+            # Ignore inaccessible platform directories, never the user's own write-only directory.
+            try:
+                if os.lstat(error.filename).st_uid != os.getuid():
+                    return
+            except OSError:
+                pass
+        complete = False
 
     for root, (omit, least) in roots.items():
         for folder, inner, names in os.walk(root, onerror=missed):
@@ -83,7 +90,8 @@ def changed(roots, since, until):
                 path = place / name
                 try:
                     info = path.lstat()
-                except OSError:
+                except OSError as exc:
+                    missed(exc)
                     continue
                 if str(relative / name) in omit or info.st_size < least or name.startswith("ssh_host_"):
                     continue
