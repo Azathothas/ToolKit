@@ -520,11 +520,28 @@ def check(manager, lease, tools, *, urls=None):
             program,
             json.dumps({"tools": tools, "web": endpoints, "probe": urls is not None}),
         ]
-        reply, _ = run(manager, worker, argv, timeout_ms=CHECK_MS)
+        if urls is not None:
+            private_failure = {
+                "name": lease,
+                "handle": worker,
+                "ok": False,
+                "login": False,
+                "faults": [
+                    f"The transport did not confirm the custom endpoint check. Run dot_bridge compute check {worker}."
+                ],
+            }
+        try:
+            reply, _ = run(manager, worker, argv, timeout_ms=CHECK_MS)
+        except (BridgeError, OSError):
+            if urls is not None:
+                return private_failure
+            raise
     except (BridgeError, OSError) as exc:
         return {"name": lease, "ok": False, "login": False, "faults": [f"no login: {failure(exc)['detail']}"]}
     out = {"name": lease, "handle": worker, "ok": False, "login": False}
     if "exit_code" not in reply or reply.get("transport_failure"):
+        if urls is not None:
+            return private_failure
         why = reply.get("detail") or reply.get("stderr") or reply.get("reason") or "no answer"
         return {**out, "faults": [f"no login: {printable(why)}"]}
     out["login"] = True

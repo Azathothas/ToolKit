@@ -134,3 +134,24 @@ def test_outer_process_timeout_supplies_no_curl_outcome(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", timeout)
     assert guest["probe_one"](compute_network.DEFAULT[0])[0] == "unavailable"
+
+
+def test_custom_readiness_check_keeps_transport_diagnostics_private(cloud, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_calls, compute_fleet_look as look
+    from dot_bridge.errors import BridgeError
+
+    handle = cloud.lease("sample")
+    marker = "fixture-private-object"
+    url = look.network.DEFAULT[0] + marker
+
+    for raised in (False, True):
+
+        def run(*args, **kwargs):
+            if raised:
+                raise BridgeError("not confirmed: " + url, code="env_bad_response")
+            return {"transport_failure": True, "detail": "not confirmed: " + url}, 1
+
+        monkeypatch.setattr(compute_calls, "run", run)
+        result = look.check(cloud.manager, handle, [], urls=[url])
+        assert not result["ok"] and marker not in json.dumps(result)
+        assert "compute check" in result["faults"][0]
