@@ -382,8 +382,9 @@ def run(
         stderr_truncated=proc.stderr_bytes > cap,
         duration_ms=round((time.monotonic() - started) * 1000),
     )
+    failed = proc.returncode == SSH_FAILED and not getattr(proc, "remote_exit", False)
     for stream in ("stdout", "stderr"):
-        if stream == "stderr" and proc.returncode == SSH_FAILED:
+        if stream == "stderr" and failed:
             continue
         data = getattr(proc, stream)
         try:
@@ -391,7 +392,7 @@ def run(
         except UnicodeDecodeError:
             out[stream] = base64.b64encode(data).decode("ascii")
             out[stream + "_encoding"] = "base64"
-    if proc.returncode == SSH_FAILED:
+    if failed:
         # Exit 255 is OpenSSH's own failure in practice: its stderr is a transport diagnostic, not command output.
         out.update(
             stderr=transport_detail(proc.stderr),

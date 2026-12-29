@@ -2379,7 +2379,9 @@ def connect_host(manager, worker, args):
         from .compute_writers import activity
 
         with activity(manager, worker, "SSH-container"), compute_lifecycle.warn_during_command(manager, worker):
-            proc = compute_session.ssh(
+            from .podssh_login import run
+
+            proc = run(manager, worker, row, "portal", args, container=True) or compute_session.ssh(
                 manager,
                 worker,
                 row,
@@ -2480,6 +2482,9 @@ def connect(manager, args, *, attempt=0):
             return attach_or_run(manager, worker, member, grant, chosen, args)
     except FAILURES as exc:
         reason = getattr(exc, "code", type(exc).__name__)
+        if reason == "command_outcome_unknown":
+            out.update(state="unknown", reason=reason, detail=str(exc), next_argv=prefix(manager) + ["status", worker])
+            return out, 255
         moved = isinstance(exc, LeaseRowChanged) and not isinstance(exc, AdmissionChanged)
         if moved and derived is None and attempt + 1 < LEASE_BUSY_ATTEMPTS:
             # The timer or a repair moved the record while this proof was read. Nothing ran yet.
@@ -2578,9 +2583,24 @@ def attach_or_run(manager, worker, member, grant, route, args):
         authority,
         compute_lifecycle.warn_during_command(manager, worker),
     ):
-        if capture is not None:
+        from .podssh_login import backend, run
+
+        receipt = getattr(capture, "job_start", None)
+        booked = bool(receipt) and backend(manager.home, getattr(args, "ssh_backend", None)) == "podssh"
+        if booked:
+            receipt.dispatch(manager, worker)
+        try:
+            proc = run(manager, worker, current, route, args)
+        except BridgeError as exc:
+            if booked and exc.code != "command_outcome_unknown":
+                receipt.confirmed(manager)  # Surely nothing was sent, so no start can arrive later.
+            raise
+        if proc is not None:
+            if capture is not None:
+                args.completed = proc
+        elif capture is not None:
             invocation = compute_session.ssh_invocation(manager, worker, current, route, command, **options)
-            if receipt := getattr(capture, "job_start", None):
+            if receipt and not booked:
                 receipt.dispatch(manager, worker)
             proc = capture(*invocation)
             args.completed = proc

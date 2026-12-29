@@ -888,6 +888,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         session = compute_actions.add_parser(verb, parents=[sub_globals], help=description)
         if verb == "ssh":
             session.add_argument("--ssh-target", choices=("guest", "container"), default="guest", help=target_help)
+            session.add_argument(
+                "--ssh-backend", choices=("openssh", "podssh"), help="Choose the SSH client for this command."
+            )
         session.add_argument("handle", help=lease_help)
         if verb == "ssh":
             for flag, name, text in (
