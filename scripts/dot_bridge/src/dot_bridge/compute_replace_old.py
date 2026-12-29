@@ -31,7 +31,9 @@ def retain(rows, item, source):
     grant = source.get("grant")
     if grant is not None and grant - compute_draft.service_time() < 5400:
         source["replacement_old"].update(pending="grace", from_grant=grant)
-    source.pop("keep", None)
+    # Older timers know keep but cannot inspect the retained manifest. Favor
+    # an extra grant over unattended expiry until the new timer takes over.
+    source["keep"] = {"until": None, "replacement_guard": item["id"]}
     source.pop("quiet_until", None)
     source.pop("replacement_lifetime", None)
     source["ttl_seconds"] = 1

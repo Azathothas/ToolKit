@@ -245,6 +245,10 @@ def another_machine(member):
 def kept_until(row):
     """The end of a requested keep: a timestamp, FOREVER, or None for a lease that nobody asked to keep."""
     keep = (row.get("compute") or {}).get("keep") or {}
+    if keep.get("replacement_guard") and keep["replacement_guard"] == (row["compute"].get("replacement_old") or {}).get(
+        "id"
+    ):
+        return None  # Compatibility hold for timers that predate the final inspection.
     if not keep or keep.get("off") or another_machine(row["compute"]):
         return None
     return FOREVER if keep.get("until") is None else keep["until"]

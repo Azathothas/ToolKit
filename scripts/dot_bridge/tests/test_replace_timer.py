@@ -235,3 +235,56 @@ def test_grace_and_changed_workspace_each_get_one_extension(previous, monkeypatc
     life.renew(s.manager, HANDLE, s.grant - 1800)
     life.renew(s.manager, HANDLE, s.grant - 1800)
     assert s.resumes == 2
+
+
+@pytest.mark.parametrize("release", ["dot-bridge-v0.2.0", "dot-bridge-v0.2.1"])
+def test_old_timer_chooses_renewal_and_preserves_manifest(previous, tmp_path, release):
+    import history
+    import subprocess, sys
+
+    s = previous()
+    m = s.manager
+    before = m.record(HANDLE)["compute"]["replacement_old"]
+    path = history.unpack(tmp_path / "old-release", release, "src/dot_bridge", "cloud_worker")
+    code = """
+from pathlib import Path
+import sys
+sys.path.insert(0,sys.argv[1])
+from dot_bridge import compute_lifecycle as life,compute_draft
+from dot_bridge.env_access import Environments
+m=Environments(Path(sys.argv[2]),None,None)
+worker=sys.argv[3]
+row=m.record(worker)
+assert not compute_draft.other_build(row)
+grant=row['compute']['grant']
+calls=[]
+def renew(m,w,r,deadline,now,**options):
+    calls.append(w)
+    return deadline+18000
+life.resume_grant=renew
+observed=life.renew_if_due(m,worker,row,grant,grant-300)
+assert calls==[worker] and observed>grant
+row['compute']['grant']=observed
+m._store(worker,row)
+"""
+    subprocess.run([sys.executable, "-IB", "-c", code, str(path / "src"), str(m.home), HANDLE], check=True)
+    current = m.record(HANDLE)
+    assert current["state"] == "running" and current["compute"]["replacement_old"] == before
+    assert "saved_source" not in current["compute"]
+    assert current["compute"]["grant"] > s.grant
+    assert not life.renewal_due(current, current["compute"]["grant"], current["compute"]["grant"] - 300)
+    assert life.timer_renewal_due(current, current["compute"]["grant"] - 300, 0)
+
+
+def test_explicit_keep_overrides_retention_without_changing_other_lease(previous, monkeypatch):
+    from dot_bridge import compute_maintenance
+
+    s = previous()
+    monkeypatch.setattr(compute_maintenance, "ensure", lambda *a: None)
+    assert not life.is_kept(s.manager.record(HANDLE), s.now)
+    _, code = life.keep(s.manager, "dev-old")
+    assert not code
+    current = s.manager.record(HANDLE)
+    assert life.is_kept(current, s.now) and life.renewal_due(current, s.grant, s.grant - 300)
+    assert not life.keep(s.manager, "dev-old", off=True)[1]
+    assert not life.is_kept(s.manager.record(HANDLE), s.now)
