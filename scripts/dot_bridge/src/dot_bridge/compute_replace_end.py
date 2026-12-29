@@ -245,6 +245,7 @@ def saved_source(item):
         group=item.get("group"),
         alias=item.get("alias"),
         trial_outputs=item.get("trial_outputs", {}),
+        trial_additions=item.get("trial_additions", []),
         candidates={winner: {k: item["candidates"][winner][k] for k in ("handle", "disk")}},
     )
     return {"replacement": source}

@@ -89,6 +89,10 @@ def emulate(folder, stop):
         root = disk(worker)
         if verb == "setup":
             result = "/workspace/.dot-bridge-setup/" + args[0] + "/init.sh"
+        elif verb == "missing":
+            result = replace_files.first_missing(root, args[0])
+        elif verb == "recovered":
+            result = replace_files.inventory(root, additions=args)
         elif verb == "expect":
             result = replace_files.digest(root / args[0])
         elif verb == "repos":
@@ -143,7 +147,7 @@ def emulate(folder, stop):
         assert not path.exists(), "a job was submitted twice"
         job = dict(name=options["name"], request_id=path.name, id=path.name[:8], started=1, state="ended", exit_code=0)
         if job["name"] != "setup":
-            (disk(handle) / "result").write_text("pass")
+            (disk(handle) / "first" / "trial-result").write_text("pass")
         path.write_text(json.dumps(job))
         die("setup-ack" if job["name"] == "setup" else "trial-ack")
         return job, 0
@@ -200,7 +204,9 @@ def emulate(folder, stop):
         mp.setattr(compute_unsaved, "local", lambda *a: None)
         mp.setattr(compute_unsaved, "gone", lambda *a: False)
         mp.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[], looked_in=[]))
-        report, code = replace.command(manager, "work", trial="first/untracked", expect=["result"], inputs=["first"])
+        report, code = replace.command(
+            manager, "work", trial="first/untracked", expect=["first/trial-result"], inputs=["first"]
+        )
     if stop in ("no-capacity", "no-better", "job-runs", "interrupt-copy"):
         found = report["machines"][0]
         assert manager.record(old)["compute"]["alias"] == "work"
@@ -220,8 +226,8 @@ def emulate(folder, stop):
     assert machine["source"] == old
     assert len(manager.records()) == 1 and machine["replacement"] in manager.records()
     dest = disk(machine["replacement"])
-    assert replace_files.inventory(disk(old)) == replace_files.inventory(dest, exclude=["result"])
-    assert (dest / "result").read_text() == "pass"
+    assert replace_files.inventory(disk(old)) == replace_files.inventory(dest, additions=["first/trial-result"])
+    assert (dest / "first" / "trial-result").read_text() == "pass"
     assert len(list((dest.parent / "jobs").iterdir())) == 2
 
 

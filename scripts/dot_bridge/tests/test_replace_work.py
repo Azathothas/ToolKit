@@ -90,3 +90,41 @@ def test_trial_inputs_arrive_before_other_work(monkeypatch):
     assert set(dst) == {"tools", "sample"}
     work.copy(None, item, lambda: None, remaining=True)
     assert dst == src
+
+
+def test_nested_trial_output_can_coexist_with_verified_input(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace_work as work, replace_files as files
+
+    for root in (tmp_path / "old", tmp_path / "new"):
+        data = root / "tools"
+        data.mkdir(parents=True)
+        (data / "input").write_bytes(b"original")
+    output = tmp_path / "new" / "tools" / "out" / "trial"
+    output.parent.mkdir()
+    output.write_bytes(b"verified result")
+    item = dict(
+        handle="old",
+        winner="spare",
+        candidates={"spare": {"handle": "new"}},
+        files=files.inventory(tmp_path / "old"),
+        trial_outputs={"tools/out/trial": files.digest(output)},
+        trial_additions=["tools/out"],
+    )
+
+    def answer(manager, item, handle, verb, *args):
+        root = tmp_path / handle
+        if verb == "inventory":
+            return files.inventory(root)
+        if verb == "recovered":
+            return files.inventory(root, additions=args)
+        if verb == "repos":
+            return {}
+        if verb == "expect":
+            return files.digest(root / args[0])
+        pytest.fail(verb)
+
+    monkeypatch.setattr(work, "remote", answer)
+    work.verify(None, item)
+    (tmp_path / "new/tools/input").write_text("later edit")
+    with pytest.raises(Exception, match="changed"):
+        work.verify(None, item)

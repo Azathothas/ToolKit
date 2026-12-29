@@ -97,7 +97,10 @@ def setup(manager, item):
 
 
 def inventory(manager, item, worker, names=()):
-    found = remote(manager, item, worker, "inventory", *names)
+    if worker != item["handle"] and item.get("trial_additions"):
+        found = remote(manager, item, worker, "recovered", *item["trial_additions"])
+    else:
+        found = remote(manager, item, worker, "inventory", *names)
     if not isinstance(found, dict) or not all(
         isinstance(name, str)
         and name not in ("", ".", "..")
@@ -285,3 +288,15 @@ def trial(manager, item):
         if not isinstance(required, str) or not re.fullmatch("[a-f0-9]{64}", required):
             raise BridgeError("The expected trial output could not be verified.", code="trial_unverified")
         item.setdefault("trial_outputs", {})[path] = required
+        if "/" in path:
+            missing = remote(manager, item, item["handle"], "missing", path)
+            if missing is not None:
+                if (
+                    not isinstance(missing, str)
+                    or not missing
+                    or not (path == missing or path.startswith(missing + "/"))
+                ):
+                    raise BridgeError("Invalid source evidence for a trial output.", code="trial_unverified")
+                additions = item.setdefault("trial_additions", [])
+                if missing not in additions:
+                    additions.append(missing)

@@ -25,7 +25,7 @@ def unchanged(observed):
         raise ValueError("The source changed during inspection.")
 
 
-def digest(root, observed=None):
+def digest(root, observed=None, *, ignored=()):
     local = observed is None
     if local:
         observed = {}
@@ -47,7 +47,8 @@ def digest(root, observed=None):
         result.update(json.dumps(entry).encode() + b"\n")
         if directory:
             for child in sorted(path.iterdir()):
-                visit(child)
+                if child not in ignored:
+                    visit(child)
 
     visit(root)
     if local:
@@ -55,12 +56,13 @@ def digest(root, observed=None):
     return result.hexdigest()
 
 
-def inventory(root, exclude=(), selected=()):
+def inventory(root, exclude=(), selected=(), *, additions=()):
+    ignored = {root / relative for relative in additions}
     observed = {root: stamp(root)}
     entries = {
-        p.name: digest(p, observed)
+        p.name: digest(p, observed, ignored=ignored)
         for p in sorted(root.iterdir())
-        if p.name not in exclude and (not selected or p.name in selected)
+        if p not in ignored and p.name not in exclude and (not selected or p.name in selected)
     }
     unchanged(observed)
     return entries
@@ -208,6 +210,22 @@ def git_receipt(root):
     return results
 
 
+def first_missing(root, relative):
+    """A trial may create an output directory which never belonged to the source tree."""
+    path = root
+    for part in PurePosixPath(relative).parts:
+        if part in ("/", ".", ".."):
+            raise ValueError("Invalid trial output path.")
+        path = path / part
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return str(path.relative_to(root))
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError("Trial output has a linked source path.")
+    return None
+
+
 def main(verb, ident, disk_kind, disk, *args):
     if not re.fullmatch("[a-f0-9]{24}", ident):
         raise ValueError("Invalid replacement identity.")
@@ -223,6 +241,12 @@ def main(verb, ident, disk_kind, disk, *args):
                 raise ValueError("Invalid trial input.")
             return inventory(root, selected=args)
         return inventory(root, exclude=(".dot-bridge-lease",) if disk_kind == "workspace" else ())
+    if verb == "recovered":
+        if any(not n or n.startswith("/") or ".." in PurePosixPath(n).parts for n in args):
+            raise ValueError("Invalid trial output.")
+        return inventory(root, exclude=(".dot-bridge-lease",) if disk_kind == "workspace" else (), additions=args)
+    if verb == "missing":
+        return first_missing(root, args[0])
     if verb == "expect":
         path = root / args[0]
         if root not in path.resolve().parents or not path.is_file():
