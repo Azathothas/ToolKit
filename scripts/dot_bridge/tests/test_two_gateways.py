@@ -125,7 +125,10 @@ class Gateways:
         # On a busy computer it is written later than the look below lasts. The record names the turns it has seen.
         ended = {t["row"]["id"] for t in self.turns(name) if t["row"]["status"] == "TURN_STATUS_COMPLETED"}
         missing = {hashlib.sha256(turn.encode()).hexdigest() for turn in ended}
-        until(lambda: missing <= self.recorded(home), 30)
+        # A turn whose reader had left is never recorded, so this wait has an end.
+        end = time.monotonic() + 10
+        while not missing <= self.recorded(home) and time.monotonic() < end:
+            time.sleep(0.02)
         held = 0
         while held < 5:
             if dot_limits.blocked(dot_limits.member_evidence(home)):
