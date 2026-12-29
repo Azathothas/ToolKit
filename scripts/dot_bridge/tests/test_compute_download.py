@@ -236,10 +236,10 @@ def test_same_call_controls_precede_daily_speed_and_failed_downloads_exclude_a_l
     assert row["comparison"]["outage"] and not download.fault([row], 1000)
 
 
-def test_two_failed_looks_over_three_percent_count_and_exactly_three_does_not():
+def test_two_failed_looks_count_at_three_percent_over_ten_minutes():
     from dot_bridge.compute_fitness import burst
 
-    for number, expected in ((100, False), (99, True)):
+    for number, expected in ((101, False), (100, True), (99, True)):
         rows = [{"at": t, "targets": dict.fromkeys(range(number)), "boot": "a"} for t in (100, 700)]
         hits = [dict(at=t, target="x", code="503", ms=50, peer=True) for t in (100, 700) for _ in range(3)]
         assert bool(burst(rows, hits)) == expected

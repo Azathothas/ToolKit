@@ -84,8 +84,10 @@ def burst(rows, hits):
     high = [r["at"] for r in rows if 100 * counts.get(r["at"], 0) > 3 * len(r["targets"])]
     repeated = len(high) >= 2 and high[-1] - high[0] >= (5 if sum(counts.values()) >= 3 else 60)
     slow = [hit["at"] for hit in hits if hit["ms"] >= compute_network.SLOW_MS]
-    if repeated or len(slow) >= 3 and slow[-1] - slow[0] >= 5:
-        return incident(hits, sum(len(row["targets"]) for row in rows), WINDOW, rows[-1]["boot"])
+    asked = sum(len(row["targets"]) for row in rows)
+    sustained = len(counts) >= 2 and max(counts) - min(counts) >= 600 and 100 * sum(counts.values()) >= 3 * asked
+    if sustained or repeated or len(slow) >= 3 and slow[-1] - slow[0] >= 5:
+        return incident(hits, asked, WINDOW, rows[-1]["boot"])
     return None
 
 

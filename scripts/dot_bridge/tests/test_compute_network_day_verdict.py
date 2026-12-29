@@ -34,3 +34,20 @@ def test_scattered_failures_accumulate_only_with_contemporaneous_controls(cloud)
     fault = found[keys[0]]["causes"]["network"]
     assert fault["since"] == start and fault["failed"] == 8 and fault["asked"] == 480
     assert not fitness.assess(cloud.manager, cloud.manager.records(), now=at + 86401)[keys[0]]
+
+
+def test_exactly_three_percent_across_ten_minutes_with_peer_controls():
+    from dot_bridge import compute_fitness as fitness
+
+    # One request per endpoint per round, three failed requests spread across 100.
+    rows = [
+        {
+            "at": 100 + 12.5 * i,
+            "boot": "b",
+            "targets": {"a": ["503" if i in (0, 24, 48) else "200", 20], "b": ["200", 20]},
+        }
+        for i in range(50)
+    ]
+    peers = [{**row, "targets": {"a": ["200", 20], "b": ["200", 20]}} for row in rows]
+    fault, _ = fitness.compare_history({"machine": {"boot": "b"}}, rows, [peers, peers], 720)
+    assert fault["asked"] == 100 and fault["failed"] == 3
