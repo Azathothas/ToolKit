@@ -255,3 +255,26 @@ def test_generated_guest_ssh_name_follows_handover_and_keeps_disk_identity():
     assert session.guest_aliases(rows)[original] == new
     assert session.guest_aliases(rows)[fresh] == old
     assert rows[new]["compute"]["uml_identity"]["name"] == fresh
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_absent_peer_delays_old_door_until_pair_expires(monkeypatch, expired):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_end as end
+
+    rows, item = records(), receipt()
+    item["group"] = {"name": "team"}
+    rows["old"]["compute"]["group"] = dict(name="team", revision=3, expires=100, others=["far"])
+    end.transfer(rows, item)
+    rows["new"]["compute"]["group"].update(told="ready", host="destination", client="own")
+    crew = {"dev": dict(worker="new", place="profile", host="destination", client="own")}
+    svc = SimpleNamespace(home="profile", record=rows.get)
+    monkeypatch.setattr(end.time, "time", lambda: 100 if expired else 99)
+    monkeypatch.setattr(end.compute_group, "members", lambda *a: (crew, True))
+    monkeypatch.setattr(end.compute_group, "leases", lambda *a: ([("profile", "new", rows["new"])], True))
+    monkeypatch.setattr(end.compute_group, "digest", lambda *_: "ready")
+    if expired:
+        end.confirm_group(svc, item)
+    else:
+        with pytest.raises(Exception, match="confirmed"):
+            end.confirm_group(svc, item)
