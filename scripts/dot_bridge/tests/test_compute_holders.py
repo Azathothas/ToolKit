@@ -533,3 +533,10 @@ def test_a_reservation_refusal_allows_the_holder_to_keep_working(tmp_path):
         assert error is not None
         text = str(error).lower()
         assert "another" in text and all(word not in text for word in ("compute down", "end it", "end that lease"))
+
+
+@pytest.mark.parametrize("remaining, delay", [(22, 22), (22.5, 23)])
+def test_reservation_cooldown_matches_lock_status(tmp_path, monkeypatch, remaining, delay):
+    monkeypatch.setattr(ContainerLock, "cooldown_left", lambda self: remaining)
+    slot = worker_plane.managed_reservation_status(tmp_path, None, None, {})
+    assert slot["retry_after_s"] == delay

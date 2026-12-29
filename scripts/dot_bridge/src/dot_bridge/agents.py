@@ -3986,7 +3986,7 @@ class AgentTeam:
                 )
             retry = lock._busy(held).retry_after
         elif wait > 0:
-            return {"free": False, "state": "cooldown", "retry_after_s": int(wait) + 1}
+            return {"free": False, "state": "cooldown", "retry_after_s": math.ceil(wait)}
         elif self._managed_agent_busy():
             detail = {"state": "held", "reason": "managed_agent", "holder": unknown_holder()}
             retry = CLOUD_ENV_BUSY_RETRY_S
