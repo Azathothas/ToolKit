@@ -230,3 +230,44 @@ def test_waited_transcript_without_thread_id_can_move(scenario):
     moved = run(pool, req, windows=window)
     assert moved.member == b
     assert moved.attempt.request.items == req.items
+
+
+@pytest.mark.parametrize("code", ["reauth_required", "model_unavailable"])
+def test_destination_becomes_ineligible_before_start(scenario, code):
+    from dot_bridge.errors import BridgeError
+
+    pool, a, b, state, start, window = scenario
+    req = start()
+    state.update(open=True)
+    attempts = []
+
+    def submit(attempt):
+        attempts.append(attempt.member)
+        if attempt.member == b:
+            refused = BridgeError("Destination refused before dispatch", code=code)
+            refused.turn_closed = "unsent"
+            raise refused
+        return attempt
+
+    turn = run(pool, req, windows=window, submit=submit)
+    assert attempts == [b, a]
+    assert turn.member == a and not turn.headers and not turn.attempt.fresh
+
+
+def test_destination_signout_without_receipt_proof_keeps_intent(scenario):
+    from dot_bridge.errors import AuthError
+
+    pool, _, b, state, start, window = scenario
+    req = start()
+    state.update(open=True)
+    attempts = []
+
+    def submit(attempt):
+        attempts.append(attempt.member)
+        raise AuthError("Sign-in expired during submission")
+
+    with pytest.raises(AuthError):
+        run(pool, req, windows=window, submit=submit)
+    assert attempts == [b]
+    with pool._store.transaction() as db:
+        assert db.execute("SELECT json_extract(data, '$.intent.account') FROM routes").fetchone() == (b.account,)

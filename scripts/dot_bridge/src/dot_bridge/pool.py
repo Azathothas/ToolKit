@@ -1269,6 +1269,15 @@ class DotPool:
                             elif _refused(exc):
                                 conv.save(route)
                                 if (
+                                    plan
+                                    and plan.owner
+                                    and fresh
+                                    and closed_turn(exc) == "unsent"
+                                    and (exc.code in AUTH_FAILURES or exc.code == "model_unavailable")
+                                ):
+                                    # The optional destination sent nothing. Its owner can continue the original turn.
+                                    continue
+                                if (
                                     exc.code == "model_unavailable"
                                     and can_move
                                     and _portable(req)
