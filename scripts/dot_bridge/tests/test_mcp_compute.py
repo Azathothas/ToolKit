@@ -1193,3 +1193,25 @@ def test_http_unconfirmed_job_only_offers_the_session_tool(lease, monkeypatch): 
         assert not failed and listing["jobs"] == []
     finally:
         d.close()
+
+
+@pytest.mark.parametrize("tool", ["compute_push", "compute_pull", "env_push", "env_pull"])
+def test_transfer_path_guidance_stays_relative_over_http(lease, monkeypatch, tool):  # noqa: F811
+    ready_lease(lease, monkeypatch)
+    d = server(lease.m.home)
+    try:
+        d._compute_owners = {HANDLE: scope("first")}
+        for http in (False, True):
+            result, failed = call(
+                d,
+                tool,
+                http=http,
+                scope=scope("first") if http else "",
+                local="../outside",
+                remote="a",
+                **({"lease": HANDLE} if tool.startswith("compute") else {"worker": HANDLE}),
+            )
+            assert failed and "relative path" in result["error"]
+            assert (str(lease.m.home) in result["error"]) is not http
+    finally:
+        d.close()

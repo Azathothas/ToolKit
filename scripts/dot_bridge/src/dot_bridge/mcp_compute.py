@@ -538,13 +538,15 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
     return out
 
 
-def _local(dispatcher, tool, path, *, create=False):
+def _local(dispatcher, ctx, tool, path, *, create=False):
     from .workspace_path import checked_path
 
     root = dispatcher._require_file_root(tool)
     try:
         return checked_path(root, path, create=create)
     except (OSError, ValueError, TypeError) as exc:
+        if ctx.http_client is not None:
+            raise ValidationError("local must be a relative path with / under the server file root.") from exc
         raise ValidationError(
             f"local must be a relative path with / under the server file root {root} (--allowed-file-root)."
         ) from exc
@@ -696,7 +698,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
     def h_push(args, ctx):
         m, lease = target(args, ctx, use=True)
-        local = _local(dispatcher, "compute_push", args["local"])
+        local = _local(dispatcher, ctx, "compute_push", args["local"])
         report, code = compute_calls.push(
             m, lease, local, args["remote"], route=args.get("route", "auto"), timeout_ms=args.get("timeout_ms")
         )
@@ -704,7 +706,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
     def h_pull(args, ctx):
         m, lease = target(args, ctx, use=True)
-        local = _local(dispatcher, "compute_pull", args["local"], create=True)
+        local = _local(dispatcher, ctx, "compute_pull", args["local"], create=True)
         report, code = compute_calls.pull(
             m,
             lease,
@@ -941,11 +943,11 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         return _history(dispatcher, ctx, int(args.get("limit", 50)))
 
     def h_push(args, ctx):
-        local = _local(dispatcher, "env_push", args["local"])
+        local = _local(dispatcher, ctx, "env_push", args["local"])
         return access(args, ctx).push(local, str(args["remote"]))
 
     def h_pull(args, ctx):
-        local = _local(dispatcher, "env_pull", args["local"], create=True)
+        local = _local(dispatcher, ctx, "env_pull", args["local"], create=True)
         return access(args, ctx).pull(str(args["remote"]), local, force=bool(args.get("force")))
 
     return [
