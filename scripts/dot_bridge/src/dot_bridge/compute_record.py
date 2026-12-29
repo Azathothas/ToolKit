@@ -12,6 +12,7 @@ new deadlines. LeaseRow remembers the stored version it came from, so both sides
 
 import json
 import os
+import stat
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -256,6 +257,29 @@ class _Held:
         self.lock.release()
 
 
+class LeaseFileLock(FileLock):
+    """Apply the private creation mode to lock files left by older releases, without replacing the lock."""
+
+    def acquire(self, *args, **kwargs):
+        held = super().acquire(*args, **kwargs)
+        if os.name == "posix":
+            try:
+                # Use the descriptor filelock actually locked. Never chmod a replacement, link target or sibling.
+                fd = self._context.lock_file_fd
+                info = os.fstat(fd)
+                if (
+                    stat.S_ISREG(info.st_mode)
+                    and info.st_mode & 0o077
+                    and info.st_nlink == 1
+                    and os.path.samestat(info, os.stat(self.lock_file, follow_symlinks=False))
+                ):
+                    os.fchmod(fd, info.st_mode & 0o600)
+            except BaseException:
+                self.release()
+                raise
+        return held
+
+
 class WorkLock:
     """The lock of one lease's long work. With an action, others can read who holds it and since when."""
 
@@ -263,7 +287,7 @@ class WorkLock:
         self.path = Path(path)
         self.timeout = 0
         self.action = None
-        self.lock = FileLock(str(path), timeout=0, mode=0o600)
+        self.lock = LeaseFileLock(str(path), timeout=0, mode=0o600)
         self.outer = None
 
     @property
@@ -349,7 +373,7 @@ def holder(path):
         return None
     try:
         # Windows still knows an ended process while somebody has a handle to it. The lock itself is free then.
-        with FileLock(str(path), timeout=0, mode=0o600):
+        with LeaseFileLock(str(path), timeout=0, mode=0o600):
             return None
     except (Timeout, RuntimeError, OSError):
         return found

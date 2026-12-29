@@ -40,7 +40,7 @@ from typing import Any
 from filelock import FileLock, Timeout
 
 from .cloud_env import PHASE_STOPPED, EnvService, computer_environment, managed_cwd
-from .compute_record import LeaseRow, WorkLock, clock_text, holder, quiet_deadline, reconcile
+from .compute_record import LeaseFileLock, LeaseRow, WorkLock, clock_text, holder, quiet_deadline, reconcile
 from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvBusyError, ValidationError
@@ -1539,7 +1539,7 @@ class Environments:
     def __init__(self, home, backend, asb):
         self.home, self.backend, self.asb = home, backend, asb
         self.path = home / ".dot_bridge" / "env" / "leases.json"
-        self.lock = FileLock(str(self.path) + ".lock", timeout=15, mode=0o600)
+        self.lock = LeaseFileLock(str(self.path) + ".lock", timeout=15, mode=0o600)
         self.legacy_slot = ContainerLock(home)
         self.service = EnvService(asb)
 
@@ -1694,7 +1694,7 @@ class Environments:
             )
         if kind is None:
             return WorkLock(self.path.parent / (worker + ".lock"))
-        return FileLock(str(self.path.parent / f"{worker}.{kind}.lock"), timeout=0, mode=0o600)
+        return LeaseFileLock(str(self.path.parent / f"{worker}.{kind}.lock"), timeout=0, mode=0o600)
 
     def _lease_lock(self, worker, kind):
         """A second lock of the same lease, for work that never waits for the operation lock."""
