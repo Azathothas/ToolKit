@@ -63,7 +63,9 @@ def read(home, args, group, errors=None):
             state=j["state"],
             ok=j["state"] == "ended" and j.get("exit_code") == 0,
             last_line=j.get("last_line") or "",
-            why="Stopped on request." if j["state"] == "stopped" else compute_job.verdict(j),
+            why="Stopped on request."
+            if j["state"] == "stopped"
+            else compute_job.verdict(j, manager=manager, lease=name),
         )
         for j in result["jobs"]
     ]

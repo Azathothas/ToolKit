@@ -357,7 +357,7 @@ def span(seconds):
     return f"{seconds // 60} min" if seconds < 5400 else f"{seconds // 3600} h {seconds % 3600 // 60} min"
 
 
-def verdict(job, now=None):
+def verdict(job, now=None, *, manager=None, lease=None, name=None):
     """`running for 4 min`, `ended with exit 0 after 12 s`, `lost after ...: why`."""
     now = time.time() if now is None else now
     if job["state"] == "running":
@@ -365,9 +365,13 @@ def verdict(job, now=None):
             return job["phase"]
         return f"running for {span(now - job['started'])}"
     if job["state"] == "lost":
-        more = " Its processes still run: end them with compute job stop" if job.get("still_runs") else ""
-        reason = printable(job["reason"])
-        return f"lost: {reason}{more}" if more else f"lost: {reason.removesuffix('.')}"  # The caller ends the sentence.
+        reason = printable(job["reason"]).removesuffix(".")
+        if job.get("still_runs"):
+            reason += ". Its processes still run"
+            if manager is not None:
+                stop = _compute_command(manager, "job", "stop", lease, name or job["name"])
+                reason += f". To end them, run {stop}"
+        return f"lost: {reason}"  # The caller ends the sentence.
     after = span(job.get("elapsed", job["ended"] - job["started"]))
     if job["state"] == "stopped":
         return f"stopped after {after}"
@@ -380,12 +384,13 @@ def verdict(job, now=None):
     return f"ended with exit {printable(job['exit_code'])}{by} after {after}{lost}"
 
 
-def table(machines):
+def table(machines, manager=None):
     if not machines:
         from .compute_machine import NO_SELECTION
 
         return NO_SELECTION
     rows = [("MACHINE", "JOB", "STATE", "LAST LINE")]
+    steps = []
     for machine in machines:
         if "jobs" not in machine:
             rows.append(
@@ -398,12 +403,20 @@ def table(machines):
             )
         for job in machine.get("jobs", ()):
             # The text comes from the machine. Nothing in it may steer the terminal of the reader.
+            if manager is not None and job.get("still_runs"):
+                steps.append(
+                    "To end its processes, run "
+                    + _compute_command(manager, "job", "stop", machine["name"], job["name"])
+                    + "\n"
+                )
             row = (machine["name"], job["name"], verdict(job), job.get("last_line", ""))
             rows.append(tuple("".join(c for c in str(cell) if c.isprintable()) for cell in row))
     if len(rows) == 1:
         return "No jobs. Start one with: dot_bridge compute job start LEASE -- COMMAND\n"
     wide = [max(len(row[i]) for row in rows) for i in range(3)]
-    return "".join("  ".join([*(c.ljust(w) for c, w in zip(row, wide)), row[3]])[:200].rstrip() + "\n" for row in rows)
+    return "".join(
+        "  ".join([*(c.ljust(w) for c, w in zip(row, wide)), row[3]])[:200].rstrip() + "\n" for row in rows
+    ) + "".join(steps)
 
 
 def code_of(job):
@@ -843,7 +856,9 @@ def _log(manager, args, after_json):
             save_place(manager.home, cursor(job), at[0], invalid_offset=invalid_offset)
         if code:
             return found, code
-        sys.stderr.write(f"dot_bridge: {args.name} {verdict(found)}.\n")
+        sys.stderr.write(
+            f"dot_bridge: {args.name} {verdict(found, manager=manager, lease=args.lease, name=args.name)}.\n"
+        )
         return None, 0
     found, code = ask(
         manager, args.lease, "log", name=args.name, **({} if since is None else {"since": since, "id": job["id"]})
@@ -867,7 +882,7 @@ def _log(manager, args, after_json):
     show(base64.b64decode(page["data"]), page["dropped"])
     show(b"", 0)
     save_place(manager.home, cursor(found["job"]), page["next"], invalid_offset=invalid_offset)
-    note = f"dot_bridge: {args.name} {verdict(found['job'])}."
+    note = f"dot_bridge: {args.name} {verdict(found['job'], manager=manager, lease=args.lease, name=args.name)}."
     if left:
         note += f" {left} more bytes: run the same command again with --since-last."
     elif page["at"] and since is None:
@@ -897,7 +912,7 @@ def _wait(manager, args):
         return found, code
     if args.as_json:
         return {"job": found}, code_of(found)
-    sys.stderr.write(f"dot_bridge: {args.name} {verdict(found)}.\n")
+    sys.stderr.write(f"dot_bridge: {args.name} {verdict(found, manager=manager, lease=args.lease, name=args.name)}.\n")
     return None, code_of(found)
 
 
@@ -928,7 +943,11 @@ def command(manager, args, *, after_json=None):
         name = found["name"]
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name):
             raise BridgeError("The machine returned an invalid job name.", code="job_failed")
-        status = f"runs on {args.lease} and goes on without this PC" if found["state"] == "running" else verdict(found)
+        status = (
+            f"runs on {args.lease} and goes on without this PC"
+            if found["state"] == "running"
+            else verdict(found, manager=manager, lease=args.lease, name=name)
+        )
         sys.stdout.write(
             f"{name} {status}.\n"
             f"  Output:   {_compute_command(manager, 'job', 'log', args.lease, name)}\n"
@@ -937,7 +956,7 @@ def command(manager, args, *, after_json=None):
         return None, 0
     if args.job_action == "list":
         found, code = _list(manager, args)
-        return (table(found["machines"]) if "machines" in found and wants_table(args) else found), code
+        return (table(found["machines"], manager) if "machines" in found and wants_table(args) else found), code
     if args.job_action == "log":
         return _log(manager, args, after_json)
     if args.job_action == "wait":
@@ -945,5 +964,7 @@ def command(manager, args, *, after_json=None):
     found, code = ask(manager, args.lease, "stop", name=args.name)
     if code or "state" not in found or args.as_json:
         return found, code
-    sys.stdout.write(f"{args.name} {verdict(found)}.{' It had ended before.' if found.get('already') else ''}\n")
+    sys.stdout.write(
+        f"{args.name} {verdict(found, manager=manager, lease=args.lease, name=args.name)}.{' It had ended before.' if found.get('already') else ''}\n"
+    )
     return None, code

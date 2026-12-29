@@ -612,7 +612,7 @@ def test_the_note_of_the_last_reader_is_private_and_bounded(tmp_path):
 
 def test_a_lost_job_is_one_sentence_with_one_full_stop(lease, capsys):
     lost = dict(JOB, state="lost", reason="The keeper of the job was ended.")
-    for job, end in ((lost, "job was ended."), ({**lost, "still_runs": True}, "end them with compute job stop.")):
+    for job, end in ((lost, "job was ended."), ({**lost, "still_runs": True}, "compute job stop dev build.")):
         lease.answers = [[{"job": job}]]
         assert lease.job("wait", "dev", "build") == (None, 70)
         assert capsys.readouterr().err.endswith(f"{end}\n") and ".." not in compute_job.verdict(job) + "."
@@ -1687,3 +1687,16 @@ def test_remote_listing_io_failure_points_to_lease_status(lease, mcp):
         if os.name != "nt":
             args = cli._build_parser().parse_args(shlex.split(line)[1:])
             assert args.compute_action == "status" and Path(args.codex_home) == lease.manager.home
+
+
+def test_lost_job_stop_advice_selects_its_lease_and_archived_name(lease, capsys):
+    import shlex
+
+    lost = dict(JOB, state="lost", still_runs=True, reason="Its keeper stopped.")
+    lease.answers = [[{"job": lost}], dict(ENDED, state="stopped")]
+    assert lease.job("wait", "dev", "build.1") == (None, 70)
+    line = capsys.readouterr().err.rsplit("run ", 1)[-1].strip().removesuffix(".")
+    args = cli._build_parser().parse_args(shlex.split(line)[1:])
+    assert Path(args.codex_home) == lease.manager.home and args.lease == "dev" and args.name == "build.1"
+    assert compute_job.command(lease.manager, args)[1] == 0
+    assert lease.asked[-1] == ("stop", {"name": "build.1"})
