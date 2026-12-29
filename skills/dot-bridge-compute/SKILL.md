@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=3b847b625779bb846eb183254a50abc64b526b1b59dadfe8c5bcf33697c383d1 -->
+<!-- bridge-sha256: PinnedSha256=df384c86d78ac2291ad1c6532076bb9e1918a422687a781927b07ede8380a44c -->
 
 # dot-bridge-compute
 
@@ -463,7 +463,7 @@ In the guest, build with `docker --context dot-bridge build .`.
 
 Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
 Use `--password-stdin` to pipe a short-lived token. The guest process environment carries the password to the login command.
-Docker may save reversible credentials in its configuration file. A credential helper prevents this.
+Docker may save reversible credentials in its Docker configuration file. A credential helper prevents this.
 
 Check `command -v rootbox` first. Each call starts a fresh inner container with a shared `/workspace`.
 Run the update, install and tool together. Read the output in the guest shell.

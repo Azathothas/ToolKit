@@ -749,7 +749,7 @@ dot_bridge events --until machine.back=NAME
 
 | Wait for | Event kinds for `--until` |
 | --- | --- |
-| Machine | `machine.lost`, `machine.back`, `machine.restarted`, `machine.replaced`, `machine.new_disk`, `machine.disk_unknown`, `machine.unfit` |
+| Machine | `machine.lost`, `machine.back`, `machine.restarted`, `machine.replaced`, `machine.new_disk`, `machine.disk_unknown`, `machine.unfit`, `machine.fit` |
 | Service, one event for many machines | `service.outage`, `service.outage_ended` |
 | Quiet measurement window | `lease.quiet`, `lease.quiet_ended` |
 | Lease | `lease.renewed`, `lease.renewal_failed`, `lease.ended`, `lease.ending`, `lease.closing` |
@@ -763,7 +763,7 @@ dot_bridge events --until machine.back=NAME
 
 Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first.
 
-Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each profile retains the current 512 KiB journal and its previous generation for each stream. Unfit notices have their own sequence in the `fitness` stream. The cursor resumes both streams.
+Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each profile retains the current 512 KiB journal and its previous generation for each stream. Unfit and fit notices have their own sequence in the `fitness` stream. The cursor resumes both streams.
 
 An expired cursor returns `validation_error` and exits 1. With `--json`, stderr carries `code` and `error`. Run `dot_bridge events` to read the history still available. For automation, pipe `--json` output to your program.
 
@@ -1329,7 +1329,7 @@ In the guest, build with `docker --context dot-bridge build .`.
 
 Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
 Use `--password-stdin` to pipe a short-lived token. The guest process environment carries the password to the login command.
-Docker may save reversible credentials in its configuration file. A credential helper prevents this.
+Docker may save reversible credentials in its Docker configuration file. A credential helper prevents this.
 
 Check `command -v rootbox` first. Each call starts a fresh inner container with a shared `/workspace`.
 Run the update, install and tool together. Read the output in the guest shell.
