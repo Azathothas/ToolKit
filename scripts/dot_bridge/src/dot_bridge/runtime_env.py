@@ -758,17 +758,16 @@ def note_server_date(value: str | None, *, local_now: float | None = None) -> fl
 
 def note_clock_offset(offset: float, source: str) -> float:
     with _SKEW_LOCK:
-        _SKEW.update(offset=float(offset), source=source, at=time.monotonic())
+        _SKEW.update(
+            offset=float(offset), source=source, at=time.monotonic(), service_at=time.time() + offset, corrected=False
+        )
     return float(offset)
 
 
 def server_clock_offset() -> float:
     """Seconds to ADD to the local clock to get the server's; 0 when unknown, small or stale."""
     with _SKEW_LOCK:
-        if not _SKEW or time.monotonic() - _SKEW["at"] > CLOCK_SKEW_TTL_SECONDS:
-            return 0.0
-        offset = _SKEW["offset"]
-    return offset if abs(offset) >= CLOCK_SKEW_MIN_SECONDS else 0.0
+        return _SKEW["offset"] if _SKEW and server_clock_offset_unlocked() else 0.0
 
 
 def clock_skew_report() -> dict[str, Any]:
@@ -786,8 +785,13 @@ def clock_skew_report() -> dict[str, Any]:
 
 
 def server_clock_offset_unlocked() -> bool:
-    fresh = time.monotonic() - _SKEW["at"] <= CLOCK_SKEW_TTL_SECONDS
-    return bool(fresh and abs(_SKEW["offset"]) >= CLOCK_SKEW_MIN_SECONDS)
+    age = time.monotonic() - _SKEW["at"]
+    if age > CLOCK_SKEW_TTL_SECONDS or abs(_SKEW["offset"]) < CLOCK_SKEW_MIN_SECONDS:
+        return False
+    # The PC can be synchronized while its last Date sample is still fresh.
+    if abs(_SKEW["service_at"] + age - time.time()) < CLOCK_SKEW_MIN_SECONDS:
+        _SKEW["corrected"] = True
+    return not _SKEW["corrected"]
 
 
 def reset_clock_skew() -> None:

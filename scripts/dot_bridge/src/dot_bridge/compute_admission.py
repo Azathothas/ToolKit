@@ -668,7 +668,11 @@ def derive(manager, worker, row):
     if "grant" not in member:
         out.update(state="pending", reason="admission_incomplete", next_argv=pre + ["up", "--resume", worker])
         return out
-    out.update(compute_lifecycle.lifetime(row["create_at"], member["ttl_seconds"], member["grant"], time.time()))
+    out.update(
+        compute_lifecycle.lifetime(
+            compute_lifecycle.allocation_time(row), member["ttl_seconds"], member["grant"], time.time()
+        )
+    )
     if compute_lifecycle.is_kept(row, time.time()):
         out["short_grant"] = False  # The timer renews a kept lease again and again; each grant is short.
     if out["remaining_seconds"] <= compute_lifecycle.checkpoint_margin(row):
@@ -1217,7 +1221,10 @@ def enough_time(row, grant):
     now = time.time()
     if grant > now + compute_lifecycle.checkpoint_margin(row):
         return
-    renews = compute_lifecycle.is_kept(row, now) or row["create_at"] + row["compute"]["ttl_seconds"] > grant
+    renews = (
+        compute_lifecycle.is_kept(row, now)
+        or compute_lifecycle.allocation_time(row) + row["compute"]["ttl_seconds"] > grant
+    )
     require(
         False,
         "Lease is nearing expiry" + (", and the lease timer renews it." if renews else "."),

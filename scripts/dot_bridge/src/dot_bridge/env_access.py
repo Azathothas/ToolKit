@@ -1846,7 +1846,7 @@ class Environments:
             service = ConfigService(self.asb)
             request = {"environment_config_id": row["environment_config_id"], "start_thread": bool(row.get("snapshot"))}
             if "compute" in row:
-                from .compute_draft import check_dispatch, identities, publication, require
+                from .compute_draft import check_dispatch, identities, publication, require, service_time
 
                 compute = row["compute"]
                 check_dispatch(self, compute["generation"], row)
@@ -1863,6 +1863,8 @@ class Environments:
                     compute["request"] = request
                 row["create_intent"] = True
                 row["create_at"] = time.time()
+                if "compute" in row:
+                    compute["service_allocated_at"] = service_time(row["create_at"])
                 save()
             from .asb import rejected_before_commit
 
@@ -3884,7 +3886,11 @@ class ManagedRecovery:
             rows = list(manager.records(errors={}).items())
         except BridgeError:
             return started
+        from .compute_lifecycle import allocation_time
+        from .compute_draft import service_time
+
         now = time.time()
+        current = service_time(now)
         for _, row in rows:
             member = row.get("compute") or {}
             grant = member.get("grant")
@@ -3893,11 +3899,11 @@ class ManagedRecovery:
                 and "guest_options" in member
                 and not member.get("replaced")
                 and isinstance(grant, (float, int))
-                and now < grant < row["create_at"] + member["ttl_seconds"]
+                and current < grant < allocation_time(row) + member["ttl_seconds"]
             ):
                 # Leave another ownership-checked attempt before this short grant ends,
                 # including when the current probe is pending or its response was lost.
-                self.next_wake = min(self.next_wake, now + (grant - now) / 2)
+                self.next_wake = min(self.next_wake, now + (grant - current) / 2)
         if rows:
             offset = self.cursor % len(rows)
             capacity = self.LEASE_BATCH - sum(scope == "lease" for scope, _ in self.tasks)

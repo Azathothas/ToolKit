@@ -163,6 +163,11 @@ def utc(seconds):
     return datetime.fromtimestamp(seconds, UTC).isoformat().replace("+00:00", "Z")
 
 
+def allocation_time(row):
+    """Service clock at allocation, or the original timestamp for older journals."""
+    return row["compute"].get("service_allocated_at", row.get("create_at"))
+
+
 def lifetime(allocated, ttl, grant, now):
     require(type(allocated) in (float, int) and math.isfinite(allocated), "Invalid allocation time.")
     require(type(ttl) is int and ttl > 0, "Invalid compute lifetime.")
@@ -257,7 +262,7 @@ def lifetime_text(row, grant, now):
         return "kept until " + clock_text(until)
     left = max(0, int(grant - now) // 60)
     text = f"expires in {left // 60} h {left % 60} min" if left >= 60 else f"expires in {left} min"
-    requested = (row.get("create_at") or 0) + (row["compute"].get("ttl_seconds") or 0)
+    requested = (allocation_time(row) or 0) + (row["compute"].get("ttl_seconds") or 0)
     return f"{text}, {RENEWED}{soon_text(requested)}" if requested > max(now, grant) and was_admitted(row) else text
 
 
@@ -274,7 +279,7 @@ def renewal_due(row, grant, now, ahead=0):
         return False
     if another_machine(member) or ("admission" in member and not was_admitted(row)):
         return False  # A start that never passed its checks. Nobody can use it, so it ends with its first grant.
-    requested = row["create_at"] + member["ttl_seconds"]
+    requested = allocation_time(row) + member["ttl_seconds"]
     lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
     previous = member.get("renewal", {})
     left = grant - service_time(now)  # The service ends the lease by its own clock.
@@ -492,7 +497,7 @@ def compute_extend(manager, lease, ttl=None):
         member = local(manager, worker, row)
         require(row.get("state") == "running" and not another_machine(member), "Lease is retired or replaced.")
         require_compute_config((member.get("publication") or {}).get("name"))
-        allocated = row.get("create_at")
+        allocated = allocation_time(row)
         require(isinstance(allocated, (float, int)) and "ttl_seconds" in member, "Missing allocation lifetime.")
         # The journal stores integer seconds from allocation. Round up by less than one second.
         requested_ttl = max(member["ttl_seconds"], math.ceil(started - allocated + (duration or 0)))
@@ -1238,7 +1243,7 @@ def projection(home, worker, row):
         if "deadline_warnings" in member:
             out["deadline_warnings"] = member["deadline_warnings"]
         now = time.time()
-        out.update(lifetime(row["create_at"], member["ttl_seconds"], member["grant"], now))
+        out.update(lifetime(allocation_time(row), member["ttl_seconds"], member["grant"], now))
         out["lifetime"] = lifetime_text(row, deadline, now)
         if (until := promised(row)) is not None and until > now:
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
@@ -1564,7 +1569,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             local(manager, worker, row)
         out["service_expires_at"] = utc(grant)
         if "ttl_seconds" in row["compute"]:
-            out.update(lifetime(row.get("create_at"), row["compute"]["ttl_seconds"], grant, time.time()))
+            out.update(lifetime(allocation_time(row), row["compute"]["ttl_seconds"], grant, time.time()))
             out["lifetime"] = lifetime_text(row, grant, time.time())
             out.pop("warning", None)
             if warning := expiry_warning(row, grant, time.time(), worker):
