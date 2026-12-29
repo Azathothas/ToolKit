@@ -384,7 +384,8 @@ def test_request_waits_for_timed_reopening_beside_indefinite_closure(h, clock, m
     assert served == [("b", "turn", False)]
 
 
-def test_status_and_doctor_name_a_signed_out_member(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("all_out", [False, True])
+def test_status_and_doctor_name_a_signed_out_member(tmp_path, monkeypatch, capsys, all_out):
     from conftest import write_auth_json
 
     from dot_bridge import cli, gateway
@@ -402,10 +403,16 @@ def test_status_and_doctor_name_a_signed_out_member(tmp_path, monkeypatch, capsy
     monkeypatch.setenv("CG_PROFILES_CONFIG", str(known))
     DotPool(load_dot_pool(resolve_profile(codex_home=home), "team"))
     assert {m["state"] for m in gateway._pool_status(home, "team")["members"]} == {"unknown"}
+    if all_out:
+        (tmp_path / "a" / "auth.json").unlink()
     (tmp_path / "b" / "auth.json").unlink()
     first, second = gateway._pool_status(home, "team")["members"]
-    assert (first["state"], second["state"]) == ("unknown", "signed_out")
-    assert "next_step" not in first and str(tmp_path / "b") in second["next_step"]
+    assert (first["state"], second["state"]) == ("signed_out" if all_out else "unknown", "signed_out")
+    assert ("next_step" in first) == all_out and str(tmp_path / "b") in second["next_step"]
     cli.main(["--codex-home", str(home), "doctor", "--local-only", "--json"])
-    [advice] = [a for a in json.loads(capsys.readouterr().out)["advisories"] if a.startswith("Pool member")]
-    assert advice.startswith("Pool member b is signed out. The other members serve. Run `")
+    advice = [a for a in json.loads(capsys.readouterr().out)["advisories"] if a.startswith("Pool member")]
+    assert len(advice) == (2 if all_out else 1)
+    for name in "ab" if all_out else "b":
+        assert any(a.startswith(f"Pool member {name} is signed out.") and "Run `" in a for a in advice)
+    if all_out:
+        assert all("other members serve" not in a for a in advice)

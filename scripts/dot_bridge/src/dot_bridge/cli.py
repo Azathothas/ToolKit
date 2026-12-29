@@ -2864,8 +2864,7 @@ def _doctor_report(args, pctx, cli_info, binary):
     with suppress(BridgeError, OSError):
         for name, home in signed_out_pool_members(pctx).items():
             advisories.append(
-                f"Pool member {name} is signed out. The other members serve. "
-                f"Run `{sign_in_step(home, binary).command}` to bring it back."
+                f"Pool member {name} is signed out. Run `{sign_in_step(home, binary).command}` to bring it back."
             )
     checks["mcp_config"] = mcp_status
     checks["model_provider_config"] = provider_status

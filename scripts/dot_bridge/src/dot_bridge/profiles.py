@@ -420,7 +420,9 @@ def _pool_member(base: ProfileContext, name: str, *, by_user=False) -> Member:
     return Member(ctx, workspace)
 
 
-def _pool_members(base: ProfileContext, names: list[str], root: Path, *, by_user: bool) -> tuple[Member, ...]:
+def _pool_members(
+    base: ProfileContext, names: list[str], root: Path, *, by_user: bool, require_sign_in: bool
+) -> tuple[Member, ...]:
     """A member that lost its sign-in keeps the account that the last start of this pool saw. The others go on
     serving, its conversations stay its own, and each request still compares the login itself with that account."""
     from .affinity import known_member
@@ -435,7 +437,7 @@ def _pool_members(base: ProfileContext, names: list[str], root: Path, *, by_user
             if not known or bool(known[1]) != by_user:
                 raise
             members.append(Member(exc.context, *known))
-    if all(signed_out(m.profile.codex_home) for m in members):
+    if require_sign_in and all(signed_out(m.profile.codex_home) for m in members):
         if unknown:
             raise unknown
         raise ProfileIsolationError(f"No pool member has a usable sign-in. {_setup(members[0].profile.codex_home)}")
@@ -503,14 +505,21 @@ def _pool_entries(path: Path, *, creating=False) -> list[dict[str, Any]]:
     return pools
 
 
-def load_dot_pool(base: ProfileContext, pool_id: str | None) -> PoolConfig | None:
+def load_dot_pool(base: ProfileContext, pool_id: str | None, *, require_sign_in: bool = True) -> PoolConfig | None:
     """Freeze an explicitly consented pool once at startup, independent of caller overrides."""
     if pool_id is None:
         return None
-    return _resolve_pool(base, pool_id, _pool_entries(base.codex_home / ".dot_bridge" / "dot-pools.json"))
+    return _resolve_pool(
+        base,
+        pool_id,
+        _pool_entries(base.codex_home / ".dot_bridge" / "dot-pools.json"),
+        require_sign_in=require_sign_in,
+    )
 
 
-def _resolve_pool(base: ProfileContext, pool_id: str, pools: list[dict[str, Any]]) -> PoolConfig:
+def _resolve_pool(
+    base: ProfileContext, pool_id: str, pools: list[dict[str, Any]], *, require_sign_in: bool = True
+) -> PoolConfig:
     from hashlib import sha256
 
     folder = base.codex_home / ".dot_bridge"
@@ -548,7 +557,7 @@ def _resolve_pool(base: ProfileContext, pool_id: str, pools: list[dict[str, Any]
     if mode not in ("account", "workspace_user", "user"):
         raise ValidationError("Expected member_key account, workspace_user or user.")
     root = folder / "pools" / sha256(pool_id.encode()).hexdigest()
-    members = _pool_members(base, names, root, by_user=mode != "account")
+    members = _pool_members(base, names, root, by_user=mode != "account", require_sign_in=require_sign_in)
     if mode == "workspace_user" and len({m.workspace for m in members}) != 1:
         raise ProfileIsolationError("Workspace-user pools require a single workspace.")
     homes = [m.profile.codex_home for m in members]

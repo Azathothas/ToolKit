@@ -1779,10 +1779,10 @@ def _owner_revision(record: dict[str, Any]) -> str:
     return hashlib.sha256(record["instance"].encode()).hexdigest()
 
 
-def _managed_pool(home, name):
+def _managed_pool(home, name, *, require_sign_in=True):
     from .profiles import MANAGED_PRINCIPAL, load_dot_pool, resolve_profile
 
-    pool = load_dot_pool(resolve_profile(codex_home=home), name)
+    pool = load_dot_pool(resolve_profile(codex_home=home), name, require_sign_in=require_sign_in)
     if not pool or MANAGED_PRINCIPAL not in pool.principals:
         raise ValidationError("Pool must authorize managed-gateway. See dot_bridge pool create --help.")
     return pool
@@ -1822,7 +1822,7 @@ def _pool_status(home, name):
     from .profiles import signed_out
 
     try:
-        pool = _managed_pool(home, name)
+        pool = _managed_pool(home, name, require_sign_in=False)
         members = []
         for label, member in zip(pool.labels, pool.members, strict=True):
             state = health(member.profile.codex_home)
