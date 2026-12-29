@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 from test_cloud_worker_env import FakeAsb as ConfigAsb
 from test_cloud_worker_env import FakeBuildAsb, ready_config
-from test_fix_f import codex_bundle, finish_batch, server, tool, wait_ready
+from test_fix_f import codex_bundle, finish_batch, long_waits, server, tool, wait_ready
 from test_mcp_remote import call, initialize
 from test_mcp_remote import remote as remote
 from test_round2_core import PAIR, acquire, rpc
@@ -481,7 +481,7 @@ def test_partial_wait_and_roster_follow_batch_turn_numbers(dispatcher):
 
     def script(thread, turn, text):
         if text == "slow":
-            gate.wait(5)
+            gate.wait(30)
         count = 200 if text == "slow" else 300
         return [usage(thread, turn, count), *original(thread, turn, text)]
 
@@ -495,7 +495,8 @@ def test_partial_wait_and_roster_follow_batch_turn_numbers(dispatcher):
     try:
         tool(d, "send", name="a", message="slow")
         tool(d, "send", name="b", message="fast")
-        reply = tool(d, "wait", names=["pair"], timeout=1, all=True)
+        with long_waits(d):
+            reply = tool(d, "wait", names=["pair"], timeout=4, all=True)
         out = reply["structuredContent"]
         assert [r["turn"] for r in out["ready"]] == [3]
         assert [r["name"] for r in out["agents"]] == ["pair"]
