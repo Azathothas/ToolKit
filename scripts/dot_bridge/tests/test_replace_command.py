@@ -241,7 +241,7 @@ def test_an_editor_or_a_special_file_is_found_before_any_purchase(monkeypatch, s
     monkeypatch.setattr(r, "was_admitted", lambda row: True)
     monkeypatch.setattr(r.end, "identity", lambda *a: row["compute"])
     monkeypatch.setattr(r.end, "holdings", lambda *a: None)
-    monkeypatch.setattr(r.end.compute_writers, "activity", lambda *a: nullcontext())
+    monkeypatch.setattr(r.end.compute_writers, "activity", lambda *a, **k: nullcontext())
     monkeypatch.setattr(r.compute_configurations, "places", lambda m: pytest.fail("went on to the purchase"))
     for name in ("workspace_idle", "inventory"):
         monkeypatch.setattr(r.work, name, lambda *a: None)
