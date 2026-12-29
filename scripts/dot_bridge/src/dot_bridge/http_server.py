@@ -2269,7 +2269,7 @@ def create_http_server(
             if not auth_hdr.startswith("Bearer "):
                 self._send_error(
                     401,
-                    "Missing or invalid Bearer token",
+                    "Missing or invalid Bearer header. Configure your client to send its gateway token.",
                     err_type="authentication_error",
                     err_code="missing_bearer_token",
                     extra_headers={"WWW-Authenticate": "Bearer"},
@@ -2279,7 +2279,7 @@ def create_http_server(
             if not raw_token:
                 self._send_error(
                     401,
-                    "Empty Bearer token",
+                    "The Bearer header is empty. Configure your client to send its gateway token.",
                     err_type="authentication_error",
                     err_code="empty_bearer_token",
                     extra_headers={"WWW-Authenticate": "Bearer"},
@@ -2296,7 +2296,7 @@ def create_http_server(
             if matched is None:
                 self._send_error(
                     401,
-                    "Unauthorized",
+                    "The gateway rejected this token. Ask the gateway operator for your current client token.",
                     err_type="authentication_error",
                     err_code="invalid_bearer_token",
                     extra_headers={"WWW-Authenticate": "Bearer"},

@@ -1696,7 +1696,11 @@ FAILURES = {
         "Do not resend while admission remains unknown.",
     ),
     "invalid_argument": Failure("other", "asb", "Correct the input or enable the required server feature."),
-    "invalid_bearer_token": Failure("other", "http_server", "Correct the input or enable the required server feature."),
+    "invalid_bearer_token": Failure(
+        "other",
+        "http_server",
+        "Check the authentication headers. If the gateway rejected the token, ask its operator for your current client token.",
+    ),
     "invalid_binding": Failure(
         "other",
         "provider_bridge replay",
@@ -1719,7 +1723,7 @@ FAILURES = {
         "diagnostic / outcome", "capability_cache", "Inspect the redacted cause and operation status before retrying."
     ),
     "method_not_allowed": Failure("other", "http_server", "Read the Allow header and select a supported HTTP method."),
-    "missing_bearer_token": Failure("other", "http_server", "Correct the input or enable the required server feature."),
+    "missing_bearer_token": Failure("other", "http_server", "Configure your client to send its gateway token."),
     "missing_host": Failure("other", "http_server", "Correct the input or enable the required server feature."),
     "model_not_found": Failure(
         "other",

@@ -446,6 +446,15 @@ def test_http_gateway_error_envelopes_status_mapping_request_id_and_sse_keepaliv
         assert body1["error"]["code"] == "missing_bearer_token"
         assert body1["error"]["type"] == "authentication_error"
 
+        assert "gateway token" in body1["error"]["message"]
+        for path, headers in [
+            ("/v1/models", {"Authorization": "Bearer stale"}),
+            ("/v1/messages", {"x-api-key": "stale"}),
+        ]:
+            status, headers_out, payload = _req("POST" if path.endswith("messages") else "GET", path, headers=headers)
+            assert status == 401 and headers_out.get("X-Should-Retry") == "false"
+            assert "gateway operator" in payload["error"]["message"]
+
         # 2. Typed BridgeError mapping: UsageLimitExceededError -> 429 + Retry-After.
         chat_body = json.dumps({"model": "gpt-6.2-sol", "messages": [{"role": "user", "content": "hi"}]})
         auth_hdrs = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
