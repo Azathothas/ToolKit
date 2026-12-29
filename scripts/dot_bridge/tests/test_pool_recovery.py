@@ -1834,9 +1834,11 @@ def test_a_result_after_the_tool_deadline_goes_on(tmp_path, monkeypatch, codex, 
     class Short(Gateway):
         def _pool(self, *args):
             pool = super()._pool(*args)
-            pool.tool_deadline_s = 0.4
+            pool.tool_deadline_s = deadline[0]
+            pools.append(pool)
             return pool
 
+    deadline, pools = [0.4], []
     gateway = Short(tmp_path, monkeypatch)
     try:
         gateway.stop()
@@ -1855,6 +1857,10 @@ def test_a_result_after_the_tool_deadline_goes_on(tmp_path, monkeypatch, codex, 
             until(lambda: not gateway.service.running(), 10)
         assert client.work(20) == "finished after 1"
         assert client.ran == ["task-1-1 step 0"] and not [f for f in client.failures if f[0] == 409]
+        # A second late result would rightly send the whole history to one more worker.
+        deadline[0] = 60
+        for pool in pools:
+            pool.tool_deadline_s = 60
         assert client.say().work(20) == "finished after 1"
         told = [m["text"] for m in gateway.asb.added if "result of task-1-1 step 0" in m["text"]]
         told += [text for _, text in gateway.service.taken if "result of task-1-1 step 0" in text]
