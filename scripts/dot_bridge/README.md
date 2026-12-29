@@ -9616,6 +9616,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{install}/AppxManifest.xml and app/resources/*.ico` | `Profile` | `PS` | `MSIX discovery and icon input` |
 | `{local-parent}/.{dest}.{unique}.dot_bridge-partial` | `Workers and cloud` | `env_access` | `Pull scratch` |
 | `{remote-home}/.cache/dot-bridge/podnet-{sha256}` | `Workers and cloud` | `relay_copy` | `The relay program for compute copy between two machines. You can delete it, and the next copy downloads it again` |
+| `{remote-home}/.cache/dot-bridge/replace-{id}/*.tar` | `Workers and cloud` | `compute_replace_work and replace_left` | `Archives of one replacement: the workspace on its way, and left.tar with what only the previous machine has` |
 | `{remote-home}/.local/state/dot-bridge-group/` | `Workers and cloud` | `group_door` | `Group keys, members, podnet and relay pairing. ssh-files records the original SSH paths and managed include line.` |
 | `{remote-home}/.local/state/dot-bridge-shares/` | `Workers and cloud` | `share_door` | `On a shared lease: keys, ends and connections of its receivers` |
 | `{remote-home}/.ssh/dot-bridge-group.conf` | `Workers and cloud` | `group_door` | `On a lease in a group: the names of the others for ssh, scp and rsync` |

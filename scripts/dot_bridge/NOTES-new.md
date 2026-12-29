@@ -13,6 +13,11 @@
 - An enrolled guest keeps its access tag while its tailnet name moves to the verified replacement device.
 - Group peers learn the new door through their profile timers, and the old door stays until confirmation or relay pair expiry.
 - Close an open share, replace the lease and share again.
+- `compute replace` tells each step while it runs, and finds open editors and files that it cannot copy before it leases anything.
+- Symbolic and hard links in the workspace now move with a replacement.
+- After a replacement, the report names files that only the previous machine has and gives the command that copies them.
+- To replace a new machine once more under the same name, measure it first with `compute measure`.
+- A machine that does not answer is kept, and the report says until when its files stay on it.
 - A direct service tailnet binding keeps its original lease.
 - `compute up --count` now measures the network of each machine for about 80 seconds before it chooses, so a start takes that much longer.
 - `dot_bridge compute measure work-1 work-2` now also tests HTTPS answers for about 80 seconds and the download speed, and `--probe-url` and `--download-url` choose the addresses.

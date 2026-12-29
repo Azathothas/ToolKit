@@ -1310,6 +1310,12 @@ FILES = {
         "compute_group",
         "What the relay asks of those who connect to this lease of a group",
     ),
+    "{remote-home}/.cache/dot-bridge/replace-{id}/*.tar": FileFamily(
+        "{remote-home}/.cache/dot-bridge/replace-{id}/*.tar",
+        "Workers and cloud",
+        "compute_replace_work and replace_left",
+        "Archives of one replacement: the workspace on its way, and left.tar with what only the previous machine has",
+    ),
     "{remote-home}/.cache/dot-bridge/podnet-{sha256}": FileFamily(
         "{remote-home}/.cache/dot-bridge/podnet-{sha256}",
         "Workers and cloud",
