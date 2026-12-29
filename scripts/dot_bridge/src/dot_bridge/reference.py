@@ -1633,7 +1633,8 @@ It covers a first gateway, client tokens, limits and shared listeners.
 - `dot_bridge gateway restart --graceful` loads new files without a pause.
 - `dot_bridge gateway share set` caps a client or a member.
 - `dot_bridge gateway share list` shows each cap.
-- `dot_bridge gateway share remove` ends a cap."""
+- `dot_bridge gateway share remove` ends a cap.
+- `dot_bridge gateway token` prints the bearer of a managed gateway. Keep it out of logs."""
 
 # In the manual.
 GATEWAY_RUN = """### Your first gateway

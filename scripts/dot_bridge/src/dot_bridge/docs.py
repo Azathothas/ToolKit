@@ -439,7 +439,7 @@ def cli_text(spec, owner=None):
                 "A setup can be interrupted. Then repeat the command with `--resume LEASE --setup FILE`. "
                 "Use `--continue LIST` for a fleet. The bridge checks the saved setup request ID. "
                 "\n\nThe outcome can be unknown. "
-                "Inspect the lease then. Do this before you change the script for a new run."
+                "Then inspect the lease. Do this before you change the script for a new run."
             )
         if key == "compute copy":
             out.append(
