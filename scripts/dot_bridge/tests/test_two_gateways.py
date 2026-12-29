@@ -209,7 +209,8 @@ def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_proce
     slow = client(gateways, 2).say()
     gateways.service.silent = True
     answers = []
-    threading.Thread(target=lambda: answers.append(slow.send(90)), daemon=True).start()
+    pending = threading.Thread(target=lambda: answers.append(slow.post()), daemon=True)
+    pending.start()
     until(lambda: gateways.service.turns, 30)
     gateways.service.silent = False
     if old_process != "hands over":
@@ -242,6 +243,8 @@ def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_proce
     if not old_process.endswith("killed"):
         gateways.service.wake(old=True)
         until(lambda: answers, 30)
+    pending.join(5)
+    assert not pending.is_alive()
 
 
 @pytest.mark.parametrize("still_limited", [True, False])
