@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=764099b5c57496d227604f255fdeecf6b6cd9036eb24641977b729d20f9c7927 -->
+<!-- bridge-sha256: PinnedSha256=b72328dc772431d5f27c62ac7b79dd515e9803ef22fab32feab9574041fb822d -->
 
 # dot-bridge-operator
 
@@ -13,13 +13,15 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.2.0`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Use the current Windows installer to select a release with `install.ps1 -Ref dot-bridge-v0.2.0`. For a Windows user folder with non-ASCII letters, use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
-On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
+On Windows, `install.ps1` prepares the new version alongside the old one. It leaves open programs running. Restart clients to load the new version. Cleanup waits at least 24 hours and can leave files in use. Run the installer again after closing the listed programs to retry cleanup.
 
-For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
+On `publication_deferred`, a program blocked launcher replacement. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
+
+For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients and stop gateways. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 
 A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation's executable. Match its final argument to the full profile directory.
 
@@ -420,8 +422,11 @@ With several listeners, choose one with `--port PORT`. The new process starts wi
 The successor uses the existing listening socket and its pending connection queue.
 It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
-The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
-Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. At the deadline, the old process cuts any remaining requests.
+By default the old process gives accepted requests four hours to finish.
+Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. Zero cuts outstanding requests immediately.
+The supervisor allows another 10 seconds for cleanup before forcing the old process to exit.
+If the old gateway did not confirm draining, the replacement can already be serving.
+Run `dot_bridge gateway status` before trying another restart.
 
 It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
 A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
@@ -444,7 +449,11 @@ The bearer of a managed gateway has the name `managed-token`.
 Raw tokens and files with several entries work as before. Entries for a profile do too. None of these has a name.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
-For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
+Use `--account PROFILE` for a member's Dot conversations. Client limits apply across both credit types.
+For all capped models together, use `dot_bridge gateway share set --codex --max 3`.
+Start the pool with `--allow-codex-credits --codex-model MODEL`. Repeat `--codex-model` for each additional model.
+Removal or expiry closes admission for new Codex conversations. Running turns keep their places.
+
 Use 1 to 128 ASCII letters, digits, underscores, periods or hyphens for either name.
 Choose a whole number from 0 to 9223372036854775807 for `--max`.
 By default the limit lasts until you change or remove it.
@@ -454,15 +463,20 @@ See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
-A conversation takes a place for three minutes. The time starts when its last turn began.
-It can return within fifteen minutes. That also holds if the limit is zero by then. So `--max 0` lets open work finish.
+A client or Dot account visit counts for three minutes from its last admission.
+The same conversation can renew its visit within fifteen minutes, even after the maximum falls to zero.
+A zero account limit also suppresses Dot test turns. Codex places use separate timers.
 
-A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
-Take an open end and a maximum of zero. That time is then one minute.
-In a pool, a streaming request waits for a place on an account, as long as `--limit-wait` allows.
-The one that has waited longest goes first, also after a restart of the gateway. A request that does not stream never
-waits: it gets HTTP 429 at once, also when a place is free and others wait for it. Send it again after `Retry-After`.
-A member with a maximum of zero gets no request and no test turn before its `--until` time.
+A full client or Codex share returns HTTP 429 `gateway_share_limit` without waiting for a share.
+Check `max`, `until` and `retry_at`. Retry after `Retry-After`. An indefinite closure suggests another check in one minute.
+
+For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
+Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.
+Nonstreaming requests and indefinite closures without alternatives get an immediate share refusal.
+
+The oldest waiting conversation gets the next available place on that account across gateways in the same profile.
+Later requests cannot jump the queue. Disconnecting normally removes the request.
+After gateway loss, retry the same conversation within 10 seconds of its last queue update to retain priority.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -743,6 +757,8 @@ dot_bridge machine check build1
 | `NAME` | `required` | `name` |
 | `--install-client` | `optional` | `Install client 0.177.4 from its official release into the machine's worker folder, checked by digest.` |
 
+The bridge asks the gateway for `GET /v1/codex/models`. If the machine answers but the gateway has no model list within 8 seconds, run `dot_bridge doctor --network`. On `gateway_busy`, check `dot_bridge gateway status`. If the pool home lacks a sign-in and a listener, repeat the original `dot_bridge serve` command.
+
 ### machine run
 
 `Start a detached worker with a prompt file.`
@@ -939,6 +955,10 @@ dot_bridge recovery reconcile REF
 ```sh
 dot_bridge replay status
 ```
+
+After a cut stream, repeat the identical keyed request to recover the original worker turn. The gateway tries to stop an unfinished turn after 5 minutes without a reader, even across restarts. A new message in that conversation stops the disconnected turn sooner. An answer completed before cleanup remains available on retry.
+
+HTTP 410 `reader_timeout` means the gateway stopped the turn. Send a new message in the same conversation.
 
 The gateway automatically checks uncertain submissions on retry. Use the original provider profile. Run `dot_bridge replay status` to see pending submissions.
 
@@ -2901,7 +2921,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | --- | --- | --- | --- |
 | `$PROFILE.CurrentUserAllHosts` | `Profile` | `PS` | `Managed alias and argument completion` |
 | `%LOCALAPPDATA%/Claude*/*/claude-code/*/*/claude.exe` | `Setup and client` | `hosts` | `Claude desktop app's bundled CLI, read-only; install-mcp runs the newest when claude is not on PATH` |
-| `%LOCALAPPDATA%/DotBridge/installs/*/` | `Install` | `upgrade_install` | `Verified Windows bootstrap generations, transaction owner and launcher rollback plan` |
+| `%LOCALAPPDATA%/DotBridge/installs/*/` | `Install` | `upgrade_install` | `Verified builds, owner.json, plan.json and blocked launcher details in pending.json` |
 | `%LOCALAPPDATA%/DotBridge/renewal-start-open` | `Setup and client` | `renewal` | `Last start of a renewal by Windows that brought no process` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe` | `Install` | `runtime_env` | `Private Windows CLI` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe.lock` | `Install` | `post_install` | `Serialize private Windows CLI replacement and removal` |
@@ -2980,7 +3000,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
-| `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, compute assignments and cleanup confirmations` |
+| `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, assignments and cleanup confirmations. D/env/released/{handle} holds a release receipt.` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
@@ -2995,7 +3015,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway-run-{process}.lock` | `Managed gateway, remote plan and logs` | `gateway_share` | `Shows that a gateway with turns on Codex credits still runs` |
 | `D/gateway-settings.good.json` | `Managed gateway, remote plan and logs` | `gateway` | `Checksummed settings for verified repair` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |
-| `D/gateway-shares.sqlite3` | `Managed gateway, remote plan and logs` | `gateway_share` | `Operator limits and recent conversation activity` |
+| `D/gateway-shares.sqlite3` | `Managed gateway, remote plan and logs` | `gateway_share` | `Operator limits, recent visits, running turns and waiting order` |
 | `D/gateway-update-{instance}.idle or .checking` | `Managed gateway, remote plan and logs` | `gateway` | `One-shot idle stop request and listener claim` |
 | `D/gateway-update-{instance}[.draining]` | `Managed gateway, remote plan and logs` | `gateway` | `Queued replacement` |
 | `D/gateway.lock` | `Managed gateway, remote plan and logs` | `gateway` | `Lifecycle serialization` |
@@ -3020,7 +3040,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/orbit_daily_limit.json` | `Setup and client` | `dot_limits` | `Per-account room outcomes and daily notices` |
 | `D/orbit_daily_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes room outcome updates` |
 | `D/pools/*/*.lock` | `Gateway` | `pool` | `Conversation, retry and probe locks` |
-| `D/pools/*/affinity.sqlite3*` | `Gateway` | `affinity` | `Private routing state and journals` |
+| `D/pools/*/affinity.sqlite3*` | `Gateway` | `affinity` | `Private routing state and journals. Codex routes use the codex subdirectory.` |
 | `D/pricing-cache.json` | `Sessions and reporting` | `pricing` | `Fetched pricing` |
 | `D/pricing.json` | `Sessions and reporting` | `pricing` | `Pricing override` |
 | `D/quota-preflight.json` | `Sessions and reporting` | `quota_cache` | `Quota cache` |
@@ -3032,7 +3052,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/remote-mcp-{port}-{target-hash}.tls/prepare.lock` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Serialize relay preparation` |
 | `D/remote-mcp-{port}-{target-hash}.tls/{ca.pem,server.pem,server.key,relay.py}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Per-target TLS relay and private server key` |
 | `D/remote-mcp-{port}-{target-hash}.token[.lock]` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Prepared private local file and lock` |
-| `D/replay/*` | `Setup and client` | `replay` | `Private account-scoped worker turn receipts and locks` |
+| `D/replay/*` | `Setup and client` | `replay` | `Private turn receipts and locks. detached/ indexes disconnected turns. *.index.lock protects index changes.` |
 | `D/restart-{generation}` | `Managed gateway, remote plan and logs` | `gateway_restart` | `Request to replace this serving generation` |
 | `D/restart-{port}.json` | `Managed gateway, remote plan and logs` | `gateway_restart` | `Port, supervisor identity and current serving generation` |
 | `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
@@ -3180,7 +3200,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{install}/AppxManifest.xml and app/resources/*.ico` | `Profile` | `PS` | `MSIX discovery and icon input` |
 | `{local-parent}/.{dest}.{unique}.dot_bridge-partial` | `Workers and cloud` | `env_access` | `Pull scratch` |
 | `{remote-home}/.cache/dot-bridge/podnet-{sha256}` | `Workers and cloud` | `relay_copy` | `The relay program for compute copy between two machines. You can delete it, and the next copy downloads it again` |
-| `{remote-home}/.local/state/dot-bridge-group/` | `Workers and cloud` | `group_door` | `On a lease in a group: its keys, the list of the others, podnet and its pair at the relay` |
+| `{remote-home}/.local/state/dot-bridge-group/` | `Workers and cloud` | `group_door` | `Group keys, members, podnet and relay pairing. ssh-files records the original SSH paths and managed include line.` |
 | `{remote-home}/.local/state/dot-bridge-shares/` | `Workers and cloud` | `share_door` | `On a shared lease: keys, ends and connections of its receivers` |
 | `{remote-home}/.ssh/dot-bridge-group.conf` | `Workers and cloud` | `group_door` | `On a lease in a group: the names of the others for ssh, scp and rsync` |
 | `{remote-parent}/.dot_bridge-partial.*` | `Workers and cloud` | `env_access` | `Push/write staging` |
@@ -3207,10 +3227,18 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/uploads/*.lock` | `Workers and cloud` | `upload_slots` | `One place each among the uploads that all programs of this user run at once` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 | `~/.local/state/dot-bridge/jobs/{name}/ on the lease` | `Workers and cloud` | `job_remote` | `A job of compute job: job.json has the command and its processes, end.json the exit code, log-* the output.` |
-| `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Scheduled health check and registration receipt` |
+| `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json.` |
 | `~/dot-bridge-shares/{receiver}/` | `Workers and cloud` | `share_folder` | `ssh_config, known_hosts, key and README.md for a receiver of compute share` |
 
+The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals and recheck times. `codex_limit.json.lock` serializes writes. Pool routing files for these models live under `D/pools/*/codex/`.
+
+On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. If another installer holds it, wait for that run to finish before retrying.
+
 ## Failure reference
+
+HTTP 410 `reader_timeout` means the gateway stopped a turn after five minutes without a reader. Send a new message in the same conversation. Do not retry that request.
+
+For a keyed gateway request with `stream_lost`, repeat the original request with its identity and full history. For `invalid_binding`, check the original result and `dot_bridge replay status` before sending more.
 
 Follow the turn-specific `next_call` before generic advice. Check admission before repeating an upload.
 
@@ -3231,7 +3259,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `bridge_error` | `errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `busy` | `agent_spec` | `A worker slot, follow-up queue or file transfer is busy. Follow next_call or check worker_list before retrying.` |
 | `cancelled` | `agent_spec` | `The turn stopped before completion. Call worker_list to check for pending work.` |
-| `catalog_busy` | `catalog` | `Check pending work and retry only after the indicated delay.` |
+| `catalog_busy` | `catalog` | `Respect any retry delay. Repeat the same request when the model catalog is available.` |
 | `cleanup_pending` | `agent_spec` | `Cleanup or a close receipt remains unconfirmed. Follow retry_advice. Retry worker_close or use env gc for standalone leases.` |
 | `client_disconnected` | `provider_bridge` | `Inspect worker status before starting another turn.` |
 | `closed` | `agent_spec` | `This MCP session is shutting down.` |
@@ -3291,7 +3319,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `forbidden` | `agent_spec` | `Access denied by the service. Check that this member may use the Dot, project or file named in the call.` |
 | `forbidden_host` | `http_server` | `Check the configured host allowlist and request authority.` |
 | `forbidden_origin` | `http_server` | `Use an authorized native client for the loopback endpoint.` |
-| `gateway_busy` | `gateway` | `The gateway is busy. Retry gateway status before sending work.` |
+| `gateway_busy` | `gateway` | `Run dot_bridge gateway status. If a pool home has no sign-in or listener, repeat its original serve command.` |
 | `gateway_port_in_use` | `gateway` | `Run dot_bridge gateway status and stop the other instance.` |
 | `gateway_record_invalid` | `gateway` | `Check ownership and the managed record before repair.` |
 | `gateway_running` | `gateway` | `Check the lease and active requests before changing gateway settings.` |
