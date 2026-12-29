@@ -172,3 +172,27 @@ def test_guest_without_recorded_enrollment_keeps_optional_admission(monkeypatch)
     monkeypatch.setattr(candidates.compute_admission, "launch", launch)
     with pytest.raises(Checked):
         candidates.admit(manager, item, lambda: None)
+
+
+def test_the_four_candidates_start_side_by_side(monkeypatch):
+    """Seen live: ten minutes for one guest, so four in turn made the source wait for forty."""
+    import threading
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as candidates
+    from dot_bridge.errors import BridgeError
+
+    names = ["a", "b", "c", "d"]
+    together = threading.Barrier(4, timeout=5)
+    receipts = []
+
+    def launch(manager, args):
+        args.on_compute_claim("env-" + args.name)
+        together.wait()  # Breaks unless all four are here at the same time.
+        raise BridgeError("refused " + args.name, code="allocation_refused")
+
+    monkeypatch.setattr(candidates.compute_admission, "launch", launch)
+    m = SimpleNamespace(records=lambda: {}, record=lambda h: dict(compute={"ttl_seconds": 3600}))
+    item = dict(handle="old", id="op", names=names, candidates={}, deadline=10**10)
+    with pytest.raises(BridgeError, match="refused a"):
+        candidates.admit(m, item, lambda: receipts.append({n: s.get("handle") for n, s in item["candidates"].items()}))
+    assert receipts[-1] == {n: "env-" + n for n in names}

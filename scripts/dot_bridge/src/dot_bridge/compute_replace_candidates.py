@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Admission, comparison and guarded cleanup for the four leases in a replacement batch."""
 
+import threading
 import time
 from types import SimpleNamespace
 
@@ -135,8 +136,17 @@ def admit(manager, item, save):
         return
     member = row["compute"]
     guest = guest_options(member)
-    for name in item["names"]:
-        slot = item["candidates"].setdefault(name, {})
+    writing = threading.RLock()  # One receipt for all four. Each start writes its handle there before it is sent.
+    broken = {}
+
+    def one(name):
+        slot = item["candidates"][name]
+
+        def write(**fields):  # No other start may change the receipt while it is written.
+            with writing:
+                slot.update(fields)
+                save()
+
         handle = owned(manager.records(), name, item["id"])
         if slot.get("handle") and not handle and manager.record(slot["handle"]) is None:
             slot["unconfirmed"] = True
@@ -152,11 +162,10 @@ def admit(manager, item, save):
             item["outcome"] = "candidate_unconfirmed"
             return
         if row and row.get("state") == "starting":
-            slot["handle"] = handle
-            save()
+            write(handle=handle)
             resume_start(manager, handle, name, item["id"])
         if handle and slot.get("ready"):
-            continue
+            return
         if not handle and item.get("target") == "--unfit":
             current = (manager.record(item["handle"]) or {}).get("compute", {})
             if not compute_fitness.verdict(current, time.time()):
@@ -189,8 +198,7 @@ def admit(manager, item, save):
                     "A candidate already has a dispatch receipt. Inspect the recorded lease before resuming.",
                     code="conflict",
                 )
-            slot["handle"] = worker
-            save()
+            write(handle=worker)
 
         args.on_compute_claim = bind
         launcher = manager
@@ -201,10 +209,8 @@ def admit(manager, item, save):
             launcher.tailscale_credential_file = member["tailscale_credential_file"]
         report, code = compute_admission.launch(launcher, args)
         handle = owned(manager.records(), name, item["id"])
-        if handle:
-            slot["handle"] = handle
+        write(**({"handle": handle} if handle else {}))
         if code or not handle:
-            save()
             if not handle and report.get("reason") in {"compute_slot_held", "cloud_env_busy", "cloud_env_capacity"}:
                 item["outcome"] = "no_capacity"
                 return
@@ -218,8 +224,21 @@ def admit(manager, item, save):
                 f"The disk of {name} could not be verified. Inspect it with dot_bridge compute status {name}.",
                 code="environment_unverified",
             )
-        slot.update(ready=True, disk=disk)
-        save()
+        write(ready=True, disk=disk)
+
+    def start(name):
+        try:
+            one(name)
+        except BaseException as exc:  # noqa: BLE001 - told below, when no start is left alone
+            broken[name] = exc
+
+    for name in item["names"]:
+        item["candidates"].setdefault(name, {})
+    # A guest needs up to ten minutes. One after the other they would cost most of an hour, all of it paid.
+    look.side_by_side(start, item["names"], len(item["names"]))
+    for name in item["names"]:
+        if name in broken:
+            raise broken[name]
 
 
 def measure(manager, item):
