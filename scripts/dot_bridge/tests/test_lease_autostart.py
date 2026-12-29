@@ -1,5 +1,6 @@
 """The lease timer comes back after a sign-in and after a crash. No test here reaches the scheduler of this PC."""
 
+import ast
 import json
 import os
 import subprocess
@@ -83,6 +84,30 @@ def test_the_entry_is_shown_before_it_is_made_and_made_once(desk, monkeypatch):
         assert words in order[0], order[0]
     assert compute_autostart.register(desk.home, say) == "registered" and len(order) == 2
 
+
+@pytest.mark.parametrize("kind", ["leases", "gateway"])
+def test_the_copied_check_runs_alone_as_the_scheduler_starts_it(tmp_path, kind):
+    """After a restart of the PC only this copy brings the timer and the gateway back. It has no package around it."""
+    home, launcher = tmp_path / "profile", tmp_path / ("dot_bridge.cmd" if os.name == "nt" else "dot_bridge")
+    home.mkdir()
+    launcher.write_text('@echo {"version": "1"}\n' if os.name == "nt" else "#!/bin/sh\necho '{\"version\": \"1\"}'\n")
+    launcher.chmod(0o755)
+    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+    folder = tmp_path / ".local/state/dot_bridge/autostart" / user_scheduler.user_id(home, kind)
+    folder.mkdir(parents=True)
+    copy = folder / "check.py"
+    copy.write_bytes(Path(user_scheduler.__file__).read_bytes())
+    receipt = {"kind": kind, "name": folder.name, "home": str(home), "launcher": str(launcher)}
+    (folder / "receipt.json").write_text(json.dumps(receipt))
+    done = subprocess.run(
+        [sys.executable, "-IB", copy, home, launcher, kind], capture_output=True, text=True, env=env, timeout=60
+    )
+    assert done.returncode == 0 and '"version"' in done.stdout, done.stderr
+
+
+def test_the_copied_check_loads_nothing_from_the_package():
+    source = ast.parse(Path(user_scheduler.__file__).read_text(encoding="utf-8"))
+    assert not [node.lineno for node in source.body if isinstance(node, ast.ImportFrom) and node.level]
 
 def test_it_has_its_own_entry_beside_the_gateway(desk):
     gateway = user_scheduler.settings(desk.home, desk.launcher)
