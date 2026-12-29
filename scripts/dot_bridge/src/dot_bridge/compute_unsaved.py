@@ -11,6 +11,7 @@ person at a terminal decides then. Without one nothing is stopped or recorded, b
 machine later, when nobody looks."""
 
 import json
+import subprocess
 import time
 
 from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, other_build, require
@@ -231,8 +232,9 @@ def ask_machine(manager, row, outputs, limit=None):
                 reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", **options)
             if reply.get("exit_code") != 255:  # 255: SSH to the guest found nobody.
                 return reply
-        except FAILURES as exc:
-            cause = getattr(exc, "code", type(exc).__name__)
+        except (*FAILURES, subprocess.SubprocessError) as exc:
+            slow = isinstance(exc, (subprocess.TimeoutExpired, TimeoutError))
+            cause = "the connection was too slow" if slow else getattr(exc, "code", type(exc).__name__)
             if not unavailable(exc):
                 raise NoAnswer(cause) from exc
         if time.monotonic() + RETRY_S >= until:

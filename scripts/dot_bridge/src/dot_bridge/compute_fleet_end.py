@@ -6,6 +6,7 @@ in containers, the volumes, and the large new files by name, because an archive 
 user forgets. It also words what `compute down` left behind."""
 
 import json
+import subprocess
 import time
 
 from . import compute_fleet_look as fleet_look
@@ -124,7 +125,8 @@ def holdings(manager, row, limit_s=None):
             raise ValueError
         return found, None
     except Exception as exc:  # noqa: BLE001 - this only adds to the look for unsaved work
-        return None, fleet_look.failure(exc)["reason"]
+        slow = isinstance(exc, (subprocess.TimeoutExpired, TimeoutError))
+        return None, "that took too long" if slow else fleet_look.failure(exc)["reason"]
 
 
 def remains(manager, lease, *, skip_copy=False, quick=False):

@@ -35,10 +35,10 @@ from .cloud_worker_env import (
     cloudenv_command,
     compute_config_name,
 )
-from .compute_errors import ConfirmedRefusal
+from .compute_errors import ConfirmedRefusal, said
 from .compute_record import clock_text, waiting
 from .compute_repeat import phase, steady, take
-from .errors import BridgeError, CloudEnvBusyError, ValidationError, redact_text
+from .errors import BridgeError, CloudEnvBusyError, ValidationError
 
 ADD_WAIT_S = 2700
 BAKE_S = 1800
@@ -381,7 +381,7 @@ def create_many(manager, count, say, *, at_once=BUILDS_AT_ONCE, limit_s=BAKE_S):
             from .compute_admission import build_recovery
 
             row = {"name": name, "state": "failed", "reason": getattr(exc, "code", type(exc).__name__)}
-            row.update(detail=redact_text(str(exc))[:600], next_argv=build_recovery(manager, name))
+            row.update(detail=said(exc)[:600], next_argv=build_recovery(manager, name))
         finally:
             held.release()
             running.pop(name, None)

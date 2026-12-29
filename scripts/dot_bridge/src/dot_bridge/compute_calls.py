@@ -81,9 +81,9 @@ def redact_addresses(text):
 
 def scrub(text):
     """One bounded line of diagnostic text for MCP: secrets and private addresses redacted."""
-    from .errors import redact_text
+    from .compute_errors import said
 
-    return redact_addresses(" ".join(redact_text(str(text or "")).split()))[:400]
+    return redact_addresses(" ".join(said(text or "").split()))[:400]
 
 
 def transport_detail(raw):

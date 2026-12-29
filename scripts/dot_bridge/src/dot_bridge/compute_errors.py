@@ -44,6 +44,35 @@ def printable(text):
     return "".join(c if c.isprintable() else "?" for c in str(text))
 
 
+# What Python says of a command that ended badly begins with its whole command line.
+_COMMAND = re.compile(
+    r"Command (?:'.*?'|\[.*?\]) (?:timed out after (?P<seconds>[\d.]+) seconds"
+    r"|returned non-zero exit status (?P<status>-?\d+)|died with (?P<signal><Signals\.\w+|unknown signal \d+))",
+    re.S,
+)
+
+
+def _ended(seconds=None, status=None):
+    if seconds is not None:
+        return f"A command did not end within {float(seconds):,.0f} seconds"
+    return f"A command failed (exit status {status})" if status is not None else "A command was ended by the system"
+
+
+def said(exc):
+    """What an exception says, for a user: never the command line that this program started."""
+    from .errors import redact_text
+
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return _ended(seconds=exc.timeout) + "."
+    if isinstance(exc, subprocess.CalledProcessError):
+        why = stderr_detail(exc.stderr)
+        return _ended(status=exc.returncode) + (f": {why.rstrip('.')}." if why else ".")
+    text = str(exc)
+    if "Command " in text:
+        text = _COMMAND.sub(lambda found: _ended(found["seconds"], found["status"]), text)
+    return redact_text(text)
+
+
 def stderr_detail(raw, *, bake=False, limit=400):
     """Return one diagnostic line without PEM, SSH identities or embedded command payloads."""
     if bake:
@@ -55,6 +84,10 @@ def stderr_detail(raw, *, bake=False, limit=400):
     text = raw.decode(errors="replace") if isinstance(raw, bytes) else str(raw or "")
     text = re.sub(r"-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|$)", "[redacted]", text, flags=re.S)
     text = re.sub(r"((?:ssh|ecdsa|sk)-[\w@.-]+\s+)[A-Za-z0-9+/=]+", r"\1[redacted]", text)
+    if "Command " in text and "timed out after" in text:
+        text = _COMMAND.sub(
+            lambda found: _ended(found["seconds"], found["status"]) if found["seconds"] else found[0], text
+        )
     lines = redact_text(text).strip().splitlines()
     if not lines:
         return ""
@@ -79,6 +112,9 @@ def told(exc, step=None, name=None):
     after = (
         "Then repeat the command." if silent else "Then repeat the command. If it fails again, run dot_bridge doctor."
     )
+    if isinstance(exc, subprocess.SubprocessError):  # Its name is a word of Python, and its text a command line.
+        what, why = "was not finished", said(exc)
+        return f"{where} {what}. {why} {look}. {after}"
     return f"{where} {what} ({type(exc).__name__}{': ' + text if text else ''}). {look}. {after}"
 
 

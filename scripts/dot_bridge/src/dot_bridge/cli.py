@@ -5117,14 +5117,22 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.flush()
         return NEW_DISK_EXIT if exc.code == "new_disk" else 1
     except Exception as exc:
-        msg = redact_text(str(exc))
+        import subprocess
+
+        from .compute_errors import said, told
+
+        msg = said(exc)
+        if isinstance(exc, subprocess.SubprocessError) and getattr(args, "command", None) == "compute":
+            name = getattr(args, "handle", None)
+            msg = told(exc, name=name if isinstance(name, str) else None)
         if args.as_json:
             payload = {"error": msg, "code": "unexpected_error"}
             if fault := transport.failure(exc):
                 payload.update(ok=False, code=fault["fault_code"], **fault)
             print(json.dumps(payload, ensure_ascii=False), flush=True)
         else:
-            sys.stderr.write(f"dot_bridge: unexpected error: {msg}\n")
+            kind = "" if isinstance(exc, subprocess.SubprocessError) else "unexpected error: "
+            sys.stderr.write(f"dot_bridge: {kind}{msg}\n")
             sys.stderr.flush()
         return 2
     finally:
