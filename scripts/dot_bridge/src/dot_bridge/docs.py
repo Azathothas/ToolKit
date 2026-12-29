@@ -540,7 +540,7 @@ def cli_text(spec, owner=None):
                 "Run `dot_bridge doctor` for the reason a saved entry cannot start.\n\n"
                 "Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. "
                 "The checks cover worker, lease and checkpoint records. "
-                "To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.0`."
+                "To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.1`."
             )
         if key == "events":
             out.append(
