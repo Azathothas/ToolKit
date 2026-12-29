@@ -20,7 +20,7 @@ from test_rv_third import pushed, repos, venv
 from test_safe_stop import git, repository
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="runs the programs of the machine")
-WORD = MARK.decode()
+PW = MARK.decode()
 
 
 # --- (1) objects without a name ---------------------------------------------------------------------------------------
@@ -40,7 +40,7 @@ def test_all_texts_at_once_are_named_and_keep_no_machine(machine, end, tmp_path)
 @pytest.mark.parametrize("name", [".env", "settings.json"])
 def test_an_object_that_a_dropped_tree_names(machine, end, tmp_path, name):
     app = pushed(machine.work / "app")
-    (app / name).write_text("x = " + WORD)
+    (app / name).write_text("x = " + PW)
     git(app, "add", name)
     out(app, "write-tree")
     git(app, "rm", "-q", "--cached", name)
@@ -52,7 +52,7 @@ def test_an_object_that_a_dropped_tree_names(machine, end, tmp_path, name):
 
 # --- (2) settings -----------------------------------------------------------------------------------------------------
 
-URL = f"https://me:{WORD}@example.invalid"
+URL = f"https://me:{PW}@example.invalid"
 SETTINGS = {
     "remote.o.url": URL + "/a.git",
     "remote.o.pushurl": URL + "/a.git",
@@ -63,31 +63,31 @@ SETTINGS = {
     f"url.{URL}/.insteadOf": "https://example.invalid/",
     f"url.{URL}/.pushInsteadOf": "https://example.invalid/",
     f"http.{URL}/.extraHeader": "X: y",
-    "http.https://example.invalid/.extraHeader": f"X-Auth: {WORD}",
+    "http.https://example.invalid/.extraHeader": f"X-Auth: {PW}",
     f"credential.{URL}.username": "me",
     f"lfs.{URL}/info/lfs.locksverify": "true",
-    "remote.p.url": f"https://{WORD}@example.invalid/a.git",
-    "remote.q.url": f"ssh://me:{WORD}@example.invalid/a.git",
-    "remote.r.url": f"me:{WORD}@example.invalid:a.git",
-    "remote.s.url": f"https://me:a/{WORD}@example.invalid/a.git",
-    "remote.t.url": f"https://example.invalid/a.git?private_token={WORD}",
-    f"url.https://example.invalid/x?private_token={WORD}.insteadOf": "https://example.invalid/",
-    f"http.https://example.invalid/?sig={WORD}.sslVerify": "true",
-    "fetch.bundleURI": f"https://example.invalid/b?sig={WORD}",
-    "push.pushOption": f"ci.variable=DEPLOY_TOKEN={WORD}",
-    "sendemail.smtpPass": WORD,
-    "imap.pass": WORD,
-    "alias.up": f"!curl -u me:{WORD} https://example.invalid",
-    "filter.c.clean": f"openssl enc -pass pass:{WORD}",
-    "core.sshCommand": f"sshpass -p {WORD} ssh",
-    "core.askPass": f"echo {WORD}",
-    "gc.recentObjectsHook": f"list --key {WORD}",
-    "uploadpack.packObjectsHook": f"x {WORD}",
-    "diff.x.textconv": f"decode -k {WORD}",
-    "merge.x.driver": f"merge -k {WORD}",
-    "difftool.x.cmd": f"d -k {WORD}",
-    "gitlab.accesstoken": WORD,
-    "my.own.setting": WORD,
+    "remote.p.url": f"https://{PW}@example.invalid/a.git",
+    "remote.q.url": f"ssh://me:{PW}@example.invalid/a.git",
+    "remote.r.url": f"me:{PW}@example.invalid:a.git",
+    "remote.s.url": f"https://me:a/{PW}@example.invalid/a.git",
+    "remote.t.url": f"https://example.invalid/a.git?private_token={PW}",
+    f"url.https://example.invalid/x?private_token={PW}.insteadOf": "https://example.invalid/",
+    f"http.https://example.invalid/?sig={PW}.sslVerify": "true",
+    "fetch.bundleURI": f"https://example.invalid/b?sig={PW}",
+    "push.pushOption": f"ci.variable=DEPLOY_TOKEN={PW}",
+    "sendemail.smtpPass": PW,
+    "imap.pass": PW,
+    "alias.up": f"!curl -u me:{PW} https://example.invalid",
+    "filter.c.clean": f"openssl enc -pass pass:{PW}",
+    "core.sshCommand": f"sshpass -p {PW} ssh",
+    "core.askPass": f"echo {PW}",
+    "gc.recentObjectsHook": f"list --key {PW}",
+    "uploadpack.packObjectsHook": f"x {PW}",
+    "diff.x.textconv": f"decode -k {PW}",
+    "merge.x.driver": f"merge -k {PW}",
+    "difftool.x.cmd": f"d -k {PW}",
+    "gitlab.accesstoken": PW,
+    "my.own.setting": PW,
 }
 
 
@@ -109,7 +109,7 @@ def test_no_value_with_a_secret_goes_out(machine, end, tmp_path, key):
 def test_a_comment_of_the_settings(machine, end, tmp_path):
     app = pushed(machine.work / "app")
     with (app / ".git/config").open("a") as config:
-        config.write(f"# the password is {WORD}\n")
+        config.write(f"# the password is {PW}\n")
     ended, saved, rows = end()
     assert ended and MARK not in everything(restored(machine, tmp_path))
     assert any(path == "Git settings" for path, _, _ in rows)
@@ -118,7 +118,7 @@ def test_a_comment_of_the_settings(machine, end, tmp_path):
 @pytest.mark.xfail(strict=True, reason="known limit Z4: a file is judged by its name only")
 def test_settings_in_a_file_that_the_settings_include(machine, end, tmp_path):
     app = pushed(machine.work / "app")
-    (app / ".git/more").write_text(f"[sendemail]\n\tsmtpPass = {WORD}\n")
+    (app / ".git/more").write_text(f"[sendemail]\n\tsmtpPass = {PW}\n")
     git(app, "config", "include.path", "more")
     ended, saved, rows = end()
     assert MARK not in everything(restored(machine, tmp_path))
@@ -153,7 +153,7 @@ def own_addresses():
 )
 def test_a_remote_on_this_machine_is_none(machine, end, tmp_path, kind):
     origin = repository(machine.work / "origin")
-    (origin / ".env").write_text("odd " + WORD)
+    (origin / ".env").write_text("odd " + PW)
     git(origin, "add", ".env")
     git(origin, "commit", "-qm", "with")
     app = machine.work / "app"
