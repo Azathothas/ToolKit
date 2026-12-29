@@ -107,3 +107,26 @@ def test_root_container_store_is_checked_even_without_user_store(monkeypatch, in
     monkeypatch.setattr(files.subprocess, "run", listing)
     names, complete = files.stopped(Path("/place"))
     assert (names, complete) == ((["box (image)"], True) if installed else ([], False))
+
+
+def test_a_login_key_of_the_user_counts_and_the_key_of_the_bridge_does_not(tmp_path):
+    """Each guest has a login key of its own there. Beside it a user can add keys, which no other machine has."""
+    from dot_bridge import replace_left as files
+
+    def key_file(name, *lines):
+        path = tmp_path / name / ".ssh/authorized_keys"
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(line + "\n" for line in lines))
+        return files.digest(path)
+
+    given = "ssh-ed25519 AAAApc user"
+    one = key_file("one", "ssh-ed25519 AAAAone dot-bridge-guest", given)
+    assert one == key_file("two", given, "", "ssh-ed25519 AAAAtwo dot-bridge-guest")
+    assert one != key_file("three", "ssh-ed25519 AAAAone dot-bridge-guest", given, "ssh-ed25519 AAAAmine mine")
+
+
+def test_the_file_of_login_keys_is_looked_at():
+    from dot_bridge import replace_left as files
+    from dot_bridge.guest_kit.save_rules import OWN_HOME
+
+    assert not [name for name in (*files.HOME, *OWN_HOME) if name.endswith("authorized_keys")]
