@@ -19,6 +19,7 @@ import http.client
 import json
 import os
 import platform
+import queue
 import re
 import select
 import shlex
@@ -389,10 +390,17 @@ def op_tunnel(request):
     emit(dict(ready=True))
     last, rest = time.monotonic(), b""
 
-    def answer(line):
-        asked = json.loads(line)
+    notes = queue.SimpleQueue()
+
+    def answer(asked):
         emit(dict(perform(asked), id=asked["id"]))
 
+    def write_notes():
+        while True:
+            answer(notes.get())
+
+    # Each operation has its own thread, but a later note replaces an earlier one. Only one thread writes notes.
+    threading.Thread(target=write_notes, daemon=True).start()
     try:
         while time.monotonic() - last < limit:
             if not tunnel_state(root).get("port"):
@@ -404,10 +412,12 @@ def op_tunnel(request):
                 last = time.monotonic()
                 *lines, rest = (rest + data).split(b"\n")
                 for line in lines:
-                    if line:
-                        threading.Thread(target=answer, args=(line,), daemon=True).start()
-                    else:
+                    if not line:
                         emit(dict(beat=True))
+                    elif (asked := json.loads(line))["op"] == "note":
+                        notes.put(asked)
+                    else:
+                        threading.Thread(target=answer, args=(asked,), daemon=True).start()
     finally:
         withdraw(root, mine)
     return dict(ended=True)

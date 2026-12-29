@@ -346,3 +346,50 @@ def test_running_turn_reports_a_known_reset_while_the_gateway_holds_it(farm):
     finally:
         finish.set()
     assert farm.one()["status"] == "completed"
+
+
+def test_the_last_of_two_notes_stays_on_the_machine_and_holds_nothing_else_up():
+    """The wait and its reset time leave the PC together. The slower first note must not land on the second."""
+    import subprocess
+
+    from dot_bridge.machine_link import parse_line
+
+    code = """
+import threading, time, types
+from dot_bridge import machine_agent as agent
+kept, free = [], threading.Event()
+def perform(asked):
+    if asked["op"] == "list":
+        free.set()
+    elif asked["refusal"] == "wait":
+        free.wait(5)
+        time.sleep(0.3)
+    if asked["op"] == "note":
+        kept.append(asked["refusal"])
+    return dict(result=dict(free=free.is_set(), kept=list(kept)))
+agent.perform = perform
+agent.root_of = lambda request: None
+agent.publish = agent.withdraw = lambda *_: None
+agent.tunnel_state = lambda root: dict(port=1)
+agent.socket = types.SimpleNamespace(create_connection=lambda *_, **__: types.SimpleNamespace(close=lambda: None))
+agent.op_tunnel(dict(port=1, silence=20, generation="g"))
+"""
+    asked = [dict(op="note", refusal="wait"), dict(op="note", refusal="reset"), dict(op="list")]
+    lines = b"".join(json.dumps(dict(row, id=str(n))).encode() + b"\n" for n, row in enumerate(asked))
+    child = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        child.stdin.write(lines)
+        child.stdin.flush()
+        rows = {}
+        while len(rows) < 3:
+            line = child.stdout.readline()
+            assert line, "the tunnel ended before every answer"
+            row = parse_line(line)
+            if row and "id" in row:
+                rows[row["id"]] = row["result"]
+    finally:
+        child.stdin.close()
+        child.wait(10)
+        child.stdout.close()
+    assert rows["1"]["kept"] == ["wait", "reset"]
+    assert rows["2"]["kept"] == [] and rows["0"]["free"]
