@@ -155,7 +155,7 @@ def test_expired_doctor_scopes_recovery(tmp_path, monkeypatch, capsys):
     assert any("expired" in item and "post-install" in item and str(home) in item for item in report["issues"])
 
 
-def test_windows_step_uses_the_invoking_shell(tmp_path, monkeypatch):
+def test_windows_step_does_not_guess_the_shell(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from dot_bridge import post_install as post
 
@@ -165,10 +165,9 @@ def test_windows_step_uses_the_invoking_shell(tmp_path, monkeypatch):
     monkeypatch.delenv("MSYSTEM", raising=False)
     step = post.sign_in_step(home, client)
     assert "one’’s home" in step.command and step.argv[-1] in step.command
-    monkeypatch.setenv("MSYSTEM", "MINGW64")
-    for binary in (client, None):
-        step = post.sign_in_step(home, binary)
-        assert step.command == step.sh
+    without = [post.sign_in_step(home, binary) for binary in (client, None)]
+    monkeypatch.setenv("MSYSTEM", "MINGW64")  # Handed down by any Git Bash above, whatever the person types into.
+    assert [post.sign_in_step(home, binary) for binary in (client, None)] == without
 
 
 def test_shell_step_runs_for_home_with_blanks(tmp_path):

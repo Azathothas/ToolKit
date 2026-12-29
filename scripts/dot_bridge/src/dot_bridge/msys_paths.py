@@ -186,7 +186,22 @@ def convert_argv(
 
 
 def in_git_bash():
+    """Something above this process was a Git Bash. The shell of the person can be another one: every program that a
+    Git Bash started hands the variable down. So never choose by it what to print."""
     return bool(bridge_env.get("MSYSTEM"))
+
+
+def windows_line(words):
+    """One line that Command Prompt, both PowerShells and Git Bash read alike, or None if there is none."""
+    out = []
+    for word in words:
+        if re.fullmatch(r"[A-Za-z0-9_./:=+-]+", word):
+            out.append(word)
+        elif not word or word.endswith("\\") or "\\\\" in word or re.search('[$`%!"\u201c-\u201e\r\n]', word):
+            return None  # One of them would replace a part or end the word there.
+        else:
+            out.append(f'"{word}"')
+    return " ".join(out)
 
 
 def maybe_convert(argv: list[str], build_parser: Callable[[], argparse.ArgumentParser]) -> list[str]:

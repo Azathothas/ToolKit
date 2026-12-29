@@ -8,7 +8,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import threading
 import time
 from contextlib import contextmanager
@@ -105,7 +104,8 @@ class _Item:
     def public(self, home):
         scope = _digest(str(home), self.path.name, self.key)[:16]
         age = max(0, int(time.time() - (self.started or self.generation[2] / 1e9)))
-        quoted = shlex.quote(str(home)) if os.name != "nt" else "'" + str(home).replace("'", "''") + "'"
+        from .post_install import _shell_path
+
         return dict(
             scope=scope,
             ref=self.ref,
@@ -115,7 +115,7 @@ class _Item:
             last_proof=self.proof,
             expiry=self.expiry,
             next_check=self.check,
-            command=f"dot_bridge --codex-home {quoted} recovery reconcile {self.ref}",
+            command=f"dot_bridge --codex-home {_shell_path(home)} recovery reconcile {self.ref}",
         )
 
 

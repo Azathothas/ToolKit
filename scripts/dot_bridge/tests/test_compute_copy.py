@@ -961,8 +961,9 @@ def test_retry_for_a_quoted_name_also_names_the_other_shell(many):
     many.fate = {"/bad": "full"}
     _, code, err = many.run("./it's a file", "lease:/ok", "--to", "lease:/bad")
     assert code == 1
-    if os.name == "nt" and not copy.in_git_bash():
-        assert "For sh: dot_bridge compute copy " in err
+    if os.name == "nt":
+        line = 'dot_bridge compute copy "./it\'s a file" lease:/bad'
+        assert f"For the rest: {line}" in err and "For sh" not in err  # Every shell there reads it alike.
     else:
         assert "For PowerShell: & 'dot_bridge' 'compute' 'copy' './it''s a file' 'lease:/bad'" in err
 

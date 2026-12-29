@@ -21,7 +21,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import compute_keys, compute_session
 from .errors import BridgeError, ValidationError
-from .msys_paths import in_git_bash
+from .msys_paths import windows_line
 from .rendezvous import rdvlib
 
 # Anonymous zip on Linux. The fd closes on exit, including SIGKILL. SSH stdin
@@ -670,9 +670,7 @@ def told_end(result):
 
 
 def command_text(words, *, powershell=None):
-    if powershell is None:
-        powershell = os.name == "nt" and not in_git_bash()
-    if powershell:
+    if os.name == "nt" if powershell is None else powershell:
         from .remote_mcp import _ps_quote
 
         return "& " + " ".join(map(_ps_quote, words))
@@ -790,13 +788,13 @@ def several(args, pairs, argv, forward):
     failed = [r for r in results if r["exit_code"]]
     if failed:
         words = retry_words(args, failed)
-        powershell = os.name == "nt" and not in_git_bash()
-        if any(not re.fullmatch(r"[A-Za-z0-9_./:=+-]+", word) for word in words):
+        powershell = os.name == "nt"
+        line = windows_line(words) if powershell else None
+        if not line and any(not re.fullmatch(r"[A-Za-z0-9_./:=+-]+", word) for word in words):
             other = "sh" if powershell else "PowerShell"
             tell(f"For {other}: {command_text(words, powershell=not powershell)}")
-        tell(
-            f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {command_text(words, powershell=powershell)}"
-        )
+        line = line or command_text(words, powershell=powershell)
+        tell(f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {line}")
     codes = {r["exit_code"] for r in failed}
     code = 0 if not failed else codes.pop() if len(codes) == 1 else 1
     return ({"source": args.source, "receivers": results} if args.as_json else None), 130 if stop.is_set() else code

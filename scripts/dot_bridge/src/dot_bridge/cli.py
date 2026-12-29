@@ -4848,12 +4848,8 @@ def main(argv: list[str] | None = None) -> int:
                     worker_rows=worker_rows,
                 )
                 if view.get("next_command"):
-                    from .post_install import uses_powershell
-
                     step = sign_in_step(pctx.codex_home)
-                    view.update(
-                        next_command=step.command, next_command_shell="powershell" if uses_powershell() else "sh"
-                    )
+                    view.update(next_command=step.command, next_command_shell="powershell" if os.name == "nt" else "sh")
                     if os.name == "nt":
                         view["next_command_sh"] = step.sh
                 view["models"] = refused_last(pctx.codex_home, view["models"], lambda row: row["id"])
