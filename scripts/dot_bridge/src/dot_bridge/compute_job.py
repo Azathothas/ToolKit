@@ -5,6 +5,7 @@ import base64
 import codecs
 import hashlib
 import json
+import os
 import re
 import secrets
 import sys
@@ -428,6 +429,18 @@ def setup_script(path):
     return data.replace(b"\r\n", b"\n")  # An editor on Windows wrote it, and sh reads the other half as a word.
 
 
+def _job_command(manager, verb, lease, name):
+    from .compute_admission import prefix
+    from .msys_paths import windows_line
+    from .owned_compute import _display_command
+
+    argv = [*prefix(manager), "job", verb, lease, name]
+    # The bare name of the program and a home in quotes: every shell on Windows reads this line. A quoted program
+    # would need the call operator of PowerShell.
+    line = windows_line(["dot_bridge", *argv[1:]]) if os.name == "nt" else None
+    return line or _display_command(argv)["action"]
+
+
 def setup(manager, lease, name, data, on_output=None, *, fleet=None):
     """Run it as the job `setup` and stay to its end: what the report of `compute up` says of it."""
     from .compute_fleet_look import change
@@ -515,7 +528,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None):
         if not pruned:
             job, code = follow(manager, lease, "setup", on_output, job_id=job["id"])
             if code or job is None:
-                return {"state": "unknown", "detail": f"Look with: dot_bridge compute job wait {lease} setup"}
+                return {"state": "unknown", "detail": f"Look with: {_job_command(manager, 'wait', lease, 'setup')}"}
         if job["state"] == "lost":
             return {**uncertain("job_lost", job["reason"]), "state": "lost", "id": job["id"]}
         result = {"state": job["state"], "exit_code": code_of(job)}
@@ -696,7 +709,7 @@ def _wait(manager, args):
     until = None if limit is None else time.monotonic() + limit
     found, code = follow(manager, args.lease, args.name, until=until)
     if found is None:
-        detail = f"The wait for {args.name} expired after {args.timeout}. Check again with dot_bridge compute job wait {args.lease} {args.name}."
+        detail = f"The wait for {args.name} expired after {args.timeout}. Check again with {_job_command(manager, 'wait', args.lease, args.name)}."
         if args.as_json:
             return {"state": "unknown", "reason": "wait_timeout", "name": args.name, "detail": detail}, STILL_RUNS
         sys.stderr.write(f"dot_bridge: {detail}\n")
@@ -739,8 +752,8 @@ def command(manager, args, *, after_json=None):
         status = f"runs on {args.lease} and goes on without this PC" if found["state"] == "running" else verdict(found)
         sys.stdout.write(
             f"{name} {status}.\n"
-            f"  Output:   dot_bridge compute job log {args.lease} {name}\n"
-            f"  The end:  dot_bridge compute job wait {args.lease} {name}\n"
+            f"  Output:   {_job_command(manager, 'log', args.lease, name)}\n"
+            f"  The end:  {_job_command(manager, 'wait', args.lease, name)}\n"
         )
         return None, 0
     if args.job_action == "list":

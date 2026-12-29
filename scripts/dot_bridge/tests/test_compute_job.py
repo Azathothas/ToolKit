@@ -2,6 +2,7 @@
 """Long jobs on a leased machine. The first part runs the real program of the machine, the second the side of the PC."""
 
 import base64
+import io
 import json
 import os
 import signal
@@ -1338,3 +1339,53 @@ def test_stop_after_keeper_loss_does_not_confirm_descendants_ended(machine, leas
     report, code = lease.job("stop", "dev", "tree")
     assert code == compute_job.LOST and "descendants" in report["reason"]
     assert compute_job.tool(lease.manager, "dev", "stop", name="tree")[1] == compute_job.LOST
+
+
+def printed(argv):
+    """A command as this PC shows it: on Windows one line for all shells there."""
+    from dot_bridge.msys_paths import windows_line
+    from dot_bridge.owned_compute import _display_command
+
+    return windows_line(["dot_bridge", *argv[1:]]) if os.name == "nt" else _display_command(argv)["action"]
+
+
+@pytest.mark.parametrize("home", ["C:/Users/A Person/x", "C:/it's here"])
+def test_job_followup_on_windows_is_one_line_for_every_shell(lease, monkeypatch, home):
+    monkeypatch.setattr(compute_job, "os", SimpleNamespace(name="nt"))
+    launcher = "C:/Program Files/dot_bridge.exe"
+    monkeypatch.setattr(
+        "dot_bridge.compute_admission.prefix", lambda manager: [launcher, "--codex-home", home, "compute"]
+    )
+    lease.answers = [dict(JOB, state="running")]
+    monkeypatch.setattr(sys, "stdout", shown := io.StringIO())
+    lease.job("start", "dev", "--", "make")
+    assert f'dot_bridge --codex-home "{home}" compute job wait dev build\n' in shown.getvalue()
+    assert "&" not in shown.getvalue() and launcher not in shown.getvalue()
+
+
+@pytest.mark.parametrize("source", ["start", "timeout", "setup"])
+def test_job_followup_keeps_selected_home(lease, capsys, monkeypatch, source):
+    from dot_bridge.compute_admission import prefix
+
+    if source == "start":
+        lease.answers = [dict(JOB, state="running")]
+        lease.job("start", "dev", "--", "make")
+        text = capsys.readouterr().out
+        actions = ["log", "wait"]
+    elif source == "timeout":
+        monkeypatch.setattr(compute_job, "follow", lambda *a, **k: (None, 75))
+        result, code = lease.job("wait", "dev", "build", "--timeout", "1m", as_json=True)
+        assert code == 75
+        text = result["detail"]
+        actions = ["wait"]
+    else:
+        monkeypatch.setattr(compute_calls, "push", lambda *args: ({"sha256": "ok"}, 0))
+        monkeypatch.setattr(compute_job, "follow", lambda *a, **k: (None, 75))
+        lease.answers = [dict(JOB, name="setup", state="running")]
+        text = compute_job.setup(lease.manager, "dev", "setup.sh", b"true")["detail"]
+        actions = ["wait"]
+    for verb in actions:
+        argv = [*prefix(lease.manager), "job", verb, "dev", "setup" if source == "setup" else "build"]
+        assert printed(argv) in text
+        args = cli._build_parser().parse_args(argv[1:])
+        assert Path(args.codex_home) == lease.manager.home and args.job_action == verb
