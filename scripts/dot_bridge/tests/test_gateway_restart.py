@@ -499,3 +499,20 @@ def test_custom_access_log_keeps_its_rotation_policy(tmp_path, monkeypatch):
         fileio.append_access(path, f"{n}\n".encode())
     assert list(map(int, fileio.access_lines(path))) == list(range(8))
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+@pytest.mark.parametrize("managed", [True, False])
+def test_new_access_log_is_private_under_a_shared_umask(tmp_path, managed):
+    from dot_bridge.fileio import append_access
+
+    folder = tmp_path / ".dot_bridge"
+    folder.mkdir()
+    path = folder / ("gateway-access.jsonl" if managed else "requests.jsonl")
+    old = os.umask(0o022)
+    try:
+        append_access(path, b"{}\n")
+    finally:
+        os.umask(old)
+    assert path.read_bytes() == b"{}\n"
+    assert path.stat().st_mode & 0o777 == 0o600

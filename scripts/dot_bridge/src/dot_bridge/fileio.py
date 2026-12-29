@@ -208,7 +208,7 @@ def append_shared(path: Path, data: bytes) -> None:
     place, and one row covers the other without an error. Only a handle with nothing but the append right lets the
     system choose the end and write in one step, as O_APPEND does elsewhere."""
     if os.name != "nt":
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o666)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     else:
         import ctypes
         import msvcrt
