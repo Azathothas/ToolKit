@@ -2,6 +2,7 @@
 """Move a guest MagicDNS name between two independently enrolled, pinned devices."""
 
 import re
+import time
 
 from . import compute_guest, compute_guest_tailnet as guest, tailnet_worker as tw
 from .compute_fleet_look import change
@@ -38,12 +39,22 @@ def observed(service, node):
     return ours[0], devices
 
 
+NAME_WAIT_S = guest.NODE_WAIT_S
+
+
+def propagating():
+    raise BridgeError(
+        "The published name has not reached the expected device. Resume the replacement.",
+        code="replacement_name_propagating",
+    )
+
+
 def confirm(service, node, name):
     device, devices = observed(service, node)
     fqdn = name + "." + node["suffix"]
     owners = [tw._device_id(d) for d in devices if str(d.get("name")).rstrip(".") == fqdn]
     if owners != [node["device"]] or device.get("hostname") != name:
-        pending("The tailnet directory has not confirmed the DNS name on the recorded device.")
+        propagating()
     try:
         peers = service.pc.status()
     except tw.TailnetUnavailable as exc:
@@ -61,7 +72,19 @@ def confirm(service, node, name):
         or visible[0].get("Tags") != [node["tag"]]
         or not visible[0].get("Online")
     ):
-        pending("The tailnet inventory and this PC have not confirmed the name on the expected device.")
+        propagating()
+
+
+def await_name(service, node, name):
+    deadline = time.monotonic() + NAME_WAIT_S
+    while True:
+        try:
+            return confirm(service, node, name)
+        except BridgeError as exc:
+            remaining = deadline - time.monotonic()
+            if exc.code != "replacement_name_propagating" or remaining <= 0:
+                raise
+            time.sleep(min(2, remaining))
 
 
 def describe(service, member):
@@ -168,7 +191,7 @@ def move(manager, item, *, park):
         )
         if reply.get("exit_code") != 0:
             pending("The verified guest could not set its tailnet hostname.")
-    confirm(service, node, target)
+    await_name(service, node, target)
 
     def remember(member):
         if binding(member)["device"] != node["device"]:

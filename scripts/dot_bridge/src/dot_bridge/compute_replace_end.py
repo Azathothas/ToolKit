@@ -2,6 +2,7 @@
 """Inspect the disks, commit the alias transfer, and retire only the verified original generation."""
 
 import math
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import PurePosixPath
 
@@ -220,6 +221,9 @@ def inspect(manager, item):
         )
 
 
+GROUP_WAIT_S = compute_group.LOOK_S
+
+
 def confirm_group(manager, item, *, publish=False):
     if not (intent := item.get("group")):
         return
@@ -230,13 +234,20 @@ def confirm_group(manager, item, *, publish=False):
     if publish:
         compute_group.sync(manager, worker)
         compute_group.spread(manager, name)
+        deadline = time.monotonic() + GROUP_WAIT_S
+        while True:
+            try:
+                return confirm_group(manager, item)
+            except BridgeError as exc:
+                remaining = deadline - time.monotonic()
+                if exc.code != "replacement_group_pending" or remaining <= 0:
+                    raise
+                time.sleep(min(3, remaining))
     crew, whole = compute_group.members(manager.home, name)
     rows, read = compute_group.leases(manager.home)
     notes = {(place, h): r.get("compute", {}).get("group") or {} for place, h, r in rows}
     own = crew.get(item.get("alias") or item["winner"]) or {}
     wanted = compute_group.digest(crew)
-    import time
-
     door = ((manager.record(item["handle"]) or {}).get("compute") or {}).get("replacement_door", {})
     if any(door.get(k) and door[k] == note.get(k) for k in ("client", "host", "pair")):
         refuse(
@@ -265,7 +276,7 @@ def confirm_group(manager, item, *, publish=False):
         )
     ):
         refuse(
-            "replacement_unverified",
+            "replacement_group_pending",
             "The group has not confirmed its list with the new host key. Resume the replacement after the group syncs.",
         )
 

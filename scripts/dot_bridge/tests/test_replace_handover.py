@@ -204,3 +204,22 @@ def test_replayed_group_publication_requires_distinct_candidate_keys(monkeypatch
     monkeypatch.setattr(end.compute_group, "digest", lambda *_: "updated")
     with pytest.raises(Exception, match="key"):
         end.confirm_group(svc, item)
+
+
+def test_publish_checks_the_ack_returned_by_this_sync(monkeypatch):
+    from types import SimpleNamespace
+    from copy import deepcopy
+    from dot_bridge import compute_replace_end as end
+
+    rows, item = records(), receipt()
+    item["group"] = {"name": "team"}
+    rows["new"]["compute"]["group"] = dict(name="team")
+    svc = SimpleNamespace(home="profile", record=lambda w: deepcopy(rows[w]))
+    note = rows["new"]["compute"]["group"]
+    monkeypatch.setattr(end.compute_group, "sync", lambda *a: note.update(told="new", host="new-key", client="mine"))
+    monkeypatch.setattr(end.compute_group, "spread", lambda *a: None)
+    crew = {"dev": dict(worker="new", place="profile", host="new-key")}
+    monkeypatch.setattr(end.compute_group, "members", lambda *a: (crew, True))
+    monkeypatch.setattr(end.compute_group, "leases", lambda *a: ([("profile", "new", rows["new"])], True))
+    monkeypatch.setattr(end.compute_group, "digest", lambda *_: "new")
+    end.confirm_group(svc, item, publish=True)

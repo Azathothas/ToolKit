@@ -133,7 +133,12 @@ def proceed(manager, plan, data, item):
         elif stage == "publish":
             compute_session.write_ssh_names(manager.home, manager.records)
         elif stage in ("park", "claim"):
+            if stage == "park" and item.get("tailnet") and "park_started_at" not in item:
+                item["park_started_at"] = time.time()
+                save()
             tailnet.move(manager, item, park=stage == "park")
+            if stage == "claim" and item.get("park_started_at"):
+                item["tailnet_handover_seconds"] = round(max(0, time.time() - item["park_started_at"]), 2)
         elif stage == "doors":
             end.confirm_group(manager, item, publish=True)
         elif stage == "withdraw":
@@ -174,7 +179,11 @@ def machine(item, rows):
         stage=item["stage"],
         replacement=work.candidate(item) if item.get("winner") else None,
         candidates=candidates,
-        **{k: item[k] for k in ("copy_seconds", "trial_seconds", "measurements", "trial_receipt") if k in item},
+        **{
+            k: item[k]
+            for k in ("copy_seconds", "trial_seconds", "tailnet_handover_seconds", "measurements", "trial_receipt")
+            if k in item
+        },
     )
 
 
@@ -219,6 +228,10 @@ def preview(manager, target, visible):
                 except BridgeError as exc:
                     blocked.append(str(exc).replace("share NAME", f"share {name}"))
         lines = ["Move " + ", ".join(moves) + "."]
+        if "tailnet" in seconds:
+            lines.append(f"Each tailnet rename waits up to {tailnet.NAME_WAIT_S} seconds for propagation checks.")
+        if "group" in seconds:
+            lines.append(f"Peer confirmation is checked for up to {end.GROUP_WAIT_S} seconds per command.")
         if notices:
             lines += [n.capitalize() + "." for n in notices]
             lines.append(
@@ -384,6 +397,10 @@ def display(report):
     lines = []
     for m in report["machines"]:
         lines.append(f"{m['source_name']} ({m['source']}), {m['stage']}: {m['detail']}")
+        if "tailnet_handover_seconds" in m:
+            lines.append(
+                f"  Tailnet handover took {m['tailnet_handover_seconds']} seconds from the first rename to confirmation."
+            )
         for c in m["candidates"]:
             lines.append(
                 f"  {c['name']}  {c.get('handle', 'not allocated')}"

@@ -56,3 +56,15 @@ def test_owner_without_local_client_uses_authoritative_device_name():
     cut.confirm(service, dict(device="id", suffix="example.ts.net", tag=TAG), "moved")
     with pytest.raises(BridgeError):
         cut.confirm(service, dict(device="id", suffix="other.ts.net", tag=TAG), "moved")
+
+
+def test_propagation_wait_only_rechecks_the_observation(monkeypatch):
+    api, pc = FakeApi(), FakePc()
+    node = dict(device="n1", tag=TAG, suffix="example.ts.net")
+    api.devices["n1"] = dict(nodeId="n1", hostname="work", name="work.example.ts.net", tags=[TAG])
+
+    def propagate(_):
+        pc.peers["n1"] = dict(ID="n1", DNSName="work.example.ts.net.", Online=True, Tags=[TAG])
+
+    monkeypatch.setattr(cut.time, "sleep", propagate)
+    cut.await_name(SimpleNamespace(require_api=lambda: api, pc=pc), node, "work")

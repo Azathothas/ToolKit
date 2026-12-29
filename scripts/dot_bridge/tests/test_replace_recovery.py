@@ -222,13 +222,14 @@ def emulate(folder, stop):
         mp.setattr(compute_unsaved, "gone", lambda *a: False)
         mp.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[], looked_in=[]))
         if access:
+            mp.setattr(replace.end, "GROUP_WAIT_S", 0)
             rig.configure(mp, manager)
         report, code = replace.command(
             manager, "work", trial="first/untracked", expect=["first/trial-result"], inputs=["first"]
         )
         if access and code and report["machines"][0]["stage"] == "doors":
             machine = report["machines"][0]
-            assert machine["reason"] == "replacement_unverified" and manager.record(old)
+            assert machine["reason"] == "replacement_group_pending" and manager.record(old)
             assert (
                 rig.machine(old).list is not None
                 and rig.machine(FOREIGN).list["known_hosts"].find(rig.machine(old).says["host"]) >= 0
