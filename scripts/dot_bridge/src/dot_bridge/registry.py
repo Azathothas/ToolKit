@@ -513,7 +513,10 @@ FILES = {
         "D/computer.serve.lock", "Local Work", "headless", "Allow one service or registration at a time per profile"
     ),
     "D/replay/*": FileFamily(
-        "D/replay/*", "Setup and client", "replay", "Private account-scoped worker turn receipts and locks"
+        "D/replay/*",
+        "Setup and client",
+        "replay",
+        "Private turn receipts and locks. detached/ indexes disconnected turns. *.index.lock protects index changes.",
     ),
     "D/worker-model-health.json": FileFamily(
         "D/worker-model-health.json",
@@ -1563,7 +1566,9 @@ FAILURES = {
         "diagnostic / outcome", "dots_workers", "Inspect the redacted cause and operation status before retrying."
     ),
     "bridge_error": Failure("other", "errors", "Inspect the redacted cause and operation status before retrying."),
-    "catalog_busy": Failure("other", "catalog", "Check pending work and retry only after the indicated delay."),
+    "catalog_busy": Failure(
+        "other", "catalog", "Respect any retry delay. Repeat the same request when the model catalog is available."
+    ),
     "client_disconnected": Failure("other", "provider_bridge", "Inspect worker status before starting another turn."),
     "cloud_env_offline": Failure(
         "alias of cloud_env_connecting",

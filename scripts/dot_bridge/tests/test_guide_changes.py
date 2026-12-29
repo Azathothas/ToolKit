@@ -48,3 +48,18 @@ def test_share_queue_and_handoff():
     assert f"{gateway.MAX_LIMIT_WAIT:g}" in guide.split("--limit-wait")[1]
     assert f"{gateway_restart.CLOSE_SECONDS} seconds for cleanup" in guide
     assert "did not confirm draining" in guide
+
+
+def test_reader_deadline_and_repeat():
+    from dot_bridge.replay import READER_TIMEOUT_S
+
+    guide = command_text("replay")
+    assert f"{READER_TIMEOUT_S // 60} minutes" in guide
+    assert "HTTP 410" in guide and "reader_timeout" in guide and "new message" in guide
+    assert "reader_timeout" in docs.state_text(SimpleNamespace(errors={}))
+
+
+def test_pool_window_recovery():
+    guide = reference.CLIENTS
+    assert "saved context window" in guide and "catalog_busy" in guide
+    assert "larger window" in guide and "tool results" in guide

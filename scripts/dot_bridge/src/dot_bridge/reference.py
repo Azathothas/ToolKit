@@ -1878,6 +1878,12 @@ Keep the same session, input, tools, output limits, stops, thinking and wire for
 For automatic retries, supply Idempotency-Key or stable session and turn IDs on the first request.
 Without a retry identity, repeated requests normally run independently.
 
+After a stream breaks, repeat the identical keyed request promptly to resume the original worker turn.
+Sending a new user message in that conversation instead stops the disconnected turn before the new one starts.
+After five minutes without a reader, the gateway checks the turn and tries to stop it if still running.
+This deadline survives a gateway restart. Completed answers remain available for replay.
+If the gateway stopped the turn, repeats receive HTTP 410 `reader_timeout`. Send a new message in the same conversation.
+
 With --hedge-first-output, matching worker streams can share a live response in the same explicit conversation.
 This exception requires a conversation header, no tools and environment mode none.
 A service policy refusal on either worker cancels the other. A reader may already have received text.
@@ -2018,6 +2024,9 @@ A conversation keeps the context window that it began with. A member that offers
 is passed over while another one can serve. If only smaller ones are free, a history that fits goes on there. The
 header `x-dot-bridge-context-window-reduced` then names both sizes, for example `872000-to-272000`, and so does
 `context_window_reduced` in the access log. A longer history waits for its own account, as `--limit-wait` allows.
+
+A move to another account or model requires the whole history, including attachments and tool results.
+For `pool_replay_required`, send portable history without `previous_response_id`.
 
 The gateway skips members with a recorded worker block when work can move.
 A portable turn can move after a confirmed quota rejection or a proven empty model refusal before output.

@@ -542,6 +542,11 @@ def cli_text(spec, owner=None):
             )
         if key == "replay":
             out.append(
+                "After a cut stream, repeat the identical keyed request to recover the original worker turn. "
+                "The gateway tries to stop an unfinished turn after 5 minutes without a reader, even across restarts. "
+                "A new message in that conversation stops the disconnected turn sooner. "
+                "An answer completed before cleanup remains available on retry.\n\n"
+                "HTTP 410 `reader_timeout` means the gateway stopped the turn. Send a new message in the same conversation.\n\n"
                 "The gateway automatically checks uncertain submissions on retry. "
                 "Use the original provider profile. Run `dot_bridge replay status` to see pending submissions.\n\n"
                 "Check `ref`, `age_s`, `phase`, `lookup` and `remote_status`. Read `reconcile_after` in seconds. "
@@ -1169,6 +1174,10 @@ def state_text(spec):
                 [(k, v.scope, v.source, v.purpose) for k, v in sorted(registry.FILES.items())],
             ),
             "## Failure reference",
+            "HTTP 410 `reader_timeout` means the gateway stopped a turn after five minutes without a reader. "
+            "Send a new message in the same conversation. Do not retry that request.\n\n"
+            "For a keyed gateway request with `stream_lost`, repeat the original request with its identity and full history. "
+            "For `invalid_binding`, check the original result and `dot_bridge replay status` before sending more.",
             "Follow the turn-specific `next_call` before generic advice. Check admission before repeating an upload.",
             table(
                 ["Code", "Source", "Recovery"],
