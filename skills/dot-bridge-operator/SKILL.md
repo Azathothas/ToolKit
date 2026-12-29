@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=a608db5b88a83c3cd173326174a6030a001bb1f41b82f16bc43ec71f5e7ac4ce -->
+<!-- bridge-sha256: PinnedSha256=dd8635c8565bd2f881b6a4d049c299c141d709bb9e4cc5d9a84e39c7f025e993 -->
 
 # dot-bridge-operator
 
@@ -479,7 +479,8 @@ A zero account limit also suppresses Dot test turns. Codex places use separate t
 
 A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.
 Other requests receive the same 429.
-Check `max`, `until` and `retry_at`. Retry after `Retry-After`. An indefinite closure suggests another check in one minute.
+Check `max`, `until` and `retry_at`. Follow `Retry-After` when present. An indefinite closure has no Retry-After.
+Ask the gateway operator to reopen admissions.
 
 For a full Dot account, streaming requests can wait. Set `--limit-wait` from 0 to 86400 seconds (default 4500).
 Use zero or send `X-Dot-Bridge-Limit-Wait: 0` to decline the wait.

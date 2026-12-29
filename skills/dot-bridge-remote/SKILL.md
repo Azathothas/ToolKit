@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=642281d6e2b79d822ff731a1056a0d28766aaf9ff969cb0352914a9073499b8c -->
+<!-- bridge-sha256: PinnedSha256=ae8c57c3bf2d981ff3e77652454a70705725cff14cdfa4867714caae8a7138b9 -->
 
 # dot-bridge-remote
 
@@ -481,4 +481,4 @@ Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `
 
 Open places across those models with `dot_bridge gateway share set --codex --max 3`. Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new admissions. Running turns keep their places through tool calls. A place also stays one minute after completion.
 
-At a full cap, machine worker streams can queue. They wait in arrival order up to `--limit-wait`. Other requests receive HTTP 429 `gateway_share_limit`. Retry after `Retry-After` (at most 60 seconds). Local refusals before dispatch report `x-dot-bridge-billing: none`.
+At a full cap, machine worker streams can queue. They wait in arrival order up to `--limit-wait`. Other requests receive HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds). A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions. Local refusals before dispatch report `x-dot-bridge-billing: none`.
