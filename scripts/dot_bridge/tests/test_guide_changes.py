@@ -148,3 +148,13 @@ def test_settings_repair_after_permissions_change():
 def test_pool_history_without_assistant_replies():
     guide = reference.CLIENTS.split("## Pool consent and cost", 1)[1]
     assert "omits the assistant replies" in guide and "previous_response_id" in guide
+
+
+def test_managed_pool_requires_both_consent_flags():
+    guide = command_text("pool create")
+    for flag in ("--same-workspace", "--share-history"):
+        assert f"| `{flag}` | `required`" in guide
+
+
+def test_job_start_requires_a_command():
+    assert "| `ARG ...` | `required`" in command_text("compute job start")

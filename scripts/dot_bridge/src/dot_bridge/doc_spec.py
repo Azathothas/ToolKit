@@ -106,6 +106,12 @@ def usage_rows(command, shared):
                 value = " ".join([value] * action.nargs)
             spelling = (spelling + " " + value).strip()
         required = action.required and (action.option_strings or action.nargs not in ("?", "*", argparse.REMAINDER))
+        # These commands validate required input after argparse collects it.
+        if command.path == "pool create" and action.dest in ("same_workspace", "share_history"):
+            required = True
+        if command.path == "compute job start" and action.dest == "argv":
+            required = True
+            spelling = f"{action.metavar} ..."
         notes = ["required" if required else "optional"]
         for i, group in enumerate(parser._mutually_exclusive_groups, 1):
             if action in group._group_actions:
