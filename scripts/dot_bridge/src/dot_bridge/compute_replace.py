@@ -523,6 +523,18 @@ def command(
                         *prefix(manager),
                         *(details.get("wait") or resume),
                     ]
+                    if getattr(exc, "details", {}).get("taken") and not stage_after_handover(item):
+                        # A login made the candidate an ordinary lease. It stays with its user, and nothing can resume.
+                        item["candidates"][item["winner"]]["kept"] = True
+                        name = (compute_session.alias_of(manager.records()[work.candidate(item)]["compute"])) or ""
+                        text = f"Somebody logged in to the candidate {name}, so it is kept as an ordinary lease and still costs. "
+                        text += f"The source kept its name. End the candidate with dot_bridge compute down {name}, then repeat."
+                        item.update(outcome="conflict", detail=text, stage="complete")
+                        plan.save(data)
+                        machines.append(
+                            dict(machine(item, manager.records()), state="kept", reason="conflict", detail=text)
+                        )
+                        continue
                     unspent = item["stage"] == "reserve" and not item["candidates"]
                     if unspent:  # Nothing to resume. An open receipt would block every other replacement.
                         item.update(outcome=why, detail=scrub(str(exc)), stage="complete")

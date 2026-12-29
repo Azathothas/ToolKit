@@ -270,3 +270,24 @@ def test_the_long_steps_are_told_while_they_run(tmp_path, monkeypatch):
     r.command(manager, "dev", yes=True, say=said.append)
     assert said[0].startswith("dev: looking") and "paid from now on" in said[1]
     assert not any("setup" in text for text in said)
+
+
+def test_a_login_to_the_candidate_ends_the_attempt_and_frees_the_journal(tmp_path, monkeypatch):
+    """Seen live: the conflict message asked to inspect the files, and the login took the candidate for good."""
+    from dot_bridge import compute_replace as r
+
+    member = dict(alias="slot", generation="new", workspace_id="d", replacement_id="x", fleet_was={"list": "x"})
+    rows = {"new": dict(state="running", compute=member)}
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "l.json", records=lambda: rows, record=rows.get)
+    monkeypatch.setattr(r, "snapshot", lambda m, target, v: [dict(handle="old", alias=target, generation="old")])
+    plan = r.Plan(tmp_path)
+    data = plan.open("dev", lambda: [dict(handle="old", alias="dev", generation="old", disk="o", target="dev")])
+    slot = {"slot": {"handle": "new", "disk": "d"}}
+    data["sources"][0].update(stage="copy", winner="slot", names=["slot", "b", "c", "e"], candidates=slot)
+    plan.save(data)
+    monkeypatch.setattr(r.work, "copy", lambda m, item, save, **k: r.work.recorded_disk(m, item, "new"))
+    report, code = r.command(manager, "dev", yes=True)
+    found = report["machines"][0]
+    assert code == 1 and found["state"] == "kept" and "compute down slot" in found["detail"]
+    monkeypatch.setattr(r, "reserve", lambda m, item: item.update(outcome="no_free_configuration"))
+    assert r.command(manager, "another", yes=True)[0]["machines"][0]["name"] == "another"

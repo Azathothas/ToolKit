@@ -43,6 +43,7 @@ def recorded_disk(manager, item, handle):
         raise BridgeError(
             "The candidate is no longer reserved for this replacement. Inspect it with dot_bridge compute list.",
             code="conflict",
+            details={"taken": bool(member.get("fleet_was"))},
         )
     return row, {kind: expected}
 
