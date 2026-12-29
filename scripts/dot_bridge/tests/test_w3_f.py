@@ -747,3 +747,21 @@ def test_pool_model_routes_try_requested_model_before_substitution(base):
         choice = turn.attempt.request
         assert (choice.model, choice.effort) == ((model, "high") if available else ("gpt-6.2-sol", "low"))
         available.discard(expected)
+
+
+def test_a_delayed_request_cannot_move_the_latest_arrival_backwards(config):
+    pool = DotPool(config, queue_s=0)
+    now = time.time()
+    owner = run(pool, request(text="latest request", received=now)).member
+    # A held request finishes on its owner after the later one.
+    assert run(pool, request(text="held first", received=now - 2)).member == owner
+    # Another listener admits the middle arrival last. Its own account is
+    # unavailable and its text alone would start a new worker there.
+    other = DotPool(config, queue_s=0)
+    with pytest.raises(PoolError):
+        run(
+            other,
+            request(text="held second", received=now - 1),
+            starts_anew=lambda attempt: True,
+            compatible=lambda member, candidate: member != owner,
+        )

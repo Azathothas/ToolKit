@@ -157,7 +157,11 @@ class Conversation:
                     raise PoolError("pool_uncertain")
             if received:
                 db.execute("DELETE FROM arrivals WHERE received<?", (time.time() - WINDOW_TTL_S,))
-                db.execute("INSERT OR REPLACE INTO arrivals VALUES (?,?,?)", (self.scope, self.key, received))
+                db.execute(
+                    "INSERT INTO arrivals VALUES (?,?,?) ON CONFLICT(scope,conversation) "
+                    "DO UPDATE SET received=max(arrivals.received,excluded.received)",
+                    (self.scope, self.key, received),
+                )
             if completed is not None:
                 # Commit the historical receipt pointer in the same transaction as
                 # the live alias. Neither depends on the other's lifetime.
