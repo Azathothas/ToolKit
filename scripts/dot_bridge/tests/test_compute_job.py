@@ -423,7 +423,7 @@ def test_job_connection_failure_says_to_check_before_restarting(lease):
         ({"exit_code": 1, "stdout": "[]"}, "job_failed"),
     ):
         lease.answers = [{"raw": raw}]
-        with pytest.raises(BridgeError, match="compute job list dev") as error:
+        with pytest.raises(BridgeError, match="compute status dev") as error:
             lease.job("list", "dev")
         assert error.value.code == reason
 
@@ -1389,3 +1389,25 @@ def test_job_followup_keeps_selected_home(lease, capsys, monkeypatch, source):
         assert printed(argv) in text
         args = cli._build_parser().parse_args(argv[1:])
         assert Path(args.codex_home) == lease.manager.home and args.job_action == verb
+
+
+@pytest.mark.parametrize("action", ["list", "log", "stop"])
+@pytest.mark.parametrize("mcp", [False, True])
+def test_unreadable_job_reply_has_distinct_inspection(lease, action, mcp):
+    from dot_bridge.compute_admission import prefix
+
+    lease.answers = [{"raw": {"exit_code": 1, "stdout": "invalid"}}]
+    with pytest.raises(BridgeError) as error:
+        if mcp:
+            compute_job.tool(lease.manager, "dev", action, name="build")
+        else:
+            lease.job(action, "dev", *([] if action == "list" else ["build"]))
+    message = str(error.value)
+    if mcp:
+        expected = 'compute_status(lease="dev")' if action == "list" else 'compute_job(lease="dev", action="list")'
+        assert expected in message and "dot_bridge" not in message
+    else:
+        words = ["status", "dev"] if action == "list" else ["job", "list", "dev"]
+        argv = [*prefix(lease.manager), *words]
+        assert printed(argv) in message
+        assert cli._build_parser().parse_args(argv[1:]).compute_action == words[0]
