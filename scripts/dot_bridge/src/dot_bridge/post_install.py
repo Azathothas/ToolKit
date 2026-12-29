@@ -539,21 +539,16 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
     return SETUP_FAILED if offer["status"] == "failed" else 0
 
 
-def uses_powershell():
-    from .msys_paths import in_git_bash
-
-    return os.name == "nt" and not in_git_bash()
-
-
 def _ps_quoted(text) -> str:
     # PowerShell also takes the typographic single quotes for a quote.
     return "'" + re.sub(r"['\u2018-\u201b]", r"\g<0>\g<0>", str(text)) + "'"
 
 
 def _shell_path(path: Path) -> str:
-    """In double quotes a path is right in Command Prompt, PowerShell and Git Bash. Command Prompt knows no others."""
-    if uses_powershell():
-        return _ps_quoted(path) if re.search(r"[$`]", str(path)) else f'"{path}"'
+    from .msys_paths import windows_line
+
+    if os.name == "nt":
+        return windows_line([str(path)]) or _ps_quoted(path)
     return shlex.quote(str(path))
 
 
@@ -563,17 +558,17 @@ def _login_script(home, codex) -> str:
 
 
 def windows_login(home, codex) -> str:
-    """One line for Command Prompt, both PowerShells and Git Bash. It has no `$`, which some of them would replace."""
+    """One line for Command Prompt, both PowerShells and Git Bash. It has no `$`, which some of them would replace.
+
+    There is no form for one shell: nothing tells for sure in which one a person types."""
     script = _login_script(home, codex)
-    if re.search(r'[$`"]', script):  # Such a path is only safe in PowerShell.
+    if re.search(r'[$`"\u201c-\u201e]', script):  # Such a path is only safe in PowerShell.
         return f"& {{ $oldHome=$env:CODEX_HOME; try {{ {script} }} finally {{ $env:CODEX_HOME=$oldHome }} }}"
     return f'powershell -NoProfile -Command "{script}"'
 
 
 def _login_command(home: Path, codex: Path, *, powershell=None) -> str:
-    if powershell is None:
-        powershell = uses_powershell()
-    if powershell:
+    if os.name == "nt" if powershell is None else powershell:
         return windows_login(home, codex)
     return f"CODEX_HOME={shlex.quote(str(home))} {shlex.quote(str(codex))} login"
 
@@ -599,8 +594,7 @@ def sign_in_step(home: Path, binary=...) -> SignInStep:
     command = _login_command(home, Path(binary))
     sh = _login_command(home, Path(binary), powershell=False)
     if os.name == "nt":
-        script = ["powershell.exe", "-NoProfile", "-Command", _login_script(home, binary)]
-        argv = script if uses_powershell() else ["bash", "-c", sh]
+        argv = ["powershell.exe", "-NoProfile", "-Command", _login_script(home, binary)]
     else:
         argv = ["env", *shlex.split(sh)]
     return SignInStep(command, argv, sh)

@@ -17,6 +17,16 @@ from dot_bridge.post_install import _shell_path, sign_in_step, windows_login
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows shells")
 
 
+@pytest.fixture(autouse=True, params=[None, "MINGW64"])
+def above(request, monkeypatch):
+    """A Git Bash somewhere above hands down its variable, for example through an editor. It says nothing about the
+    shell in which the person types."""
+    if request.param:
+        monkeypatch.setenv("MSYSTEM", request.param)
+    else:
+        monkeypatch.delenv("MSYSTEM", raising=False)
+
+
 def shells(line, folder):
     """The same line, as a person types it into each shell."""
     script = folder / "typed.cmd"

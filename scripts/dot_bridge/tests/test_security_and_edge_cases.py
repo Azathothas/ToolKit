@@ -663,13 +663,14 @@ def test_install_mcp_preserves_comments_honors_codex_home_and_cli_post_subcomman
 
     # Honors CODEX_HOME env var when no explicit --profile/--codex-home is passed!
     monkeypatch.setenv("CODEX_HOME", str(two_profiles_env["alpha"]))
-    res = install_mcp_for_targets(command="/opt/dot_bridge")
+    launcher = str(tmp_path / "opt" / "dot_bridge")  # Absolute on Windows too: a path there has a drive.
+    res = install_mcp_for_targets(command=launcher)
     assert res[0]["codex_home"] == str(two_profiles_env["alpha"].resolve())
     updated_text = alpha_cfg.read_text(encoding="utf-8")
     assert "# Top comment preserved!" in updated_text
     assert "# Keep me" in updated_text
     parsed = tomllib.loads(updated_text)
-    assert parsed["mcp_servers"]["dot_bridge"]["command"] == "/opt/dot_bridge"
+    assert parsed["mcp_servers"]["dot_bridge"]["command"] == launcher
     assert parsed["mcp_servers"]["other"]["command"] == "other"
 
     # Uninstall also preserves comments!

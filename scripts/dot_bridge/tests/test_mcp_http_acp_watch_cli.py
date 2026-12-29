@@ -520,6 +520,7 @@ def test_watch_streams_events_and_routes_to_codex_thread(tmp_path: Path) -> None
 def test_install_mcp_atomic_toml_and_launcher_shims(two_profiles_env: dict[str, Path], tmp_path: Path) -> None:
     alpha_cfg = two_profiles_env["alpha"] / "config.toml"
     alpha_cfg.write_text('model = "gpt-5.3-codex"\n', encoding="utf-8")
+    launcher = str(tmp_path / "opt" / "dot_bridge")  # Absolute on Windows too: a path there has a drive.
 
     from dot_bridge.profiles import discover_profiles
 
@@ -527,7 +528,7 @@ def test_install_mcp_atomic_toml_and_launcher_shims(two_profiles_env: dict[str, 
     results = install_mcp_for_targets(
         all_profiles=True,
         config_path=two_profiles_env["config"],
-        command="/opt/dot_bridge",
+        command=launcher,
     )
     assert len(results) >= 2
     alpha_entry = next(r for r in results if r["profile"] == "alpha")
@@ -538,7 +539,7 @@ def test_install_mcp_atomic_toml_and_launcher_shims(two_profiles_env: dict[str, 
     parsed = tomllib.loads(alpha_cfg.read_text(encoding="utf-8"))
     assert parsed["model"] == "gpt-5.3-codex"
     srv = parsed["mcp_servers"]["dot_bridge"]
-    assert srv["command"] == "/opt/dot_bridge"
+    assert srv["command"] == launcher
     forwarded = [key for key in ("UV_PYTHON_INSTALL_DIR", "UV_OFFLINE") if os.environ.get(key)]
     assert srv.get("env_vars") == (forwarded or None)
     assert "--codex-home" in srv["args"]
