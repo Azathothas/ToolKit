@@ -2,6 +2,7 @@
 """Ownership, reader leases and publication of POSIX uv installations. Also runs in the standalone installer."""
 
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -11,7 +12,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+import tomllib
+import uuid
+from contextlib import ExitStack, contextmanager
 from functools import cache
 from pathlib import Path
 
@@ -31,8 +34,8 @@ def boot_id():
     try:
         return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
     except FileNotFoundError:
-        if sys.platform == "darwin":
-            probe = subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True)
+        if sys.platform == "darwin" and (sysctl := shutil.which("sysctl")):
+            probe = subprocess.run([sysctl, "-n", "kern.bootsessionuuid"], capture_output=True, text=True)
             if probe.returncode == 0 and probe.stdout.strip():
                 return probe.stdout.strip()
         import psutil
@@ -42,6 +45,10 @@ def boot_id():
 
 def owner_file(folder):
     return folder.with_name("." + folder.name + ".owner.json")
+
+
+def reservation_file(folder):
+    return folder.with_name("." + folder.name + ".reservation")
 
 
 @contextmanager
@@ -55,15 +62,17 @@ def owned_directory(folder):
 
     record = dict(path=str(folder), pid=os.getpid(), started=psutil.Process().create_time(), boot=boot_id())
     marker = owner_file(folder)
-    if folder.exists() or folder.is_symlink():
+    if folder.exists() or folder.is_symlink() or marker.exists() or marker.is_symlink():
         raise FileExistsError(f"Installation directory already exists: {folder}")
-    with marker.open("xb") as lock:
+    reservation = reservation_file(folder)
+    with os.fdopen(os.open(reservation, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
         lock.write(json.dumps(record).encode())
         lock.flush()
         os.fsync(lock.fileno())
         folder.mkdir(mode=0o700)
-        os.link(marker, folder / "lease")
+        os.link(reservation, folder / "lease")
+        reservation.rename(marker)
         yield lock
 
 
@@ -86,13 +95,33 @@ def record_for(folder, stream):
     return None
 
 
+def stage_marker(folder):
+    owner, reservation = owner_file(folder), reservation_file(folder)
+    if owner.is_symlink() or reservation.is_symlink():
+        return None
+    if owner.exists():
+        return None if reservation.exists() else owner
+    return reservation if reservation.is_file() else None
+
+
+def bound_directory(folder, marker, stream):
+    lease = folder / "lease"
+    if lease.is_symlink():
+        return False
+    try:
+        return os.path.samestat(lease.stat(), os.fstat(stream.fileno()))
+    except FileNotFoundError:
+        # Only the reservation phase can own an empty directory without its inside link.
+        return marker == reservation_file(folder) and not any(folder.iterdir())
+
+
 def has_owner(folder):
-    marker = owner_file(folder)
-    if marker.is_symlink() or not marker.is_file():
+    marker = stage_marker(folder)
+    if marker is None:
         return False
     try:
         with marker.open("rb") as stream:
-            return record_for(folder, stream) is not None
+            return record_for(folder, stream) is not None and bound_directory(folder, marker, stream)
     except FileNotFoundError:
         return False
 
@@ -112,30 +141,63 @@ def owner_gone(record):
 
 
 def collect_one(folder, *, pivot=None, bins=None):
-    marker = owner_file(folder)
-    if folder.parent.resolve() != folder.parent or folder.is_symlink() or marker.is_symlink():
+    marker = stage_marker(folder)
+    if marker is None or folder.parent.resolve() != folder.parent or folder.is_symlink():
         return
     try:
         with marker.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if pivot is not None and pivot.resolve().is_relative_to(folder):
+                return
+            if not folder.exists():
+                # Death during the initial owner write or after the final rmdir. The writer and
+                # exclusive lease prove nobody can still create this directory or write into it.
+                marker.unlink()
+                return
             record = record_for(folder, lock)
             if not record or not owner_gone(record):
                 return
-            if pivot is not None and pivot.resolve().is_relative_to(folder):
-                return
             lease = folder / "lease"
-            if lease.is_symlink() or (lease.exists() and not os.path.samestat(lease.stat(), os.fstat(lock.fileno()))):
+            if folder.exists() and not bound_directory(folder, marker, lock):
                 return
             if bins is not None:
+                if any((bins / name).resolve().is_relative_to(folder) for name in NAMES):
+                    return
                 for name in NAMES:
                     tmp = bins / ("." + folder.name + "-" + name)
                     if tmp.is_symlink() and tmp.readlink() == pivot / name:
                         tmp.unlink()
             if folder.exists():
-                shutil.rmtree(folder)
+                with ExitStack() as readers:
+                    if (folder / "published").is_file() and (
+                        programs_using(folder) or retained_children(folder, readers)
+                    ):
+                        return
+                    # Keep both names of the lease until all payload files are gone.
+                    for child in folder.iterdir():
+                        if child == lease:
+                            continue
+                        if child.is_dir() and not child.is_symlink():
+                            shutil.rmtree(child)
+                        else:
+                            child.unlink()
+                    reservation = reservation_file(folder)
+                    if marker != reservation:
+                        marker.rename(reservation)
+                        marker = reservation
+                    lease.unlink(missing_ok=True)
+                    folder.rmdir()
             marker.unlink()
     except (FileNotFoundError, BlockingIOError):
         pass  # Already collected, or the creator, uv, or a running interpreter holds the lease.
+
+
+def marked_folders(parent, pattern):
+    for suffix in (".owner.json", ".reservation"):
+        for marker in parent.glob(".*" + suffix):
+            name = marker.name[1 : -len(suffix)]
+            if pattern.fullmatch(name):
+                yield parent / name
 
 
 def collect_first(anchor, bins=None):
@@ -144,10 +206,8 @@ def collect_first(anchor, bins=None):
     if store.is_symlink():
         return
     pivot = store / "commands"
-    for marker in store.glob(".release-*.owner.json"):
-        name = marker.name[1 : -len(".owner.json")]
-        if GENERATION.fullmatch(name):
-            collect_one(store / name, pivot=pivot, bins=bins)
+    for folder in marked_folders(store, GENERATION):
+        collect_one(folder, pivot=pivot, bins=bins)
 
 
 def collect_versions(versions):
@@ -157,10 +217,29 @@ def collect_versions(versions):
         active = (versions / "current").read_text().strip()
     except FileNotFoundError:
         active = None
-    for marker in versions.glob(".dot-bridge-v*.owner.json"):
-        name = marker.name[1 : -len(".owner.json")]
-        if TAG.fullmatch(name) and name != active:
-            collect_one(versions / name)
+    for folder in marked_folders(versions, TAG):
+        if folder.name != active:
+            collect_one(folder)
+
+
+def retained_children(folder, locks):
+    """A pinned interpreter can outlive the public wrapper that held the generation lease."""
+    versions = folder / "tools/dot-bridge/.bridge-versions"
+    if versions.is_symlink():
+        return True
+    collect_versions(versions)
+    if any(marked_folders(versions, TAG)):
+        return True
+    for child in versions.glob("dot-bridge-v*"):
+        if not TAG.fullmatch(child.name.removesuffix(".retired")):
+            continue
+        lease = child / "lease"
+        if child.is_symlink() or unmarked_version(child) or lease.is_symlink():
+            return True
+        if lease.is_file():
+            stream = locks.enter_context(lease.open("rb"))
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return False
 
 
 def unmarked_version(folder):
@@ -168,7 +247,12 @@ def unmarked_version(folder):
         folder.is_dir()
         and not folder.is_symlink()
         and not has_owner(folder)
-        and (owner_file(folder).exists() or not (folder / "lease").is_file() or (folder / "installing").exists())
+        and (
+            owner_file(folder).exists()
+            or reservation_file(folder).exists()
+            or not (folder / "lease").is_file()
+            or (folder / "installing").exists()
+        )
     )
 
 
@@ -181,9 +265,12 @@ def staging_advice(root):
     anchor = anchor_for(root)
     store = anchor / ".bridge-first"
     folders = set()
+    prefixes = {anchor, root}
     if store.is_dir() and not store.is_symlink():
         active = (store / "commands").resolve()
         for folder in store.glob("release-*"):
+            if folder.is_dir() and not folder.is_symlink() and has_owner(folder) and (folder / "published").is_file():
+                prefixes.add(folder / "tools/dot-bridge")
             if (
                 folder.is_dir()
                 and not folder.is_symlink()
@@ -191,7 +278,7 @@ def staging_advice(root):
                 and not has_owner(folder)
             ):
                 folders.add(folder)
-    for prefix in {anchor, root}:
+    for prefix in prefixes:
         versions = prefix / ".bridge-versions"
         if versions.is_symlink():
             continue
@@ -209,13 +296,25 @@ def staging_advice(root):
 
 def startup(anchor, bins, lease):
     """A private interpreter takes a reader lease even when it is started directly or detached."""
+    anchor = Path(anchor)
+    gate = anchor / ".bridge-first/readers"
+    if gate.is_file() and not hasattr(sys, "_dot_bridge_install_reader"):
+        stream = gate.open("rb")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            # The shell holds the exclusive gate while it verifies and detaches. Its
+            # children can run, including a pinned release reached across a subprocess.
+            if not uninstall_child(stream):
+                print("Uninstall is in progress. Retry after it finishes.", file=sys.stderr, flush=True)
+                os._exit(12)
+        sys._dot_bridge_install_reader = stream
     if lease and not hasattr(sys, "_dot_bridge_first_lease"):
         lock = open(lease, "rb")
         fcntl.flock(lock, fcntl.LOCK_SH)
         sys._dot_bridge_first_lease = lock
     if "--dry-run" in sys.argv or not sys.argv or Path(sys.argv[0]).absolute() not in (Path(bins) / n for n in NAMES):
         return
-    anchor = Path(anchor)
     try:
         with (anchor / "uv-receipt.toml").open("rb") as writer:
             fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -258,10 +357,370 @@ def install_candidate(uv, source, candidate, private_bin, *, environment):
     folder = candidate.parents[1]
     with (folder / "lease").open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
+        destinations = {"UV_TOOL_DIR": str(candidate.parent), "UV_TOOL_BIN_DIR": str(private_bin)}
+        if environment is None:
+            for key, value in destinations.items():
+                os.putenv(key, value)
+        else:
+            environment = {**environment, **destinations}
         subprocess.run(
             [uv, "tool", "install", "--python", "3.13", source],
             check=True,
-            env={**environment, "UV_TOOL_DIR": str(candidate.parent), "UV_TOOL_BIN_DIR": str(private_bin)},
+            env=environment,
             stdout=sys.stderr,
             pass_fds=(lock.fileno(),),
         )
+
+
+def publication_directory(root):
+    store = root / ".bridge-first"
+    if store.resolve() != store.absolute():
+        raise ValueError(
+            "The first installation uses a linked publication path. Manage it with its original installer."
+        )
+    return store
+
+
+def public_receipt(prefix, bins):
+    receipt = prefix / "uv-receipt.toml"
+    if receipt.is_symlink():
+        raise ValueError(f"Refusing linked uv receipt {receipt}. Check the tool directory.")
+    data = receipt.read_bytes()
+    rows = tomllib.loads(data.decode("utf-8"))["tool"]["entrypoints"]
+    paths = [Path(row["install-path"]) for row in rows]
+    if len(paths) != len(NAMES) or set(paths) != {bins / n for n in NAMES} or not bins.is_absolute():
+        raise ValueError("Cannot verify all public launcher paths in the uv receipt. Check uv tool dir --bin.")
+    return data
+
+
+def pivot_target(store):
+    pivot = store / "commands"
+    if not pivot.is_symlink():
+        raise ValueError(f"Unexpected public command directory {pivot}. Inspect the installation.")
+    scripts = pivot.resolve(strict=True)
+    if scripts == store.parent / "bin":
+        return scripts.parent
+    try:
+        relative = scripts.relative_to(store).parts
+    except ValueError:
+        raise ValueError(f"Unexpected publication target {scripts}. Inspect the installation.") from None
+    if len(relative) != 4 or not relative[0].startswith("release-") or relative[1:] != ("tools", "dot-bridge", "bin"):
+        raise ValueError(f"Unexpected publication target {scripts}. Inspect the installation.")
+    return scripts.parent
+
+
+def active_prefix(root, bins):
+    store = publication_directory(root)
+    public_receipt(root, bins)
+
+    def matches(prefix):
+        try:
+            return all((bins / n).is_symlink() and (bins / n).samefile(prefix / "bin" / n) for n in NAMES)
+        except FileNotFoundError:
+            return False
+
+    if matches(root):
+        return root
+    active = pivot_target(store)
+    public_receipt(active, bins)
+    if not matches(active):
+        raise ValueError(
+            "The three public commands disagree with the published uv receipt. Check the tool bin directory."
+        )
+    return active
+
+
+def verify_installation(root, bins):
+    active = active_prefix(root, bins)
+    code = "import sys; from dot_bridge.distribution import verify_tool; print(verify_tool(*sys.argv[1:]))"
+    # The verifying child must be able to start even under the uninstall gate.
+    inherited = ()
+    try:
+        if os.path.samestat(os.fstat(7), (root / ".bridge-first/readers").stat()):
+            inherited = (7,)
+    except OSError:
+        pass
+    identity = subprocess.check_output(
+        [active / "bin/python", "-IB", "-c", code, active, bins], encoding="utf-8", pass_fds=inherited
+    ).strip()
+    source = hashlib.sha256(public_receipt(root, bins)).hexdigest()
+    return f"{source} {identity} {active}"
+
+
+def prepare_readers(root, bins, active):
+    store = publication_directory(root)
+    store.mkdir(mode=0o700, exist_ok=True)
+    gate = store / "readers"
+    if gate.is_symlink() or (gate.exists() and not gate.is_file()):
+        raise ValueError(f"Cannot verify the reader lock {gate}. Inspect the installation.")
+    if not gate.exists():
+        gate.touch(mode=0o600, exist_ok=False)
+    install_hook(root, root, bins)
+    if active != root:
+        lease = active.parents[1] / "lease"
+        install_hook(active, root, bins, lease=lease if has_owner(active.parents[1]) else None)
+
+
+def publish_generation(root, bins, install, verify, rename, *, expected=None):
+    """Retarget the receipt-owned links while they still resolve to the old scripts, then switch one pointer."""
+    store = publication_directory(root)
+    active = active_prefix(root, bins)
+    if expected is not None and active != expected:
+        raise ValueError("The first installation changed while preparing publication. Retry dot_bridge update.")
+    scripts = active / "bin"
+    receipts = [public_receipt(prefix, bins) for prefix in (root, active)]
+    original = {bins / n: (bins / n).lstat() for n in NAMES}
+    pivot = store / "commands"
+    prepare_readers(root, bins, active)
+    collect_first(root, bins)
+    if not pivot.exists():
+        pivot.symlink_to(scripts, target_is_directory=True)
+    previous = pivot_target(store)
+    folder = store / ("release-" + uuid.uuid4().hex)
+    candidate = folder / "tools/dot-bridge"
+    with owned_directory(folder):
+        install(candidate, folder / "bin")
+        version = verify(candidate, folder / "bin")
+        install_hook(candidate, root, bins, lease=folder / "lease")
+        if previous != active:
+            # A direct uv install restored the original three public links. Stage from that verified base.
+            before = folder / "previous-commands"
+            before.symlink_to(scripts, target_is_directory=True)
+            rename(before, pivot)
+        for path, stamp in original.items():
+            if not os.path.samestat(path.lstat(), stamp) or not path.samefile(scripts / path.name):
+                raise ValueError("A public launcher changed while preparing the first installation. Retry the update.")
+            if path.readlink() == pivot / path.name:
+                continue
+            tmp = bins / ("." + folder.name + "-" + path.name)
+            tmp.symlink_to(pivot / path.name)
+            try:
+                rename(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+        if receipts != [public_receipt(prefix, bins) for prefix in (root, active)]:
+            raise ValueError("A tool receipt changed before publication. Check the installation before retrying.")
+        if not all(path.is_symlink() and path.readlink() == pivot / path.name for path in original):
+            raise ValueError("A public launcher changed before publication. Retry the update.")
+        link = folder / "publish"
+        link.symlink_to(candidate / "bin", target_is_directory=True)
+        # A published generation can have older descendants without our startup hook.
+        # Collection checks their process paths in addition to the inherited reader lease.
+        (folder / "published").touch()
+        rename(link, pivot)
+    return candidate, version
+
+
+def programs_using(root, bins=None, *, installer_pid=None):
+    """Processes using this installation, including interpreters symlinked to a shared system Python."""
+    import psutil
+
+    me = psutil.Process()
+    ignored = {me.pid}
+    if installer_pid is not None:
+        for ancestor in me.parents():
+            ignored.add(ancestor.pid)
+            if ancestor.pid == installer_pid:
+                break
+    aliases = {str(bins / n) for n in NAMES} if bins else set()
+    found = []
+    for proc in psutil.process_iter(["pid", "name", "exe", "cwd", "cmdline"], ad_value=None):
+        if proc.pid in ignored:
+            continue
+        try:
+            info = proc.info
+            paths = [info["exe"], info["cwd"], *(info["cmdline"] or ())[:2]]
+            using = any(p and (p in aliases or Path(p).is_relative_to(root)) for p in paths)
+            if not using:
+                using = any(Path(f.path).is_relative_to(root) for f in proc.open_files())
+            if using:
+                found.append(proc)
+        except (OSError, psutil.Error):
+            continue
+    return found
+
+
+def uninstall_child(stream):
+    try:
+        if os.path.samestat(os.fstat(7), os.fstat(stream.fileno())):
+            fcntl.flock(7, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+    except OSError:
+        pass
+    try:
+        import psutil
+    except ImportError:
+        return False
+    try:
+        owner = json.load(stream)
+        return any(p.pid == owner["pid"] and p.create_time() == owner["started"] for p in psutil.Process().parents())
+    except (ValueError, KeyError, TypeError, OSError, psutil.Error):
+        return False
+
+
+def source_stamp(source):
+    stamp = {"source": source}
+    if not source.startswith("git+") and Path(source).is_file():
+        with open(source, "rb") as stream:
+            stamp["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return stamp
+
+
+def unfinished_install(root, active, bins, stamp):
+    if root == active or not has_owner(active.parents[1]):
+        return None
+    path = active.parents[1] / "installer-pending.json"
+    if path.is_symlink():
+        raise ValueError(f"Refusing a linked publication record {path}. Inspect this generation.")
+    try:
+        record = json.loads(path.read_bytes())
+    except (FileNotFoundError, ValueError):
+        return None
+    digest = hashlib.sha256(public_receipt(active, bins)).hexdigest()
+    if (
+        isinstance(record, dict)
+        and record.get("input") == stamp
+        and record.get("receipt") == digest
+        and isinstance(record.get("version"), str)
+    ):
+        return record["version"]
+    return None
+
+
+def check_public_version(bins, version):
+    result = subprocess.check_output([bins / "dot_bridge", "version", "--json"], encoding="utf-8")
+    if json.loads(result)["version"] != version:
+        raise ValueError(
+            "The public version differs from the verified candidate. Check the installation before retrying."
+        )
+
+
+def describe_holder(path, waiter):
+    """Runs with -S so even an exclusive uninstall gate cannot block its own diagnostic."""
+    excluded = {waiter, os.getpid(), os.getppid()}
+    held, opened = {}, {}
+    procfs = Path("/proc")
+    stamp = path.stat()
+    if (procfs / "locks").is_file():
+        key = f"{os.major(stamp.st_dev):02x}:{os.minor(stamp.st_dev):02x}:{stamp.st_ino}"
+        for row in (procfs / "locks").read_text().splitlines():
+            words = row.split()
+            if len(words) > 5 and words[5] == key and words[4].isdigit():
+                pid = int(words[4])
+                try:
+                    held[pid] = (procfs / str(pid) / "comm").read_text().strip()
+                except OSError:
+                    pass
+        if not held:
+            # The flock utility may have exited, leaving its locked open file description in sh.
+            for fd in procfs.glob("[0-9]*/fd/[0-9]*"):
+                pid = int(fd.parents[1].name)
+                if pid in excluded:
+                    continue
+                try:
+                    if os.path.samestat(stamp, fd.stat()):
+                        opened[pid] = (fd.parents[1] / "comm").read_text().strip()
+                        info = (fd.parents[1] / "fdinfo" / fd.name).read_text()
+                        if any(line.startswith("lock:") for line in info.splitlines()):
+                            held[pid] = opened[pid]
+                except OSError:
+                    continue
+    else:
+        lsof = shutil.which("lsof") or "/usr/sbin/lsof"
+        result = subprocess.run([lsof, "-nP", "-Fpcfl", "--", path], capture_output=True, text=True, timeout=5)
+        pid = None
+        for line in result.stdout.splitlines():
+            if line.startswith("p"):
+                pid = int(line[1:])
+            elif line.startswith("c") and pid is not None and pid not in excluded:
+                opened[pid] = line[1:]
+            elif line.startswith("l") and line[1:].strip() and pid in opened:
+                held[pid] = opened[pid]
+    names = held or opened
+    if not names:
+        return "the system did not identify the holder"
+    prefix = "held by" if held else "receipt open in"
+    return prefix + " " + ", ".join(f"{name} (process {pid})" for pid, name in sorted(names.items()))
+
+
+def installer_action(action, root, location, installer_pid, uv, source, bind_candidate):
+    if action == "holder":
+        print(describe_holder(location, installer_pid))
+        return
+    bins = location
+    if action == "verify":
+        print(verify_installation(root, bins))
+        return
+    active = active_prefix(root, bins)
+    if action == "active":
+        print(active)
+        return
+    if action == "claim":
+        import psutil
+
+        with os.fdopen(os.dup(7), "r+") as gate:
+            if not os.path.samestat(os.fstat(gate.fileno()), (root / ".bridge-first/readers").stat()):
+                raise ValueError("The uninstall reader lock changed. Retry the installer.")
+            gate.seek(0)
+            json.dump(dict(pid=installer_pid, started=psutil.Process(installer_pid).create_time()), gate)
+            gate.truncate()
+        return
+    if action in ("idle", "list"):
+        busy = programs_using(root, bins, installer_pid=installer_pid)
+        if busy:
+            print(
+                "Installation in use by "
+                + ", ".join(f"{p.info['name'] or 'program'} (process {p.pid})" for p in busy)
+                + ". Close those programs and rerun uninstall.",
+                file=sys.stderr,
+            )
+            if action == "idle":
+                raise SystemExit(12)
+        return
+    if action in ("prepare-uninstall", "publish") and (active / ".bridge-versions/previous").exists():
+        raise ValueError("An interrupted switch needs recovery. Run dot_bridge update before retrying the installer.")
+    if action == "prepare-uninstall":
+        prepare_readers(root, bins, active)
+        return
+    if action not in ("publish", "finish"):
+        raise ValueError("Unknown installer operation.")
+    stamp = source_stamp(source)
+    pending = unfinished_install(root, active, bins, stamp)
+    if action == "finish":
+        if pending is None:
+            raise ValueError("The published source or its receipt changed. Rerun the installer.")
+        (active.parents[1] / "installer-pending.json").unlink()
+        return
+    if pending is not None:
+        check_public_version(bins, pending)
+        print(f"Resuming the installation of the already published version {pending}.")
+        return
+
+    # The child inherits the shell's environment and the private generation lease.
+    def install(candidate, private):
+        install_candidate(uv, source, candidate, private, environment=None)
+
+    def verify(candidate, private):
+        version = bind_candidate(candidate, private, bins, source if source.startswith("git+") else "")
+        digest = hashlib.sha256(public_receipt(candidate, bins)).hexdigest()
+        atomic_text(
+            candidate.parents[1] / "installer-pending.json",
+            json.dumps(dict(input=stamp, receipt=digest, version=version)),
+        )
+        return version
+
+    before = programs_using(active, bins, installer_pid=installer_pid)
+    new, version = publish_generation(root, bins, install, verify, os.replace, expected=active)
+    if active_prefix(root, bins) != new:
+        raise ValueError("The public commands did not select the installed candidate. Verify the installation.")
+    check_public_version(bins, version)
+    import psutil
+
+    for proc in before:
+        try:
+            if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
+                parent = proc.parent()
+                origin = f", started by {parent.name()} (process {parent.pid})," if parent else ""
+                print(f"dot_bridge process {proc.pid}{origin} can finish using the previous installation.")
+        except (OSError, psutil.Error):
+            continue

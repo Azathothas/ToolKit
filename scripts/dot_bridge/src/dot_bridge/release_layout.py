@@ -18,21 +18,28 @@ GENERATION = re.compile(r"(?:\.dot-bridge-install-)?[0-9a-f]{32}")
 
 def publication_anchor(root):
     """The original receipt serializes installation even after publication moved the public scripts."""
-    while len(root.parents) >= 4 and root.parent.name == "tools" and root.parents[2].name == ".bridge-first":
-        root = root.parents[3]
-    return root
+    from .posix_install import anchor_for
+
+    return anchor_for(root)
 
 
 def install_root(prefix=None):
     prefix = Path(prefix or sys.prefix)
     root = prefix.parents[3] if prefix.parent.name == "tools" and prefix.parents[2].name == VERSIONS else prefix
     if os.name == "posix":
-        store = root / ".bridge-first"
+        anchor = publication_anchor(root)
+        if root != anchor:
+            try:
+                if public_launcher(root) != public_launcher(anchor):
+                    return root  # Private verification precedes binding the public receipt.
+            except FileNotFoundError:
+                return root
+        store = anchor / ".bridge-first"
         pivot = store / "commands"
         if pivot.is_symlink():
             scripts = pivot.resolve()
             if scripts.parent.is_relative_to(store) and (scripts.parent / "uv-receipt.toml").is_file():
-                public = public_launcher(root)
+                public = public_launcher(anchor)
                 if public.samefile(scripts / public.name):
                     return scripts.parent
     elif os.name == "nt":
@@ -228,6 +235,13 @@ def forward(name):
             base_tag = f"dot-bridge-v{__version__}"
             if (options.to or selected(versions)) == base_tag and build_commit():
                 return
+    if os.name == "posix" and "doctor" in args and not has_module(versions, "posix_install.py"):
+        from .posix_install import staging_advice
+
+        notices = staging_advice(root)
+        if notices and (options := parsed(args)) and options.command == "doctor":
+            for notice in notices:
+                print(notice, file=sys.stderr)  # Keep the pinned doctor's own output and exit code.
     if "--dry-run" not in args and "update" not in args:
         reconcile_releases(versions)
     for _ in range(3):

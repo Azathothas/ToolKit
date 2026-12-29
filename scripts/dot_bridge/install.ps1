@@ -1107,62 +1107,19 @@ receipt.write_bytes(tomli_w.dumps(data).encode())
         ],
         check=True,
     )
+    return version
 
 
 def posix_publication_directory(root):
-    store = root / ".bridge-first"
-    if store.resolve() != store.absolute():
-        raise ValueError(
-            "The first installation uses a linked publication path. Manage it with its original installer."
-        )
-    return store
+    from .posix_install import publication_directory
+
+    return publication_directory(root)
 
 
 def replace_posix(root, bins, install, verify):
-    """Retarget receipt-owned symlinks through a common directory before publishing one atomic pointer."""
-    from . import posix_install
+    from .posix_install import anchor_for, publish_generation
 
-    store = posix_publication_directory(root)
-    pivot = store / "commands"
-    scripts = root / "bin"
-    receipt = tomllib.loads((root / "uv-receipt.toml").read_text(encoding="utf-8"))
-    names = {n.removesuffix(".exe") for n in NAMES}
-    paths = {Path(row["install-path"]) for row in receipt["tool"]["entrypoints"]}
-    if paths != {bins / name for name in names} or not all(
-        path.is_symlink() and path.samefile(scripts / path.name) for path in paths
-    ):
-        raise ValueError("Cannot verify all public launcher links against the first installation's receipt.")
-    original = {path: path.lstat() for path in paths}
-    store.mkdir(mode=0o700, exist_ok=True)
-    posix_install.collect_first(root, bins)
-    posix_install.install_hook(root, root, bins)
-    if not pivot.exists():
-        pivot.symlink_to(scripts, target_is_directory=True)
-    if not pivot.is_symlink() or not pivot.samefile(scripts):
-        raise ValueError("The first installation's public command directory changed.")
-    folder = store / ("release-" + uuid.uuid4().hex)
-    candidate = folder / "tools/dot-bridge"
-    with posix_install.owned_directory(folder):
-        install(candidate, folder / "bin")
-        verify(candidate, folder / "bin")
-        posix_install.install_hook(candidate, root, bins, lease=folder / "lease")
-        # Until the last rename, every public name still resolves to the original script.
-        for path in sorted(paths):
-            if not os.path.samestat(path.lstat(), original[path]) or not path.samefile(scripts / path.name):
-                raise ValueError("A public launcher changed while preparing the first installation.")
-            if path.readlink() == pivot / path.name:
-                continue  # A previous attempt already prepared this public name.
-            tmp = bins / ("." + folder.name + "-" + path.name)
-            tmp.symlink_to(pivot / path.name)
-            try:
-                publish(tmp, path)
-            finally:
-                tmp.unlink(missing_ok=True)
-        if not all(path.is_symlink() and path.readlink() == pivot / path.name for path in paths):
-            raise ValueError("A public launcher changed before publication.")
-        link = folder / "publish"
-        link.symlink_to(candidate / "bin", target_is_directory=True)
-        publish(link, pivot)
+    return publish_generation(anchor_for(root), bins, install, verify, publish, expected=root)
 
 
 def main(uv, tools, bin_dir, source, data, *, expected=None, environment=None):

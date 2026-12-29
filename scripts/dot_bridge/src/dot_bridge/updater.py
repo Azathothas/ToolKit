@@ -331,7 +331,7 @@ def clean(versions, *, keep=None):
         if (
             os.name == "posix"
             and not path.name.endswith(".retired")
-            and (posix_install.owner_file(path).exists() or posix_install.unmarked_version(path))
+            and (posix_install.stage_marker(path) is not None or posix_install.unmarked_version(path))
         ):
             continue
         if not path.name.endswith(".retired") and not (path / "lease").is_file():
@@ -1189,7 +1189,7 @@ def update_release(args, *, ask=None):
                     raise ValueError(posix_install.removal_advice(folder))
                 if target and (
                     (folder / "installing").exists()
-                    or (os.name == "posix" and posix_install.owner_file(folder).exists())
+                    or (os.name == "posix" and posix_install.stage_marker(folder) is not None)
                 ):
                     raise ValueError("The target installation is still in use or incomplete. Retry dot_bridge update.")
                 report["install_required"] = target is not None and target != active and not folder.exists()
@@ -1258,4 +1258,8 @@ def update_release(args, *, ask=None):
         summarize()
         return report
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, BridgeError) as exc:
-        return dict(report, error=str(exc))
+        error = str(exc)
+        advisories = report.get("installation_advisories", [])
+        if error in advisories:
+            advisories.remove(error)  # The blocking directory and its command appear in the error itself.
+        return dict(report, error=error)

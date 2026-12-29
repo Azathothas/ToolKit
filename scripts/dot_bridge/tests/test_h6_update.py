@@ -1045,3 +1045,18 @@ def test_probe_of_verified_wrapper_cannot_retire_a_release_during_preview(update
     report = updater.update_release(args)
     assert "error" not in report and report["path_wrapper"] == str(wrapper)
     assert (cached / "lease").is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX stage ownership")
+def test_update_names_an_unowned_requested_directory_once(update):
+    import shlex
+
+    args, root, _, _ = update
+    folder = root / VERSIONS / args.to
+    folder.mkdir(parents=True)
+    (folder / "keep").touch()
+    report = updater.update_release(args)
+    command = shlex.join(["rm", "-rf", "--", str(folder)])
+    rows = [report["error"], *report.get("installation_advisories", [])]
+    assert sum(command in row for row in rows) == 1
+    assert (folder / "keep").exists()

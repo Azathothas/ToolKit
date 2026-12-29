@@ -174,3 +174,299 @@ def test_owner_birth_and_boot_are_checked_even_with_a_free_lock(tmp_path):
     marker.write_text(json.dumps(dict(owner, boot="previous-boot")))
     posix_install.collect_first(anchor)
     assert not folder.exists()
+
+
+@pytest.fixture
+def published(tmp_path):
+    import json
+    import site
+    from dot_bridge import distribution
+
+    anchor = tmp_path / "tools/dot-bridge"
+    active = anchor / ".bridge-first/release-previous/tools/dot-bridge"
+    bins = tmp_path / "public"
+    bins.mkdir()
+    receipt = (
+        "[tool]\nentrypoints = ["
+        + ",".join(
+            "{name=" + json.dumps(n) + ",install-path=" + json.dumps(str(bins / n)) + "}"
+            for n in ("cg_profile", "dot-bridge", "dot_bridge")
+        )
+        + "]\n"
+    )
+    for root in [anchor, active]:
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", root], check=True)
+        packages = next(root.glob("lib/python*/site-packages"))
+        (packages / "fixture.pth").write_text(
+            "\n".join([str(Path(distribution.__file__).parents[1]), *site.getsitepackages()]) + "\n"
+        )
+        (root / "uv-receipt.toml").write_text(receipt)
+        for n in ("cg_profile", "dot-bridge", "dot_bridge"):
+            executable(root / "bin" / n, 'echo "post-install of $0"\n')
+    pivot = anchor / ".bridge-first/commands"
+    pivot.symlink_to(active / "bin")
+    for n in ("cg_profile", "dot-bridge", "dot_bridge"):
+        (bins / n).symlink_to(pivot / n)
+    executable(
+        bins / "uv",
+        """case "$*" in
+        --version) echo 'uv 0.13.9';;
+        'tool dir') echo "$UV_TOOL_DIR";;
+        'tool dir --bin') echo "$UV_TOOL_BIN_DIR";;
+        'tool uninstall dot-bridge') rm -rf "$UV_TOOL_DIR/dot-bridge"; rm "$UV_TOOL_BIN_DIR/cg_profile" "$UV_TOOL_BIN_DIR/dot-bridge" "$UV_TOOL_BIN_DIR/dot_bridge";;
+        *) exit 23;;
+    esac
+""",
+    )
+    env = dict(
+        os.environ,
+        PATH=str(bins) + os.pathsep + os.environ["PATH"],
+        HOME=str(tmp_path),
+        UV_TOOL_DIR=str(anchor.parent),
+        UV_TOOL_BIN_DIR=str(bins),
+    )
+    return anchor, active, bins, env
+
+
+@pytest.mark.parametrize("options", [["--dry-run"], ["--uninstall", "--dry-run"], ["--uninstall", "--yes"]])
+def test_installer_accepts_published_commands_but_uninstalls_the_anchor(published, options):
+    anchor, active, bins, env = published
+    r = subprocess.run(["sh", PACKAGE / "install.sh", *options], env=env, text=True, capture_output=True, timeout=30)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "post-install of" in r.stdout
+    assert anchor.is_dir() == ("--dry-run" in options)
+    assert active.is_dir() == anchor.is_dir()
+    assert (bins / "dot_bridge").is_symlink() == anchor.is_dir()
+
+
+def test_uninstall_names_a_program_using_the_retained_python_before_detaching(published):
+    anchor, active, _, env = published
+    with subprocess.Popen(
+        [anchor / "bin/python", "-IB", "-c", "print('ready',flush=True); input()"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as reader:
+        try:
+            assert reader.stdout.readline().strip() == "ready"
+            r = subprocess.run(
+                ["sh", PACKAGE / "install.sh", "--uninstall", "--yes"], env=env, text=True, capture_output=True
+            )
+            assert r.returncode == 12 and str(reader.pid) in r.stderr
+            assert "post-install of" not in r.stdout and active.is_dir()
+        finally:
+            reader.communicate("\n", timeout=5)
+
+
+def test_standalone_installer_embeds_the_publication_and_verification_code():
+    import inspect
+    from dot_bridge import posix_install, upgrade_install
+
+    script = (PACKAGE / "install.sh").read_text()
+    payload = script.split("<<'POSIX_INSTALL_PYTHON'\n")[1].split("\nPOSIX_INSTALL_PYTHON\n")[0]
+    assert Path(posix_install.__file__).read_text().rstrip() in payload
+    assert inspect.getsource(upgrade_install.bind_candidate).rstrip() in payload
+
+
+def test_uninstall_refuses_a_foreign_alias_without_detaching(published):
+    _, active, bins, env = published
+    foreign = bins.parent / "foreign"
+    foreign.write_text("other")
+    alias = bins / "cg_profile"
+    alias.unlink()
+    alias.symlink_to(foreign)
+    r = subprocess.run(["sh", PACKAGE / "install.sh", "--uninstall", "--yes"], env=env, text=True, capture_output=True)
+    assert r.returncode == 5 and "post-install of" not in r.stdout
+    assert active.is_dir() and alias.samefile(foreign)
+
+
+@pytest.mark.parametrize("missing", ["cg_profile", "python"])
+def test_published_receipt_is_sufficient_if_the_original_script_is_missing(published, missing):
+    anchor, active, bins, env = published
+    (anchor / "bin" / missing).unlink()
+    r = subprocess.run(["sh", PACKAGE / "install.sh", "--dry-run"], env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and "post-install of" in r.stdout, r.stderr
+    assert (bins / "dot_bridge").samefile(active / "bin/dot_bridge")
+
+
+def test_collection_keeps_unowned_staging_below_a_previous_generation(tmp_path):
+    import json
+    from dot_bridge import posix_install
+
+    anchor = tmp_path / "dot-bridge"
+    store = anchor / ".bridge-first"
+    store.mkdir(parents=True)
+    folder = store / ("release-" + "a" * 32)
+    with posix_install.owned_directory(folder):
+        (folder / "published").touch()
+        debris = folder / "tools/dot-bridge/.bridge-versions/dot-bridge-v0.2.0"
+        debris.mkdir(parents=True)
+        (debris / "user-file").touch()
+    marker = posix_install.owner_file(folder)
+    marker.write_text(json.dumps(dict(json.loads(marker.read_bytes()), boot="previous-boot")))
+    posix_install.collect_first(anchor)
+    assert (debris / "user-file").is_file()
+    assert posix_install.staging_advice(anchor) == [posix_install.removal_advice(debris)]
+
+
+def test_installer_finishes_a_published_source_without_reinstalling_it(published):
+    import hashlib
+    import json
+    from dot_bridge import posix_install
+
+    anchor, active, bins, env = published
+    source = bins.parent / "local.whl"
+    source.write_bytes(b"fixture source")
+    folder = active.parents[1]
+    mark = posix_install.owner_file(folder)
+    mark.write_text(
+        json.dumps({"path": str(folder), "pid": os.getpid(), "started": 1, "boot": posix_install.boot_id()})
+    )
+    os.link(mark, folder / "lease")
+    pending = folder / "installer-pending.json"
+    pending.write_text(
+        json.dumps(
+            {
+                "input": {"source": str(source), "sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
+                "version": "0.2.3",
+                "receipt": hashlib.sha256((active / "uv-receipt.toml").read_bytes()).hexdigest(),
+            }
+        )
+    )
+    executable(
+        active / "bin/dot_bridge",
+        """if [ "$1" = version ]; then echo '{"version":"0.2.3"}'
+else echo "finished post-install"; exit 10; fi
+""",
+    )
+    pivot = anchor / ".bridge-first/commands"
+    old = pivot.lstat()
+    r = subprocess.run(
+        ["sh", PACKAGE / "install.sh", "--source", source, "--yes"], env=env, text=True, capture_output=True
+    )
+    assert r.returncode == 10 and "finished post-install" in r.stdout, (r.stdout, r.stderr)
+    assert os.path.samestat(pivot.lstat(), old) and not pending.exists()
+
+
+def test_a_surviving_owner_file_cannot_remove_a_different_directory(tmp_path):
+    import json
+    from dot_bridge import posix_install
+
+    root = tmp_path / "dot-bridge"
+    store = root / ".bridge-first"
+    store.mkdir(parents=True)
+    folder = store / ("release-" + "f" * 32)
+    with posix_install.owned_directory(folder):
+        pass
+    marker = posix_install.owner_file(folder)
+    marker.write_text(json.dumps(dict(json.loads(marker.read_bytes()), boot="previous-boot")))
+    folder.rename(tmp_path / "original")
+    folder.mkdir()
+    saved = folder / "user-file"
+    saved.write_text("keep")
+    posix_install.collect_first(root)
+    assert saved.is_file() and saved.read_text() == "keep"
+    assert posix_install.staging_advice(root) == [posix_install.removal_advice(folder)]
+
+
+def test_interruption_before_the_owner_record_cannot_block_the_next_reservation(tmp_path):
+    from dot_bridge import posix_install
+
+    versions = tmp_path / ".bridge-versions"
+    versions.mkdir()
+    folder = versions / "dot-bridge-v0.2.2"
+    marker = posix_install.reservation_file(folder)
+    marker.write_text('{"pa')
+    updater.clean(versions)
+    assert not marker.exists()
+    with posix_install.owned_directory(folder):
+        assert (folder / "lease").samefile(posix_install.owner_file(folder))
+
+
+@pytest.mark.parametrize("edge", ["mkdir", "inside-link", "owner-name", "last-lease", "rmdir"])
+def test_kill_at_the_ownership_record_boundaries(tmp_path, edge):
+    import json
+    import signal
+    from dot_bridge import posix_install as tx
+
+    root = tmp_path / "dot-bridge"
+    store = root / ".bridge-first"
+    store.mkdir(parents=True)
+    folder = store / ("release-" + "e" * 32)
+    retiring = edge in ("last-lease", "rmdir")
+    if retiring:
+        with tx.owned_directory(folder):
+            (folder / "payload").touch()
+        marker = tx.owner_file(folder)
+        marker.write_text(json.dumps(dict(json.loads(marker.read_bytes()), boot="previous-boot")))
+    pid = os.fork()
+    if pid == 0:
+        try:
+
+            def kill_after(fn, matches):
+                def stop(path, *args, **kwargs):
+                    result = fn(path, *args, **kwargs)
+                    if matches(path, *args):
+                        os.kill(os.getpid(), signal.SIGKILL)
+                    return result
+
+                return stop
+
+            if edge == "mkdir":
+                Path.mkdir = kill_after(Path.mkdir, lambda path, *_: path == folder)
+            elif edge == "inside-link":
+                os.link = kill_after(os.link, lambda _src, dest: dest == folder / "lease")
+            elif edge == "owner-name":
+                Path.rename = kill_after(Path.rename, lambda _src, dest: dest == tx.owner_file(folder))
+            elif edge == "last-lease":
+                Path.unlink = kill_after(Path.unlink, lambda path: path == folder / "lease")
+            else:
+                Path.rmdir = kill_after(Path.rmdir, lambda path: path == folder)
+            if retiring:
+                tx.collect_first(root)
+            else:
+                with tx.owned_directory(folder):
+                    pass
+        finally:
+            os._exit(2)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == -signal.SIGKILL
+    tx.collect_first(root)
+    assert not list(store.iterdir())
+
+
+def test_busy_diagnostic_can_run_while_uninstall_holds_the_reader_gate(published):
+    import fcntl
+    from dot_bridge import posix_install
+
+    anchor, active, bins, env = published
+    posix_install.prepare_readers(anchor, bins, active)
+    executable(bins / "sleep", "exit 0\n")
+    with updater.writer(anchor), (anchor / ".bridge-first/readers").open("rb") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        r = subprocess.run(
+            ["sh", PACKAGE / "install.sh", "--uninstall", "--yes"], env=env, text=True, capture_output=True, timeout=90
+        )
+    assert r.returncode == 14 and f"process {os.getpid()}" in r.stderr, r.stderr
+
+
+def test_an_older_pinned_doctor_receives_the_staging_diagnostic(tmp_path, monkeypatch, capsys):
+    from dot_bridge import release_layout, posix_install
+
+    root = tmp_path / "dot-bridge"
+    versions = root / ".bridge-versions"
+    tag = "dot-bridge-v0.2.0"
+    folder = versions / tag
+    folder.mkdir(parents=True)
+    (folder / "lease").touch()
+    (versions / "current").write_text(tag)
+    unknown = versions / "dot-bridge-v0.1.20"
+    unknown.mkdir()
+    monkeypatch.setattr(sys, "prefix", str(root))
+    monkeypatch.setattr(sys, "argv", ["dot_bridge", "doctor", "--local-only", "--json"])
+    monkeypatch.setattr(release_layout, "reconcile_releases", lambda _v: None)
+    monkeypatch.setattr(release_layout, "public_launcher", lambda _r: tmp_path / "dot_bridge")
+    monkeypatch.setattr(release_layout.subprocess, "call", lambda cmd: 0)
+    with pytest.raises(SystemExit) as result:
+        release_layout.forward("dot_bridge")
+    assert result.value.code == 0
+    assert capsys.readouterr().err.splitlines() == [posix_install.removal_advice(unknown)]
