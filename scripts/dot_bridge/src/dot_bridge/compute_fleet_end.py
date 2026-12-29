@@ -376,15 +376,32 @@ def named_leases(manager, names, say):
 
 def down_several(manager, args, *, ask, say):
     """`compute down A B C`: one look at all, one table, one question, and then the ends side by side."""
-    from .compute_admission import prefix
-    from .compute_job import _compute_command
-    from .compute_lifecycle import down
-    from .compute_share import tell_before_end
+    from contextlib import ExitStack
+
+    from .compute_writers import activity
 
     if args.save is not None or args.include_credentials:
         raise ValidationError("--save takes one lease. Save each one with dot_bridge compute save NAME first.")
     named = named_leases(manager, [args.handle, *args.more_handles], say)
     leases = {name: found for name, found in named.items() if found}
+    with ExitStack() as inspections:
+        blocked = {}
+        if not args.yes:
+            for name, (handle, _) in leases.items():
+                if (manager.record(handle) or {}).get("state") == "running":
+                    try:
+                        inspections.enter_context(activity(manager, handle, "inspection"))
+                    except BridgeError as exc:
+                        blocked[name] = exc
+        return _down_several(manager, args, named, leases, blocked, ask, say)
+
+
+def _down_several(manager, args, named, leases, blocked, ask, say):
+    from .compute_admission import prefix
+    from .compute_job import _compute_command
+    from .compute_lifecycle import down
+    from .compute_share import tell_before_end
+
     most = QUICK_S if args.yes else unsaved.ANSWER_S + HOLDINGS_S
     say(
         f"Looking for what only exists on {plural(len(leases), 'machine')}, for at most {most} s{' together' * args.yes}."
@@ -412,6 +429,8 @@ def down_several(manager, args, *, ask, say):
 
     def end(name):
         """Exactly the lease that was looked at. By now another one can have its name."""
+        if name in blocked:
+            raise blocked[name]
         handle, created = leases[name]
         row = manager.record(handle)
         if row is None or row.get("created") != created:

@@ -602,3 +602,37 @@ def test_a_missing_named_lease_does_not_hide_the_others(ask, capsys):
     rows = json.loads(capsys.readouterr().out)["machines"]
     assert [(row["name"], row["ok"]) for row in rows] == [("missing", False), ("dev", True)]
     assert len(ask.logins) == 1
+
+
+def test_multi_down_keeps_each_inspection_until_the_end(two):
+    from dot_bridge.compute_writers import activity
+
+    seen = two.left[HANDLE]
+    attempts = []
+
+    def look():
+        try:
+            with activity(two.m, HANDLE, "copy"):
+                attempts.append("started")
+        except BridgeError as exc:
+            attempts.append(exc.code)
+        return seen
+
+    two.left[HANDLE] = look
+    assert two.run("down", "dev", "web") == 0
+    assert len(two.stopped) == 2
+    assert attempts == ["lease_closing"]
+    with activity(two.m, HANDLE, "copy"):
+        pass
+
+
+def test_multi_down_reports_the_active_writer_and_ends_the_idle_peer(two, capsys):
+    from dot_bridge.compute_writers import activity
+
+    with activity(two.m, HANDLE, "copy"):
+        assert two.run("down", "dev", "web") == 1
+    result = json.loads(capsys.readouterr().out)
+    ends = {row["name"]: row["end"] for row in result["machines"]}
+    assert ends["dev"]["reason"] == "lease_writer_active"
+    assert ends["web"]["state"] == "released"
+    assert [handle for handle, _ in two.stopped] == [OTHER]
