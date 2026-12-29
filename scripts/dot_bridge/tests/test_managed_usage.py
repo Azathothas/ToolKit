@@ -211,3 +211,23 @@ def test_future_bounds_do_not_invert_the_observed_window(manager):
 
     with pytest.raises(ValidationError):
         managed_usage.report(manager.home, since="2026-06-02T00:00Z", until="2026-06-03T00:00Z", now=utc("2026-06-01"))
+
+
+def test_refusal_survives_both_audit_tail_limits(manager, monkeypatch):
+    from dot_bridge import managed_usage
+    from dot_bridge.env_access import AuditLog
+    from dot_bridge.errors import CloudEnvBusyError
+
+    def refused(*args, **kwargs):
+        raise CloudEnvBusyError("fixture", status_code=429, retry_after=30)
+
+    monkeypatch.setattr(manager, "_create", refused)
+    with pytest.raises(CloudEnvBusyError):
+        manager.start()
+    expected = managed_usage.last_refusal(manager.home)
+    assert expected["retry_after_s"] == 30
+    audit = AuditLog(manager.home)
+    with audit.path.open("ab") as stream:
+        ordinary = json.dumps(dict(v=1, verb="other", padding="." * 256)).encode()
+        stream.write((ordinary + b"\n") * 4097)
+    assert managed_usage.report(manager.home)["last_refusal"] == expected

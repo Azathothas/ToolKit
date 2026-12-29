@@ -4,6 +4,8 @@
 import datetime as dt
 import hashlib
 import json
+import mmap
+import os
 import re
 from collections import defaultdict
 from time import time as clock
@@ -167,14 +169,36 @@ def record_capacity(home, mode, slot, exc):
 
 
 def last_refusal(home):
-    from .env_access import AuditLog
+    from .env_access import AUDIT_SCHEMA_VERSION, AuditLog
 
+    # Search the append-only log backwards without loading or decoding unrelated events.
+    needle = b'"managed_start_refused"'
     try:
-        for item in reversed(AuditLog(home).tail(4096)):
-            if item.get("verb") == "managed_start_refused" and item.get("error_code") == "cloud_env_busy":
-                return {
-                    key: item.get(key) for key in ("ts", "mode", "error_code", "source", "http_status", "retry_after_s")
-                }
+        with AuditLog(home).path.open("rb") as stream:
+            if not os.fstat(stream.fileno()).st_size:
+                return None
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                end = len(data)
+                while (hit := data.rfind(needle, 0, end)) >= 0:
+                    start = data.rfind(b"\n", 0, hit) + 1
+                    stop = data.find(b"\n", hit, end)
+                    end = start
+                    if stop < 0:
+                        continue
+                    try:
+                        item = json.loads(data[start:stop])
+                    except (UnicodeError, ValueError):
+                        continue
+                    if (
+                        isinstance(item, dict)
+                        and item.get("v") == AUDIT_SCHEMA_VERSION
+                        and item.get("verb") == "managed_start_refused"
+                        and item.get("error_code") == "cloud_env_busy"
+                    ):
+                        return {
+                            key: item.get(key)
+                            for key in ("ts", "mode", "error_code", "source", "http_status", "retry_after_s")
+                        }
     except OSError:
         pass
     return None

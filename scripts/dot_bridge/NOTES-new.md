@@ -12,6 +12,7 @@
 - `dot_bridge env docker start --worker HANDLE` starts a second Docker daemon with overlay storage for large builds.
 - `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` signs that machine in to a private registry without showing the password to a model.
 - `dot_bridge usage --managed --since 7d` lists the hours of the standalone leases that this profile recorded.
+- `dot_bridge usage --managed` shows the last recorded capacity refusal even after later activity fills the audit tail.
 
 ## Workers on machines
 
