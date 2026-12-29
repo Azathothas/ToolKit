@@ -264,7 +264,8 @@ def shared_endpoints(speeds, urls=None):
         while ordered:
             end = next((i for i, row in enumerate(ordered) if row[0] - ordered[0][0] > 30), len(ordered))
             group, ordered = ordered[:end], ordered[end:]
-            if outage(sum(row[2] or row[3] for row in group), len(group)):
+            count = sum(row[2] or row[3] for row in group)
+            if count >= 2 and outage(count, len(group)):
                 affected.setdefault(target, []).extend(group)
     result = []
     numbers = {target_id(url): i for i, url in enumerate(urls or DEFAULT, 1)}

@@ -76,3 +76,11 @@ def test_earlier_successes_cannot_identify_a_machine_during_a_new_outage():
     peers = [[row(98, "200", 50)], [row(99, "200", 80)]]
     rows = [row(at, "503", 5000) for at in (100, 107, 114)]
     assert fitness.compare_history({"machine": {"boot": "b"}}, rows, peers, 120)[0] is None
+
+
+def test_one_failing_participant_is_insufficient_to_report_a_shared_endpoint():
+    def speed(code):
+        return {"network": {"rounds": [{"at": 100, "targets": {"a": [code, 50]}}]}}
+
+    assert net.shared_endpoints({"one": speed("503"), "two": speed("200")}) == []
+    assert net.shared_endpoints({"one": speed("503"), "two": speed("503")})[0]["machines"] == 2
