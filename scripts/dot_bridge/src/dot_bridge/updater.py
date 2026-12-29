@@ -358,7 +358,7 @@ def point(versions, tag):
         (versions / "current").unlink(missing_ok=True)
 
 
-def recover(versions):
+def recover(versions, *, retry=None):
     journal = versions / "previous"
     pending = {}
     if journal.exists():
@@ -384,6 +384,11 @@ def recover(versions):
                 if status.get("instance") != instance and not gateway_matches(
                     status.get("running_version"), record.get("version"), python
                 ):
+                    # The update may have ended after starting the target but before committing. An explicit
+                    # retry can keep that healthy process. Keep its rollback entry until the switch commits.
+                    running = status.get("running_version") or ""
+                    if retry and "+" in running and gateway_matches(running, *retry):
+                        continue
                     raise ValueError("A different gateway is running.")
             except (BridgeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 pending[name] = dict(
@@ -395,7 +400,7 @@ def recover(versions):
             else:
                 del record["stops"][name]
                 atomic_write_text(journal, json.dumps(record))
-        if not pending:
+        if not record["stops"]:
             journal.unlink()
     clean(versions)
     return pending
@@ -805,13 +810,17 @@ def update_release(args, *, ask=None):
             return report
         with writer(root):
             versions.mkdir(exist_ok=True)
-            pending = recover(versions)
+            candidate_python = python_for(folder / "tools/dot-bridge" if target else root)
+            pending = recover(versions, retry=(TAG.fullmatch(tag)[1], candidate_python))
             if pending:
                 return dict(report, restart_pending=pending, error="Gateway recovery requires attention.")
             active = selected(versions)
-            candidate_python = python_for(folder / "tools/dot-bridge" if target else root)
             journal = versions / "previous"
-            record = {"selection": active, "stops": {}, "version": TAG.fullmatch(active or base_tag)[1]}
+            record = (
+                json.loads(read_shared(journal))
+                if journal.exists()
+                else {"selection": active, "stops": {}, "version": TAG.fullmatch(active or base_tag)[1]}
+            )
 
             def stopped(home, instance):
                 record["stops"][str(home)] = instance

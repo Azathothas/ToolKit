@@ -479,3 +479,31 @@ def test_recovery_recognizes_a_restarted_gateway_of_the_previous_build(tmp_path,
     pending = updater.recover(versions)
     assert bool(pending) != restored_build
     assert journal.exists() != restored_build
+
+
+@pytest.mark.parametrize("matching_build", [True, False])
+def test_retry_after_gateway_restart_keeps_the_requested_build(update, monkeypatch, matching_build):
+    import sys
+
+    from dot_bridge import gateway
+
+    args, root, home, launcher = update
+    args.to = "dot-bridge-v" + updater.__version__
+    versions = root / VERSIONS
+    candidate = versions / args.to
+    candidate.mkdir(parents=True)
+    (candidate / "lease").touch()
+    updater.point(versions, args.to)
+    previous = dict(selection=None, version="0.1.20", stops={str(home): "before"})
+    (versions / "previous").write_text(json.dumps(previous))
+    running = gateway._code_version() if matching_build else updater.__version__ + "+" + "0" * 64
+    row = dict(running=True, owned=True, healthy=True, instance="after", running_version=running, in_flight=0)
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.1.20", None))
+    monkeypatch.setattr(updater, "release", lambda tag: tag)
+    monkeypatch.setattr(updater, "python_for", lambda _: Path(sys.executable))
+    monkeypatch.setattr(updater, "gateway_info", lambda *_: row)
+    monkeypatch.setattr(gateway, "manage", lambda *_a, **_k: pytest.fail("stopped a healthy gateway"))
+    result = updater.update_release(args)
+    assert ("error" not in result) == matching_build
+    assert (selected(versions) == args.to) == matching_build
+    assert (versions / "previous").exists() != matching_build
