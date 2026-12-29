@@ -2948,6 +2948,10 @@ class WorkerBridge:
             if error.reason != "recovery_wait_expired":
                 error.reason = "prior_request_open"
             raise error
+        if effects and result.status == "in_progress":
+            error = _environment_effects(open_turn=True)
+            error.reason = "recovery_wait_expired"
+            raise error
         turn = {"turn_id": result.turn_id or prior.data.get("turn_id")}
         stopped = not effects and result.status == "in_progress"
         if stopped:
@@ -2970,6 +2974,7 @@ class WorkerBridge:
         if thread and turn_id:
             try:
                 with request_deadline(time.monotonic() + 2):
+                    prior.save(**(prior.data | {"stop_requested": turn_id}))
                     st.pool.asb.interrupt_turn(thread, turn_id=turn_id)
                     checked = replay.lookup(st.pool.asb, thread, prior.data | {"turn_id": turn_id})
                 if checked.turn_id == turn_id and checked.status in replay.TERMINAL_STATUSES:

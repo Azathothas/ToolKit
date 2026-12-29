@@ -1512,7 +1512,13 @@ def test_environment_work_never_starts_anew_unseen(h, monkeypatch, tmp_path, kno
     request = dict(client.body), dict(client.headers)
     h.service.silent, h.service.unlisted = False, known == "unlisted"
     refused_once(client.say())
-    assert client.post(*request) is None and client.failures[-1][0] == 409
+    if known == "running":
+        # A newer POST cannot retire a managed turn while the service confirms it still runs.
+        refused_once(client)
+        assert len(h.service.running()) == 1
+        h.service.fail(1)
+    else:
+        assert client.post(*request) is None and client.failures[-1][0] == 409
     assert len(h.asb.added) == 1 and not h.asb.interrupts
     goes_on(h, client)
 
