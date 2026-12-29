@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import dot_limits
 from .fileio import read_shared
 from .asb import MAX_MODEL_CONTEXT_WINDOW, known_efforts, register_catalog_limits
 from .credits import billing_of
@@ -236,6 +237,9 @@ def max_alias_row(row: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+_CatalogKey = tuple[str, str | None, str]
+
+
 class _CatalogFetch(threading.Event):
     refusal_reason: str | None = None
 
@@ -256,9 +260,9 @@ class ModelCatalog:
         self.clock = clock
         self.background = bool(background)
         self._lock = threading.Lock()
-        self._rows: dict[tuple[str, str], tuple[float, list[dict[str, Any]], str]] = {}
-        # Single flight: one fetch per (home, client_version); concurrent callers wait for it.
-        self._inflight: dict[tuple[str, str], _CatalogFetch] = {}
+        self._rows: dict[_CatalogKey, tuple[float, list[dict[str, Any]], str]] = {}
+        # Single flight: one fetch per (home, account, client_version); concurrent callers wait for it.
+        self._inflight: dict[_CatalogKey, _CatalogFetch] = {}
         self._started = {}
         self.fetches = 0
         # Called with the home after every live fetch, outside the lock (the gateway keeps the
@@ -266,11 +270,10 @@ class ModelCatalog:
         self.on_live: Callable[[Path], None] | None = None
 
     def cache_age(self, home: Path) -> int | None:
+        scope = (str(home), dot_limits.scope(home))
         with self._lock:
             stamps = [
-                at
-                for (path, _), (at, rows, source) in self._rows.items()
-                if path == str(home) and rows and source == "live"
+                at for key, (at, rows, source) in self._rows.items() if key[:2] == scope and rows and source == "live"
             ]
         if stamps:
             return max(0, int(self.clock() - max(stamps)))
@@ -281,13 +284,13 @@ class ModelCatalog:
 
     def live_rows(self, home: Path) -> list[list[dict[str, Any]]]:
         """Every live row set cached for this home, newest first."""
-        prefix = str(home)
+        scope = (str(home), dot_limits.scope(home))
         with self._lock:
             now = self.clock()
             for key, (at, _, _) in list(self._rows.items()):
                 if now - at >= self.stale_max_s:
                     del self._rows[key]
-            hits = [hit for key, hit in self._rows.items() if key[0] == prefix and hit[2] == "live"]
+            hits = [hit for key, hit in self._rows.items() if key[:2] == scope and hit[2] == "live"]
         return [list(rows) for _at, rows, _src in sorted(hits, key=lambda h: h[0], reverse=True)]
 
     def rows(
@@ -299,8 +302,8 @@ class ModelCatalog:
         once while one background refresh runs. Otherwise one caller fetches and concurrent callers
         for the same key wait for that fetch instead of starting their own.
         """
-        key = (str(home), client_version or "")
         while True:
+            key = (str(home), dot_limits.scope(home), client_version or "")
             now = self.clock()
             with self._lock:
                 hit = self._rows.get(key)
@@ -358,7 +361,7 @@ class ModelCatalog:
         backend: Any,
         home: Path,
         client_version: str | None,
-        key: tuple[str, str],
+        key: _CatalogKey,
         done: _CatalogFetch,
         on_refusal: Callable[[], None] | None,
         *,
@@ -388,17 +391,17 @@ class ModelCatalog:
         done.set()
 
     def _fetch(
-        self, backend: Any, home: Path, client_version: str | None, key: tuple[str, str], done
+        self, backend: Any, home: Path, client_version: str | None, key: _CatalogKey, done
     ) -> tuple[list[dict[str, Any]], str]:
         now = self.clock()
         with self._lock:
             self.fetches += 1
         rows: list[dict[str, Any]] = []
         source = "none"
-        from . import dot_limits, model_health
+        from . import model_health
         from .asb import model_hidden
 
-        account = dot_limits.scope(home)
+        account = key[1]
         try:
             res = backend.get_wham_models(client_version=client_version)
             if isinstance(res, dict) and isinstance(res.get("models"), list):
@@ -411,8 +414,9 @@ class ModelCatalog:
         if not rows:
             rows = cached_models(home)
             source = "local_cache" if rows else "none"
+        current_account = dot_limits.scope(home)
         with self._lock:
-            if self._inflight.get(key) is not done:
+            if current_account != account or self._inflight.get(key) is not done:
                 raise BridgeError("Catalog refresh superseded. Retry.", code="catalog_busy")
             # A fallback is cached briefly so a backend outage is retried soon.
             ttl_now = now if source == "live" else now - self.ttl_s + min(self.ttl_s, 30.0)

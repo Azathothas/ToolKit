@@ -201,3 +201,39 @@ def test_messages_names_upstream_reroute(gateway, stream):
         else response.json()
     )
     assert message["model"] == target
+
+
+def test_family_tracks_account_change_in_the_same_profile(gateway):
+    from conftest import write_auth_json
+
+    body = dict(BODY, model="claude-haiku-4")
+    write_auth_json(gateway.home, account_id="first")
+    gateway.bundle.backend.auth.read.return_value.account_id = "first"
+    assert gateway.post(COUNT, body, VERSION).status_code == 200
+
+    write_auth_json(gateway.home, account_id="second")
+    gateway.bundle.backend.auth.read.return_value.account_id = "second"
+    gateway.bundle.backend.get_wham_models.return_value = {"models": CATALOG[:1]}
+    assert "claude-haiku*" not in gateway.get("/v1/models").json()["alias_patterns"]
+    assert gateway.post(COUNT, body, VERSION).status_code == 400
+    assert gateway.post(MESSAGES, body, VERSION).status_code == 400 and not gateway.asb.added
+
+
+def test_account_change_during_catalog_fetch_discards_result(gateway):
+    from conftest import write_auth_json
+    from dot_bridge.catalog import ModelCatalog
+    from dot_bridge.errors import BridgeError
+
+    catalog = ModelCatalog()
+    backend = gateway.bundle.backend
+    write_auth_json(gateway.home, account_id="first")
+
+    def switch(**kwargs):
+        write_auth_json(gateway.home, account_id="second")
+        return {"models": CATALOG}
+
+    backend.get_wham_models.side_effect = switch
+    with pytest.raises(BridgeError) as exc:
+        catalog.rows(backend, gateway.home, None)
+    assert exc.value.code == "catalog_busy"
+    assert not catalog.live_rows(gateway.home)
