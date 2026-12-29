@@ -143,6 +143,11 @@ class Observations:
         return sum(r["total_tokens"] for r in rows)
 
 
+def expire_work(db, now):
+    # A deadline more than one lifetime away was written before a wall-clock correction.
+    db.execute("DELETE FROM active_work WHERE expires<=? OR expires>?", (now, now + ACTIVE_SECONDS))
+
+
 def prepare(store):
     # A sibling may still own a provisional reservation. Use the same nonblocking lock as dispatch.
     with store.transaction() as db:
@@ -196,9 +201,9 @@ class Placement:
         return before > 1 and gain > cost and not math.isclose(gain, cost, rel_tol=1e-12)
 
     def reserve(self, available, fallback):
-        now = time.time()
         with self.conv.store.transaction() as db:
-            db.execute("DELETE FROM active_work WHERE expires<=?", (now,))
+            now = time.time()
+            expire_work(db, now)
             # One new sample applies to the other active conversations of that scope and model.
             active = dict(
                 db.execute(

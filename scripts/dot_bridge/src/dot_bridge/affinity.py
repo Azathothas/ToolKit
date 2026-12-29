@@ -185,12 +185,13 @@ class Conversation:
                     (self.scope, completed.fingerprint, _dump(historical), time.time() + replay.TTL),
                 )
             if forecast is not None or finished_work is not None:
-                from .placement import ACTIVE_SECONDS
+                from .placement import ACTIVE_SECONDS, expire_work
 
-                expiry = time.time() + ACTIVE_SECONDS
+                now = time.time()
+                expiry = now + ACTIVE_SECONDS
                 if forecast is not None:
                     cohort, work = forecast
-                    db.execute("DELETE FROM active_work WHERE expires<=?", (time.time(),))
+                    expire_work(db, now)
                     db.execute(
                         """INSERT INTO active_work VALUES (?,?,?,?,?,?,0,1)
                                ON CONFLICT(scope,conversation) DO UPDATE SET account=excluded.account,

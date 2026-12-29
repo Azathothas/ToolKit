@@ -161,3 +161,18 @@ def test_single_account_keeps_its_route_and_wire_fields(base, monkeypatch):  # n
     with pool._store.transaction() as db:
         assert not db.execute("SELECT name FROM sqlite_master WHERE name='active_work'").fetchone()
         assert "placed_at" not in json.loads(db.execute("SELECT data FROM routes").fetchone()[0])
+
+
+def test_clock_rollback_discards_future_forecasts(base, monkeypatch):  # noqa: F811
+    import time
+
+    config = configure(base)
+    monkeypatch.setattr(dot_limits, "health", lambda home: dict(state="unknown", count=0))
+    future = time.time() + 86400
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "time", lambda: future)
+        assert run(DotPool(config), request("before"), waited=True).member == config.members[0]
+    pool = DotPool(config)
+    assert run(pool, request("after"), waited=True).member == config.members[0]
+    # The old request can still address its real worker after the correction.
+    assert run(pool, request("before")).member == config.members[0]
