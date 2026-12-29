@@ -233,7 +233,7 @@ def baseline(sample, peers, batch):
     size = sample.get("sample_bytes", SIZE)
     simultaneous = [sample]
     if batch:
-        simultaneous.extend(s for s in batch if s["target"] == sample["target"])
+        simultaneous.extend(s for s in batch if s["target"] == sample["target"] and abs(s["at"] - sample["at"]) <= 30)
     daily = []
     for history in peers:
         eligible = [

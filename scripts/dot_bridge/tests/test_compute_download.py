@@ -227,7 +227,7 @@ def test_same_call_controls_precede_daily_speed_and_failed_downloads_exclude_a_l
     def s(at, rate):
         return dict(at=at, mb_s=rate, target="blob", boot="a", state="complete" if rate is not None else "unavailable")
 
-    speeds = {"bad": s(1000, 1), "fast": s(800, 5), "other": s(900, 5)}
+    speeds = {"bad": s(1000, 1), "fast": s(980, 5), "other": s(990, 5)}
     histories = {k: [s(100, 0.1), v] for k, v in speeds.items()}
     row = download.compare("bad", histories, speeds)[-1]
     assert row["comparison"] == {"scope": "call", "machines": 3, "median_mb_s": 5}
@@ -320,3 +320,14 @@ def test_backward_controller_clock_defers_to_the_guest_download_budget(cloud):  
     row = cloud.manager.record(handle)
     assert download.reserve(cloud.manager, row, 100000)
     assert not download.reserve(cloud.manager, row, 100001)
+
+
+def test_delayed_members_of_one_call_cannot_turn_daily_rates_into_live_controls():
+    from dot_bridge import compute_download as download
+
+    def sample(at, rate):
+        return dict(at=at, mb_s=rate, target="blob", boot="b", state="complete")
+
+    samples = {"subject": sample(1000, 1), "earlier": sample(900, 5), "first": sample(800, 5)}
+    result = download.compare("subject", {k: [v] for k, v in samples.items()}, samples)
+    assert result[0]["comparison"] == {"scope": "day", "median_mb_s": 5, "machines": 3}
