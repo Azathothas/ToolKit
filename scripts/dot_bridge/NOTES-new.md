@@ -56,6 +56,7 @@ Roll back with `dot_bridge update --to dot-bridge-v0.2.0`. Restart gateways and 
 
 ## Repaired
 
+- Client entries from 0.1.x with `--tool-set agents` start again, and `dot_bridge update` rewrites them.
 - Error messages could show a very long login, or a token alone as in `https://TOKEN@host`, so change a login that you shared.
 - The bridge now creates owner-only access logs on POSIX, so check the permissions on any existing logs separately.
 - A pooled conversation could stay on a full account after the client shortened its history or returned a tool result.
