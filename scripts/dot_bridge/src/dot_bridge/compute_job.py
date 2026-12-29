@@ -523,14 +523,9 @@ def setup_script(path):
 
 def _compute_command(manager, *words):
     from .compute_admission import prefix
-    from .msys_paths import windows_line
-    from .owned_compute import _display_command
+    from .msys_paths import bridge_command
 
-    argv = [*prefix(manager), *words]
-    # The bare name of the program and a home in quotes: every shell on Windows reads this line. A quoted program
-    # would need the call operator of PowerShell.
-    line = windows_line(["dot_bridge", *argv[1:]]) if os.name == "nt" else None
-    return line or _display_command(argv)["action"]
+    return bridge_command([*prefix(manager), *words], windows=os.name == "nt")
 
 
 def disk_mark(member):

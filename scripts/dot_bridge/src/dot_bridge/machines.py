@@ -190,10 +190,14 @@ def _change(home, change):
         return result
 
 
-def _foreign(name, row):
-    """Why this PC does not use the registration, with the one command that makes a new one."""
-    from .remote_mcp import _quote
+def _register_command(home, name, *options):
+    from .msys_paths import bridge_command
 
+    return bridge_command(["dot_bridge", "--codex-home", str(home.resolve()), "machine", "add", name, *options])
+
+
+def _foreign(home, name, row):
+    """Why this PC does not use the registration, with the one command that makes a new one."""
     base = str(row.get("dir", "")).rpartition("/")[0]
     host = row.get("host")
     options = dict(host=host if host != name else None, ssh_config=row.get("ssh_config"), client=row.get("client"))
@@ -203,10 +207,10 @@ def _foreign(name, row):
     if base in ("", "~") and "/" in row.get("dir", ""):
         base += "/"
     options["dir"] = base if base != DEFAULT_DIR else None
-    given = [_quote(f"--{key.replace('_', '-')}={value}") for key, value in options.items() if value]
+    given = [f"--{key.replace('_', '-')}={value}" for key, value in options.items() if value]
     return (
         f"Another PC or another copy of this profile registered machine {name}, and only that one uses it. "
-        f"Run dot_bridge machine add {' '.join([name, *given])} to register it anew for this one."
+        f"Run {_register_command(home, name, *given)} to register it anew for this one."
     )
 
 
@@ -221,10 +225,10 @@ def machine(home, name):
     _check_name(name)
     row = load(home).get(name)
     if row is None and (other := _read_list(home)["machines"].get(name)):
-        raise BridgeError(_foreign(name, other), code="machine_unknown", details=dict(retryable=False))
+        raise BridgeError(_foreign(home, name, other), code="machine_unknown", details=dict(retryable=False))
     if row is None:
         raise BridgeError(
-            f"No machine is registered as {name!r}. Run dot_bridge machine add {name} on the PC.",
+            f"No machine is registered as {name!r}. Run {_register_command(home, name)} on the PC.",
             code="machine_unknown",
             details=dict(valid_names=sorted(load(home)), retryable=False),
         )
@@ -810,7 +814,7 @@ def listing(home):
     for name, row in sorted(_read_list(home)["machines"].items()):
         if name not in mine:
             rows.append(
-                dict(name=name, host=row.get("host"), tunnel=dict(state="refused"), problem=_foreign(name, row))
+                dict(name=name, host=row.get("host"), tunnel=dict(state="refused"), problem=_foreign(home, name, row))
             )
     return dict(machines=rows, supervisor=bool(state))
 
