@@ -845,8 +845,14 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         action="store_true",
         help="Authorize paid candidates and deletion of the original after reviewing the preview.",
     )
+
+    def replacement_name(value):
+        if not value or value == "--unfit":
+            raise argparse.ArgumentTypeError("Give a lease name or use the --unfit option.")
+        return value
+
     replace_target = replace.add_mutually_exclusive_group(required=True)
-    replace_target.add_argument("handle", nargs="?", metavar="NAME", help=lease_help)
+    replace_target.add_argument("handle", type=replacement_name, nargs="?", metavar="NAME", help=lease_help)
     replace_target.add_argument("--unfit", action="store_true", help="Replace the leases currently measured as unfit.")
     replace.add_argument(
         "--trial",
@@ -4459,7 +4465,7 @@ def main(argv: list[str] | None = None) -> int:
 
                     report, code = compute_replace.command(
                         manager,
-                        args.handle or "--unfit",
+                        "--unfit" if args.unfit else args.handle,
                         trial=args.trial,
                         expect=args.expect or [],
                         inputs=args.input or [],

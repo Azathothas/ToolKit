@@ -269,3 +269,11 @@ def test_admission_creates_empty_outputs_before_copy(tmp_path, monkeypatch, comp
     else:
         swap.work.copy(None, item, lambda: None)
         assert (dst / "outputs" / "result").read_text() == "source"
+
+
+@pytest.mark.parametrize("word", ["", "--unfit"])
+def test_positional_name_never_authorizes_a_batch(word):
+    from dot_bridge.cli import _build_parser
+
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["compute", "replace", "--yes", "--", word])
