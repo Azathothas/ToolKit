@@ -305,8 +305,10 @@ def _redact_pairs(text: str) -> str:
 # Words that follow "Bearer" in prose, so "a Bearer token is required" stays readable.
 _BEARER_PROSE = (
     r"token|tokens|auth|authentication|authorization|scheme|header|headers|credential|credentials|realm|error|"
-    r"is|was|the|a|an|and|or|of|for|to|in|value|string|prefix"
+    r"is|was|the|a|an|and|or|of|for|to|in|value|string|prefix|"
+    r"also|before|by|can|cannot|from|into|matching|on|per|privately|that|through|with"
 )
+_BEARER_CHAR = r"[A-Za-z0-9._~+/=-]"
 # A login can be a token alone or a user/password pair of any length. Stop at the end of the authority, so that an @
 # in the path or query leaves the host intact. URL parsers drop a tab or a line end inside an address, so a login can
 # go on after one (the second half). Where a whole host stands before it, the next line is another text.
@@ -331,10 +333,14 @@ _URL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)([?&](?:" + _URL_SECRET_PARAMS + r")=)(?!<redacted)[^&\s#\"'<>]+"), r"\1<redacted>"),
 )
 _TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    # Bearer tokens of any length (prose words after "Bearer" excepted) and JWT/JWS/JWE compact forms,
-    # including unsigned tokens and empty segments.
+    # Bearer tokens of any length and JWT/JWS/JWE compact forms, including unsigned tokens and empty segments.
+    # A prose word after "Bearer" stays readable, also with the full stop of its sentence. A credential that only
+    # begins with such a word is hidden whole.
     (
-        re.compile(r"(?i)\b(Bearer[ \t]{1,8})(?!<redacted)(?!(?:" + _BEARER_PROSE + r")\b)[A-Za-z0-9._~+/=-]+"),
+        re.compile(
+            rf"(?i)\b(Bearer[ \t]+)(?!<redacted)(?!(?:{_BEARER_PROSE})\.*(?!{_BEARER_CHAR}))"
+            rf"(?=[._~+/=-]*[A-Za-z0-9]){_BEARER_CHAR}+"
+        ),
         r"\1<redacted>",
     ),
     (

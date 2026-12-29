@@ -4,12 +4,16 @@ timing checks on adversarial input: every pass must stay linear."""
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
+from dot_bridge import errors
 from dot_bridge.errors import BridgeError, redact_argv, redact_mapping, redact_text
 
 # Fake values only. Each leak case names the exact substring that must not survive.
@@ -262,3 +266,29 @@ def test_encoded_ssh_login_is_masked():
 def test_url_login_is_hidden_independent_of_scheme_length(scheme):
     assert redact_text(scheme + "://part%25:more@destination/path") == scheme + "://<redacted>@destination/path"
     assert redact_text(scheme + "://token@destination/path") == scheme + "://<redacted>@destination/path"
+
+
+@pytest.mark.parametrize("token", ["token-example", "auth/example", "prefix+example", "value=example", "token.example"])
+@pytest.mark.parametrize("gap", [" ", " " * 12])
+def test_bearer_token_can_start_with_a_prose_word(token, gap):
+    assert redact_text("failed with Bearer" + gap + token) == "failed with Bearer" + gap + "<redacted>"
+
+
+@pytest.mark.parametrize("end", ["", ".", "...", ",", ":", ")", " or a file", ". Name one."])
+@pytest.mark.parametrize("word", ["token", "tokens", "credentials", "header"])
+def test_ordinary_words_after_bearer_stay_readable(word, end):
+    text = f"The gateway cannot start without bearer {word}{end}"
+    assert redact_text(text) == text
+
+
+def test_sentences_of_the_program_about_a_bearer_stay_readable():
+    source = Path(errors.__file__).parent
+    found = 0
+    for path in source.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for line in node.value.splitlines():
+                    for match in re.finditer(r"\bbearer[ \t]+\S+", line):
+                        found += 1
+                        assert redact_text(match[0]) == match[0], f"{path.name}:{node.lineno}"
+    assert found > 20
