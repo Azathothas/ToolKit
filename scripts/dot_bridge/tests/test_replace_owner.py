@@ -180,3 +180,28 @@ def test_the_same_command_goes_on_after_a_correction(monkeypatch, change):
     work.copy(None, item, lambda: None)
     assert dest == source == item["files"] and "transferring" not in item
     assert [s for s in sent if s[3] == "b"] == [("release", h, "db", "b") for h in ("old", "new")]  # The first archive.
+
+
+@linux
+def test_a_link_in_a_read_only_folder_arrives(tmp_path):
+    """Found beside the owner: the new machine could not make the link, after the purchase and without a name."""
+    for name in ("source", "dest"):
+        (tmp_path / name).mkdir()
+    folder = tmp_path / "source/app/fixed"
+    folder.mkdir(parents=True)
+    os.symlink("x", folder / "link")
+    (folder / "x").write_text("x")
+    os.chmod(folder, 0o555)
+    try:
+        assert files.survey(tmp_path / "source")["count"] == 0
+        digest = files.inventory(tmp_path / "source")["app"]
+        files.pack(tmp_path / "source/app", tmp_path / "a.tar", digest)
+        files.install(tmp_path / "dest/app", tmp_path / "a.tar", digest)
+        arrived = tmp_path / "dest/app/fixed"
+        assert files.inventory(tmp_path / "dest") == {"app": digest} and os.readlink(arrived / "link") == "x"
+        assert arrived.stat().st_mode & 0o777 == 0o555
+        assert abs(arrived.stat().st_mtime - folder.stat().st_mtime) < 0.001
+    finally:
+        for path in (folder, tmp_path / "dest/app/fixed"):
+            if path.exists():
+                os.chmod(path, 0o755)

@@ -212,7 +212,12 @@ def install(target, archive, expected):
         for member in links:
             place = Path(folder) / member.name
             times = place.parent.stat()
+            mode = stat.S_IMODE(times.st_mode)
+            if not mode & stat.S_IWUSR:  # The folder has its final mode already.
+                os.chmod(place.parent, mode | stat.S_IWUSR)
             os.symlink(member.linkname, place)
+            if not mode & stat.S_IWUSR:
+                os.chmod(place.parent, mode)
             os.utime(place, (member.mtime, member.mtime), follow_symlinks=False)
             if place.parent != Path(folder):
                 os.utime(place.parent, ns=(times.st_atime_ns, times.st_mtime_ns))
