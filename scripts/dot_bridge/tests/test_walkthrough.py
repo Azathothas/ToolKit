@@ -552,3 +552,10 @@ def test_start_page_covers_missing_installer_and_moving_saved_files():
     page = people_text({"bridge.tag": "release"})
     assert "uv: command not found" in page
     assert "restore_argv" in page and "new PC" in page
+
+
+def test_move_uses_the_copy_of_the_restore_script():
+    from dot_bridge.docs import people_text
+
+    page = people_text({"bridge.tag": "release"})
+    assert "sh ./restore.sh" in page and "restore_argv[2]" in page

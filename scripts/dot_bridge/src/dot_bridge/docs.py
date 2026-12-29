@@ -1529,7 +1529,7 @@ A lease is a temporary cloud computer. Before copying from a lease, check its na
 | [Review recent usage](#usage-and-quota) | `dot_bridge usage --since 7d` |
 | [Diagnose a problem](#diagnostics-and-resilience) | `dot_bridge doctor` |
 
-Moving to a new PC? Copy the entire `compute save` directory, use the receipt’s `restore_argv` with an empty destination, and follow setup below for a fresh sign-in.
+Moving to a new PC? Copy the entire save directory. From that copy on Linux, run `sh ./restore.sh EMPTY_DIRECTORY SNAPSHOT` with the snapshot from `restore_argv[2]`. Follow setup below to sign in.
 
 For a first lease, [prepare the compute configuration](#standalone-compute-and-checkpoints).
 The default needs a tailnet credential. Use `--ephemeral-tailnet` if joining that private network is optional.
