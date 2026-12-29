@@ -256,8 +256,11 @@ def test_fleet_leaves_out_the_fast_candidate_with_repeated_proxy_failures(cloud,
     def execute(manager, row, argv, limit):
         reply = original(manager, row, argv, limit)
         speed = json.loads(reply["stdout"])
-        code = "503" if row["compute"]["alias"] == "batch-1" else "200"
-        speed["probes"] = [[age, [[code, 5000 if code == "503" else 40]] * 2] for age in (16, 9, 2)]
+        # The good answers fall in the middle of each failed request, so a delay between the threads changes nothing.
+        bad = row["compute"]["alias"] == "batch-1"
+        speed["probes"] = [
+            [age, [["503", 5000] if bad else ["200", 40]] * 2] for age in ((16, 9, 2) if bad else (14, 7, 0))
+        ]
         return {**reply, "stdout": json.dumps(speed)}
 
     monkeypatch.setattr(look, "on_machine", execute)
@@ -315,8 +318,10 @@ def test_measure_table_explains_the_network_verdict_and_next_command(cloud, monk
     def execute(manager, row, argv, limit):
         reply = original(manager, row, argv, limit)
         speed = json.loads(reply["stdout"])
-        code = "503" if row["compute"]["alias"] == "subject" else "204"
-        speed["probes"] = [[age, [[code, 50]] * 2] for age in (16, 9, 2)]
+        bad = row["compute"]["alias"] == "subject"
+        speed["probes"] = [
+            [age, [["503", 5000] if bad else ["204", 50]] * 2] for age in ((16, 9, 2) if bad else (14, 7, 0))
+        ]
         return {**reply, "stdout": json.dumps(speed)}
 
     monkeypatch.setattr(look, "on_machine", execute)
