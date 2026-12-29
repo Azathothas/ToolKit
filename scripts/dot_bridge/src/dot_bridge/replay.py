@@ -705,8 +705,8 @@ class Receipt:
             if self.attempt_id:
                 data.setdefault("attempt_id", self.attempt_id)
         previous = self.data
-        self.data = data
         atomic_write_text(self.path, json.dumps(data, ensure_ascii=False), private=True)
+        self.data = data
         if previous.get("abandoned") and not self.detached() and previous.get("key"):
             marker = self.path.parent / "detached" / _digest(previous["key"])
             with suppress(OSError, Timeout), _marker_guard(marker):

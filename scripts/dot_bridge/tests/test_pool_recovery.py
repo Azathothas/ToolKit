@@ -2389,3 +2389,27 @@ def test_recovered_tool_pause_is_checked_after_a_long_wait(h, monkeypatch):
     answer = client.post()
     assert answer and answer["output_text"] == "finished after 1", (client.failures, client.message)
     assert len(h.asb.added) == len(h.service.taken) == len(client.ran) == 1
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+def test_full_disk_during_publication_keeps_the_call_recoverable(h, monkeypatch, stream):
+    from errno import ENOSPC
+
+    write = replay.atomic_write_text
+    failed = []
+
+    def full(path, data, **options):
+        if path.suffix == ".json" and json.loads(data).get("state") == "complete":
+            failed.append(True)
+            raise OSError(ENOSPC, "synthetic full disk")
+        return write(path, data, **options)
+
+    client = Client(h, stream=stream).say()
+    with monkeypatch.context() as patch:
+        patch.setattr(replay, "atomic_write_text", full)
+        assert client.post() is None
+    assert failed
+    replayed = client.post()
+    assert replayed and client.take(replayed), (client.failures, client.message)
+    assert client.work() == "finished after 1"
+    assert len(client.ran) == len(h.asb.added) == len(h.service.taken) == 1
