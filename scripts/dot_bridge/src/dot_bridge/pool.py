@@ -873,6 +873,7 @@ class DotPool:
                     or advancing
                     or dropped
                     or not anew
+                    or not complete
                     or artifact_account is not None
                     or not (conv.prefix in tips or rewritten and identity)
                     or not _portable(req)

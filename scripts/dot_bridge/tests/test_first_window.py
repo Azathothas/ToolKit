@@ -521,3 +521,27 @@ def test_an_account_without_a_sign_in_is_named(pooled, sends):
     auth.read.side_effect = None
     assert client.work(30) == "finished after 1"
     assert {name for name, _ in workers(gateway)} == {"a"} and len(client.ran) == len(set(client.ran))
+
+
+def test_tool_result_keeps_context_that_the_client_previously_omitted(pooled):
+    gateway = pooled(a=LARGE, b=LARGE)
+    gateway.service.steps = 0
+    limit(gateway, "b")
+    client = Client(gateway).say()
+    # Do not append the answer. The worker can continue because this client
+    # sends every user message, including the first one.
+    assert client.post()["output_text"] == "finished after 0"
+    gateway.service.steps = 1
+    assert client.take(client.say().post())
+    assert len({r["thread"] for r in gateway.asb.added}) == 1
+
+    limit(gateway, "b", False)
+    limit(gateway, "a")
+    client.headers["X-Dot-Bridge-Limit-Wait"] = "0"
+    assert client.post() is None
+    assert client.failures[-1][0] in (400, 429, 503)
+    assert not gateway.asb.interrupts
+    limit(gateway, "a", False)
+    assert client.post()["output_text"] == "finished after 1"
+    assert len({r["thread"] for r in gateway.asb.added}) == 1
+    assert len(gateway.service.taken) == 1
