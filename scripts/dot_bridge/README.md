@@ -7880,6 +7880,21 @@ for the service to confirm startup before the script exits.
 If the machine restarts, the job does not
 start again and is called lost. Each job log rotates in 100 MiB parts. The machine keeps up to two parts per job and retains the last 50 ended jobs. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
 
+### Check a lease and its workers
+
+A damaged neighbouring record no longer blocks a valid lease addressed by name or handle.
+When no fresh service time is available, `compute quiet` reports that its deadline uses the PC clock.
+A gateway identity check waits briefly for a concurrent check to finish and retries one busy reply.
+
+`compute measure` and `compute up --count` sample up to 216 HTTPS HEAD requests per machine over roughly 80 seconds.
+They compare fast proxy refusals with probes on the same endpoint from peers on the same account.
+A shared account failure leaves those candidates eligible.
+
+During an account wait, `machine status` shows the known UTC reset and the time remaining.
+After a refusal, `machine wait` gives the worker and its lead the same deadlines.
+In JSON, `reset_in_s` counts seconds to `reset_at`, and `retry_in_s` counts seconds to `retry_at`.
+A bridge recheck can precede the service reset.
+
 ### Twenty machines for an afternoon
 
 One command leases them, and only good ones reach you:

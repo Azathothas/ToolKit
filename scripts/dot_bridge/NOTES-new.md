@@ -14,8 +14,7 @@
 - Group peers learn the new door through their profile timers, and the old door stays until confirmation or relay pair expiry.
 - Close an open share, replace the lease and share again.
 - A direct service tailnet binding keeps its original lease.
-
-- `dot_bridge compute measure work-1 work-2` now also tests HTTPS answers and the download speed, and `--probe-url` and `--download-url` choose the addresses.
+- `dot_bridge compute measure work-1 work-2` now also tests HTTPS answers for about 80 seconds and the download speed, and `--probe-url` and `--download-url` choose the addresses.
 - A lease with a slow processor or a flaky network is marked unfit in `dot_bridge compute top`, and `dot_bridge events --until machine.unfit` waits for such a notice.
 - Measurements compare up to 216 HTTPS answers per machine with peers on the same account, including fast proxy refusals.
 - The lease timer sends up to 60 small HTTPS requests every four minutes from each lease, and `dot_bridge compute status LEASE --json` counts them.
@@ -47,7 +46,6 @@
 ## Workers on machines
 
 - A slow refusal body no longer holds back the gateway status indefinitely.
-
 - A worker whose lead died ends after one hour without a sign of that lead, and its status shows the deadline.
 - A worker and its lead see the UTC reset and remaining duration separately from any earlier recheck.
 - A worker on a machine names the Dot limit and its reset time also when its client leaves before it read the whole answer.
