@@ -1859,8 +1859,8 @@ def test_a_result_after_the_tool_deadline_goes_on(tmp_path, monkeypatch, codex, 
         assert client.ran == ["task-1-1 step 0"] and not [f for f in client.failures if f[0] == 409]
         # A second late result would rightly send the whole history to one more worker.
         deadline[0] = 60
-        for pool in pools:
-            pool.tool_deadline_s = 60
+        for member_pool in pools:
+            member_pool.tool_deadline_s = 60
         assert client.say().work(20) == "finished after 1"
         told = [m["text"] for m in gateway.asb.added if "result of task-1-1 step 0" in m["text"]]
         told += [text for _, text in gateway.service.taken if "result of task-1-1 step 0" in text]
