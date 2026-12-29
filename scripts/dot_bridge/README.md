@@ -3272,9 +3272,9 @@ dot_bridge compute save dev
 | `--include-outputs` | `optional` | `Include declared outputs under the save limits.` |
 | `--include-credentials` | `optional` | `Include credential-like files, Git objects without a name and all values of Git settings in the save.` |
 
-On `save_step_timeout` or `save_step_failed`, the report names the step and the time spent. Check how many bytes reached this computer. Repeat your original command to reuse them. If you use `next_argv`, restore `--include-outputs` for a save or `--skip-copy` for retirement if you supplied that option originally.
+On `save_step_timeout` or `save_step_failed`, the report names the step and the time spent. Check how many bytes reached this computer. Run `next_argv` to reuse them. It keeps the profile, the directory and your choice of `--include-credentials`, `--include-outputs` or `--skip-copy`. It leaves out `--yes`.
 
-On `no_active_record`, check the lease name with `dot_bridge compute list --offline`.
+On `no_active_record`, check the lease name with `next_argv`. It runs `dot_bridge compute list --offline` for the same profile.
 
 After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. Restore leaves those hooks inactive.
 
@@ -7691,7 +7691,7 @@ For repeatable starts, generate 32 random lowercase hexadecimal digits before su
 A fresh invocation
 without an ID chooses a new one. The machine reserves each ID in `.requests/` before launching work. A replay
 returns `request_used`; inspect `compute job list LEASE --json` for that ID. A receipt survives output pruning
-and can also identify a try interrupted before launch.
+and reserves the ID even when a refusal or an interruption prevents the launch. Such a receipt can exist without a listed job.
 
 On `start_unconfirmed`, inspect the job list on the original lease and profile before starting more work.
 Over HTTP MCP, use the suggested `compute_job` list call in the same session. Ask the gateway operator for steps that need local access.
@@ -7704,14 +7704,21 @@ The keeper checks Linux boot and process identities before reporting a job as ru
 records can lose output and the ability to stop a job by name.
 
 A job reply with `machine_error` reports an operating system error on the lease.
-Check permissions and free space in the lease job directory, then run `dot_bridge compute job list LEASE`.
+Check permissions and free space in the lease job directory. If the listing itself failed, look at the lease with `dot_bridge compute status LEASE`.
 
 On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds byte offsets by run ID for
 the last 200 logs read. Concurrent readers update offsets under `job-cursors.lock`. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
-If another program holds the file, the log is still printed and stderr says that the offset was not saved.
+If the saved offset is unreadable, damaged or past the end of the log, stderr says so and the log starts at byte zero.
+If another program holds the file, the bridge tries for about two seconds after it has printed the log. Then stderr says that the offset was not saved, and the next read can repeat text.
 
 For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
+
+The lease record keeps a request ID for each setup script. With `setup_result_missing`, the machine has the receipt of the request and no result.
+With `setup_request_missing`, it has neither. The PC then compares the mark of the disk with the lease record: `/workspace/.dot-bridge-lease`, or `/etc/machine-id` in a guest.
+On the same disk it sends the same request again. If the disk changes in that moment, the machine refuses it with `setup_disk_changed`.
+
+The mark does not prove that the job records are still there. Keep the job folder of the lease while a start is unconfirmed. Without it the script can run twice.
 
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
 a running job and its descendants, including processes that create a new session. When the job ends on its own,
@@ -7991,7 +7998,7 @@ It shows the output and waits for the exit code. If the script fails on a single
 
 When you recover a run, the bridge can report its saved exit code even after the machine removes the output.
 Use `dot_bridge compute up --resume LEASE --setup FILE` for one lease or `dot_bridge compute up --continue LIST` for a fleet.
-After a confirmed failure, the next attempt can start a fresh run.
+After a confirmed failure, the same command runs the script again. An end by a signal is a confirmed failure too.
 
 If the PC stopped before the script started, the same command starts it now. The machine starts each request only once.
 If the result is unknown, the report says what happened and names one command that goes on.
@@ -9331,6 +9338,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts. tools/ holds the commands of a lead, disk the id of this disk. A worker has worker.json (name, starter), a turn refusal.json (typed refusal of the gateway), and a lead crew.json (what it started).` |
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
+| `~/.dot_bridge/settings/*.lock` | `Setup and client` | `fileio` | `One writer for each client settings file, also when links lead to it` |
 | `~/.dot_bridge/uploads/*.lock` | `Workers and cloud` | `upload_slots` | `One place each among the uploads that all programs of this user run at once` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 | `~/.local/state/dot-bridge/jobs/{name}/ on the lease` | `Workers and cloud` | `job_remote` | `A job of compute job: job.json has the command and its processes, end.json the exit code, log-* the output.` |

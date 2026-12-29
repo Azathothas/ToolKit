@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=c6af3375935d54b20f4217cd3d7f51370057171ccebef252fe2bb3005676b39d -->
+<!-- bridge-sha256: PinnedSha256=4a745b7f045a67ae6ffef05c327e2c78093601ea93671633176055c4eb3d8ff4 -->
 
 # dot-bridge-operator
 
@@ -3314,6 +3314,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts. tools/ holds the commands of a lead, disk the id of this disk. A worker has worker.json (name, starter), a turn refusal.json (typed refusal of the gateway), and a lead crew.json (what it started).` |
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
+| `~/.dot_bridge/settings/*.lock` | `Setup and client` | `fileio` | `One writer for each client settings file, also when links lead to it` |
 | `~/.dot_bridge/uploads/*.lock` | `Workers and cloud` | `upload_slots` | `One place each among the uploads that all programs of this user run at once` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 | `~/.local/state/dot-bridge/jobs/{name}/ on the lease` | `Workers and cloud` | `job_remote` | `A job of compute job: job.json has the command and its processes, end.json the exit code, log-* the output.` |
