@@ -361,17 +361,18 @@ def renew_if_due(manager, worker, row, grant, now, ahead=0):
     if unconfirmed_grant(member, grant) and "verified_grant" not in member["renewal"]:
         from .compute_maintenance import RENEW_BUDGET_S
 
+        # A previous request can already have succeeded. Reconcile it
+        # before requiring another ownership proof for a new dispatch.
+        started = time.time()
+        with authority_check(manager, worker, row):
+            local(manager, worker, row)
+            observed = grant_deadline(manager, row)
+        if observed > grant:
+            return observed
+        now += time.time() - started
         sent = member["renewal"].get("attempt_at", 0)
-        if 0 <= now - sent < min(RENEW_BUDGET_S, (grant - service_time(sent)) / 3):
-            with authority_check(manager, worker, row):
-                local(manager, worker, row)
-                observed = grant_deadline(manager, row)
-            if observed > grant:
-                return observed
-            if observed == grant:
-                raise TimeoutError(
-                    f"The earlier renewal is still unconfirmed. Check dot_bridge compute status {worker}."
-                )
+        if observed == grant and 0 <= now - sent < min(RENEW_BUDGET_S, (grant - service_time(sent)) / 3):
+            raise TimeoutError(f"The earlier renewal is still unconfirmed. Check dot_bridge compute status {worker}.")
     return resume_grant(manager, worker, row, grant, now, automatic_ahead=ahead)
 
 
