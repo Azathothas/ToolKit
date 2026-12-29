@@ -183,6 +183,10 @@ def test_published_group_transfers_intent_and_keeps_source_pair_until_ack():
     assert transfer(rows, item)
     assert rows["new"]["compute"]["group"] == intent
     assert rows["old"]["compute"]["replacement_door"]["expires"] == 100
+    from dot_bridge import compute_draft
+
+    assert not compute_draft.other_build(rows["old"])
+    assert rows["old"]["compute"]["schema"] != compute_draft.SCHEMA
     assert not transfer(rows, item)
 
 

@@ -14,14 +14,18 @@ from dot_bridge import compute_draft, compute_lifecycle
 @pytest.mark.parametrize(
     "ref", ["dot-bridge-v0.1.17", "dot-bridge-v0.1.18", "dot-bridge-v0.1.19", "dot-bridge-v0.2.0", "c921732b"]
 )
-def test_older_client_preserves_the_guard_and_can_write_a_neighbour(lease, tmp_path, ref):  # noqa: F811
+@pytest.mark.parametrize("publishing", [False, True])
+def test_older_client_preserves_the_guard_and_can_write_a_neighbour(lease, tmp_path, ref, publishing):  # noqa: F811
     m = lease.m
     token = "a" * 24
     row = m.record(HANDLE)
     row["compute"]["replacement_retire"] = token
+    if publishing:
+        row["compute"].update(schema=compute_draft.REPLACEMENT_SOURCE, replacement_access="work")
     m._store(HANDLE, row)
     source = {"replacement": {"id": token, "handle": HANDLE}}
-    compute_lifecycle.request_retirement(m, HANDLE, False, saved_source=source)
+    if not publishing:
+        compute_lifecycle.request_retirement(m, HANDLE, False, saved_source=source)
     before = m.record(HANDLE)
     assert not compute_draft.other_build(before)
     folder = tmp_path / "release"
@@ -139,3 +143,15 @@ def test_final_scan_rechecks_writers_that_open_during_hashing(monkeypatch):
     monkeypatch.setattr(end.work, "workspace_idle", idle)
     with pytest.raises(BridgeError, match="writer opened"):
         end.before_discard(manager, "old", source, item)
+
+
+def test_external_publication_reserves_source_retirement_for_the_journal(lease):  # noqa: F811
+    from dot_bridge.errors import BridgeError
+
+    m = lease.m
+    row = m.record(HANDLE)
+    row["compute"].update(replacement_retire="op", replacement_access="work")
+    m._store(HANDLE, row)
+    with pytest.raises(BridgeError, match="replace work"):
+        compute_lifecycle.request_retirement(m, HANDLE, False)
+    assert m.record(HANDLE)["state"] == "running"

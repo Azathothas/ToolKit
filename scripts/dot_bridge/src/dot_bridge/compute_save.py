@@ -1020,9 +1020,9 @@ def check_before_discard(manager, worker, row):
         ):
             member.pop(key, None)
         if "replacement" in source:
-            from .compute_draft import SCHEMA
+            from .compute_draft import REPLACEMENT_SOURCE, SCHEMA
 
-            member["schema"] = SCHEMA
+            member["schema"] = REPLACEMENT_SOURCE if member.get("replacement_access") else SCHEMA
         manager._store(worker, row, cancel_saved_retirement=source)
         if isinstance(source, dict) and "replacement" in source:
             target = source["replacement"].get("target") or worker

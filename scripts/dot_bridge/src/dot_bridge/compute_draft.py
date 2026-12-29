@@ -13,6 +13,7 @@ from .runtime_env import server_clock_offset
 # The record format of this build. Leases of the builds before it use other locks for the same record, so the two
 # builds must not manage one lease together.
 SCHEMA = 2
+REPLACEMENT_SOURCE = "compute-replace-source/1"
 REPLACEMENT_DESTINATION = "compute-replace-destination/1"
 REPLACEMENT_RETIREMENT = "compute-replace-retirement/1"
 OTHER_BUILD = "lease_from_other_build"
@@ -39,6 +40,8 @@ def side_lock(manager, worker, kind, wait=30.0):
 
 def other_build(row):
     receipt = row.get("compute")
+    if isinstance(receipt, dict) and receipt.get("schema") == REPLACEMENT_SOURCE:
+        return not (receipt.get("replacement_access") and receipt.get("replacement_retire"))
     if isinstance(receipt, dict) and receipt.get("schema") == REPLACEMENT_DESTINATION:
         return not (receipt.get("replacement_id") and receipt["replacement_id"] == receipt.get("replacement_receipt"))
     if isinstance(receipt, dict) and receipt.get("schema") == REPLACEMENT_RETIREMENT:
@@ -705,7 +708,15 @@ def draft_ended(manager, row, status):
 
 def stop(manager, worker, row):
     saved = row["compute"].get("saved_source")
-    if isinstance(saved, dict) and "replacement" in saved and not row.get("discard_ack"):
+    saved = saved if isinstance(saved, dict) else {}
+    if row["compute"].get("replacement_access") and (saved.get("replacement") or {}).get("id") != row["compute"].get(
+        "replacement_retire"
+    ):
+        raise BridgeError(
+            f"External access handover is pending. Resume dot_bridge compute replace {row['compute']['replacement_access']}.",
+            code="replacement_pending",
+        )
+    if "replacement" in saved and not row.get("discard_ack"):
         from .compute_replace_work import candidate
         from .compute_writers import activity
 

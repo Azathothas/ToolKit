@@ -124,6 +124,10 @@ def transfer(rows, item):
             dest[key] = source[key]
             if key in ("assigned_to", "group"):
                 source.pop(key)
+    if item.get("tailnet") or source.get("replacement_door"):
+        source.update(
+            schema=compute_draft.REPLACEMENT_SOURCE, replacement_access=item.get("target") or item["alias"] or old
+        )
     source.update(alias=item["winner"], replacement_retire=item["id"])
     dest.update(alias=item["alias"] or item["winner"], ttl_seconds=duration, replacement_receipt=item["id"])
     if not item["alias"]:

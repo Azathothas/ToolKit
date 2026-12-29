@@ -1844,6 +1844,14 @@ def _commit_retirement(manager, worker, skip_copy, saved_source):
 
         check_row(manager, worker, row)
         require_idle(manager, worker)
+        member = row["compute"]
+        if member.get("replacement_access") and (
+            (saved_source or member.get("saved_source") or {}).get("replacement") or {}
+        ).get("id") != member.get("replacement_retire"):
+            raise BridgeError(
+                f"External access handover is pending. Resume dot_bridge compute replace {member['replacement_access']}.",
+                code="replacement_pending",
+            )
         if saved_source is not None:
             if isinstance(saved_source, dict) and row["compute"].get("job_generation") != saved_source.get(
                 "job_generation"
