@@ -91,3 +91,25 @@ def test_confirmed_start_resumes_same_handle_before_admission(tmp_path, monkeypa
     monkeypatch.setattr(compute_draft, "identities", lambda r: ("asdraft_ok", "env_ok"))
     candidates.resume_start(manager, worker, "spare", "op")
     assert row["state"] == "running" and row["environment_id"] == "env_ok" and len(finished) == 1
+
+
+def test_a_second_confirmed_fault_cannot_be_ignored():
+    from dot_bridge.compute_replace_candidates import select
+
+    causes = {"network": {}, "download": {}, "slow": {}}
+    candidates = {"still_slow": sample(5, 30), "still_bad_download": sample(1, 5)}
+    assert select(sample(4, 10), candidates, causes) is None
+    candidates["recovered"] = sample(2, 20)
+    assert select(sample(4, 10), candidates, causes) == "recovered"
+
+
+def test_a_spare_taken_by_name_is_reported_and_kept(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as c
+
+    item = dict(id="op", winner="selected", candidates={"unused": {"handle": "spare"}})
+    row = dict(compute={"replacement_id": "op", "fleet_was": {"list": "op"}})
+    m = SimpleNamespace(record=lambda h: row)
+    monkeypatch.setattr(c.compute_fleet, "end_one", lambda *a: pytest.fail("attempted retirement"))
+    c.spares(m, item, lambda: None)
+    assert item["candidates"]["unused"].get("kept") and not item["candidates"]["unused"].get("ended")

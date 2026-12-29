@@ -2,7 +2,6 @@
 """Admission, comparison and guarded cleanup for the four leases in a replacement batch."""
 
 from types import SimpleNamespace
-import time
 
 from . import compute_admission, compute_fitness, compute_fleet, compute_fleet_look as look
 from .compute_network import targets
@@ -51,11 +50,9 @@ def select(source, speeds, causes, *, expected=None):
         if download["target"] != baseline.get("target"):
             continue
         cpu = speed["seconds"]
-        if network:
-            faster = baseline.get("mb_s") and download["mb_s"] >= 1.25 * baseline["mb_s"]
-            if not faster and "network" not in causes:
-                continue
-        elif cpu > 0.8 * source["seconds"]:
+        if ("slow" in causes or not network) and cpu > 0.8 * source["seconds"]:
+            continue
+        if "download" in causes and (not baseline.get("mb_s") or download["mb_s"] < 1.25 * baseline["mb_s"]):
             continue
         choices.append(((-download["mb_s"], cpu) if network else (cpu, -download["mb_s"]), name))
     return min(choices)[1] if choices else None
@@ -187,16 +184,22 @@ def measure(manager, item):
     source = observations[old]
     if isinstance(source, Exception):
         raise source
-    speeds = {}
-    for name, handle in handles.items():
+    incomplete = []
+    for handle in handles.values():
         speed = observations[handle]
         if isinstance(speed, Exception):
             raise speed
         if not clean(speed, expected):
-            speed = probe(handle)
-        if not compute_fitness.verdict(manager.record(handle)["compute"], time.time()):
-            speeds[name] = speed
-    item["winner"] = select(source, speeds, item["causes"], expected=expected)
+            incomplete.append(handle)
+    if incomplete:
+        observations.update(look.side_by_side(probe, incomplete, len(incomplete)))
+    for sample in observations.values():
+        if isinstance(sample, Exception):
+            raise sample
+    verdicts = compute_fitness.assess(manager, manager.records(), measured=observations)
+    causes = set(item["causes"]) | set((verdicts.get(old) or {}).get("causes", {}))
+    speeds = {name: observations[h] for name, h in handles.items() if not verdicts.get(h)}
+    item["winner"] = select(source, speeds, causes, expected=expected)
     item["measurements"] = {
         name: dict(cpu_s=s["seconds"], mb_s=(s.get("download") or {}).get("mb_s"), clean=clean(s, expected))
         for name, s in {old: source, **speeds}.items()
@@ -207,7 +210,27 @@ def measure(manager, item):
 
 def spares(manager, item, save):
     for name, slot in item["candidates"].items():
-        if name != item.get("winner") and slot.get("handle") and not slot.get("ended"):
-            compute_fleet.end_one(manager, SimpleNamespace(ident=item["id"]), slot["handle"])
-            slot["ended"] = True
-            save()
+        handle = slot.get("handle")
+        if not handle or name == item.get("winner") or slot.get("ended") or slot.get("kept"):
+            continue
+
+        def taken():
+            member = (manager.record(handle) or {}).get("compute") or {}
+            return (
+                member.get("replacement_id") == item["id"]
+                and (member.get("fleet_was") or {}).get("list") == item["id"]
+                and not member.get("fleet")
+            )
+
+        if taken():
+            slot["kept"] = True
+        else:
+            try:
+                compute_fleet.end_one(manager, SimpleNamespace(ident=item["id"]), handle)
+            except BridgeError:
+                if not taken():
+                    raise
+                slot["kept"] = True
+            else:
+                slot["ended"] = True
+        save()

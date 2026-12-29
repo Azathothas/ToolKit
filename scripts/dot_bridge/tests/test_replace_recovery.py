@@ -169,6 +169,7 @@ def emulate(folder, stop):
         mp.setattr(replace.candidates.compute_admission, "launch", launch)
         mp.setattr(replace.compute_configurations, "places", lambda m: {"free": 4})
         mp.setattr(replace.candidates.look, "measure", probe)
+        mp.setattr(replace.compute_fitness, "assess", lambda m, rows, measured: {})
         mp.setattr(replace.candidates.look, "check", lambda *a: {"ok": True})
         mp.setattr(replace.candidates.look, "on_machine", remote)
         mp.setattr(replace.work.compute_copy, "command", copy)

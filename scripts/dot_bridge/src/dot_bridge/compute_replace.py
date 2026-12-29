@@ -239,7 +239,10 @@ def display(report):
     for m in report["machines"]:
         lines.append(f"{m['source_name']} ({m['source']}), {m['stage']}: {m['detail']}")
         for c in m["candidates"]:
-            lines.append(f"  {c['name']}  {c.get('handle', 'not allocated')}" + ("  ended" if c.get("ended") else ""))
+            lines.append(
+                f"  {c['name']}  {c.get('handle', 'not allocated')}"
+                + ("  ended" if c.get("ended") else "  kept" if c.get("kept") else "")
+            )
         if m.get("next_argv"):
             from .compute_copy import command_text
 
