@@ -710,12 +710,16 @@ def left_text(m):
     if not found or m.get("reason") and m.get("stage") == "complete":
         return []
     old = m.get("previous_name") or m["source_name"]
+    scope = (
+        "The scan covers selected folders only. Back up skipped files, including caches, files under 20 MB in /tmp "
+        "and data in /dev/shm. Installed packages are not compared."
+    )
     if not found["count"] and not found.get("stopped") and found["complete"]:
-        return ["Nothing outside /workspace exists only on the previous machine. Installed packages are not compared."]
+        return ["The scan found no additional files outside /workspace or stopped containers. " + scope]
     until = m.get("old_expires_at") or m.get("source_grant")
     when = "that ends now" if m.get("end_old") else f"that ends at {until}" if until else "that ends with its grant"
     lines = [
-        f"Only on {old}, {when} ({found['count']} files outside /workspace; files over 256 MB are listed without comparing contents; packages are not compared):"
+        f"Only on {old}, {when} ({found['count']} files outside /workspace). Files over 256 MB are listed without comparing contents. {scope}"
     ]
     lines += ["  " + text for text in found["paths"]]
     if found.get("stopped"):

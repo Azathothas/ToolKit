@@ -452,3 +452,11 @@ def test_archive_command_warns_before_replacing_a_destination():
     found = dict(count=1, paths=["~/file"], more=0, complete=True)
     lines = swap.left_text(dict(left_behind=found, source_name="old", copy_left="copy"))
     assert "existing destination" in lines[-2] and "overwrites nothing" not in lines[-2]
+
+
+def test_empty_sample_does_not_claim_the_whole_disk_was_compared():
+    from dot_bridge import compute_replace as swap
+
+    found = dict(count=0, paths=[], complete=True)
+    lines = swap.left_text(dict(left_behind=found, source_name="old"))
+    assert "Nothing outside" not in lines[0] and "/tmp" in lines[0] and "cache" in lines[0]
