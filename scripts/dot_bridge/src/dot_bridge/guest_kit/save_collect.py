@@ -39,7 +39,7 @@ from .save_rules import (
     NAME,
     newer,
     outside,
-    outside_address,
+    remote_refs,
     private_file,
     own_work,
     parent_directory,
@@ -273,7 +273,11 @@ def survey(scan, until):
             if not found["unpushed"] or commit.startswith(path.name) or path.parent == cargo / "db":
                 return False  # Cargo checks a commit out into a folder of its name and leaves this mark.
         if own_work(found):
-            return path.parent != home / ".cache/uv/git-v0/db"
+            # uv clones from its own folder db, so a checkout has the commits of a folder here. It names it by its commit.
+            uv, clean = home / ".cache/uv/git-v0", not found["stashes"] and not found["uncommitted"]
+            made = clean and path.is_relative_to(uv / "checkouts")
+            head = scan["run"](path, "rev-parse", "-q", "--verify", "HEAD").strip() if made else ""
+            return not (path.parent == uv / "db" or made and head.startswith(path.name))
         bare = not (path / ".git").exists()
         ignored = "" if bare else scan["run"](path, "ls-files", "-oiz", "--exclude-standard")
         return any(not inside_remade((path / name).parent, (path,), home) for name in ignored.split("\0") if name)
@@ -558,7 +562,7 @@ class Collection:
         if not tips:
             return
         # A commit that no branch of a remote has is only here. The others are kept too, if they fit.
-        remotes = self.remote_refs(git)
+        remotes = remote_refs(lambda *args: os.fsdecode(git(*args)))
         without = lines("^" + oid for oid in sorted(set(remotes.values())))
         listed = git("rev-list", "--boundary", "--stdin", data=lines(tips) + without).decode().split()
         local = [oid for oid in listed if oid[0] != "-"]
@@ -609,19 +613,6 @@ class Collection:
         row["refs"] = {**mine, **{ref: oid for ref, oid in remotes.items() if oid in kept}}
         row["bundles"].append(bundle("short", tips))
         self.omit(repo, CUT, False)
-
-    def remote_refs(self, git):
-        """{ref: commit} of the branches of remotes that lie outside of this machine."""
-        names = []
-        for name in os.fsdecode(git("remote")).splitlines():
-            try:
-                address = os.fsdecode(git("remote", "get-url", name)).strip()  # With url.X.insteadOf applied.
-            except ValueError:
-                continue
-            if outside_address(address):
-                names.append(f"refs/remotes/{name}/")
-        refs = os.fsdecode(git("for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes")).splitlines()
-        return dict(line.split(" ") for line in refs if line.startswith(tuple(names)))
 
     def screen(self, repo, scratch, git, commits):
         """The rules for the files of commits that only this machine has: one stream for all of them."""
@@ -853,7 +844,7 @@ class Collection:
                 self.git_folder(repo, store, under)
                 self.settings(repo, store / "config", under + "git-config")
                 git = functools.partial(self.git, "/", f"--git-dir={store}", "--work-tree=/")
-                without = lines("^" + oid for oid in set(self.remote_refs(git).values()))
+                without = lines("^" + oid for oid in set(remote_refs(lambda *args: os.fsdecode(git(*args))).values()))
                 own = git("rev-list", "-n1", "HEAD", "--branches", "--tags", "--reflog", "--stdin", data=without)
                 own = own or git("for-each-ref", "refs/stash")
                 if not own:
@@ -1251,6 +1242,7 @@ def prepare(directory, scanner, credentials):
     until = time.monotonic() + 290
     scope = dict(saving=True, credentials=credentials, observations={}, directory_entries={}, signature=signature)
     scope["stage"] = directory
+    scope["remote_refs"] = remote_refs
     scope["began"] = directory.lstat().st_ctime_ns
     sudo = shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
     scope["sudo"] = ["sudo", "-n"] if sudo else []

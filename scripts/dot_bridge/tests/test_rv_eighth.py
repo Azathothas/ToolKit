@@ -169,7 +169,7 @@ def test_a_remote_on_this_machine_is_none(machine, end, tmp_path, kind):
 
 
 @pytest.mark.parametrize("where", ["venv", "tmp"])
-@pytest.mark.parametrize("origin", marked(("gone", "there"), ("gone",), "Z2"))
+@pytest.mark.parametrize("origin", ["gone", "there"])
 def test_a_clone_of_a_folder_of_this_machine_can_not_be_made_again(machine, end, tmp_path, where, origin):
     """Its commits are on "origin", and origin was a folder here. Nothing outside of this machine has them."""
     source = repository(machine.work / "source")

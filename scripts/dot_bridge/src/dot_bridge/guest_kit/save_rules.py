@@ -195,6 +195,21 @@ def outside_address(url):
     return "." in host and not here and not named_here(host)
 
 
+def remote_refs(git):
+    """{ref: commit} of the branches of remotes that lie outside of this machine. `git` gives a text."""
+    names = []
+    for name in git("remote").splitlines():
+        try:
+            address = git("remote", "get-url", name).strip()  # With url.X.insteadOf applied.
+        except ValueError:
+            continue
+        if outside_address(address):
+            names.append(f"refs/remotes/{name}/")
+    refs = git("for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes").splitlines()
+    refs = dict(line.split(" ") for line in refs if line.startswith(tuple(names))) if names else {}
+    return refs
+
+
 def safe_setting(key, value):
     """A Git setting that runs nothing and holds no password. The others are named, not saved."""
     if not SETTING.fullmatch(key):
@@ -289,11 +304,13 @@ def search_source():
 
     text = Path(__file__).read_text(encoding="utf-8")
     names = {"AGAIN", "CACHES", "PYTHON_PROJECT", "remade", "inside_remade", "searched", "own_work"}
-    parts = ["from pathlib import Path"]
+    names |= {"own_addresses", "named_here", "ssh_name", "outside_address", "came_from", "remote_refs", "newer_than"}
+    parts = ["import functools,os,re,socket,subprocess", "from pathlib import Path"]
     for node in ast.parse(text).body:
         if getattr(node, "name", None) in names or (
             isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names
         ):
+            parts += ["@" + ast.unparse(mark) for mark in getattr(node, "decorator_list", ())]
             parts.append(ast.get_source_segment(text, node))
     return "\n".join(parts) + "\n"
 

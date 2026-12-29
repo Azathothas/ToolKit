@@ -96,12 +96,14 @@ def check(path,bare=False):
         linked=len({os.path.realpath(path/name) for name in shared})>1
         tips=[*head_of(path),*([] if linked else ["--branches"])]
         if tips:
-            commits=run(path,"log","--format=%h %s",*tips,"--not","--remotes",*(["--branches"] if linked else []))
+            # Only a remote outside of this machine still has them when it is gone.
+            known=["^"+oid for oid in sorted(set(remote_refs(lambda *argv: run(path,*argv)).values()))]
+            commits=run(path,"log","--format=%h %s",*tips,*known,*(["--not","--branches"] if linked else []))
             commits=commits.splitlines()
             if not linked and run(path,"for-each-ref","--count=1","refs/tags"):
                 # A clone brings tags that are on no branch. Only a commit that was made since the start counts.
                 made=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(since))
-                others=("--not",*tips,"--remotes")
+                others=(*known,"--not",*tips)
                 commits+=run(path,"log","--format=%h %s","--since="+made,"--tags",*others).splitlines()
             if not linked:
                 commits+=run(path,"log","--format=%h %s","--reflog","--not","--all",*head_of(path)).splitlines()
