@@ -418,3 +418,37 @@ clean(Path(sys.argv[1]))
     assert done.returncode == 92
     updater.clean(versions)
     assert not folder.exists()
+
+
+@pytest.mark.parametrize("same_build", [False, True])
+def test_same_number_gateway_is_kept_only_for_the_target_build(tmp_path, monkeypatch, same_build):
+    import sys
+
+    from dot_bridge import gateway
+
+    version = gateway._code_version()
+    running = version if same_build else version.split("+")[0] + "+" + "0" * 64
+    tag = "dot-bridge-v" + updater.__version__
+    row = dict(
+        running=True,
+        healthy=True,
+        owned=True,
+        running_version=running,
+        instance="active",
+        in_flight=1,
+        idle_seconds=0,
+        port=18123,
+    )
+    candidate = Path(sys.executable)
+    preview = updater.gateway_preview(tmp_path, row, tag, candidate)
+    assert ("already runs" in preview) == same_build
+    calls = []
+
+    def stop(home, action, **kwargs):
+        calls.append((home, action, kwargs["if_idle"], kwargs["expected_instance"]))
+        return {"stopped": False}
+
+    monkeypatch.setattr(gateway, "manage", stop)
+    result = updater.maintenance(tmp_path, tmp_path / "dot_bridge", row, tag, python=candidate)
+    assert bool(result.get("restart_pending")) != same_build
+    assert calls == ([] if same_build else [(tmp_path, "stop", 5, "active")])

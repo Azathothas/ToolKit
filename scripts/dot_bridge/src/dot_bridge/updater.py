@@ -125,6 +125,19 @@ def gateway_info(home, launcher):
     )
 
 
+def gateway_matches(running, version, python):
+    """Older gateways report only a release number. Compare the code fingerprint when one is available."""
+    if not running:
+        return False
+    number, suffix, _ = running.partition("+")
+    if number != version or not suffix:
+        return running == version
+    if not Path(python).is_file():
+        return False  # A preview can precede the download.
+    probe = "from dot_bridge import gateway; print(getattr(gateway, '_code_version', lambda: '')())"
+    return subprocess.check_output([python, "-IB", "-c", probe], text=True, timeout=30).strip() == running
+
+
 def gateway_preview(home, row, tag, candidate):
     from .gateway import _saved_settings, _wired
 
@@ -133,7 +146,7 @@ def gateway_preview(home, row, tag, candidate):
     keep = f"The gateway will keep running {row.get('running_version') or 'its current version'}"
     if not row.get("owned"):
         return keep + " because this installation cannot verify ownership."
-    if row.get("healthy") and (row.get("running_version") or "").partition("+")[0] == TAG.fullmatch(tag)[1]:
+    if row.get("healthy") and gateway_matches(row.get("running_version"), TAG.fullmatch(tag)[1], candidate):
         return keep + " because it already runs the target version."
     if not row.get("healthy") or row.get("in_flight") is None or row.get("idle_seconds") is None:
         return keep + " because gateway activity is unverified."
@@ -474,7 +487,9 @@ def maintenance(home, launcher, previous, tag, *, python=None, stopped=None):
             restart_pending=False,
             reason="This installation does not own the gateway. Use its owning installation for maintenance.",
         )
-    if (previous.get("running_version") or "").partition("+")[0] == TAG.fullmatch(tag)[1] and previous["healthy"]:
+    if previous["healthy"] and gateway_matches(
+        previous.get("running_version"), TAG.fullmatch(tag)[1], python or sys.executable
+    ):
         return previous
     if python and not guarded_start_available(python):
         return dict(previous, restart_pending=True, command=command, then=start, reason="target requires manual start")
