@@ -204,8 +204,14 @@ func start(t *testing.T, W int, coalesce time.Duration) *harness {
 // startWith is start with a hook to adjust the session config (build 3: lingerPark, goneGrace).
 func startWith(t *testing.T, W int, coalesce time.Duration, adjust func(*sessCfg)) *harness {
 	t.Helper()
-	w, leg := newLeg(t)
 	sessEnd, tgt := tcpPair(t)
+	return startOn(t, W, coalesce, adjust, sessEnd, tgt)
+}
+
+// startOn is startWith on a given target: sessEnd is the session's end of it, tgt the test's.
+func startOn(t *testing.T, W int, coalesce time.Duration, adjust func(*sessCfg), sessEnd, tgt net.Conn) *harness {
+	t.Helper()
+	w, leg := newLeg(t)
 	h := &harness{leg: leg, tgt: tgt, done: make(chan error, 1), dials: make(chan [2]string, 8), next: make(chan *wsConn, 8)}
 	cfg := sessCfg{park: 3 * time.Second, coalesce: coalesce, dial: func(sid string, rx int64) (*wsConn, error) {
 		h.dials <- [2]string{sid, strconv.FormatInt(rx, 10)}
@@ -632,34 +638,51 @@ func (fr *frameReader) text(t *testing.T, d time.Duration) string {
 	}
 }
 
+// stuckTarget takes some bytes and then no more: the next write stays until the target is closed. How much a real
+// connection takes, and when, is a matter of the system: Windows can take more after seconds.
+type stuckTarget struct {
+	deadTarget
+	takes  int
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (s *stuckTarget) Read([]byte) (int, error) { <-s.closed; return 0, net.ErrClosed }
+
+func (s *stuckTarget) Write(p []byte) (int, error) {
+	if s.takes >= len(p) {
+		s.takes -= len(p)
+		return len(p), nil
+	}
+	<-s.closed
+	return 0, net.ErrClosed
+}
+
+func (s *stuckTarget) Close() error { s.once.Do(func() { close(s.closed) }); return nil }
+
 // M1: a target that stops reading. The leg reader keeps handling control frames (hold/resume answered at once),
 // the queue stays within W, and when the relay drops the leg and refuses the resume, the session ends, the target
 // is closed and no goroutine is left.
 func TestStalledTargetKeepsControlFlowing(t *testing.T) {
 	base := runtime.NumGoroutine()
 	const W = 1 << 20
-	h := start(t, W, 0)
+	const del = 512 << 10
+	target := &stuckTarget{takes: del, closed: make(chan struct{})}
+	h := startOn(t, W, 0, nil, target, target)
 	fr := readFrames(h.leg)
-	// play a compliant peer: never more than W un-acked, until the target's buffers and the queue are full
-	sent := int64(0)
+	// play a compliant peer: never more than W un-acked, until the target has its bytes and the queue is full
 	chunk := random(64 << 10)
-	lastProgress := time.Now()
-	for time.Since(lastProgress) < 1500*time.Millisecond {
+	for sent, end := int64(0), time.Now().Add(patience); sent < del+W; {
 		if sent-fr.ack() < W {
 			h.leg.sendData(chunk)
 			sent += int64(len(chunk))
-			lastProgress = time.Now()
-		} else {
-			time.Sleep(20 * time.Millisecond)
+		} else if time.Sleep(time.Millisecond); time.Now().After(end) {
+			t.Fatalf("no ack for what the target took: sent %d, acked %d", sent, fr.ack())
 		}
 	}
-	h.s.mu.Lock()
-	q, rx, del := h.s.qBytes, h.s.rx, h.s.delivered
-	h.s.mu.Unlock()
-	t.Logf("target stalled: sent %d, accepted %d, delivered %d, queued %d (W %d)", sent, rx, del, q, W)
-	if q > W || q == 0 {
-		t.Fatalf("queue %d not in (0, W]", q)
-	}
+	h.until(t, "a full queue behind the stuck target", func(s *sess) bool {
+		return s.qBytes == W && s.rx == del+W && s.delivered == del
+	})
 	// control still flows: the survivor answers resume: with x.rx at once
 	h.leg.send("hold")
 	h.leg.send("resume:0")
