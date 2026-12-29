@@ -204,3 +204,10 @@ def test_renewed_compute_grant_is_outside_standalone_totals(lease):
     report = managed_usage.report(lease.m.home, now=dt.datetime.fromtimestamp(start + 600, dt.UTC))
     assert report["total_s"] == 600
     assert [item["mode"] for item in report["leases"]] == ["fork"]
+
+
+def test_future_bounds_do_not_invert_the_observed_window(manager):
+    from dot_bridge import managed_usage
+
+    with pytest.raises(ValidationError):
+        managed_usage.report(manager.home, since="2026-06-02T00:00Z", until="2026-06-03T00:00Z", now=utc("2026-06-01"))

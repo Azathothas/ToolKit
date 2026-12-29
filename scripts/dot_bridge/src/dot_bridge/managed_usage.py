@@ -80,9 +80,9 @@ def report(home, *, since=None, until=None, now=None):
         end = parse_bound(until, tz=None, end=True, now=now) or now
     except (OverflowError, ValueError):
         raise ValidationError("Invalid usage period. Use ISO dates or a duration such as 7d.") from None
-    if begin and begin >= end:
-        raise ValidationError("Choose --since earlier than --until.")
     end = min(end, now)
+    if begin and begin >= end:
+        raise ValidationError("Choose --since earlier than both --until and the current time.")
     days = defaultdict(dt.timedelta)
     leases = []
     try:
