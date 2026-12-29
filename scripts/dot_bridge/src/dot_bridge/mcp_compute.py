@@ -800,23 +800,23 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_job",
-            "Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.",
+            "Lease jobs: start, list, log, wait, stop. Follow next for the same run.",
             {
                 "lease": LEASE,
                 "action": {"type": "string", "enum": ["start", "list", "log", "wait", "stop"]},
                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "For start."},
-                "cwd": {"type": "string", "description": "For start. Default /workspace."},
-                "name": {"type": "string", "description": "Job. start picks one."},
+                "cwd": {"type": "string", "description": "For start."},
+                "name": {"type": "string", "description": "Job."},
                 "request_id": {
                     "type": "string",
                     "pattern": "^[0-9a-f]{32}$",
-                    "description": "For start. Same ID on a retry.",
+                    "description": "For start retries.",
                 },
                 "id": {"type": "string", "pattern": "^[0-9a-f]{8}$"},
                 "since": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "For log: next_since of the last page. Default: the end.",
+                    "description": "Log: next_since.",
                 },
                 "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "default": compute_job.WAIT_S},
             },
