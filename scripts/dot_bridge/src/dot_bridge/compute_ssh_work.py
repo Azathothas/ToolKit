@@ -9,6 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 SERVERS = {"sshd", "sshd-session", "sshd-auth", "dropbear"}
+MULTIPLEXERS = {"tmux: server", "screen", "SCREEN"}
 SHELLS = {"bash", "sh", "dash", "zsh", "fish", "ksh"}
 EDITOR_DIRS = {".vscode-server", ".vscode-server-insiders", ".cursor-server"}
 SAFE_SUBCOMMANDS = {"git": {"push", "pull", "fetch", "clone", "status"}, "cargo": {"build", "run", "test"}}
@@ -74,10 +75,10 @@ def commands(root, listener, birth, own):
             children[parent].append(pid)
             if not listener and name in SERVERS:
                 roots.add(pid)
-            # An editor server or tmux can detach from the SSH session that
+            # An editor server or terminal multiplexer can detach from the SSH session that
             # started it. Include the user's terminals beneath those servers.
-            if name == "tmux: server" or name == "node" or name.startswith("code"):
-                if proc.stat().st_uid == os.geteuid() and (name == "tmux: server" or editor_server(proc)):
+            if name in MULTIPLEXERS or name == "node" or name.startswith("code"):
+                if proc.stat().st_uid == os.geteuid() and (name in MULTIPLEXERS or editor_server(proc)):
                     roots.add(pid)
         except (FileNotFoundError, ProcessLookupError):
             continue

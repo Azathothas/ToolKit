@@ -573,3 +573,23 @@ def test_retirement_recovers_a_running_job_after_lost_ack(lease, monkeypatch, tm
     assert machine.ended("build")["exit_code"] == 0
     compute_lifecycle.request_retirement(lease.m, HANDLE, False)
     assert (tmp_path / "result").read_text() == "done\n"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux guest process inventory")
+@pytest.mark.parametrize("server", ["screen", "tmux: server"])
+def test_detached_terminal_work_blocks_retirement(tmp_path, server):
+    from dot_bridge.compute_ssh_work import commands
+
+    def process(pid, parent, comm, exe, *argv):
+        path = tmp_path / str(pid)
+        path.mkdir()
+        (path / "stat").write_text(f"{pid} ({comm}) S {parent} 0 0 42 " + "0 " * 14 + "99")
+        (path / "exe").symlink_to("/bin/" + exe)
+        (path / "cmdline").write_bytes(b"\0".join(word.encode() for word in (exe, *argv)))
+
+    process(2, 1, "sshd", "sshd")
+    process(3, 1, server, server.split(":")[0])
+    process(4, 3, "bash", "bash")
+    assert commands(tmp_path, 2, "99", 0) == []
+    process(5, 4, "vim", "vim", "private-file")
+    assert commands(tmp_path, 2, "99", 0) == ["vim [arguments hidden]"]
