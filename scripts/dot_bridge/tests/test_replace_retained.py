@@ -368,3 +368,21 @@ def test_the_preview_names_the_files_or_says_that_nobody_knows(monkeypatch, tmp_
             assert "~/notes.txt" in text and ("ends now" if end_old else "Only on dev-old, that ends at 2033") in text
         else:
             assert "could not be read now" in text
+
+
+def test_the_programs_of_the_group_do_not_stop_an_immediate_end(monkeypatch):
+    """Seen live: each grouped lease has 55 MB of the bridge's own there, so --end-old refused every one."""
+    row = {"compute": {"generation": "old"}}
+    seen = dict(jobs=[], containers=[], volumes=[], large_files=2, missed=[])
+    own = "/home/agent/.local/state/dot-bridge-group/podnet"
+    monkeypatch.setattr(
+        end.compute_fleet_end, "holdings", lambda *a: (dict(seen, files=[[own, 55], ["/workspace/work", 9]]), None)
+    )
+    end.holdings(None, row, {"work": "a"})
+    monkeypatch.setattr(
+        end.compute_fleet_end,
+        "holdings",
+        lambda *a: (dict(seen, files=[[own, 55], ["/home/agent/model.bin", 9]]), None),
+    )
+    with pytest.raises(BridgeError):
+        end.holdings(None, row, {"work": "a"})
