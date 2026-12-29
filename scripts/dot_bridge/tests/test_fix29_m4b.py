@@ -79,7 +79,8 @@ def test_gateway(tmp_path, clock, form, wire, late, monkeypatch):
         error = response.json()["error"]
         assert error["service_code"] == "USAGE_LIMIT_EXCEEDED"
         assert error["rpc_method"] == error["reset_source"] == ("ListTurns" if form == "history" else "Attach")
-        assert "10:00 UTC" in error["message"] and "dot_bridge serve --dot-pool" in error["message"]
+        assert "10:00 UTC" in error["message"] and "x-dot-bridge-force: 1" in error["message"]
+        assert "dot_bridge" not in error["message"] and "pooling" in error["message"]
         assert send().status_code == 400 and len(h.asb.added) == 1
         clock.return_value += 1
         assert send(**{"x-dot-bridge-force": "1"}).status_code == 400
