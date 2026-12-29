@@ -172,3 +172,17 @@ def test_env_stop_preserves_the_copy_and_does_not_queue_a_stop(lease, monkeypatc
         assert refused.value.code == "lease_writer_active"
     assert manager.record(HANDLE)["state"] == "running"
     assert not manager._stop_request(HANDLE).exists()
+
+
+def test_finished_copy_can_return_while_the_timer_holds_state(lease, monkeypatch):  # noqa: F811
+    from contextlib import ExitStack
+    from dot_bridge import compute_writers
+
+    # Bound the old 30-second wait. The timer holds a distinct lock object until the copy returns.
+    state = compute_writers.state
+    monkeypatch.setattr(compute_writers, "state", lambda m, w, wait=0.1: state(m, w, wait))
+    with ExitStack() as timer:
+        with compute_writers.activity(lease.m, HANDLE, "copy"):
+            timer.enter_context(state(lease.m, HANDLE))
+    compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+    assert lease.m.record(HANDLE)["state"] == "cleanup_pending"

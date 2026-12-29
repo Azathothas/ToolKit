@@ -2,7 +2,7 @@
 
 import os
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from filelock import Timeout
@@ -34,8 +34,9 @@ def activity(manager, worker, action):
     try:
         yield
     finally:
-        with state(manager, worker):
-            lock.release()
+        lock.release()
+        # The next probe can remove this unique marker if another state decision is in progress.
+        with suppress(Timeout), state(manager, worker, wait=0):
             Path(lock.lock_file).unlink(missing_ok=True)
 
 
