@@ -158,6 +158,39 @@ def check(homes=()):
     return list(rows.values())
 
 
+def foreground_versions(homes, managed, version):
+    """Describe the foreground gateways of these profiles, including compatible start lines."""
+    import psutil
+
+    found = []
+    for home in homes:
+        for path in sorted((home / ".dot_bridge").glob("serve-*.json")):
+            try:
+                port = int(path.stem.removeprefix("serve-"))
+                if managed[str(home)].get("port") == port:
+                    continue
+                record = json.loads(read_shared(path))
+                pid = record["pid"]
+                if type(pid) is not int or pid <= 0:
+                    continue
+                connections = psutil.Process(pid).net_connections(kind="tcp")
+                if not any(c.status == psutil.CONN_LISTEN and c.laddr.port == port for c in connections):
+                    continue
+                found.append(
+                    dict(
+                        home=str(home),
+                        port=port,
+                        pid=pid,
+                        running_version=record.get("version"),
+                        update_action="keep_running",
+                        target_version=version,
+                    )
+                )
+            except (OSError, ValueError, KeyError, TypeError, psutil.Error):
+                continue  # A server can exit between recording its port and checking its listener.
+    return found
+
+
 def advice(rows):
     """One line for each gateway. It holds the refused option only, never the rest of the start line."""
     lines = []

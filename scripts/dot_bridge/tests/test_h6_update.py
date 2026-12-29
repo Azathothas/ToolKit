@@ -821,3 +821,32 @@ def test_update_leaves_an_editable_uv_tool_in_its_checkout(update, monkeypatch):
     monkeypatch.setattr(updater, "release", lambda _: pytest.fail("looked up a release for an editable checkout"))
     assert "checkout" in updater.update_release(args)["error"]
     assert not (root / VERSIONS).exists()
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_keep_reports_a_live_foreground_listener_with_a_compatible_start_line(update, dry_run):
+    import socket
+
+    args, _, home, _ = update
+    args.keep_gateways = True
+    args.dry_run = dry_run
+    records = home / ".dot_bridge"
+    records.mkdir()
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        record = records / f"serve-{port}.json"
+        record.write_text(json.dumps({"pid": os.getpid(), "version": "0.1.20"}))
+        report = updater.update_release(args)
+        assert report["foreground_gateways"] == [
+            dict(
+                home=str(home),
+                port=port,
+                pid=os.getpid(),
+                running_version="0.1.20",
+                update_action="keep_running",
+                target_version="2.0.0",
+            )
+        ]
+    assert not updater.update_release(args).get("foreground_gateways")

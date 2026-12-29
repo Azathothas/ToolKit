@@ -960,7 +960,11 @@ def update_release(args, *, ask=None):
                 if p.name not in {"current", active}
             ]
 
-        def summarize_profiles():
+        def summarize():
+            from .gateway_lines import foreground_versions
+
+            if rows := foreground_versions(homes, report["gateways"], TAG.fullmatch(tag)[1]):
+                report["foreground_gateways"] = rows
             count = sum("error" in row for row in report["profiles"].values())
             report["profile_errors"] = count
             if count:
@@ -1018,7 +1022,7 @@ def update_release(args, *, ask=None):
                 if keep_gateways:
                     report_older(gateways, candidate_python)
             report["verify"] = ["installed launcher version", "PATH version", "managed client hashes", "gateway health"]
-            summarize_profiles()
+            summarize()
             return report
         preflight(python_for(versions / active / "tools/dot-bridge" if active else root))
         with writer(root):
@@ -1111,7 +1115,7 @@ def update_release(args, *, ask=None):
                     report["first_installation"].update(
                         status="replaced", message="The public launchers now start the replacement installation."
                     )
-        summarize_profiles()
+        summarize()
         return report
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, BridgeError) as exc:
         return dict(report, error=str(exc))
