@@ -113,12 +113,16 @@ def survey(scan, until):
                     pass
         return files, size
 
+    covered_targets = set((*scan["roots"], *temporary))
+
     def follow(path):
         """What a link leads to outside of the saved folders is walked once, like a folder of its own."""
         target = Path(os.path.realpath(path))
         if secret_path(scan, path):
             scan["closed"].append(target)
-        if inside(target, (*scan["roots"], *temporary, *extra)) or target.parts[1:2] in (("proc",), ("sys",), ("dev",)):
+        if target.parts[1:2] in (("proc",), ("sys",), ("dev",)):
+            return
+        if target in covered_targets or any(parent in covered_targets for parent in target.parents):
             return
         try:
             info = target.lstat()
@@ -130,9 +134,11 @@ def survey(scan, until):
         if any(target in root.parents for root in (*scan["roots"], *temporary)):
             skip(path, "link to a folder that holds the saved ones", True)
         elif stat.S_ISDIR(info.st_mode):
+            covered_targets.add(target)
             extra.append(target)
             stack.append((target, info.st_dev, "save"))
         elif info.st_ctime_ns > start:
+            covered_targets.add(target)
             extra.append(target)
             action, reason, top = verdict(scan, target, info)
             if action == SAVE:

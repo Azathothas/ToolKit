@@ -132,17 +132,33 @@ def test_two_links_and_a_parent_that_comes_later(machine, end, tmp_path):
     assert ended and {path.rsplit("/", 1)[1] for path in files(saved)} >= {"x", "y"}
 
 
-@pytest.mark.parametrize("count", [300])  # 2,000 take 102 s, and the save says that its time was over.
+@pytest.mark.parametrize("count", [300])
 def test_many_links_to_different_files(machine, end, tmp_path, count):
     begin_lease(machine)
     (tmp_path / "data").mkdir()
     for number in range(count):
         (tmp_path / f"data/{number}").write_text(str(number))
         (machine.work / f"l{number}").symlink_to(tmp_path / f"data/{number}")
-    began = time.monotonic()
+    # Count ancestry checks for the distinct targets in the collector process.
+    # Comparing every target with all earlier ones needs count*(count-1)/2.
+    evidence = tmp_path / "ancestry-checks"
+    machine.instrument.program = f"""
+import atexit
+time.monotonic = time.process_time
+target_dir = Path({str(tmp_path / "data")!r})
+target_parents = Path.parents
+visits = 0
+def parents(path):
+    global visits
+    if path.parent == target_dir:
+        visits += 1
+    return target_parents.__get__(path)
+Path.parents = property(parents)
+atexit.register(lambda: Path({str(evidence)!r}).write_text(str(visits)))
+"""
     ended, saved, rows = end()
-    print("SPENT", round(time.monotonic() - began), "FILES", len(saved["files"]))
-    assert ended and len(saved["files"]) == count and time.monotonic() - began < 20
+    assert 0 < int(evidence.read_text()) <= count * 32
+    assert ended and len(saved["files"]) == count
 
 
 @pytest.mark.parametrize("name", ["deploy.pem", ".env", "id_ed25519"])
