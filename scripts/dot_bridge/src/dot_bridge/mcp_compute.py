@@ -573,7 +573,8 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                         "env_push": ("local", "remote"),
                         "env_pull": ("local", "remote", "force"),
                     }
-                    params = {k: args[k] for k in fields.get(env_tool, ()) if k in args}
+                    target_tool = "env_status" if env_tool == "env_exec" and not args.get("argv") else env_tool
+                    params = {k: args[k] for k in fields.get(target_tool, ()) if k in args}
                     return {
                         "schema": "compute/1",
                         "state": "refused",
@@ -581,8 +582,8 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                         "reason": "env_draft",
                         "error_code": "env_draft",
                         "exit_code": 1,
-                        "error": f"This is an env draft. Use {env_tool}.",
-                        "next": {"tool": env_tool, "arguments": {"worker": worker, **params}},
+                        "error": f"This is an env draft. Use {target_tool}.",
+                        "next": {"tool": target_tool, "arguments": {"worker": worker, **params}},
                     }
             return handler(args, ctx)
 

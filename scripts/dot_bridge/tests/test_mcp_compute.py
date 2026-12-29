@@ -1142,3 +1142,20 @@ def test_refused_extension_can_be_replayed_without_reentering_ttl(running, monke
         assert not failed and result["requested_expires_at"] == compute_lifecycle.utc(3020), result
     finally:
         d.close()
+
+
+@pytest.mark.parametrize("action", ["list", "log", "wait", "stop"])
+def test_draft_job_refusal_offers_a_callable_inspection(tmp_path, action):
+    d = server(tmp_path, bundle=make_bundle(Compute()))
+    try:
+        draft, failed = call(d, "env_start", draft=True)
+        assert not failed
+        worker = draft["worker"]
+        result, failed = call(d, "compute_job", lease=worker, action=action, name="check")
+        assert failed and result["reason"] == "env_draft"
+        step = result["next"]
+        status, failed = call(d, step["tool"], **step["arguments"])
+        assert not failed, status
+        assert step == {"tool": "env_status", "arguments": {"worker": worker}}
+    finally:
+        d.close()
