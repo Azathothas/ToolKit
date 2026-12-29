@@ -2,6 +2,7 @@
 """Explicit, journalled replacement of a named lease or a snapshot of the unfit leases."""
 
 import time
+from contextlib import nullcontext
 
 from filelock import Timeout
 
@@ -191,9 +192,9 @@ def stage_after_handover(item):
     return item["stage"] in ("publish", "park", "claim", "doors", "withdraw")
 
 
-def preview(manager, target, visible):
+def preview(manager, sources):
     machines = []
-    for item in snapshot(manager, target, visible):
+    for item in sources:
         worker = item["handle"]
         name = item["alias"] or worker
         row = manager.record(worker) or {}
@@ -210,7 +211,9 @@ def preview(manager, target, visible):
         ]
         notices, blocked = [], []
         seconds = {"ssh": 0}
-        if node := member.get("guest_node"):
+        if node := item.get("tailnet"):
+            host = tailnet.public_name(node)
+        elif node := member.get("guest_node"):
             host = node.get("hostname") or (member.get("uml_identity") or {}).get("name", "guest name")
             try:
                 service = tailnet.guest.workers(manager, member)
@@ -219,15 +222,17 @@ def preview(manager, target, visible):
                 blocked.append(
                     "The published tailnet name is unconfirmed. Check the enrollment credential and source device."
                 )
+        if node:
             moves.append(f"tailnet name {host} and its access tag")
             notices.append("the tailnet receives the old and new device renames")
             seconds["tailnet"] = None
-        if group := member.get("group"):
+        if group := item.get("group") or member.get("group"):
             notices.append(
                 f"members of {group['name']} receive the new SSH keys and relay pair through their profile timers"
             )
             seconds["group"] = None
-        if not row:
+        stage = item.get("stage")
+        if not row and stage not in ("complete", "retire"):
             blocked.append("The selected source has ended.")
         for field in ("shares", "direct_tailnet", "group"):
             if field in member:
@@ -235,7 +240,19 @@ def preview(manager, target, visible):
                     end.eligible({field: member[field]})
                 except BridgeError as exc:
                     blocked.append(str(exc).replace("share NAME", f"share {name}"))
-        lines = ["Move " + ", ".join(moves) + "."]
+        replacement = work.candidate(item) if item.get("winner") else None
+        if stage == "complete":
+            lines = [item.get("detail") or OUTCOMES.get(item.get("outcome"), "This replacement is already complete.")]
+        elif stage in ("publish", "park", "claim", "doors", "withdraw", "retire") or (
+            stage == "handover" and member.get("replacement_retire") == item["id"]
+        ):
+            lines = [f"The alias handover is already committed. Resume at {stage} on the recorded leases."]
+            if node:
+                lines.append(f"The recorded public tailnet name is {host}.")
+        else:
+            lines = ["Move " + ", ".join(moves) + "."]
+            if stage:
+                lines.append(f"The journal resumes at {stage}.")
         if "tailnet" in seconds:
             lines.append(f"Each tailnet rename waits up to {tailnet.NAME_WAIT_S} seconds for propagation checks.")
         if "group" in seconds:
@@ -249,7 +266,9 @@ def preview(manager, target, visible):
         machines.append(
             dict(
                 source=worker,
-                source_name=name,
+                source_name=compute_session.alias_of(member) or name,
+                replacement=replacement,
+                resume_stage=stage,
                 name=name,
                 stage="preview",
                 state="blocked" if blocked else "preview",
@@ -273,12 +292,10 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
     for path in [*([] if trial is None else [trial]), *expect, *inputs]:
         if "/".join(check_relative(path)) != path:
             raise ValidationError("Use a workspace-relative path.")
-    if dry_run:
-        return preview(manager, target, visible)
     plan = Plan(manager.path.parent)
     machines = []
     try:
-        with plan.lock:
+        with nullcontext() if dry_run else plan.lock:
 
             def select():
                 return [
@@ -323,7 +340,9 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                     target == item["handle"] or compute_session.resolve_handle(manager, target) == new
                 )
 
-            data = plan.open(target, select, scope=scope, completed=completed)
+            data = plan.open(target, select, scope=scope, completed=completed, read_only=dry_run)
+            if dry_run:
+                return preview(manager, data["sources"])
             for index, item in enumerate(data["sources"]):
                 if (
                     trial

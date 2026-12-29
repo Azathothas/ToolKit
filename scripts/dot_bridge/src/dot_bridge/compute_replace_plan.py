@@ -36,7 +36,7 @@ class Plan:
         self.path = directory / "compute-replace.json"
         self.lock = FileLock(str(self.path) + ".lock", timeout=0, mode=0o600)
 
-    def open(self, target, select, *, scope=None, completed=None):
+    def open(self, target, select, *, scope=None, completed=None, read_only=False):
         try:
             current = json.loads(read_shared(self.path))
             if (
@@ -83,6 +83,8 @@ class Plan:
             and completed(current)
         ):
             return current
+        if read_only:
+            return {"sources": select()}
         sources = []
         for source in select():
             ident = secrets.token_hex(12)

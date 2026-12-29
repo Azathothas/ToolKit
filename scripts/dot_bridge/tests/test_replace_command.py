@@ -164,3 +164,31 @@ def test_preview_neither_opens_a_journal_nor_orders_an_enrollment(tmp_path, monk
     shown = replace.display(report)
     assert code == 1 and all(word in shown for word in ("dev.dbr", "public", "team", "--off", "seconds"))
     assert not list(tmp_path.iterdir())
+
+
+def test_preview_after_alias_move_reads_the_saved_step_without_reselecting(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace as replace
+
+    plan = replace.Plan(tmp_path)
+    data = plan.open("dev", lambda: [dict(handle="old", alias="dev")])
+    item = data["sources"][0]
+    item.update(
+        stage="claim", winner=item["names"][0], tailnet=dict(name="guest", dns_label="public"), group=dict(name="team")
+    )
+    item["candidates"][item["winner"]] = {"handle": "new"}
+    plan.save(data)
+    before = plan.path.read_bytes()
+    manager = SimpleNamespace(
+        path=tmp_path / "leases.json", record=lambda h: {"compute": {"alias": "spare" if h == "old" else "dev"}}
+    )
+    monkeypatch.setattr(replace, "snapshot", lambda *a: pytest.fail("selected a fresh source"))
+    report, code = replace.command(manager, "dev", dry_run=True)
+    machine = report["machines"][0]
+    assert (
+        code == 0
+        and machine["resume_stage"] == "claim"
+        and machine["source"] == "old"
+        and machine["replacement"] == "new"
+    )
+    assert all(word in machine["detail"] for word in ("already", "public", "team"))
+    assert plan.path.read_bytes() == before
