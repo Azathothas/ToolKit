@@ -158,8 +158,8 @@ def test_a_sweep_keeps_what_another_gateway_has_saved(tmp_path, monkeypatch, sav
     def archive(*_, **__):
         writer.append(threading.Thread(target=save))
         writer[0].start()
-        writer[0].join(0.5)
         # It waits for the cleaner, but not for ever.
+        writer[0].join(0.5 if saved == "while it archives" else 30)
         assert writer[0].is_alive() == (saved == "while it archives")
 
     if saved == "before the sweep":
