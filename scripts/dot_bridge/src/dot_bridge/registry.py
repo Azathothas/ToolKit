@@ -1633,10 +1633,14 @@ FAILURES = {
     "replacement_pending": Failure("other", "compute", "Resume the replacement named in the receipt."),
     "replacement_busy": Failure("other", "compute", "Wait for the current replacement to finish."),
     "lease_inspection_active": Failure("other", "compute", "Wait for the open retirement inspection to finish."),
-    "replacement_unverified": Failure("other", "compute", "Inspect the reported source and candidate before resuming."),
-    "replacement_disk_changed": Failure("other", "compute", "Inspect both recorded lease handles."),
+    "replacement_unverified": Failure(
+        "other", "compute", "Look on the machine that you replace. The message names the entry and the command."
+    ),
+    "replacement_disk_changed": Failure("other", "compute", "See both leases in dot_bridge compute list."),
     "replacement_copy_incomplete": Failure("other", "compute", "Repeat the replacement to resume its verified copy."),
-    "replacement_conflict": Failure("other", "compute", "Inspect the conflicting workspace entries on both disks."),
+    "replacement_conflict": Failure(
+        "other", "compute", "Rename the named entry on the machine that you replace, then repeat the command."
+    ),
     "setup_unverified": Failure("other", "compute", "Inspect the original setup receipt before resuming."),
     "setup_failed": Failure("other", "compute", "Inspect the candidate with compute job log LEASE setup."),
     "trial_unverified": Failure("other", "compute", "Inspect the recorded trial with compute job list LEASE."),

@@ -70,7 +70,7 @@ def identity(row, handle, disk, *, source=True):
     ):
         refuse(
             "replacement_disk_changed",
-            "The recorded lease or disk changed. Inspect both leases with dot_bridge compute list.",
+            "The recorded lease or disk changed. See both leases in dot_bridge compute list.",
         )
     if source:
         eligible(m)
@@ -81,7 +81,7 @@ def require_fit(member):
     if compute_fitness.verdict(member, time.time()):
         refuse(
             "conflict",
-            "The selected replacement is now unfit. Both leases remain. Inspect them with dot_bridge compute list.",
+            "The selected replacement is now unfit. Both leases remain. See them in dot_bridge compute list.",
         )
 
 
@@ -100,7 +100,7 @@ def transfer(rows, item):
         if not fault or sorted(fault["causes"]) != item.get("measured_causes", sorted(item.get("causes", []))):
             refuse(
                 "conflict",
-                "The unfit verdict changed before handover. Both leases remain. Inspect them with dot_bridge compute list.",
+                "The unfit verdict changed before handover. Both leases remain. See them in dot_bridge compute list.",
             )
     if (
         compute_session.alias_of(source) != item["alias"]
@@ -119,7 +119,7 @@ def transfer(rows, item):
     ):
         refuse(
             "conflict",
-            "The source or candidate changed ownership or setup. Inspect both leases with dot_bridge compute list.",
+            "The source or candidate changed ownership or setup. See both leases in dot_bridge compute list.",
         )
     from .compute_replace_tailnet import binding
 
@@ -468,7 +468,7 @@ def retire(manager, item):
         finish_target(manager, item)
         return
     if row["compute"].get("replacement_retire") != item["id"]:
-        refuse("conflict", "The source retirement receipt changed. Inspect both leases with dot_bridge compute list.")
+        refuse("conflict", "The source retirement receipt changed. See both leases in dot_bridge compute list.")
     with ExitStack() as stack:
         if row["state"] == "running":
             stack.enter_context(compute_writers.activity(manager, old, "inspection", exclusive=True))
@@ -489,7 +489,7 @@ def finish_target(manager, item):
     if not released(manager, item):
         refuse(
             "cleanup_pending",
-            "The source record is gone but this replacement has no confirmed release receipt. Inspect both lease handles with dot_bridge compute list.",
+            "The source record is gone but this replacement has no confirmed release receipt. See both lease handles in dot_bridge compute list.",
         )
 
     release_target(manager, item)

@@ -1033,7 +1033,7 @@ def check_before_discard(manager, worker, row):
                 else "The replacement copy or shutdown checks could not be verified."
             )
             raise BridgeError(
-                f"{detail} Retirement was cancelled. Inspect both leases before resuming dot_bridge compute replace {target}.",
+                f"{detail} Retirement was cancelled. The previous machine is unchanged. Repeat dot_bridge compute replace {target} --yes.",
                 code="saved_source_changed" if changed else "saved_source_unverified",
                 details={"changed_paths": paths, "replacement_target": target},
             ) from exc

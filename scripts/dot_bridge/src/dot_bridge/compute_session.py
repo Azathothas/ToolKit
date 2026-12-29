@@ -1229,7 +1229,7 @@ def proxy(manager, host, route="auto", *, host_plane=False, replacement_copy=Non
                 and not member.get("fleet_ending")
             ):
                 raise BridgeError(
-                    "The copy destination is no longer reserved. Inspect both leases with dot_bridge compute list.",
+                    "The copy destination is no longer reserved. See both leases in dot_bridge compute list.",
                     code="conflict",
                 )
         elif not bridge_env.get(TICKET_ENV) and row["compute"].get("fleet"):  # ssh or scp of the user, by its name.

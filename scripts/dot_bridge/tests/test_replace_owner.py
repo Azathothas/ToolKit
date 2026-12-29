@@ -684,3 +684,17 @@ def test_another_command_leaves_the_only_copy_to_its_user(tmp_path, monkeypatch)
         assert swap.give_up(s.manager, s.plan, beside="another") == ["dev"]
     assert "n1" in s.rows and "fleet" not in s.rows["n1"]["compute"] and not s.ended
     assert json.loads(s.plan.path.read_text())["finished"]
+
+
+def test_no_words_of_a_replacement_send_a_person_to_both_machines():
+    """Seen live: "Inspect both workspaces" led to a login on the new machine. The registry prints such words too."""
+    import re
+    from dot_bridge import registry
+
+    bad = re.compile(r"(?i)inspect both|both disks|both workspaces|both leases remain\. inspect|source and candidate")
+    for path in sorted(Path(work.__file__).parent.glob("compute_replace*.py")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            assert not bad.search(line), (path.name, line)
+    text = Path(registry.__file__).read_text(encoding="utf-8")
+    lines = [line for line in text.splitlines() if re.search(r'"(replacement|setup|trial)_\w+": Failure', line)]
+    assert len(lines) > 5 and not [line for line in lines if bad.search(line)]

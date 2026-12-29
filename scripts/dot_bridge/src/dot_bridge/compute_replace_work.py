@@ -35,7 +35,7 @@ def recorded_disk(manager, item, handle):
         and not (old and member.get("replacement_retire") == item["id"])
     ):
         raise BridgeError(
-            "The recorded disk changed. Inspect both leases with dot_bridge compute list.",
+            "The recorded disk changed. See both leases in dot_bridge compute list.",
             code="replacement_disk_changed",
         )
     if not old and (
@@ -378,7 +378,8 @@ def copy(manager, item, save, *, remaining=False):
                 for p in (left, right)
             ):
                 raise BridgeError(
-                    "Invalid copy staging path. Inspect the leases before resuming.", code="replacement_unverified"
+                    "The place of the archive on a machine was not valid. Nothing was moved. Repeat the command.",
+                    code="replacement_unverified",
                 )
             _, code = compute_copy.command(
                 manager,

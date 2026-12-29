@@ -111,7 +111,7 @@ def reserve(manager, item):
     member = end.identity(row, item["generation"], item["disk"])
     if compute_session.alias_of(member) != item.get("alias"):
         raise BridgeError(
-            "The source name changed after selection. Inspect both names with dot_bridge compute list.", code="conflict"
+            "The source name changed after selection. See both names in dot_bridge compute list.", code="conflict"
         )
     if not was_admitted(row) or member.get("fleet"):
         raise BridgeError(
@@ -316,7 +316,7 @@ def advance(manager, plan, data, item, say):
                 and old.get("compute", {}).get("replacement_retire") == item["id"]
             ):
                 raise BridgeError(
-                    "The handover records disagree. Inspect both handles with compute list.", code="conflict"
+                    "The handover records disagree. See both handles in dot_bridge compute list.", code="conflict"
                 )
         elif stage in ("inspect", "handover"):
             if stage == "inspect" and item.get("inputs"):
@@ -356,7 +356,7 @@ def advance(manager, plan, data, item, say):
         elif stage == "retire":
             if not item.get("end_old"):
                 raise BridgeError(
-                    "This older retirement has no --end-old decision. Inspect both handles with compute list.",
+                    "This older retirement has no --end-old decision. See both handles in dot_bridge compute list.",
                     code="conflict",
                 )
             shown = dict(

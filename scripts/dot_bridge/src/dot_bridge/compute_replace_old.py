@@ -72,7 +72,7 @@ def finish(manager, item):
     def release(member):
         if (member.get("replacement_old") or {}).get("id") != item["id"]:
             raise BridgeError(
-                "The original lease has no matching handover record. Inspect both handles with compute list.",
+                "The original lease has no matching handover record. See both handles in dot_bridge compute list.",
                 code="conflict",
             )
         member.pop("replacement_access", None)
@@ -202,7 +202,9 @@ def protect(manager, worker, now):
         member = compute_draft.local(manager, worker, row)
         note = member["replacement_old"]
         if note["handle"] != worker or life.another_machine(member) or manager._stop_request(worker).exists():
-            raise BridgeError("The previous lease changed. Inspect both handles with compute list.", code="conflict")
+            raise BridgeError(
+                "The previous lease changed. See both handles in dot_bridge compute list.", code="conflict"
+            )
         if note.get("guard"):
             return False
         if not note.get("pending"):
