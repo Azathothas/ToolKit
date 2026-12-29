@@ -2891,26 +2891,27 @@ class WorkerBridge:
 
     def _lock_binding(self, st, binding, *, whole_history=False):
         """Fence a disconnected HTTP owner without releasing another thread's mutex."""
-        acquired = binding.lock.acquire(blocking=False)
-        owner = binding.owner
-        if not acquired and owner and owner.no_readers and owner.no_readers() and owner.req.receipt:
-            prior = owner.req.receipt
-            saved = prior.data
-            handle = owner.handle
-            if (
-                saved.get("state") == "active"
-                and saved.get("key") == binding.key
-                and saved.get("generation") == handle.session.generation
-                and saved.get("turn_id") == handle.turn_id
-                and saved.get("prefix")
-            ):
-                successor = st.store.replace_orphan(binding, owner, prior)
-                if successor:
-                    binding = successor
-                    acquired = True
-        if not acquired and not binding.lock.acquire(timeout=BINDING_LOCK_TIMEOUT_S):
-            raise BridgeError("Another request on this conversation is still running.", code="busy")
+        locked = None
         try:
+            locked = binding if binding.lock.acquire(blocking=False) else None
+            owner = binding.owner
+            if locked is None and owner and owner.no_readers and owner.no_readers() and owner.req.receipt:
+                prior = owner.req.receipt
+                saved = prior.data
+                handle = owner.handle
+                if (
+                    saved.get("state") == "active"
+                    and saved.get("key") == binding.key
+                    and saved.get("generation") == handle.session.generation
+                    and saved.get("turn_id") == handle.turn_id
+                    and saved.get("prefix")
+                ):
+                    locked = st.store.replace_orphan(binding, owner, prior)
+            if locked is None:
+                locked = binding if binding.lock.acquire(timeout=BINDING_LOCK_TIMEOUT_S) else None
+                if locked is None:
+                    raise BridgeError("Another request on this conversation is still running.", code="busy")
+            binding = locked
             if binding.fenced:
                 raise BridgeError("Conversation owner changed. Retry the request.", code="upstream_unavailable")
             if binding.orphan:
@@ -2931,7 +2932,8 @@ class WorkerBridge:
                 binding.orphan = None
             return binding
         except BaseException:
-            binding.lock.release()
+            if locked is not None:
+                locked.lock.release()
             raise
 
     def _leave_prior(self, st, binding, prior, result, waited, effects, whole_history, thread=None):

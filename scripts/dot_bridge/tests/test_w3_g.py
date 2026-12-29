@@ -885,3 +885,37 @@ def test_interrupted_admission_return_clears_owner(tmp_path):
             assert req.receipt.data["turn_id"] and len(asb.added) == 1
     finally:
         bridge.close()
+
+
+def test_interrupt_while_checking_binding_ownership():
+    import sys
+
+    bridge = provider.WorkerBridge(lambda *_: None, janitor=False)
+    binding = provider.Binding("key", "header", "scope")
+    acquired = []
+
+    def interrupt(frame, event, arg):
+        if frame.f_code is not provider.WorkerBridge._lock_binding.__code__:
+            return None
+        if event == "line" and binding.lock.locked():
+            acquired.append(True)
+            raise KeyboardInterrupt()
+        return interrupt
+
+    previous = sys.gettrace()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            sys.settrace(interrupt)
+            bridge._lock_binding(None, binding)
+    finally:
+        sys.settrace(previous)
+    assert acquired and not binding.lock.locked()
+
+    def interrupted_reader_check():
+        raise MemoryError()
+
+    binding.owner = SimpleNamespace(no_readers=interrupted_reader_check)
+    with binding.lock:
+        with pytest.raises(MemoryError):
+            bridge._lock_binding(None, binding)
+        assert binding.lock.locked()
