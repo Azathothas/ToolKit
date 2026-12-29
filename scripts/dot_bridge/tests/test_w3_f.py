@@ -828,8 +828,8 @@ def test_a_clock_that_goes_back_does_not_hold_a_new_compaction(config, monkeypat
     owner = run(pool, request(text="before", received=now)).member
     _shifted(monkeypatch, -3600)
     options = dict(starts_anew=lambda attempt: True, compatible=lambda member, candidate: member != owner)
-    moved = run(pool, request(text="summary", received=now - 3500), **options).member
+    moved = run(pool, request(text="summary", received=now - 3601), **options).member
     assert moved != owner
     options["compatible"] = lambda member, candidate: member == owner
     with pytest.raises(PoolError):  # The order counts again from the new time on.
-        run(pool, request(text="held", received=now - 3550), **options)
+        run(pool, request(text="held", received=now - 3650), **options)
