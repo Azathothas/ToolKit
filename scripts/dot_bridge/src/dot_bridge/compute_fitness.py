@@ -26,16 +26,10 @@ def boot_of(member, now):
     return machine.get("boot") or speed.get("boot")
 
 
-def settled_after(member):
-    # A newly admitted or restarted lease can still be bringing up its proxy.
-    start = max(member.get("admitted_at") or 0, (member.get("restarted") or {}).get("at") or 0)
-    return start + TOGETHER if start else 0
-
-
 def recent(member, now):
     boot = boot_of(member, now)
     rows = member.get("network_history") or []
-    start = bisect_left(rows, max(now - WINDOW, settled_after(member)), key=lambda row: row["at"])
+    start = bisect_left(rows, max(now - WINDOW, compute_network.settled_after(member)), key=lambda row: row["at"])
     return [
         row for row in rows[start:] if now - WINDOW < row["at"] <= now and row["boot"] == boot and not row.get("busy")
     ]
@@ -125,7 +119,7 @@ def compare_history(member, rows, peers, now):
         if previous.get("boot") == boot
         and hit.get("peer")
         and now - 86400 < hit["at"] <= now - WINDOW
-        and hit["at"] >= settled_after(member)
+        and hit["at"] >= compute_network.settled_after(member)
     ]
     hits = corroborated(rows, peers)
     history = (older + hits)[-256:]
@@ -142,11 +136,20 @@ def verdict(member, now):
     boot, speed = boot_of(member, now), member.get("speed") or {}
     causes = {}
     compared = member.get("slow_cpu") or speed
-    if boot and compared.get("boot") == boot and compared.get("at", 0) <= now and is_slow(compared.get("ratio")):
+    if (
+        boot
+        and compared.get("boot") == boot
+        and compute_network.settled_after(member) <= compared.get("at", 0) <= now
+        and is_slow(compared.get("ratio"))
+    ):
         causes["slow"] = {k: compared[k] for k in ("seconds", "ratio", "at")}
         causes["slow"]["since"] = min(compared.get("since", compared["at"]), compared["at"])
     fault = member.get("network_fault")
-    if fault and fault["boot"] == boot and settled_after(member) <= fault["since"] <= now < fault["until"]:
+    if (
+        fault
+        and fault["boot"] == boot
+        and compute_network.settled_after(member) <= fault["since"] <= now < fault["until"]
+    ):
         causes["network"] = fault
     downloads = member.get("download_history") or []
     if (
@@ -157,7 +160,7 @@ def verdict(member, now):
             or downloads[-1]["target"] == compute_network.target_id(member["download_url"])
         )
     ):
-        if transfer := compute_download.fault(downloads, now):
+        if transfer := compute_download.fault(downloads, now, after=compute_network.settled_after(member)):
             causes["download"] = transfer
     if causes:
         return {"since": min(value.get("since", value.get("at")) for value in causes.values()), "causes": causes}
@@ -216,7 +219,7 @@ def assess(manager, records, *, measured=None, now=None):
             and previous
             and previous["boot"] == fault["boot"]
             and previous["until"] >= fault["since"]
-            and previous["since"] >= settled_after(member)
+            and previous["since"] >= compute_network.settled_after(member)
         ):
             fault["since"] = min(fault["since"], previous["since"])
         speed = member.get("speed") or {}

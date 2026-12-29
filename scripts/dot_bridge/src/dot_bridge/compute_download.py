@@ -220,7 +220,10 @@ def reserve(manager, row, now):
 def remember(member, sample, boot, now):
     if not sample:
         return
-    rows = [*member.get("download_history", []), dict(sample, boot=boot)]
+    sample = dict(sample, boot=boot)
+    if sample["at"] < compute_network.settled_after(member):
+        sample["warming_up"] = True
+    rows = [*member.get("download_history", []), sample]
     recent = {(r["at"], r["target"], r["boot"]): r for r in rows if now - 86400 < r["at"] <= now}
     member["download_history"] = [recent[key] for key in sorted(recent)[-96:]]
 
@@ -232,6 +235,10 @@ def histories(members, boots, now):
     }
 
 
+def comparable(sample):
+    return not sample.get("busy") and not sample.get("warming_up")
+
+
 def together(a, b):
     return abs(a["at"] - b["at"]) + max(a.get("timing_error_s", 0), b.get("timing_error_s", 0)) <= 30
 
@@ -239,22 +246,20 @@ def together(a, b):
 def baseline(sample, peers, batch):
     from statistics import median
 
-    if sample.get("busy"):
+    if not comparable(sample):
         return None
     size = sample.get("sample_bytes", SIZE)
     simultaneous = [sample]
     if batch:
         simultaneous.extend(
-            s for s in batch if not s.get("busy") and s["target"] == sample["target"] and together(s, sample)
+            s for s in batch if comparable(s) and s["target"] == sample["target"] and together(s, sample)
         )
     daily = []
     for history in peers:
         eligible = [
             s
             for s in history
-            if not s.get("busy")
-            and s["target"] == sample["target"]
-            and sample["at"] - 86400 < s["at"] <= sample["at"] + 30
+            if comparable(s) and s["target"] == sample["target"] and sample["at"] - 86400 < s["at"] <= sample["at"] + 30
         ]
         if not eligible:
             continue
@@ -318,7 +323,7 @@ def compare(name, histories, batch):
     return result
 
 
-def fault(rows, now):
+def fault(rows, now, *, after=0):
     """Two independent low looks at the currently selected object and boot."""
     if not rows:
         return None
@@ -327,7 +332,7 @@ def fault(rows, now):
     for row in reversed(rows):
         if (row["boot"], row["target"]) != (latest["boot"], latest["target"]) or not now - 86400 < row["at"] <= now:
             continue
-        if row.get("busy"):
+        if not comparable(row) or row["at"] < after:
             continue
         comparison = row.get("comparison") or {}
         middle = comparison.get("median_mb_s")

@@ -83,6 +83,12 @@ def targets(urls):
     raise ValidationError("Choose up to four HTTPS probe URLs without credentials, queries or fragments.")
 
 
+def settled_after(member):
+    # A newly admitted or restarted lease can still be bringing up its proxy.
+    start = max(member.get("admitted_at") or 0, (member.get("restarted") or {}).get("at") or 0)
+    return start + 30 if start else 0
+
+
 def target_id(url):
     return hashlib.sha256(url.encode()).hexdigest()[:24]
 

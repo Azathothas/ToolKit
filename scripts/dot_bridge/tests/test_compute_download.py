@@ -370,3 +370,35 @@ def test_explicit_busy_looks_preserve_rates_without_declaring_the_lease_slow(clo
     subject = report["machines"][0]
     assert code == 0 and subject["download"]["mb_s"] == 1 and subject["network"]["failed"] == 2
     assert subject["unfit"] is None
+
+
+def test_startup_measurements_show_rates_without_counting_as_slow_controls(cloud, monkeypatch):  # noqa: F811
+    import time
+
+    names = ["new", "peer-a", "peer-b", "peer-c"]
+    for name in names:
+        key = cloud.lease(name)
+        if name == "new":
+            look.change(cloud.manager, key, lambda m: m.update(admitted_at=time.time() - 20))
+    age = 15
+
+    def execute(manager, row, argv, limit):
+        new = row["compute"]["alias"] == "new"
+        seconds = 5 if new else 1
+        speed = dict(
+            rounds=[seconds, seconds],
+            cpu="cpu",
+            cpus=1,
+            boot="b",
+            download=[age, dict(code="200", bytes=1000000, seconds=1 if new else 0.2, state="complete")],
+        )
+        return {"exit_code": 0, "stdout": json.dumps(speed)}
+
+    monkeypatch.setattr(look, "on_machine", execute)
+    args = cli._build_parser().parse_args(["compute", "measure", *names, "--json"])
+    look.measure_command(cloud.manager, args)
+    age = 1
+    results, code = look.measure_command(cloud.manager, args)
+    new = results["machines"][0]
+    assert code == 0 and new["seconds"] == 5 and new["download"]["mb_s"] == 1
+    assert new["ratio"] is None and new["unfit"] is None

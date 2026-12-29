@@ -265,6 +265,11 @@ def measure(manager, lease, urls=None, download_url=None):
         speed = read_speed(reply["stdout"], urls, download_url, started=started)
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         raise BridgeError("The speed measurement gave no usable answer.", code="env_bad_response") from exc
+    settled = network.settled_after(row["compute"])
+    if started[0] < settled:
+        speed["warming_up"] = True
+    if speed["download"] and speed["download"]["at"] < settled:
+        speed["download"]["warming_up"] = True
     if busy(speed):
         for probe in speed["network"]["rounds"]:
             probe["busy"] = True
@@ -294,7 +299,7 @@ def container_cpu(manager, row):
 def compare(speeds):
     """{name: how many times slower than the middle of its kind}, for names with a speed. None without a middle: two
     processors differ by half although both machines are good, and of two or three machines nobody knows the slow one."""
-    idle = {name: speed for name, speed in speeds.items() if speed and not busy(speed)}
+    idle = {name: speed for name, speed in speeds.items() if speed and not speed.get("warming_up") and not busy(speed)}
     kinds = {}
     for speed in idle.values():
         kinds.setdefault(speed.get("cpu"), []).append(speed["seconds"])
