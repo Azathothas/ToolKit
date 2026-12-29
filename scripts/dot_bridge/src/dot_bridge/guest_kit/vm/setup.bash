@@ -421,7 +421,7 @@ guard() {                                                           # PID: stays
 }
 
 decoys() {                                                          # dot-bridge-guest _decoys PID-OF-THE-MACHINE: a process of its own, so that `up` can give them to a machine that runs
-  local i s b a rc; two=('' '')
+  local i s b a rc nothing; two=('' ''); exec {nothing}<> <(:)      # a pipe that nobody writes to: who reads it waits, without a program
   trap 'for i in "${two[@]}"; do [ -z "$i" ] || kill "$i" 2>/dev/null || true; done' EXIT; trap 'exit 0' TERM
   while runs "$1"; do
     b=0; for i in $(pgrep -u "$U" -x linux); do s=0; read -r s 2>/dev/null < "/proc/$i/oom_score" || true; [ "${s:-0}" -le "$b" ] || b=$s; done
@@ -429,7 +429,8 @@ decoys() {                                                          # dot-bridge
     for i in 0 1; do
       if [ -z "${two[i]}" ] || ! runs "${two[i]}"; then
         rc=0; [ -z "${two[i]}" ] || wait "${two[i]}" || rc=$?; [ $rc != 137 ] || echo "$(date -u +%FT%TZ) the runtime ran out of RAM and ended a decoy"
-        (exec -a dot-bridge-guest-decoy--ended-first-when-RAM-runs-out sleep infinity) & two[i]=$!
+        # bash and not sleep: where all of the coreutils are one program (Ubuntu 25.10 and later), it finds out by its name what to do, and ends under this one
+        (exec -a dot-bridge-guest-decoy--ended-first-when-RAM-runs-out bash -c "read -r <&$nothing") & two[i]=$!
       fi
       echo $a 2>/dev/null > "/proc/${two[i]}/oom_score_adj" || true
     done

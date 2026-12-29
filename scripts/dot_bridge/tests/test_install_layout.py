@@ -316,6 +316,27 @@ def test_shell_installer_keeps_its_exit_code_and_names_a_client(tmp_path):
     assert f"dot_bridge process {client.pid}, started by" in second.stdout
 
 
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+def test_the_uninstall_goes_on_where_uv_took_the_tools_folder_away(tmp_path, shell):
+    """uv 0.12 removes that folder with its last tool, uv 0.14 leaves two files in it."""
+    if not shutil.which(shell):
+        pytest.skip(shell + " is not installed")
+    text = (ROOT / "install.ps1").read_text(encoding="utf-8")
+    after = text.split("& $uv tool uninstall dot-bridge", 1)[1].split("\n        exit 0\n", 1)[0]
+    assert "[IO.File]::Delete" not in after and after.count("Remove-BridgeFile") == 4
+    remove = re.search(r"(?ms)^function Remove-BridgeFile.*?^\}\n", text)[0]
+    there = tmp_path / ".lock"
+    there.write_text("")
+    program = tmp_path / "remove.ps1"
+    program.write_text(
+        "$ErrorActionPreference = 'Stop'\n" + remove + "foreach ($path in $args) { Remove-BridgeFile $path }\n"
+    )
+    paths = [there, tmp_path / "missing", tmp_path / "no folder" / ".gitignore"]
+    argv = [shell, "-NoProfile", "-NonInteractive", *(["-ExecutionPolicy", "Bypass"] if os.name == "nt" else [])]
+    done = subprocess.run([*argv, "-File", program, *paths], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and not there.exists(), done.stderr
+
+
 @windows
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh.exe"])
 def test_real_installer_repairs_uv_tool_list(tmp_path, shell):

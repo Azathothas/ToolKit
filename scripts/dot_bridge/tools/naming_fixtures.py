@@ -731,7 +731,8 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     destination = args.out.resolve()
-    with tempfile.TemporaryDirectory() as temp, chdir(temp):
+    # The guard below compares resolved paths. The folder for temporary files can be a link or a short name of Windows.
+    with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as temp, chdir(temp):
         home = Path(temp)
         for name in tuple(os.environ):
             if name.upper().startswith(("DOT_BRIDGE", "RDV_", "CLAUDE", "CG_PROFILE", "CODEX_")):

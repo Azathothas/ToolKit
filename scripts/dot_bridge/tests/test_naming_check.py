@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -1144,6 +1145,21 @@ def test_released_golden_outputs():
     agents = json.loads((folder / "worker_list.json").read_text(encoding="utf-8"))["success"]
     assert agents["structuredContent"]["server_version"] == "1.2.3+" + "ab" * 6
     assert json.loads(agents["content"][0]["text"]) == agents["structuredContent"]
+
+
+def test_the_golden_outputs_do_not_ask_how_the_temporary_folder_is_named(tmp_path, monkeypatch):
+    """On some computers it is a link or, on Windows, a short name such as C:/Users/RUNNER~1."""
+    place, link = tmp_path / "place", tmp_path / "link"
+    place.mkdir()
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(place), str(link))
+    else:
+        link.symlink_to(place, target_is_directory=True)
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(link))
+    assert C.main(["fixtures"]) == 0
 
 
 def test_fixture_writer_requires_matching_applied_rename_at_same_depth(tmp_path):

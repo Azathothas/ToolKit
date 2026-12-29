@@ -2333,7 +2333,8 @@ def test_tracked_file_mode_and_byte_name(machine, tmp_path):
 
 def test_save_respects_git_ownership(machine, tmp_path):
     project = repository(machine.work / "project")
-    machine.instrument.program = "os.environ['GIT_TEST_ASSUME_DIFFERENT_OWNER'] = '1'"
+    # The settings of some computers trust every folder (safe.directory = *). Those are not the ones of this test.
+    machine.instrument.program = "os.environ.update(GIT_TEST_ASSUME_DIFFERENT_OWNER='1', GIT_CONFIG_NOSYSTEM='1')"
     code, receipt = machine.save()
     assert code == 2, receipt
     manifest = json.loads((machine.dest / "manifest.json").read_bytes())

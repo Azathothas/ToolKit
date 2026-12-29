@@ -18,7 +18,7 @@ import pytest
 if not sys.platform.startswith("linux") or not Path("/usr/sbin/sshd").is_file():
     pytest.skip("Needs Linux with an OpenSSH server", allow_module_level=True)
 
-import pwd
+from sshd_place import LOGIN, key_place
 
 from dot_bridge import compute_group, compute_keys
 from dot_bridge import env_access as env
@@ -78,10 +78,7 @@ elif verb == "connect":
 @pytest.fixture
 def team(monkeypatch):
     """The PC side of compute_group and machines a, b and c, which are folders here."""
-    # The path of a socket has to be short, and OpenSSH takes no keys below a folder that everybody can write to.
-    places = (tempfile.gettempdir(), pwd.getpwuid(os.getuid()).pw_dir)
-    place = next(one for one in places if not os.stat(one).st_mode & 0o022)
-    top = Path(tempfile.mkdtemp(prefix="g", dir=place))
+    top = Path(tempfile.mkdtemp(prefix="g", dir=key_place()))  # The path of a socket has to be short.
     (top / "the-relay").mkdir()
     pin = {"sha256": hashlib.sha256(RELAY.encode()).hexdigest(), "sources": ["https://127.0.0.1:9/podnet"]}
     monkeypatch.setattr(compute_group, "podnet", lambda: pin)
@@ -144,7 +141,9 @@ def team(monkeypatch):
 
     def ssh(own, target, *command, options=(), popen=False, program="ssh"):
         """OpenSSH takes the home folder of its user from the system and not from HOME, so the paths are written out."""
-        given = (top / own / ".ssh/dot-bridge-group.conf").read_text()
+        given = (
+            (top / own / ".ssh/dot-bridge-group.conf").read_text().replace("    User agent\n", f"    User {LOGIN}\n")
+        )
         config = top / own / "config-of-the-test"
         config.write_text(given.replace('"~/', f'"{top / own}/'))
         argv = [program, "-F", str(config), "-o", "BatchMode=yes", *options, *([target] if target else []), *command]

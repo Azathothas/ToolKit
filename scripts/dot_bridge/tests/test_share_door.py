@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ import pytest
 if not sys.platform.startswith("linux") or not Path("/usr/sbin/sshd").is_file():
     pytest.skip("Needs Linux with an OpenSSH server", allow_module_level=True)
 
+from sshd_place import LOGIN, key_place  # noqa: E402
 from test_compute_draft import lease  # noqa: E402, F401
 from test_compute_share import owner  # noqa: E402, F401
 from test_lease_locks import live  # noqa: E402, F401
@@ -46,10 +48,14 @@ signal.pidfd_send_signal = refusing(signal.pidfd_send_signal, lambda handle: nex
 
 
 @pytest.fixture
-def machine(tmp_path):
+def home():
+    with tempfile.TemporaryDirectory(prefix="dbt-", dir=key_place(), ignore_cleanup_errors=True) as folder:
+        yield Path(folder)
+
+
+@pytest.fixture
+def machine(tmp_path, home):
     """A home folder with the program, and the keys of two receivers."""
-    home = tmp_path / "home"
-    home.mkdir(mode=0o700)
     env = {k: v for k, v in os.environ.items() if k != share_door.MARK}
     env.update(HOME=str(home), HTTPS_PROXY="http://proxy.test:3128", HTTP_PROXY="http://name:word@proxy.test:3128")
     keys = {}
@@ -443,7 +449,7 @@ sys.exit(compute_share.run_carry(Manager(), sys.argv[1], sys.argv[2]))
     names = dict(key=str(folder / "key"), known=str(folder / "known_hosts"))
     text = share_folder.block("dev", "0" * 12, "Linux. Yours until later.", where=where, **names)
     share_folder.put(folder, "dev", "0" * 12, text, host_key)
-    argv = ["ssh", "-F", str(folder / "ssh_config"), "dev"]
+    argv = ["ssh", "-F", str(folder / "ssh_config"), "-l", LOGIN, "dev"]
     env = {**os.environ, "HOME": str(machine.home)}
     done = subprocess.run([*argv, "echo $DOT_BRIDGE_SHARE"], capture_output=True, text=True, env=env, timeout=60)
     assert (done.returncode, done.stdout, done.stderr) == (0, A + "\n", ""), done
@@ -479,6 +485,8 @@ def test_the_folder_of_a_share_that_was_taken_back_opens_no_later_one(owner, mac
             "ssh",
             "-F",
             str(folder / "ssh_config"),
+            "-l",
+            LOGIN,
             "-i",
             str(key),
             "-o",

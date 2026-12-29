@@ -267,9 +267,11 @@ def test_missing_status_at_terminal(tmp_path, monkeypatch, capsys):
 def test_one_profile_step(tmp_path, capfd, monkeypatch, words, installed):
     if os.name == "nt" and words[0] == "local-work":
         pytest.skip("Local work is served from Linux only, and says that first.")
-    from dot_bridge import cli, runtime_env
+    from dot_bridge import cli, headless, runtime_env
     from dot_bridge.post_install import _login_command, _shell_path
 
+    # Local work says first what its sandbox lacks. Some computers have no bubblewrap, or no user namespaces for it.
+    monkeypatch.setattr(headless, "_sandbox", lambda: "bwrap")
     home = tmp_path / "new profile"
     home.mkdir()
     client = tmp_path / "a client"

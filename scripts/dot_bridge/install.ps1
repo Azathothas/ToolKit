@@ -114,6 +114,10 @@ $toolDir = Read-Uv 'tool dir'
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $bridge = Join-Path $bin 'dot_bridge.exe'
 $script:Receipt = $null
+# File.Delete says nothing about a missing file, but fails when its folder is missing too.
+function Remove-BridgeFile([string]$Path) {
+    if ([IO.Directory]::Exists([IO.Path]::GetDirectoryName($Path))) { [IO.File]::Delete($Path) }
+}
 # uv lists no tool at all while its tools folder has a subfolder that is not a package name.
 # The generations are therefore in the folder that this pointer file names (see upgrade_install.py).
 function Get-BridgeStore {
@@ -1042,12 +1046,13 @@ if (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-receipt.toml')) {
         $pointer = Join-Path $toolDir '.dot-bridge-active'
         if (Test-Path -LiteralPath $pointer) {
             $folder = Split-Path -Parent $env:UV_TOOL_DIR
-            [IO.File]::Delete($pointer)
+            Remove-BridgeFile $pointer
             foreach ($entry in 'dot_bridge.exe','dot-bridge.exe','cg_profile.exe') {
-                [IO.File]::Delete((Join-Path $folder "bin/$entry"))
+                Remove-BridgeFile (Join-Path $folder "bin/$entry")
             }
             # uv 0.14 leaves these two in a tools folder without a tool. This one belonged to this installation alone.
-            foreach ($entry in '.gitignore', '.lock') { [IO.File]::Delete((Join-Path $env:UV_TOOL_DIR $entry)) }
+            # uv 0.12 takes the whole folder away with its last tool.
+            foreach ($entry in '.gitignore', '.lock') { Remove-BridgeFile (Join-Path $env:UV_TOOL_DIR $entry) }
             foreach ($dir in (Join-Path $folder 'bin'), $env:UV_TOOL_DIR, $folder) {
                 if ((Test-Path -LiteralPath $dir) -and !(Get-ChildItem -LiteralPath $dir -Force)) {
                     [IO.Directory]::Delete($dir)
@@ -1056,7 +1061,7 @@ if (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-receipt.toml')) {
         }
         $store = Get-BridgeStore
         if ($store -ne $toolDir) {
-            [IO.File]::Delete((Join-Path $toolDir '.dot-bridge-store'))
+            Remove-BridgeFile (Join-Path $toolDir '.dot-bridge-store')
             if ((Test-Path -LiteralPath $store) -and !(Get-ChildItem -LiteralPath $store -Force)) { [IO.Directory]::Delete($store) }
         }
         exit 0

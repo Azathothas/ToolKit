@@ -122,6 +122,10 @@ class Gateways:
         """The success of a turn that has just ended can still be on its way to the record. The limit is the last word."""
         self.service.limited.add(name)
         home = self.root / name
+        # On a busy computer it is written later than the look below lasts. The record names the turns it has seen.
+        ended = {t["row"]["id"] for t in self.turns(name) if t["row"]["status"] == "TURN_STATUS_COMPLETED"}
+        missing = {hashlib.sha256(turn.encode()).hexdigest() for turn in ended}
+        until(lambda: missing <= self.recorded(home), 30)
         held = 0
         while held < 5:
             if dot_limits.blocked(dot_limits.member_evidence(home)):
@@ -130,6 +134,12 @@ class Gateways:
                 held = 0
                 dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), source="worker")
             time.sleep(0.1)
+
+    @staticmethod
+    def recorded(home):
+        """The turns that the record of the account has seen, each as a digest."""
+        rows = dot_limits._read(dot_limits._path(home, dot_limits.WORKER))
+        return set(rows.get(dot_limits.scope(home), {}).get("seen", ()))
 
     def due(self, name):
         """The time of the limit is over, and nobody has tested the account since."""

@@ -2,12 +2,15 @@
 """The workflow runs every test file once, and a shard that is silent or red makes the result red."""
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import ci_shards
+import pytest
 
 
 def test_every_file_is_in_one_shard_and_a_new_one_counts_three_seconds():
@@ -46,3 +49,14 @@ def test_a_killed_run_still_names_what_failed():
         "FAILED tests/test_x.py::test_b[a b] - boom\n"
     )
     assert ci_shards.failing(log) == ["tests/test_x.py::test_b[a b]", "tests/test_y.py::Test::test_c"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="taskkill says nothing about a process that has ended")
+def test_a_pass_over_its_limit_that_ends_by_itself_still_gets_its_summary(tmp_path):
+    ready = tmp_path / "ready"
+    program = f"try: open({str(ready)!r}, 'w').close(); __import__('time').sleep(60)\nexcept KeyboardInterrupt: pass\n"
+    process = subprocess.Popen([sys.executable, "-c", program], start_new_session=True)
+    while not ready.exists():
+        assert process.poll() is None
+    ci_shards.stop(process)  # The group is empty after the interrupt, so there is nobody left to end.
+    assert process.returncode == 0

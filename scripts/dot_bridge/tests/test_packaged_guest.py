@@ -102,7 +102,7 @@ def test_offline_check(tmp_path):
         shim.write_text("#!/bin/sh\n" + command + "\n")
         shim.chmod(0o755)
     # The supervisor probe checks both the PID and its command line.
-    with subprocess.Popen(["bash", "-c", "exec -a _run sleep 30"]) as supervisor:
+    with subprocess.Popen(["bash", "-c", "read -r; :", "_run"], stdin=subprocess.PIPE) as supervisor:
         try:
             (state / vm.name / "super.pid").write_text(str(supervisor.pid))
             healthy = check()
