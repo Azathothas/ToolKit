@@ -241,7 +241,8 @@ def machine(tmp_path, monkeypatch):
             root(trust.BUNDLE).write_bytes(pem)
         if argv[:2] == ["/usr/sbin/sshd", "-t"] and state.__dict__.get("sshd_broken") and kwargs["check"]:
             raise subprocess.CalledProcessError(1, argv)
-        return NS(stdout=state.unit if argv[:3] == ["systemctl", "show", "tailscaled"] else "", returncode=0)
+        code = 255 if argv[1] == "-G" and state.__dict__.get("sshd_old") else 0
+        return NS(stdout=state.unit if argv[:3] == ["systemctl", "show", "tailscaled"] else "", returncode=code)
 
     def check():
         ran.clear()
@@ -293,6 +294,18 @@ def test_later_checks_leave_the_users_keys_and_ssh_server_alone(machine):
     machine.sshd_broken = True
     assert ["systemctl", "reload", "ssh"] not in machine.check()
     assert keys.read_text().endswith("user\n")
+
+
+@posix
+def test_a_newer_ssh_server_shuts_nobody_out_after_broken_logins(machine):
+    """The user can bring the guest to a newer Ubuntu. The next check then writes the setting that is known there."""
+    settings = machine.root("/etc/ssh/sshd_config.d/00-compute-guest.conf")
+    machine.sshd_old = True
+    machine.check()
+    assert "PerSourcePenalties" not in settings.read_text()
+    machine.sshd_old = False
+    assert ["systemctl", "reload", "ssh"] in machine.check()
+    assert "PerSourcePenalties no\n" in settings.read_text()
 
 
 @posix

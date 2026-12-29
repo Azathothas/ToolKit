@@ -228,6 +228,10 @@ def main():
                 seen.add(hashlib.sha256(base64.b64decode(fields[1], validate=True)).hexdigest())
             if not seen or not seen <= allowed or (home.name == "agent" and authorized[0] not in seen):
                 raise ValueError("guest login keys changed")
+    # OpenSSH 9.8+ shuts out an address that broke off some logins, and all logins of the bridge come from one address.
+    # Every login needs a key anyway. A version that does not know the word would refuse the whole file.
+    ask = ["/usr/sbin/sshd", "-G", "-f", "/dev/null", "-o", "PerSourcePenalties=no"]
+    knows = subprocess.run(ask, capture_output=True, check=False).returncode == 0
     ssh_cfg = Path("/etc/ssh/sshd_config.d/00-compute-guest.conf")
     changed = install(
         ssh_cfg,
@@ -237,7 +241,7 @@ def main():
         b"ClientAliveInterval 15\nClientAliveCountMax 2\n"
         # Many logins at the same moment. One that waits takes about 1.2 MB of the guest until it has logged in.
         # The first number is where OpenSSH begins to drop logins. From 10.1 on a single number leaves it at 10.
-        b"MaxStartups 200:30:200\nMaxSessions 100\n",
+        b"MaxStartups 200:30:200\nMaxSessions 100\n" + (b"PerSourcePenalties no\n" if knows else b""),
     )
     if changed or first:
         subprocess.run(["/usr/sbin/sshd", "-t"], check=first)
