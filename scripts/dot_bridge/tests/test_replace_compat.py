@@ -117,3 +117,25 @@ def test_later_reap_protects_the_verified_destination_until_discard(lease, monke
         compute_draft.stop(m, HANDLE, m.record(HANDLE))
     with compute_writers.activity(m, target, "copy"):
         pass
+
+
+def test_final_scan_rechecks_writers_that_open_during_hashing(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_end as end
+    from dot_bridge.errors import BridgeError
+
+    item = dict(id="op", handle="old", winner="spare", candidates={"spare": {"handle": "new"}}, files={})
+    manager = SimpleNamespace(record=lambda _: {"state": "running", "compute": {"replacement_receipt": "op"}})
+    source = {"compute": {"replacement_retire": "op"}}
+    monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: dict(repositories=[], data=[], complete=True))
+    monkeypatch.setattr(end, "holdings", lambda *a: None)
+    opened = []
+    monkeypatch.setattr(end.work, "verify", lambda *a: opened.append("writer"))
+
+    def idle(*args):
+        if opened:
+            raise BridgeError("A writer opened the workspace.", code="lease_writer_active")
+
+    monkeypatch.setattr(end.work, "workspace_idle", idle)
+    with pytest.raises(BridgeError, match="writer opened"):
+        end.before_discard(manager, "old", source, item)

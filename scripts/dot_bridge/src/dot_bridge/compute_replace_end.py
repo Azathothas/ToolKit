@@ -270,6 +270,8 @@ def before_discard(manager, worker, row, item):
     holdings(manager, row, item["files"])
     work.workspace_idle(manager, item)
     work.verify(manager, item)
+    # Hashing a large tree can outlast a process starting on the guest.
+    work.workspace_idle(manager, item)
 
 
 def retire(manager, item):
