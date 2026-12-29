@@ -3145,8 +3145,9 @@ A lease keeps its name and its keys over a restart. A new lease with the name of
 that ends or leaves is taken out of the lists of the others, and its sessions there end. While this PC is off, nobody is
 taken out.
 
-If `~/.ssh/config` of a lease has a name already, with a `HostName` or a proxy of its own, the name stays there what it
-was.
+On the lease, the bridge adds `Include dot-bridge-group.conf` at the start of `~/.ssh/config`.
+An existing host name with its own `HostName` or proxy keeps its route.
+Leaving the group removes the managed include and group file while preserving your edits.
 
 **Whoever controls one lease of a group controls all of them.** The key opens a shell on each, with sudo in a guest, and
 with it everything that is there. It opens no port forwarding, no way to this PC, no sign-in and no lease outside of the
@@ -3185,7 +3186,8 @@ It checks worktrees, uncommitted changes, local commits, stashes and recent loos
 It compares commits with local remote-tracking references. It never contacts the remote to check for missing commits.
 With `--skip-copy`, the outputs count as unsaved too.
 
-It skips home directories such as `.local` and `.config`, platform state and loose files with credential-like names.
+It skips platform state and the home's `.local` and `.config` directories.
+It can count credential-like names without inspecting their contents. Hidden credentials directly under the home may escape the count.
 For containers, volumes and large files, run `dot_bridge compute unsaved` before ending a single lease.
 
 Save unfinished work with `dot_bridge compute save dev`, or save and end the lease with

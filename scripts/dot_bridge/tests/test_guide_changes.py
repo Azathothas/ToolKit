@@ -63,3 +63,28 @@ def test_pool_window_recovery():
     guide = reference.CLIENTS
     assert "saved context window" in guide and "catalog_busy" in guide
     assert "larger window" in guide and "tool results" in guide
+
+
+def test_windows_publication_and_retirement():
+    from dot_bridge.upgrade_install import GRACE_SECONDS
+
+    text = docs.release_install({"bridge.tag": "TAG"})
+    assert "publication_deferred" in text and "open programs" in text
+    assert f"{GRACE_SECONDS // 3600} hours" in text and "uv tool install --force" in text
+
+
+def test_machine_and_lease_diagnosis():
+    from dot_bridge.machines import CATALOG_S
+
+    check = command_text("machine check")
+    assert f"{CATALOG_S} seconds" in check and "doctor --network" in check
+    assert "gateway_busy" in check and "dot_bridge serve" in check
+    assert "lease list" in command_text("compute list") and "`busy`" in command_text("compute list")
+
+
+def test_group_and_private_state():
+    from dot_bridge import registry
+
+    assert "ssh-files" in registry.FILES["{remote-home}/.local/state/dot-bridge-group/"].purpose
+    assert "dot-bridge-group.conf" in reference.COMPUTE
+    assert "codex_limit.json.lock" in docs.state_text(SimpleNamespace(errors={}))

@@ -373,7 +373,7 @@ FILES = {
         "%LOCALAPPDATA%/DotBridge/installs/*/",
         "Install",
         "upgrade_install",
-        "Verified Windows bootstrap generations, transaction owner and launcher rollback plan",
+        "Verified builds, owner.json, plan.json and blocked launcher details in pending.json",
     ),
     "uv/.dot-bridge-store": FileFamily(
         "uv/.dot-bridge-store", "Install", "upgrade_install", "Path of the Windows bootstrap generations"
@@ -1212,7 +1212,7 @@ FILES = {
         "{remote-home}/.local/state/dot-bridge-group/",
         "Workers and cloud",
         "group_door",
-        "On a lease in a group: its keys, the list of the others, podnet and its pair at the relay",
+        "Group keys, members, podnet and relay pairing. ssh-files records the original SSH paths and managed include line.",
     ),
     "{remote-home}/.ssh/dot-bridge-group.conf": FileFamily(
         "{remote-home}/.ssh/dot-bridge-group.conf",
@@ -1648,7 +1648,11 @@ FAILURES = {
     "gateway_share_limit": Failure(
         "other", "gateway_share", "Continue an existing conversation or retry a new one after Retry-After."
     ),
-    "gateway_busy": Failure("other", "gateway", "The gateway is busy. Retry gateway status before sending work."),
+    "gateway_busy": Failure(
+        "other",
+        "gateway",
+        "Run dot_bridge gateway status. If a pool home has no sign-in or listener, repeat its original serve command.",
+    ),
     "older_release": Failure(
         "other", "gateway", "Start the newer release, or add --allow-older-release once to go back on purpose."
     ),

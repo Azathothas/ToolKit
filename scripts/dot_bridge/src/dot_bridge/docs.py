@@ -453,6 +453,19 @@ def cli_text(spec, owner=None):
                 "Check `serve_gateways` for running listeners whose saved arguments would fail on restart. "
                 "Use the reported replacement arguments when restarting that listener."
             )
+        if key == "machine check":
+            out.append(
+                "The bridge asks the gateway for `GET /v1/codex/models`. "
+                "If the machine answers but the gateway has no model list within 8 seconds, run `dot_bridge doctor --network`. "
+                "On `gateway_busy`, check `dot_bridge gateway status`. "
+                "If the pool home lacks a sign-in and a listener, repeat the original `dot_bridge serve` command."
+            )
+        if key == "compute list":
+            out.append(
+                "A `busy` lease list can mean another command is storing the first lease. "
+                "The bridge waits up to 15 seconds for that first write. "
+                "Wait for the reported holder to finish, then repeat `dot_bridge compute list`."
+            )
         if key == "machine run":
             out.append(
                 "Use up to 64 ASCII characters for a machine or worker name. "
@@ -1173,6 +1186,10 @@ def state_text(spec):
                 ["Location", "Scope", "Owner", "Use"],
                 [(k, v.scope, v.source, v.purpose) for k, v in sorted(registry.FILES.items())],
             ),
+            "The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals and recheck times. "
+            "`codex_limit.json.lock` serializes writes. Pool routing files for these models live under `D/pools/*/codex/`.\n\n"
+            "On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. "
+            "If another installer holds it, wait for that run to finish before retrying.",
             "## Failure reference",
             "HTTP 410 `reader_timeout` means the gateway stopped a turn after five minutes without a reader. "
             "Send a new message in the same conversation. Do not retry that request.\n\n"
@@ -1274,16 +1291,21 @@ def release_install(known):
         "Run `dot_bridge update` to upgrade and repair managed profiles. "
         "This includes Codex and Claude profiles. "
         "Forwarding PATH wrappers identify their launcher with `version --json`.\n\n"
-        f"Older Windows installs upgrade with the release's `install.ps1 -Ref {tag}`. "
+        f"Use the current Windows installer to select a release with `install.ps1 -Ref {tag}`. "
+        "For a Windows user folder with non-ASCII letters, use the installer from 0.2.1 or later. "
         "For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.\n\n"
         "0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. "
         "Sessionless calls get `session_not_found`. Call `initialize` first. "
         "Then send its Mcp-Session-Id header. Stdio is unchanged.\n\n"
-        "On Windows, stop gateways and close Codex and Claude Code first. "
-        "Close the programs named by a deferred update. Rerun it. "
+        "On Windows, `install.ps1` prepares the new version alongside the old one. "
+        "It leaves open programs running. Restart clients to load the new version. "
+        "Cleanup waits at least 24 hours and can leave files in use. "
+        "Run the installer again after closing the listed programs to retry cleanup.\n\n"
+        "On `publication_deferred`, a program blocked launcher replacement. "
+        "Close the programs listed and rerun the installer or `dot_bridge update`. "
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
         "For running Windows leases, prefer `dot_bridge update` or `install.ps1`. "
-        "Before a forced uv reinstall, close clients. "
+        "Before a forced uv reinstall, close clients and stop gateways. "
         "Stop each home's timer for this installation. "
         "Replace PATH_TO_HOME with its full profile directory. "
         '`dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. '
