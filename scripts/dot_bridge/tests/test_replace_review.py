@@ -364,3 +364,33 @@ def test_nested_mount_cannot_hide_local_workspace_files(tmp_path, monkeypatch):
     monkeypatch.setattr(files, "Path", lambda p: paths.get(p, Path(p)))
     with pytest.raises(ValueError, match="mount"):
         files.main("inventory", "a" * 24, "workspace", "disk")
+
+
+def test_failed_probe_does_not_stack_paid_batches(tmp_path, monkeypatch):
+    from dot_bridge.errors import BridgeError
+
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases", records=lambda: {})
+    sources = [dict(handle=str(i), alias="dev" + str(i)) for i in range(10)]
+    monkeypatch.setattr(swap, "snapshot", lambda *a: sources)
+    monkeypatch.setattr(swap, "reserve", lambda *a: None)
+    made = []
+
+    def admit(m, item, save):
+        for name in item["names"]:
+            made.append(name)
+            item["candidates"][name] = {"handle": name}
+            save()
+
+    def fail(*args):
+        raise BridgeError("No measurement.", code="env_bad_response")
+
+    monkeypatch.setattr(swap.candidates, "admit", admit)
+    monkeypatch.setattr(swap.candidates, "measure", fail)
+    report, code = swap.command(manager, "--unfit", yes=True)
+    assert code and len(made) == 4
+    assert [row["state"] for row in report["machines"]] == ["pending"] + ["waiting"] * 9
+    monkeypatch.setattr(swap.candidates, "measure", lambda m, i: i.update(outcome="no_better_machine"))
+    monkeypatch.setattr(swap.candidates, "spares", lambda *a: None)
+    report, code = swap.command(manager, "--unfit", yes=True)
+    assert len(made) == len(set(made)) == 40
+    assert all(row["stage"] == "complete" for row in report["machines"])

@@ -360,7 +360,18 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
             data = plan.open(target, select, scope=scope, completed=completed, read_only=preview_only)
             if preview_only:
                 return preview(manager, data["sources"], confirmation=not dry_run)
+            pause_admission = False
             for index, item in enumerate(data["sources"]):
+                if pause_admission and item["stage"] in ("reserve", "admit"):
+                    machines.append(
+                        dict(
+                            machine(item, manager.records()),
+                            state="waiting",
+                            reason="replacement_pending",
+                            detail="An earlier paid batch is unsettled. Resolve its reported step before more candidates start.",
+                        )
+                    )
+                    continue
                 if (
                     trial
                     and trial != item.get("trial")
@@ -394,6 +405,11 @@ def command(manager, target, *, trial=None, expect=(), inputs=(), visible=None, 
                     )
                     return {"schema": "compute-replace/1", "machines": machines}, 130
                 except (BridgeError, OSError, ValueError) as exc:
+                    if item["stage"] in ("admit", "measure", "spares") and any(
+                        slot.get("handle") and not slot.get("ended") and not slot.get("kept")
+                        for slot in item["candidates"].values()
+                    ):
+                        pause_admission = True
                     why = getattr(exc, "code", "replacement_unverified")
                     details = getattr(exc, "details", {})
                     next_argv = details.get("next_argv") or [
