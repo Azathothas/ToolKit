@@ -15,7 +15,7 @@ BRACKET_S = 24
 STALE_S = 3 * 240
 # The one-sided 95% upper bound from zero failures in 2,700 healthy requests.
 HEALTHY = -math.expm1(math.log(0.05) / 2700)
-ALTERNATIVE = 0.02
+ALTERNATIVE = 0.015
 BAD_WEIGHT = math.log(ALTERNATIVE / HEALTHY)
 GOOD_WEIGHT = math.log((1 - ALTERNATIVE) / (1 - HEALTHY))
 THRESHOLD = 9.5
@@ -100,9 +100,9 @@ def remember(member, rows, boot, now):
             h: looks for h, looks in prior["hours"].items() if (now - HORIZON) // 3600 <= hour_number(h) <= now // 3600
         }
     key = str(int(start // 3600))
-    offsets = base64.b64encode(bytes(round(r["at"] - start) for r in rows)).decode("ascii")
+    offsets = base64.b64encode(bytes(math.ceil(r["at"] - start) for r in rows)).decode("ascii")
     error = max(r.get("timing_error_s", 0) for r in rows)
-    entry = [start, offsets, round(error, 3), list(masks.values())]
+    entry = [start, offsets, math.ceil(error * 1000) / 1000, list(masks.values())]
     retained = [
         v
         for v in read_hour(hours.get(key))
@@ -147,6 +147,7 @@ class Series:
         self.looks = []
         self.witnesses = {}
         self.centers = []
+        self.totals = {}
         if not isinstance(book, dict) or not boot or book.get("boot") != boot:
             return
         targets, hours = book.get("targets"), book.get("hours")
@@ -172,7 +173,7 @@ class Series:
                         continue
                     times = [start + n for n in offsets]
                     if (
-                        not now - HORIZON < times[-1] <= now + 0.5
+                        not now - HORIZON < times[-1] <= now + 1.0
                         or self.looks
                         and times[0] <= self.looks[-1].times[-1]
                     ):
@@ -181,7 +182,7 @@ class Series:
                     if all(
                         type(bits) is int and 0 <= bits < 1 << len(times) for m in masks.values() for bits in m
                     ) and all(m.bad & ~m.asked == 0 for m in masks.values()):
-                        self.add(Look(times, error + 0.5, masks))
+                        self.add(Look(times, error + 1.0, masks))
                 except (ValueError, TypeError, OverflowError):
                     continue  # A damaged optional batch cannot withhold maintenance from other leases.
 
@@ -192,10 +193,37 @@ class Series:
             if k not in self.witnesses:
                 self.witnesses[k] = Witness()
             witness = self.witnesses[k]
+            totals = self.totals.setdefault(k, [(0, 0)])
+            asked, affected = totals[-1]
             bad = m.bad
+            totals.append((asked + m.asked.bit_count(), affected + bad.bit_count()))
             for i, t in enumerate(look.times):
                 if m.asked & (1 << i):
                     witness.add(t, bool(bad & (1 << i)), look.error)
+
+    def control_counts(self, targets, start, end):
+        a, b = bisect_left(self.centers, start), bisect_right(self.centers, end)
+        asked = bad = 0
+        for target in targets:
+            if target in self.totals:
+                totals = self.totals[target]
+                asked += totals[b][0] - totals[a][0]
+                bad += totals[b][1] - totals[a][1]
+        return asked, bad
+
+    def elevated(self, target, look):
+        """Check recent control rates as well as the current batch. A shared intermittent fault
+        need not hit two machines in the very same round."""
+        totals = self.totals[target]
+        a = bisect_left(self.centers, look.times[0] - 1800)
+        b = bisect_right(self.centers, look.times[-1] + 120)
+        for length in (2, 4, 8):
+            i = max(a, b - length)
+            asked = totals[b][0] - totals[i][0]
+            bad = totals[b][1] - totals[i][1]
+            if bad >= 2 and bad * BAD_WEIGHT + (asked - bad) * GOOD_WEIGHT >= 2.8:
+                return True
+        return False
 
     def nearest(self, look):
         center = (look.times[0] + look.times[-1]) / 2
@@ -225,26 +253,38 @@ class Evidence:
         self.score = 0.0
         self.last = None
         self.targets = set()
+        self.sampled_targets = set()
         self.asked = self.failed = self.slow = self.bad = 0
         self.since = None
+        self.bad_looks = 0
+        self.burst = False
 
     def observe(self, look, peers):
+        if not self.score and not any(m.bad for m in look.masks.values()):
+            return
         nearby = [(p, v) for p in peers if (v := p.nearest(look)) is not None]
         if peers and not nearby:
             return
         asked = failed = slow = bad = 0
         touched = set()
+        times_of_fault = []
         for k, m in look.masks.items():
             confirmed = m.bad
             if peers and confirmed:
-                controls = [v.masks[k] for _, v in nearby if k in v.masks]
-                peer_bad = sum(v.bad.bit_count() for v in controls)
-                peer_asked = sum(v.asked.bit_count() for v in controls)
-                # An endpoint similarly degraded on other leases is inconclusive.
-                if not peer_asked or peer_bad * m.asked.bit_count() * 2 >= confirmed.bit_count() * peer_asked:
-                    continue
-                witnesses = [p.witnesses[k] for p in peers if k in p.witnesses]
-                confirmed = supported(witnesses, look.times, look.error, confirmed)
+                controls = [(p, v.masks[k]) for p, v in nearby if k in v.masks]
+                peer_bad = sum(v.bad.bit_count() for _, v in controls)
+                peer_asked = sum(v.asked.bit_count() for _, v in controls)
+                elevated = sum(p.elevated(k, look) for p, _ in controls)
+                shared = (
+                    elevated
+                    and network.outage(1 + elevated, 1 + len(controls))
+                    and confirmed.bit_count() < 0.25 * m.asked.bit_count()
+                )
+                if not peer_asked or shared or peer_bad * m.asked.bit_count() * 2 >= confirmed.bit_count() * peer_asked:
+                    confirmed = 0
+                else:
+                    witnesses = [p.witnesses[k] for p in peers if k in p.witnesses]
+                    confirmed = supported(witnesses, look.times, look.error, confirmed)
             elif not peers:
                 if len(look.masks) < 2:
                     continue
@@ -252,13 +292,17 @@ class Evidence:
                 for other, v in look.masks.items():
                     if other != k:
                         healthy_other |= v.asked & ~v.bad
-                confirmed &= healthy_other
+                confirmed = confirmed & healthy_other if m.asked & ~m.bad else 0
             asked += m.asked.bit_count()
             failed += (m.failed & confirmed).bit_count()
             slow += (m.slow & confirmed).bit_count()
             bad += confirmed.bit_count()
             if confirmed:
                 touched.add(k)
+                while confirmed:
+                    bit = confirmed & -confirmed
+                    times_of_fault.append(look.times[bit.bit_length() - 1])
+                    confirmed -= bit
         if not asked:
             return
         if self.last is None or look.times[0] - self.last > STALE_S:
@@ -267,6 +311,9 @@ class Evidence:
             self.since = look.times[0]
             self.asked = self.failed = self.slow = self.bad = 0
             self.targets.clear()
+            self.sampled_targets.clear()
+            self.bad_looks = 0
+            self.burst = False
         self.score = max(0.0, min(2 * THRESHOLD, self.score + bad * BAD_WEIGHT + (asked - bad) * GOOD_WEIGHT))
         self.last = look.times[-1]
         self.asked += asked
@@ -274,16 +321,41 @@ class Evidence:
         self.slow += slow
         self.bad += bad
         self.targets.update(touched)
+        self.sampled_targets.update(look.masks)
+        self.bad_looks += bool(bad)
+        times_of_fault.sort()
+        self.burst |= any(end - start <= 45 for start, end in zip(times_of_fault, times_of_fault[5:]))
 
     def fault(self, peers, now):
         if (
             self.score < THRESHOLD
+            or self.bad_looks < 3
+            and not self.burst
             or self.last is None
             or now - self.last >= STALE_S
             or not peers
             and len(self.targets) < 2
         ):
             return None
+        if peers and not self.burst:
+            # Sparse failures need evidence that the comparison group itself is healthy.
+            # At onset a few successful controls alone cannot rule out a new fleet-wide problem.
+            weights = []
+            start, end = max(self.since, self.last - 1800), self.last + 120
+            # Choose the comparison independently of which subject requests failed. Selecting
+            # only its worst endpoint would make a shared sparse fault look machine-specific.
+            reference = set()
+            for target in self.sampled_targets:
+                counts = [peer.control_counts((target,), start, end) for peer in peers]
+                if any(n and k < 0.4 * n for n, k in counts):
+                    reference.add(target)
+            for peer in peers:
+                n, k = peer.control_counts(reference, start, end)
+                if n:
+                    weights.append(k * math.log(HEALTHY / 0.03) + (n - k) * math.log((1 - HEALTHY) / 0.97))
+            positive = [w for w in weights if w > 0]
+            if len(positive) * 2 <= len(weights) or sum(positive) < 9.0:
+                return None
         return dict(
             since=self.since,
             until=self.last + STALE_S,

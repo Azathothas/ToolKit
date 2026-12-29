@@ -89,3 +89,15 @@ def test_damaged_optional_trial_hour_does_not_block_a_healthy_neighbor(cloud):  
         ),
     )
     assert fitness.assess(cloud.manager, cloud.manager.records(), now=100000) == dict.fromkeys(keys)
+
+
+def test_shared_intermittent_errors_at_different_seconds_name_nobody(cloud):  # noqa: F811
+    keys = [cloud.lease(f"peer-{n}") for n in range(3)]
+    for i in range(12):
+        start = 100000 + i * 240
+        for j, key in enumerate(keys):
+            # Each lease has the same error rate over adjacent looks, at different instants.
+            failures = {("a", 3 + j), ("a", 16 + j), ("b", 6 + j), ("b", 21 + j)} if (i % 2) == (j != 0) else set()
+            record_look(cloud.manager, key, start + 18 * j, failures)
+        found = fitness.assess(cloud.manager, cloud.manager.records(), now=start + 276)
+        assert not any(found.values())

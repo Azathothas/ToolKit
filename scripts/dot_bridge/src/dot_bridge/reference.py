@@ -2912,7 +2912,7 @@ $names = ($reply | ConvertFrom-Json).given_out
    probes at most 24 seconds apart. This allows leases to sample at different seconds. A similarly degraded peer rate
    makes that address inconclusive. With only one lease, failures must span two addresses, with another address
    answering in the same round. The verdict identifies this as lower confidence.
-   Timer evidence accumulates over up to six hours of hourly buckets. Its sequential likelihood compares a 2% fault
+   Timer evidence accumulates over up to six hours of hourly buckets. Its sequential likelihood compares a 1.5% fault
    rate with the healthy upper bound of about 0.11% (zero failures in 2,700 requests). Clean requests reduce the score.
    These percentages describe the sampled probe requests. Intermittent application failures can fall between probes.
    The day rule also detects corroborated faults across six four-minute periods affecting at least one percent of requests.
