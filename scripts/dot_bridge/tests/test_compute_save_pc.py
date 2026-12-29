@@ -720,3 +720,17 @@ def test_down_save_leaves_a_concurrent_incoming_copy_running(pc):
             assert pc.manager.record(HANDLE)["state"] == "running"
         finally:
             proc.kill()
+
+
+def test_job_dispatch_after_save_invalidates_retirement_decision(pc):
+    from dot_bridge import compute_lifecycle
+    from dot_bridge.errors import BridgeError
+
+    receipt, code = compute_save.save(pc.manager, HANDLE, pc.dest, for_retirement=True)
+    assert code == 0
+    row = pc.manager.record(HANDLE)
+    row["compute"]["job_generation"] = 1
+    pc.manager._store(HANDLE, row)
+    with pytest.raises(BridgeError, match="job start"):
+        compute_lifecycle.request_retirement(pc.manager, HANDLE, False, saved_source=receipt["saved_source"])
+    assert pc.manager.record(HANDLE)["state"] == "running"

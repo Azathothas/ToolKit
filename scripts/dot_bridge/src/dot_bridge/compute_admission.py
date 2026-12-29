@@ -2580,7 +2580,10 @@ def attach_or_run(manager, worker, member, grant, route, args):
         compute_lifecycle.warn_during_command(manager, worker),
     ):
         if capture is not None:
-            proc = capture(*compute_session.ssh_invocation(manager, worker, current, route, command, **options))
+            invocation = compute_session.ssh_invocation(manager, worker, current, route, command, **options)
+            if receipt := getattr(capture, "job_start", None):
+                receipt.dispatch(manager, worker)
+            proc = capture(*invocation)
             args.completed = proc
         else:
             tty = attach or not (command or getattr(args, "no_command", False))

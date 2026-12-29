@@ -439,3 +439,137 @@ def test_session_inventory_distinguishes_idle_shell_and_editor_from_commands(tmp
         "python3 [arguments hidden]",
         "sleep 30",
     ]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="job keeper runs on Linux")
+def test_late_job_start_cannot_run_after_retirement(lease, monkeypatch, tmp_path):  # noqa: F811
+    import json
+    from contextlib import ExitStack
+    from test_compute_job import Machine
+    from test_mcp_compute import ready_lease
+    from dot_bridge import compute_job, compute_unsaved
+
+    machine = Machine(tmp_path)
+    guest, _ = ready_lease(lease, monkeypatch)
+    delayed = []
+
+    def disconnect(command, data):
+        delayed.append(command)
+        return 255, b"", b""
+
+    guest.extra = disconnect
+    result, code = compute_job.ask(
+        lease.m, HANDLE, "start", name="late", argv=["sh", "-c", "echo ran > outcome"], dir=str(tmp_path)
+    )
+    assert code and result["reason"] == "start_unconfirmed"
+
+    original = lease.m.service.execute.side_effect
+
+    def execute(env, command, **kwargs):
+        if command[0] == "/usr/bin/python3":
+            proc = subprocess.run(
+                [sys.executable, *command[1:]], env=machine.env, capture_output=True, text=True, check=True, timeout=10
+            )
+            return {"exit_code": 0, "stdout": proc.stdout}
+        return original(env, command, **kwargs)
+
+    lease.m.service.execute.side_effect = execute
+    with pytest.raises(BridgeError, match="job start"):
+        compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+    assert lease.m.record(HANDLE)["state"] == "running"
+    with ExitStack() as end:
+        assert compute_unsaved.guard(lease.m, HANDLE, yes=True, until_end=end) is None
+        compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+    [start] = delayed
+    reply = subprocess.run(
+        [sys.executable, *start[1:]], env=machine.env, capture_output=True, text=True, check=True, timeout=10
+    )
+    assert json.loads(reply.stdout)["code"] == "request_used"
+    assert not (tmp_path / "outcome").exists()
+
+
+def test_open_session_gives_the_same_override_over_mcp(lease, monkeypatch):  # noqa: F811
+    from test_mcp_compute import ready_lease, call, server
+    from dot_bridge.compute_writers import activity
+
+    ready_lease(lease, monkeypatch)
+    dispatcher = server(lease.m.home)
+    original = lease.m.service.execute.side_effect
+
+    def execute(env, argv, **options):
+        if "Report commands in SSH" in " ".join(argv):
+            return {"exit_code": 0, "stdout": '["sleep 30"]'}
+        return original(env, argv, **options)
+
+    lease.m.service.execute.side_effect = execute
+    try:
+        with activity(lease.m, HANDLE, "SSH"):
+            result, failed = call(dispatcher, "compute_down", lease=HANDLE)
+            assert failed and result["reason"] == "ssh_command_active"
+            assert result["next"] == {"tool": "compute_down", "arguments": {"lease": HANDLE, "yes": True}}
+            assert lease.m.record(HANDLE)["state"] == "running"
+    finally:
+        dispatcher.close()
+
+
+@pytest.mark.parametrize("boundary", ["inspecting", "final copy"])
+def test_job_admission_refuses_after_retirement_begins(lease, monkeypatch, boundary):  # noqa: F811
+    from contextlib import ExitStack
+    from test_mcp_compute import ready_lease
+    from dot_bridge import compute_job
+    from dot_bridge.compute_writers import activity
+
+    guest, _ = ready_lease(lease, monkeypatch)
+    with ExitStack() as stop:
+        if boundary == "inspecting":
+            stop.enter_context(activity(lease.m, HANDLE, "inspection"))
+        else:
+            compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+        _, code = compute_job.ask(lease.m, HANDLE, "start", name="late", argv=["true"])
+        assert code and not guest.calls
+        assert not lease.m.record(HANDLE)["compute"].get("pending_job_starts")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="job keeper runs on Linux")
+def test_retirement_recovers_a_running_job_after_lost_ack(lease, monkeypatch, tmp_path):  # noqa: F811
+    import json
+    from test_compute_job import Machine
+    from test_mcp_compute import ready_lease
+    from dot_bridge import compute_job
+
+    machine = Machine(tmp_path)
+    guest, _ = ready_lease(lease, monkeypatch)
+
+    def run(command):
+        return subprocess.run(
+            [sys.executable, *command[1:]], env=machine.env, capture_output=True, text=True, check=True, timeout=10
+        ).stdout
+
+    def lost(command, data):
+        assert json.loads(run(command))["state"] == "running"
+        return 255, b"", b""
+
+    guest.extra = lost
+    original = lease.m.service.execute.side_effect
+    lease.m.service.execute.side_effect = lambda env, argv, **kw: (
+        {"exit_code": 0, "stdout": run(argv)} if argv[0] == "/usr/bin/python3" else original(env, argv, **kw)
+    )
+    try:
+        outcome, code = compute_job.ask(
+            lease.m,
+            HANDLE,
+            "start",
+            name="build",
+            argv=["sh", "-c", "while test ! -e release; do sleep 0.05; done; echo done > result"],
+            dir=str(tmp_path),
+        )
+        assert code and outcome["reason"] == "start_unconfirmed"
+        with pytest.raises(BridgeError, match="build still runs") as blocked:
+            compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+        assert blocked.value.details["retirement_next"] == ["job", "wait", HANDLE, "build"]
+        assert lease.m.record(HANDLE)["state"] == "running"
+    finally:
+        (tmp_path / "release").touch()
+    assert machine.ended("build")["exit_code"] == 0
+    compute_lifecycle.request_retirement(lease.m, HANDLE, False)
+    assert (tmp_path / "result").read_text() == "done\n"

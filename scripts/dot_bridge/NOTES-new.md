@@ -14,6 +14,14 @@
 - `dot_bridge compute down dev` and `dot_bridge env stop --worker HANDLE` keep the lease while a copy, an upload or a command of your profile still uses it.
 - The answer `lease_writer_active` repeats your options in its next command, so run that command after the transfer has ended.
 - A lease near its end is renewed even while the disk of your PC is full, and commands warn you to free space.
+- The 0.2.0 and 0.2.1 timers read the same requested deadline as this version on running leases written by it.
+- An older journal that is already full at handover can still leave a second timer unaware of an emergency renewal.
+- A second `env stop` leaves a lease running while the first stop waits for the service to confirm the lease.
+- An idle SSH connection can stay open during retirement, and `--yes` can end an active SSH command after the final copy.
+- Linux recovers a lease lock left without permissions if its creator died before setting its mode.
+- Setup checks the identity of its job history before repeating a request after a lost reply.
+- A job start with a lost reply keeps the lease open until the machine accounts for it or you cancel it with `compute down LEASE --yes`.
+- A job started after a save requires a fresh save before retirement.
 - A wrong clock on your PC no longer makes the lease timer miss a renewal.
 - `dot_bridge env docker start --worker HANDLE` starts a second Docker daemon with overlay storage for large builds.
 - Interrupting a daemon start before readiness stops the daemon created by that attempt.

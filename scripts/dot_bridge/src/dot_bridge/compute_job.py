@@ -115,6 +115,116 @@ def _job_listing(manager, lease, mcp):
     return _compute_command(manager, "job", "list", lease)
 
 
+class StartRequest:
+    """Record possible dispatch inside writer admission. A lost reply leaves its ID for retirement."""
+
+    def __init__(self, request):
+        self.request = request
+        self.worker = None
+
+    def dispatch(self, manager, worker):
+        from .compute_draft import state
+
+        with state(manager, worker):
+            row = manager.record(worker)
+            if row is None or row.get("state") != "running":
+                raise BridgeError(
+                    f"The lease is closing. Check dot_bridge compute status {worker}.", code="lease_closing"
+                )
+            member = row["compute"]
+            member["job_generation"] = member.get("job_generation", 0) + 1
+            pending = member.setdefault("pending_job_starts", [])
+            if self.request not in pending:
+                pending.append(self.request)
+            manager._store(worker, row)
+        self.worker = worker
+
+    def confirmed(self, manager):
+        if self.worker:
+            from contextlib import suppress
+            from filelock import Timeout
+
+            # If the receipt cannot be cleared now, retirement verifies it on the machine.
+            with suppress(OSError, BridgeError, Timeout):
+                forget_starts(manager, self.worker, [self.request])
+
+
+def forget_starts(manager, worker, settled):
+    from .compute_draft import state
+
+    with state(manager, worker):
+        row = manager.record(worker)
+        if not row:
+            return
+        member = row["compute"]
+        pending = member.get("pending_job_starts", [])
+        left = [request for request in pending if request not in settled]
+        if left != pending:
+            if left:
+                member["pending_job_starts"] = left
+            else:
+                del member["pending_job_starts"]
+            manager._store(worker, row)
+
+
+def reconcile_starts(manager, worker, row, *, cancel):
+    """While inspection bars new admissions, account for a caller that died during start."""
+    from .compute_draft import proof, retirement_proof
+    from .compute_guest import direct
+
+    pending = row["compute"].get("pending_job_starts") or []
+    if not pending:
+        return
+    try:
+        proof(manager, worker, row, running=True)
+    except BridgeError:
+        _, status = retirement_proof(manager, worker, row)
+        if status.get("phase") == "deleted":
+            return
+        raise
+    for at in range(0, len(pending), 32):
+        batch = pending[at : at + 32]
+        argv = remote_argv("settle_starts", dict(requests=batch, cancel=cancel))
+        try:
+            if "guest_options" in row["compute"]:
+                reply = direct(manager, row, argv, timeout_ms=15000)
+            else:
+                reply = manager.service.execute(row["environment_id"], argv, timeout_ms=15000)
+            answer = json.loads(reply["stdout"])
+            if reply.get("exit_code") != 0 or answer.get("requests") != batch:
+                raise ValueError
+            missing, running = answer["missing"], answer["running"]
+            if (
+                not isinstance(missing, list)
+                or any(item not in batch for item in missing)
+                or not isinstance(running, list)
+                or not all(
+                    isinstance(name, str) and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name) for name in running
+                )
+            ):
+                raise ValueError
+        except Exception as exc:
+            raise BridgeError(
+                f"The machine could not confirm an earlier job start. Check dot_bridge compute job list {worker}.",
+                code="start_unconfirmed",
+                details={"retirement_next": ["job", "list", worker]},
+            ) from exc
+        if missing:
+            raise BridgeError(
+                "An earlier job start may still arrive. Repeat retirement with --yes to cancel the outstanding start.",
+                code="start_unconfirmed",
+                details={"retirement_next": ["down", worker, "--yes"]},
+            )
+        if running and not cancel:
+            raise BridgeError(
+                f"A job start was confirmed and {printable(running[0])} still runs. "
+                f"Wait with {_compute_command(manager, 'job', 'wait', worker, running[0])}.",
+                code="unsaved_work",
+                details={"retirement_next": ["job", "wait", worker, running[0]]},
+            )
+        forget_starts(manager, worker, batch)
+
+
 def ask(manager, lease, verb, *, mcp=False, **spec):
     """One short question. Returns (answer, 0), or the refusal report of the login and its exit code."""
     if verb == "list":
@@ -128,8 +238,14 @@ def ask(manager, lease, verb, *, mcp=False, **spec):
             spec["request_id"] = secrets.token_hex(16)
         elif not isinstance(spec["request_id"], str) or not re.fullmatch("[0-9a-f]{32}", spec["request_id"]):
             raise ValidationError("Use 32 lowercase hexadecimal digits for the start request ID.")
+    receipt = StartRequest(spec["request_id"]) if verb == "start" else None
     out, code = compute_calls.run(
-        manager, lease, remote_argv(verb, spec), timeout_ms=120_000, output_bytes_cap=compute_calls.MAX_OUTPUT_CAP
+        manager,
+        lease,
+        remote_argv(verb, spec),
+        timeout_ms=120_000,
+        output_bytes_cap=compute_calls.MAX_OUTPUT_CAP,
+        **({"job_start": receipt} if receipt else {}),
     )
 
     def unconfirmed():
@@ -166,6 +282,21 @@ def ask(manager, lease, verb, *, mcp=False, **spec):
         raise BridgeError(
             f"The machine sent an invalid job reply. {_inspection(manager, lease, verb, mcp)}", code="job_failed"
         )
+    if (
+        receipt
+        and "error" in answer
+        and answer.get("code")
+        in {
+            "invalid_command",
+            "invalid_name",
+            "no_such_folder",
+            "job_runs",
+            "not_started",
+            "setup_disk_changed",
+            "setup_history_changed",
+        }
+    ):
+        receipt.confirmed(manager)
     refused(answer, manager, lease, mcp, verb=verb)
     if verb == "list":
         if not isinstance(answer.get("jobs"), list):
@@ -180,6 +311,8 @@ def ask(manager, lease, verb, *, mcp=False, **spec):
         page_bytes(answer.get("output"))
     else:
         checked_job(answer)
+    if receipt and answer.get("request_id") == receipt.request:
+        receipt.confirmed(manager)
     if spec.get("id") and (answer["job"] if verb == "log" else answer).get("id") != spec["id"]:
         invalid()
     return answer, LOST if verb == "stop" and answer.get("stop_unconfirmed") else 0

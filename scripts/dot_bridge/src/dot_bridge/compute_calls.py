@@ -360,7 +360,9 @@ def reap(manager, lease=None, *, dry_run=False, visible=None):
     return compute_lifecycle.command(manager, "reap", lease, dry_run=dry_run, visible=visible)
 
 
-def run(manager, lease, argv, *, route="auto", timeout_ms=None, output_bytes_cap=None, preserve_bytes=False):
+def run(
+    manager, lease, argv, *, route="auto", timeout_ms=None, output_bytes_cap=None, preserve_bytes=False, job_start=None
+):
     """`compute ssh LEASE -- ARGV`: exit code, stdout and stderr (capped), or the CLI's refusal report."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise ValidationError("argv must be a non-empty list of strings.")
@@ -369,6 +371,7 @@ def run(manager, lease, argv, *, route="auto", timeout_ms=None, output_bytes_cap
         raise ValidationError(f"output_bytes_cap must be an integer from 1 to {MAX_OUTPUT_CAP}.")
     started = time.monotonic()
     capture = Capture(_timeout_s(timeout_ms), stdout_cap=cap, stderr_cap=cap)
+    capture.job_start = job_start
     report, code, proc, handle = _connect(manager, lease, argv, route, capture)
     if proc is None:
         return report, code

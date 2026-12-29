@@ -467,7 +467,11 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
             until_end.enter_context(activity(manager, worker, "inspection"))
         except BridgeError as exc:
             report, code = refusal(manager, row, worker, exc.code, str(exc), "down")
-            if exc.code == "ssh_command_active":
+            if words := exc.details.get("retirement_next"):
+                from .compute_admission import prefix
+
+                report["next_argv"] = [*prefix(manager), *words]
+            elif exc.code == "ssh_command_active":
                 report["next_argv"].extend((["--skip-copy"] if skip_copy else []) + ["--yes"])
             return report, code
     try:

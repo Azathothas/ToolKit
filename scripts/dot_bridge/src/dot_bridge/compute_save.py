@@ -700,6 +700,7 @@ def save(
             row = manager.record(worker)
             require(row and row.get("state") == "running", "Save requires a running lease.")
             check_row(manager, worker, row)
+            job_generation = row["compute"].get("job_generation")
             marker = dest / ".lease"
             identity_dir = dest / (".lease-" + worker)
             if marker.exists():  # Previous saves used a regular file containing the handle.
@@ -870,6 +871,8 @@ def save(
                 sync_directory(dest)
                 if keep_check:
                     retirement["saved_source"] = {"token": token, "sha256": digest}
+                    if job_generation is not None:
+                        retirement["saved_source"]["job_generation"] = job_generation
                     if allow_job_loss:
                         retirement["saved_source"]["allow_ssh_loss"] = True
                 done("publish")

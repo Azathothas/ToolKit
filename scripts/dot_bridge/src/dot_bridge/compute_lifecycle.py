@@ -1730,6 +1730,12 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             error_class=classify_failure(exc).value,
             cleanup_wait=getattr(exc, "details", {}).get("cleanup_wait", False),
         )
+        if words := getattr(exc, "details", {}).get("retirement_next"):
+            out["next_argv"] = out["next_argv"][:-2] + words
+            return out, 1
+        if out["reason"] == "saved_job_changed":
+            out["next_argv"] = out["next_argv"][:-2] + ["down", worker, "--save"]
+            return out, 1
         if out["reason"] == "ssh_command_active":
             out["next_argv"] = (
                 out["next_argv"][:-2] + ["down", worker] + (["--save"] if saved_source else []) + ["--yes"]
@@ -1767,7 +1773,12 @@ def request_retirement(manager, worker, skip_copy, *, saved_source=None):
     current = manager.record(worker)
     inspect = current and current.get("state") == "running"
     with (
-        activity(manager, worker, "inspection", allow_ssh_loss=bool((saved_source or {}).get("allow_ssh_loss")))
+        activity(
+            manager,
+            worker,
+            "inspection",
+            allow_ssh_loss=isinstance(saved_source, dict) and saved_source.get("allow_ssh_loss") is True,
+        )
         if inspect
         else nullcontext()
     ):
@@ -1788,6 +1799,13 @@ def _commit_retirement(manager, worker, skip_copy, saved_source):
         check_row(manager, worker, row)
         require_idle(manager, worker)
         if saved_source is not None:
+            if isinstance(saved_source, dict) and row["compute"].get("job_generation") != saved_source.get(
+                "job_generation"
+            ):
+                raise BridgeError(
+                    f"A job start followed the save inventory. The lease stays open. Repeat dot_bridge compute down {worker} --save.",
+                    code="saved_job_changed",
+                )
             require(
                 row.get("state") == "running" or row["compute"].get("saved_source") == saved_source,
                 "Another retirement is in progress.",

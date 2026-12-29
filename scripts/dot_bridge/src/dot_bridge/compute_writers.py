@@ -75,7 +75,8 @@ def check_sessions(manager, worker, row, sessions):
 
 
 def may_end_sessions(row):
-    return _end_sessions.get() or bool((row["compute"].get("saved_source") or {}).get("allow_ssh_loss"))
+    source = row["compute"].get("saved_source")
+    return _end_sessions.get() or (isinstance(source, dict) and source.get("allow_ssh_loss") is True)
 
 
 def begin_cleanup(row):
@@ -133,6 +134,10 @@ def activity(manager, worker, action, *, allow_ssh_loss=False):
         if group == "inspection":
             identity = (os.getpid(), lock.lock_file)
             token = _inspections.set((*_inspections.get(), identity))
+        if group == "inspection" and row["compute"].get("pending_job_starts"):
+            from .compute_job import reconcile_starts
+
+            reconcile_starts(manager, worker, row, cancel=bool(allow_ssh_loss or _end_sessions.get()))
         if sessions:
             check_sessions(manager, worker, row, sessions)
         yield

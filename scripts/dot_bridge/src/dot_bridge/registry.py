@@ -1542,6 +1542,17 @@ FAILURES = {
     "invalid_file_upload": Failure("other", "artifacts", "Check multipart fields and file size."),
     "lease_busy": Failure("other", "compute", "Check the reported holder or timer and retry when idle."),
     "lease_writer_active": Failure("other", "compute", "Retry retirement after the local operation finishes."),
+    "ssh_command_active": Failure(
+        "other", "compute", "Repeat retirement with --yes if the reported SSH command may end."
+    ),
+    "saved_job_changed": Failure("other", "compute", "Repeat compute down LEASE --save to inventory the newer job."),
+    "setup_history_changed": Failure(
+        "other", "compute", "Inspect the lease jobs before explicitly running setup again."
+    ),
+    "setup_history_unknown": Failure(
+        "other", "compute", "Inspect the lease jobs before explicitly running setup again."
+    ),
+    "start_unconfirmed": Failure("other", "compute", "Inspect the recorded jobs with compute job list LEASE."),
     "lease_closing": Failure("other", "compute", "Check the lease with dot_bridge compute status HANDLE."),
     "job_runs": Failure("other", "compute", "Stop the job that runs, or start the new one under another name."),
     "no_such_job": Failure("other", "compute", "Look at the names with compute job list LEASE."),

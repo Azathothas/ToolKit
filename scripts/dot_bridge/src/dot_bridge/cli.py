@@ -4523,16 +4523,26 @@ def main(argv: list[str] | None = None) -> int:
                         if not code and (text := lost_text(seen)):
                             report["not_saved"] = text
                             say(text)
-                    if report.get("reason") == "lease_writer_active":
-                        again = report["next_argv"]
-                        if args.save:
-                            again.append(report["save"]["path"])
-                        if args.include_credentials:
-                            again.append("--include-credentials")
-                        if args.skip_copy:
-                            again.append("--skip-copy")
-                        if args.yes:
-                            again.append("--yes")
+                    if report.get("reason") in (
+                        "lease_writer_active",
+                        "ssh_command_active",
+                        "saved_job_changed",
+                        "start_unconfirmed",
+                    ):
+                        again = report.get("next_argv") or []
+                        if "compute" in again and again[again.index("compute") + 1 :][:1] == ["down"]:
+                            if args.save is not None:
+                                if "--save" not in again:
+                                    again.append("--save")
+                                if args.save:
+                                    again.insert(again.index("--save") + 1, args.save)
+                            for flag, selected in (
+                                ("--include-credentials", args.include_credentials),
+                                ("--skip-copy", args.skip_copy),
+                                ("--yes", args.yes),
+                            ):
+                                if selected and flag not in again:
+                                    again.append(flag)
                     if not code:
                         from .compute_autostart import settle_quietly
 

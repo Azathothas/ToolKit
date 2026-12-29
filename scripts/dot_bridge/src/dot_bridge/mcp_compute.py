@@ -364,6 +364,8 @@ def next_call(argv):
                 step["arguments"]["ttl"] = rest[rest.index("--ttl") + 1]
             elif tool == "compute_extend":
                 step["missing"] = ["ttl"]
+            if tool == "compute_down" and "--yes" in rest:
+                step["arguments"]["yes"] = True
             if tool == "compute_reap" and "--dry-run" in rest:
                 step["arguments"]["dry_run"] = True
             if tool == "compute_reap" and step["arguments"]["lease"] is None:

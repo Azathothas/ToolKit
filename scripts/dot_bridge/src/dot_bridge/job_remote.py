@@ -432,6 +432,33 @@ def reserve_request(directory, request):
     sync_directory(directory)
 
 
+def settle_starts(spec):
+    """Read publication under the keeper's start lock. Fence late requests only on explicit retirement."""
+    root = folder()
+    wanted = spec["requests"]
+    if not all(isinstance(r, str) and re.fullmatch("[0-9a-f]{32}", r) for r in wanted):
+        raise Refused("invalid_request_id", "Invalid job request ID.")
+    with alone(root):
+        directory = migrate_requests(root)
+        confirmed, running = set(), []
+        for request in wanted:
+            if not (directory / request).exists():
+                if spec.get("cancel") is True:
+                    reserve_request(directory, request)
+        for record in root.glob("*/job.json"):
+            if (request := load(record).get("request_id")) in wanted:
+                job = state(record.parent)
+                if not job:
+                    raise Refused("job_unknown", "The recorded job could not be inspected.")
+                confirmed.add(request)
+                if job["state"] == "running" or job.get("still_runs"):
+                    running.append(job["name"])
+        # An empty reservation without a readable job is ambiguous after a
+        # moved history. Only explicit consent can settle it.
+        missing = [] if spec.get("cancel") is True else [req for req in wanted if req not in confirmed]
+        return dict(requests=wanted, missing=missing, running=running)
+
+
 def start(spec):
     root, argv = folder(), spec.get("argv")
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and "\0" not in a for a in argv):
@@ -667,6 +694,7 @@ def main():
                 {
                     "start": start,
                     "setup_history": setup_history,
+                    "settle_starts": settle_starts,
                     "setup_request": setup_request,
                     "list": listing,
                     "log": page,
