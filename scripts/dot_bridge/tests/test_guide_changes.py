@@ -233,3 +233,11 @@ def test_file_inventory_names_the_refusal_store_and_its_separate_schedule():
     paragraph = next(p for p in inventory.split("\n\n") if "codex_limit.json.lock" in p)
     assert "codex_checks.json" in paragraph and "usage check" in paragraph
     assert "refusals and recheck times" not in paragraph
+
+
+def test_verified_windows_script_uses_process_policy():
+    manual = (docs.BRIDGE / "README.md").read_text()
+    setup = manual.split("For one-step setup", 1)[1].split("\n\n", 1)[0]
+    assert setup.index("SHA-256") < setup.index(
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1"
+    )

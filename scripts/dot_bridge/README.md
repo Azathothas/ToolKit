@@ -256,7 +256,7 @@ dot_bridge post-install
 
 The wheel includes the client skills, worker files and the Windows profile manager. The tool runs independently of the checkout.
 
-For one-step setup, run `sh scripts/dot_bridge/install.sh` or `powershell.exe -NoProfile -File scripts/dot_bridge/install.ps1`. Use a trusted local script. If you download it, save it and verify its SHA-256 against an independently trusted copy before running it. The scripts verify pinned uv downloads.
+For one-step setup, use a trusted local script. Verify the SHA-256 of a downloaded script against an independently trusted copy first. From the repository root, run `sh scripts/dot_bridge/install.sh` or `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1`. The policy applies only to that process. The scripts verify pinned uv downloads.
 
 Pass the release tag with `--ref` on Unix or `-Ref` on Windows. Preview with `--dry-run` or `-DryRun`. Only an existing installation can preview setup. The preview uses that version. Rerun without the preview flag to replace the tool. Use `--yes` or `-Yes` to accept upgrades unattended.
 

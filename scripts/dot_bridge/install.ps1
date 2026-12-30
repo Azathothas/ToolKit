@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-# Run with powershell.exe -NoProfile -File. Compatible with Windows PowerShell 5.1.
+# After verification, run with powershell.exe -NoProfile -ExecutionPolicy Bypass -File. Compatible with Windows PowerShell 5.1.
 [CmdletBinding()]
 param(
     [string]$Source,
