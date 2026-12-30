@@ -569,3 +569,42 @@ def test_pause_before_background_seed(tmp_path, monkeypatch, strategy):
             pool._seed_locked("model", time.monotonic() + 10, [])
     finally:
         h.stop()
+
+
+@pytest.mark.parametrize("replacement", [7, None])
+def test_resume_keeps_a_limit_changed_by_an_older_gateway(tmp_path, replacement):
+    import sqlite3
+    from contextlib import closing
+
+    shares = Shares(tmp_path)
+    shares.set("account", "member", 2, None)
+    shares.pause("member", None)
+    # Earlier releases only know the limits table.
+    with closing(sqlite3.connect(shares.path)) as db, db:
+        db.execute("DELETE FROM limits WHERE kind='account' AND name='member'")
+        if replacement is not None:
+            db.execute("INSERT INTO limits VALUES('account','member',?,NULL)", (replacement,))
+    assert Shares(tmp_path).paused("member")
+    Shares(tmp_path).resume("member")
+    assert shares.list() == ([] if replacement is None else [dict(account="member", max=replacement, until=None)])
+
+
+def test_pause_survives_abrupt_writer_exit(tmp_path):
+    import subprocess
+    import sys
+
+    child = """import os, sys
+from pathlib import Path
+from dot_bridge.gateway_share import Shares
+shares = Shares(Path(sys.argv[1]))
+with shares.use("member", "dot"):
+    shares.pause("member", None)
+    os._exit(17)
+"""
+    result = subprocess.run([sys.executable, "-c", child, str(tmp_path)], timeout=30)
+    assert result.returncode == 17
+    restarted = Shares(tmp_path)
+    assert restarted.paused("member", "dot") and restarted.paused("member", "codex")
+    assert restarted.list()[0]["unconfirmed"] == 1
+    restarted.resume("member")
+    assert not Shares(tmp_path).list()

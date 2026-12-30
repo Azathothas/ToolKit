@@ -805,3 +805,30 @@ def test_echo_start_option_needs_a_guide_case():
     changed = guide.replace("--echo-fixture summary`", "--echo-fixture summary --rate-limit 1`")
     with pytest.raises(AssertionError, match="--rate-limit"):
         check_documented_starts(changed)
+
+
+def test_replacement_refuses_new_work_on_a_paused_account(tmp_path, served):
+    from dot_bridge.gateway_share import Shares
+
+    port, restart = served
+    shares = Shares(tmp_path)
+    shares.pause(tmp_path.name, None)
+
+    def attempt():
+        reply = httpx.post(
+            f"http://127.0.0.1:{port}/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "worker_spawn", "arguments": {"name": "sample", "prompt": "work"}},
+            },
+            headers={"Authorization": "Bearer test-bearer"},
+            trust_env=False,
+            timeout=15,
+        )
+        assert "gateway_share_limit" in reply.text and "resume" in reply.text
+
+    attempt()
+    assert restart()["restarted"]
+    attempt()

@@ -281,6 +281,13 @@ class Shares:
             previous = db.execute(
                 "SELECT maximum,until FROM limits WHERE kind='account' AND name=?", (name,)
             ).fetchone()
+            saved = db.execute("SELECT until FROM pauses WHERE name=?", (name,)).fetchone()
+            if saved and previous != (0, saved[0]):
+                # A previous release changed or removed the account limit during the pause.
+                db.execute(
+                    "UPDATE pauses SET previous_max=?,previous_until=? WHERE name=?",
+                    (*(previous or (None, None)), name),
+                )
             db.execute(
                 "INSERT INTO pauses VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET until=excluded.until",
                 (name, time.time(), until, *(previous or (None, None))),
@@ -289,12 +296,14 @@ class Shares:
 
     @staticmethod
     def _resume(db, name):
-        row = db.execute("SELECT previous_max,previous_until FROM pauses WHERE name=?", (name,)).fetchone()
+        row = db.execute("SELECT previous_max,previous_until,until FROM pauses WHERE name=?", (name,)).fetchone()
         if row:
             db.execute("DELETE FROM pauses WHERE name=?", (name,))
-            db.execute("DELETE FROM limits WHERE kind='account' AND name=?", (name,))
-            if row[0] is not None:
-                db.execute("INSERT INTO limits VALUES('account',?,?,?)", (name, *row))
+            removed = db.execute(
+                "DELETE FROM limits WHERE kind='account' AND name=? AND maximum=0 AND until IS ?", (name, row[2])
+            )
+            if removed.rowcount and row[0] is not None:
+                db.execute("INSERT INTO limits VALUES('account',?,?,?)", (name, row[0], row[1]))
 
     def resume(self, name, credits="both"):
         with self.transaction() as db:
