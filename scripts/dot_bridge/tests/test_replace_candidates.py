@@ -319,3 +319,13 @@ def test_saved_refusal_never_pays_for_missing_slots(monkeypatch):
     monkeypatch.setattr(c.compute_admission, "launch", lambda *a: pytest.fail("restarted a refused batch"))
     c.admit(m, item, lambda: None)
     assert item["outcome"] == "no_capacity"
+
+
+def test_unbound_release_receipt_cannot_confirm_end_of_paid_candidate():
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_candidates as candidates
+
+    manager = SimpleNamespace(released_status=lambda _: {"status": "released"})
+    slot = {"handle": "paid"}
+    candidates.mark_gone(manager, {"id": "active"}, slot)
+    assert slot == {"handle": "paid", "unconfirmed": True}
