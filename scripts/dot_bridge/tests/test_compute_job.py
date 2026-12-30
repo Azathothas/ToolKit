@@ -656,11 +656,20 @@ def test_the_save_of_a_place_waits_for_a_program_that_holds_the_files(tmp_path, 
     """Windows refuses the new name while another program has the new file, and any write to a file without sharing."""
     if before:
         compute_job.note_seen(tmp_path, "b/00000002", 7)
-    write, over, began = compute_job.atomic_write_bytes, compute_job._write_over, time.monotonic()
+    elapsed = 0.0
+
+    def advance(seconds):
+        nonlocal elapsed
+        assert seconds > 0
+        elapsed += seconds
+        assert elapsed < 3, "save exceeded its sharing-violation budget"
+
+    monkeypatch.setattr(compute_job, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance))
+    write, over = compute_job.atomic_write_bytes, compute_job._write_over
 
     def behind(call):
         def refused(*args, **options):
-            if held_s is None or time.monotonic() - began < held_s:
+            if held_s is None or elapsed < held_s:
                 fault = PermissionError(13, "The file is being used by another process")
                 fault.winerror = 32
                 raise fault
@@ -671,7 +680,7 @@ def test_the_save_of_a_place_waits_for_a_program_that_holds_the_files(tmp_path, 
     monkeypatch.setattr(compute_job, "atomic_write_bytes", behind(write))
     monkeypatch.setattr(compute_job, "_write_over", behind(over))
     compute_job.save_place(tmp_path, "a/00000001", 5)
-    assert time.monotonic() - began < 3
+    assert elapsed < 3
     assert compute_job.seen(tmp_path, "a/00000001") == (5 if held_s else 0)
     assert compute_job.seen(tmp_path, "b/00000002") == (7 if before else 0)
     assert ("could not save the log offset" in capsys.readouterr().err) == (held_s is None)
