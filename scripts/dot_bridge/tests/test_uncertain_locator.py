@@ -266,3 +266,21 @@ def test_status_lists_a_missing_receipt_without_another_client_retry(h, monkeypa
     assert entry["suggested_action"].endswith("replay stop " + entry["ref"])
     assert replay.stop(work.home, entry["ref"], h.asb)["status"] == "confirmation_required"
     assert not work.prior.exists() and not h.asb.interrupts
+
+
+def test_pool_status_checks_worker_evidence_before_reporting_unsent(h, monkeypatch, tmp_path):
+    import json
+    from dot_bridge import affinity, profiles, replay
+    from test_running_way_out import stale_work
+
+    work = stale_work(h, monkeypatch, tmp_path, True, "responses")
+    work.post(work.next("check"))
+    (member,) = [m for m in h.members if m.profile.codex_home == work.home]
+    (h.home / ".dot_bridge/dot-pools.json").write_text(json.dumps([{"id": "fixture"}]))
+    monkeypatch.setattr(profiles, "_resolve_pool", lambda *_: h.pool_config)
+    monkeypatch.setattr(affinity, "open_intents", lambda _: [(member.account, work.prior.stem, 0)])
+    work.prior.unlink()
+    (row,) = replay.pool_status(h.dispatcher.profile_ctx)
+    assert row["phase"] == "expired"
+    assert row["suggested_action"] == f"dot_bridge --profile {member.profile.name} replay status"
+    assert not work.prior.exists() and len(h.asb.added) == 1

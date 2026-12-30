@@ -2248,10 +2248,18 @@ def pool_status(base):
             row = dict(
                 pool=name, member=member and member.name, waiting_s=max(0, int(time.time() - since)) if since else 0
             )
-            receipt = member and Receipt(member.codex_home / ".dot_bridge" / "replay" / (key + ".json"))
+            receipt = member and Receipt(
+                member.codex_home / ".dot_bridge" / "replay" / (key + ".json"),
+                recover_missing=True,
+                recover_damaged=True,
+            )
             if receipt and receipt.data and not undispatched(receipt.data):
                 receipt.pooled = member.name
-                row.update(phase=receipt.data.get("phase"), age_s=receipt.age(), suggested_action=receipt.command())
+                action = receipt.command()
+                if receipt.restored or receipt.data.get("running_activity"):
+                    # The member's status checks the service before offering a stop.
+                    action = f"dot_bridge --profile {shlex.quote(member.name)} replay status"
+                row.update(phase=receipt.data.get("phase"), age_s=receipt.age(), suggested_action=action)
             elif member:
                 action = "Send the request again. Nothing runs for it, and the gateway starts it anew."
                 row.update(phase="unsent", suggested_action=action)
