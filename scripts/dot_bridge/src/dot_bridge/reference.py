@@ -3211,6 +3211,7 @@ For the relay, the source machine makes the pairs.
 A new pair can use both the relay and a public DERP server.
 The transfer can continue over either one if the other goes away.
 The target receives the pair secrets inside your SSH session. TLS between the two machines hides the content from the relay.
+
 When the copy ends or an end is killed, the machines give the pairs back and
 delete everything of the copy. Only the podnet program stays, in `~/.cache/dot-bridge` under its SHA-256. The first copy
 downloads it.
@@ -3639,11 +3640,13 @@ profiles can be in one group.
 
 Each lease downloads podnet and checks its pinned SHA-256.
 New pairs use a public relay and, when available, a public DERP server.
+
 For a new group login, SSH tries the relay alone first when the lease has a separate relay pair.
 This saves one extra round trip. If no byte comes back, SSH can try both ways once before sending a command.
 An established relay-only login stays on the relay.
 Transfers with scp, sftp, rsync and `compute copy` start with both ways and can switch during the transfer.
 Existing pairs keep their original way until renewal.
+
 SSH checks pinned host keys. Each lease keeps its private keys.
 The relay sees no content, and this PC is in no connection. A lease outside of the group has no key and no name. The group
 never uses your tailnet.
@@ -3660,6 +3663,7 @@ What works while this PC is off or asleep, and what waits for it:
 A lease keeps its name and its keys over a restart. A new lease with the name of an ended one takes its place.
 When a lease ends or leaves, each other lease closes its sessions within seconds of receiving the new list.
 Other members stay connected. Updated group doors leave detached jobs running.
+
 A former member may still know the relay token. It reaches only the SSH server, which refuses the removed key.
 While this PC is off, nobody is taken out.
 

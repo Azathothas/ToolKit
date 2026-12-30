@@ -115,3 +115,13 @@ def test_relay_guide_explains_both_ways_and_limits():
     assert "SSH tries the relay alone first" in reference.COMPUTE
     assert "large upload" in reference.COMPUTE
     assert "detached jobs" in reference.COMPUTE
+
+
+def test_group_login_and_copy_paragraphs_are_short():
+    import re
+
+    for phrase in ("For the relay, the source", "SSH tries the relay alone", "A former member may still"):
+        (paragraph,) = [p for p in reference.COMPUTE.split("\n\n") if phrase in p]
+        sentences = re.split(r"(?<=[.?!])\s+", paragraph.strip())
+        assert len(sentences) <= 6, phrase
+        assert max(len(s.split()) for s in sentences) <= 25, phrase
