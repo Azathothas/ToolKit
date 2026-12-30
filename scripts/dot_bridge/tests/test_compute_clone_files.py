@@ -355,3 +355,20 @@ def test_manifest_reads_each_linked_content_once_per_scan(source, monkeypatch):
     after = files.snapshot(source, inventory(source))
     assert len(checks) == 2 and after != before
     assert {row["link_group"] for row in after.values()} == {"/workspace/0"}
+
+
+def test_remove_last_work_folder_without_leaving_implicit_roots(source, tmp_path):
+    requires_gnu_tar()
+    folder = source / "home/user/transfer"
+    folder.mkdir(parents=True)
+    (folder / "work").write_text("done")
+    before = files.snapshot(source, inventory(source))
+    first = tmp_path / "first"
+    target = tmp_path / "stage"
+    files.apply(target, first, files.pack(source, first, before))
+    shutil.rmtree(source / "home")
+    after = files.snapshot(source, inventory(source))
+    delta = tmp_path / "second"
+    files.apply(target, delta, files.pack(source, delta, after, previous=before), previous=before)
+    assert not (target / "home").exists()
+    assert files.matches(target, after)

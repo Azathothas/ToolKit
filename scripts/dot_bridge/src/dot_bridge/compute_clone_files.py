@@ -294,12 +294,15 @@ def names_in(root):
     }
 
 
+def parent_paths(names):
+    return {"/" + p.as_posix() for name in names for p in PurePosixPath(relative(name)).parents if str(p) != "."}
+
+
 def matches(root, expected):
     if root.is_symlink() or not root.is_dir():
         return False
     actual = names_in(root)
-    parents = {"/" + p.as_posix() for name in expected for p in PurePosixPath(relative(name)).parents if str(p) != "."}
-    if actual != expected.keys() | parents:
+    if actual != expected.keys() | parent_paths(expected):
         return False
     try:
         return manifest(root, expected) == expected
@@ -413,9 +416,14 @@ def apply(stage, archive, plan, *, previous=None):
                 work.mkdir(mode=0o700)
             else:
                 run(["cp", "-a", "--reflink=auto", "--sparse=always", "--", str(stage), str(work)])
-                for name in sorted(
-                    (set(plan["removed"]) | set(plan["changed"])) & previous.keys(), key=lambda n: -n.count("/")
-                ):
+                remove = set(plan["changed"]) & previous.keys()
+                if plan["removed"]:
+                    # Tar creates omitted parents such as the home root. Prune
+                    # those only when the last selected descendant has gone.
+                    parents = parent_paths(expected)
+                    remove.update(set(plan["removed"]) - parents)
+                    remove.update(parent_paths(plan["removed"]) - parents - expected.keys())
+                for name in sorted(remove, key=lambda n: -n.count("/")):
                     path = work / relative(name)
                     if path.is_symlink() or path.is_file():
                         path.unlink()
