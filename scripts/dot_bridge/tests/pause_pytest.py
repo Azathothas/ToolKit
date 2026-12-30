@@ -35,6 +35,8 @@ def main():
     if not args.file.is_file() or not args.file.match("test_*.py"):
         parser.error("Pass one test file.")
     command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-o", "addopts=", "-q", str(args.file)]
+    # A background shell can ignore SIGINT. Its pytest children still need the normal interrupt behaviour.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     with subprocess.Popen(command) as proc:
         try:
             code, pauses = exercise(proc, random.Random(args.seed))
