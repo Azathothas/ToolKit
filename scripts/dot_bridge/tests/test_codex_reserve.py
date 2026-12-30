@@ -1027,3 +1027,24 @@ def test_window_probe_skips_paused_identity(reserve, tmp_path, credit):
     until(lambda: any(bundle.backend.get_usage.called for bundle in bundles))
     bundles[0].backend.get_usage.assert_not_called()
     bundles[1].backend.get_usage.assert_called_once()
+
+
+def test_late_window_evidence_cannot_end_an_operator_pause(reserve, tmp_path, monkeypatch):
+    from test_early_reset import usage
+
+    reserve.shares.set(*CODEX, 2, None)
+    home = tmp_path / "a"
+    codex_limits.remember(home)
+    before = codex_limits.ticket(home)
+    now = Mock(return_value=1000)
+    monkeypatch.setattr(codex_limits, "time", SimpleNamespace(monotonic=now, time=time.time))
+    codex_limits.observe(before, usage(0))
+    now.return_value += codex_limits.CONFIRM_S + 1
+    # An already dispatched second reading returns after the operator closes the account.
+    reserve.shares.pause("a", None, "codex")
+    codex_limits.observe(before, usage(0))
+    assert codex_limits.member_evidence(home)["early_retry"]
+    assert reserve.ask("another").status_code == 200
+    assert reserve.turns == [("b", "codex")]
+    assert reserve.shares.paused("a", "codex")
+    assert codex_limits.member_evidence(home)["early_retry"]
