@@ -1365,6 +1365,12 @@ def update_release(args, *, ask=None):
             and target != active
             and (not (folder / "lease").is_file() or (folder / "installing").exists())
         )
+        if len(root.parts) > 3 and root.parts[-3].startswith(EARLIER):
+            # A running installation cannot move its own folder.
+            report["install_folder"] = (
+                "uv tool list fails while dot_bridge is in the uv tools folder. Close its clients and "
+                "run install.ps1 once to move it."
+            )
         if needs_install and os.name == "nt":
             check_windows_target(folder / "tools/dot-bridge")
         uv = find_uv()
@@ -1475,12 +1481,6 @@ def update_release(args, *, ask=None):
                 if not (ask and ask(question)):
                     raise ValueError(refusal)
         homes = client_homes(ctx)
-        if len(root.parts) > 3 and root.parts[-3].startswith(EARLIER):
-            # A running installation cannot move its own folder.
-            report["install_folder"] = (
-                "uv tool list fails while dot_bridge is in the uv tools folder. Close its clients and "
-                "run install.ps1 once to move it."
-            )
         if not uv and needs_install:
             raise ValueError("The update needs uv. Install it from https://docs.astral.sh/uv/, then retry.")
 

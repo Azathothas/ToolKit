@@ -1335,3 +1335,20 @@ def test_update_reports_installed_wheel_and_archive_identity(update, monkeypatch
     assert report["archive"]["url"] == source
     assert report["archive"]["sha256"] == "c" * 64
     assert report["install"][-1] == report["archive"]["wheel"]
+
+
+def test_update_preserves_install_folder_advice_when_windows_target_is_too_long(update, monkeypatch):
+    args, root, _, launcher = update
+    args.dry_run = True
+    earlier = root.parent / (".dot-bridge-install-" + "1" * 32) / "tools/dot-bridge"
+    earlier.mkdir(parents=True)
+    (earlier / "uv-receipt.toml").touch()
+    monkeypatch.setattr(updater, "install_root", lambda: earlier)
+    monkeypatch.setattr(updater, "path_launcher", lambda: launcher)
+    monkeypatch.setattr(updater, "os", SimpleNamespace(name="nt", path=os.path, environ=os.environ))
+    monkeypatch.setattr(
+        updater, "check_windows_target", lambda path: upgrade_install.check_windows_target(path / ("x" * 180))
+    )
+    report = updater.update_release(args)
+    assert "limit 251" in report["error"]
+    assert "install.ps1" in report["install_folder"]
