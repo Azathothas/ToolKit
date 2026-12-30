@@ -16,7 +16,7 @@ def inventory_receipt(result):
     expected = {
         str: ("access", "outside_scope", "runtime", "package_scope"),
         int: ("secret_files",),
-        list: ("files", "users", "groups", "scope", "units", "crontabs", "processes", "unknown"),
+        list: ("mounts", "files", "users", "groups", "scope", "units", "crontabs", "processes", "unknown"),
         dict: ("root_sizes", "packages", "containers", "volume_sizes"),
     }
     fields = {"schema", "apt_image_changes"}
@@ -28,6 +28,15 @@ def inventory_receipt(result):
         return False
     required = {"path", "bytes", "kind", "reason"}
     allowed = required | {"owner", "group", "mode", "plain_limit", "fingerprint", "allocated_bytes"}
+    if not all(
+        isinstance(m, dict)
+        and set(m) == {"path", "filesystem", "reason", "followed", "logical_bytes"}
+        and all(isinstance(m[k], str) for k in ("path", "filesystem", "reason"))
+        and type(m["followed"]) is bool
+        and type(m["logical_bytes"]) is int
+        for m in result["mounts"]
+    ):
+        return False
     return all(
         isinstance(row, dict)
         and required <= row.keys() <= allowed
@@ -216,6 +225,11 @@ def display(report):
             lines.append(seen[field])
     for name, size in seen.get("root_sizes", {}).items():
         lines.append(f"{printable(name)}: {size['files']} entries, {size['logical_bytes']} logical bytes")
+    for mount in seen.get("mounts", []):
+        size = f"{mount['logical_bytes']} logical bytes" if mount["followed"] else "excluded"
+        lines.append(
+            f"Mount {printable(mount['path'])} ({printable(mount['filesystem'])}) {size}, {printable(mount['reason'])}"
+        )
     for row in seen["files"]:
         reason = row["reason"]
         limit = row.get("plain_limit")

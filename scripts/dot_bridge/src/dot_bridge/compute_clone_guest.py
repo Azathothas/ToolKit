@@ -7,7 +7,7 @@ import functools
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
@@ -343,14 +343,18 @@ def credential_name(name):
 
 
 def mount_points(root, unknown):
-    mounts = set()
+    mounts = {}
     try:
         for line in (root / "proc/self/mountinfo").read_bytes().splitlines():
             fields = line.split()
-            if len(fields) < 6:
+
+            def decode(value):
+                return os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), value))
+
+            separator = fields.index(b"-", 6)
+            if len(fields) < separator + 4:
                 raise ValueError
-            raw = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), fields[4])
-            mounts.add(os.fsdecode(raw))
+            mounts[decode(fields[4])] = (fields[2], decode(fields[3]), os.fsdecode(fields[separator + 1]))
     except (ValueError, OSError):
         unknown.add("mount boundaries unavailable")
     return mounts
@@ -516,6 +520,7 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
     owned, sums = package_files(root, unknown)
     users = accounts(root, "passwd", unknown)
     places = [*PLACES, "/var/lib/tailscale", "/var/lib/dhcp", "/var/lib/NetworkManager", "/var/lib/dbus"]
+    initial_places = len(places)
     identity = IdentityScan(root, [(u["name"], u["home"]) for u in users], host_pins)
     processes = process_files(root, unknown, identity)
     linked = defaultdict(list)
@@ -536,12 +541,61 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
     logical = defaultdict(int)
     root_sizes = {}
     allocated = set()
+    volumes = {}
+    user_roots = {"/home", "/root", "/workspace", *places[initial_places:]}
+
+    def excluded_mount(name, place):
+        if name not in mounts:
+            return False
+        device, origin, kind = mounts[name]
+        reason = "user files"
+        if place not in user_roots or kind in {
+            "proc",
+            "sysfs",
+            "devpts",
+            "devtmpfs",
+            "cgroup",
+            "cgroup2",
+            "securityfs",
+            "debugfs",
+            "tracefs",
+            "autofs",
+            "configfs",
+            "mqueue",
+            "bpf",
+            "nsfs",
+            "fusectl",
+        }:
+            reason = "system or external mount"
+        else:
+            for parent in PurePosixPath(name).parents:
+                ancestor = parent.as_posix()
+                if ancestor not in mounts:
+                    continue
+                dev, base, _ = mounts[ancestor]
+                if dev == device and (
+                    base == origin
+                    or PurePosixPath(origin) in PurePosixPath(base).parents
+                    or (
+                        PurePosixPath(origin).is_relative_to(base)
+                        and PurePosixPath(name).is_relative_to(parent / PurePosixPath(origin).relative_to(base))
+                    )
+                ):
+                    reason = "recursive bind"
+                    break
+            if reason == "user files" and origin != "/" and name != "/workspace":
+                reason = "external bind or subvolume"
+        volumes[name] = dict(
+            path=name, filesystem=kind, followed=reason == "user files", reason=reason, logical_bytes=0
+        )
+        return not volumes[name]["followed"]
+
     for place in places:
         top = root / place[1:]
         if top.resolve() != root.resolve() / place[1:]:
             unknown.add(place)
             continue
-        if place in mounts and place != "/workspace":
+        if excluded_mount(place, place):
             rows.append(dict(path=place, bytes=0, kind="directory", reason="external mount excluded"))
             continue
         if not top.exists():
@@ -599,7 +653,7 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                         policy = "private clone staging excluded"
                         if leaf in dirs:
                             dirs.remove(leaf)
-                    if name in mounts:
+                    if excluded_mount(name, place):
                         policy = "external mount excluded"
                         if leaf in dirs:
                             dirs.remove(leaf)
@@ -632,9 +686,15 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                             if info.st_nlink > 1:
                                 allocated.add(inode)
                         parent = base
+                        volume = volumes.get(name)
                         while parent != top:
-                            logical["/" + parent.relative_to(root).as_posix()] += info.st_size
+                            folder = "/" + parent.relative_to(root).as_posix()
+                            if not volume:
+                                volume = volumes.get(folder)
+                            logical[folder] += info.st_size
                             parent = parent.parent
+                        if volume or (volume := volumes.get(place)):
+                            volume["logical_bytes"] += info.st_size
                     reason = policy or disposition(path, info, name, owned, sums, unknown)
                     if info.st_nlink > 1 and stat.S_ISREG(info.st_mode):
                         linked[info.st_dev, info.st_ino].append((name, policy, info.st_nlink))
@@ -806,6 +866,7 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
         groups=accounts(root, "group", unknown),
         scope=sorted(places),
         root_sizes=root_sizes,
+        mounts=sorted(volumes.values(), key=lambda row: row["path"]),
         runtime="Running processes, open file descriptors and mounted volumes need an application restart or backup.",
         outside_scope="Other filesystem locations and external mounts need a separate inventory.",
         packages=installed,
