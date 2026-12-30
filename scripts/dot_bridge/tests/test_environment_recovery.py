@@ -110,3 +110,32 @@ def test_retry_during_missing_evidence_keeps_the_warning(h, monkeypatch, tmp_pat
     for _ in range(2):
         assert work.post(message).status_code == 409
     assert len(h.asb.added) == 1 and not h.asb.interrupts
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_fenced_reader_preserves_the_final_receipt(h, monkeypatch, tmp_path, published):
+    from types import SimpleNamespace
+    from dot_bridge.errors import BridgeError
+
+    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+    prior = replay.Receipt(work.prior)
+    bridge = h.server.bridge
+    state = bridge.state(h.dispatcher.profile_ctx, h.bundle)
+    binding = state.store.get(prior.data["key"])
+    binding.orphan = prior
+    binding.orphan_since = 0
+    session = state.pool.get(binding.worker_key or binding.key)
+    binding.handle = SimpleNamespace(session=session, status="interrupted")
+    # A receipt acquired before the previous writer finished carries an obsolete copy.
+    current = replay.Receipt(work.prior)
+    current.save(**(current.data | {"checks": 3}))
+    if published:
+        with replay.claim(work.home, current.path.stem, expire=False) as writer:
+            writer.save(state="complete", checks=3)
+            with pytest.raises(BridgeError, match="changed during recovery"):
+                bridge._lock_binding(state, binding, receipt=writer)
+            assert replay.Receipt(work.prior).data["state"] == "complete"
+    else:
+        with pytest.raises(BridgeError):
+            bridge._lock_binding(state, binding)
+    assert replay.Receipt(work.prior).data["checks"] == 3

@@ -2969,7 +2969,7 @@ class WorkerBridge:
             if binding.owner is None and binding.lock.recover(reader_alive):
                 log.warning("Recovered ownerless binding after interrupted cleanup.")
 
-    def _lock_binding(self, st, binding, *, whole_history=False):
+    def _lock_binding(self, st, binding, *, whole_history=False, receipt=None):
         """Fence a disconnected HTTP owner without releasing another thread's mutex."""
         locked = None
         try:
@@ -3001,14 +3001,41 @@ class WorkerBridge:
             if binding.orphan:
                 prior = binding.orphan
                 handle = binding.handle
-                result = replay.lookup(st.pool.asb, handle.session.thread_id, prior.data.copy())
+                saved = prior.data.copy()
+                result = replay.lookup(st.pool.asb, handle.session.thread_id, saved.copy())
                 if result.outcome != "admitted" or result.status not in replay.TERMINAL_STATUSES:
                     # The environment of the old turn counts, not the one that this request selects.
                     effects = (
                         binding.environment != "none" or getattr(handle.session, "environment", NONE).mode != "none"
                     )
                     waited = time.monotonic() - binding.orphan_since
-                    self._leave_prior(st, binding, prior, result, waited, effects, whole_history)
+                    if effects and result.status == "in_progress":
+                        # Release the disconnected reader locally so its receipt can be claimed.
+                        if handle.status not in TERMINAL_TURN_STATES:
+                            handle._driver.detach()
+                        with ExitStack() as held:
+                            current = receipt
+                            if current is None or current.path != prior.path:
+                                current = held.enter_context(
+                                    replay.claim(prior.path.parents[2], prior.path.stem, expire=False)
+                                )
+                            if (
+                                current.data.get("state") not in ("active", "submitting")
+                                and current.data.get("phase") != "expired"
+                                or any(
+                                    current.data.get(k) != saved.get(k)
+                                    for k in ("generation", "thread_hash", "client_message_id")
+                                )
+                                or current.data.get("turn_id") not in (None, result.turn_id)
+                            ):
+                                # A writer published while the service lookup was in flight.
+                                raise BridgeError(
+                                    "The earlier receipt changed during recovery. Check replay status.",
+                                    code="conversation_conflict",
+                                )
+                            self._hold_running(st, binding, current, result, handle.session.thread_id, waited)
+                    else:
+                        self._leave_prior(st, binding, prior, result, waited, effects, whole_history)
                 elif handle.status not in TERMINAL_TURN_STATES:
                     handle._driver.detach()
                 binding.lost_submission = None
@@ -3281,7 +3308,7 @@ class WorkerBridge:
         # A failed turn is reported once. A repeat of its request then starts a new turn.
         reported = saved.get("state") == "active"
         try:
-            binding = self._lock_binding(st, resolved, whole_history=whole_history)
+            binding = self._lock_binding(st, resolved, whole_history=whole_history, receipt=receipt)
             previous_submission = binding.lost_submission or binding.suspected_submission
             if previous_submission and not saved and not pool_admission:
                 if not isinstance(previous_submission, str) or not re.fullmatch("[a-f0-9]{64}", previous_submission):
