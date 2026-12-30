@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -25,6 +26,10 @@ def exercise(proc, rng, sleep=time.sleep):
             return code, pauses
 
 
+def terminate(signum, frame):
+    raise SystemExit(128 + signum)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path)
@@ -36,8 +41,11 @@ def main():
         parser.error("Pass one test file.")
     command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-o", "addopts=", "-q", str(args.file)]
     # A background shell can ignore SIGINT. Its pytest children still need the normal interrupt behaviour.
-    signal.signal(signal.SIGINT, signal.default_int_handler)
-    with subprocess.Popen(command) as proc:
+    with ExitStack() as stack:
+        for signum, handler in ((signal.SIGINT, signal.default_int_handler), (signal.SIGTERM, terminate)):
+            previous = signal.signal(signum, handler)
+            stack.callback(signal.signal, signum, previous)
+        proc = stack.enter_context(subprocess.Popen(command))
         try:
             code, pauses = exercise(proc, random.Random(args.seed))
         finally:
