@@ -99,12 +99,20 @@ class Observations:
                     return found
                 except (OSError, sqlite3.Error) as exc:
                     # A failed advisory read cannot authorize a transfer. A rotation is over at the second look.
-                    history.usage_key = history.sample_key = None
-                    history.calibration.clear()
                     if final:
                         return self._failed(home, exc)
 
     def _read(self, history, capped, model, client_home):
+        try:
+            return self._read_snapshot(history, capped, model, client_home)
+        except BaseException:
+            # resolve() may already have consumed the new rows. Rebuild the fold
+            # before any reader uses it again, even if this calculation was interrupted.
+            history.counter = history.usage_key = history.sample_key = None
+            history.calibration.clear()
+            raise
+
+    def _read_snapshot(self, history, capped, model, client_home):
         now = time.time()
         if now < history.last_time:
             history.calibration.clear()
@@ -261,12 +269,8 @@ def worker_usage(home):
     """dot_limits.worker_estimate from the index that the pools use. Raises what a failed read raises."""
     history = _worker_history(home)
     with history.index.lock:
-        try:
-            _worker_histories._read(history, False, None, None)
-            return history.counter.summary(history.last_time)
-        except (OSError, sqlite3.Error):
-            history.usage_key = history.sample_key = None
-            raise
+        _worker_histories._read(history, False, None, None)
+        return history.counter.summary(history.last_time)
 
 
 def expire_work(db, now):

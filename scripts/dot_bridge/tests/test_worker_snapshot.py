@@ -30,3 +30,28 @@ def test_read_crossing_hour_boundary_uses_one_instant(tmp_path, monkeypatch):
     reported = datetime.fromisoformat(usage["estimated_at"]).timestamp()
     now = reported
     assert usage == dot_limits.worker_estimate(tmp_path)
+
+
+def test_interrupted_fold_does_not_publish_a_partial_estimate(tmp_path, monkeypatch):
+    import pytest
+    from dot_bridge.placement_history import WorkerCounter
+
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    now = 2_000_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    ledger.ledger_path.write_bytes(row(now - 5, 10))
+    assert placement.worker_usage(tmp_path)["tokens"] == 10
+    with ledger.ledger_path.open("ab") as stream:
+        stream.write(row(now - 4, 11) + row(now - 3, 12))
+    add = WorkerCounter.add
+
+    def fail_after_one(*args):
+        add(*args)
+        raise MemoryError("interrupted fold")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(WorkerCounter, "add", fail_after_one)
+        with pytest.raises(MemoryError):
+            placement.worker_usage(tmp_path)
+    assert placement.worker_usage(tmp_path) == dot_limits.worker_estimate(tmp_path)
