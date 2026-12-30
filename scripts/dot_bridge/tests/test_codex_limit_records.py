@@ -123,3 +123,20 @@ def test_a_failed_refusal_replacement_is_blocked_while_the_reference_is_current(
     result = codex_limits.clear(ref, True)
     assert result["status"] == "blocked" and result["next_command"] == "dot_bridge recovery status"
     assert codex_limits.refusals()[0]["ref"] == ref
+
+
+def test_a_failed_schedule_write_preserves_the_confirmed_refusal_deadline(tmp_path, monkeypatch):
+    path = tmp_path / "codex_limit.json"
+    monkeypatch.setattr(codex_limits, "_path", lambda: path)
+    monkeypatch.setattr(codex_limits, "scope", lambda _: "a" * 64)
+    write = codex_limits.atomic_write_text
+
+    def cannot_save_checks(file, *args, **kwargs):
+        if file == path.with_name("codex_checks.json"):
+            raise PermissionError()
+        return write(file, *args, **kwargs)
+
+    monkeypatch.setattr(codex_limits, "atomic_write_text", cannot_save_checks)
+    deadline = codex_limits.remember(tmp_path)
+    evidence = codex_limits.member_evidence(tmp_path)
+    assert evidence["state"] == "refused" and deadline == evidence["retry_after"]

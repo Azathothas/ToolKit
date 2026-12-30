@@ -72,6 +72,7 @@ def remember(home, reset_at=None, *, retry_at=None):
     due = reset_at or retry_at
     until = datetime.fromisoformat(due).timestamp() if due else now + UNKNOWN_S
     path = _path()
+    recorded = None
     try:
         _ensure_store(path.parent)
         with _checks(recording=True) as (rows, data):
@@ -86,10 +87,12 @@ def remember(home, reset_at=None, *, retry_at=None):
             if reset_at:
                 rows[key]["reset"] = until
             atomic_write_text(path, json.dumps(rows), private=True)
+            recorded = _stamp(rows[key]["until"])
             accounts[key] = dict(row=rows[key], start=time.monotonic(), boot=_boot())
-        return _stamp(rows[key]["until"])
     except (OSError, Timeout, ValueError):
-        pass  # The account refuses the next request again, without any cost.
+        pass
+    # The primary refusal may have committed before its optional check schedule failed.
+    return recorded
 
 
 CHECK_S = 300
