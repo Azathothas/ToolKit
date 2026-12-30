@@ -3840,7 +3840,8 @@ def create_http_server(
 
         def _await_limit(self, exc, wire) -> bool:
             """Wait without a lock or a slot. True: send the request again. False: the request is answered."""
-            wait, (req, _, log) = self._limit, self._limit_request
+            wait, (req, contexts, log) = self._limit, self._limit_request
+            check_at = time.monotonic() + limit_wait.WINDOW_CHECK_S
             self._holding = False
             began = time.monotonic()
             interval = min(state.keepalive_seconds(), replay.HEARTBEAT_S)
@@ -3851,6 +3852,14 @@ def create_http_server(
                 beat = self._open_held(wait, req, wire, exc)
                 while outcome is None:
                     self._note_wait(exc)
+                    if isinstance(exc, codex_limits.RecordedLimit) and time.monotonic() >= check_at:
+                        check_at = time.monotonic() + limit_wait.WINDOW_CHECK_S
+                        states = [codex_limits.member_evidence(ctx.codex_home) for ctx in contexts]
+                        if any(row and not codex_limits.blocked(row) for row in states):
+                            # The scheduler still releases one request at a time, in arrival order.
+                            wait.not_before = 0
+                        else:
+                            self._check_windows(contexts)
                     if self.server.closing.is_set() or self._disconnected():
                         outcome = "client_disconnected"
                     elif wait.over():

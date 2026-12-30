@@ -18,6 +18,7 @@ from . import dot_limits
 from .errors import BridgeError
 
 POLL_S = 2.0
+WINDOW_CHECK_S = 30.0
 # Two waiting requests never go on in the same second.
 SPACING_S = 1.0
 # An account that serves, but refused this request, gets it again after this time.

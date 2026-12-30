@@ -672,3 +672,25 @@ def test_preview_and_clear_one(reserve, tmp_path, capsys):
     assert invoke("clear", ref, "--apply")["status"] == "cleared"
     assert invoke("status")["codex_limits"] == rows[1:]
     assert invoke("clear", ref, "--apply", code=1)["status"] == "stale"
+
+
+def test_waiters_notice_cleared_windows(reserve, tmp_path, monkeypatch):
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+    from dot_bridge import limit_wait
+
+    monkeypatch.setattr(limit_wait, "WINDOW_CHECK_S", 0.1, raising=False)
+    reserve.shares.set(*CODEX, 2, None)
+    for name in "ab":
+        codex_limits.remember(tmp_path / name)
+    with clients(reserve.h, 2) as pool:
+        first = pool.submit(machine_stream, reserve, "first")
+        held(reserve.h, first)
+        second = pool.submit(machine_stream, reserve, "second")
+        held(reserve.h, first, second)
+        assert not reserve.turns
+        for row in codex_limits.refusals():
+            assert codex_limits.clear(row["ref"], True)["status"] == "cleared"
+        for reply in (first, second):
+            assert completed(reply.result(5))["output_text"] == "OK"
+    assert len(reserve.turns) == 2
