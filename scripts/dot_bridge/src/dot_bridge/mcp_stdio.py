@@ -3527,6 +3527,7 @@ def run_stdio_server(
         except (OSError, ValueError):
             pass
 
+    close_reason = None
     write_lock = threading.Lock()
     # Keep observers runnable even when every general worker is in a slow backend.
     workers = ThreadPoolExecutor(STDIO_WORKERS, thread_name_prefix="mcp-tool")
@@ -3538,12 +3539,17 @@ def run_stdio_server(
     roots_ready.set()
 
     def _send(obj: dict[str, Any]) -> None:
+        nonlocal close_reason
         line = _wire_json(obj) + "\n"
         with write_lock:
-            written = out_stream.write(line)
-            if isinstance(written, int) and written != len(line):
-                raise OSError("Incomplete MCP response write.")
-            out_stream.flush()
+            try:
+                written = out_stream.write(line)
+                if isinstance(written, int) and written != len(line):
+                    raise OSError("Incomplete MCP response write.")
+                out_stream.flush()
+            except (OSError, ValueError) as exc:
+                close_reason = f"standard output failed ({type(exc).__name__})"
+                raise
 
     def _run_async(parsed: dict[str, Any], request: _ToolRequest) -> None:
         params = parsed.get("params")
@@ -3643,6 +3649,15 @@ def run_stdio_server(
                 reply = dispatcher.handle_message(parsed, emit_notification=_send)
                 if reply is not None:
                     _send(reply)
+    except KeyboardInterrupt:
+        close_reason = "interrupted"
+        return 130
+    except (OSError, ValueError) as exc:
+        close_reason = close_reason or type(exc).__name__
+        return 1
+    except BaseException as exc:
+        close_reason = close_reason or type(exc).__name__
+        raise
     finally:
         # Allow normal piped requests to finish before cancelling any still-running work on EOF.
         _, unfinished = wait(pending[workers] | pending[waiters], timeout=5)
@@ -3654,4 +3669,11 @@ def run_stdio_server(
         dispatcher._supervise_root = previous_supervise_root
         dispatcher._tools = previous_tools
         dispatcher.close()
-    return 0
+        if sys.stderr is not None:
+            try:
+                print(
+                    f"MCP server closed: {close_reason or 'standard input reached EOF'}.", file=sys.stderr, flush=True
+                )
+            except (OSError, ValueError):
+                pass
+    return int(close_reason is not None)

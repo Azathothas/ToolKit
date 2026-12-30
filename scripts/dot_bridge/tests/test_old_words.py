@@ -149,8 +149,9 @@ def test_a_saved_server_line_answers_and_only_json_is_on_stdout(isolated_env):
     done = server(isolated_env, "--tool-set", "agents", "--allow-codex-credits")
     (reply,) = done.stdout.splitlines()
     assert done.returncode == 0 and json.loads(reply)["result"]["serverInfo"]
-    (line,) = done.stderr.splitlines()
-    assert "--tool-set agents is now --tool-set workers" in line
+    migration, closed = done.stderr.splitlines()
+    assert "--tool-set agents is now --tool-set workers" in migration
+    assert closed == "MCP server closed: standard input reached EOF."
 
 
 @pytest.mark.parametrize(

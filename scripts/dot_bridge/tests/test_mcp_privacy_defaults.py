@@ -418,3 +418,23 @@ def test_quota_returns_local_evidence_when_disconnected(full):
     bundle.backend.get_usage.side_effect = httpx.ConnectError("unavailable")
     report = invoke(dispatcher, "dot_quota")["structuredContent"]
     assert "worker_usage" in report["dot"] and report["codex_error"] == "upstream_unreachable"
+
+
+@pytest.mark.parametrize(
+    "failure, code, reason",
+    [
+        (None, 0, "standard input reached EOF"),
+        (ConnectionResetError("private detail"), 1, "ConnectionResetError"),
+        (KeyboardInterrupt(), 130, "interrupted"),
+    ],
+)
+def test_stdio_close_names_the_cause_once(tmp_path, failure, code, reason, capsys, monkeypatch):
+    stream = io.StringIO()
+    if failure:
+        stream = Mock()
+        stream.__iter__ = Mock(side_effect=failure)
+    monkeypatch.setattr("sys.stdin", stream)
+    assert cli.main(["--codex-home", str(tmp_path), "mcp"]) == code
+    diagnostic = capsys.readouterr()
+    assert not diagnostic.out
+    assert diagnostic.err.splitlines() == [f"MCP server closed: {reason}."]
