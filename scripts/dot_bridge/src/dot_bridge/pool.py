@@ -1036,7 +1036,7 @@ class DotPool:
                 error.incompatible_homes = wait_exclusions()
                 return error
 
-            def nowhere(refusal):
+            def nowhere(refusal=None):
                 """It could go to another account, but all are closed or limited. Wait for the first that opens."""
                 for m in config.members:
                     if m.account == owner:
@@ -1045,7 +1045,7 @@ class DotPool:
                         shut.append(found)
                     elif self._limits.blocked(evidence := self._limits.health(m.profile.codex_home)):
                         limited.append(evidence)
-                return earliest_refusal([refusal, *shut])
+                return earliest_refusal([refusal, *shut] if refusal else shut)
 
             rule = config.model_routes.get(req.model)
             limited = []
@@ -1070,6 +1070,7 @@ class DotPool:
                             refusal = None
                     elif not testable:
                         refusal = None
+                    waiting = False
                     if refusal or self._limits.blocked(evidence):
                         waiting = leave_open_call()
                     if refusal:
@@ -1084,9 +1085,12 @@ class DotPool:
                         self._wait_for_limit_probe(current, TEST_WAIT_S, deadline)
                         evidence = self._limits.health(current.profile.codex_home)
                         if self._limits.blocked(evidence):
-                            leave_open_call()
+                            waiting = leave_open_call()
                     if owner not in skipped and self._limits.blocked(evidence):
                         if not can_move or not _portable(req):
+                            if waiting:
+                                limited.append(evidence)
+                                raise nowhere()
                             error = self._limits.refusal(evidence)
                             error.pinned_home = current.profile.codex_home
                             raise error
