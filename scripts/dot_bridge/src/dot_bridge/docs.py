@@ -1394,7 +1394,7 @@ def release_install(known):
         "Then send its Mcp-Session-Id header. Stdio is unchanged.\n\n"
         "On Windows, `install.ps1` prepares the new version alongside the old one. "
         "It leaves open programs running. Restart clients to load the new version. "
-        "\n\nCleanup waits at least 24 hours. It can leave files in use. "
+        "\n\nRoutine cleanup waits at least 24 hours. Explicit uninstall removes idle versions immediately. "
         "Close the listed programs. Then run the installer again to retry cleanup.\n\n"
         "When install.ps1 reports `publication_deferred`, a launcher is in use. "
         "Close the programs listed and rerun the installer or `dot_bridge update`. "

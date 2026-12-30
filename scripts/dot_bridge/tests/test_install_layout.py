@@ -444,11 +444,30 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell):
     assert "still use the previous version" in result.stdout
     assert f"dot_bridge process {program.pid}, started by" in result.stdout
     assert store.is_relative_to(user / "local") and (store / OLD).is_dir()
-    kept = installer("-Uninstall", "-Yes", expected=(1,))
-    assert "The previous version stays until 20" in kept.stdout and bridge.exists()
-    for marker in store.glob(".dot-bridge-retire-*/inactive-since"):
-        marker.write_text("1")
+    # With a busy generation, refusal precedes detach. Once idle, explicit uninstall needs no grace period.
+    with (store / OLD / "tools/dot-bridge/Lib/site-packages/dot_bridge/__init__.py").open("rb"):
+        kept = installer("-Uninstall", "-Yes", expected=(12,))
+        assert "still attached" in kept.stdout and bridge.exists()
     # This test has loaded libraries that the old version has too: uv links both to one file in its cache.
     installer("-Uninstall", "-Yes")
     assert not bridge.exists() and not store.exists()
     assert not [p.name for p in tools.iterdir() if p.name.startswith(".dot-bridge")]
+
+
+def test_uninstall_retires_only_idle_generations_before_detach(earlier, monkeypatch):
+    root, bins, _ = earlier
+    update(root, bins, install, lambda *_: None)
+    active = upgrade_install.current(root)[1]
+    monkeypatch.setattr(upgrade_install, "folder_busy", lambda *_: [7])
+    assert upgrade_install.retire(root, bins, uninstall=True)[0][1] == [7]
+    assert active.is_dir()
+    monkeypatch.setattr(upgrade_install, "folder_busy", lambda *_: [])
+    assert upgrade_install.retire(root, bins, uninstall=True) == []
+    assert active.is_dir() and not (upgrade_install.store(root) / OLD).exists()
+    assert not list(bins.glob(".dot-bridge-aside-*"))
+    script = (ROOT / "install.ps1").read_text()
+    assert (
+        script.index("Confirm-BridgeAction 'Detach")
+        < script.index("Invoke-BridgeReplacement '--uninstall'")
+        < script.index("& $bridge post-install --uninstall\n")
+    )

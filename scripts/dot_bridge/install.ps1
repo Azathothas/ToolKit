@@ -674,7 +674,7 @@ def leave_tools(root, name, aside, inspector):
     return folder
 
 
-def retire(root, bins):
+def retire(root, bins, *, uninstall=False):
     """Remove what updates left behind. Returns (reason, processes, file) for each version that stays."""
     kept = []
     base = store(root)
@@ -701,7 +701,7 @@ def retire(root, bins):
         inspector = current(root)[1] / "Scripts/python.exe"
         try:
             folder = leave_tools(root, obsolete, aside, inspector) if obsolete else root
-            if not retirement_due(stage / "inactive-since"):
+            if not uninstall and not retirement_due(stage / "inactive-since"):
                 end = float((stage / "inactive-since").read_text()) + GRACE_SECONDS
                 end = time.strftime("%Y-%m-%d %H:%M", time.localtime(end))
                 kept.append((f"The previous version stays until {end} for programs that still use it.", [], None))
@@ -1329,14 +1329,14 @@ def main(uv, tools, bin_dir, source, data, revision=None, *, expected=None, envi
     root, bins = Path(tools).resolve() / "dot-bridge", Path(bin_dir).resolve()
     with install_lock(root):
         if source != "--orphans":
-            open_store(root, bins, data, installing=source != "--recover")
+            open_store(root, bins, data, installing=source not in ("--recover", "--uninstall"))
         retire_orphans(root, bins, data)
         if source == "--orphans":
             return
         recover(root, bins)
         adopt(root, bins)
-        if source == "--recover":
-            for reason, users, file in retire(root, bins):
+        if source in ("--recover", "--uninstall"):
+            for reason, users, file in retire(root, bins, uninstall=source == "--uninstall"):
                 found = ", ".join(owner_names(users or (holders(file) if file else [])))
                 print(reason + (f" Close {found}." if found else ""))
             return
@@ -1392,16 +1392,18 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
         Assert-BridgeIdle
         Confirm-BridgeAction 'Detach this home and uninstall dot-bridge for all clients?'
         Assert-BridgeTool
+        if ((Test-Path -LiteralPath (Join-Path $toolDir '.dot-bridge-active')) -or
+            (Get-ChildItem -LiteralPath $toolDir, (Get-BridgeStore) -Filter '.dot-bridge-retire-*')) {
+            Invoke-BridgeReplacement '--uninstall'
+        }
+        if (Get-ChildItem -LiteralPath (Get-BridgeStore) -Filter '.dot-bridge-retire-*') {
+            Write-Output 'A previous version could not be removed. This home is still attached. Resolve the issue above and rerun uninstall.'
+            exit 12
+        }
+        Assert-BridgeTool
         & $bridge post-install --uninstall
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Assert-BridgeTool
-        if ((Test-Path -LiteralPath (Join-Path $toolDir '.dot-bridge-active')) -or
-            (Get-ChildItem -LiteralPath $toolDir, (Get-BridgeStore) -Filter '.dot-bridge-retire-*')) {
-            Invoke-BridgeReplacement '--recover'
-        }
-        if (Get-ChildItem -LiteralPath (Get-BridgeStore) -Filter '.dot-bridge-retire-*') {
-            throw 'The previous version is still there, for the reason above. This home is detached. Run the uninstall again then.'
-        }
         $activeRoot = Get-BridgeRoot
         $env:UV_TOOL_DIR = Split-Path -Parent $activeRoot
         & $uv tool uninstall dot-bridge
