@@ -41,6 +41,39 @@ def test_no_new_short_waits():
     baseline = []
     for line in (ROOT / "timing_inventory.tsv").read_text(encoding="utf-8").splitlines():
         path, number, scope, subject, seconds = line.split("\t")
-        baseline.append(Row(path, int(number), scope, subject, float(seconds)))
-    added = changes(inventory(), baseline)
-    assert not added, "\n" + "\n".join(f"{r.path}:{r.line} {r.scope}: {r.subject} ({r.seconds:g}s)" for r in added)
+        try:
+            value = float(seconds)
+        except ValueError:
+            value = seconds
+        baseline.append(Row(path, int(number), scope, subject, value))
+    rows = list(inventory())
+    added = changes(rows, baseline)
+    assert not added, "\n" + "\n".join(f"{r.path}:{r.line} {r.scope}: {r.subject} ({r.seconds}s)" for r in added)
+    assert not changes(baseline, rows), "Remove obsolete entries from timing_inventory.tsv"
+
+
+def test_inventory_follows_helpers_and_deadline_expressions():
+    source = """
+from time import sleep as pause
+def connect(peer, seconds):
+    pass
+@pytest.mark.parametrize("port, timeout_ms", [(1234, 250)])
+def test_login(monkeypatch, delay, timeout_ms):
+    scale: int = 10
+    connect(peer, 5 / scale)
+    stop = time.monotonic() + 2
+    os.environ['LOGIN_WAIT_S'] = '1'
+    launch(['--connect-timeout', '0.25'])
+    pause(delay)
+    launch([python, '-c', 'import time; time.sleep(.1)'])
+"""
+    sites = {(row.subject, row.seconds) for row in findings("test_login.py", source)}
+    assert sites == {
+        ("parametrize(timeout_ms)", 0.25),
+        ("connect(seconds)", 0.5),
+        ("time.monotonic() + offset", 2),
+        ("LOGIN_WAIT_S", 1),
+        ("--connect-timeout", 0.25),
+        ("time.sleep", "delay"),
+        ("embedded time.sleep", 0.1),
+    }

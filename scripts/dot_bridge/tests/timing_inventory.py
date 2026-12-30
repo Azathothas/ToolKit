@@ -1,14 +1,20 @@
 """List literal timing dependencies in test sources without importing or running them."""
 
 import ast
+import operator
 import re
 from collections import Counter, namedtuple
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 Row = namedtuple("Row", "path line scope subject seconds")
-TIMING = re.compile(r"(?:_s$|seconds?|timeout|deadline|interval|delay|patience|heartbeat|^wait$|_wait$|_ms$)", re.I)
+TIMING = re.compile(
+    r"(?:_s$|seconds?|timeout|deadline|interval|delay|patience|heartbeat|backoff|grace|(?:^|_)(?:wait|ttl|poll)$|_ms$)",
+    re.I,
+)
 CLOCK = re.compile(r"monotonic|perf_counter|time\.time\(|elapsed|duration|\.took\b")
+ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+EMBEDDED_SLEEP = re.compile(r"\btime\.sleep\(\s*(\d+(?:\.\d*)?|\.\d+)\s*\)")
 WAITS = {"wait", "join", "settimeout", "acquire", "until", "sleep"}
 
 
@@ -21,15 +27,30 @@ def name(node):
 
 
 class Visitor(ast.NodeVisitor):
-    def __init__(self, path):
+    def __init__(self, path, tree):
         self.path = path
         self.scope = []
         self.values = {}
         self.rows = []
+        self.aliases = {}
+        self.arguments = {}
+        for fn in ast.walk(tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                params = [arg.arg for arg in fn.args.posonlyargs + fn.args.args]
+                if params and params[0] in {"self", "cls"}:
+                    params.pop(0)
+                self.arguments.setdefault(fn.name, set()).add(tuple(params))
 
     def number(self, expr):
-        if isinstance(expr, ast.Name):
-            return self.values.get(expr.id)
+        if isinstance(expr, (ast.Name, ast.Attribute)):
+            return self.values.get(name(expr))
+        if isinstance(expr, ast.BinOp) and type(expr.op) in ARITHMETIC:
+            left, right = self.number(expr.left), self.number(expr.right)
+            if left is not None and right is not None:
+                try:
+                    return ARITHMETIC[type(expr.op)](left, right)
+                except ArithmeticError:
+                    return None
         if isinstance(expr, ast.Constant) and type(expr.value) in (int, float, str):
             try:
                 return float(expr.value)
@@ -50,10 +71,71 @@ class Visitor(ast.NodeVisitor):
             return
         value = self.number(expr)
         if value is None:
+            if bound == float("inf"):
+                self.add(expr.lineno, subject, ast.unparse(expr))
             return
         seconds = value / 1000 if milliseconds else value
         if 0 <= seconds < bound:
-            self.rows.append(Row(self.path, expr.lineno, ".".join(self.scope) or "<module>", subject, seconds))
+            self.add(expr.lineno, subject, seconds)
+
+    def add(self, line, subject, seconds):
+        self.rows.append(Row(self.path, line, ".".join(self.scope) or "<module>", subject, seconds))
+
+    def visit_ImportFrom(self, node):
+        for item in node.names:
+            if item.asname or node.module in {"time", "asyncio"}:
+                self.aliases[item.asname or item.name] = f"{node.module}.{item.name}"
+
+    def visit_BinOp(self, node):
+        if isinstance(node.op, ast.Add) and isinstance(node.left, ast.Call):
+            clock = name(node.left.func)
+            if clock.split(".")[-1] in {"perf_counter", "monotonic", "time"}:
+                self.record(node.right, f"{clock}() + offset")
+        self.generic_visit(node)
+
+    def visit_Constant(self, node):
+        if isinstance(node.value, str) and "sleep(" in node.value:
+            for match in EMBEDDED_SLEEP.finditer(node.value):
+                self.add(node.lineno, "embedded time.sleep", float(match[1]))
+
+    def visit_List(self, node):
+        for key, value in zip(node.elts, node.elts[1:]):
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value.startswith("--"):
+                if TIMING.search(key.value.replace("-", "_")):
+                    self.record(value, key.value, milliseconds=key.value.endswith("-ms"))
+        self.generic_visit(node)
+
+    visit_Tuple = visit_List
+
+    def parametrized(self, node):
+        if len(node.args) < 2:
+            return
+        names, cases = node.args[:2]
+        if not isinstance(names, ast.Constant) or not isinstance(names.value, str):
+            return
+        if not isinstance(cases, (ast.Tuple, ast.List)):
+            return
+        keys = [key.strip() for key in names.value.split(",")]
+        for case in cases.elts:
+            if isinstance(case, ast.Call) and name(case.func) == "pytest.param":
+                parts = case.args
+            elif len(keys) > 1 and isinstance(case, (ast.Tuple, ast.List)):
+                parts = case.elts
+            else:
+                parts = [case]
+            for key, value in zip(keys, parts):
+                if TIMING.search(key):
+                    self.record(value, f"parametrize({key})", milliseconds=key.lower().endswith("_ms"))
+
+    def visit_Dict(self, node):
+        for key, value in zip(node.keys, node.values):
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and TIMING.search(key.value):
+                self.record(value, key.value, milliseconds=key.value.lower().endswith("_ms"))
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node):
+        self.assignment(name(node.target), node.value)
+        self.generic_visit(node)
 
     def visit_FunctionDef(self, node):
         previous = self.values
@@ -81,18 +163,30 @@ class Visitor(ast.NodeVisitor):
                 for lhs, rhs in zip(target.elts, node.value.elts):
                     self.assignment(name(lhs), rhs)
             else:
-                self.assignment(name(target), node.value)
+                key = name(target)
+                if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
+                    key = str(target.slice.value)
+                self.assignment(key, node.value)
         self.generic_visit(node)
 
     def visit_Call(self, node):
         target = name(node.func)
+        target = self.aliases.get(target, target)
         verb = target.split(".")[-1]
-        if verb in {"setenv", "setattr", "setitem"} and len(node.args) >= 2:
+        if verb == "parametrize":
+            self.parametrized(node)
+        elif verb in {"setenv", "setattr", "setitem"} and len(node.args) >= 2:
             key, value = node.args[-2:]
             if isinstance(key, ast.Constant) and isinstance(key.value, str) and TIMING.search(key.value):
                 self.record(value, key.value, milliseconds=key.value.lower().endswith("_ms"))
         elif verb in WAITS and node.args:
             self.record(node.args[-1], target, float("inf") if verb == "sleep" else 3)
+        else:
+            signatures = self.arguments.get(verb, set())
+            if len(signatures) == 1:
+                for key, value in zip(next(iter(signatures)), node.args):
+                    if TIMING.search(key):
+                        self.record(value, f"{target}({key})", milliseconds=key.lower().endswith("_ms"))
         for kw in node.keywords:
             if kw.arg and TIMING.search(kw.arg):
                 self.record(kw.value, f"{target}({kw.arg})", milliseconds=kw.arg.lower().endswith("_ms"))
@@ -110,8 +204,9 @@ class Visitor(ast.NodeVisitor):
 
 
 def findings(path, source):
-    visitor = Visitor(path)
-    visitor.visit(ast.parse(source))
+    tree = ast.parse(source)
+    visitor = Visitor(path, tree)
+    visitor.visit(tree)
     return visitor.rows
 
 
