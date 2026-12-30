@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import json
+import logging
 import os
 import re
 import signal
@@ -93,7 +94,9 @@ def test_the_exit_code_says_whether_another_try_can_help(lease, monkeypatch, cap
     monkeypatch.setattr(session, "proxy", Mock(side_effect=error))
     if entry == "short way":
         monkeypatch.setattr(env_access, "Environments", lambda *a: lease.m)
+        handlers = logging.getLogger().handlers.copy()
         assert compute_dial.quick(argv) == code
+        assert logging.getLogger().handlers == handlers
     else:
         assert cli.main(argv) == code
     out, err = capfd.readouterr()

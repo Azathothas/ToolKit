@@ -52,23 +52,32 @@ def environments(home):
 class FirstRecord(logging.Handler):
     """Sets up the log when there is something to log. The web clients that it traces take 0.2 s to import."""
 
+    restore = None
+
     def emit(self, record):
         logging.getLogger().removeHandler(self)
-        set_up_log()
+        self.restore = set_up_log()
         logging.getLogger(record.name).handle(record)
 
 
 def set_up_log():
     from . import rpc_log
 
-    rpc_log.configure(None, bridge_env.get("DOT_BRIDGE_LOG_FILE"))
+    return rpc_log.configure(None, bridge_env.get("DOT_BRIDGE_LOG_FILE"))
 
 
 def prepare_log():
     if bridge_env.get("DOT_BRIDGE_LOG_FILE") or bridge_env.get("DOT_BRIDGE_LOG_LEVEL"):
-        set_up_log()
-    else:
-        logging.getLogger().addHandler(FirstRecord())
+        return set_up_log()
+    first = FirstRecord()
+    logging.getLogger().addHandler(first)
+
+    def restore():
+        logging.getLogger().removeHandler(first)
+        if first.restore:
+            first.restore()
+
+    return restore
 
 
 def recognize(argv):
@@ -109,7 +118,15 @@ def quick(argv):
         return None
     if (args := recognize(argv)) is None:
         return None
-    prepare_log()
+    restore = prepare_log()
+    try:
+        return _run(args)
+    finally:
+        if restore:
+            restore()
+
+
+def _run(args):
     from .compute_session import UNUSABLE, run_known_host, run_proxy
     from .errors import BridgeError, redact_text
     from .profiles import resolve_profile
