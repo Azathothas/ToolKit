@@ -40,6 +40,7 @@ from .upgrade_install import (
     EARLIER,
     NAMES,
     check_handles,
+    check_windows_target,
     process_users,
     remove_environment,
     remove_tree,
@@ -494,6 +495,7 @@ def install_version(folder, command):
             _populate_release(folder, command)
             owner_file(folder).unlink()  # The complete release retains the inside name of the same lease.
     else:
+        check_windows_target(folder / "tools/dot-bridge")
         folder.mkdir()
         _populate_release(folder, command)
 
@@ -1251,6 +1253,8 @@ def update_release(args, *, ask=None):
             and target != active
             and (not (folder / "lease").is_file() or (folder / "installing").exists())
         )
+        if needs_install and os.name == "nt":
+            check_windows_target(folder / "tools/dot-bridge")
         uv = find_uv()
         command = [
             uv or "uv",

@@ -346,14 +346,39 @@ def store(root):
     return path
 
 
-def open_store(root, bins, data):
+# Longest native library path in the locked Windows wheels. The build hash has 32 digits.
+WINDOWS_LIBRARY = "Lib/site-packages/av.libs/libwinpthread-1-2563ec9690e91111d7b5d9db5f397727.dll"
+
+
+def check_windows_target(prefix):
+    library = prefix / WINDOWS_LIBRARY
+    length = len(str(library).encode("utf-16-le")) // 2
+    if length >= 252:
+        raise ValueError(
+            f"The longest Windows library path needs {length} characters (limit 251): {library}. "
+            "For a fresh installation, set UV_TOOL_DIR to a shorter path and run install.ps1."
+        )
+
+
+def store_parent(root, data):
+    base = Path(data).resolve()
+    if base.stat().st_dev != root.parent.stat().st_dev:
+        return root.parent.parent / "db"  # A generation can only be renamed on its own volume.
+    profile = Path.home().resolve()
+    if base == profile / "AppData/Local" and profile.stat().st_dev == base.stat().st_dev:
+        # Leave enough room for the next updater's nested release, even with a long profile name.
+        return profile / ".db"
+    return base / "db"
+
+
+def open_store(root, bins, data, *, installing=False):
     """Select the store once, then move the transactions of an earlier installer into it."""
     folder = store(root)
     if folder == root.parent:
-        base = Path(data).resolve()
-        if base.stat().st_dev != root.parent.stat().st_dev:
-            base = root.parent.parent  # A generation can only be renamed on its own volume.
-        folder = base / "DotBridge/installs" / uuid.uuid4().hex[:8]
+        folder = store_parent(root, data) / uuid.uuid4().hex[:8]
+    if installing and os.name == "nt":
+        check_windows_target(folder / ("0" * 32) / "tools/dot-bridge")
+    if not (root.parent / STORE_POINTER).exists():
         folder.mkdir(parents=True)
         atomic_text(root.parent / STORE_POINTER, str(folder))
     folder.mkdir(parents=True, exist_ok=True)
@@ -1012,6 +1037,8 @@ def replace(root, bins, install, verify, *, finish=False):
     candidate = folder / "tools/dot-bridge"
     private_bin = folder / "bin"
     aside = aside_dir(bins, name)
+    if os.name == "nt":
+        check_windows_target(candidate)
     stage = store(root) / ".dot-bridge-rollback"
     stage.mkdir()
     atomic_text(stage / "owner.json", json.dumps([str(root), str(bins)]))
@@ -1125,7 +1152,7 @@ def replace_posix(root, bins, install, verify):
 def main(uv, tools, bin_dir, source, data, *, expected=None, environment=None):
     root, bins = Path(tools).resolve() / "dot-bridge", Path(bin_dir).resolve()
     with install_lock(root):
-        open_store(root, bins, data)
+        open_store(root, bins, data, installing=source != "--recover")
         recover(root, bins)
         adopt(root, bins)
         if source == "--recover":
@@ -1160,7 +1187,7 @@ if __name__ == "__main__":
             resume_publication(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
         else:
             main(*sys.argv[1:])
-    except (PublicationDeferred, BlockingIOError) as exc:
+    except (PublicationDeferred, BlockingIOError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
 '@ | & $externalPython -IB -c 'import sys; STANDALONE_SOURCE=sys.stdin.buffer.read().decode(''utf-8-sig''); exec(STANDALONE_SOURCE)' $uv $toolDir $bin $InstallSource $env:LOCALAPPDATA
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1231,10 +1258,15 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
     Invoke-BridgeReplacement $Source
     $script:Receipt = $null
     $replaced = $true
-} elseif ($Uninstall -or $DryRun) {
-    if ($Uninstall) { Write-Output 'No installed tool to remove.' }
-    else { Write-Output 'Initial install planned. Setup preview requires an installed tool.' }
-    exit 0
+} else {
+    if ($Uninstall) { Write-Output 'No installed tool to remove.'; exit 0 }
+    $library = Join-Path $toolDir 'dot-bridge/Lib/site-packages/av.libs/libwinpthread-1-2563ec9690e91111d7b5d9db5f397727.dll'
+    if ($library.Length -ge 252) {
+        Write-Output "The longest Windows library path needs $($library.Length) characters (limit 251): $library."
+        Write-Output 'Set UV_TOOL_DIR to a shorter path and run the installer again.'
+        exit 5
+    }
+    if ($DryRun) { Write-Output 'Initial install planned. Setup preview requires an installed tool.'; exit 0 }
 }
 if (!$replaced) {
     & $uv tool install --python 3.13 @flags $Source

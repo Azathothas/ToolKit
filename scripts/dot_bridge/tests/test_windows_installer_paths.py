@@ -185,3 +185,38 @@ def test_the_program_that_blocks_is_found_in_a_folder_outside_ascii(tmp_path, na
     finally:
         running.kill()
         running.wait()
+
+
+def test_long_profile_fits_the_next_update_after_bootstrap(layout, tmp_path, monkeypatch):
+    from pathlib import Path, PureWindowsPath
+
+    root, bins = layout
+    account = "u" * 45
+    profile = tmp_path / account
+    data = profile / "AppData/Local"
+    data.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: profile))
+    upgrade_install.open_store(root, bins, data)
+    store = upgrade_install.store(root).relative_to(profile)
+    selected = PureWindowsPath("C:/Users") / account / store / ("0" * 32) / "tools/dot-bridge"
+    upgrade_install.check_windows_target(selected / ".bridge-versions/dot-bridge-v0.2.3/tools/dot-bridge")
+
+
+def test_new_store_uses_short_folders_with_legacy_generation_ids(layout, tmp_path):
+    root, bins = layout
+    data = tmp_path / "data"
+    data.mkdir()
+    upgrade_install.open_store(root, bins, data)
+    assert len(str(upgrade_install.store(root).relative_to(data))) <= 12
+
+
+def test_windows_checks_native_library_path_in_utf16_before_install(tmp_path):
+    from pathlib import PureWindowsPath
+
+    prefix = PureWindowsPath("C:/Users/user")
+    library = upgrade_install.WINDOWS_LIBRARY
+    extra = 251 - len(str(prefix / "x" / library))
+    prefix /= "x" * extra + "x"
+    upgrade_install.check_windows_target(prefix)
+    with pytest.raises(ValueError, match="252.*shorter"):
+        upgrade_install.check_windows_target(prefix.with_name(prefix.name[:-1] + "\U0001f600"))

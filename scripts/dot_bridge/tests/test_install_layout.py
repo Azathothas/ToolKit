@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -126,15 +125,23 @@ def test_failed_update_keeps_the_previous_version_selected(earlier):
 
 
 @pytest.mark.skipif(not os.path.isdir("/dev/shm"), reason="needs a second volume")
-def test_tools_folder_on_another_volume_keeps_the_generations_beside_it(earlier):
+def test_tools_folder_on_another_volume_keeps_the_generations_beside_it(earlier, tmp_path, monkeypatch):
     root, bins, _ = earlier
-    with tempfile.TemporaryDirectory(dir="/dev/shm") as data:
-        if os.stat(data).st_dev == root.parent.stat().st_dev:
-            pytest.skip("needs a second volume")
+    data = Path("/dev/shm")
+    if data.stat().st_dev == root.parent.stat().st_dev:
+        pytest.skip("needs a second volume")
+    mkdir = os.mkdir
+
+    def local_mkdir(path, *args, **kwargs):
+        assert Path(path).is_relative_to(tmp_path), f"Attempt to create a directory outside the test: {path}"
+        return mkdir(path, *args, **kwargs)
+
+    # Check against the real second device without creating even a temporary store on it.
+    with monkeypatch.context() as guarded:
+        guarded.setattr(os, "mkdir", local_mkdir)
         upgrade_install.open_store(root, bins, data)
-        assert os.listdir(data) == []
     upgrade_install.replace(root, bins, install, lambda *_: None)
-    assert upgrade_install.store(root).parent == root.parent.parent / "DotBridge/installs"
+    assert upgrade_install.store(root).parent == root.parent.parent / "db"
     assert (upgrade_install.current(root)[1]).is_dir()
 
 
