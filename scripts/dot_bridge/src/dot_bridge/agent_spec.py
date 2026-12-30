@@ -440,6 +440,7 @@ COMPACT_STATE_FIELDS = (
 )
 COMPACT_DECISION_FIELDS = (
     *COMPACT_STATE_FIELDS,
+    "waiting_for_credits",
     "reset_at",
     "reset_in_s",
     "retry_at",

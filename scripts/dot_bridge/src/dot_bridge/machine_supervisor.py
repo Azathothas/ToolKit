@@ -679,6 +679,8 @@ class Supervisor:
                                 limit_code=fields["code"],
                                 **machine_rules.limit_times(fields),
                             )
+                            if fields.get("waiting_for_credits") in ("dot", "codex"):
+                                notice["waiting_for_credits"] = fields["waiting_for_credits"]
                             self.waiting[writer] = name, turn, notice
                             self.tell(name, turn, notice)
                     elif item == b": dot-bridge admitted":

@@ -4000,9 +4000,10 @@ def create_http_server(
                 facts = dot_limits.retry_fields(exc) or getattr(exc, "fields", {})
                 if retry := getattr(exc, "retry_at", None):
                     facts = dict(facts, retry_at=retry)
-                if times := machine_rules.limit_times(facts, dot_limits.time.time()):
-                    notice = json.dumps(dict(code=code, **times)).encode("ascii")
-                    self._write_frame(b": dot-bridge limit " + notice + b"\n\n")
+                credits = "codex" if self._codex_route() else "dot"
+                now = time.time() if credits == "codex" else dot_limits.time.time()
+                notice = dict(code=code, waiting_for_credits=credits, **machine_rules.limit_times(facts, now))
+                self._write_frame(b": dot-bridge limit " + json.dumps(notice).encode("ascii") + b"\n\n")
 
         def _open_held(self, wait, req, wire, exc):
             """Open the stream, or go on with the open one. Return the sign of life of this protocol."""

@@ -44,6 +44,7 @@ def shown(machine, w):
             for key in (
                 "error_code",
                 "limit_code",
+                "waiting_for_credits",
                 "retry_at",
                 "retry_in_s",
                 "reset_at",

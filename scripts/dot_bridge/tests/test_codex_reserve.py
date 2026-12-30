@@ -1101,6 +1101,7 @@ def test_held_stream_updates_an_earlier_pool_deadline(reserve, tmp_path, monkeyp
         until(lambda: notices and notices[-1]["retry_at"] == later)
         codex_limits.remember(tmp_path / "b", first)
         until(lambda: notices[-1]["retry_at"] == first, 3)
+        assert notices[-1]["waiting_for_credits"] == "codex"
         assert waits(reserve.h)["next_try"] == first
         assert not reserve.turns
         codex_limits.served(codex_limits.ticket(tmp_path / "b"))

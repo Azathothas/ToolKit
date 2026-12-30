@@ -319,7 +319,7 @@ def test_running_turn_reports_a_known_reset_while_the_gateway_holds_it(farm):
         handler.send_header("Content-Type", "text/event-stream")
         handler.send_header("Connection", "close")
         handler.end_headers()
-        facts = json.dumps({"code": "dot_worker_limit", "reset_at": reset}).encode()
+        facts = json.dumps({"code": "dot_worker_limit", "reset_at": reset, "waiting_for_credits": "dot"}).encode()
         handler.wfile.write(b": dot-bridge waiting\n\n: dot-bridge limit " + facts + b"\n\n")
         handler.wfile.flush()
         arrived.set()
@@ -341,7 +341,10 @@ def test_running_turn_reports_a_known_reset_while_the_gateway_holds_it(farm):
         until(lambda: machine_note().get("reset_at") == reset, 8)
         note = machine_note()
         for row in (view, note, machines.listing(farm.home)["machines"][0]["worker_status"]["w"]):
+            assert row["waiting_for_credits"] == "dot"
             assert row["reset_at"] == reset and 7100 < row["reset_in_s"] <= 7200
+        assert "Dot credits" in view["phase"]
+        assert machine_work.shown("m1", view)["waiting_for_credits"] == "dot"
         assert "remaining" in machine_work.shown("m1", view)["phase"]
     finally:
         finish.set()

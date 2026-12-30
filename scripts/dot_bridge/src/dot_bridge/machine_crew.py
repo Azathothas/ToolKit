@@ -957,6 +957,7 @@ def listing(args):
                         "waiting_since",
                         "phase",
                         "limit_code",
+                        "waiting_for_credits",
                         "error_code",
                         "retry_at",
                         "retry_in_s",
