@@ -11,7 +11,7 @@
     "install",
     "--python",
     "3.13",
-    "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.9.2#subdirectory=scripts/dot_bridge"
+    "https://github.com/Azathothas/ToolKit/archive/dot-bridge-v0.9.2.zip#subdirectory=scripts/dot_bridge"
   ],
   "install_required": true,
   "tool_dir": "tool/.bridge-versions/dot-bridge-v0.9.2/tools",

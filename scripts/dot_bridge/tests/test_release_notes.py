@@ -32,3 +32,9 @@ def test_the_notes_name_what_the_guides_name():
     text = "\n".join(path.read_text(encoding="utf8") for path in guides)
     for term in ("--probe-url", "--download-url", "machine.unfit", "lease_writer_active", '{"builtin": false}'):
         assert term in NOTES and term in text, term
+
+
+def test_upgrade_from_git_based_updater():
+    notes = NOTES.split("# dot-bridge 0.2.2")[0]
+    assert "0.2.3" in notes and "0.2.2" in notes and "Git" in notes
+    assert "ZIP" in notes and "install.ps1 -Yes" in notes

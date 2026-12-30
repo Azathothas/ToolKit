@@ -1100,7 +1100,7 @@ def replace_posix(root, bins, install, verify):
     return publish_generation(anchor_for(root), bins, install, verify, publish, expected=root)
 
 
-def main(uv, tools, bin_dir, source, data, *, expected=None, environment=None):
+def main(uv, tools, bin_dir, source, data, revision=None, *, expected=None, environment=None):
     root, bins = Path(tools).resolve() / "dot-bridge", Path(bin_dir).resolve()
     with install_lock(root):
         if source != "--orphans":
@@ -1121,7 +1121,9 @@ def main(uv, tools, bin_dir, source, data, *, expected=None, environment=None):
 
         def verify(candidate, private_bin):
             # The program writes UTF-8 with the letters of its folder.
-            bind_candidate(candidate, private_bin, bins, source)
+            version = bind_candidate(candidate, private_bin, bins, source)
+            if revision and revision.startswith("dot-bridge-v") and revision != "dot-bridge-v" + version:
+                raise ValueError("Installed version differs from the requested tag.")
             for prefix in (current(root)[1], candidate):
                 install_guard(prefix, root, bins)
 

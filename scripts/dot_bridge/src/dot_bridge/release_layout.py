@@ -227,8 +227,8 @@ def forward(name):
             from .updater import number
 
             active = selected(versions)
-            if active and number(active) < (0, 2, 2):
-                return  # Earlier updaters cannot preview with the target or preserve running gateways.
+            if active and number(active) < (0, 2, 3):
+                return  # Earlier updaters require Git even to preview a new release.
 
             # An older updater treats the base version number as proof it is the published tag.
             # Keep the base updater for that pin, including a repeat after it selected the real release.

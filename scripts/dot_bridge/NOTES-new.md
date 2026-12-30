@@ -1,3 +1,13 @@
+# dot-bridge 0.2.3
+
+## Windows installation and updates
+
+- The 0.2.2 updater needs Git, so install Git first or extract the verified 0.2.3 ZIP and run its installer.
+- From the extracted root, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`.
+- The new installer and updater download a ZIP pinned to the release commit without using Git.
+- If a launcher is busy, updates and rollbacks can proceed while Windows waits for the listed programs to close.
+- Explicit uninstall removes idle versions immediately and checks for busy versions before detaching the profile.
+
 # dot-bridge 0.2.2
 
 ## Machines

@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import __version__
 from .distribution import verify_tool
-from .errors import BridgeError
+from .errors import BridgeError, redact_text
 from .fileio import atomic_write_text, read_shared, read_shared_bytes
 from .profiles import resolve_profile
 from .registry import process as bridge_env
@@ -488,7 +488,27 @@ def check_windows_locks(prefix):
             kernel.CloseHandle(wintypes.HANDLE(handle))
 
 
+def archive_url(revision):
+    return f"{REPO}/archive/{revision}.zip#subdirectory=scripts/dot_bridge"
+
+
+def pinned_archive(tag):
+    if not TAG.fullmatch(tag):
+        raise ValueError("Invalid release tag.")
+    try:
+        with urllib.request.urlopen(f"{API.removesuffix('/releases')}/commits/{tag}", timeout=20) as response:
+            commit = json.load(response)["sha"]
+        if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"Cannot verify the commit for {tag}. Check access to the release site and retry.") from exc
+    return archive_url(commit)
+
+
 def install_version(folder, command):
+    # Resolve only when downloading. Keep the exact source in the update report and reuse it for publication.
+    if command and command[-1] == archive_url(folder.name):
+        command[-1] = pinned_archive(folder.name)
     if os.name == "posix":
         from .posix_install import owned_directory, owner_file
 
@@ -516,20 +536,29 @@ def _populate_release(folder, command):
             options = {"startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})}
         else:
             options = {"pass_fds": (lease.fileno(),)}
+        environment = bridge_env.copy()
+        environment.update(UV_TOOL_DIR=str(folder / "tools"), UV_TOOL_BIN_DIR=str(folder / "bin"))
+        environment["PATH"] = os.pathsep.join([*os.get_exec_path(environment), str(folder / "bin")])
         installer = subprocess.Popen(
             command,
             stdout=sys.stderr,
-            env={**bridge_env.copy(), "UV_TOOL_DIR": str(folder / "tools"), "UV_TOOL_BIN_DIR": str(folder / "bin")},
+            stderr=subprocess.PIPE,
+            env=environment,
             **options,
         )
     with installer:
         try:
+            detail = ""
+            for line in installer.stderr:
+                line = redact_text(line.decode("utf-8", errors="replace"))
+                sys.stderr.write(line)
+                detail = (detail + line)[-4096:]
             code = installer.wait()
         except BaseException:
             installer.kill()
             raise
         if code:
-            raise subprocess.CalledProcessError(code, command)
+            raise ValueError(f"uv install failed (exit {code}). {detail.strip()} Check the installer error and retry.")
     # Detached gateway interpreters also retain their version after the public launcher exits.
     python = python_for(folder / "tools/dot-bridge")
     site = Path(
@@ -639,7 +668,7 @@ def replacement_command(tag):
     return command_line(
         [
             *(find_uv() or "uv", "tool", "install", "--reinstall", "--python", "3.13"),
-            f"git+{REPO}@{tag}#subdirectory=scripts/dot_bridge",
+            archive_url(tag),
         ]
     )
 
@@ -667,14 +696,15 @@ def old_base(base_tag, tag):
     }
 
 
-def replace_first(root, launcher, uv, tag):
+def replace_first(root, launcher, uv, tag, source=None):
     from . import upgrade_install
     from .release_layout import GENERATION
 
     if not uv:
         raise ValueError("The verified release is selected but uv could not be located.")
     bins = launcher.parent
-    source = f"git+{REPO}@{tag}#subdirectory=scripts/dot_bridge"
+    if not source or source == archive_url(tag):
+        source = pinned_archive(tag)
     if os.name == "nt":
         anchor = root
         if len(root.parents) > 2 and GENERATION.fullmatch(root.parts[-3]):
@@ -684,13 +714,21 @@ def replace_first(root, launcher, uv, tag):
         if not data or anchor.name != "dot-bridge" or upgrade_install.current(anchor)[1] != root:
             raise ValueError("The selected tool directory does not identify the first installation.")
         with redirect_stdout(sys.stderr):
-            upgrade_install.main(uv, anchor.parent, bins, source, data, expected=root, environment=bridge_env.copy())
+            upgrade_install.main(
+                uv, anchor.parent, bins, source, data, tag, expected=root, environment=bridge_env.copy()
+            )
     else:
+
+        def verify_candidate(candidate, private):
+            version = upgrade_install.bind_candidate(candidate, private, bins, source)
+            if tag != "dot-bridge-v" + version:
+                raise ValueError("Installed version differs from the requested tag.")
+
         upgrade_install.replace_posix(
             root,
             bins,
             partial(upgrade_install.install_candidate, uv, source, environment=bridge_env.copy()),
-            lambda candidate, private: upgrade_install.bind_candidate(candidate, private, bins, source),
+            verify_candidate,
         )
 
 
@@ -1255,7 +1293,7 @@ def update_release(args, *, ask=None):
             "install",
             "--python",
             "3.13",
-            f"git+{REPO}@{tag}#subdirectory=scripts/dot_bridge",
+            archive_url(tag),
         ]
         report.update(
             tag=tag,
@@ -1527,7 +1565,7 @@ def update_release(args, *, ask=None):
                 from .upgrade_install import PublicationDeferred
 
                 try:
-                    replace_first(root, launcher, uv, tag)
+                    replace_first(root, launcher, uv, tag, command[-1])
                 except PublicationDeferred as exc:
                     report.pop("old_base", None)
                     report["status"] = "publication_deferred"

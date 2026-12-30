@@ -1140,3 +1140,73 @@ def test_pin_to_the_cloud_skill_keeps_the_receipt_for_the_compute_skill(tmp_path
     assert documentation.refresh(home, preview=True)[name]["status"] == "current"
     (home / name).write_text(docs[name] + "a local edit")
     assert documentation.refresh(home, preview=True)[name]["status"] == "modified"
+
+
+def test_update_uses_release_archive(update):
+    args, *_ = update
+    args.dry_run = True
+    plan = updater.update_release(args)
+    assert plan["install"][-1] == f"{updater.REPO}/archive/{args.to}.zip#subdirectory=scripts/dot_bridge"
+
+
+@pytest.mark.parametrize("sha", ["a" * 40, "invalid"])
+def test_install_pins_archive_before_starting_uv(tmp_path, monkeypatch, sha):
+    from io import BytesIO
+
+    tag = "dot-bridge-v0.2.3"
+    calls = []
+
+    def commit(url, timeout):
+        assert url.endswith("/commits/" + tag)
+        return BytesIO(json.dumps(dict(sha=sha)).encode())
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", commit)
+    monkeypatch.setattr(updater, "_populate_release", lambda folder, cmd: calls.append(cmd[-1]))
+    cmd = [
+        "uv",
+        "tool",
+        "install",
+        "--python",
+        "3.13",
+        f"{updater.REPO}/archive/{tag}.zip#subdirectory=scripts/dot_bridge",
+    ]
+    if sha == "invalid":
+        with pytest.raises(ValueError, match="commit"):
+            updater.install_version(tmp_path / tag, cmd)
+        assert not calls
+    else:
+        updater.install_version(tmp_path / tag, cmd)
+        assert calls == [f"{updater.REPO}/archive/{sha}.zip#subdirectory=scripts/dot_bridge"]
+
+
+def test_failed_installer_reports_redacted_diagnostic(tmp_path):
+    import sys
+
+    cmd = [
+        sys.executable,
+        "-c",
+        "import sys; print('error: archive unavailable token=example-private',file=sys.stderr); sys.exit(2)",
+    ]
+    with pytest.raises(ValueError, match="archive unavailable") as failure:
+        updater.install_version(tmp_path / "dot-bridge-v0.2.3", cmd)
+    assert "example-private" not in str(failure.value)
+
+
+def test_rollback_keeps_archive_updater(update, monkeypatch):
+    import sys
+    from dot_bridge import release_layout
+
+    monkeypatch.setattr("dot_bridge.__version__", "0.2.3")
+
+    _, root, _, launcher = update
+    versions = root / VERSIONS
+    tag = "dot-bridge-v0.2.2"
+    (versions / tag).mkdir(parents=True)
+    (versions / tag / "lease").touch()
+    updater.point(versions, tag)
+    monkeypatch.setattr(sys, "prefix", str(root))
+    monkeypatch.setattr(sys, "argv", [str(launcher), "update", "--dry-run"])
+    monkeypatch.setattr(release_layout, "has_module", lambda *_: True)
+    monkeypatch.setattr(release_layout, "public_launcher", lambda _: launcher)
+    monkeypatch.setattr(release_layout.subprocess, "call", lambda *_: pytest.fail("forwarded to Git updater"))
+    release_layout.forward("dot_bridge")

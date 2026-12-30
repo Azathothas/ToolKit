@@ -1325,7 +1325,7 @@ def replace_posix(root, bins, install, verify):
     return publish_generation(anchor_for(root), bins, install, verify, publish, expected=root)
 
 
-def main(uv, tools, bin_dir, source, data, *, expected=None, environment=None):
+def main(uv, tools, bin_dir, source, data, revision=None, *, expected=None, environment=None):
     root, bins = Path(tools).resolve() / "dot-bridge", Path(bin_dir).resolve()
     with install_lock(root):
         if source != "--orphans":
@@ -1346,7 +1346,9 @@ def main(uv, tools, bin_dir, source, data, *, expected=None, environment=None):
 
         def verify(candidate, private_bin):
             # The program writes UTF-8 with the letters of its folder.
-            bind_candidate(candidate, private_bin, bins, source)
+            version = bind_candidate(candidate, private_bin, bins, source)
+            if revision and revision.startswith("dot-bridge-v") and revision != "dot-bridge-v" + version:
+                raise ValueError("Installed version differs from the requested tag.")
             for prefix in (current(root)[1], candidate):
                 install_guard(prefix, root, bins)
 
@@ -1369,7 +1371,7 @@ if __name__ == "__main__":
             main(*sys.argv[1:])
     except (PublicationDeferred, BlockingIOError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
-'@ | & $externalPython -IB -c 'import sys; STANDALONE_SOURCE=sys.stdin.buffer.read().decode(''utf-8-sig''); exec(STANDALONE_SOURCE)' $uv $toolDir $bin $InstallSource $env:LOCALAPPDATA
+'@ | & $externalPython -IB -c 'import sys; STANDALONE_SOURCE=sys.stdin.buffer.read().decode(''utf-8-sig''); exec(STANDALONE_SOURCE)' $uv $toolDir $bin $InstallSource $env:LOCALAPPDATA $Ref
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 if (Test-BridgeRollback) {

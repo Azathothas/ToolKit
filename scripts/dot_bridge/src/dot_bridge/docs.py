@@ -1383,7 +1383,10 @@ def release_install(known):
         "Run `dot_bridge update` to upgrade and repair managed profiles. "
         "This includes Codex and Claude profiles. "
         "Forwarding PATH wrappers identify their launcher with `version --json`.\n\n"
-        f"On Windows, take the current installer. Select a release with `install.ps1 -Ref {tag}`. "
+        f"On Windows, take the current installer. Select a release with `install.ps1 -Ref {tag}`."
+        "\n\nThe Windows installer and updater use ZIP archives from 0.2.3. Each archive matches the release commit. "
+        "The 0.2.2 updater still needs Git. Install Git first or extract the verified 0.2.3 ZIP. "
+        "Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`.\n\n"
         "A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. "
         "For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.\n\n"
         "0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. "
@@ -1398,8 +1401,8 @@ def release_install(known):
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
         "An update can replace the first installation in the background. "
         "On Linux and macOS, a second update waits for it. "
-        "On Windows, the second update changes nothing. "
-        "Repeat the printed command after a minute. "
+        "Windows updates and rollbacks continue while a launcher is busy. "
+        "During preparation, retry the printed command after a minute. "
         "Close any programs that it names.\n\n"
         "For running Windows leases, prefer `dot_bridge update` or `install.ps1`. "
         "Before a forced uv reinstall, close clients and stop gateways. "
@@ -1563,7 +1566,7 @@ any program that speaks the OpenAI or Anthropic API can give work to **Dot worke
 use the credits of your Dot, not your Codex credits.
 
 **You need** a ChatGPT account that has a Dot. Without one, no Dot worker can start. You also need Windows, macOS or
-Linux, uv and Git. For `uv: command not found`, [install uv](https://docs.astral.sh/uv/getting-started/installation/) first.
+Linux. The Windows installer can supply uv and works without Git. The Git command below needs uv and Git. For `uv: command not found`, [install uv](https://docs.astral.sh/uv/getting-started/installation/) first.
 
 **New here?** Start with [First success in five steps](#first-success-in-five-steps).
 
