@@ -336,10 +336,17 @@ def control(manager, worker, row, action, *options, **environment):
     if action == "status" and (digest := data.get("podnet_sha256")):
         from .guest_kit.release_cache import router_sources
 
-        for pinned, url in router_sources((KIT / "vm/kit.pin").read_text(encoding="utf-8")):
-            if digest == pinned and "/download/" in url:
-                data["podnet_version"] = url.split("/")[-2]
-                break
+        try:
+            sources = router_sources((KIT / "vm/kit.pin").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data["podnet_version_error"] = (
+                "Guest status was verified. The router version is unknown. Check the installed vm/kit.pin manifest."
+            )
+        else:
+            for pinned, url in sources:
+                if digest == pinned and "/download/" in url:
+                    data["podnet_version"] = url.split("/")[-2]
+                    break
     return data
 
 

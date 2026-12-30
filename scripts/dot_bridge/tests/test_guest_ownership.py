@@ -799,3 +799,23 @@ def test_status_identifies_the_verified_fallback_router(tmp_path, monkeypatch, l
     monkeypatch.setattr(guest, "local", lambda *args: None)
     result = guest.control(lease.m, HANDLE, lease.row, "status")
     assert result["podnet_version"] == "v0.4.0-beta.30"
+
+
+@pytest.mark.parametrize("manifest", [None, "podnet=bad private-detail"])
+def test_verified_guest_status_survives_a_missing_or_damaged_local_manifest(
+    lease,
+    tmp_path,
+    monkeypatch,
+    manifest,  # noqa: F811
+):
+    observed = {"state": "running", "podnet_sha256": "a" * 64}
+    monkeypatch.setattr(guest, "KIT", tmp_path)
+    monkeypatch.setattr(guest, "execute", lambda *args: json.dumps(observed))
+    monkeypatch.setattr(guest, "local", lambda *args: None)
+    if manifest is not None:
+        (tmp_path / "vm").mkdir()
+        (tmp_path / "vm/kit.pin").write_text(manifest, encoding="utf-8")
+    result = guest.control(lease.m, HANDLE, lease.row, "status")
+    assert result["state"] == "running" and result["podnet_sha256"] == observed["podnet_sha256"]
+    assert "podnet_version" not in result and "kit.pin" in result["podnet_version_error"]
+    assert "private-detail" not in str(result)
