@@ -105,3 +105,19 @@ def test_mcp_returns_the_saved_comparison_without_rerunning_it(tmp_path):
     assert called["result"]["structuredContent"] == report
     assert json.loads(called["result"]["content"][0]["text"]) == report
     assert invalid["error"]["code"] == -32602
+
+
+def test_exact_fractional_threshold_is_same():
+    for higher in (False, True):
+        for boundary in (0.95, 1.05):
+            assert speed.compare([1.0] * 3, [boundary] * 3, higher)["verdict"] == "same"
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -1])
+def test_invalid_measurement_cannot_clear_the_gate(tmp_path, monkeypatch, invalid):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(speed, "revision", lambda ref: ref)
+    monkeypatch.setattr(speed, "snapshot", lambda commit, path: path)
+    monkeypatch.setattr(speed, "run_group", lambda root, group, folder: {"quota ms": invalid})
+    report = speed.measure("HEAD", ["cli"], 3)
+    assert report["errors"] and not report["rows"]

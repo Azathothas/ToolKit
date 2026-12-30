@@ -18,6 +18,7 @@ The timer uses admitted leases, a persistent loopback HTTP service and a simulat
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -56,9 +57,14 @@ def compare(a, b, higher=False):
 
     baseline, candidate = summary(a), summary(b)
     noise = max(baseline["mad"], candidate["mad"])
-    delta = (candidate["median"] - baseline["median"]) * (-1 if higher else 1)
-    threshold = max(noise, baseline["median"] * 0.05)
-    verdict = "same" if abs(delta) <= threshold else "WORSE" if delta > 0 else "better"
+    middle = baseline["median"]
+    threshold = max(noise, middle * 0.05)
+    if candidate["median"] > middle + threshold:
+        verdict = "better" if higher else "WORSE"
+    elif candidate["median"] < middle - threshold:
+        verdict = "WORSE" if higher else "better"
+    else:
+        verdict = "same"
     return dict(baseline=baseline, candidate=candidate, noise=noise, verdict=verdict)
 
 
@@ -181,6 +187,11 @@ def measure(ref, groups, pairs):
                 print(f"{group} {len(samples[side]) + 1}/{pairs} {side}", file=sys.stderr, flush=True)
                 try:
                     values = run_group(roots[side], group, folder)
+                    if not isinstance(values, dict) or any(
+                        type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                        for value in values.values()
+                    ):
+                        raise ValueError("Invalid measurement. Check the workload and repeat this group.")
                 except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                     message = (
                         str(exc)
