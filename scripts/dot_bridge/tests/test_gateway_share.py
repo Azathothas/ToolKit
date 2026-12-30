@@ -810,3 +810,33 @@ def test_pause_that_expires_while_waiting_preserves_the_existing_pause(tmp_path,
     with pytest.raises(ValidationError, match="future"):
         shares.pause("member", until)
     assert shares.paused("member") and shares.paused("member", "codex")
+
+
+@pytest.mark.parametrize("other_gateway", [False, True])
+def test_late_detach_cannot_disown_the_recovered_reader(tmp_path, other_gateway):
+    from types import SimpleNamespace
+
+    first = Shares(tmp_path)
+    second = Shares(tmp_path) if other_gateway else first
+    callbacks = []
+    handle = SimpleNamespace(
+        turn_id="turn",
+        session=SimpleNamespace(thread_id="thread"),
+        when_over=callbacks.append,
+        error_code="stream_lost",
+        closed_by_service=False,
+    )
+    try:
+        first.track("member", "dot", handle)
+        first.pause("member", None)
+        second.recover("member", handle, None)
+        callbacks[0]()
+        [row] = first.list()
+        assert row["running"] == {"recovered": 1} and not row["unconfirmed"]
+        handle.closed_by_service = True
+        callbacks[1]()
+        [row] = first.list()
+        assert not row["running"] and not row["unconfirmed"] and row["last_use_at"]
+    finally:
+        first.close()
+        second.close()

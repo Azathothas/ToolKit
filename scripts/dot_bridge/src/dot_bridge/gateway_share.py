@@ -437,14 +437,16 @@ class Shares:
         run = reservation
         if handle.turn_id:
             identity = hashlib.sha256(repr((name, handle.session.thread_id, handle.turn_id)).encode()).hexdigest()
+            reader = identity + "." + secrets.token_hex(16)
             try:
                 with self.transaction() as db:
-                    db.execute(
-                        "INSERT OR REPLACE INTO account_runs VALUES(?,?,?,?)", (identity, name, kind, self._holder())
-                    )
+                    # Replace the prior reader atomically, including the original unsuffixed format.
+                    # A late callback names only its own registration.
+                    db.execute("DELETE FROM account_runs WHERE run=? OR run GLOB ?", (identity, identity + ".*"))
+                    db.execute("INSERT INTO account_runs VALUES(?,?,?,?)", (reader, name, kind, self._holder()))
                     if reservation:
                         db.execute("DELETE FROM account_runs WHERE run=?", (reservation,))
-                run = identity
+                run = reader
             except BridgeError:
                 # The submission already happened. Retain the original reservation.
                 log.warning("Could not update the gateway turn reader. Check gateway share list.")
