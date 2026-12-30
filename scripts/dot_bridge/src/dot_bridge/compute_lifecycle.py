@@ -999,29 +999,29 @@ def warn_guest(manager, worker, row, grant, clock):
     from .compute_guest import direct
 
     member = row["compute"]
-    deadline = grant
+    if not member.get("uml_identity"):
+        return
+    now = clock()
+    left = grant - service_time(now)
+    due = []
     for minutes in (30, 5):
-        now = clock()
-        if not member.get("uml_identity") or not 0 < deadline - now <= minutes * 60:
-            continue
-        key = str(minutes)
-        previous = member.get("deadline_warnings", {}).get(key, {})
-        if previous.get("deadline") == deadline and previous.get("delivered"):
-            continue
-        message = expiry_warning(row, deadline, now, worker)
-        if not message:
-            return
-        try:
-            with authority_check(manager, worker, row):
-                reply = direct(manager, row, ["sudo", "-n", "wall", message], timeout_ms=10000)
-            delivered = reply.get("exit_code") == 0
-        except FAILURES:
-            delivered = False
-        local(manager, worker, row)
-        member.setdefault("deadline_warnings", {})[key] = dict(deadline=deadline, at=now, delivered=delivered)
-        if delivered:
-            member["warned_deadline"] = deadline
-        manager._store(worker, row)
+        previous = member.get("deadline_warnings", {}).get(str(minutes), {})
+        if 0 < left <= minutes * 60 and not (previous.get("deadline") == grant and previous.get("delivered")):
+            due.append(str(minutes))
+    if not due or not (message := expiry_warning(row, grant, now, worker)):
+        return
+    try:
+        with authority_check(manager, worker, row):
+            reply = direct(manager, row, ["sudo", "-n", "wall", message], timeout_ms=10000)
+        delivered = reply.get("exit_code") == 0
+    except FAILURES:
+        delivered = False
+    local(manager, worker, row)
+    for key in due:
+        member.setdefault("deadline_warnings", {})[key] = dict(deadline=grant, at=now, delivered=delivered)
+    if delivered:
+        member["warned_deadline"] = grant
+    manager._store(worker, row)
 
 
 def guest_deadline(manager, worker, row, grant, clock):

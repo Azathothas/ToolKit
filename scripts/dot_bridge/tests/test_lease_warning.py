@@ -187,3 +187,20 @@ def test_zero_cannot_rule_out_later_or_unseen_work(complete, attempt):
     (change,) = lease_changes("dev", {}, m, 1000)
     assert change[2]["files"] == 0
     assert not lease_changes("dev", m, m.copy(), 1001)
+
+
+@pytest.mark.parametrize("local_now", [1000, 8200])
+def test_guest_warns_once_when_both_thresholds_are_due(monkeypatch, local_now):
+    from dot_bridge import compute_guest
+
+    manager = Mock()
+    m = dict(member(), grant=1250, uml_identity={"name": "guest"})
+    row = {"compute": m}
+    monkeypatch.setattr(life, "service_time", lambda now: now + 1000 - local_now)
+    monkeypatch.setattr(life, "local", lambda *_: None)
+    wall = Mock(return_value={"exit_code": 0})
+    monkeypatch.setattr(compute_guest, "direct", wall)
+    for _ in range(2):
+        life.warn_guest(manager, "dev", row, m["grant"], lambda: local_now)
+    wall.assert_called_once()
+    assert set(m["deadline_warnings"]) == {"30", "5"}

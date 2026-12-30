@@ -115,7 +115,7 @@ def test_warning_and_renewal_before_failed_copy(lease, monkeypatch, remaining):
     monkeypatch.setattr(checkpoint, "copy_outputs", copy)
     with pytest.raises(ConnectionError):
         life.maintain(f.m, HANDLE, f.row, now=2000 - remaining)
-    assert events == ["renew", "warn"] + (["warn"] if remaining < 300 else []) + ["copy"]
+    assert events == ["renew", "warn", "copy"]
 
 
 def test_alias_and_host_plane_entry_points(tmp_path):
