@@ -16,8 +16,11 @@ from test_compute_draft import lease  # noqa: F401
 from dot_bridge import cli
 from dot_bridge import podssh_login as login
 
-CANDIDATES = sorted(Path("/workspace/podssh-rc").glob("podssh*"), key=lambda path: path.stat().st_mtime)
-CANDIDATE = CANDIDATES[-1] if CANDIDATES else Path("/workspace/podssh-rc/podssh")
+if candidate := os.environ.get("PODSSH_TEST_CLIENT"):
+    CANDIDATE = Path(candidate).resolve()
+else:
+    CANDIDATES = sorted(Path("/workspace/podssh-rc").glob("podssh*"), key=lambda path: path.stat().st_mtime)
+    CANDIDATE = CANDIDATES[-1] if CANDIDATES else Path("/workspace/podssh-rc/podssh")
 
 
 def test_switch(tmp_path):

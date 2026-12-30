@@ -185,7 +185,7 @@ def test_this_release_names_one_client_for_each_computer(monkeypatch, system, ma
 def test_the_pins_are_of_one_release():
     pins = json.loads(Path(package.__file__).with_name("podssh.json").read_text(encoding="utf8"))
     assert len(pins) == len({pin["PinnedSha256"] for pin in pins.values()}) == 6
-    assert len({pin["version"] for pin in pins.values()}) == 1
+    assert {pin["version"] for pin in pins.values()} == {"1.1.0-beta.5"}
 
 
 def test_reason_for_no_client(tmp_path, server, monkeypatch):
