@@ -262,6 +262,12 @@ def pack(root, archive, expected):
         os.replace(staging, archive)
 
 
+class DisplacedChanged(ValueError):
+    def __init__(self, path):
+        self.path = path
+        super().__init__("Workspace changed during publication. Both entries were kept.")
+
+
 class PublishRefused(OSError):
     """The filesystem could not publish the verified entry atomically."""
 
@@ -315,9 +321,9 @@ def clear_incoming(target, archive):
         tree = folder / "tree"
         if previous is not None:
             actual = digest(target) if os.path.lexists(target) else None
-            if actual not in (previous, expected) or (
-                actual == expected and os.path.lexists(tree) and digest(tree) != previous
-            ):
+            if actual == expected and os.path.lexists(tree) and digest(tree) != previous:
+                raise DisplacedChanged(tree)
+            if actual not in (previous, expected):
                 raise ValueError("Workspace changed during publication. Both entries were kept.")
         # The recorded directory is private scratch. An extracted directory can be read-only.
         for root, _, _ in os.walk(folder):
@@ -335,12 +341,13 @@ def install(target, archive, expected, previous=None):
             return
         if existing != previous:
             raise ValueError("Destination conflict. Both trees were kept.")
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix="dot-bridge-incoming-") as folder:
-        info = Path(folder).stat()
-        write_receipt(
-            archive.with_suffix(".incoming"),
-            [Path(folder).name, target.name, info.st_dev, info.st_ino, expected, previous],
-        )
+    folder = Path(tempfile.mkdtemp(dir=target.parent, prefix="dot-bridge-incoming-"))
+    info = folder.stat()
+    write_receipt(
+        archive.with_suffix(".incoming"),
+        [folder.name, target.name, info.st_dev, info.st_ino, expected, previous],
+    )
+    try:
         links, files, seen = [], [], set()
         with tarfile.open(archive, mode="r:") as tar:
             members = tar.getmembers()
@@ -410,7 +417,8 @@ def install(target, archive, expected, previous=None):
             os.rename(tree, target)
         else:
             publish(tree, target)
-    archive.with_suffix(".incoming").unlink()
+    finally:
+        clear_incoming(target, archive)
 
 
 def in_use(path, proc=Path("/proc")):
@@ -505,6 +513,7 @@ NESTED_MOUNT = 42  # Only the PC reads it, never a user.
 CANNOT_MOVE = 43  # The same. The path and the reason stand in the output.
 CHANGED = 44  # The same.
 PUBLISH_REFUSED = 45
+DISPLACED_CHANGED = 46
 
 # The bridge keeps these for one machine (guest_kit/save_rules.py, RUNTIME_WORK). Two machines never have the same.
 OWN = (".dot-bridge-lease", ".dot-bridge-setup.json", ".dot-bridge-setup", "compute-guest-in")
@@ -594,6 +603,9 @@ def main(verb, ident, disk_kind, disk, *args):
 if __name__ == "__main__":
     try:
         print(json.dumps(main(*sys.argv[1:])))
+    except DisplacedChanged as exc:
+        print(json.dumps(str(exc.path)))
+        sys.exit(DISPLACED_CHANGED)
     except PublishRefused as exc:
         print(json.dumps(errno.errorcode.get(exc.errno, "UNKNOWN")))
         sys.exit(PUBLISH_REFUSED)

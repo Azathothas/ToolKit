@@ -306,3 +306,24 @@ def test_retention_finding_names_nested_changes_and_deletions(tmp_path):
     (root / "project" / "edited").write_bytes(b"new")
     (root / "project" / "deleted").unlink()
     assert files.changed_paths(root, manifest, ["project"]) == ["project/deleted", "project/edited"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux exchange operation")
+def test_keep_winner_edit_that_arrives_inside_publication(tmp_path, monkeypatch):
+    from dot_bridge import replace_files as files
+
+    src, target, archive = (tmp_path / n for n in ("source", "work", "copy.tar"))
+    src.write_text("new source")
+    target.write_text("previous")
+    before, expected = files.digest(target), files.digest(src)
+    files.pack(src, archive, expected)
+    publish = files.publish
+
+    def edit_then_exchange(tree, dest, exchange):
+        dest.write_text("independent save")
+        publish(tree, dest, exchange)
+
+    monkeypatch.setattr(files, "publish", edit_then_exchange)
+    with pytest.raises(ValueError, match="kept"):
+        files.install(target, archive, expected, before)
+    assert any(p.read_text() == "independent save" for p in tmp_path.glob("dot-bridge-incoming-*/tree"))

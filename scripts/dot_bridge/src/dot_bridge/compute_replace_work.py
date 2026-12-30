@@ -143,6 +143,13 @@ def remote(manager, item, handle, verb, *args):
             f"Move it out of /workspace there or remove it. {go_on(item)}",
             code="replacement_unverified",
         )
+    if reply.get("exit_code") == replace_files.DISPLACED_CHANGED:
+        path = printable(json.loads(reply["stdout"]))
+        raise BridgeError(
+            f"The entry on {handle} changed during publication. Its displaced contents remain at {path}. "
+            f"Recover that entry with compute copy before ending {handle}.",
+            code="replacement_unverified",
+        )
     if reply.get("exit_code") == replace_files.PUBLISH_REFUSED:
         reason = json.loads(reply["stdout"])
         why = {
