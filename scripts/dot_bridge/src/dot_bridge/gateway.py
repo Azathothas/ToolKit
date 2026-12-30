@@ -1833,6 +1833,7 @@ def manage(
         raise ValidationError("--expected-owner applies to gateway configure only.")
     from .catalog import read_home_config
     from .desktop import backend_state
+    from .gateway_share import pause_report
 
     root = home / ".dot_bridge"
     _ensure_private_dir(root)
@@ -1951,6 +1952,13 @@ def manage(
             if port is None:
                 configured = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/v1", profile.get("base_url") or "")
                 if not configured:
+                    if action == "status" and (pauses := pause_report(home)):
+                        return dict(
+                            **pauses,
+                            running=None,
+                            healthy=None,
+                            advisories=["No saved gateway port. Pass --port PORT to check a managed gateway."],
+                        )
                     raise ValidationError("No saved gateway port. See 'Your first gateway' in the README for --port.")
                 port = int(configured[1])
             saved_mode = saved.pop("mode", DEFAULT_MODE)
@@ -2028,6 +2036,8 @@ def manage(
             out["dot_quota"] = quota(home)
         if action == "status":
             from .model_health import refused_models
+
+            out = {**pause_report(home), **out}
 
             if refused := refused_models(home):
                 out["refused_models"] = refused

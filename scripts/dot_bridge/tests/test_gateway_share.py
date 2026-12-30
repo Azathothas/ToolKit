@@ -608,3 +608,19 @@ with shares.use("member", "dot"):
     assert restarted.list()[0]["unconfirmed"] == 1
     restarted.resume("member")
     assert not Shares(tmp_path).list()
+
+
+def test_pause_status_without_managed_port(tmp_path, capsys):
+    Shares(tmp_path).pause("a", None)
+    assert cli.main(["--codex-home", str(tmp_path), "--json", "gateway", "status"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["gateway_pauses"][0]["account"] == "a"
+    assert result["running"] is None and "port" in result["advisories"][0]
+
+
+def test_gateway_status_leads_with_paused_credits(tmp_path, capsys):
+    Shares(tmp_path).pause("member", None, "codex")
+    assert cli.main(["--codex-home", str(tmp_path), "--json", "gateway", "status", "--port", "43210"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert next(iter(report)) == "gateway_pauses"
+    assert report["gateway_pauses"][0]["credits"] == "codex"
