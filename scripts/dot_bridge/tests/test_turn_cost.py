@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -307,3 +308,47 @@ def test_the_plain_read_keeps_only_what_the_estimate_needs(ledger, monkeypatch, 
     full = dot_limits.worker_estimate(ledger.codex_home)
     assert slim == full
     assert set().union(*kept) <= set(dot_limits.ESTIMATE_FIELDS)
+
+
+def test_quota_reads_the_ledger_once_and_reports_the_same(ledger, parsed, clock, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from dot_bridge.analytics import QuotaInspector
+    from dot_bridge.usage_sources import monthly_dot_estimate
+
+    end(ledger, 0, 480_000_000)
+    end(ledger, 1)
+    home = ledger.codex_home
+    apart = dot_limits.snapshot(home), ledger.recent_dot_signals(since="24h"), monthly_dot_estimate(home)
+    parsed.clear()
+    inspector = QuotaInspector(MagicMock(), MagicMock(), ledger)
+    monkeypatch.setattr(inspector, "preflight", lambda **options: {"source": "none"})
+    monkeypatch.setattr(inspector, "_add_parts", lambda out, **options: None)
+    cost_rows = []
+    report = inspector.snapshot(cost_rows=cost_rows)
+    assert (report["dot"], report["dot_hidden_quota_signals"]) == apart[:2]
+    assert monthly_dot_estimate(home, records=cost_rows) == apart[2]
+    assert len(parsed) == ROWS
+
+
+def test_two_quota_readers_keep_recent_replays_and_damage_warnings(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+    from dot_bridge.analytics import QuotaInspector
+
+    ledger = AnalyticsLedger(tmp_path)
+    monkeypatch.setattr(QuotaInspector, "preflight", lambda *a, **kw: {"source": "none"})
+    monkeypatch.setattr(QuotaInspector, "_add_parts", lambda *a, **kw: None)
+    reader = QuotaInspector(MagicMock(), MagicMock(), ledger)
+    assert reader.snapshot()["dot_hidden_quota_signals"]["throttled_events"] == 0
+    old = {"ts": "2000-01-01T00:00:00Z", "status": "failed", "response_digest": "a"}
+    import datetime as dt
+
+    recent = old | {"ts": dt.datetime.now(dt.UTC).isoformat(), "is_throttled": True}
+    ledger.state_dir.mkdir(exist_ok=True, parents=True)
+    ledger.ledger_path.write_text(json.dumps(old) + "\n{broken\n" + json.dumps(recent) + "\n", encoding="utf-8")
+    expected = ledger.recent_dot_signals()
+    assert expected["throttled_events"] == 1
+    with ThreadPoolExecutor(2) as pool:
+        for report in pool.map(lambda _: reader.snapshot(), range(2)):
+            assert report["dot"]["partial"]
+            assert report["dot_hidden_quota_signals"] == expected

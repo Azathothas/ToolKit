@@ -1002,11 +1002,11 @@ def _timed_rows(records, now):
     return rows
 
 
-def snapshot(home, *, now=None, records=None, redact_members=False):
+def snapshot(home, *, now=None, records=None, scope=None, redact_members=False):
     from .slot_holders import local_holders
 
     now = time.time() if now is None else now
-    scope = {}
+    scope = {} if scope is None else scope
     planes, rows = _planes(home, now, since=None, scope=scope, records=records)
     refused = [p for p in planes.values() if p["state"] == "refused"]
     states = {p["state"] for p in planes.values()}
@@ -1072,6 +1072,26 @@ ESTIMATE_FIELDS = (
     "attempt_digest",
     "response_digest",
     "submission_digest",
+)
+# And what the whole report of `quota` looks at, with its cost estimate.
+QUOTA_FIELDS = (
+    *ESTIMATE_FIELDS,
+    "input_tokens",
+    "cached_input_tokens",
+    "cache_write_tokens",
+    "output_tokens",
+    "reasoning_tokens",
+    "peak_input_tokens",
+    "tier_tokens",
+    "context",
+    "model",
+    "model_calls",
+    "turn_id",
+    "server_duration_ms",
+    "usage_partial",
+    "member_usage",
+    "reason",
+    "is_throttled",
 )
 
 

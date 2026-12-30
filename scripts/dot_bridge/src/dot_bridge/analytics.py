@@ -845,6 +845,63 @@ def _ledger_identity(row):
     return None
 
 
+def _resolve_attempts(ring, scope, with_turn_starts):
+    # Resolve persisted events once, before stats or a rollout join can consume them.
+    # An exchange can have multiple attempts. Each has one immutable terminal.
+    seen = {}
+    starts = {}
+    rows = []
+    for row in ring:
+        key = _ledger_identity(row)
+        if key is None:
+            rows.append(row)
+            continue
+        if with_turn_starts and row.get("status") == "started":
+            starts.setdefault(key, row.get("ts"))
+        prior = seen.get(key)
+        if prior is None:
+            seen[key] = row
+        elif row.get("status") == "started":
+            continue
+        elif prior.get("status") == "started":
+            seen[key] = row
+        else:
+            # Preserve the first terminal. A repeated write can change only its append time.
+            if prior == row or {**prior, "ts": row.get("ts")} == row:
+                scope["duplicate_terminals"] += 1
+            else:
+                scope["conflicting_terminals"] += 1
+            continue
+        rows.append(row)
+    rows = [row for row in rows if row.get("status") != "started" or seen.get(_ledger_identity(row), row) is row]
+    if starts:
+        for row in rows:
+            if row.get("status") != "started" and (started := starts.get(_ledger_identity(row))):
+                row["turn_started_at"] = started
+    # A crashed loser can leave "started" behind, or two independent
+    # writers can claim selection. Account for all the work, but expose
+    # only the first selected terminal to stats and rollout matching.
+    winners = {}
+    for row in rows:
+        if row.get("winner") is not True or not row.get("logical_request_digest"):
+            continue
+        key = _ledger_identity(row)
+        if not key:
+            continue
+        scope_key = key[:-1]
+        prior = winners.get(scope_key)
+        if prior is None:
+            winners[scope_key] = row
+        elif prior.get("status") == "started" and row.get("status") != "started":
+            prior["winner"] = False
+            winners[scope_key] = row
+        else:
+            row["winner"] = False
+            if row.get("status") != "started":
+                scope["conflicting_winners"] += 1
+    return rows
+
+
 def _member_record(item):
     """Keep only grouping fields and bounded counters. Never persist worker prompts or names."""
     sample = item.get("usage") or {}
@@ -1208,10 +1265,11 @@ class AnalyticsLedger:
         max_records: int = 0,
         scope: dict[str, Any] | None = None,
         fields: tuple[str, ...] | None = None,
+        recent: tuple[float, list] | None = None,
     ) -> list[dict[str, Any]]:
         """Read retained history by default. Positive caps request an explicit tail.
 
-        `fields` keeps only these keys of each row. It must name those of _ledger_identity, and two different
+        `fields` keeps only these keys of each row, without empty ones. It must name those of _ledger_identity, and two different
         terminals of one attempt can then count as duplicates in `scope`."""
         if scope is None:
             scope = {}
@@ -1261,63 +1319,15 @@ class AnalyticsLedger:
                 if len(ring) == ring.maxlen:
                     scope["truncated_rows"] = True
                 _normalize_record(obj)
-                ring.append(obj if fields is None else {k: obj[k] for k in fields if k in obj})
+                ring.append(obj if fields is None else {k: v for k in fields if (v := obj.get(k)) is not None})
         except OSError:
             scope["read_error"] = True
 
-        # Resolve persisted events once, before stats or a rollout join can consume them.
-        # An exchange can have multiple attempts. Each has one immutable terminal.
-        seen = {}
-        starts = {}
-        rows = []
-        for row in ring:
-            key = _ledger_identity(row)
-            if key is None:
-                rows.append(row)
-                continue
-            if with_turn_starts and row.get("status") == "started":
-                starts.setdefault(key, row.get("ts"))
-            prior = seen.get(key)
-            if prior is None:
-                seen[key] = row
-            elif row.get("status") == "started":
-                continue
-            elif prior.get("status") == "started":
-                seen[key] = row
-            else:
-                # Preserve the first terminal. A repeated write can change only its append time.
-                if prior == row or {**prior, "ts": row.get("ts")} == row:
-                    scope["duplicate_terminals"] += 1
-                else:
-                    scope["conflicting_terminals"] += 1
-                continue
-            rows.append(row)
-        rows = [row for row in rows if row.get("status") != "started" or seen.get(_ledger_identity(row), row) is row]
-        if starts:
-            for row in rows:
-                if row.get("status") != "started" and (started := starts.get(_ledger_identity(row))):
-                    row["turn_started_at"] = started
-        # A crashed loser can leave "started" behind, or two independent
-        # writers can claim selection. Account for all the work, but expose
-        # only the first selected terminal to stats and rollout matching.
-        winners = {}
-        for row in rows:
-            if row.get("winner") is not True or not row.get("logical_request_digest"):
-                continue
-            key = _ledger_identity(row)
-            if not key:
-                continue
-            scope_key = key[:-1]
-            prior = winners.get(scope_key)
-            if prior is None:
-                winners[scope_key] = row
-            elif prior.get("status") == "started" and row.get("status") != "started":
-                prior["winner"] = False
-                winners[scope_key] = row
-            else:
-                row["winner"] = False
-                if row.get("status") != "started":
-                    scope["conflicting_winners"] += 1
+        if recent is not None:
+            since_ts, output = recent
+            recent_rows = (r for r in ring if (_epoch(r.get("ts")) or 0) >= since_ts)
+            output.extend(_resolve_attempts(recent_rows, collections.Counter(), False))
+        rows = _resolve_attempts(ring, scope, with_turn_starts)
         if client is not None:
             rows = [r for r in rows if r["client"] == client_family(client)]
         if surface is not None:
@@ -1407,8 +1417,9 @@ class AnalyticsLedger:
             summary["partial_reasons"] = reasons
         return summary
 
-    def recent_dot_signals(self, *, since: str = "24h") -> dict[str, Any]:
-        records = self.read_records(since=since)
+    def recent_dot_signals(self, *, since: str = "24h", records: list | None = None) -> dict[str, Any]:
+        if records is None:
+            records = self.read_records(since=since)
         notices: dict[str, int] = {}
         throttled_count = 0
         last_notice: str | None = None
@@ -1430,6 +1441,14 @@ class AnalyticsLedger:
             "last_notice": last_notice,
             "last_notice_ts": last_notice_ts,
         }
+
+
+def _epoch(stamp):
+    try:
+        found = dt.datetime.fromisoformat(stamp)
+        return (found if found.tzinfo else found.replace(tzinfo=dt.UTC)).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 def _group_key(rec: dict[str, Any], group_by: str) -> str:
@@ -2508,16 +2527,29 @@ class QuotaInspector:
         include_history: bool = False,
         include_breakdown: bool = False,
         include_flags: bool = False,
+        cost_rows: list | None = None,
     ) -> dict[str, Any]:
         """Full multi-source quota & hidden Dot signals report."""
-        from .dot_limits import snapshot
+        from .dot_limits import QUOTA_FIELDS, snapshot
         from .upstream import ask_once
 
         sources: dict[str, Any] = {}
+        preflight = self.preflight(use_cache=False, _report=sources)
+        # One read for all parts of the report. The command takes the rows for its cost estimate too.
+        scope: dict[str, Any] = {}
+        recent = []
+        rows = self.ledger.read_records(
+            scope=scope,
+            with_turn_starts=True,
+            fields=QUOTA_FIELDS,
+            recent=(_parse_since_ts("24h").timestamp(), recent),
+        )
+        if cost_rows is not None:
+            cost_rows.extend(rows)
         out = {
-            "preflight": self.preflight(use_cache=False, _report=sources),
-            "dot": snapshot(self.ledger.codex_home),
-            "dot_hidden_quota_signals": self.ledger.recent_dot_signals(since="24h"),
+            "preflight": preflight,
+            "dot": snapshot(self.ledger.codex_home, records=rows, scope=scope),
+            "dot_hidden_quota_signals": self.ledger.recent_dot_signals(since="24h", records=recent),
             **sources,
         }
         # Reuse the service readings that determined admission for this report.

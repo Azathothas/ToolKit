@@ -836,7 +836,7 @@ def month_bounds(ts: float) -> tuple[int, int]:
     return int(start.timestamp()), int(end.timestamp())
 
 
-def monthly_dot_estimate(home, start=None):
+def monthly_dot_estimate(home, start=None, *, records=None):
     from .pricing import load_pricebook
 
     start, end = month_bounds(time.time() if start is None else start)
@@ -854,7 +854,7 @@ def monthly_dot_estimate(home, start=None):
     # Resolve terminal replays before applying the window, as the usage report does.
     rows = [
         row
-        for row in AnalyticsLedger(Path(home)).read_records()
+        for row in (AnalyticsLedger(Path(home)).read_records() if records is None else records)
         if row.get("plane") in DOT_LEDGER_PLANES
         and not row.get("probe")
         and (at := _epoch_from_iso(row.get("ts"))) is not None

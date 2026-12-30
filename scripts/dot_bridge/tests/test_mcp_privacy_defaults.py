@@ -96,6 +96,7 @@ def full(tmp_path):
     bundle.asb.read_account_rate_limits.return_value = {"user_id": "private-asb"}
     bundle.backend.get_rate_limit_reset_credits.return_value = {"available_count": 4, "orgId": "private-credit"}
     bundle.ledger.recent_dot_signals.return_value = {}
+    bundle.ledger.read_records.return_value = []
     bundle.quota = QuotaInspector(bundle.backend, bundle.asb, bundle.ledger)
     bundle.ledger.codex_home = tmp_path
     d = McpDispatcher(resolve_profile(codex_home=tmp_path), client_factory=lambda _: bundle, tool_set="full")

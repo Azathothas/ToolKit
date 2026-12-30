@@ -5144,7 +5144,9 @@ def main(argv: list[str] | None = None) -> int:
                 ledger = AnalyticsLedger(pctx.codex_home)
                 require_sign_in(backend, pctx.codex_home)
                 inspector = QuotaInspector(backend, asb, ledger)
+                cost_rows = []
                 snap = inspector.snapshot(
+                    cost_rows=cost_rows,
                     include_history=args.history,
                     include_breakdown=args.breakdown,
                     include_flags=args.flags,
@@ -5153,7 +5155,7 @@ def main(argv: list[str] | None = None) -> int:
                 from .usage_sources import monthly_dot_estimate
 
                 snap["cost"] = cost_evidence(pctx.codex_home, balance=(snap.get("dot") or {}).get("remaining"))
-                snap["cost"]["historical_estimate"].update(monthly_dot_estimate(pctx.codex_home))
+                snap["cost"]["historical_estimate"].update(monthly_dot_estimate(pctx.codex_home, records=cost_rows))
                 if usage := (snap.get("dot") or {}).get("worker_usage"):
                     usage["new_warnings"] = dot_limits.new_warnings(pctx.codex_home, usage, "quota")
                     if not args.as_json:
