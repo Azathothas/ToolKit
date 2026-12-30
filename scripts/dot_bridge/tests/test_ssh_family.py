@@ -265,3 +265,20 @@ def test_cancel_stopped_login():
                     proc.send_signal(signal.SIGCONT)
 
     asyncio.run(freeze())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux shared keeper")
+def test_keeper_inherits_each_callers_process_inputs():
+    from dot_bridge import registry, ssh_family
+
+    if not ssh_family._keeper():
+        pytest.skip("Kernel lacks shared keeper support")
+    argv = [sys.executable, "-IS", "-c", "import os; print(os.getenv('LANG'))"]
+    for value in ("C", "C.UTF-8"):
+        token = registry.inputs.set({"LANG": value})
+        try:
+            assert ssh_family.run(argv, capture_output=True).stdout.strip() == value.encode()
+            override = ssh_family.run(argv, env={}, capture_output=True)
+            assert override.stdout.strip() == b"None"
+        finally:
+            registry.inputs.reset(token)

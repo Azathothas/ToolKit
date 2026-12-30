@@ -137,7 +137,11 @@ class Attempt:
                 for target, fd in enumerate(stdio):
                     os.dup2(fd, target)
                 # Every received descriptor is close-on-exec, including all other logins' control channels.
-                os.execvpe(argv[0], argv, env)
+                if env is None:
+                    # Standalone crew and copy programs inherit the keeper's environment.
+                    os.execvp(argv[0], argv)
+                else:
+                    os.execvpe(argv[0], argv, env)
             except BaseException:
                 os._exit(255)
         self.sid = os.getsid(0) if keep_session else self.pid
@@ -368,9 +372,14 @@ class Process(subprocess.Popen):
                 else:
                     keep_session = True
                     os.close(tty)
+            if env is None and __package__:
+                # A long-running client can supply different inputs for each call.
+                from .registry import process as bridge_env
+
+                env = bridge_env.copy()
             request = [
                 [os.fsdecode(word) for word in args],
-                dict(os.environ if env is None else env),
+                dict(env) if env is not None else None,
                 os.path.abspath(cwd or "."),
                 umask,
                 foreground,
