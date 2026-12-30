@@ -200,11 +200,14 @@ def admit(home):
             if blocked(evidence):
                 raise refusal(evidence)
             check = data["accounts"].get(key, {})
-            if rows[key] == row == check.get("row") and check.pop("ready", False):
+            if isinstance(check, dict) and rows[key] == check.get("row") and check.pop("ready", False):
                 check.pop("first", None)
                 check["trial"] = time.monotonic()
             return key, rows[key]
     except _STORE_ERRORS as exc:
+        # A damaged schedule cannot extend a refusal beyond its fallback deadline.
+        if row["until"] <= time.time() and not blocked(health(home)):
+            return None
         raise refusal(dict(retry_after=_stamp(row["until"]))) from exc
 
 

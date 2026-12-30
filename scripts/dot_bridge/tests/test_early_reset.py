@@ -182,3 +182,29 @@ def test_optional_probe_does_not_wait_for_writer(closed, monkeypatch):
         assert limits.reserve([home]) is None
     assert lock.call_args.kwargs["timeout"] == 0
     assert limits.reserve([home]) == home
+
+
+def test_expired_refusal_does_not_require_readable_schedule(closed):
+    home, clock = closed
+    clock.time.return_value += limits.UNKNOWN_S
+    clock.monotonic.return_value += limits.UNKNOWN_S
+    limits._path().with_name("codex_checks.json").write_text("{")
+    assert not limits.blocked(limits.health(home))
+    limits.admit(home)
+
+
+def test_consume_current_retry_when_selection_races_replacement(closed, monkeypatch):
+    home, clock = closed
+    original = limits.ticket
+
+    def replace_before_lock(profile):
+        before = original(profile)
+        limits.remember(profile)
+        for _ in range(2):
+            limits.observe(original(profile), usage(0))
+            clock.monotonic.return_value += 10
+        return before
+
+    monkeypatch.setattr(limits, "ticket", replace_before_lock)
+    assert limits.admit(home) == original(home)
+    assert limits.blocked(limits.health(home))
