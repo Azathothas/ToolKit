@@ -97,10 +97,15 @@ def machine(tmp_path):
 
 @LINUX
 def test_a_job_goes_on_after_the_login_and_keeps_its_output_and_exit_code(machine):
-    began = time.monotonic()
-    job = machine.sh("echo one; sleep 1; echo two >&2; echo $DOT_BRIDGE_JOB $PWD; exit 7")
-    assert time.monotonic() - began < 1 and (job["name"], job["state"]) == ("job-1", "running")
-    assert machine("list")["jobs"][0]["last_line"] in ("one", "")
+    gate = machine.home / "finish"
+    os.mkfifo(gate)
+    with gate.open("r+b", buffering=0) as release:
+        try:
+            job = machine.sh('echo one; read -r line < finish; echo two >&2; echo "$DOT_BRIDGE_JOB $PWD"; exit 7')
+            assert (job["name"], job["state"]) == ("job-1", "running")
+            assert machine("list")["jobs"][0]["last_line"] in ("one", "")
+        finally:
+            release.write(b"go\n")
     end = machine.ended("job-1")
     assert (end["state"], end["exit_code"]) == ("ended", 7) and end["bytes"] == len(machine.text("job-1"))
     assert machine.text("job-1") == f"one\ntwo\njob-1 {machine.home}\n"

@@ -255,24 +255,23 @@ test_compute_grow.py	325	test_the_scripts_for_the_guest	time.monotonic() - start
 test_compute_guest_review.py	416	test_guest_failure_keeps_cause_and_scrubs_credentials	compute_guest.execute(timeout)	1.0
 test_compute_guide.py	21	test_upload_guide_explains_what_happens_after_waiting	upload_slots.upload_slot(wait_s)	0.0
 test_compute_job.py	29	until	time.sleep	0.05
-test_compute_job.py	102	test_a_job_goes_on_after_the_login_and_keeps_its_output_and_exit_code	time.monotonic() - began	1.0
-test_compute_job.py	233	test_a_watcher_stays_with_its_run_when_the_name_is_used_again	embedded time.sleep	0.25
-test_compute_job.py	233	test_a_watcher_stays_with_its_run_when_the_name_is_used_again	embedded time.sleep	2.0
-test_compute_job.py	250	test_a_quiet_job_beats_and_a_long_watch_comes_back	machine(for_s)	1.0
-test_compute_job.py	514	test_the_tool_of_an_agent_names_the_next_call_each_time	tool(timeout_s)	0.0
-test_compute_job.py	669	test_the_save_of_a_place_waits_for_a_program_that_holds_the_files	time.monotonic() - began	3.0
-test_compute_job.py	649	test_the_save_of_a_place_waits_for_a_program_that_holds_the_files	parametrize(held_s)	0.5
-test_compute_job.py	731	test_a_log_is_whole_while_another_program_holds_the_saved_places	time.monotonic() - began	4.0
-test_compute_job.py	775	test_the_feed_tells_each_end_once_and_no_stop	second	2.0
-test_compute_job.py	890	test_capture_delivers_short_frame_before_writer_exits	ready.wait	0.5
-test_compute_job.py	892	test_capture_delivers_short_frame_before_writer_exits	drain.join	2.0
-test_compute_job.py	948	test_exit_record_and_command_are_private_on_setup_failure	embedded time.sleep	0.3
-test_compute_job.py	975	test_keeper_death_during_publication_never_launches_untracked_work	embedded time.sleep	0.2
-test_compute_job.py	1004	test_log_stays_in_its_directory_during_name_reuse	embedded time.sleep	0.6
-test_compute_job.py	1117	test_final_record_retry_stays_with_the_archived_run	embedded time.sleep	0.01
-test_compute_job.py	1144	test_parallel_log_readers_preserve_each_jobs_offset.delayed	time.sleep	0.05
-test_compute_job.py	1240	test_list_reads_the_exit_and_output_from_one_run	embedded time.sleep	0.01
-test_compute_job.py	1306	test_silent_transport_respects_the_wait_deadline	compute_job.tool(timeout_s)	2.0
+test_compute_job.py	238	test_a_watcher_stays_with_its_run_when_the_name_is_used_again	embedded time.sleep	0.25
+test_compute_job.py	238	test_a_watcher_stays_with_its_run_when_the_name_is_used_again	embedded time.sleep	2.0
+test_compute_job.py	255	test_a_quiet_job_beats_and_a_long_watch_comes_back	machine(for_s)	1.0
+test_compute_job.py	519	test_the_tool_of_an_agent_names_the_next_call_each_time	tool(timeout_s)	0.0
+test_compute_job.py	674	test_the_save_of_a_place_waits_for_a_program_that_holds_the_files	time.monotonic() - began	3.0
+test_compute_job.py	654	test_the_save_of_a_place_waits_for_a_program_that_holds_the_files	parametrize(held_s)	0.5
+test_compute_job.py	736	test_a_log_is_whole_while_another_program_holds_the_saved_places	time.monotonic() - began	4.0
+test_compute_job.py	780	test_the_feed_tells_each_end_once_and_no_stop	second	2.0
+test_compute_job.py	895	test_capture_delivers_short_frame_before_writer_exits	ready.wait	0.5
+test_compute_job.py	897	test_capture_delivers_short_frame_before_writer_exits	drain.join	2.0
+test_compute_job.py	953	test_exit_record_and_command_are_private_on_setup_failure	embedded time.sleep	0.3
+test_compute_job.py	980	test_keeper_death_during_publication_never_launches_untracked_work	embedded time.sleep	0.2
+test_compute_job.py	1009	test_log_stays_in_its_directory_during_name_reuse	embedded time.sleep	0.6
+test_compute_job.py	1122	test_final_record_retry_stays_with_the_archived_run	embedded time.sleep	0.01
+test_compute_job.py	1149	test_parallel_log_readers_preserve_each_jobs_offset.delayed	time.sleep	0.05
+test_compute_job.py	1245	test_list_reads_the_exit_and_output_from_one_run	embedded time.sleep	0.01
+test_compute_job.py	1311	test_silent_transport_respects_the_wait_deadline	compute_job.tool(timeout_s)	2.0
 test_compute_lifecycle.py	57	test_invalid_deadline	seconds	1.0
 test_compute_network.py	116	test_remote_visit_collects_last_probe_without_waiting_for_the_next	time.sleep	0.05
 test_compute_network.py	239	test_status_list_top_check_doctor_and_event_share_the_verdict	events._flush(timeout)	1.0
