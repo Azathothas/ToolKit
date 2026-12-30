@@ -955,3 +955,21 @@ def test_first_pause_creates_a_private_share_database(tmp_path):
     finally:
         os.umask(previous)
     assert S_IMODE(shares.path.stat().st_mode) == 0o600
+
+
+def test_an_unreadable_share_directory_never_admits(tmp_path, monkeypatch):
+    from dot_bridge.errors import BridgeError
+
+    shares = Shares(tmp_path)
+    shares.pause("member", None)
+    stat = type(tmp_path).stat
+
+    def inaccessible(path, *args, **kwargs):
+        if path == shares.path:
+            raise PermissionError("denied")
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(tmp_path), "stat", inaccessible)
+    with pytest.raises(BridgeError, match="access"):
+        with shares.use("member", "dot"):
+            pytest.fail("paused turn was admitted")

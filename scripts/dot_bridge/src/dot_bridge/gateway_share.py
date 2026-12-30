@@ -110,8 +110,19 @@ class Shares:
         # Looked up when a limit is read or set. A gateway needs no home to start.
         return self.home / ".dot_bridge" / "gateway-shares.sqlite3"
 
+    def exists(self):
+        try:
+            self.path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as exc:
+            raise BridgeError(
+                "Cannot inspect gateway conversation shares. Check access to the profile directory."
+            ) from exc
+        return True
+
     def _ensure_file(self):
-        if not self.path.exists():
+        if not self.exists():
             make_directory(self.path.parent, parents=True, exist_ok=True)
             with suppress(FileExistsError):
                 self.path.touch(mode=0o600, exist_ok=False)
@@ -134,7 +145,7 @@ class Shares:
         try:
             if not preview:
                 self._ensure_file()
-            path = ":memory:" if preview and not self.path.exists() else self.path
+            path = ":memory:" if preview and not self.exists() else self.path
             with closing(sqlite3.connect(path, timeout=LOCK_S)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 if db.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -363,7 +374,7 @@ class Shares:
             return AccountPaused(name, row[0], time.time())
 
     def paused(self, name, credits="dot"):
-        if self.path.exists():
+        if self.exists():
             with self.transaction() as db:
                 if credits == "both":
                     dot = self._paused(db, name)
@@ -374,7 +385,7 @@ class Shares:
 
     def require_usage_read(self, name):
         """Account-wide service readings use the identity shared by both credit types."""
-        if self.path.exists():
+        if self.exists():
             with self.transaction() as db:
                 for credit in ("dot", "codex"):
                     if refusal := self._paused(db, name, credit):
@@ -383,7 +394,7 @@ class Shares:
     def all_paused_indefinitely(self, profiles, credits):
         from .profiles import signed_out
 
-        if not profiles or not self.path.exists():
+        if not profiles or not self.exists():
             return False
         with self.transaction() as db:
             table = "codex_pauses" if credits == "codex" else "pauses"
@@ -579,7 +590,7 @@ class Shares:
 
     def closed(self, kind, name):
         """The refusal of a place count of zero, None if this one takes new conversations. A read only."""
-        if not self.path.exists():
+        if not self.exists():
             return None
         with self.transaction() as db:
             if kind == "account" and (error := self._paused(db, name)):
@@ -735,7 +746,7 @@ class Shares:
 
 def pause_report(home):
     shares = Shares(home)
-    if shares.path.exists():
+    if shares.exists():
         rows = [row for row in shares.list() if row.get("paused")]
         if rows:
             return {"gateway_pauses": rows}
