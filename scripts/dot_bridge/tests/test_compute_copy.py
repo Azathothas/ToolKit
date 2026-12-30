@@ -1377,13 +1377,15 @@ def test_tree_keeps_links_modes_and_times_without_machine_state(folders):
     tool.write_bytes(b"tool")
     tool.chmod(0o751)
     os.link(tool, src / "alias")
+    # A raw relative target can retain forward slashes in a Windows reparse point.
     try:
-        (empty / "link").symlink_to("../tool")
+        (empty / "link").symlink_to(Path("..", "tool"))
     except OSError as exc:
         if getattr(exc, "winerror", None) == 1314:
             pytest.skip("Windows symbolic link privilege required")
         raise
-    (src / "chain").symlink_to("empty/link")
+    (src / "chain").symlink_to(Path("empty", "link"))
+    assert (src / "chain").samefile(tool)
     (src / "outside").symlink_to(src.parent, target_is_directory=True)
     for path in (
         ".dot-bridge-lease",
@@ -1421,6 +1423,7 @@ def test_tree_keeps_links_modes_and_times_without_machine_state(folders):
     assert (dst / "tool").samefile(dst / "alias")
     assert (dst / ".dot-bridge-notes").read_text() == "notes"
     assert (dst / "chain").readlink() == Path("empty/link")
+    assert (dst / "chain").samefile(dst / "tool")
     assert (dst / "empty/link").is_symlink() and (dst / "empty/link").read_bytes() == b"tool"
     assert not (dst / "outside").is_symlink() and set(result["omitted_links"]) == {"outside", "marker-alias"}
     assert not (dst / "marker-alias").exists()
@@ -1436,6 +1439,34 @@ def test_tree_keeps_links_modes_and_times_without_machine_state(folders):
         "etc/ssh/ssh_host_ed25519_key",
     ):
         assert not (dst / path).exists()
+
+
+def test_copy_accounts_for_relative_links_written_with_forward_slashes(folders):
+    src, dst = folders
+    (src / "empty").mkdir()
+    (src / "tool").write_bytes(b"tool")
+    targets = {"empty/link": "../tool", "chain": "empty/link", "broken": "empty/missing"}
+    try:
+        for name, target in targets.items():
+            (src / name).symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symbolic link privilege required")
+        raise
+
+    # Check the source independently of the manifest. Some filesystems cannot follow a literal slash.
+    missing = {name for name in targets if not os.path.isfile(src / name)}
+    assert "broken" in missing
+    with relay() as (_, grant):
+        result = run_pair(src, dst, grant)
+    assert set(result["omitted_links"]) == missing
+    text = copy.told_end(dict(result, seconds=1, via=copy.RELAY))
+    for name, target in targets.items():
+        if name in missing:
+            assert not os.path.lexists(dst / name) and repr(name) in text
+        else:
+            assert (dst / name).readlink() == Path(target)
+            assert (dst / name).read_bytes() == b"tool"
 
 
 def test_project_state_and_authorized_keys_are_work(folders):
