@@ -255,3 +255,10 @@ def test_gc_keeps_a_disconnected_pc_turn(tmp_path):
         assert pool.gc(older_than_s=0)["archived"] == 1
     finally:
         pool.close()
+
+
+def test_mcp_guidance_distinguishes_stop_preview_from_confirmation():
+    from dot_bridge.agent_spec import error_text
+
+    help_text = error_text("upstream_unavailable")
+    assert "replay stop REF" in help_text and "--yes" in help_text
