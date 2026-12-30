@@ -228,3 +228,12 @@ def test_expiry_of_two_leases_is_not_a_disturbance(manager):
     for handle in (A, B):
         manager.record(handle)["compute"]["grant"] = 1000
     assert detect(manager.records(), {A: "TimeoutError", B: "TimeoutError"}) == ({}, set())
+
+
+@pytest.mark.parametrize("http", [True, False])
+def test_compact_list_marks_only_the_affected_leases(manager, monkeypatch, http):
+    monkeypatch.setattr(owned_compute, "Environments", lambda *a: manager)
+    report = owned_compute.inventory(manager.home, None, None, offline=True)
+    shown = mcp_compute._listing(report, 1, verbose=False, http=http, owned={A, B, C}, scope_stdio=True)
+    assert shown["disturbance"] == report["disturbance"]
+    assert {r["name"] for r in shown["resources"] if r.get("service_unreachable")} == {A, B}

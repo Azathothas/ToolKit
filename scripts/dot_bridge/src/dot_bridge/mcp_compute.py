@@ -160,7 +160,7 @@ HTTP_NESTED = {
     "restarted": ("at", "count", "detail"),
     "group": ("name", "state"),
 }
-HTTP_ROW_FIELDS = ("kind", "name", "state", "lease_class")
+HTTP_ROW_FIELDS = ("kind", "name", "state", "lease_class", "service_unreachable")
 HTTP_HISTORY_FIELDS = (
     "ts",
     "verb",
@@ -607,7 +607,11 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
         if not verbose:
             rows = [
                 {
-                    **{k: r[k] for k in ("kind", "name", "state", "holder") if r.get(k) is not None},
+                    **{
+                        k: r[k]
+                        for k in ("kind", "name", "state", "holder", "service_unreachable")
+                        if r.get(k) is not None
+                    },
                     **({"managed_here": False, "reason": r["reason"]} if r.get("managed_here") is False else {}),
                     **({"compute": compact(r["compute"], 0)} if isinstance(r.get("compute"), dict) else {}),
                 }
