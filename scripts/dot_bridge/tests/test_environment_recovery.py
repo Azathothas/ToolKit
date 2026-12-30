@@ -190,3 +190,25 @@ def test_cleanup_ignores_an_unrelated_damaged_receipt(h, monkeypatch, tmp_path):
     h.service.silent = False
     assert work.post(work.next("check again")).status_code in (409, 503)
     assert len(h.asb.added) == 1
+
+
+@pytest.mark.parametrize("observed", [True, False])
+def test_damaged_receipt_cannot_block_pool_shutdown(h, monkeypatch, tmp_path, observed):
+    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+    if observed:
+        assert work.post(work.next("check the work")).status_code == 503
+    state = h.server.bridge.state(h.dispatcher.profile_ctx, h.bundle)
+    old = h.asb.container_of[h.asb.added[0]["thread"]]
+    work.prior.write_text("{")
+    h.stop()
+    assert not state.pool._lease.is_locked and old not in h.asb.stopped
+
+
+def test_missing_verified_receipt_keeps_the_worker(h, monkeypatch, tmp_path):
+    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+    message = work.next("check the work")
+    assert work.post(message).status_code == 503
+    work.prior.unlink()
+    h.service.silent = False
+    assert work.post(message).status_code == 409
+    assert len(h.asb.added) == 1

@@ -5741,7 +5741,14 @@ class WorkerPool:
 
         if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key):
             raise BridgeError("Invalid running turn reference. Check replay status.", code="invalid_binding")
-        prior = replay.Receipt(self.home / ".dot_bridge" / "replay" / (key + ".json"))
+        try:
+            prior = replay.Receipt(self.home / ".dot_bridge" / "replay" / (key + ".json"))
+        except BridgeError as exc:
+            if exc.code != "invalid_binding":
+                raise
+            return True
+        if not prior.data:
+            return True
         if prior.data.get("state") in ("active", "submitting") or prior.data.get("phase") == "expired":
             result = replay.lookup(self.asb, session.thread_id, prior.data.copy())
             return result.status not in replay.TERMINAL_STATUSES

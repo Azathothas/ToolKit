@@ -2832,6 +2832,11 @@ class WorkerBridge:
                     ):
                         try:
                             self._check_single_submission(st, binding, closing=True)
+                        except (BridgeError, OSError) as exc:
+                            # This worker still has an uncertain dispatch. Leave the other workers free to close.
+                            if session := st.pool.get(binding.worker_key or binding.key):
+                                session.running_receipt = binding.suspected_submission
+                            log.warning("Could not check a lost submission on close: %s", type(exc).__name__)
                         finally:
                             binding.lock.release()
                 st.pool.close(keep_adoptable=True)
@@ -3063,6 +3068,11 @@ class WorkerBridge:
         if not isinstance(previous_submission, str) or not re.fullmatch("[a-f0-9]{64}", previous_submission):
             raise BridgeError("Invalid prior request reference. Check replay status.", code="invalid_binding")
         with replay.claim(st.pool.home, previous_submission, expire=False) as prior:
+            if binding.lost_submission and (not prior.data or prior.data.get("key", binding.key) != binding.key):
+                raise BridgeError(
+                    "The running turn lost its receipt. Restore the original receipt before continuing.",
+                    code="conversation_conflict",
+                )
             if prior.data.get("key") == binding.key and prior.data.get("state") in (
                 "active",
                 "submitting",
