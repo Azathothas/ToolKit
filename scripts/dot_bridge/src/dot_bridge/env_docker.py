@@ -11,24 +11,30 @@ from urllib.parse import urlsplit
 from .errors import BridgeError, ValidationError
 from .rpc_log import private_request
 
+GUEST_STORAGE = "For separate storage, lease a guest with dot_bridge compute up NAME."
+
 START_ERRORS = {
-    20: "A separate rootless daemon needs docker, dockerd-rootless.sh and a user runtime directory. The managed container of "
-    "today lacks them. For large builds, lease a guest with dot_bridge compute up NAME and use its own Docker.",
-    21: "Another daemon start is in progress. Check docker --context dot-bridge info.",
-    22: "The storage directory is missing or has different daemon settings. Select an existing exclusive directory for these settings.",
-    23: "The Docker context could not be selected. Inspect docker context inspect dot-bridge inside the guest.",
-    24: "The requested driver did not become ready. Inspect dot-bridge-docker/daemon.log in the guest runtime directory.",
+    20: "Rootless setup is unavailable. A separate daemon needs a non-root user, docker, "
+    "dockerd-rootless.sh, a runtime directory and subordinate IDs. " + GUEST_STORAGE,
+    21: "Another daemon start holds the lock. " + GUEST_STORAGE,
+    22: "The storage directory is missing or has different daemon settings. " + GUEST_STORAGE,
+    23: "Docker could not select the dot-bridge context. " + GUEST_STORAGE,
+    24: "The requested storage driver did not become ready. Details are in dot-bridge-docker/daemon.log under the runtime directory. "
+    + GUEST_STORAGE,
 }
 
 
 def add_commands(envsub, sub_globals):
-    docker = envsub.add_parser("docker", help="Start a separate rootless daemon or sign in to a registry.")
-    verbs = docker.add_subparsers(dest="docker_verb", required=True)
+    description = "Configure registry access. " + GUEST_STORAGE
+    docker = envsub.add_parser("docker", help=description, description=description)
+    verbs = docker.add_subparsers(dest="docker_verb", required=True, metavar="{configure}")
     for verb, help_text in (
-        ("start", "Start a separate overlay daemon and create the dot-bridge Docker context."),
+        ("start", "Start a separate daemon in a container prepared for rootless Docker. " + GUEST_STORAGE),
         ("configure", "Configure private registry access inside the guest with an operator-supplied password."),
     ):
-        parser = verbs.add_parser(verb, help=help_text, description=help_text, parents=[sub_globals])
+        # Keep direct calls on prepared containers. Only advertise configure in managed-container help.
+        listed = {"help": help_text} if verb == "configure" else {}
+        parser = verbs.add_parser(verb, description=help_text, parents=[sub_globals], **listed)
         parser.add_argument("--worker", required=True, help="Lease handle or container Dot worker.")
         parser.set_defaults(target=None)
         if verb == "start":
@@ -38,7 +44,10 @@ def add_commands(envsub, sub_globals):
                 default="overlay2",
                 help="Storage driver for the separate rootless daemon.",
             )
-            parser.add_argument("--data-dir", help="Existing guest directory on exclusive storage for this daemon.")
+            parser.add_argument(
+                "--data-dir",
+                help="Existing directory on exclusive storage. To keep layers after the container ends, mount persistent storage there.",
+            )
             parser.add_argument("--mirror-url", help="HTTPS Docker Hub pull-through cache.")
         else:
             parser.add_argument("registry", help="Registry hostname with optional port.")
@@ -62,9 +71,7 @@ def start(access, args):
             raise ValidationError("Supply an HTTPS mirror URL without credentials, query or fragment.")
     result = access.exec(["python3", "-c", program, args.driver, parent, args.mirror_url or ""], timeout_ms=45000)
     if result["exit_code"] != 0 or result["stdout"].strip() != args.driver:
-        message = START_ERRORS.get(
-            result["exit_code"], "Daemon readiness is unknown. Check docker --context dot-bridge info."
-        )
+        message = START_ERRORS.get(result["exit_code"], "Daemon readiness is unknown. " + GUEST_STORAGE)
         raise BridgeError(message, code="env_command_failed")
     return {"status": "ready", "context": "dot-bridge", "driver": args.driver}
 

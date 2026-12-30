@@ -1117,12 +1117,12 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "env_info",
-            "Shell, working directory and optional Docker storage.",
+            "Shell, directory and Docker usage. For separate storage, lease a guest with compute_up.",
             {
                 **ENV_TARGET_PROPS,
                 "target": {
                     **ENV_TARGET_PROPS["target"],
-                    "description": "Opt into the Dot cloud workspace or inspect the linked PC. Docker needs a guest.",
+                    "description": "Dot cloud workspace or linked PC.",
                 },
                 "docker": {"type": "boolean"},
                 "docker_context": {

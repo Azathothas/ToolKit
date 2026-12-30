@@ -220,9 +220,10 @@ def test_mcp_only_client_runs_the_compute_flow(lease, monkeypatch):  # noqa: F81
     try:
         init = d.handle_message({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})["result"]
         assert init["instructions"] == mcp_compute.INSTRUCTIONS
-        names = [
-            t["name"] for t in d.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
-        ]
+        listed = d.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+        names = [t["name"] for t in listed]
+        info = next(t for t in listed if t["name"] == "env_info")
+        assert "compute_up" in info["description"] and "guest" in info["description"]
         assert set(mcp_compute.TOOLS) <= set(names) and set(mcp_compute.ENV_PARITY) <= set(names)
         assert not [n for n in names if not n.startswith(("compute_", "env_"))]
 

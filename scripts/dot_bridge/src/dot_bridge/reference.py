@@ -471,18 +471,12 @@ For large builds, lease a guest with `dot_bridge compute up NAME`. It has a Dock
 MEASURED in one guest with `docker info`. The storage driver was `overlayfs`, which shares image layers.
 Build there with `dot_bridge compute ssh NAME -- docker build DIRECTORY`.
 
-`dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon in a container.
 MEASURED in one managed container with RootlessKit and Podman 5.4.2.
 The account could create a user namespace and open both FUSE and TUN devices.
 It had no subordinate IDs. RootlessKit refused to start.
 Podman served a Docker socket using one mapped ID and fuse-overlayfs.
 A root-owned image ran with Compose. Plain `docker build` failed because BuildKit needed group 42 to unpack its image.
 A build using a non-root user also failed with the legacy builder.
-
-Where the command works, add `--driver fuse-overlayfs` if the container supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
-`--data-dir DIR` selects an existing guest directory. To keep layers after the container ends, mount persistent storage there. Use that storage for nothing else.
-Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
-In the guest, build with `docker --context dot-bridge build .`.
 
 Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
 Use `--password-stdin` to pipe a short-lived token. The guest process environment carries the password to the login command.

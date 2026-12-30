@@ -198,7 +198,9 @@ def test_docker_storage_decision_points_to_the_guest_commands():
 
     guide = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf8")
     row = next(line for line in guide.splitlines() if line.startswith("| Inspect Docker or choose its storage"))
-    assert "env docker start" in row and "env docker configure" in row
+    assert "env docker start" not in row and "env docker configure" in row
+    assert "dot_bridge compute up NAME" in row
+    assert "env docker start" not in reference.MANAGED_PACKAGES
     assert "no managed overlay switch" not in row
 
 
@@ -209,7 +211,7 @@ def test_registry_guide_names_the_transport_and_storage_boundaries():
 
 
 def test_storage_guide_distinguishes_the_directory_from_its_lifetime():
-    guide = reference.MANAGED_PACKAGES
+    guide = command_text("env docker start")
     assert "To keep layers after the container ends" in guide
     assert "mount persistent storage" in guide
 

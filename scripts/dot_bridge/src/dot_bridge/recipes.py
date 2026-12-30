@@ -212,7 +212,7 @@ OWNERS = {
             "env status": "env status --worker NAME",
             "env info": "env info --worker NAME",
             "env docker": "env docker --help",
-            "env docker start": "env docker start --worker HANDLE",
+            "env docker start": "env docker start --help",
             "env docker configure": "env docker configure REGISTRY --username USER --worker HANDLE",
             "env exec": "env exec --worker NAME -- hostname",
             "env read": "env read --worker NAME /workspace/in",

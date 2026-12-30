@@ -263,13 +263,13 @@ def test_duplicate_env_handles_adopt_and_stop_only_in_named_account(tmp_path, mo
         # compute_replace is not listed. With its gate open the lists are byte for byte those from before the gate.
         (
             False,
-            "b3b5ff2415463cfee5fe20a423d3dd22cd7720101345707f4c8de6865752d152",  # PinnedSha256
-            "1efb270d1c5ab71e8cab3b72c034f97586e881f75a4899b04c3df6f5869eab28",  # PinnedSha256
+            "d6831ab7716e2d808c0f615ec0123ff9c7b05e1604c6c8ec1074dddb34067871",  # PinnedSha256
+            "8e098c768ed46ad35ed102bf127c8464061cb2f820ae826288c761c3b5168c2c",  # PinnedSha256
         ),
         (
             True,
-            "a5385375cdd1653d99c104fe8fd01edd06e9d91f6691a24a9e5562b10de5b250",  # PinnedSha256
-            "f1a336e7bfe3c32c6e4813fc42ac646f28e034d3d573786b306c4d60a2906ed6",  # PinnedSha256
+            "857207e380363c3fb7a3df04d80460c4f96e34b5701ef1f5f44e4664248b2679",  # PinnedSha256
+            "6d5f8f25865076b522115409468c1ef7afdacdca041b5533608c5f7166992312",  # PinnedSha256
         ),
     ],
 )

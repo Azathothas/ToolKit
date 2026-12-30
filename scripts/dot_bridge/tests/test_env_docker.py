@@ -442,3 +442,37 @@ def test_registry_service_echo_stays_out_of_rpc_logs(manager, monkeypatch, capsy
     assert marker not in caplog.text
     asb._unwrap_asb_error("ReadDirectory", 500, {"error": {"code": "UNKNOWN", "message": "ordinary diagnostic"}})
     assert "ordinary diagnostic" in caplog.text
+
+
+def test_docker_help_points_to_guest_and_keeps_compatible_start(capsys):
+    parser = cli._build_parser()
+    with pytest.raises(SystemExit) as help_exit:
+        parser.parse_args(["env", "docker", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert help_exit.value.code == 0
+    assert "configure" in help_text and "start" not in help_text.lower()
+    assert "dot_bridge compute up NAME" in help_text
+    assert parser.parse_args(["env", "docker", "start", "--worker", "HANDLE"]).docker_verb == "start"
+
+
+@pytest.mark.parametrize("status", [20, 21, 22, 23, 24, 99])
+def test_start_errors_name_the_guest(manager, monkeypatch, capsys, status):
+    access, run = call(manager, monkeypatch, capsys, "start")
+    access.service.execute.return_value.update(exit_code=status, stderr="private diagnostic")
+    with pytest.raises(BridgeError) as failure:
+        run()
+    assert failure.value.code == "env_command_failed"
+    assert "guest" in str(failure.value) and "dot_bridge compute up NAME" in str(failure.value)
+    assert "private diagnostic" not in str(failure.value)
+
+
+def test_managed_start_cli_returns_json_or_text(manager, monkeypatch, capsys):
+    access, _ = call(manager, monkeypatch, capsys, "start")
+    access.service.execute.return_value.update(exit_code=20)
+    args = ["--codex-home", str(manager.home), "env", "docker", "start", "--worker", "HANDLE"]
+    assert cli.main([*args, "--json"]) == 1
+    failure = json.loads(capsys.readouterr().out)
+    assert failure["code"] == "env_command_failed" and "subordinate IDs" in failure["error"]
+    assert "dot_bridge compute up NAME" in failure["error"]
+    assert cli.main(args) == 1
+    assert failure["error"] in capsys.readouterr().err
