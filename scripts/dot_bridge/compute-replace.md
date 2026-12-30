@@ -66,6 +66,19 @@ The ten-minute manual swap supplies the acceptance case. Copy 386 MB of tools, r
 
 Exercise interruptions on either side of each durable transition, including the trial receipt, recovery of the second dirty folder and alias handover. Run from PowerShell and Linux.
 
+## Two-guest drills
+
+Run from the package directory with two fresh disposable guests of this build. Allow 2 GB free on each.
+Use aliases without the `.dbr` suffix. Run one drill at a time with no concurrent replacement.
+
+- `python tests/live_replace_copy.py FIRST SECOND` transfers 386 MB, runs a trial and verifies seven repositories, including two with local changes.
+- `python tests/live_replace_exchange.py FIRST SECOND` interrupts both transfer directions. It checks recovery by the surviving process, SSH login, file command and job keeper.
+
+The exchange drill needs an unused login recovery directory. It runs as the login user.
+Each script prints PASS or FAIL and returns zero only on success.
+On failure inspect the reported path and its sibling ending in `-work` before removing test files.
+Neither script changes the lifetime of either guest. Both continue to cost money.
+
 ## Guide for users
 
 **Replace a lease**
