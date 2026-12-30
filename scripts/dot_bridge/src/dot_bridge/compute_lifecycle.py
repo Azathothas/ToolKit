@@ -1010,6 +1010,13 @@ def warn_guest(manager, worker, row, grant, clock):
             due.append(str(minutes))
     if not due or not (message := expiry_warning(row, grant, now, worker)):
         return
+    # An independent renewal can finish while this visit is using its earlier observation.
+    current = manager.record(worker)
+    if not current or current.get("state") != "running":
+        return
+    recorded = current["compute"].get("grant")
+    if recorded != member.get("grant") and recorded is not None and recorded > grant:
+        return
     try:
         with authority_check(manager, worker, row):
             reply = direct(manager, row, ["sudo", "-n", "wall", message], timeout_ms=10000)

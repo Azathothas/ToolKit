@@ -195,7 +195,8 @@ def test_guest_warns_once_when_both_thresholds_are_due(monkeypatch, local_now):
 
     manager = Mock()
     m = dict(member(), grant=1250, uml_identity={"name": "guest"})
-    row = {"compute": m}
+    row = {"state": "running", "compute": m}
+    manager.record.return_value = row
     monkeypatch.setattr(life, "service_time", lambda now: now + 1000 - local_now)
     monkeypatch.setattr(life, "local", lambda *_: None)
     wall = Mock(return_value={"exit_code": 0})
@@ -275,3 +276,20 @@ def test_clock_rollback_does_not_freeze_the_previous_measurement():
     assert row["compute"]["unsaved"]["bytes"] == 20
     compute_unsaved.measure(manager, "dev", row, 501)
     manager.service.execute.assert_called_once()
+
+
+def test_guest_skips_a_deadline_extended_after_the_visit_read_it(running, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_guest
+
+    manager = running.m
+    row = manager.record(HANDLE)
+    row["compute"].update(uml_identity={"name": "guest"}, unsaved=member()["unsaved"])
+    manager._store(HANDLE, row)
+    renewed = manager.record(HANDLE)
+    renewed["compute"]["grant"] += 3600
+    manager._store(HANDLE, renewed)
+    wall = Mock(return_value={"exit_code": 0})
+    monkeypatch.setattr(compute_guest, "direct", wall)
+    life.warn_guest(manager, HANDLE, row, row["compute"]["grant"], lambda: 1100)
+    wall.assert_not_called()
+    assert not manager.record(HANDLE)["compute"].get("deadline_warnings")
