@@ -1607,7 +1607,7 @@ def create_http_server(
     if config.host and config.host not in ("0.0.0.0", "::"):
         allowed_hosts.add(_strip_host_port(config.host))
 
-    shares = gateway_share.Shares(dispatcher.profile_ctx.codex_home)
+    shares = gateway_share.Shares(dispatcher.profile_ctx.codex_home, serving=True)
     build_pool = config.worker_pool_factory or default_pool_factory(config)
 
     def gateway_pool(ctx, bundle):

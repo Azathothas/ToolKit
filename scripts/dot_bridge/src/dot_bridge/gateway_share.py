@@ -2,7 +2,10 @@
 """Profile-local conversation limits shared by the command and serving processes."""
 
 import hashlib
+import json
 import logging
+import mmap
+import os
 import math
 import re
 import secrets
@@ -98,8 +101,66 @@ class AccountPaused(ShareLimit):
         self.args = (f"Account {name} is paused. Ask the gateway operator to resume it.",)
 
 
+# One writer per gateway. The operator freezes its mapped page under the SQLite
+# writer before installing a pause. Byte 0 stops new publications, byte 1 names
+# the slot being read, byte 2 marks a writer. A crash leaves the last slot intact.
+_SLOT = 65536
+
+
+class _Activity:
+    def __init__(self, path):
+        self.path = path
+        with open(path, "x+b", opener=lambda p, flags: os.open(p, flags, 0o600)) as file:
+            file.truncate(3 + 2 * _SLOT)
+            self.page = mmap.mmap(file.fileno(), 0)
+        self.runs = {}
+        self.last = {}
+
+    def publish(self, run, value=None, previous=None, finished=None):
+        page = self.page
+        page[2] = 1
+        try:
+            if page[0] or (previous and previous not in self.runs):
+                return False
+            if previous:
+                name, _ = self.runs.pop(previous)
+                if finished is not None:
+                    self.last[name] = finished
+            if value:
+                self.runs[run] = value
+            data = json.dumps((self.runs, self.last), separators=(",", ":")).encode()
+            if len(data) + 4 > _SLOT:
+                page[0] = 1
+                return False
+            slot = 1 - page[1]
+            start = 3 + slot * _SLOT
+            page[start : start + 4 + len(data)] = len(data).to_bytes(4) + data
+            page[1] = slot
+            return True
+        finally:
+            page[2] = 0
+
+    @staticmethod
+    def freeze(path, live):
+        with path.open("r+b") as file, mmap.mmap(file.fileno(), 0) as page:
+            page[0] = 1
+            deadline = monotonic() + LOCK_S
+            while page[2] and live():
+                if monotonic() >= deadline:
+                    raise BridgeError("A gateway is updating its running turns. Retry after it finishes.")
+                time.sleep(0.001)
+            start = 3 + page[1] * _SLOT
+            size = int.from_bytes(page[start : start + 4])
+            if not size:
+                return {}, {}
+            return json.loads(page[start + 4 : start + 4 + size])
+
+
 class Shares:
-    def __init__(self, home):
+    def __init__(self, home, *, serving=False):
+        self._serving = serving
+        self._activity_lock = threading.Lock()
+        self._mapped = None
         self.home = home
         self._guard, self._writer = threading.Lock(), threading.Lock()
         self._lease = None  # The locked file that says to every other gateway: this process lives.
@@ -148,7 +209,7 @@ class Shares:
             path = ":memory:" if preview and not self.exists() else self.path
             with closing(sqlite3.connect(path, timeout=LOCK_S)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+                if db.execute("PRAGMA user_version").fetchone()[0] < 3:
                     self._initialize(db)
                 now = time.time()
                 db.execute("DELETE FROM codex_pauses WHERE until<=?", (now,))
@@ -204,7 +265,57 @@ class Shares:
             "WHEN NEW.kind='account' AND NEW.maximum=0 BEGIN "
             "UPDATE pauses SET previous_max=0,previous_until=NEW.until WHERE name=NEW.name AND until IS NEW.until; END"
         )
-        db.execute("PRAGMA user_version=2")
+        db.execute("CREATE TABLE IF NOT EXISTS activity_pages (holder TEXT PRIMARY KEY)")
+        db.execute("PRAGMA user_version=3")
+
+    def _publish(self, *args, **kwargs):
+        with self._activity_lock:
+            return self._mapped is not None and self._mapped.publish(*args, **kwargs)
+
+    def _open_page(self, db):
+        if (
+            not self._serving
+            or db.execute("SELECT 1 FROM pauses UNION ALL SELECT 1 FROM codex_pauses LIMIT 1").fetchone()
+        ):
+            return
+        holder = self._holder()
+        with self._activity_lock:
+            if self._mapped is not None and not self._mapped.page[0]:
+                return
+            path = self.path.parent / (holder + ".activity")
+            if self._mapped is not None:
+                self._mapped.page.close()
+                self._mapped = None
+                path.unlink(missing_ok=True)
+            db.execute("INSERT INTO activity_pages VALUES(?)", (holder,))
+            page = _Activity(path)
+            try:
+                # No other thread may publish until operators can see the registration.
+                db.commit()
+            except BaseException:
+                page.page.close()
+                with suppress(OSError):
+                    path.unlink()
+                raise
+            self._mapped = page
+
+    def _drain(self, db, only=None):
+        for (holder,) in db.execute("SELECT holder FROM activity_pages").fetchall():
+            if only and holder != only:
+                continue
+            if not re.fullmatch(r"gateway-run-[0-9a-f]{16}", holder):
+                raise BridgeError("Invalid gateway activity record. Check the share database.")
+            path = self.path.parent / (holder + ".activity")
+            runs, last = _Activity.freeze(path, lambda: self._lives(holder))
+            db.executemany(
+                "INSERT OR REPLACE INTO account_runs VALUES(?,?,?,?)",
+                ((key, name, kind, holder) for key, (name, kind) in runs.items()),
+            )
+            db.executemany(
+                "INSERT INTO account_last VALUES(?,?) ON CONFLICT(name) DO UPDATE SET finished=max(finished,excluded.finished)",
+                last.items(),
+            )
+            db.execute("DELETE FROM activity_pages WHERE holder=?", (holder,))
 
     def _holder(self):
         """The name of this process in the table. Its file stays locked until the process ends, in any way."""
@@ -237,6 +348,22 @@ class Shares:
 
     def close(self):
         """The turns of this process are over. Another gateway sees at once that it is gone."""
+        self._serving = False
+        if self._mapped is not None:
+            imported = False
+            try:
+                with self.transaction() as db:
+                    self._drain(db, self._lease[0])
+                imported = True
+            except BridgeError:
+                log.warning("Gateway activity remains on disk. Check gateway share list.")
+            finally:
+                with self._activity_lock:
+                    page, self._mapped = self._mapped, None
+                    page.page.close()
+                    if imported:
+                        with suppress(OSError):
+                            page.path.unlink(missing_ok=True)
         with self._guard:
             lease, self._lease = self._lease, None
         if lease:
@@ -281,12 +408,16 @@ class Shares:
 
     def end(self, run, rest):
         """This turn is over. `rest`: it has answered, so its place is free a minute later without a next message."""
+        if rest is not None and self._mapped and self._publish(None, previous=run, finished=time.time()):
+            return
         self._over[run] = rest
         try:
             with self.transaction() as db:
+                if self._mapped and (rest is None or self._mapped.page[0]):
+                    self._drain(db, self._lease[0])
                 self._end(db, run, rest, time.time())
                 # Take and release the process lease under the same writer as the rows it protects.
-                if self._lease:
+                if self._lease and not self._serving and self._mapped is None:
                     holder = self._lease[0]
                     if not db.execute(
                         "SELECT 1 FROM account_runs WHERE holder=? UNION ALL SELECT 1 FROM running WHERE holder=? LIMIT 1",
@@ -328,6 +459,7 @@ class Shares:
                 return warning
             if warning and not allow_last:
                 raise ValidationError(warning + " Use --allow-last to confirm.")
+            self._drain(db)
             if credits in ("both", "codex"):
                 db.execute(
                     "INSERT INTO codex_pauses VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET until=excluded.until",
@@ -381,6 +513,9 @@ class Shares:
             return AccountPaused(name, row[0], time.time())
 
     def paused(self, name, credits="dot"):
+        with self._activity_lock:
+            if self._mapped and not self._mapped.page[0]:
+                return None
         if self.exists():
             with self.transaction() as db:
                 if credits == "both":
@@ -413,9 +548,6 @@ class Shares:
     @contextmanager
     def use(self, name, kind):
         """Serialize admission with pause. A detached worker holds its claim through the last tool result."""
-        if not self._available():
-            yield lambda handle: None
-            return
         from .replay import current_receipt
 
         receipt = current_receipt.get()
@@ -423,10 +555,24 @@ class Shares:
         if receipt:
             # Recovery must identify the claim even if this process never gets the submission reply.
             run = self._pending(name, receipt) + "." + run
-        with self.transaction() as db:
-            if error := self._paused(db, name, kind):
-                raise error
-            db.execute("INSERT INTO account_runs VALUES(?,?,?,?)", (run, name, kind, self._holder()))
+        if not self._publish(run, (name, kind)):
+            if not self._available():
+                yield lambda handle: None
+                return
+            with self.transaction() as db:
+                if error := self._paused(db, name, kind):
+                    raise error
+                holder = self._holder()
+                db.execute("INSERT INTO account_runs VALUES(?,?,?,?)", (run, name, kind, holder))
+                if (
+                    self._mapped
+                    and self._mapped.page[0]
+                    and db.execute("SELECT 1 FROM activity_pages WHERE holder=?", (holder,)).fetchone()
+                ):
+                    # Keep the frozen file intact until its import commits.
+                    self._drain(db, holder)
+                else:
+                    self._open_page(db)
         attached = False
 
         def attach(handle):
@@ -450,6 +596,7 @@ class Shares:
                 attached = True
                 try:
                     with self.transaction() as db:
+                        self._drain(db)
                         db.execute("UPDATE account_runs SET holder=NULL WHERE run=?", (run,))
                 except BridgeError:
                     log.warning("Could not mark a gateway submission unconfirmed. Check gateway share list.")
@@ -472,6 +619,7 @@ class Shares:
         if handle is None:
             if reservation:
                 with self.transaction() as db:
+                    self._drain(db)
                     self._forget_readers(db, reservation)
         else:
             self.track(name, "recovered", handle, reservation)
@@ -483,13 +631,16 @@ class Shares:
             identity = hashlib.sha256(repr((name, handle.session.thread_id, handle.turn_id)).encode()).hexdigest()
             reader = identity + "." + secrets.token_hex(16)
             try:
-                with self.transaction() as db:
-                    # Replace the prior reader atomically, including the original unsuffixed format.
-                    # A late callback names only its own registration.
-                    self._forget_readers(db, identity)
-                    db.execute("INSERT INTO account_runs VALUES(?,?,?,?)", (reader, name, kind, self._holder()))
-                    if reservation:
-                        self._forget_readers(db, reservation)
+                if not (reservation and self._publish(reader, (name, kind), previous=reservation)):
+                    with self.transaction() as db:
+                        if kind == "recovered" or not reservation or (self._mapped and self._mapped.page[0]):
+                            self._drain(db)
+                        # Replace the prior reader atomically, including the original unsuffixed format.
+                        # A late callback names only its own registration.
+                        self._forget_readers(db, identity)
+                        db.execute("INSERT INTO account_runs VALUES(?,?,?,?)", (reader, name, kind, self._holder()))
+                        if reservation:
+                            self._forget_readers(db, reservation)
                 run = reader
             except BridgeError:
                 # The submission already happened. Retain the original reservation.

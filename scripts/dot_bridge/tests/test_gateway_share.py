@@ -1013,3 +1013,61 @@ def test_repeating_a_pause_keeps_its_original_restoration(tmp_path):
         shares.pause("member", None)
     shares.resume("member")
     assert shares.list() == [dict(account="member", max=2, until=None)]
+
+
+def test_unpaused_gateway_turn_needs_no_share_transaction(tmp_path, monkeypatch):
+    import sqlite3
+
+    h = Harness(tmp_path)
+    submissions = []
+
+    def answer(thread, turn, text):
+        submissions.append(turn)
+        return [done(thread, turn)]
+
+    h.asb.script = answer
+    shares = h.server.state.shares
+    calls = []
+    original = sqlite3.connect
+
+    def connect(path, *args, **kwargs):
+        if path == shares.path:
+            calls.append(path)
+        return original(path, *args, **kwargs)
+
+    def send(thread):
+        return h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "work"}, {"thread-id": thread})
+
+    try:
+        assert send("first").status_code == 200
+        monkeypatch.setattr(sqlite3, "connect", connect)
+        assert send("second").status_code == 200
+        assert len(submissions) == 2
+        assert not calls
+        admin = Shares(h.home)
+        admin.pause("default", None)
+        assert admin.list()[0]["last_use_at"]
+        assert send("closed").status_code == 429
+        assert len(submissions) == 2
+    finally:
+        h.stop()
+
+
+def test_pause_imports_mapped_claim_after_crash(tmp_path):
+    import subprocess
+    import sys
+
+    child = """import os, sys
+from pathlib import Path
+from dot_bridge.gateway_share import Shares
+shares = Shares(Path(sys.argv[1]), serving=True)
+with shares.use("member", "dot"):
+    pass
+with shares.use("member", "dot"):
+    os._exit(17)
+"""
+    assert subprocess.run([sys.executable, "-c", child, str(tmp_path)], timeout=30).returncode == 17
+    admin = Shares(tmp_path)
+    admin.pause("member", None)
+    [row] = admin.list()
+    assert row["unconfirmed"] == 1 and row["last_use_at"]
