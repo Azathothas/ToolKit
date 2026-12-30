@@ -15,6 +15,7 @@ import tomllib
 import urllib.error
 import urllib.request
 from functools import partial
+from http.client import HTTPException, IncompleteRead
 from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
@@ -61,6 +62,23 @@ FORWARDS_SINCE = (0, 2, 0)
 LAUNCHERS = NAMES | {name.removesuffix(".exe") for name in NAMES}
 
 
+def release_metadata(url):
+    try:
+        with urllib.request.urlopen(url, timeout=20) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        headers = exc.headers or {}
+        if exc.code == 429 or (exc.code == 403 and headers.get("X-RateLimit-Remaining") == "0"):
+            delay = headers.get("Retry-After", "")
+            when = f"in {delay} seconds" if delay.isascii() and delay.isdecimal() else "after the limit resets"
+            raise ValueError(f"The release site rate limit was reached. Retry {when}.") from None
+        raise ValueError(f"The release site returned HTTP {exc.code}. Check access, then retry.") from None
+    except IncompleteRead:
+        raise ValueError("The release site sent an incomplete reply. Retry the download.") from None
+    except (HTTPException, OSError, ValueError):
+        raise ValueError("Could not read release metadata. Check access to the release site, then retry.") from None
+
+
 def release(pin):
     if pin and not TAG.fullmatch(pin):
         raise ValueError("--to requires a stable dot-bridge-vX.Y.Z tag")
@@ -68,10 +86,17 @@ def release(pin):
     tags = []
     while True:
         url = f"{API}/tags/{pin}" if pin else f"{API}?per_page=100&page={page}"
-        with urllib.request.urlopen(url, timeout=20) as response:
-            rows = json.load(response)
-        for row in [rows] if pin else rows:
-            tag = row["tag_name"]
+        rows = release_metadata(url)
+        rows = [rows] if pin else rows
+        if not isinstance(rows, list):
+            raise ValueError("Invalid release list. Check access to the release site, then retry.")
+        for row in rows:
+            if (
+                not isinstance(row, dict)
+                or not isinstance(tag := row.get("tag_name"), str)
+                or not all(isinstance(row.get(key), bool) for key in ("draft", "prerelease"))
+            ):
+                raise ValueError("Invalid release record. Check access to the release site, then retry.")
             if TAG.fullmatch(tag) and not row["draft"] and not row["prerelease"] and (not pin or tag == pin):
                 tags.append(tag)
         if pin or len(rows) < 100:
@@ -495,9 +520,9 @@ def archive_url(revision):
 def pinned_archive(tag):
     if not TAG.fullmatch(tag):
         raise ValueError("Invalid release tag.")
+    metadata = release_metadata(f"{API.removesuffix('/releases')}/commits/{tag}")
     try:
-        with urllib.request.urlopen(f"{API.removesuffix('/releases')}/commits/{tag}", timeout=20) as response:
-            commit = json.load(response)["sha"]
+        commit = metadata["sha"]
         if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError) as exc:

@@ -10,6 +10,7 @@ import pytest
 from dot_bridge import updater, upgrade_install
 from dot_bridge.release_layout import VERSIONS, selected
 from dot_bridge.updater import base_version as real_base_version
+from dot_bridge.updater import release as actual_release
 
 
 @pytest.fixture
@@ -1232,3 +1233,30 @@ def test_install_diagnostics_scrub_both_streams_and_multiline_values(tmp_path, c
     assert "invalid archive" in diagnostic
     assert "private-fixture" not in diagnostic and "fixture-body" not in diagnostic
     assert ("check the archive" in diagnostic) == terminated
+
+
+@pytest.mark.parametrize(
+    "response,expected",
+    [("rate", "rate limit"), ("cut", "incomplete"), ("html", "release site"), ("null", "release site")],
+)
+def test_release_lookup_reports_retry_without_using_invalid_metadata(update, monkeypatch, response, expected):
+    from http.client import IncompleteRead
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    args, root, _, _ = update
+
+    # The update fixture replaces release discovery. Exercise the real lookup through the update command.
+    def answer(url, timeout):
+        if response == "rate":
+            raise HTTPError(url, 403, "Forbidden", {"X-RateLimit-Remaining": "0", "Retry-After": "30"}, None)
+        if response == "cut":
+            raise IncompleteRead(b"", 40)
+        return BytesIO(b"<html>" if response == "html" else b"null")
+
+    monkeypatch.setattr(updater, "release", actual_release)
+    monkeypatch.setattr(updater.urllib.request, "urlopen", answer)
+    result = updater.update_release(args)
+    assert expected in result["error"].lower()
+    assert "retry" in result["error"].lower()
+    assert not (root / VERSIONS).exists()
