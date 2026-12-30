@@ -3634,15 +3634,23 @@ def create_http_server(
                 row_sets.append(cached_models(pctx.codex_home))
             return row_sets
 
+        def _catalog_members(self, members, credits):
+            return [
+                (member, shares.paused(member.profile.name, credits))
+                for member in members
+                if self._artifact_account in (None, member.account)
+            ]
+
         def _pool_family_rows(self, principal, model):
             from .analytics import model_hidden
             from .auth import revoked_sign_in
             from .model_health import refused_models
 
-            offers = []
-            for member in state.dot_pool.config.members:
+            offers, cached = [], []
+            members = self._catalog_members(state.dot_pool.config.members, "both")
+            for member, pause in members:
                 ctx = member.profile
-                if self._artifact_account not in (None, member.account) or revoked_sign_in(ctx.codex_home):
+                if revoked_sign_in(ctx.codex_home):
                     continue
                 try:
                     bundle = dispatcher._get_clients(ctx)
@@ -3650,9 +3658,15 @@ def create_http_server(
                 except (AuthError, ProfileIsolationError):
                     continue
                 blocked = refused_models(ctx.codex_home)
-                for rows in self._catalog_rows(principal, ctx, bundle, model, live_only=True):
-                    offers.append([row for row in rows if row.get("slug") not in blocked and not model_hidden(row)])
-            return offers
+                # A previous offer can identify a model for recovery. Only open members refresh it.
+                destination = cached if pause else offers
+                for rows in self._catalog_rows(principal, ctx, bundle, model, live_only=True, cached_only=bool(pause)):
+                    destination.append(
+                        [row for row in rows if row.get("slug") not in blocked and not model_hidden(row)]
+                    )
+            if not any(cached) and members and all(pause for _, pause in members):
+                raise min((pause for _, pause in members), key=gateway_share.ShareLimit.next_opening)
+            return offers if any(offers) else cached
 
         def _validate_generation(self, row_sets, req, aliases, home=None):
             from .analytics import model_hidden
@@ -4146,7 +4160,13 @@ def create_http_server(
                     )
                     if not families and (preset or (automatic and not resolve_model(aliases, base, None, None)[3])):
                         read_rows = partial(self._catalog_rows, live_only=True) if automatic else self._catalog_rows
-                        row_sets = read_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
+                        row_sets = read_rows(
+                            principal,
+                            pctx,
+                            state.dispatcher._get_clients(pctx),
+                            req.model,
+                            cached_only=bool(shares.paused(pctx.name, "both")),
+                        )
                         if automatic and state.dot_pool and not any(row_sets):
                             row_sets = self._pool_family_rows(principal, req.model)
                             family_home = None  # Each offer was checked against its own profile's refusals.
@@ -4706,12 +4726,11 @@ def create_http_server(
                 models = [req]
                 if rule := router.config.model_routes.get(req.model):
                     models.append(replace(req, model=rule.model, effort=rule.effort))
+                members = self._catalog_members(router.config.members, "codex" if codex else "dot")
+                if members and all(pause for _, pause in members):
+                    raise min((pause for _, pause in members), key=gateway_share.ShareLimit.next_opening)
                 for candidate in models:
-                    if any(
-                        compatible(member, candidate)
-                        for member in router.config.members
-                        if self._artifact_account in (None, member.account)
-                    ):
+                    if any(compatible(member, candidate) for member, pause in members if not pause):
                         log.update(model=candidate.model, effort=candidate.effort)
                         self._send_count(log, started)
                         return

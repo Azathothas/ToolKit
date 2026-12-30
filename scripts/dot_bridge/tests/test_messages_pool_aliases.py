@@ -73,3 +73,24 @@ def test_unavailable_member_offer_cannot_choose_the_family_target(h, monkeypatch
     count = h.post(COUNT, dict(BODY, model="claude-sonnet"), VERSION)
     assert count.status_code == 200
     assert count.headers["x-dot-bridge-effective-model"] == CATALOG[1]["slug"]
+
+
+@pytest.mark.parametrize("path", [COUNT, MESSAGES])
+def test_family_discovery_does_not_probe_a_paused_member(h, monkeypatch, tmp_path, path):
+    from dot_bridge.gateway_share import Shares
+
+    pooled(h, monkeypatch, tmp_path)
+    first, second = h.server.state.dot_pool.config.members
+    paused = h.dispatcher._get_clients(first.profile).backend
+    serving = h.dispatcher._get_clients(second.profile).backend
+    paused.get_wham_models = Mock(return_value={"models": CATALOG})
+    serving.get_wham_models = Mock(return_value={"models": CATALOG})
+    h.bundle.backend.get_wham_models.return_value = {"models": []}
+    shares = Shares(h.home)
+    shares.pause(first.profile.name, None)
+    shares.pause(h.dispatcher.profile_ctx.name, None)
+    response = h.post(path, dict(BODY, model="claude-haiku-4"), VERSION)
+    assert response.status_code == 200
+    h.bundle.backend.get_wham_models.assert_not_called()
+    paused.get_wham_models.assert_not_called()
+    serving.get_wham_models.assert_called()
