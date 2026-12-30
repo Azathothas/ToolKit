@@ -5761,9 +5761,17 @@ class WorkerPool:
         if not prior.data:
             return True
         if prior.data.get("state") in ("active", "submitting") or prior.data.get("phase") == "expired":
-            result = replay.lookup(self.asb, thread, prior.data.copy())
+            saved = prior.data.copy()
+            if saved.get("phase") == "expired":
+                saved["phase"] = saved.get("prior_phase")
+            result = replay.lookup(self.asb, thread, saved)
+            if result.outcome == "not_admitted" and not saved.get("turn_id") and not saved.get("submitted"):
+                return False
             return result.status not in replay.TERMINAL_STATUSES
-        return False
+        return prior.data.get("state") not in ("complete", "refused", "frontier") and prior.data.get("phase") not in (
+            "terminal",
+            "not_admitted",
+        )
 
     def _retire(
         self, session: WorkerSession, *, verify_container_s: float = 0.0, detached=None

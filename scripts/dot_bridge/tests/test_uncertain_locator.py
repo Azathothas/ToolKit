@@ -160,3 +160,20 @@ def test_uncertain_dispatch_survives_a_failed_registry_write(h, monkeypatch, tmp
         work.time.seconds = elapsed
         assert work.post(msg).status_code in (409, 503)
         assert h.service.running() == [old] and len(h.asb.added) == 1
+
+
+def test_cleanup_releases_a_locator_after_verified_nonadmission(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import replay, worker_plane
+
+    key = "a" * 64
+    pool = SimpleNamespace(home=tmp_path, asb=Mock())
+    with replay.claim(tmp_path, key, expire=False) as prior:
+        prior.save(state="retired", phase="expired", prior_phase="dispatching", client_message_id="submission")
+
+    def refused(asb, thread, saved):
+        assert saved["phase"] == "dispatching"
+        return replay.Lookup("not_admitted")
+
+    monkeypatch.setattr(replay, "lookup", refused)
+    assert not worker_plane.WorkerPool._running_receipt(pool, key, "old")
