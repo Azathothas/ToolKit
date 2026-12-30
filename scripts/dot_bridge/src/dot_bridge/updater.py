@@ -996,6 +996,7 @@ def left_behind(tag, homes, launcher):
 def guests_after_downgrade(tag, homes, launcher, *, previous, development):
     """Read local receipts. The two releases before beta.31 accept the same whole guest kits."""
     from .compute_guest import known_kits
+    from .compute_session import alias_of, valid_alias
     from .env_access import Environments
 
     target = number(tag)
@@ -1010,29 +1011,26 @@ def guests_after_downgrade(tag, homes, launcher, *, previous, development):
     found = []
     for home in homes:
         errors = {}
+        look = command_line([launcher, "--codex-home", home, "compute", "list"])
         try:
             rows = Environments(home, None, None).records(errors=errors)
-        except BridgeError as exc:
-            raise ValueError(
-                f"Could not check the guest records before selecting {tag}. Run "
-                + command_line([launcher, "--codex-home", home, "compute", "list"])
-            ) from exc
+            for handle, row in rows.items():
+                member = row.get("compute")
+                if not isinstance(member, dict) or "guest_options" not in member:
+                    continue
+                if row.get("reservation_released") or row.get("last_phase") == "deleted":
+                    continue
+                digest = member.get("guest_kit")
+                kits = known_kits(member)
+                if digest in kits[kits.index(last_known) :]:
+                    continue
+                alias = alias_of(member)
+                state = "incompatible" if digest in kits else "unconfirmed"
+                found.append({"name": alias if valid_alias(alias) else handle, "home": str(home), "kit": state})
+        except (BridgeError, AttributeError, TypeError) as exc:
+            raise ValueError(f"Could not check the guest records before selecting {tag}. Run {look}") from exc
         if errors:
-            raise ValueError(
-                f"Could not read all guest records before selecting {tag}. Run "
-                + command_line([launcher, "--codex-home", home, "compute", "list"])
-            )
-        for handle, row in rows.items():
-            member = row.get("compute")
-            if not isinstance(member, dict) or "guest_options" not in member or row.get("reservation_released"):
-                continue
-            digest = member.get("guest_kit")
-            kits = known_kits(member)
-            if digest in kits[kits.index(last_known) :]:
-                continue
-            name = member.get("alias") or handle
-            state = "incompatible" if digest in kits else "unconfirmed"
-            found.append({"name": name, "home": str(home), "kit": state})
+            raise ValueError(f"Could not read all guest records before selecting {tag}. Run {look}")
     return found
 
 

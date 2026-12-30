@@ -579,6 +579,61 @@ def test_only_a_downgrade_checks_the_target_guest_kit(update, monkeypatch, base,
     )
 
 
+def test_downgrade_reads_each_profile_once_and_lists_only_surviving_guests(update, monkeypatch):
+    from dot_bridge import compute_guest
+
+    args, root, home, _ = update
+    other = home.parent / "second"
+    discovered = [SimpleNamespace(codex_home=other), SimpleNamespace(codex_home=home)]
+    monkeypatch.setattr(
+        updater, "resolve_profile", lambda **kw: SimpleNamespace(codex_home=home, discovered=discovered)
+    )
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "release", lambda _: TAG + "0.2.2")
+    reads = []
+    read = env_access.Environments._read_lease_map
+
+    def counted(manager):
+        reads.append(manager.home)
+        return read(manager)
+
+    monkeypatch.setattr(env_access.Environments, "_read_lease_map", counted)
+    guest = dict(guest_options={}, guest_kit=compute_guest.KIT_DIGEST)
+    rows = {f"env-{i:032x}": draft("config", "machine", compute={**guest, "alias": f"lease-{i}"}) for i in range(200)}
+    leases(other).write_text(json.dumps(rows))
+    leases(home).write_text(
+        json.dumps(
+            {
+                HANDLE: draft("config", "deleted", last_phase="deleted", compute=guest),
+                NEIGHBOUR: draft("config", "older", compute={"guest_options": {"alias": "old-name"}}),
+            }
+        )
+    )
+    report = updater.update_release(args)
+    assert sorted(reads) == sorted([home, other]) and not (root / VERSIONS / "current").exists()
+    expected = {(f"lease-{i}", str(other), "incompatible") for i in range(200)}
+    assert {(r["name"], r["home"], r["kit"]) for r in report["guest_kits"]} == expected | {
+        ("old-name", str(home), "unconfirmed")
+    }
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("publication", ["invalid-field-content"]), ("publication", {"recipe": []}), ("alias", ["invalid-field-content"])],
+)
+def test_a_damaged_guest_field_is_safe_to_report(update, monkeypatch, field, value):
+    args, root, home, _ = update
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "release", lambda _: TAG + "0.2.2")
+    leases(home).write_text(json.dumps({HANDLE: draft("config", "one", compute={"guest_options": {}, field: value})}))
+    report = updater.update_release(args)
+    assert "error" in report and not (root / VERSIONS / "current").exists()
+    assert "invalid-field-content" not in report["error"]
+    assert "compute list" in report["error"] or report["guest_kits"] == [
+        {"name": HANDLE, "home": str(home), "kit": "unconfirmed"}
+    ]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX directory search permissions")
 def test_an_inaccessible_discovered_home_stops_a_downgrade(update, monkeypatch):
     args, root, home, _ = update
