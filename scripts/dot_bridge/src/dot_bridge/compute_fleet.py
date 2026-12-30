@@ -470,29 +470,37 @@ def end_one(manager, fleet, handle, *, request_only=False):
     row = manager.record(handle)
     if row is None:
         return
-    inspection = activity(manager, handle, "inspection") if row.get("state") == "running" else nullcontext()
+    running = row.get("state") == "running"
+    inspection = activity(manager, handle, "inspection") if running else nullcontext()
     with inspection:
         row = manager.record(handle)
         if row is None:
             return
+        if not running and row.get("state") == "running":
+            raise BridgeError("The host finished starting. Repeat its release to inspect it.", code="conflict")
         member = row.get("compute") or {}
         if member.get("fleet") != fleet.ident:
             raise BridgeError("This machine was given out, so it was not ended.", code="conflict")
         _end_spare(manager, fleet, handle, row, member, request_only=request_only)
 
 
-def _end_spare(manager, fleet, handle, row, member, *, request_only):
+def before_first_guest(member):
     from .compute_admission import was_admitted
+
+    return "guest_options" in member and not member.get("uml_identity") and not was_admitted({"compute": member})
+
+
+def _end_spare(manager, fleet, handle, row, member, *, request_only):
     from .compute_fleet_end import everything, remains, unknown
     from .compute_lifecycle import down, request_retirement
 
-    if request_only and (row.get("state") != "running" or was_admitted(row) or member.get("uml_identity")):
+    empty_host = before_first_guest(member)
+    if request_only and (row.get("state") != "running" or not empty_host):
         return
     if row.get("state") == "running":
         why = next((text for key, text in IN_USE.items() if member.get(key)), None)
         seen = {"state": "empty"}
-        # Nobody can log in to a guest before its first admission.
-        if why is None and ("guest_options" not in member or was_admitted(row)):
+        if why is None and not empty_host:
             seen = remains(manager, handle, skip_copy=True)  # With the outputs: nothing copies them here.
             why = "; ".join(everything(seen, jobs="all")) or None
         if why:
@@ -502,8 +510,12 @@ def _end_spare(manager, fleet, handle, row, member, *, request_only):
             raise Kept(f"it was not ended, because {doubt}", code="unsaved_unknown")
 
         def edit(member):
-            if member.get("fleet") != fleet.ident:
+            if member.get("fleet") != fleet.ident or any(member.get(key) for key in IN_USE):
                 raise BridgeError("Somebody uses this machine now, so it was not ended.", code="conflict")
+            if empty_host and not before_first_guest(member):
+                raise BridgeError(
+                    "The guest appeared during inspection. Repeat the release to inspect its disk.", code="conflict"
+                )
             member["fleet_ending"] = True  # From here on nobody can take it (compute_fleet_mark.take).
 
         look.change(manager, handle, edit)
@@ -522,12 +534,11 @@ def _end_spare(manager, fleet, handle, row, member, *, request_only):
 
 def recover_rejection(manager, handle, row):
     """Move an orphaned screening rejection into ordinary retirement before the timer probes the host."""
-    from .compute_admission import was_admitted
     from .compute_session import alias_of
 
     member = row["compute"]
     ident = member.get("fleet")
-    if not ident or row.get("state") != "running" or "guest_options" not in member or was_admitted(row):
+    if not ident or row.get("state") != "running" or not before_first_guest(member):
         return
     name = alias_of(member) or handle
     try:

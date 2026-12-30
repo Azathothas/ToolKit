@@ -1335,3 +1335,30 @@ def test_timer_recovers_only_the_orphaned_rejected_host(cloud, monkeypatch, deci
         timer.visit(handle, cloud.manager.record(handle), None)
     assert len(commits) == len(cloud.ended) == int(decision == "rejected")
     assert len(cloud.names()) + len(cloud.ended) == cloud.leases == 1
+
+
+@pytest.mark.parametrize("guest_appears", ["before inspection", "before release"])
+def test_existing_guest_disk_is_inspected_even_before_first_admission(cloud, monkeypatch, guest_appears):
+    ident, handles = unfinished(cloud)
+    handle = handles["work-1"]
+    row = cloud.manager.record(handle)
+    row["compute"]["guest_options"] = {}
+    if guest_appears == "before inspection":
+        row["compute"]["uml_identity"] = {"name": "work-1"}
+    else:
+        change = look.change
+
+        def appeared(manager, key, edit, **kwargs):
+            monkeypatch.setattr(look, "change", change)
+            change(manager, key, lambda member: member.update(uml_identity={"name": "work-1"}))
+            return change(manager, key, edit, **kwargs)
+
+        monkeypatch.setattr(look, "change", appeared)
+    cloud.manager._store(handle, {**row, "state": "running"})
+    cloud.unsaved.add("work-1")
+    answer, code = cloud.up("--cancel", ident)
+    assert code and cloud.manager.record(handle) and not cloud.ended
+    if guest_appears == "before release":
+        assert answer["cancel_argv"][-1] == ident
+        answer, code = cloud.up("--cancel", ident)
+    assert answer["kept"] == ["work-1"] and cloud.looked == ["work-1"]
