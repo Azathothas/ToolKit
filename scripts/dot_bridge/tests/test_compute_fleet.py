@@ -1238,3 +1238,50 @@ def test_signed_out_profile_cannot_offer_its_stale_publication(cloud, monkeypatc
     report = {}
     compute_capacity.explain(cloud.manager, report)
     assert report["capacity"]["available_profiles"] == {}
+
+
+@pytest.mark.parametrize("break_at_end", ["interrupt", "disk", "crash", "service"])
+def test_resume_finishes_rejected_host_before_another_allocation(cloud, monkeypatch, break_at_end):
+    from dot_bridge import compute_guest
+
+    report, handles = unfinished(cloud)
+    old = handles["work-1"]
+    row = cloud.manager.record(old)
+    row["compute"].update(guest_options={}, admission="incomplete")
+    cloud.manager._store(old, {**row, "state": "running"})
+    fleet = compute_fleet.Fleet.read(cloud.home, report)
+    fleet.save(cpu=["other processor"])
+    monkeypatch.setattr(compute_guest, "stage_candidate", lambda *a: None)
+    speed = row["compute"]["speed"]
+    monkeypatch.setattr(look, "measure", lambda *a, **k: (old, speed))
+    with monkeypatch.context() as cut:
+        cut.setattr(compute_fleet.Call, "start_all", lambda *a: None)
+
+        def stop(*args, **kwargs):
+            if break_at_end == "interrupt":
+                raise KeyboardInterrupt
+            if break_at_end == "crash":
+                raise SystemExit
+            if break_at_end == "disk":
+                raise OSError(28, "disk full")
+            raise BridgeError("No response", code="release_unconfirmed")
+
+        cut.setattr(compute_fleet.Call, "end", stop)
+        if break_at_end == "crash":
+            with pytest.raises(SystemExit):
+                cloud.up("--continue", report)
+        else:
+            assert cloud.up("--continue", report)[1] != 0
+    assert cloud.leases == 1 and list(cloud.manager.records()) == [old]
+    # Model an unavailable service on the next invocation. Nothing else is leased or admitted.
+    with monkeypatch.context() as refused:
+        refused.setattr(compute_lifecycle, "down", lambda *a, **k: ({"reason": "release_unconfirmed"}, 1))
+        answer, code = cloud.up("--continue", report)
+        assert code and answer["not_given_out"] == ["work-1"]
+        assert not cloud.starts and not cloud.resumed
+    # Once the release succeeds, normal selection may resume.
+    cloud.cpu["work-1"] = "other processor"
+    monkeypatch.setattr(look, "measure", lambda manager, handle, **k: (handle, {**speed, "cpu": "other processor"}))
+    answer, code = cloud.up("--continue", report)
+    assert code == 0 and answer["given_out"] == ["work-1"]
+    assert cloud.leases == 2 and cloud.ended == ["work-1"] and old not in cloud.manager.records()

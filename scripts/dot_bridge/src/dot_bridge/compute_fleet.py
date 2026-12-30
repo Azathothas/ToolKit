@@ -102,6 +102,11 @@ class Fleet:
             and len(set(giving.values())) == len(giving)
             and isinstance(options, dict)
             and {"keep", "group", "ttl", "plain", "persistent_tailnet", "tailscale_credential_file"} <= options.keys()
+            and isinstance(data.get("rejecting", {}), dict)
+            and data.get("rejecting", {}).keys() <= set(names)
+            and all(
+                isinstance(h, str) and re.fullmatch(r"env-[0-9a-f]{32}", h) for h in data.get("rejecting", {}).values()
+            )
             and isinstance(data.get("joining", {}), dict)
             and data.get("joining", {}).keys() <= giving.keys()
             and all(isinstance(group, str) for group in data.get("joining", {}).values())
@@ -616,7 +621,6 @@ class Call:
             for name, (handle, row) in rows.items()
             if (fault := decisions.get(handle, verdict(row["compute"], time.time())))
         }
-        self.fleet.save(unfit=self.unfit, shared_readiness={})
         wanted = [text.casefold() for text in self.fleet.data["cpu"]]
         fits = []
         rejected = []
@@ -641,7 +645,9 @@ class Call:
             else:  # Nobody knows, so it is not given out, and that is no reason to end it.
                 self.why[name] = "its processor is not known. " + self.why.get(name, "")
 
-        self.end(rejected)
+        rejecting = {name: rows[name][0] for name in rejected}
+        self.fleet.save(unfit=self.unfit, shared_readiness={}, rejecting=rejecting)
+        self.end(rejected, expected=rejecting)
 
         def priority(name):
             measured = (self.speeds.get(name) or {}).get("network") or {}
@@ -792,10 +798,10 @@ class Call:
             del joining[name]
             self.fleet.save()
 
-    def end(self, names):
+    def end(self, names, *, expected=None):
         """Returns the names whose end failed. A machine that is kept because of what is on it is none of them."""
         rows = mine(self.manager, self.fleet.ident)
-        names = [name for name in names if name in rows]
+        names = [name for name in names if name in rows and (expected is None or rows[name][0] == expected[name])]
         if not names:
             return []
         was = "was" if len(names) == 1 else "were"
@@ -820,6 +826,10 @@ class Call:
         def filled():
             return missing() <= len(claimed(self.manager, self.fleet))
 
+        if rejecting := data.get("rejecting"):
+            if self.end(rejecting, expected=rejecting):
+                return self.report(), 1
+            self.fleet.save(rejecting={})
         self.join()  # A previous process may have stopped just after handover.
         if missing() > 0:
             if not filled():
