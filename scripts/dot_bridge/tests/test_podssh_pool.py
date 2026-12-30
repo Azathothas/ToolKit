@@ -475,7 +475,8 @@ def test_ended_lease_returns_with_empty_queue(admitted, monkeypatch, how):  # no
     assert not pool.registered(mux, name) and not pool.read(fake.service.path)["machines"]
 
 
-def test_a_waiting_command_hears_that_nothing_was_sent(admitted, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("reason, message", [("command_refused", "Nothing sent"), ("not_running", "may have run")])
+def test_a_waiting_command_hears_that_nothing_was_sent(admitted, monkeypatch, reason, message):  # noqa: F811
     """Nothing runs on the machine yet, so `compute down` goes on. The command in the queue must not start after it."""
     from pathlib import Path
     from test_compute_routes import args_for
@@ -493,14 +494,14 @@ def test_a_waiting_command_hears_that_nothing_was_sent(admitted, monkeypatch):  
             client.launched = True
         compute_lifecycle.request_retirement(manager, worker, True)
         assert not pool.registered(client, name)
-        Path(argv[argv.index("--result") + 1]).write_text('{"sent": false, "reason_code": "not_running"}')
+        Path(argv[argv.index("--result") + 1]).write_text(json.dumps(dict(sent=False, reason_code=reason)))
         return login.subprocess.CompletedProcess(argv, 69)
 
     monkeypatch.setattr(login, "execute", execute)
     args = args_for()
     args.ssh_backend = "podssh"
     with compute_writers.activity(manager, worker, "SSH"):
-        with pytest.raises(login.BridgeError, match="Nothing sent"):
+        with pytest.raises(login.BridgeError, match=message):
             login.run(manager, worker, row, "auto", args)
     assert manager.record(worker)["state"] == "cleanup_pending"
 

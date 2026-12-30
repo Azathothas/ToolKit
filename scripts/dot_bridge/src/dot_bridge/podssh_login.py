@@ -83,7 +83,15 @@ def outcome(path, code):
     """remote, unsent, unknown, or the name of the signal that surely ended the command, for example KILL."""
     try:
         result = json.loads(path.read_bytes())
-        if result.get("sent") is False and not result.get("lost") and result.get("exit_code") is None:
+        # The client can lose the reply after dispatch and still report sent=false.
+        if (
+            result.get("sent") is False
+            and result.get("lost", False) is False
+            and result.get("exit_code") is None
+            and result.get("signal") is None
+            and result.get("reason_code")
+            in ("dial_failed", "login_failed", "login_refused", "host_key_changed", "command_refused")
+        ):
             return "unsent"
         if result.get("sent") is True and not result.get("lost") and result.get("exit_code") == code:
             return "remote"

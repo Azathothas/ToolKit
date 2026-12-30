@@ -2,6 +2,7 @@
 import getpass
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -266,14 +267,41 @@ def test_container_proof_is_made_once(admitted, monkeypatch, change, again):
         login.authorize(manager, worker, "portal", True, name)
 
 
-@pytest.mark.parametrize("case", ["remote", "lost", "unsent", "absent", "damaged"])
+@pytest.mark.parametrize(
+    "reason", ["dial_failed", "login_failed", "login_refused", "host_key_changed", "command_refused"]
+)
+def test_refusal_before_dispatch(tmp_path, reason):
+    result = tmp_path / "result"
+    result.write_text(json.dumps(dict(sent=False, reason_code=reason)))
+    assert login.outcome(result, 255) == "unsent"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "remote",
+        "lost",
+        "unsent",
+        "absent",
+        "damaged",
+        "empty",
+        "no_answer",
+        "internal",
+        "missing_reason",
+        "unknown",
+        "not_running",
+    ],
+)
 def test_dispatch_once(admitted, monkeypatch, case, capsys):
     from test_compute_routes import args_for
 
     from dot_bridge.compute_calls import Capture
 
     manager, worker, row = admitted
-    args = args_for()
+    marker = manager.home / "ran"
+    args = args_for(
+        command=[sys.executable, "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text('ran')", str(marker)]
+    )
     args.ssh_backend = "podssh"
     (manager.home / "config.toml").write_text("[dot_bridge.compute]\npodssh_reuse=false")
     from dot_bridge import podssh_pool
@@ -293,11 +321,19 @@ def test_dispatch_once(admitted, monkeypatch, case, capsys):
 
     def stand_in(self, name, path, command):
         calls.append("exec")
-        assert command == "true"
+        assert command == shlex.join(args.remote_command)
+        if case != "unsent":
+            subprocess.run(args.remote_command, check=True)
         data = {
             "remote": '{"sent":true,"exit_code":255}',
             "lost": '{"sent":true,"lost":true}',
-            "unsent": '{"sent":false}',
+            "unsent": '{"sent":false,"reason_code":"command_refused"}',
+            "missing_reason": '{"sent":false}',
+            "empty": "",
+            **{
+                word: json.dumps(dict(sent=False, reason_code=word))
+                for word in ("no_answer", "internal", "unknown", "not_running")
+            },
             "damaged": "{",
         }
         if case in data:
@@ -305,9 +341,11 @@ def test_dispatch_once(admitted, monkeypatch, case, capsys):
         return [sys.executable, "-c", "import sys;sys.exit(255)"]
 
     monkeypatch.setattr(login.Mux, "exec", stand_in)
-    if case in ("lost", "absent", "damaged"):
-        with pytest.raises(login.BridgeError, match="may have run"):
+    if case not in ("remote", "unsent"):
+        with pytest.raises(login.BridgeError, match="may have run") as exc:
             login.run(manager, worker, row, "auto", args)
+        assert exc.value.code == "command_outcome_unknown"
+        assert marker.read_text() == "ran"
     else:
         proc = login.run(manager, worker, row, "auto", args)
         if case == "remote":
