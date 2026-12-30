@@ -878,6 +878,10 @@ def _resolve_attempts(ring, scope, with_turn_starts):
         for row in rows:
             if row.get("status") != "started" and (started := starts.get(_ledger_identity(row))):
                 row["turn_started_at"] = started
+    return rows
+
+
+def _resolve_winners(rows, scope):
     # A crashed loser can leave "started" behind, or two independent
     # writers can claim selection. Account for all the work, but expose
     # only the first selected terminal to stats and rollout matching.
@@ -899,7 +903,6 @@ def _resolve_attempts(ring, scope, with_turn_starts):
             row["winner"] = False
             if row.get("status") != "started":
                 scope["conflicting_winners"] += 1
-    return rows
 
 
 def _member_record(item):
@@ -1353,6 +1356,7 @@ class AnalyticsLedger:
             recent_rows = (r for r in ring if (_epoch(r.get("ts")) or 0) >= since_ts)
             output.extend(_resolve_attempts(recent_rows, collections.Counter(), False))
         rows = _resolve_attempts(ring, scope, with_turn_starts)
+        _resolve_winners(rows, scope)
         if client is not None:
             rows = [r for r in rows if r["client"] == client_family(client)]
         if surface is not None:

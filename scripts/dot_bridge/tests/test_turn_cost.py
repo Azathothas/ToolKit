@@ -352,3 +352,30 @@ def test_two_quota_readers_keep_recent_replays_and_damage_warnings(tmp_path, mon
         for report in pool.map(lambda _: reader.snapshot(), range(2)):
             assert report["dot"]["partial"]
             assert report["dot_hidden_quota_signals"] == expected
+
+
+def test_recent_replay_does_not_hide_a_separate_policy_refusal(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir(parents=True)
+    now = datetime.now(UTC)
+    old = dict(
+        ts=(now - timedelta(days=2)).isoformat(),
+        plane="worker",
+        status="failed",
+        logical_request_digest="request",
+        attempt_digest="primary",
+        reason="primary",
+        winner=False,
+    )
+    replay = dict(old, ts=now.isoformat(), winner=True)
+    hedge = dict(replay, attempt_digest="hedge", reason="hedge", error_code="cyber_policy")
+    ledger.ledger_path.write_text("".join(json.dumps(r) + "\n" for r in (old, replay, hedge)), encoding="utf-8")
+    expected = dot_limits.snapshot(tmp_path)["policy_refusals"]
+    recent = []
+    rows = ledger.read_records(
+        with_turn_starts=True, fields=dot_limits.QUOTA_FIELDS, recent=((now - timedelta(days=1)).timestamp(), recent)
+    )
+    assert expected["count"] == 1
+    assert dot_limits.snapshot(tmp_path, records=rows)["policy_refusals"] == expected
