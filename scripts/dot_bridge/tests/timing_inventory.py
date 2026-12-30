@@ -16,6 +16,8 @@ TIMING = re.compile(
 CLOCK = re.compile(r"monotonic|perf_counter|time\.time\(|elapsed|duration|\.took\b")
 ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 EMBEDDED_SLEEP = re.compile(r"\btime\.sleep\(\s*(\d+(?:\.\d*)?|\.\d+)\s*\)")
+SHELL_SLEEP = re.compile(r"\bsleep\s+(\d+(?:\.\d*)?|\.\d+)([smhd]?)(?![\w.])", re.I)
+SCALE = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 WAITS = {"wait", "join", "settimeout", "acquire", "until", "sleep"}
 
 
@@ -131,12 +133,17 @@ class Visitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Constant(self, node):
-        if isinstance(node.value, str) and "sleep(" in node.value:
-            for match in EMBEDDED_SLEEP.finditer(node.value):
-                self.add(node.lineno, "embedded time.sleep", float(match[1]))
+        if not isinstance(node.value, str) or "sleep" not in node.value.lower():
+            return
+        for match in EMBEDDED_SLEEP.finditer(node.value):
+            self.add(node.lineno, "embedded time.sleep", float(match[1]))
+        for match in SHELL_SLEEP.finditer(node.value):
+            self.add(node.lineno, "shell sleep", float(match[1]) * SCALE[match[2].lower()])
 
     def visit_List(self, node):
         for key, value in zip(node.elts, node.elts[1:]):
+            if isinstance(key, ast.Constant) and key.value == "sleep" and self.number(value) is not None:
+                self.record(value, "shell sleep", float("inf"))
             if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value.startswith("--"):
                 if TIMING.search(key.value.replace("-", "_")):
                     self.record(value, key.value, milliseconds=key.value.endswith("-ms"))

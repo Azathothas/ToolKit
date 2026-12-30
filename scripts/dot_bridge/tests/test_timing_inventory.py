@@ -92,3 +92,13 @@ def test_read():
 """
     sites = list(findings("test_client.py", source, root=tmp_path))
     assert [(site.subject, site.seconds) for site in sites] == [("Window(timeout)", 0.2), ("h.fetch(timeout_ms)", 0.5)]
+
+
+def test_sleep_in_a_shell_standin_is_a_timing_site():
+    source = """
+def test_service():
+    spawn(['sh', '-c', 'echo ready; sleep 0.8; echo done'])
+    spawn(['sleep', '5'])
+"""
+    rows = findings("test_service.py", source)
+    assert [(site.subject, site.seconds) for site in rows] == [("shell sleep", 0.8), ("shell sleep", 5)]
