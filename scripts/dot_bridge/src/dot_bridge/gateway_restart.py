@@ -181,13 +181,18 @@ class Generation:
                     options["startupinfo"] = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})
                 else:
                     options["pass_fds"] = (handle,)
+                # glibc chooses its arenas before Python starts. Limit only this gateway process.
+                bootstrap = "import sys; "
+                if sys.platform == "linux" and "MALLOC_ARENA_MAX" not in os.environ:
+                    options["env"] = {**os.environ, "MALLOC_ARENA_MAX": "2"}
+                    bootstrap += "import os; del os.environ['MALLOC_ARENA_MAX']; "
                 self.proc = subprocess.Popen(
                     [
                         python,
                         "-P",
                         "-c",
-                        "import sys; from dot_bridge.gateway_restart import _worker; "
-                        "sys.exit(_worker(int(sys.argv[1])))",
+                        bootstrap
+                        + "from dot_bridge.gateway_restart import _worker; sys.exit(_worker(int(sys.argv[1])))",
                         str(handle),
                     ],
                     stdin=subprocess.PIPE,
