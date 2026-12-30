@@ -200,3 +200,58 @@ def test_change_while_packing_retries_without_publishing_archive(tmp_path, monke
     with pytest.raises(files.Changed):
         files.pack(source, archive, expected)
     assert not archive.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux ACL and xattr interfaces")
+def test_privileged_copy_preserves_numeric_owners_acls_and_binary_attributes(tmp_path, monkeypatch):
+    import struct
+    from dot_bridge import replace_files as files
+
+    monkeypatch.delenv("SUDO_UID", raising=False)
+    source = tmp_path / "source"
+    source.mkdir()
+    note = source / "note"
+    note.write_bytes(b"work")
+    # Linux POSIX ACL version 2, with a named numeric user in addition to the mode entries.
+    acl = struct.pack("<I", 2) + b"".join(
+        struct.pack("<HHI", tag, perm, uid)
+        for tag, perm, uid in (
+            (1, 6, 0xFFFFFFFF),
+            (2, 4, 34567),
+            (4, 4, 0xFFFFFFFF),
+            (16, 4, 0xFFFFFFFF),
+            (32, 0, 0xFFFFFFFF),
+        )
+    )
+    if os.getuid() == 0:
+        os.chown(note, 12345, 23456)
+    os.setxattr(note, "system.posix_acl_access", acl)
+    os.setxattr(source, "user.example", b"\xff\x00")
+    assert files.survey(source)["count"] == 1
+    monkeypatch.setattr(files, "privileged", lambda: True, raising=False)
+    assert files.survey(source)["count"] == 0
+    archive = tmp_path / "transfer.tar"
+    restored = tmp_path / "restored"
+    expected = files.digest(source)
+    files.pack(source, archive, expected)
+    owners = []
+    chown = os.chown
+
+    def record(path, uid, gid, **kw):
+        owners.append((os.path.basename(path), uid, gid))
+        chown(path, uid, gid, **kw)
+
+    monkeypatch.setattr(files.os, "chown", record)
+    files.install(restored, archive, expected)
+    info = note.lstat()
+    assert owners == [
+        ("receipt", os.getuid(), -1),
+        ("note", info.st_uid, info.st_gid),
+        ("tree", source.stat().st_uid, source.stat().st_gid),
+    ]
+    recovered = (restored / "note").lstat()
+    assert (recovered.st_uid, recovered.st_gid) == (info.st_uid, info.st_gid)
+    assert os.getxattr(restored / "note", "system.posix_acl_access") == acl
+    assert os.getxattr(restored, "user.example") == b"\xff\x00"
+    os.setxattr(note, "user.edit", b"same contents")
+    assert files.digest(source) != expected

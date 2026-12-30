@@ -90,7 +90,7 @@ Add `--json` for handles and timings. With MCP call `compute_replace` and review
 **When a replacement stops**
 
 It leases nothing when `/workspace` holds entries that a copy cannot carry over. It names them with their owner.
-Files that a container wrote as root are the usual case. A workspace too large for the new disk is refused too.
+On guests with passwordless sudo, the copy preserves numeric owners, groups, access lists and extended attributes. A workspace exceeding the space estimate blocks purchase.
 Leave the folder of a database as it is, because its container would not start with another owner.
 Save the data with its own tool, such as pg_dump, and move the folder out of `/workspace`.
 
@@ -134,7 +134,7 @@ For new replacements, downgrading to 0.2.2, 0.2.1 or 0.2.0 warns that its timer 
 - After a finished replacement, `compute replace NAME --end-old --yes` ends the kept machine and leases nothing.
 - After that, `--end-old` refuses while something lies only on the old machine: copy it, then use `compute down NAME-old --yes`.
 - If the new machine ends or loses its disk, `NAME-old` counts as the only copy of the workspace and is not ended unasked.
-- `compute replace` refuses before it leases anything when files in `/workspace` belong to another user, and it names them.
+- Without sudo, a different owner or access list blocks purchase. The preview names the affected paths.
 - A file that changes during a replacement starts its copy again, and the machine that you already pay for stays in use.
 - `compute replace` also refuses a workspace that is too large for the new machine, with the numbers.
 - While a large entry changes during a swap, the new machine needs about three times its size.

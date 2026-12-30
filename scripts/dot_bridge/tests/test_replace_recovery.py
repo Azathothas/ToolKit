@@ -115,6 +115,8 @@ def _emulate(folder, stop):
         worker = row["compute"]["generation"]
         if argv[-1] == "stopped":
             return {"exit_code": 0, "stdout": json.dumps([[], True])}
+        if argv[0] == "sh" and argv[1] == "-c" and argv[2].startswith("if sudo -n"):
+            argv = argv[4:]
         if argv[0] == "cat":  # The mark of the disk.
             assert argv[1] == ("/etc/machine-id" if access else "/workspace/.dot-bridge-lease")
             return {"exit_code": 0, "stdout": worker[4:] + "\n"}

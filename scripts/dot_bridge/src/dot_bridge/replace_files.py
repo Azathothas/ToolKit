@@ -66,12 +66,28 @@ def named(uid, gid):
         return f"{user}:{gid}"
 
 
+def privileged():
+    return getattr(os, "geteuid", lambda: -1)() == 0 and "SUDO_UID" in os.environ
+
+
+def login_uid():
+    return int(os.environ["SUDO_UID"]) if privileged() and "SUDO_UID" in os.environ else os.getuid()
+
+
+def attributes(path):
+    return {
+        key: os.getxattr(path, key, follow_symlinks=False).hex()
+        for key in sorted(os.listxattr(path, follow_symlinks=False))
+    }
+
+
 def survey(root, exclude=(), *, whole=True):
     """Every entry that a copy would not bring over as it is: {"owner", "count", "entries", "tops", "services"}. No content is read.
 
-    The new machine unpacks as the login user, so another owner or group can never arrive. `whole`: `root` is the
+    Without passwordless sudo, files must be reproducible by the login user. `whole`: `root` is the
     workspace, else one entry of it. Below a folder with another owner the entries are counted and not listed, but the folder of a
     service is: Docker makes the folders above the data of a database as root, and a chown of those would break it."""
+    elevated = privileged()
     me = os.getuid(), os.getgid()
     entries, tops, services, count, sizes = [], [], [], 0, {}
     stack = (
@@ -92,14 +108,14 @@ def survey(root, exclude=(), *, whole=True):
         why = []
         if not (folder or link or stat.S_ISREG(info.st_mode)):
             why.append(("special", "is a socket, a pipe or a device"))
-        if not link and info.st_mode & 0o7000:
+        if not elevated and not link and info.st_mode & 0o7000:
             why.append(("bits", "has a setuid, setgid or sticky bit"))
         try:
-            if os.listxattr(path, follow_symlinks=False):
+            if not elevated and os.listxattr(path, follow_symlinks=False):
                 why.append(("lists", "has an access list or extended attributes"))
         except OSError:
             pass  # The file system knows none, or the entry is gone.
-        foreign = (info.st_uid, info.st_gid) != me
+        foreign = not elevated and (info.st_uid, info.st_gid) != me
         if foreign:
             # A program of its own user, such as a database in a container, needs its owner. Root's files mostly do not.
             kind = "owner" if info.st_uid in (0, me[0]) else "service"
@@ -160,13 +176,16 @@ def digest(root, observed=None, *, ignored=()):
         directory, link = stat.S_ISDIR(info.st_mode), stat.S_ISLNK(info.st_mode)
         if not (directory or link or stat.S_ISREG(info.st_mode)):
             raise Unmovable(path, "is a socket, a pipe or a device")
-        if info.st_mode & 0o7000 or os.listxattr(path, follow_symlinks=False):
+        attrs = attributes(path) if privileged() else {}
+        if not privileged() and (info.st_mode & 0o7000 or os.listxattr(path, follow_symlinks=False)):
             raise Unmovable(path, "has special permissions")
         content = "link:" + os.fsencode(os.readlink(path)).hex() if link else ""
         if not directory and not link:
             with path.open("rb") as stream:
                 content = hashlib.file_digest(stream, "sha256").hexdigest()
         entry = [str(path.relative_to(root)), info.st_mode, info.st_uid, info.st_gid, content]
+        if attrs:
+            entry.append(attrs)
         result.update(json.dumps(entry).encode() + b"\n")
         if directory:
             for child in sorted(path.iterdir()):
@@ -192,9 +211,12 @@ def inventory(root, exclude=(), selected=(), *, additions=()):
 
 
 class Archive(tarfile.TarFile):
-    def gettarinfo(self, *args, **kwargs):
+    def gettarinfo(self, name=None, arcname=None, fileobj=None):
         self.inodes.clear()  # Else a second hard link has no content of its own in the archive.
-        return super().gettarinfo(*args, **kwargs)
+        member = super().gettarinfo(name, arcname, fileobj)
+        if privileged() and (attrs := attributes(name)):
+            member.pax_headers["dot_bridge.xattrs"] = json.dumps(attrs)
+        return member
 
 
 def pack(root, archive, expected):
@@ -210,6 +232,9 @@ def pack(root, archive, expected):
                 tar.add(root, arcname="tree")
         finally:
             unchanged(observed)
+        if privileged():
+            os.chown(staging, login_uid(), -1)
+            staging.chmod(0o600)
         os.replace(staging, archive)
 
 
@@ -266,29 +291,37 @@ def install(target, archive, expected, previous=None):
             archive.with_suffix(".incoming"),
             [Path(folder).name, target.name, info.st_dev, info.st_ino, expected, previous],
         )
-        links = []
+        links, files, metadata, seen = [], [], [], set()
         with tarfile.open(archive, mode="r:") as tar:
-
-            def checked(member, destination):
+            for member in tar.getmembers():
                 path = PurePosixPath(member.name)
                 if (
                     not path.parts
                     or path.parts[0] != "tree"
                     or ".." in path.parts
+                    or path in seen
                     or not (member.isfile() or member.isdir() or member.issym())
-                    or member.mode & 0o7000
+                    or not privileged()
+                    and member.mode & 0o7000
                 ):
                     raise ValueError("Unsupported archive entry.")
-                if member.issym():
-                    links.append(member)
-                    return None
+                seen.add(path)
+                if privileged():
+                    if not (0 <= member.uid < 2**32 - 1 and 0 <= member.gid < 2**32 - 1):
+                        raise ValueError("Unsupported numeric owner.")
+                    metadata.append(member)
+                (links if member.issym() else files).append(member)
+
+            def checked(member, destination):
                 safe = tarfile.data_filter(member, destination)
                 return safe.replace(mode=member.mode & 0o777, uid=None, gid=None, uname=None, gname=None)
 
-            tar.extractall(folder, filter=checked)
+            tar.extractall(folder, members=files, filter=checked)
         # After every file, so none is ever written through a link, wherever it points.
         for member in links:
             place = Path(folder) / member.name
+            if any(p.is_symlink() for p in place.parents if p.is_relative_to(folder)):
+                raise ValueError("Linked archive parent.")
             times = place.parent.stat()
             mode = stat.S_IMODE(times.st_mode)
             if not mode & stat.S_IWUSR:  # The folder has its final mode already.
@@ -299,6 +332,16 @@ def install(target, archive, expected, previous=None):
             os.utime(place, (member.mtime, member.mtime), follow_symlinks=False)
             if place.parent != Path(folder):
                 os.utime(place.parent, ns=(times.st_atime_ns, times.st_mtime_ns))
+        for member in reversed(metadata):
+            place = Path(folder) / member.name
+            os.chown(place, member.uid, member.gid, follow_symlinks=False)
+            if not member.issym():
+                os.chmod(place, member.mode & 0o7777)
+            attrs = json.loads(member.pax_headers.get("dot_bridge.xattrs", "{}"))
+            for key in set(os.listxattr(place, follow_symlinks=False)) - attrs.keys():
+                os.removexattr(place, key, follow_symlinks=False)
+            for key, value in attrs.items():
+                os.setxattr(place, key, bytes.fromhex(value), follow_symlinks=False)
         tree = Path(folder) / "tree"
         if digest(tree) != expected:
             raise ValueError("The copied content or permissions changed.")
@@ -340,16 +383,29 @@ def in_use(path, proc=Path("/proc")):
 
 
 def batch_folder(ident):
-    folder = Path.home() / ".cache" / "dot-bridge" / ("replace-" + ident)
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if folder.is_symlink() or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
+    uid = login_uid()
+    home = Path.home()
+    if privileged():
+        import pwd  # Only the sudo process on a Linux guest.
+
+        home = Path(pwd.getpwuid(uid).pw_dir)
+    folder = home / ".cache" / "dot-bridge" / ("replace-" + ident)
+    if privileged():
+        os.seteuid(uid)
+        try:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        finally:
+            os.seteuid(0)
+    else:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if folder.is_symlink() or folder.stat().st_uid != uid or folder.stat().st_mode & 0o077:
         raise ValueError("The staging directory is not private.")
     return folder
 
 
 def archive_stamp(path):
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != login_uid():
         raise ValueError("Unexpected staging file.")
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
@@ -358,6 +414,8 @@ def write_receipt(receipt, value):
     with tempfile.TemporaryDirectory(dir=receipt.parent) as folder:
         temp = Path(folder) / "receipt"
         temp.write_text(json.dumps(value))
+        if privileged():
+            os.chown(temp, login_uid(), -1)
         os.replace(temp, receipt)
 
 

@@ -121,6 +121,13 @@ def remote(manager, item, handle, verb, *args):
     if verb == "repos":
         script = Path(replace_repos.__file__).read_text(encoding="utf-8") + "\n" + script
     argv = ["python3", "-IB", "-c", script, verb, item["id"], kind, mark, *args]
+    if (
+        isinstance(row, dict)
+        and "guest_options" in row.get("compute", {})
+        and verb in ("survey", "inventory", "recovered", "repos", "expect", "pack", "install", "release")
+    ):
+        # Probe the actual guest. Without sudo, the ordinary survey names entries it cannot carry.
+        argv = ["sh", "-c", 'if sudo -n -- true 2>/dev/null; then exec sudo -n -- "$@"; fi; exec "$@"', "sh", *argv]
     reply = compute_fleet_look.on_machine(manager, row, argv, 300)
     if reply.get("exit_code") == replace_files.NESTED_MOUNT:
         raise BridgeError(

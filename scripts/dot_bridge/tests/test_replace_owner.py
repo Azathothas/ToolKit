@@ -504,6 +504,10 @@ def test_what_the_setup_made_gives_way_to_the_entry_of_the_source(monkeypatch, c
     monkeypatch.setattr(work.compute_copy, "command", lambda *a: ({}, 0))
 
     def on_machine(manager, asked, argv, limit):
+        conditional = argv[0] == "sh"
+        if conditional:
+            assert guest and "sudo -n" in argv[2]
+            argv = argv[4:]
         sudo = argv[0] == "sudo"
         verb, args = (argv[7:] if sudo else argv[4:])[0], (argv[7:] if sudo else argv[4:])[4:]
         assert not sudo
