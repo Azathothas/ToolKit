@@ -121,3 +121,36 @@ def test_invalid_measurement_cannot_clear_the_gate(tmp_path, monkeypatch, invali
     monkeypatch.setattr(speed, "run_group", lambda root, group, folder: {"quota ms": invalid})
     report = speed.measure("HEAD", ["cli"], 3)
     assert report["errors"] and not report["rows"]
+
+
+def test_gateway_turn_is_written_to_measured_profile(tmp_path):
+    import json
+    import subprocess
+
+    import httpx
+    from provider_harness import TOKEN
+    from dot_bridge.analytics import AnalyticsLedger
+
+    with subprocess.Popen(
+        [sys.executable, "-P", speed.WORKER, "gateway-server"],
+        cwd=tmp_path,
+        env=speed.environment(tmp_path, speed.PROJECT),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as server:
+        try:
+            url = server.stdout.readline().decode().strip()
+            reply = httpx.post(
+                url + "/v1/responses",
+                headers={"Authorization": "Bearer " + TOKEN},
+                json=dict(model="gpt-6.3-astra", input="sample"),
+                timeout=30,
+            )
+            assert reply.json()["status"] == "completed"
+            ledger = AnalyticsLedger(tmp_path / "codex")
+            assert any(
+                json.loads(line)["status"] == "completed" for line in ledger.ledger_path.read_bytes().splitlines()
+            )
+        finally:
+            server.stdin.close()
+            server.wait(20)

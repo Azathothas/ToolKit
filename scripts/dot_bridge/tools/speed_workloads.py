@@ -174,14 +174,24 @@ def history(home):
 
 
 def gateway_server():
+    from unittest.mock import Mock, patch
+
     from provider_harness import Harness
+    from test_room_transport import FakeRoom
+    from dot_bridge import delegate, ws
+    from dot_bridge.analytics import AnalyticsLedger
 
     h = Harness(Path.cwd(), force_plane="room", max_concurrent=64, rate_limit_per_min=10000)
-    # Keep the synthetic delegate stateless while the real gateway serves all requests.
-    h.bundle.delegates.delegate = lambda *a, **kw: dict(status="completed", complete=True, text="finished", dot="Dot")
+    ledger = h.bundle.ledger = AnalyticsLedger(h.home)
+    h.bundle.delegates = delegate.DelegationManager(FakeRoom(h.home), Mock(), ledger=ledger, max_active=64)
+
+    def room_reply(*args, **kwargs):
+        return ws.RoomTurnResult("completed", True, "message", messages=[{"text": "finished"}])
+
     try:
-        print(h.base, flush=True)
-        sys.stdin.buffer.read(1)
+        with patch.object(delegate, "run_room_turn", room_reply):
+            print(h.base, flush=True)
+            sys.stdin.buffer.read(1)
     finally:
         h.stop()
 
@@ -245,6 +255,12 @@ def gateway():
                     list(pool.map(lambda n: turn(n, None), range(used, used + count)))
                     used += count
             rows["gateway after 500 MiB"] = rss(proc.pid)
+            ledger = Path.cwd() / "codex" / ".dot_bridge"
+            recent = [ledger / "analytics.jsonl", *ledger.glob("analytics.pending-*.jsonl")]
+            completed = sum(
+                json.loads(line)["status"] == "completed" for path in recent for line in path.read_bytes().splitlines()
+            )
+            require(completed == used, "Gateway usage records incomplete")
     return rows
 
 
