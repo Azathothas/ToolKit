@@ -774,6 +774,9 @@ def table(report):
                     lines.append(f"{name}: {text}")
     else:
         lines = ["No compute lease. dot_bridge compute up NAME starts one."]
+    for resource in report["resources"]:
+        if resource.get("managed_here") is False and resource["kind"] in ("lease", "slot"):
+            lines.append(f"{resource.get('configuration') or resource['name']}: {resource['reason']}")
     # The command itself says once that the sign-in was revoked, in place of a line for each source.
     codes = {source: code for source, code in report["errors"].items() if code != "reauth_required"}
     lines += [f"Could not read {source}: {code}" for source, code in codes.items()]

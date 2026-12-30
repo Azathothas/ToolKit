@@ -1108,6 +1108,9 @@ def command(manager, args):
             if (free := getattr(exc, "free", None)) is None:
                 raise
             report = {"schema": "compute-fleet/1", "state": "refused", "reason": exc.code, "detail": str(exc)}
+            from .compute_capacity import explain
+
+            explain(manager, report)
             return {**report, "wanted": args.count, "free": free, "given_out": [], "machines": []}, 1
     with fleet.alone():
         # Even a new list was published before this lock. A recovery command may already have finished it.

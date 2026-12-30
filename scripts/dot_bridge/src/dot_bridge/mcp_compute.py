@@ -89,6 +89,7 @@ HTTP_FIELDS = (
     "handle",
     "name",
     "lease_class",
+    "capacity",
     "route_requested",
     "route_chosen",
     "route_reason",
@@ -129,6 +130,7 @@ HTTP_FIELDS = (
 )
 HTTP_NESTED = {
     "network_day": ("since", "at", "asked", "failed", "slow", "worst_ms", "codes", "http_bytes", "byte_samples"),
+    "capacity": ("profile", "recorded_leases", "partial"),
     "timer": ("last_tick", "next_due", "live"),
     "checkpoint": ("sha256", "bytes", "files", "copied_at"),
     "retirement": ("phase", "lease_absent"),
@@ -560,6 +562,8 @@ def _stdio_inventory(report, rows, owned):
 
 
 def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
+    from .owned_compute import EXTERNAL_LEASE
+
     rows = report.get("resources", [])
     if http:
         # Only this session's leases, only listed fields; profile-wide errors become a count.
@@ -570,6 +574,7 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
             "resources": [
                 {
                     **{k: r[k] for k in HTTP_ROW_FIELDS if r.get(k) is not None},
+                    **({"managed_here": False, "reason": EXTERNAL_LEASE} if r.get("managed_here") is False else {}),
                     **({"compute": _http_project(r["compute"])} if isinstance(r.get("compute"), dict) else {}),
                 }
                 for r in kept
@@ -597,6 +602,7 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
             rows = [
                 {
                     **{k: r[k] for k in ("kind", "name", "state", "holder") if r.get(k) is not None},
+                    **({"managed_here": False, "reason": r["reason"]} if r.get("managed_here") is False else {}),
                     **({"compute": compact(r["compute"], 0)} if isinstance(r.get("compute"), dict) else {}),
                 }
                 for r in rows
@@ -714,6 +720,16 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         )
         if report.get("reason") in ("compute_slot_held", "compute_name_taken"):
             scope_slot_refusal(dispatcher, ctx, m, report)
+        if report.get("reason") in ("compute_slot_held", "cloud_env_capacity") or (
+            report.get("reason") == "cloud_env_busy" and not report.get("handle")
+        ):
+            from .compute_capacity import explain
+
+            profiles = (
+                {p.codex_home: label for label, p in dispatcher.profiles.items()} if ctx.http_client is None else {}
+            )
+            profiles.setdefault(m.home, ctx.profile_ctx.name if ctx.http_client is None else "current")
+            explain(m, report, profiles=profiles)
         return finish("compute_up", args, ctx, report, code, resume)
 
     def h_list(args, ctx):

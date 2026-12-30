@@ -97,6 +97,7 @@ def _configuration_ownership(manager, handle, lease, configs):
     return False
 
 
+EXTERNAL_LEASE = "leased by another program, not managed here"
 NOT_OURS = "No lease of this profile holds it. compute up can use the configuration when its holder has ended."
 
 
@@ -401,6 +402,10 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 action_tool=dict(tool="env_stop", arguments=dict(worker=handle)),
                 action_condition="CLI recovery requires owner exit. Use env_stop in the owning MCP session.",
             )
+        external = state == "running" and not lease.get("snapshot") and not isinstance(lease.get("compute"), dict)
+        if external:
+            command = ["env", "status", "--worker", handle]
+            custody = {"managed_here": False}
         item = entry(
             "lease",
             handle,
@@ -442,6 +447,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             if current
             else dict(reason="Offline snapshot." if offline else "No current matching environment observation.")
         )
+        if external:
+            why["reason"] = " ".join(filter(None, (EXTERNAL_LEASE, why.get("reason"))))
+            item["reason"] = EXTERNAL_LEASE
         if "compute" in item:
             why["compute"] = item["compute"]
         env = entry("environment", handle, phase or "unverified", command, source=evidence, **why, **custody)
@@ -574,7 +582,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                     holder=label,
                 )
                 if lock.dir.name in published:
-                    item.update(published[lock.dir.name], reason=NOT_OURS)
+                    item.update(published[lock.dir.name], managed_here=False, reason=EXTERNAL_LEASE + ". " + NOT_OURS)
         for paused in _paused_drafts(workspace, published, shown, read):
             entry("slot", **paused)
     pools = read("gateway_pools", lambda: _pool_entries(root / "dot-pools.json", creating=True), [])

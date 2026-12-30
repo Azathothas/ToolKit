@@ -1176,3 +1176,19 @@ def test_screening_executes_on_container_without_guest_login(cloud, monkeypatch)
     _, speed = look.measure(cloud.manager, name, host=True)
     assert calls == [("container", (look.SPEED_S + look.network.MEASURE_SPAN_S + 8) * 1000)]
     assert speed["source"] == "host"
+
+
+def test_full_profile_reports_account_leases_and_profiles_with_space(cloud, monkeypatch):
+    from dot_bridge import mcp_profile_leases, slot_holders
+
+    homes = {cloud.home: "primary", cloud.home / "second": "second"}
+    monkeypatch.setattr(slot_holders, "_profiles", lambda: homes)
+    monkeypatch.setattr(mcp_profile_leases, "capacity", lambda home, *args: 2 if home != cloud.home else 0)
+    cloud.free = 0
+    handle = cloud.lease("old")
+    row = cloud.manager.record(handle)
+    cloud.manager._store(handle, {**row, "account": "offline"})
+    result, code = cloud.up("work", "--count", "1")
+    assert code == 1
+    assert result["capacity"] == {"profile": "primary", "recorded_leases": 1, "available_profiles": {"second": 2}}
+    assert "primary" in result["detail"] and "1 recorded lease" in result["detail"] and "second" in result["detail"]

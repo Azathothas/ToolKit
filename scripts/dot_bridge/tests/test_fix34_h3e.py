@@ -208,3 +208,22 @@ def test_extra_tokens(tmp_path, capsys, args, kind, shown):
     code, data = invoke(tmp_path, capsys, *args)
     assert code == 2 and data["code"] == "validation_error" and data["pre_admission"]
     assert data["rejected_value"] == shown and kind in data["error"].lower()
+
+
+def test_external_draft_shows_ownership_without_a_stop_action(compute):
+    from dot_bridge.compute_machine import table
+
+    home, account, ls = compute
+    handle = "env-" + "a" * 32
+    put(home, "env/leases.json", {handle: dict(mode="draft", state="running", account=account.name)})
+    report = ls()
+    for row in report["resources"]:
+        if row.get("name") == handle:
+            assert "stop" not in (row.get("action_argv") or ())
+            assert not row.get("action_tool")
+    assert f"{handle}: leased by another program, not managed here" in table(report)
+    from dot_bridge.mcp_compute import _listing
+
+    scoped = _listing(report, 0, verbose=False, http=True, owned={handle})
+    assert scoped["resources"][0]["reason"] == "leased by another program, not managed here"
+    assert "action_argv" not in scoped["resources"][0]

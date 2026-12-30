@@ -2357,6 +2357,12 @@ def launched(manager, args):
             out.update(next_argv=allocation_recovery(manager, name))
         else:
             out.update(next_argv=prefix(manager) + ["list"])
+        if (
+            reason in ("compute_slot_held", "cloud_env_capacity") or reason == "cloud_env_busy" and not worker
+        ) and not getattr(args, "session_bound", False):
+            from .compute_capacity import explain
+
+            explain(manager, out)
         return out, 1
 
 

@@ -2927,6 +2927,8 @@ A gateway identity check waits briefly for a concurrent check to finish and retr
 Only selected hosts proceed to guest admission. A rejected host never boots a guest.
 They compare fast proxy refusals with probes on the same endpoint from peers on the same account.
 A shared account failure leaves those candidates eligible.
+A capacity refusal names the selected profile, its account's recorded leases, and other visible profiles with locally available configurations.
+In `compute list`, an external lease offers inspection. Its owning program manages its lifetime.
 
 During an account wait, `machine status` shows the known UTC reset and the time remaining.
 After a refusal, `machine wait` gives the worker and its lead the same deadlines.
