@@ -161,3 +161,77 @@ def test_final_report_names_whole_and_partial_omissions_without_double_counting(
     ]
     assert report["missing"][0]["bytes"] == 401
     assert report["intentional"][0]["bytes"] == 5
+
+
+def test_fresh_pinned_logins_bracket_both_restarts(tmp_path, monkeypatch):
+    import sys
+    import pytest
+    from dot_bridge import compute_clone as clone, compute_replace_work as work, compute_session
+    from dot_bridge.errors import BridgeError
+
+    monkeypatch.setattr(clone, "OFFERED", True)
+    item = dict(stage="copy", handle="old", id="a" * 24, candidates={"best": {"handle": "new"}}, winner="best")
+    pins = {"old": "first", "new": "second"}
+    monkeypatch.setattr(work, "recorded_disk", lambda manager, item, worker: (worker, {"workspace": worker}))
+    monkeypatch.setattr(clone, "host_pins", lambda row: [pins[row]])
+    events = []
+    for worker in pins:
+        folder = tmp_path / worker / ".local/state/login"
+        folder.mkdir(parents=True)
+        (folder / "node").write_text(worker)
+
+    def ssh(manager, worker, row, route, command):
+        events.append(worker)
+        assert command == ["read-node"]
+        return [
+            sys.executable,
+            "-IB",
+            "-c",
+            "import pathlib,sys;print(pathlib.Path(sys.argv[1]).read_text())",
+            str(tmp_path / worker / ".local/state/login/node"),
+        ], None
+
+    monkeypatch.setattr(compute_session, "ssh_invocation", ssh)
+
+    def restart(manager, reservation, worker, service):
+        assert worker == "new" and reservation == item
+        events.append(service)
+        return True
+
+    def check(action=restart, state="verified"):
+        return clone.verify_activation(
+            None, item, dict(state=state, name_moved=False), node_command=["read-node"], restart=action
+        )
+
+    with pytest.raises(BridgeError):
+        check(state="unverified")
+    assert not events
+    assert check() == dict(state="verified", name_moved=False)
+    assert events == ["old", "new", "login", "network", "new", "old"]
+    events.clear()
+    pins["new"] = "first"
+    with pytest.raises(BridgeError):
+        check()
+    assert "login" not in events
+    pins["new"] = "second"
+
+    def collision(*args):
+        (tmp_path / "new/.local/state/login/node").write_text("old")
+        return restart(*args)
+
+    with pytest.raises(BridgeError):
+        check(collision)
+    events.clear()
+    with pytest.raises(BridgeError):
+        check()
+    assert "login" not in events
+    (tmp_path / "new/.local/state/login/node").write_text("new")
+    with pytest.raises(BridgeError):
+        check(lambda *args: False)
+
+    def broken(*args):
+        (tmp_path / "new/.local/state/login/node").unlink(missing_ok=True)
+        return restart(*args)
+
+    with pytest.raises(BridgeError):
+        check(broken)

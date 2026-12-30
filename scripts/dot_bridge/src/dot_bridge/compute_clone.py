@@ -296,3 +296,73 @@ def stage_reserved(manager, item, config, aliases, *, jump=None, with_secrets=Fa
         raise BridgeError(
             "Staging stopped. The original keeps its name. Inspect the two reserved disks.", code=exc.code
         ) from None
+
+
+def verify_activation(manager, item, proof, *, node_command, restart):
+    """Run under replacement exclusion after activation and checksum verification.
+
+    The provider supplies a trusted command printing just the current network name.
+    restart must confirm the requested service has restarted on the reserved disk.
+    """
+    import re
+    from . import compute_replace_work as work
+    from .compute_session import ssh_invocation
+
+    if not OFFERED:
+        raise BridgeError(
+            "Clone is waiting for live checks. Use compute status to inspect the lease.", code="not_in_this_version"
+        )
+    if (
+        proof.get("state") != "verified"
+        or proof.get("name_moved") is not False
+        or item.get("stage") != "copy"
+        or not node_command
+    ):
+        raise BridgeError(
+            "The activated copy lacks verification. Check the reserved disks before restarting services.",
+            code="conflict",
+        )
+    old, new = item["handle"], work.candidate(item)
+
+    def stop():
+        raise BridgeError(
+            "Distinct logins and network names could not be confirmed. Both names stay in place. Inspect the reserved leases.",
+            code="conflict",
+        )
+
+    def login(worker):
+        row, disk = work.recorded_disk(manager, item, worker)
+        pins = host_pins(row)
+        if len(pins) != 1:
+            stop()
+        # ssh_invocation enforces the recorded host pin and disables connection sharing.
+        argv, env = ssh_invocation(manager, worker, row, "auto", node_command)
+        try:
+            reply = subprocess.run(
+                argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            raise BridgeError(
+                "A fresh login failed. Names are unchanged. Check access to both leases.", code="conflict"
+            ) from None
+        name = reply.stdout.strip().lower().rstrip(b".")
+        if reply.returncode or not re.fullmatch(rb"[a-z0-9][a-z0-9_.-]{0,252}", name):
+            stop()
+        return disk, pins[0], name
+
+    source = login(old)
+    candidate = login(new)
+    if old == new or any(a == b for a, b in zip(source, candidate)):
+        stop()
+    for service in ("login", "network"):
+        if (
+            work.recorded_disk(manager, item, new)[1] != candidate[0]
+            or restart(manager, item, new, service) is not True
+        ):
+            raise BridgeError(
+                "Destination service restart unconfirmed. Names are unchanged. Inspect the destination services.",
+                code="conflict",
+            )
+    if login(new) != candidate or login(old) != source:
+        stop()
+    return dict(state="verified", name_moved=False)
