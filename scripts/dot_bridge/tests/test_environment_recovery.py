@@ -381,3 +381,15 @@ def test_unconfirmed_stop_leaves_a_fresh_conversation_available(h, monkeypatch, 
     assert fresh.post(), fresh.failures
     assert h.service.running() == [old]
     assert len(h.asb.added) == 2 and h.asb.added[-1]["thread"] != old["thread"]
+
+
+def test_observing_more_progress_preserves_the_stop_preview(h, monkeypatch, tmp_path):
+    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+    request = work.next("check")
+    work.post(request)
+    ref = replay.Receipt(work.prior).reference()
+    assert replay.stop(work.home, ref, h.asb)["status"] == "confirmation_required"
+    monkeypatch.setattr(h.asb, "list_items", lambda *a, **kw: {"items": [{"commandExecution": {"id": "updated"}}]})
+    work.post(request)
+    assert replay.stop(work.home, ref, h.asb, yes=True)["status"] == "stop_unconfirmed"
+    assert len(h.asb.interrupts) == 1

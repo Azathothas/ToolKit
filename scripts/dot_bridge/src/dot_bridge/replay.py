@@ -974,6 +974,9 @@ class Receipt:
     def reference(self):
         # Backoff changes are not new submissions. All admission evidence remains versioned.
         stable = {k: v for k, v in self.data.items() if k not in (*_CLOCK_FIELDS, "reconcile_at", "identity_scan")}
+        if isinstance(watch := stable.get("running_activity"), dict):
+            # A new progress sample does not change which turn the operator previewed.
+            stable["running_activity"] = {"identity": watch.get("identity")}
         return self.path.stem[:12] + "-" + _digest(stable)[:16]
 
     def command(self, action="resolve"):
