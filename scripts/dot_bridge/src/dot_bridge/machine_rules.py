@@ -239,18 +239,18 @@ def waiting(since, notice=None):
     clock = time.strftime("%H:%M", time.gmtime(since))
     phase = f"waits for a place since {clock} UTC"
     notice = notice or {}
+    fields = {}
     if notice.get("limit_code") in LIMITS:
-        times = limit_times(notice)
-        if times.get("reset_at") and times["reset_at"] == times["retry_at"]:
-            phase = f"waits for the reset at {times['reset_at']} ({duration(times['reset_in_s'])} remaining)"
-        elif times.get("retry_at"):
-            phase = f"waits for a recheck at {times['retry_at']} ({duration(times['retry_in_s'])} remaining)"
-        if (credits := notice.get("waiting_for_credits")) in ("dot", "codex", "dot_or_codex"):
-            label = "Dot or Codex" if credits == "dot_or_codex" else credits.capitalize()
-            phase += f" for {label} credits"
-            times["waiting_for_credits"] = credits
-        return dict(waiting_since=since, phase=phase, limit_code=notice["limit_code"], **times)
-    return dict(waiting_since=since, phase=phase)
+        fields = dict(limit_code=notice["limit_code"], **limit_times(notice))
+        if fields.get("reset_at") and fields["reset_at"] == fields["retry_at"]:
+            phase = f"waits for the reset at {fields['reset_at']} ({duration(fields['reset_in_s'])} remaining)"
+        elif fields.get("retry_at"):
+            phase = f"waits for a recheck at {fields['retry_at']} ({duration(fields['retry_in_s'])} remaining)"
+    if (credits := notice.get("waiting_for_credits")) in ("dot", "codex", "dot_or_codex"):
+        label = "Dot or Codex" if credits == "dot_or_codex" else credits.capitalize()
+        phase += f" for {label} credits"
+        fields["waiting_for_credits"] = credits
+    return dict(waiting_since=since, phase=phase, **fields)
 
 
 def lead_limit(deadline):

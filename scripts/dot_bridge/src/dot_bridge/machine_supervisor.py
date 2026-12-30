@@ -337,7 +337,7 @@ class Supervisor:
         body = dict(instance=self.instance, pid=os.getpid(), version=self.version, tunnels=self.states)
         for name, turn, notice in self.waiting.values():
             body.setdefault("waiting", {}).setdefault(name, {}).setdefault(turn, notice["waiting_since"])
-            if "limit_code" in notice:
+            if "limit_code" in notice or "waiting_for_credits" in notice:
                 body.setdefault("waiting_limits", {}).setdefault(name, {})[turn] = notice
         body.update(control=self.control, secret=self.secret, program=self.program)
         text = json.dumps(body)
@@ -664,10 +664,16 @@ class Supervisor:
                 line = line if len(line) < 1 << 18 else b""
                 for item in full:
                     # Gateway SSE comments are outside the JSON carrying client and model text.
-                    if turn and item == b": dot-bridge waiting" and writer not in self.waiting:
-                        notice = dict(waiting_since=time.time())
-                        self.waiting[writer] = name, turn, notice
-                        self.tell(name, turn, notice)
+                    if turn and item == b": dot-bridge waiting":
+                        prior = self.waiting.get(writer)
+                        notice = (
+                            {k: prior[2][k] for k in ("waiting_since", "waiting_for_credits") if k in prior[2]}
+                            if prior
+                            else dict(waiting_since=time.time())
+                        )
+                        if not prior or prior[2] != notice:
+                            self.waiting[writer] = name, turn, notice
+                            self.tell(name, turn, notice)
                     elif writer in self.waiting and item.startswith(b": dot-bridge limit ") and len(item) <= 1024:
                         try:
                             fields = json.loads(item[len(b": dot-bridge limit ") :])
