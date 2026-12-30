@@ -37,7 +37,7 @@ PROJECT_LOCKS = {
     "pubspec.lock",
     "packages.lock.json",
 }
-BRIDGE_DIRS = {".dot_bridge", ".dot-bridge", ".dot-bridge-cloud-worker", ".leasekit"}
+BRIDGE_DIRS = {".dot_bridge", ".dot-bridge", ".dot-bridge-cloud-worker", ".leasekit", ".pod-link", ".podnet-bin"}
 NETWORK_SERVICES = {"tailscaled", "podnet"}
 LOGIN_SERVICES = {"sshd", "sshd-session", "dropbear"}
 HOST_LINE = re.compile(rb"(?im)^\s*HostKey[\s=]+([^\r\n]+)")
@@ -48,7 +48,8 @@ def runtime_name(path):
     name = parts[-1]
     return (
         not BRIDGE_DIRS.isdisjoint(parts)
-        or "/.local/state/dot-bridge/" in path + "/"
+        or any(f"/.local/state/{service}/" in path + "/" for service in ("dot-bridge", "podnet", "leasekit"))
+        or path.endswith(("/.local/bin/pod-link", "/.local/bin/pod-copy", "/.local/bin/podnet"))
         or name in RUNTIME_NAMES
         or name.startswith("ssh_host_")
         or name.startswith("pair-")

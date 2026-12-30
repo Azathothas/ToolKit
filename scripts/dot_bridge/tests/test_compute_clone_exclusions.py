@@ -79,3 +79,35 @@ def test_recognize_sign_ins_and_private_key_headers_under_ordinary_names(tmp_pat
         )
         assert selected["/workspace/code.py"] == "present on source"
         assert "fixture-only" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_offline_relay_state_and_sign_in_trees(tmp_path, allow):
+    state = [
+        ".pod-link/name",
+        ".podnet-bin/tool",
+        ".local/state/podnet/node",
+        ".local/state/leasekit/current",
+        ".local/bin/pod-link",
+        ".local/bin/pod-copy",
+        ".local/bin/podnet",
+    ]
+    credentials = [
+        ".codex/session",
+        ".config/gh/other",
+        ".claude/.credentials.json",
+        ".git-credentials",
+        ".docker/config.json",
+        ".netrc",
+    ]
+    for name in state + credentials + ["transfer/work"]:
+        path = tmp_path / "home/user" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture-only")
+    seen = scan(tmp_path, allow)
+    rows = {r["path"].removeprefix("/home/user/"): r["reason"] for r in seen["files"]}
+    assert {rows[n] for n in state} == {guest.IDENTITY_REASON}
+    assert {rows[n] for n in credentials} == {"secret included by request" if allow else "secret excluded"}
+    assert seen["secret_files"] == len(credentials)
+    assert rows["transfer/work"] == "present on source"
+    assert "fixture-only" not in json.dumps(seen)

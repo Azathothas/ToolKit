@@ -316,6 +316,7 @@ CREDENTIAL = (
     ".pypirc",
     ".gitconfig",
     ".ssh",
+    ".codex",
     ".gnupg",
     ".aws",
     ".kube",
@@ -411,9 +412,11 @@ def protected(name):
         for fragment in ("/.local/share/tailscale/", "/.config/tailscale/", "/.local/state/tailscale/")
     ):
         return IDENTITY_REASON
-    if name.endswith(
-        ("/.git/config", "/.git/config.worktree", "/.gitmodules", "/.docker/config.json", "/.config/gh/hosts.yml")
-    ) or any(credential_name(n) for n in parts):
+    if (
+        "/.config/gh/" in name + "/"
+        or name.endswith(("/.git/config", "/.git/config.worktree", "/.gitmodules", "/.docker/config.json"))
+        or any(credential_name(n) for n in parts)
+    ):
         return "secret"
 
 
