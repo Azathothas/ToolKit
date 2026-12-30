@@ -95,7 +95,7 @@ def test_existing_scheduler_helper_reaches_selection_after_update(tmp_path, monk
 
 
 @pytest.mark.parametrize("outcome", ["commit", "rollback", "unfinished", "full_disk"])
-def test_first_update_from_released_updater(tmp_path, monkeypatch, outcome):
+def test_first_update_from_released_updater(tmp_path, monkeypatch, capsys, outcome):
     import json
     from dot_bridge import distribution
 
@@ -130,8 +130,12 @@ def test_first_update_from_released_updater(tmp_path, monkeypatch, outcome):
     journal = versions / "previous"
     journal.write_text(json.dumps({"selection": None, "stops": {}}))
     with updater.writer(root):
-        distribution.version_info()
+        info = distribution.version_info()
         assert workers == [tag]
+        message = info["first_installation"]["message"]
+        assert "automatically" in message and "dot_bridge version --json" in message
+        assert message in capsys.readouterr().err  # The released updater consumes stdout.
+
     if outcome != "unfinished":
         journal.unlink()
     if outcome == "rollback":

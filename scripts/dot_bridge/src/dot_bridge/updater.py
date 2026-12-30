@@ -743,7 +743,13 @@ def resume_first_publication(state):
             state,
             message=f"Could not start the replacement helper ({exc}). Retry dot_bridge update --to {state['tag']}",
         )
-    return state
+    return dict(
+        state,
+        message=(
+            "The first installation will be replaced automatically if this update completes. "
+            "The older updater may still suggest a manual installation. Check progress with dot_bridge version --json."
+        ),
+    )
 
 
 def released_writer_active(root):
@@ -810,7 +816,10 @@ def released_update_probe(root):
         protect_scheduled_checks(root)
     state = {"tag": tag, "status": "pending"}
     atomic_write_text(intent, json.dumps(state))
-    return resume_first_publication(state)
+    result = resume_first_publication(state)
+    # Released updaters parse the version on stdout and leave stderr visible to the caller.
+    print(result["message"], file=sys.stderr)
+    return result
 
 
 def replacement_stage(root):
