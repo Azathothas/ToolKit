@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from .compute_exchange import host_command
 from . import compute_keys
 from .cloud_env import check_command
 from .cloud_worker_env import require_compute_config
@@ -39,10 +40,11 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "5a89bedce941823ac33ad2e52a8802247733c2587464bc0f32eedf6d6471a9fd"  # PinnedSha256
+KIT_DIGEST = "4b9af05e97e9911565961117e510f26c14e855bc369eae6c15de346f8db588d1"  # PinnedSha256
 STAGE_DIGEST = "9719b4287f133b106a85a43e32423a4a6d067998da8d42ffd6e1ce70a99e7e81"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
+    "5a89bedce941823ac33ad2e52a8802247733c2587464bc0f32eedf6d6471a9fd",  # PinnedSha256, 02daa794
     "6a9393e65056b659fbfc84b55db41c16ae71dd0ad0731519a61232d907b1939b",  # PinnedSha256, 1ca6a4a2
     "a6a107744c696e1905aa9e9b401b9fdcf21d2ff1ad1bc1fbebed2481db799d6e",  # PinnedSha256, 25a5a712
     "e0e55406060d05e4a6411d4bc44004cb2ea703909ad1a716358a76aac8ee4984",  # PinnedSha256, 02ce976f
@@ -144,8 +146,8 @@ def known_kits(member):
 
 
 def execute(manager, row, argv, timeout, **kwargs):
-    reply = manager.service.execute(
-        row["environment_id"], argv, cwd="/workspace", output_bytes_cap=8192, timeout_ms=timeout * 1000, **kwargs
+    reply = host_command(
+        manager, row, argv, cwd="/workspace", output_bytes_cap=8192, timeout_ms=timeout * 1000, **kwargs
     )
     status = reply.get("exit_code")
     if status == GUEST_BUSY_EXIT or status is None:

@@ -8,6 +8,7 @@ import re
 
 from filelock import Timeout
 
+from .compute_exchange import host_command
 from .compute_draft import FAILURES, field, lease_manifest, manifest_options, operation, proof, require
 from .compute_errors import NO_ACTIVE_RECORD, classify_failure
 from .compute_record import describe
@@ -101,7 +102,7 @@ def inspect(manager, row):
         *manifest_argv("inspect", **manifest_options(row["compute"])),
         row["compute"]["publication"]["manifest"],
     ]
-    reply = manager.service.execute(row["environment_id"], argv, cwd="/workspace", timeout_ms=180_000)
+    reply = host_command(manager, row, argv, cwd="/workspace", timeout_ms=180_000)
     require(reply.get("exit_code") == 0, "The host did not report its programs.")
     return json.loads(reply["stdout"])
 
@@ -156,7 +157,7 @@ def restore(manager, row, writes, files):
     payload = base64.b64encode(gzip.compress(request, mtime=0)).decode()
     program = _read_text(SOURCE_DIR / "compute-repair.py")
     argv = ["/usr/bin/python3", "-IB", "-c", program, publication["manifest"], pin, payload]
-    reply = manager.service.execute(row["environment_id"], argv, cwd="/workspace", timeout_ms=600_000)
+    reply = host_command(manager, row, argv, cwd="/workspace", timeout_ms=600_000)
     require(reply.get("exit_code") == 0, "The repair program failed on the host. Run compute repair again.")
     return json.loads(reply["stdout"])
 

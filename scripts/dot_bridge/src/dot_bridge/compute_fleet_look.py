@@ -12,6 +12,7 @@ import time
 from collections import deque
 from contextvars import copy_context
 
+from .compute_exchange import host_command
 from . import compute_download
 from . import compute_network as network
 from .compute_errors import NO_ACTIVE_RECORD, printable
@@ -193,7 +194,7 @@ def on_machine(manager, row, argv, limit_s, *, strict=False):
         from .compute_guest import direct
 
         return direct(manager, row, argv, **options)
-    return manager.service.execute(row["environment_id"], argv, cwd="/tmp", **options)
+    return host_command(manager, row, argv, cwd="/tmp", **options)
 
 
 def running(manager, lease):
@@ -348,7 +349,7 @@ def measure(manager, lease, urls=None, download_url=None, *, host=False):
 def container_cpu(manager, row):
     argv = ["sh", "-c", "grep -m1 '^model name' /proc/cpuinfo"]
     try:
-        reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", timeout_ms=15_000)
+        reply = host_command(manager, row, argv, cwd="/tmp", timeout_ms=15_000)
     except Exception:  # noqa: BLE001 - only the name of the processor is lost
         return None
     return processor((reply.get("stdout") or "").partition(":")[2])

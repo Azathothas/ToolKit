@@ -25,6 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import ssh_family
+from .compute_exchange import host_command
 from . import share_folder
 from .compute_draft import check_row, local, require, service_time, state
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, stderr_detail
@@ -141,7 +142,7 @@ def on_machine(manager, row, argv, timeout=90, *, given="", what="its shares"):
     else:
         if given:
             argv = [*argv[:-1], given + argv[-1]]
-        reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", **options)
+        reply = host_command(manager, row, argv, cwd="/tmp", **options)
     if reply.get("exit_code") is None:
         raise BridgeError("The lease is busy and did not answer in time.", code="cloud_env_busy")
     if reply["exit_code"] != 0:

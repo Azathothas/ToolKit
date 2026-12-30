@@ -104,6 +104,12 @@ Giving up needs a source that answers and still has its files. Otherwise the new
 `compute down CANDIDATE --yes --skip-copy` ends it all the same.
 After setup, the replacement records new entries on the winner. A conflicting entry without a matching receipt stays in place.
 The winner keeps each verified entry under its original workspace name. A checked replacement takes that name in one exchange.
+The installer records both names, inodes and digests on disk before the exchange.
+If a save coincides with the exchange and the installer dies, a keeper restores the name, usually within milliseconds.
+If both die, recovery waits for the next command on that machine, login or job keeper startup, whichever comes first.
+After a restart, the same check runs at the first such opportunity once the machine is up again.
+It runs before the requested work. If recovery fails, commands stop and an interactive login warns you.
+Inspect both disks before continuing.
 
 **What stays on NAME-old**
 

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from .compute_exchange import host_command
 from .compute_draft import state
 from .errors import BridgeError
 
@@ -55,7 +56,7 @@ def check_sessions(manager, worker, row, sessions, advice=END_SESSIONS):
             if "guest_options" in member and not host:
                 reply = direct(manager, row, argv, timeout_ms=10000)
             else:
-                reply = manager.service.execute(row["environment_id"], argv, timeout_ms=10000)
+                reply = host_command(manager, row, argv, timeout_ms=10000)
             labels = json.loads(reply["stdout"])
             if (
                 reply.get("exit_code") != 0

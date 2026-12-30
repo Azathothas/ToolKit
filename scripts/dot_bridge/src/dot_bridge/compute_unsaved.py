@@ -15,6 +15,7 @@ from pathlib import PurePosixPath
 import subprocess
 import time
 
+from .compute_exchange import host_command
 from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, local, other_build, require
 from .compute_errors import Outcome, printable
 from .compute_warning import plural
@@ -321,7 +322,7 @@ def ask_machine(manager, row, outputs, limit=None, *, totals=False):
 
                 reply = direct(manager, row, argv, **options)
             else:
-                reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", **options)
+                reply = host_command(manager, row, argv, cwd="/tmp", **options)
             if reply.get("exit_code") != 255:  # 255: SSH to the guest found nobody.
                 return reply
         except (*FAILURES, subprocess.SubprocessError) as exc:

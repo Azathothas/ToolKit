@@ -14,6 +14,7 @@ import zipfile
 import zlib
 from contextvars import ContextVar
 
+from .compute_exchange import host_command
 from . import compute_checkpoint_guest
 from .compute_draft import local, proof, require
 from .distribution import resource
@@ -178,7 +179,7 @@ def run_in_target(manager, row, argv, *, deadline=None, **kwargs):
                 if guest:
                     reply = direct(manager, row, argv, **kwargs)
                 else:
-                    reply = manager.service.execute(row["environment_id"], argv, **kwargs)
+                    reply = host_command(manager, row, argv, **kwargs)
             else:
                 worker = member["generation"]
                 local(manager, worker, row, retiring=True)

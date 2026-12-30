@@ -14,6 +14,7 @@ import secrets
 import select
 import shutil
 import signal
+import subprocess
 import sys
 import time
 from contextlib import ExitStack, contextmanager, suppress
@@ -263,9 +264,29 @@ def adopted_children():
     return children
 
 
+def recover_exchange():
+    for state, prefix in (
+        (Path("/var/lib/dot-bridge-exchange"), ["/usr/bin/sudo", "-n", "--"]),
+        (Path.home() / ".local/state/dot-bridge-cloud-worker/exchange", []),
+    ):
+        if (state / "pending.json").exists():
+            result = subprocess.run(
+                [*prefix, "/usr/bin/python3", "-IB", state / "recover.py", "recover"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+            if result.returncode:
+                raise Refused("not_started", "Workspace recovery failed. Inspect the incoming directory.")
+
+
 def keep(job, meta, ready, lock, setup_limit=None):
     """Run the job to its end. `ready` tells the starter that the job runs, or why it does not."""
     collects_children = False
+    try:
+        recover_exchange()
+    except (OSError, Refused):
+        os.write(ready, b"Workspace recovery failed. Inspect the incoming directory.")
+        return
     with suppress(OSError, AttributeError):
         collects_children = ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0) == 0
     if setup_limit is not None and not collects_children:
@@ -710,6 +731,7 @@ def page(spec, job, found):
 def main():
     verb, spec = sys.argv[1], json.loads(base64.b64decode(sys.argv[2]))
     try:
+        recover_exchange()
         if verb == "follow":
             follow(spec)
         else:

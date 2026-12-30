@@ -8,6 +8,7 @@ import re
 import sys
 import time
 
+from .compute_exchange import host_command
 from .compute_draft import grant_ended, reply_lost
 from .compute_errors import printable
 from .compute_fleet_mark import STATE
@@ -186,7 +187,7 @@ def look(manager, row, *, read_only=False):
                 argv = ["sh", "-c", f'{OWN_WORKSPACE}; exec "$@"', "_", *argv]
             reply = direct(manager, row, argv, room=True, timeout_ms=OBSERVE_TIMEOUT_MS)
         else:
-            reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", timeout_ms=OBSERVE_TIMEOUT_MS)
+            reply = host_command(manager, row, argv, cwd="/tmp", timeout_ms=OBSERVE_TIMEOUT_MS)
     if reply.get("exit_code") != 0:
         return None
     if sample:

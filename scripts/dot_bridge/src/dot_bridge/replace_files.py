@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 
@@ -311,7 +312,127 @@ def empty_outputs(path):
     return path.name == "outputs" and not path.is_symlink() and path.is_dir() and not any(path.iterdir())
 
 
-def clear_incoming(target, archive):
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def durable(path, text, *, owner=None):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        try:
+            if owner is not None:
+                os.fchown(stream.fileno(), owner, -1)
+            stream.write(text.encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(stream.name, path)
+            sync_directory(path.parent)
+        finally:
+            Path(stream.name).unlink(missing_ok=True)
+
+
+def exchange_state():
+    # Never run code from a login-writable directory with sudo.
+    if privileged():
+        return Path("/var/lib/dot-bridge-exchange")
+    return Path.home() / ".local/state/dot-bridge-cloud-worker/exchange"
+
+
+@contextmanager
+def exchange_lock(state):
+    import fcntl  # Only the Linux installer and recovery program take this lock.
+
+    fd = os.open(state, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError("Unsafe exchange journal directory.")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def settled(intent, folder):
+    # Make the chosen names durable before allowing any deletion.
+    sync_directory(folder)
+    sync_directory(folder.parent)
+    intent.unlink()
+    sync_directory(intent.parent)
+
+
+def undo_pending(intent):
+    """Undo an uncommitted exchange. Never delete an inode, even on an unrelated login."""
+    if not intent.exists():
+        return
+    record = json.loads(intent.read_text())
+    root = Path("/workspace")
+    folder, name = record["folder"], record["name"]
+    if (
+        not re.fullmatch(r"dot-bridge-incoming-[a-z0-9_]+", folder)
+        or not name
+        or name in (".", "..", folder)
+        or Path(name).name != name
+        or list(stamp(root)[:2]) != record["root"]
+    ):
+        raise ValueError("The workspace changed during recovery.")
+    folder = root / folder
+    if list(stamp(folder)[:2]) != record["scratch"] or folder.is_symlink():
+        raise ValueError("The incoming directory changed during recovery.")
+    tree, target = folder / "tree", root / name
+    # A save by rename can replace the old inode *inside* the exchange.
+    # Only the arriving inode tells us which direction the call went.
+    if list(stamp(target)[:2]) == record["incoming"]:
+        publish(tree, target, True)
+    elif list(stamp(tree)[:2]) != record["incoming"]:
+        raise DisplacedChanged(tree)
+    settled(intent, folder)
+
+
+def recover():
+    state = exchange_state()
+    intent = state / "pending.json"
+    if intent.exists():
+        with exchange_lock(state):
+            undo_pending(intent)
+
+
+def supervised_install(target, archive, expected, previous):
+    """Both processes inherit the lock. If either dies, the survivor still owns the exchange."""
+    state = exchange_state()
+    if not state.exists():
+        missing = []
+        parent = state
+        while not parent.exists():
+            missing.append(parent)
+            parent = parent.parent
+        state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for path in missing:
+            sync_directory(path.parent)
+    with exchange_lock(state) as lock:
+        if privileged():
+            os.fchmod(lock, 0o711)  # The login must be able to test for pending.json even under umask 077.
+        intent = state / "pending.json"
+        undo_pending(intent)
+        # The guest receives this file with python -IB -c. Leave the same recovery
+        # code available across disconnects and reboots without a client or a network.
+        program = sys.orig_argv[sys.orig_argv.index("-c") + 1] if sys.argv[0] == "-c" else Path(__file__).read_text()
+        helper = state / "recover.py"
+        if not helper.exists() or helper.read_text() != program:
+            durable(helper, program)
+        pid = os.fork()
+        if pid:
+            _, status = os.waitpid(pid, 0)
+            undo_pending(intent)
+            result = os.waitstatus_to_exitcode(status)
+            sys.exit(result if result >= 0 else 1)
+        install(target, archive, expected, previous, intent=intent)
+
+
+def clear_incoming(target, archive, intent=None):
     receipt = archive.with_suffix(".incoming")
     if not os.path.lexists(receipt):
         return
@@ -327,7 +448,17 @@ def clear_incoming(target, archive):
         tree = folder / "tree"
         if previous is not None:
             actual = digest(target) if os.path.lexists(target) else None
-            if actual == expected and os.path.lexists(tree):
+            if ready and os.path.lexists(tree) and ready == list(stamp(tree)[:2]):
+                # Before publication, or after undo. The incoming inode may have
+                # been public while both processes were dead.
+                if intent is not None and intent.exists():
+                    settled(intent, folder)
+                if actual not in (previous, expected):
+                    raise DisplacedChanged(target)
+                if in_use(tree) or digest(tree) != expected:
+                    raise DisplacedChanged(tree)
+                tree.rename(folder / "discard")
+            elif actual == expected and os.path.lexists(tree):
                 if in_use(tree) or digest(tree) != previous:
                     if ready == list(stamp(target)[:2]):
                         # The arriving inode still has the verified source content. Restore
@@ -336,14 +467,16 @@ def clear_incoming(target, archive):
                         raise DisplacedChanged(target)
                     raise DisplacedChanged(tree)
                 # A restart must distinguish partial deletion from a changed displaced entry.
+                if intent is not None and intent.exists():
+                    settled(intent, folder)
                 tree.rename(folder / "discard")
-            elif ready and os.path.lexists(tree) and ready != list(stamp(tree)[:2]):
+            elif ready and os.path.lexists(tree):
+                if intent is not None and intent.exists():
+                    settled(intent, folder)
                 # The incoming inode already moved. Matching old public bytes
                 # cannot authorize removal of the entry displaced by the exchange.
                 raise DisplacedChanged(tree)
             if actual not in (previous, expected):
-                if os.path.lexists(tree) and ready == list(stamp(tree)[:2]):
-                    raise DisplacedChanged(target)
                 raise ValueError("Workspace changed during publication. Both entries were kept.")
         # The recorded directory is private scratch. An extracted directory can be read-only.
         for root, _, _ in os.walk(folder):
@@ -352,7 +485,7 @@ def clear_incoming(target, archive):
     receipt.unlink()
 
 
-def install(target, archive, expected, previous=None):
+def install(target, archive, expected, previous=None, *, intent=None):
     clear_incoming(target, archive)
     placeholder = previous is None and empty_outputs(target)
     if not placeholder and os.path.lexists(target):
@@ -421,7 +554,29 @@ def install(target, archive, expected, previous=None):
         if digest(tree) != expected:
             raise ValueError("The copied content or permissions changed.")
         if previous is not None:
-            write_receipt(receipt, [*scratch, *stamp(tree)[:2]])
+            incoming = stamp(tree)[:2]
+            original = stamp(target)[:2]
+            if intent is None:
+                write_receipt(receipt, [*scratch, *incoming])
+            else:
+                durable(receipt, json.dumps([*scratch, *incoming]), owner=login_uid() if privileged() else None)
+                sync_directory(folder)
+                sync_directory(target.parent)
+                durable(
+                    intent,
+                    json.dumps(
+                        dict(
+                            root=stamp(target.parent)[:2],
+                            folder=folder.name,
+                            scratch=stamp(folder)[:2],
+                            name=target.name,
+                            incoming=incoming,
+                            original=original,
+                            expected=expected,
+                            previous=previous,
+                        )
+                    ),
+                )
             if digest(target) != previous or in_use(target):
                 raise ValueError("Destination conflict. Both trees were kept.")
             publish(tree, target, True)
@@ -438,7 +593,11 @@ def install(target, archive, expected, previous=None):
         else:
             publish(tree, target)
     finally:
-        clear_incoming(target, archive)
+        try:
+            clear_incoming(target, archive, intent)
+        finally:
+            if intent is not None:
+                undo_pending(intent)
 
 
 def in_use(path, proc=Path("/proc")):
@@ -622,7 +781,10 @@ def main(verb, ident, disk_kind, disk, *args):
         remember_archive(archive)
     elif verb == "install":
         remember_archive(archive)
-        install(root / name, archive, expected, *prior)
+        if prior:
+            supervised_install(root / name, archive, expected, *prior)
+        else:
+            install(root / name, archive, expected)
     elif verb == "release":
         release_archive(archive, root / name)
     elif verb != "stage":
@@ -632,7 +794,9 @@ def main(verb, ident, disk_kind, disk, *args):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(main(*sys.argv[1:])))
+        recover()
+        if sys.argv[1:] != ["recover"]:
+            print(json.dumps(main(*sys.argv[1:])))
     except DisplacedChanged as exc:
         print(json.dumps(str(exc.path)))
         sys.exit(DISPLACED_CHANGED)

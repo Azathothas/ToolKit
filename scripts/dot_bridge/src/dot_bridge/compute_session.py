@@ -16,6 +16,7 @@ from contextlib import contextmanager, suppress
 from websockets.exceptions import InvalidProxy
 
 from . import ssh_family
+from .compute_exchange import host_command
 from .profile_locks import FileLock
 from . import compute_ask, compute_keys, compute_platform, compute_transport
 from .compute_draft import access, field, local, require
@@ -161,7 +162,7 @@ def require_no_platform_state(*parts):
 
 def shell(manager, row, argv):
     require_no_platform_state(*argv)
-    res = manager.service.execute(row["environment_id"], argv, cwd="/tmp", output_bytes_cap=8192, timeout_ms=45_000)
+    res = host_command(manager, row, argv, cwd="/tmp", output_bytes_cap=8192, timeout_ms=45_000)
     if res.get("exit_code") is None:
         # The service ended the command at its time limit. A machine under load answers late, and that says nothing
         # about the lease (compute_guest.execute has the same rule for a guest).

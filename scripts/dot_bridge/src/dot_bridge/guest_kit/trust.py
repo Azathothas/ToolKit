@@ -201,6 +201,31 @@ def disk_for(engine):
     return {"qemu": "vda", "inproc": "ubda", "smp": "ubda", "one": "ubda"}.get(engine)
 
 
+# Login shells source profile.d. SSH commands read the system bashrc before its interactive guard.
+EXCHANGE = b"""if [ -f /var/lib/dot-bridge-exchange/pending.json ]; then
+  /usr/bin/sudo -n -- /usr/bin/python3 -IB /var/lib/dot-bridge-exchange/recover.py recover </dev/null >/dev/null || {
+    echo 'Workspace recovery failed. Inspect the incoming directory before continuing.' >&2
+    case $- in *i*) ;; *) exit 1 ;; esac
+  }
+fi
+if [ -f "$HOME/.local/state/dot-bridge-cloud-worker/exchange/pending.json" ]; then
+  /usr/bin/python3 -IB "$HOME/.local/state/dot-bridge-cloud-worker/exchange/recover.py" recover </dev/null >/dev/null || {
+    echo 'Workspace recovery failed. Inspect the incoming directory before continuing.' >&2
+    case $- in *i*) ;; *) exit 1 ;; esac
+  }
+fi
+"""
+
+
+def exchange_hook():
+    install(Path("/etc/profile.d/01-dot-bridge-exchange.sh"), EXCHANGE)
+    bashrc = Path("/etc/bash.bashrc")
+    if bashrc.is_file():
+        before = bashrc.read_bytes()
+        if not before.startswith(EXCHANGE):
+            install(bashrc, EXCHANGE + before)
+
+
 def main():
     fingerprint, net, engine, *authorized = sys.argv[1:]
     disk = disk_for(engine)
@@ -212,6 +237,8 @@ def main():
     # Until its first setup is complete, only the bridge has touched this machine. Later it belongs to its user, who
     # may add login keys and change the SSH server: the pinned session that carries this program is the proof then.
     first = not target.exists()
+    if first:
+        exchange_hook()
     if authorized:
         # Check effective login keys through the pinned session. Never return their contents.
         import base64

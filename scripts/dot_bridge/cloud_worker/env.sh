@@ -1,6 +1,13 @@
 # env.sh: the dot-bridge cloud worker's shell environment. POSIX sh; read by ~/.profile, by the top
 # of ~/.bashrc and, when the setup had root, by /etc/profile.d. Reading it twice changes nothing.
 
+if [ -f "$HOME/.local/state/dot-bridge-cloud-worker/exchange/pending.json" ]; then
+  /usr/bin/python3 -IB "$HOME/.local/state/dot-bridge-cloud-worker/exchange/recover.py" recover </dev/null >/dev/null || {
+    echo 'Workspace recovery failed. Inspect the incoming directory before continuing.' >&2
+    case $- in *i*) ;; *) exit 1 ;; esac
+  }
+fi
+
 cw_path_add() { # cw_path_add DIR: prepend DIR once, only when it exists
   [ -d "$1" ] || return 0
   case ":$PATH:" in *":$1:"*) ;; *) PATH=$1:$PATH ;; esac
