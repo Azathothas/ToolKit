@@ -190,7 +190,7 @@ def digest(root, observed=None, *, ignored=(), entries=None):
         encoded = json.dumps(entry).encode()
         result.update(encoded + b"\n")
         if entries is not None:
-            entries[str(path.relative_to(root.parent))] = hashlib.sha256(encoded).hexdigest()
+            entries[path.relative_to(root.parent).as_posix()] = hashlib.sha256(encoded).hexdigest()
         if directory:
             for child in sorted(path.iterdir()):
                 if child not in ignored:
@@ -214,9 +214,11 @@ def inventory(root, exclude=(), selected=(), *, additions=(), entries=None):
     return entries
 
 
-def save_baseline(root, manifest):
+def save_baseline(root, manifest, notice=None):
     entries = {}
     files = inventory(root, exclude=OWN, entries=entries)
+    if notice and files.get(MOVE_NOTICE) == notice:
+        entries.pop(MOVE_NOTICE)
     write_receipt(manifest, entries)
     return files
 
@@ -290,7 +292,10 @@ def move_notice(root, destination):
     target = root / MOVE_NOTICE
     with tempfile.TemporaryDirectory(dir=root) as folder:
         ready = Path(folder) / "notice"
-        ready.write_text(f"Your workspace moved to dot_bridge compute ssh {destination}.\n", encoding="ascii")
+        ready.write_text(
+            f"Replacement destination: dot_bridge compute ssh {destination}. Check compute list for the current name.\n",
+            encoding="ascii",
+        )
         ready.chmod(0o644)
         expected = digest(ready)
         try:
@@ -565,7 +570,7 @@ def main(verb, ident, disk_kind, disk, *args):
         folder = batch_folder(ident)
         manifest = folder / "handover-files.json"
         if verb == "baseline":
-            return save_baseline(root, manifest)
+            return save_baseline(root, manifest, *args)
         changed = changed_paths(root, manifest, notice=args[0])
         report = folder / "changed-paths.json"
         write_receipt(report, changed)

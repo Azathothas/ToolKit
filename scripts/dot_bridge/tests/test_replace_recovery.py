@@ -130,12 +130,13 @@ def _emulate(folder, stop):
         if verb == "setup":
             result = "/workspace/.dot-bridge-setup/" + args[0] + "/init.sh"
         elif verb == "baseline":
-            result = replace_files.save_baseline(root, root.parent / "baseline.json")
+            result = replace_files.save_baseline(root, root.parent / "baseline.json", *args)
         elif verb == "changes":
             paths = replace_files.changed_paths(root, root.parent / "baseline.json", notice=args[0])
             result = dict(paths=paths[:5], total=len(paths))
         elif verb == "notice":
             result = replace_files.move_notice(root, args[0])
+            die("notice-before-ack")
         elif verb == "missing":
             result = replace_files.first_missing(root, args[0])
         elif verb == "recovered":
@@ -257,6 +258,9 @@ def _emulate(folder, stop):
             publish_tree(tree, target)
 
     def advance(p, data, item):
+        if retained and item["stage"] == "handover":
+            marker = disk(old) / replace_files.MOVE_NOTICE
+            assert replace.work.candidate(item) in marker.read_text()
         if timer and item["stage"] == "handover":
             # Both registry aliases and the manifest have committed. No open
             # descriptor survives this late save before the journal advances.
@@ -500,6 +504,7 @@ def check_timer(manager, old, disk, mp, die, machine):
         "retain-before-handover",
         "retain-after-publish",
         "retain-final-reply",
+        "retain-notice-before-ack",
         "retain-access-door-withdrawn",
         *("access-before-" + s for s in ("park", "claim", "doors", "withdraw")),
         *("access-after-" + s for s in ("park", "claim", "doors", "withdraw")),

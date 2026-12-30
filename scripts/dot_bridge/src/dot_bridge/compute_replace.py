@@ -418,7 +418,19 @@ def advance(manager, plan, data, item, say):
                 if stage == "handover":
                     if not item.get("end_old"):
                         compute_replace_old.refresh_grant(manager, item)
+                    notice = not item.get("end_old") and item.get("renew_until_verified") is True
+                    if notice and item.get("notice_started"):
+                        item["notice_digest"] = work.remote(
+                            manager, item, item["handle"], "notice", work.candidate(item)
+                        )
                     end.inspect(manager, item)
+                    if notice and not item.get("notice_started"):
+                        # A lost guest reply must be recognizable before the next inventory.
+                        item["notice_started"] = True
+                        save()
+                        item["notice_digest"] = work.remote(
+                            manager, item, item["handle"], "notice", work.candidate(item)
+                        )
                     # Recovery after the registry commit skips inspection. Persist the last comparison first.
                     save()
                     for text in left_text(dict(item, source_name=item.get("alias") or item["handle"])):

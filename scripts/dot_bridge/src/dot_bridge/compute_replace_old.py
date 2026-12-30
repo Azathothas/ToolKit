@@ -50,6 +50,7 @@ def retain(rows, item, source):
         renew_until_verified=item.get("renew_until_verified") is True,
         new=(item.get("candidates", {}).get(item.get("winner")) or {}).get("handle"),
         path_baseline=item.get("path_baseline") is True,
+        notice_digest=item.get("notice_digest"),
         new_disk=(item.get("candidates", {}).get(item.get("winner")) or {}).get("disk"),
         grant=source.get("grant"),
     )
@@ -71,7 +72,7 @@ def publish_notice(manager, item):
     from .compute_fleet_look import change
 
     worker = item["handle"]
-    note = manager.record(worker)["compute"].get("replacement_old") or {}
+    note = ((manager.record(worker) or {}).get("compute") or {}).get("replacement_old") or {}
     if not note.get("renew_until_verified") or note.get("notice_digest"):
         return
     if note["id"] != item["id"]:
@@ -167,7 +168,7 @@ def check(manager, worker, row, note):
                     n for n in current.keys() | note["files"].keys() if current.get(n) != note["files"].get(n)
                 )
                 if note.get("path_baseline"):
-                    details = work.remote(manager, note, worker, "changes", note.get("notice_digest", ""))
+                    details = work.remote(manager, note, worker, "changes", note.get("notice_digest") or "")
                     if details["paths"]:
                         names = work.named_entries(details["paths"])
                         if details["total"] > len(details["paths"]):

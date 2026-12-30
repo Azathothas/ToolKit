@@ -175,7 +175,7 @@ def remote(manager, item, handle, verb, *args):
         )
     if verb == "notice" and reply.get("exit_code") != 0:
         raise BridgeError(
-            f"The handover to {args[0]} was recorded. The source notice could not be confirmed. "
+            f"The source notice for destination {args[0]} could not be confirmed. "
             f"Inspect /workspace/{replace_files.MOVE_NOTICE} on {handle}.",
             code="replacement_unverified",
         )
@@ -339,7 +339,7 @@ def inventory(manager, item, worker, names=()):
         and item.get("renew_until_verified")
         and not names
     ):
-        found = remote(manager, item, worker, "baseline")
+        found = remote(manager, item, worker, "baseline", item.get("notice_digest") or "")
         item["path_baseline"] = True
     else:
         found = remote(manager, item, worker, "inventory", *names)
