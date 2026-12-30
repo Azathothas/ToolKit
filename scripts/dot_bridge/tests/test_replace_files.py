@@ -327,3 +327,31 @@ def test_keep_winner_edit_that_arrives_inside_publication(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="kept"):
         files.install(target, archive, expected, before)
     assert any(p.read_text() == "independent save" for p in tmp_path.glob("dot-bridge-incoming-*/tree"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux exchange operation")
+def test_resume_partial_cleanup_of_a_verified_displaced_directory(tmp_path, monkeypatch):
+    from dot_bridge import replace_files as files
+
+    target, src, archive = (tmp_path / n for n in ("target", "source", "archive.tar"))
+    target.mkdir()
+    for name in ("one", "two"):
+        (target / name).write_text(name)
+    src.write_text("new file")
+    before, expected = files.digest(target), files.digest(src)
+    files.pack(src, archive, expected)
+    rmtree = files.shutil.rmtree
+
+    def interrupt(folder, *args, **kwargs):
+        for partial in files.Path(folder).rglob("one"):
+            partial.unlink()
+            raise KeyboardInterrupt
+        return rmtree(folder, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(files.shutil, "rmtree", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            files.install(target, archive, expected, before)
+    files.install(target, archive, expected, before)
+    assert target.read_text() == "new file"
+    assert not list(tmp_path.glob("dot-bridge-incoming-*"))

@@ -321,8 +321,11 @@ def clear_incoming(target, archive):
         tree = folder / "tree"
         if previous is not None:
             actual = digest(target) if os.path.lexists(target) else None
-            if actual == expected and os.path.lexists(tree) and digest(tree) != previous:
-                raise DisplacedChanged(tree)
+            if actual == expected and os.path.lexists(tree):
+                if digest(tree) != previous:
+                    raise DisplacedChanged(tree)
+                # A restart must distinguish partial deletion from a changed displaced entry.
+                tree.rename(folder / "discard")
             if actual not in (previous, expected):
                 raise ValueError("Workspace changed during publication. Both entries were kept.")
         # The recorded directory is private scratch. An extracted directory can be read-only.
