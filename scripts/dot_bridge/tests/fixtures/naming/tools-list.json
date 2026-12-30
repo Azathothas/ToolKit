@@ -2431,6 +2431,10 @@
             "type": "boolean",
             "description": "Stop anyway."
           },
+          "skip_copy": {
+            "type": "boolean",
+            "description": "Skip the final output copy. Unsaved or unknown work blocks this even with yes. Files without a checkpoint are lost."
+          },
           "verbose": {
             "type": "boolean",
             "description": "Full report."
