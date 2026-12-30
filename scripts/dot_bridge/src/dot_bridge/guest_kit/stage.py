@@ -102,7 +102,7 @@ def supervised(lease):
         return True
 
 
-def stage(handle, public, payload, net, known):
+def stage(handle, public, payload, net, known, *, report_kit=False):
     """`known`: the whole kits that the bridge accepts under a guest that runs (compute_guest.kit_digest)."""
     import io
     from contextlib import ExitStack, closing
@@ -138,7 +138,8 @@ def stage(handle, public, payload, net, known):
         running = supervised(lease)
         if running:
             whole = json.dumps({name: held(kit, name) for name in payload}, sort_keys=True)
-            if hashlib.sha256(whole.encode()).hexdigest() not in known:
+            digest_on_disk = hashlib.sha256(whole.encode()).hexdigest()
+            if digest_on_disk not in known:
                 raise UnknownKit(
                     "This version of dot_bridge does not know the kit of the running guest: another version started "
                     "it, or a file changed. Nothing was changed. Use that version, or shut the guest down first"
@@ -192,12 +193,26 @@ def stage(handle, public, payload, net, known):
             put(inbox, "proxy-ca.pem", io.BytesIO(cert), hashlib.sha256(cert).hexdigest(), 0o600)
         data = (public + "\n").encode()
         put(inbox, "authorized_keys", io.BytesIO(data), hashlib.sha256(data).hexdigest(), 0o600)
+        if report_kit:
+            if not running:
+                digests = {name: hashlib.sha256(body).hexdigest() for name, body in payload.items()}
+                digest_on_disk = hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
+            return f"{fingerprint} {digest_on_disk}"
         return fingerprint
 
 
 if __name__ == "__main__":
     try:
-        print(stage(sys.argv[1], sys.argv[2], received(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5])))
+        print(
+            stage(
+                sys.argv[1],
+                sys.argv[2],
+                received(sys.argv[3]),
+                sys.argv[4],
+                json.loads(sys.argv[5]),
+                report_kit="--report-kit" in sys.argv[6:],
+            )
+        )
     except UnknownKit as exc:
         print(exc, file=sys.stderr)
         sys.exit(76)  # compute_guest.KIT_CHANGED_EXIT

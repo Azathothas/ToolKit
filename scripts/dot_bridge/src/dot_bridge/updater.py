@@ -989,6 +989,44 @@ def left_behind(tag, homes, launcher):
     return found
 
 
+def guests_after_downgrade(tag, homes, launcher):
+    """Read local receipts. The two releases before beta.31 accept the same whole guest kits."""
+    from .compute_guest import known_kits
+    from .env_access import Environments
+
+    if number(tag) not in {(0, 2, 1), (0, 2, 2)}:
+        return []
+    # These releases know this kit and the ones before it, including the lease-specific recipe.
+    last_known = "e0e55406060d05e4a6411d4bc44004cb2ea703909ad1a716358a76aac8ee4984"  # PinnedSha256
+    found = []
+    for home in homes:
+        errors = {}
+        try:
+            rows = Environments(home, None, None).records(errors=errors)
+        except BridgeError as exc:
+            raise ValueError(
+                f"Could not check the guest records before selecting {tag}. Run "
+                + command_line([launcher, "--codex-home", home, "compute", "list"])
+            ) from exc
+        if errors:
+            raise ValueError(
+                f"Could not read all guest records before selecting {tag}. Run "
+                + command_line([launcher, "--codex-home", home, "compute", "list"])
+            )
+        for handle, row in rows.items():
+            member = row.get("compute")
+            if not isinstance(member, dict) or "guest_options" not in member or row.get("reservation_released"):
+                continue
+            digest = member.get("guest_kit")
+            kits = known_kits(member)
+            if digest in kits[kits.index(last_known) :]:
+                continue
+            name = member.get("alias") or handle
+            state = "incompatible" if digest in kits else "unconfirmed"
+            found.append({"name": name, "home": str(home), "kit": state})
+    return found
+
+
 def renewed_for_ever(tag, homes, launcher):
     """The machines from before a replacement that the timer of `tag` would never let end, with both ways out."""
     from .compute_lifecycle import utc
@@ -1253,6 +1291,19 @@ def update_release(args, *, ask=None):
                     f"{text} Nothing was changed. End each one now: {'; '.join(m['end'] for m in kept)}. "
                     f"Or let it run to its end without a renewal: {'; '.join(m['let_end'] for m in kept)}"
                 )
+        if guests := guests_after_downgrade(tag, homes, launcher):
+            report["guest_kits"] = guests
+            names = ", ".join(row["name"] + " (" + row["kit"] + ")" for row in guests)
+            restore = command_line([launcher, "update", "--to", "dot-bridge-v0.2.3"])
+            text = (
+                f"Guest kits before switching to {tag}: {names}. "
+                "This target cannot check, repair or restart a guest with an incompatible kit. "
+                "An unconfirmed kit may also need the newer version. "
+                f"To manage these guests after switching, run {restore}."
+            )
+            report["warning"] = " ".join(filter(None, (report.get("warning"), text)))
+            if not args.dry_run and not (ask and ask(f"{text} Switch anyway?")):
+                raise ValueError(f"{text} The version was not switched.")
         if len(root.parts) > 3 and root.parts[-3].startswith(EARLIER):
             # A running installation cannot move its own folder.
             report["install_folder"] = (

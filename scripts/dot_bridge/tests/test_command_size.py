@@ -276,3 +276,42 @@ def test_a_repair_of_every_program_fits(lease, monkeypatch):  # noqa: F811
     for argv in calls:
         check_command(argv)
         assert max(len(part.encode()) for part in argv) < LIMIT // 2
+
+
+@posix
+def test_prepare_records_the_whole_staged_kit_for_a_later_downgrade(machine):
+    assert guest.prepare(machine.m, HANDLE, machine.row, "podnet") == "c" * 64
+    digests = {name: hashlib.sha256(body).hexdigest() for name, body in staged(machine).items()}
+    assert machine.m.record(HANDLE)["compute"]["guest_kit"] == guest.kit_digest(digests)
+
+
+@posix
+def test_an_interrupted_stage_leaves_the_kit_unconfirmed(machine):
+    machine.row["compute"]["guest_kit"] = guest.PREVIOUS_KITS[0]
+    machine.m._store(HANDLE, machine.row)
+    execute = machine.m.service.execute
+
+    def lose_answer(environment, argv, **kw):
+        result = execute(environment, argv, **kw)
+        if "UnknownKit" in argv[3]:
+            raise TimeoutError()
+        return result
+
+    machine.m.service.execute = lose_answer
+    with pytest.raises(TimeoutError):
+        guest.prepare(machine.m, HANDLE, machine.row, "podnet")
+    assert machine.m.record(HANDLE)["compute"]["guest_kit"] == "unconfirmed"
+
+
+@posix
+def test_prepare_records_the_running_kit_when_the_sender_has_a_newer_one(machine, monkeypatch):
+    from test_guest_ownership import guest_that_runs
+
+    guest.prepare(machine.m, HANDLE, machine.row, "podnet")
+    retained = machine.m.record(HANDLE)["compute"]["guest_kit"]
+    machine.files["guest_up.py"] += b"\n"
+    monkeypatch.setattr(guest, "known_kits", lambda member: [guest.KIT_DIGEST, retained])
+    with guest_that_runs(machine.workspace / HANDLE):
+        guest.prepare(machine.m, HANDLE, machine.row, "podnet")
+    assert machine.m.record(HANDLE)["compute"]["guest_kit"] == retained
+    assert staged(machine)["guest_up.py"] != machine.files["guest_up.py"]

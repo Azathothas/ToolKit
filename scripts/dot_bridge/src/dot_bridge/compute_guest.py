@@ -39,7 +39,7 @@ FILES = (
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
 KIT_DIGEST = "a6a107744c696e1905aa9e9b401b9fdcf21d2ff1ad1bc1fbebed2481db799d6e"  # PinnedSha256
-STAGE_DIGEST = "300bb96618baff647686bce28987bf5598fc041c2a53be69883c535fd382e042"  # PinnedSha256
+STAGE_DIGEST = "f4bedfd9d9114b46c98e8a5c37dbea3aab2fb24294e4227acd7b01c80810374d"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
     "e0e55406060d05e4a6411d4bc44004cb2ea703909ad1a716358a76aac8ee4984",  # PinnedSha256, 02ce976f
@@ -188,7 +188,12 @@ print(pin.decode("ascii").strip())
 """
     published_pin = execute(manager, row, ["python3", "-IB", "-c", manifest_check, spec], 30)
     public = compute_keys.identity(manager.home, worker)
-    fingerprint = execute(
+    # A lost reply can follow a successful write. Leave that outcome visible to an offline downgrade.
+    member = row["compute"]
+    if member.get("guest_kit") != "unconfirmed":
+        member["guest_kit"] = "unconfirmed"
+        manager._store(worker, row)
+    staged = execute(
         manager,
         row,
         [
@@ -200,12 +205,17 @@ print(pin.decode("ascii").strip())
             public,
             packed_kit(manager, row, files),
             net,
-            json.dumps(known_kits(row["compute"])),
+            json.dumps(known_kits(member)),
+            "--report-kit",
         ],
         180,
     )
+    fingerprint, _, digest = staged.partition(" ")
     require(re.fullmatch("[a-f0-9]{64}", fingerprint), "Guest CA fingerprint unavailable.")
     require(fingerprint == published_pin, "Staged guest proxy CA pin differs from the approved publication.")
+    require(re.fullmatch("[a-f0-9]{64}", digest), "Staged guest kit digest unavailable.")
+    member["guest_kit"] = digest
+    manager._store(worker, row)
     return lease_proxy_ca(manager, worker, row, fingerprint)
 
 

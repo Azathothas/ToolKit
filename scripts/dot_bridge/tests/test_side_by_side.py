@@ -520,3 +520,34 @@ def test_only_a_real_way_back_is_held(update, monkeypatch, tag, dry_run):
     leases(home).write_text(json.dumps({HANDLE: draft("asenvcfg_one", "machine", compute={"alias": "box"})}))
     report = updater.update_release(args)
     assert "error" not in report and ("nobody renews box" in report.get("warning", "")) == dry_run
+
+
+@pytest.mark.parametrize("target", ["0.2.1", "0.2.2"])
+@pytest.mark.parametrize("dry_run,consent", [(True, None), (False, None), (False, True)])
+def test_downgrade_names_guests_with_incompatible_or_unconfirmed_kits(update, monkeypatch, target, dry_run, consent):
+    from dot_bridge import compute_guest
+
+    args, root, home, launcher = update
+    args.dry_run = dry_run
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "release", lambda _: TAG + target)
+
+    def row(name, **member):
+        return draft("asenvcfg_one", "one", compute=dict(alias=name, guest_options={}, **member))
+
+    records = {
+        HANDLE: row("current", guest_kit=compute_guest.KIT_DIGEST),
+        NEIGHBOUR: row("earlier", guest_kit=compute_guest.PREVIOUS_KITS[0]),
+        "env-" + "b" * 32: row("pending", guest_kit="unconfirmed"),
+        "env-" + "c" * 32: draft("asenvcfg_two", "two", compute={"alias": "plain"}),
+        "env-" + "d" * 32: dict(row("released", guest_kit=compute_guest.KIT_DIGEST), reservation_released=True),
+    }
+    leases(home).write_text(json.dumps(records))
+    asked = []
+    report = updater.update_release(args, ask=(lambda message: asked.append(message) or consent) if consent else None)
+    assert {r["name"]: r["kit"] for r in report["guest_kits"]} == {"current": "incompatible", "pending": "unconfirmed"}
+    assert "current" in report["warning"] and "pending" in report["warning"]
+    assert "dot-bridge-v0.2.3" in report["warning"]
+    assert bool(asked) == bool(consent)
+    assert ("error" in report) == (not dry_run and not consent)
+    assert (root / VERSIONS / "current").exists() == bool(consent)
