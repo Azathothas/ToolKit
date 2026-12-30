@@ -29,6 +29,12 @@ def _keeper():
         return _linux_keeper()
 
 
+def prepare():
+    """Start the shared keeper while a foreground command can still fork safely."""
+    if keeper := _keeper():
+        keeper.control()
+
+
 def _command(argv, options):
     if os.name == "nt":
         options["creationflags"] = options.get("creationflags", 0) | 4  # CREATE_SUSPENDED

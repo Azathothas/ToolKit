@@ -2665,6 +2665,7 @@ def attach_or_run(manager, worker, member, grant, route, args):
     authority = authority_check(manager, worker, current, locked=False) if route == "tailnet" else nullcontext()
     from .compute_writers import activity
 
+    ssh_family.prepare()  # Before warn_during_command starts its background thread.
     with (
         activity(manager, worker, getattr(capture, "activity", "command") if capture is not None else "SSH"),
         authority,

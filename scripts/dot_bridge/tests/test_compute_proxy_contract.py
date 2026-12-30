@@ -451,3 +451,25 @@ def test_proxy_missing_alias_points_to_the_local_inventory(tmp_path):
     assert result.returncode == 78
     assert b"compute list --offline" in result.stderr.splitlines()[-1]
     assert b"compute status absent" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux shared SSH keeper")
+def test_foreground_login_starts_no_second_interpreter(standing, tmp_path):
+    if not session.ssh_family._keeper():
+        pytest.skip("Kernel lacks shared keeper support")
+    home, handle = standing
+    (tmp_path / "ssh").symlink_to("/bin/true")
+    script = """
+import runpy, sys
+def audit(event, args):
+    if event == "subprocess.Popen" and any(str(arg).endswith("ssh_keeper.py") for arg in args[1]):
+        raise AssertionError("Keeper started after the warning thread")
+sys.addaudithook(audit)
+runpy.run_module("dot_bridge", run_name="__main__")
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, "--codex-home", str(home), "compute", "ssh", handle, "--", "true"],
+        check=True,
+        timeout=30,
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+    )
