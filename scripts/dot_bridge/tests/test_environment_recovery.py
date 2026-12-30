@@ -62,3 +62,37 @@ def test_warning_dates_only_observed_progress(h, monkeypatch, tmp_path):
     unchanged = work.post(work.next("check once more")).text
     assert stamp(replay.time.time()) not in unchanged
     assert "private-text" not in work.prior.read_text() and "private-text" not in warning
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_stop_previews_and_verifies_exact_turn(h, monkeypatch, tmp_path, capsys, confirm):
+    from types import SimpleNamespace
+    from test_fix21_k1_replay import operator
+
+    work = stale_work(h, monkeypatch, tmp_path, True, "responses")
+    (old,) = h.service.running()
+    profile = SimpleNamespace(home=work.home, asb=h.asb)
+    work.post(work.next("check"))
+    ref = replay.Receipt(work.prior).reference()
+    before = work.prior.read_bytes()
+    preview = operator(profile, monkeypatch, capsys, "stop", ref)
+    assert preview["status"] == "confirmation_required" and preview["suggested_action"].endswith(ref + " --yes")
+    assert before == work.prior.read_bytes() and not h.asb.interrupts
+
+    def interrupt(thread, *, turn_id):
+        assert (thread, turn_id) == (old["thread"], old["row"]["id"])
+        h.asb.interrupts.append(turn_id)
+        if confirm:
+            old["row"]["status"] = "TURN_STATUS_INTERRUPTED"
+        raise TimeoutError()
+
+    monkeypatch.setattr(h.asb, "interrupt_turn", interrupt)
+    report = operator(profile, monkeypatch, capsys, "stop", ref, "--yes", code=0 if confirm else 1)
+    assert report["status"] == ("stop_confirmed" if confirm else "stop_unconfirmed")
+    assert h.asb.interrupts == [old["row"]["id"]]
+    h.service.silent = False
+    work.time.seconds = 960
+    new = work.next("continue")
+    reply = work.post(new)
+    assert reply.status_code == (200 if confirm else 409)
+    assert len(h.asb.added) == (2 if confirm else 1)

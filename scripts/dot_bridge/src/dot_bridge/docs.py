@@ -621,7 +621,7 @@ def cli_text(spec, owner=None):
             out.append(
                 "A stream can be cut. Then repeat the identical keyed request. "
                 "That recovers the original worker turn. "
-                "\n\nAn unfinished turn can have no reader for 5 minutes. "
+                "\n\nOutside worker environments, an unfinished turn can have no reader for 5 minutes. "
                 "The gateway then tries to stop it. This also holds across restarts. "
                 "A new message in that conversation stops the disconnected turn sooner. "
                 "An answer completed before cleanup remains available on retry.\n\n"
@@ -635,7 +635,8 @@ def cli_text(spec, owner=None):
                 "For admitted work or lost tool replies, request recovery. Retry the identical request.\n\n"
                 "Use `--confirm-not-admitted` to require proof of non-admission. "
                 "This option cannot override uncertain evidence. "
-                "The gateway retires unattended receipts after 24 hours. It blocks accidental resubmission."
+                "The gateway retains receipts for verified running environment work. "
+                "Preview stopping that turn with `dot_bridge replay stop REF`. Repeat with `--yes` to request the stop."
             )
         if key == "mcp":
             out.append(

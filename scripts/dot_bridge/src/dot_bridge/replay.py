@@ -886,11 +886,11 @@ class Receipt:
         stable = {k: v for k, v in self.data.items() if k not in (*_CLOCK_FIELDS, "reconcile_at", "identity_scan")}
         return self.path.stem[:12] + "-" + _digest(stable)[:16]
 
-    def command(self):
+    def command(self, action="resolve"):
         """The way out for an operator. The receipt of a pooled request is in the home of its member."""
         member = self.pooled or self.data.get("pooled")
         profile = f"--profile {shlex.quote(member)} " if isinstance(member, str) else ""
-        return f"dot_bridge {profile}replay resolve {self.reference()}"
+        return f"dot_bridge {profile}replay {action} {self.reference()}"
 
     def _elapsed_seconds(self):
         created = self.data.get("created_at") or self.data.get("first_seen") or self.path.stat().st_mtime
@@ -1224,9 +1224,10 @@ class Receipt:
         error = self.prior_error("still runs in its worker environment", waited=waited)
         if error.reason != "recovery_wait_expired":
             error.reason = "prior_request_open"
+        error.details["operator_action"] = self.command("stop")
         error.args = (
             f"The earlier work was submitted at {stamp(start)} and still runs in its worker environment. "
-            f"Its last sign of progress {last}. Commands can change files. Check them first. Run {self.command()}.",
+            f"Its last sign of progress {last}. Commands can change files. Check them first. Preview stopping this turn with {self.command('stop')}.",
         )
         return error
 
@@ -2090,6 +2091,47 @@ def _verified_receipt(home, ref):
                 yield receipt
                 return
     raise ValueError("Submission missing, ambiguous or changed. Run dot_bridge replay status.")
+
+
+def stop(home, ref, asb, *, yes=False):
+    """Interrupt only the exact turn verified under the original receipt lock."""
+    from .upstream import request_deadline
+
+    with _verified_receipt(home, ref) as prior:
+        worker = saved_worker(home, prior.data)
+        if not worker or (worker.get("environment") or {}).get("mode") not in ("managed", "pc_readonly"):
+            raise ValueError("Cannot verify the original worker environment. Check replay status.")
+        thread = worker["thread_id"]
+        saved = prior.data.copy()
+        if saved.get("phase") == "expired":
+            saved["phase"] = saved.get("prior_phase")
+        found = lookup(asb, thread, saved)
+        if (
+            not (saved.get("turn_id") or saved.get("client_message_id"))
+            or found.status != "in_progress"
+            or not found.turn_id
+        ):
+            raise ValueError("Cannot verify this turn as running. Check replay status.")
+        if not yes:
+            return dict(
+                status="confirmation_required",
+                warning="Stopping the turn can leave commands running and files changed.",
+                suggested_action=prior.command("stop") + " --yes",
+            )
+        try:
+            with request_deadline(time.monotonic() + 3):
+                asb.interrupt_turn(thread, turn_id=found.turn_id)
+        except PolicyRefusal:
+            raise
+        except (BridgeError, OSError, httpx.TransportError):
+            pass  # The interrupt may have reached the service. Read its result independently.
+        result = lookup(asb, thread, saved | {"turn_id": found.turn_id})
+        if result.turn_id == found.turn_id and result.status in TERMINAL_STATUSES:
+            prior.retire(result, require_proof=True, asb=asb, thread=thread)
+            return dict(
+                status="stop_confirmed", remote_status=result.status, suggested_action="Send a new message to continue."
+            )
+        return dict(status="stop_unconfirmed", suggested_action="Check the original turn with " + prior.command() + ".")
 
 
 def resolve(home, ref, asb=None, *, confirm_not_admitted=False):

@@ -446,6 +446,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     actions = recovery.add_subparsers(dest="replay_action", required=True)
     actions.add_parser("status", parents=[sub_globals], help="List pending submissions and remote evidence.")
     resolve = actions.add_parser("resolve", parents=[sub_globals], help="Request recovery or clear a verified refusal.")
+    stop = actions.add_parser("stop", parents=[sub_globals], help="Preview stopping an earlier environment turn.")
+    stop.add_argument("ref", help="Reference from the warning or replay status.")
+    stop.add_argument("--yes", action="store_true", help="Ask the service to stop this turn.")
     resolve.add_argument("ref", help="Redacted reference from dot_bridge replay status.")
     resolve.add_argument(
         "--confirm-not-admitted",
@@ -3918,13 +3921,20 @@ def main(argv: list[str] | None = None) -> int:
                         report["pools"] = pools
                 else:
                     try:
-                        report = replay.resolve(
-                            pctx.codex_home, args.ref, asb, confirm_not_admitted=args.confirm_not_admitted
-                        )
+                        if args.replay_action == "stop":
+                            report = replay.stop(pctx.codex_home, args.ref, asb, yes=args.yes)
+                        else:
+                            report = replay.resolve(
+                                pctx.codex_home, args.ref, asb, confirm_not_admitted=args.confirm_not_admitted
+                            )
                     except ValueError as exc:
                         raise ValidationError(str(exc)) from exc
             _emit(report, as_json=args.as_json)
-            return int(args.replay_action == "resolve" and report.get("status") == "blocked")
+            return int(
+                report.get("status") == "stop_unconfirmed"
+                or args.replay_action == "resolve"
+                and report.get("status") == "blocked"
+            )
         if args.command == "fleet":
             from . import fleet
 

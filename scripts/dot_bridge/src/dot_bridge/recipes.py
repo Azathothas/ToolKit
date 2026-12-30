@@ -160,6 +160,7 @@ OWNERS = {
             "replay": "replay status",
             "replay status": "replay status --json",
             "replay resolve": "replay resolve REF",
+            "replay stop": "replay stop REF",
             "acp": "acp",
             "exec": "exec --help",
             "exec wrap": "exec wrap --print-wiring",

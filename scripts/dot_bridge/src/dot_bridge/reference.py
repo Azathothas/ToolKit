@@ -2056,8 +2056,8 @@ For automatic retries, supply Idempotency-Key or stable session and turn IDs on 
 Without a retry identity, repeated requests normally run independently.
 
 After a stream breaks, repeat the identical keyed request promptly to resume the original worker turn.
-Sending a new user message in that conversation instead stops the disconnected turn before the new one starts.
-After five minutes without a reader, the gateway checks the turn and tries to stop it if still running.
+Outside worker environments, a new user message stops the disconnected turn before the next one starts.
+After five minutes without a reader, the gateway checks those turns and tries to stop any still running.
 
 This deadline survives a gateway restart. Completed answers remain available for replay.
 If the gateway stopped the turn, repeats receive HTTP 410 `reader_timeout`. Send a new message in the same conversation.
@@ -2078,7 +2078,11 @@ Run `dot_bridge replay resolve REF --codex-home HOME` to clear verified non-admi
 Retry the original request after recovery_requested. `--confirm-not-admitted` requires verified non-admission.
 If resolution reports `blocked`, check the original turn and tool results. Never resend on missing evidence.
 
-The gateway retires unattended receipts after 24 hours. Check the prior result before starting another request.
+The gateway keeps the receipt while earlier environment work is known to be running.
+A warning shows when the work was submitted and when the gateway last observed progress.
+Use the original profile and run `dot_bridge replay stop REF` to preview stopping that turn.
+Repeat with `--yes` to request the stop. Check the original result if the service cannot confirm it.
+Retrying a warning leaves the running turn alone.
 
 The gateway reserves eight reader slots beyond producer capacity. A full reader pool can still refuse joins.
 Stored replies and joins appear in the access log as local work without billing.
@@ -2281,9 +2285,10 @@ A turn that nobody can verify gets 20 seconds. It gets 15 minutes if the service
 Then the gateway interrupts it and starts anew from the full history on a free member.
 The access log shows this as `isolated_rebuild` in replay_outcome.
 
-Work that can change files at the service never starts anew by itself. Its request gets one final 409.
-If such work still runs after 15 minutes, one refusal says so. The next message then goes on with a new worker.
-Both can then write in the same place, so check the files first. A repeat of the refused message counts as the next one.
+If earlier environment work still runs, a warning names the original submission time and any observed progress.
+The gateway keeps new requests and automatic repeats waiting for that turn to end.
+Run the stop preview from the warning to review the effect of interrupting the turn.
+When the service cannot verify earlier work, check its files before continuing.
 
 Run `dot_bridge replay status` in the gateway home. It lists each open turn with its member and the next command.
 
