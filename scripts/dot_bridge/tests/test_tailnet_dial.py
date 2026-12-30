@@ -8,10 +8,10 @@ import struct
 import subprocess
 import sys
 import threading
-import time
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -194,21 +194,32 @@ def test_a_quiet_connection_over_the_node_stays(dial):
 def test_a_dead_way_costs_three_seconds_and_no_more(dial, way):
     """A client with ConnectTimeout=10 must still get its turn over the machine's own Tailscale."""
 
-    def answer(one):
-        with suppress(OSError):
-            while way == "slow":
-                one.sendall(b"x")
-                threading.Event().wait(0.3)
-            one.recv(1 << 16)
-            threading.Event().wait(30)
+    elapsed = 0
+    waits = []
+    with socket.create_server(("127.0.0.1", 0)) as door:
+        dial.plain["NODE"] = door.getsockname()
+        dial.plain["own"] = lambda: "tailscale"
+        dial.plain["time"] = SimpleNamespace(monotonic=lambda: elapsed)
+        network = dial.plain["socket"] = Mock(wraps=socket)
+        network.AF_INET, network.SOCK_STREAM = socket.AF_INET, socket.SOCK_STREAM
+        with socket.create_connection(door.getsockname(), timeout=30) as client, door.accept()[0] as peer:
+            stream = network.create_connection.return_value = Mock(wraps=client)
+            if way == "slow":
+                peer.sendall(b"xx")
 
-    dial.plain["NODE"], dial.plain["own"] = door_of(answer).getsockname(), lambda: "tailscale"
-    assert dial.plain["LIMIT_S"] == 3
-    dial.plain["LIMIT_S"] = 0.8
-    begun = time.monotonic()
-    with pytest.raises(OSError):
-        dial.plain["road"]("100.64.0.9", 22)
-    assert 0.7 < time.monotonic() - begun < 2
+            def read(size):
+                nonlocal elapsed
+                waits.append(client.gettimeout())
+                data = client.recv(size)
+                elapsed += 1  # One second of the opening budget passed for each received byte.
+                return data
+
+            stream.recv.side_effect = read
+            assert dial.plain["LIMIT_S"] == 3
+            with pytest.raises(TimeoutError):
+                dial.plain["road"]("100.64.0.9", 22)
+            assert network.create_connection.call_args.kwargs["timeout"] == 3
+            assert waits == ([3, 2, 1] if way == "slow" else [3])
 
 
 def test_a_guest_turns_an_address_into_the_name_that_its_router_knows(dial, monkeypatch):

@@ -1982,10 +1982,6 @@ test_stuck_conversations.py	877	test_only_new_output_proves_that_the_turn_goes_o
 test_stuck_conversations.py	933	env	Harness(confirm_wait_seconds)	0.0
 test_stuck_conversations.py	963	start_and_leave	time.sleep	0.01
 test_stuck_conversations.py	1227	test_success_and_error_for_an_open_call_are_refused	time.sleep	0.02
-test_tailnet_dial.py	201	test_a_dead_way_costs_three_seconds_and_no_more.answer	wait	0.3
-test_tailnet_dial.py	207	test_a_dead_way_costs_three_seconds_and_no_more	LIMIT_S	0.8
-test_tailnet_dial.py	211	test_a_dead_way_costs_three_seconds_and_no_more	time.monotonic() - begun	0.7
-test_tailnet_dial.py	211	test_a_dead_way_costs_three_seconds_and_no_more	time.monotonic() - begun	2.0
 test_tailnet_hardening.py	87	rig	STATUS_RETRY_S	0.0
 test_tailnet_hardening.py	221	test_leave_during_a_join_is_deferred_to_the_join	LEAVE_LOCK_WAIT_S	0.05
 test_tailnet_worker.py	560	test_agent_spawn_joins_after_the_first_turn_and_close_leaves	call(timeout)	2.0
