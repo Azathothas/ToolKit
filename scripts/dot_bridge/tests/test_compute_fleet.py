@@ -1285,3 +1285,21 @@ def test_resume_finishes_rejected_host_before_another_allocation(cloud, monkeypa
     answer, code = cloud.up("--continue", report)
     assert code == 0 and answer["given_out"] == ["work-1"]
     assert cloud.leases == 2 and cloud.ended == ["work-1"] and old not in cloud.manager.records()
+
+
+def test_interrupt_with_full_journal_reports_the_existing_lease(cloud, monkeypatch):
+    def interrupt(call):
+        cloud.lease("work-1", call.fleet.ident, admitted=False)
+
+        def full(*args, **kwargs):
+            raise OSError(28, "disk full")
+
+        monkeypatch.setattr(call.fleet, "save", full)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(compute_fleet.Call, "run", interrupt)
+    result, code = cloud.up("work", "--count", "1")
+    assert code == 130 and result["not_given_out"] == ["work-1"]
+    assert "not saved" in result["detail"]
+    assert cloud.up(*result["cancel_argv"][-2:])[1] == 0
+    assert cloud.leases == len(cloud.ended) == 1

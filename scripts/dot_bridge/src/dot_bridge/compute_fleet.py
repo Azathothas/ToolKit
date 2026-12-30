@@ -1066,9 +1066,16 @@ def interrupted(call, as_json):
     call.stop.set()
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-    call.fleet.save()
+    detail = None
+    try:
+        call.fleet.save()
+    except OSError as exc:
+        detail = f"The last fleet update was not saved ({exc.strerror}). Check the fleet journal before continuing."
     ensure_for_leases(call.manager)
     report = {**call.report(), "state": "interrupted"}
+    if detail:
+        report["detail"] = detail
+        print(detail, file=sys.stderr)
     print(f"\ndot_bridge compute up: stopped. This is what there is now.\n{table(report)}", file=sys.stderr, flush=True)
     if as_json:
         out = sys.__stdout__  # The command line holds back what goes to stdout until its clients are closed.
