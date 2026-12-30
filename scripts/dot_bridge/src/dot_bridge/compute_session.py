@@ -1035,6 +1035,8 @@ def failure_line(verb, exc, home=None, host=None):
     """One line for stderr: a reason code, what happened, and whether another try can help."""
     code, what, ending = failure(exc)
     what = what if what.endswith((".", "?", "!")) else what + "."
+    if (getattr(exc, "details", None) or {}).get("guest_wait_s"):
+        return f"dot_bridge compute {verb}: {code}: {what}"
     if ending == RETRY:
         advice = "Try again."
     else:
@@ -1219,8 +1221,20 @@ def proxy(manager, host, route="auto", *, host_plane=False, replacement_copy=Non
     deadline = time.monotonic() + SETUP_SECONDS
     if not bridge_env.get(TICKET_ENV):
         compute_switch.refuse(manager.home)
-    with setup_notice("lease authorization"), request_deadline(deadline):
-        worker, row = authorize(manager, host, purpose="host-proxy" if host_plane else "proxy")
+    purpose = "host-proxy" if host_plane else "proxy"
+    with setup_notice("lease authorization"):
+        try:
+            with request_deadline(deadline):
+                worker, row = authorize(manager, host, purpose=purpose)
+        except BridgeError as exc:
+            remaining = exc.details.get("guest_wait_s") if exc.code == "lease_restarted" else None
+            if not remaining:
+                raise
+            # A confirmed guest restart can take longer than ordinary proxy setup.
+            with request_deadline(time.monotonic() + remaining + SETUP_SECONDS):
+                worker, row = authorize(manager, host, purpose=purpose)
+            deadline = time.monotonic() + SETUP_SECONDS
+    with request_deadline(deadline):
         if replacement_copy and worker == replacement_copy[0]:
             # The replacement's own copy uses stock SSH. Keep all admission and writer checks.
             member = row["compute"]

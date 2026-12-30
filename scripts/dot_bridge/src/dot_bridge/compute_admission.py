@@ -728,6 +728,8 @@ def derive(manager, worker, row):
         else:
             detail += f", and {TIMER_DOWN}."
         out.update(error_class=Outcome.TRANSIENT.value, detail=detail)
+        if requested_wait(member):
+            out.update(detail=GUEST_RESTARTS, next_argv=None)
     if out["reason"] in {"admission_incomplete", "readiness_stale", "no_verified_route", "lease_timer_down"}:
         causes = [
             {
@@ -1167,6 +1169,13 @@ GUEST_BACK_S = 900  # A guest that is not back by then needs the longer words.
 GUEST_RESTARTS = "The guest restarts and is back in about 5 minutes. There is nothing to do."
 
 
+def requested_wait(member):
+    note = member.get("restart") or {}
+    if note.get("requested") and comes_back(member) and not note.get("incomplete"):
+        return max(0, min(GUEST_BACK_S, GUEST_BACK_S - (time.time() - note.get("at", 0))))
+    return 0
+
+
 def restart_words(manager, worker, exc):
     """In the first seconds after a restart of a guest, a login meets whatever is half there: a kit without an answer,
     or a record that the timer has just changed. Return the one sentence for all of it, or `exc` as it is."""
@@ -1202,7 +1211,10 @@ def not_admitted(manager, worker, member, text="Lease admission incomplete."):
         text = "The machine restarted, and the lease timer admits it again. This takes minutes." + again
         if "guest_options" in member and not note.get("incomplete") and time.time() - note.get("at", 0) < GUEST_BACK_S:
             text = GUEST_RESTARTS
-        return BridgeError(text, code="lease_restarted", details={"reason": "restarted"})
+        details = {"reason": "restarted"}
+        if remaining := requested_wait(member):
+            details["guest_wait_s"] = remaining
+        return BridgeError(text, code="lease_restarted", details=details)
     if member.get("guest_stopped"):
         text = "A command stopped the guest. Start it with compute guest up, then run compute up --resume."
         why = "guest_stopped"
@@ -1225,12 +1237,34 @@ def enough_time(row, grant):
     )
 
 
+def login_row(manager, worker, *, wait=True):
+    """Join the timer after a requested guest restart. Certification uses its own ticket and cannot wait on itself."""
+    end = min(current_deadline() or float("inf"), time.monotonic() + GUEST_BACK_S)
+    first = True
+    while True:
+        row = manager.record(worker)
+        member = (row or {}).get("compute") or {}
+        if (
+            not wait
+            or (row or {}).get("state") != "running"
+            or not requested_wait(member)
+            or session_admitted(member)
+            or time.monotonic() + 2 >= end
+        ):
+            return row
+        if first:
+            local(manager, worker, row)
+            compute_maintenance.ensure(manager.home)
+            first = False
+        time.sleep(2)
+
+
 def _authorize(manager, host, purpose, live):
     from .registry import process as bridge_env
 
     worker = compute_session.resolve_handle(manager, host)
     token = bridge_env.get(compute_session.TICKET_ENV)
-    row = manager.record(worker)
+    row = login_row(manager, worker, wait=live and not token and purpose != "host-proxy")
     from .env_access import DRAFT_SETTLE_S
 
     state_now = (row or {}).get("state")
@@ -1747,6 +1781,8 @@ def recovery(manager, worker, reason):
         return pre + ["down", worker]
     if row.get("state") == "running" and (row.get("compute") or {}).get("guest_stopped"):
         return pre + ["guest", "up", worker]
+    if reason == "lease_restarted" and requested_wait(row.get("compute") or {}):
+        return None
     if reason == "command_too_long":  # The same start would fail again.
         return pre + ["status" if was_admitted(row) else "down", worker]
     if row.get("state") == "running":
@@ -2418,7 +2454,7 @@ def connect(manager, args, *, attempt=0):
         worker = compute_session.resolve_handle(manager, worker)
         if getattr(args, "ssh_target", "guest") == "container":
             return connect_host(manager, worker, args)
-        row = manager.record(worker)
+        row = login_row(manager, worker)
         if row is None:
             out.update(reason=NO_ACTIVE_RECORD, detail="No active compute lease.")
             return out, 1

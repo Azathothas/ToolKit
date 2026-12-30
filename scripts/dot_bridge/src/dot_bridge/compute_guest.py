@@ -420,6 +420,8 @@ def command(manager, args):
                 member["uml_identity"] = observed
                 if args.guest_action in ("up", "restart"):
                     member["guest_stopped"] = False
+                if args.guest_action == "restart" and member.get("admitted_at"):
+                    member["restart"] = {"at": time.time(), "reason": "restarted", "requested": True}
                 if data.get("network") in {"passt", "podnet"}:
                     member["guest_engine"] = data.get("engine", "inproc")
                     member["guest_net"] = data["network"]
@@ -427,7 +429,11 @@ def command(manager, args):
                 data = {k: v for k, v in data.items() if k not in {"machine_id", "host_key"}}
                 data["host_fingerprint"] = compute_keys.fingerprint(observed["host_key"])
         out = {"handle": worker, **data}
-        if args.guest_action in ("up", "restart"):
+        if args.guest_action == "restart" and (member.get("restart") or {}).get("requested"):
+            from .compute_admission import GUEST_RESTARTS
+
+            out["detail"] = GUEST_RESTARTS
+        elif args.guest_action in ("up", "restart"):
             from .compute_admission import prefix
 
             out["next_argv"] = prefix(manager) + ["up", "--resume", worker]

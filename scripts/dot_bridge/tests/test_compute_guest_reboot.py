@@ -444,3 +444,39 @@ def test_another_guest_in_its_place_is_named_and_final(guest, capsys):
     assert " environment_replaced: " in capsys.readouterr().err
     guest.visit()
     assert session.run_proxy(guest.m, HANDLE) == 77 and guest.passes == 0
+
+
+def test_manual_restart_and_first_login_join_the_same_recovery(guest, monkeypatch):
+    args = SimpleNamespace(handle=HANDLE, guest_action="restart", net=None, ram_percent=None, size=None)
+    result, code = compute_guest.command(guest.m, args)
+    assert code == 0 and result.get("detail") == admission.GUEST_RESTARTS
+    assert "next_argv" not in result
+    assert lifecycle.waits_for_admission(guest.member)
+    with monkeypatch.context() as fast:
+        fast.setattr(
+            admission.time, "sleep", lambda seconds: pytest.fail("A cached login check must return immediately.")
+        )
+        with pytest.raises(session.BridgeError) as pending:
+            admission.authorize(guest.m, HANDLE, purpose="proxy", live=False)
+        assert pending.value.code == "lease_restarted"
+
+    from contextvars import Context
+
+    guest.boots()
+    started = guest.now
+
+    def timer(seconds):
+        guest.now += seconds
+        # During the pass the certification process uses its own ticket.
+        guest.takes = 0
+        if guest.now >= started + 240:
+            Context().run(guest.visit)
+
+    monkeypatch.setattr(admission.time, "sleep", timer)
+    assert session.run_proxy(guest.m, HANDLE) == 0, (
+        guest.noted,
+        guest.passes,
+        guest.member.get("admission"),
+        guest.member.get("restart"),
+    )
+    assert guest.passes == 1

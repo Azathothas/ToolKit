@@ -133,7 +133,8 @@ def test_an_older_kernel_takes_the_disk_at_its_next_start(guest):
     out, code = guest.run("dev", "80", "--at-restart")
     assert code == 0 and (out["state"], out["reason"]) == ("pending", "lease_disk_at_restart"), out
     assert guest.image == 80 * GB and guest.calls == ["check", "extend"]
-    assert out["next_argv"][-3:] == ["guest", "restart", HANDLE] and "compute up --resume dev" in out["detail"]
+    assert out["next_argv"][-3:] == ["guest", "restart", HANDLE] and "Login waits for admission." in out["detail"]
+    assert "--resume" not in out["detail"]
     guest.check, guest.calls[:] = compute_grow.OLD_IMAGE, []
     out, code = guest.run("dev", "90", "--at-restart")  # An older image would never take it.
     assert code == 1 and out["reason"] == "lease_disk_fixed" and guest.image == 80 * GB

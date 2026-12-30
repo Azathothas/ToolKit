@@ -2661,8 +2661,8 @@ then reports `degraded` with the transient reason `cloud_env_busy`. The lease ke
 the timer checks again after 30 s.
 
 Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the guest disk
-at first boot instead of reading the disk image again. For write-heavy work such as test worktrees, prefer the guest's
-tmpfs (`/dev/shm`), which a guest restart clears. A scoped retry uses `dot_bridge compute up --resume LEASE --json`.
+at first boot instead of reading the disk image again. A login after `compute guest restart LEASE` waits for admission.
+For write-heavy work such as test worktrees, prefer the guest's tmpfs (`/dev/shm`), which a restart clears.
 Routes: the portal, `platform`, `tailnet` for an enrolled guest, and rendezvous by name.
 
 An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. A login
