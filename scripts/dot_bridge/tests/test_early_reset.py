@@ -120,3 +120,25 @@ def test_recreated_refusal_rejects_old_preview_and_turn(closed, monkeypatch):
     assert limits.clear(ref, True)["status"] == "stale"
     limits.served(before)
     assert limits.blocked(limits.health(home))
+
+
+def test_failed_usage_interrupts_confirmation(closed):
+    home, clock = closed
+    read(home, Mock(return_value=usage(0)))
+    clock.monotonic.return_value += 10
+    with pytest.raises(PermissionError):
+        read(home, Mock(side_effect=PermissionError))
+    read(home, Mock(return_value=usage(0)))
+    assert limits.blocked(limits.health(home))
+
+
+def test_overlapping_requests_cannot_confirm_each_other(closed):
+    home, clock = closed
+
+    def delayed(*args):
+        read(home, Mock(return_value=usage(0)))
+        clock.monotonic.return_value += 10
+        return usage(0)
+
+    read(home, delayed)
+    assert limits.blocked(limits.health(home))

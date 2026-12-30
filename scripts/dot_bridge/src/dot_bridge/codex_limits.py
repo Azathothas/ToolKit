@@ -194,7 +194,7 @@ def served(before):
                 atomic_write_text(_path(), json.dumps(rows), private=True)
 
 
-def observe(before, raw):
+def observe(before, raw, *, started=None):
     if not before:
         return
     key, row = before
@@ -210,7 +210,7 @@ def observe(before, raw):
             data["accounts"][key] = dict(row=row, first=now, read=now)
         elif first is None or now < first:
             check["first"] = now
-        elif now - first >= CONFIRM_S:
+        elif (now if started is None else started) - first >= CONFIRM_S:
             del rows[key]
             atomic_write_text(_path(), json.dumps(rows), private=True)
 

@@ -1861,9 +1861,13 @@ class DotsBackendClient:
         from . import codex_limits
 
         before = codex_limits.ticket(getattr(self.auth, "codex_home", None))
-        raw = self.request_json("GET", BACKEND_PATHS["usage"])
-        codex_limits.observe(before, raw)
-        return raw
+        started = codex_limits.time.monotonic()
+        raw = None
+        try:
+            raw = self.request_json("GET", BACKEND_PATHS["usage"])
+            return raw
+        finally:
+            codex_limits.observe(before, raw, started=started)
 
     def get_wham_models(self, *, client_version: str | None = None) -> dict[str, Any]:
         ver = (client_version or "").strip() or detect_codex_cli_version()
