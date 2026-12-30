@@ -150,6 +150,7 @@ def survey(root, exclude=(), *, whole=True):
                 pass  # Named above: such a folder has another owner or cannot be read.
     disk = shutil.disk_usage(root)
     return dict(
+        writable_root=whole and os.access(root, os.W_OK | os.X_OK),
         size=sum(sizes.values()),
         largest=max(sizes.items(), key=lambda item: item[1], default=("", 0)),
         disk=[disk.total, disk.free],

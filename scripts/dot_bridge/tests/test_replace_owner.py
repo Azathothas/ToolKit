@@ -981,3 +981,18 @@ def test_publication_conflict_releases_the_winner_for_recovery(tmp_path, monkeyp
     assert code and result["state"] == "kept" and result["stage"] == "complete"
     assert "compute ssh n1" in result["detail"] and "/workspace/work" in result["detail"]
     assert "fleet" not in s.rows["n1"]["compute"] and set(s.rows) == {"n1", "old"}
+
+
+@linux
+def test_read_only_workspace_root_refuses_notice_before_purchase(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    access = files.os.access
+    monkeypatch.setattr(
+        files.os, "access", lambda path, flags: False if path == root and flags & os.W_OK else access(path, flags)
+    )
+    report = files.survey(root)
+    monkeypatch.setattr(work, "remote", lambda *args: report)
+    with pytest.raises(BridgeError, match="Nothing was leased"):
+        work.require_movable(None, {"handle": "old", "renew_until_verified": True})
+    work.require_movable(None, {"handle": "old", "renew_until_verified": True, "end_old": True})

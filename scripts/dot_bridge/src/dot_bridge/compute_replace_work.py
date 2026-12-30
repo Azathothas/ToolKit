@@ -124,7 +124,19 @@ def remote(manager, item, handle, verb, *args):
         isinstance(row, dict)
         and "guest_options" in row.get("compute", {})
         and verb
-        in ("survey", "inventory", "recovered", "repos", "expect", "pack", "install", "release", "baseline", "changes")
+        in (
+            "survey",
+            "inventory",
+            "recovered",
+            "repos",
+            "expect",
+            "pack",
+            "install",
+            "release",
+            "baseline",
+            "changes",
+            "notice",
+        )
     ):
         # Probe the actual guest. Without sudo, the ordinary survey names entries it cannot carry.
         argv = ["sh", "-c", 'if sudo -n -- true 2>/dev/null; then exec sudo -n -- "$@"; fi; exec "$@"', "sh", *argv]
@@ -269,6 +281,11 @@ def movable(manager, item):
     if not item.get("winner") and (text := room(found)):  # Later the disks themselves decide.
         raise BridgeError(
             text, code="replacement_unverified", details={"unmovable": dict(count=0, first=text, lines=[])}
+        )
+    if not item.get("end_old") and found.get("writable_root") is False:
+        path = "/workspace/" + replace_files.MOVE_NOTICE
+        return dict(
+            count=1, first=f"The source cannot create {path}", lines=["Make /workspace writable before retrying."]
         )
     if not found["count"]:
         return None
