@@ -544,3 +544,18 @@ def test_old_reply_leaves_current_group_operational(owner):
     compute_group.heard(owner.m, HANDLE, old, "first")
     assert owner.machine.list is not None
     assert owner.note()["name"] == "second"
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="the group helper runs on Linux")
+@pytest.mark.parametrize("help_exit", [0, 64])
+def test_the_group_dials_once_with_the_installed_routers_options(tmp_path, monkeypatch, help_exit):
+    from dot_bridge import group_door
+
+    program = tmp_path / "podnet"
+    program.write_text(f"#!/bin/sh\n[ \"$*\" = 'relay connect --wait 0 --help' ] || exit 1\nexit {help_exit}\n")
+    program.chmod(0o700)
+    monkeypatch.setattr(group_door, "PODNET", program)
+    command = group_door.way_in({"name": "pair"}, tmp_path / "token")
+    assert command[:4] == [str(program), "relay", "connect", "pair"]
+    assert ("--wait" in command) == (help_exit == 0)
+    assert "--resume" in command

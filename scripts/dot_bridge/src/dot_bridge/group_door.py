@@ -87,6 +87,15 @@ def node(pair):
 
 
 def way_in(pair, token_file):
+    # An interrupted group update can leave the preceding router installed. Probe the parser without a peer or input.
+    help_result = subprocess.run(
+        [str(PODNET), "relay", "connect", "--wait", "0", "--help"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+    )
+    wait = [] if help_result.returncode == 64 else ["--wait", str(TRY_S)]
     return [
         str(PODNET),
         "relay",
@@ -95,8 +104,7 @@ def way_in(pair, token_file):
         "--token-file",
         str(token_file),
         "--resume",
-        "--wait",
-        str(TRY_S),
+        *wait,
         "-q",
     ]
 
