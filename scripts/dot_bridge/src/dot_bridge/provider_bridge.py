@@ -3172,14 +3172,28 @@ class WorkerBridge:
         if binding.lost_submission != ref or session and session.running_receipt != ref:
             # A fresh gateway may have no local session for a worker it must protect.
             def protect(row):
-                if row and row.get("thread_id") == thread and row.get("generation", 1) == prior.data.get("generation"):
-                    row["running_receipt"] = ref
-                    row["uncertain_dispatch"] = prior.locator()
+                if (
+                    not row
+                    or row.get("thread_id") != thread
+                    or row.get("generation", 1) != prior.data.get("generation")
+                ):
+                    raise BridgeError(
+                        "The original worker changed before its locator could be saved. Check replay status.",
+                        code="conversation_conflict",
+                    )
+                known = (replay.verified_locator(row) or {}).get("receipt", row.get("running_receipt"))
+                if known and known != ref:
+                    raise BridgeError(
+                        "The worker already has a different pending submission. Check replay status.",
+                        code="conversation_conflict",
+                    )
+                if session and session.thread_id == thread and session.generation == prior.data.get("generation"):
+                    session.running_receipt = ref
+                row["running_receipt"] = ref
+                row["uncertain_dispatch"] = prior.locator()
                 return row
 
             binding.suspected_submission = ref
-            if session and session.thread_id == thread and session.generation == prior.data.get("generation"):
-                session.running_receipt = ref
             try:
                 st.pool.registry.update(key_hash(worker), protect)
             except OSError as exc:

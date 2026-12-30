@@ -314,3 +314,52 @@ def test_unwritable_locator_explains_the_unknown_submission(h, monkeypatch, tmp_
     monkeypatch.setattr(worker_plane, "_atomic_write_json", write)
     assert "still runs" in work.post(request).text
     assert len(h.asb.added) == 1 and not h.asb.interrupts
+
+
+def test_two_writers_cannot_replace_an_unsettled_locator(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from types import SimpleNamespace
+    from dot_bridge import provider_bridge, replay, worker_plane
+    from dot_bridge.errors import BridgeError
+
+    folder = tmp_path / ".dot_bridge"
+    root = folder / "workers"
+    root.mkdir(parents=True)
+    monkeypatch.setattr(worker_plane, "_registry_directory", lambda: tmp_path / "registries")
+    worker = "conversation"
+    key = worker_plane.key_hash(worker)
+    registry = worker_plane.WorkerRegistry(root)
+    registry.update(key, lambda _: dict(status="idle", thread_id="thread", generation=1))
+    ready = Barrier(2)
+
+    def protect(ref):
+        registry = worker_plane.WorkerRegistry(root)
+        state = SimpleNamespace(
+            pool=SimpleNamespace(get=lambda _: None, registry=registry),
+            store=provider_bridge.BindingStore(folder / "bindings"),
+        )
+        prior = replay.Receipt(folder / "replay" / (ref + ".json"))
+        prior.save(
+            state="submitting",
+            phase="dispatching",
+            key=worker,
+            generation=1,
+            client_message_id=ref,
+            thread_hash=worker_plane.short_hash("thread", 32),
+        )
+        binding = state.store.create(worker, "header", "scope")
+        ready.wait(timeout=10)
+        try:
+            provider_bridge.WorkerBridge._remember_running(state, binding, prior, "thread")
+        except BridgeError as exc:
+            assert exc.code == "conversation_conflict"
+            return None
+        return ref
+
+    with ThreadPoolExecutor(max_workers=2) as writers:
+        results = list(writers.map(protect, ["a" * 64, "b" * 64]))
+    assert results.count(None) == 1
+    (winner,) = [ref for ref in results if ref]
+    assert replay.verified_locator(registry.load()[key])["receipt"] == winner
+    assert provider_bridge.BindingStore(folder / "bindings").get(worker).lost_submission == winner
