@@ -2330,6 +2330,8 @@ def codex_text(summary):
     reached = {True: "yes", False: "no", None: "unknown"}[summary["limit_reached"]]
     text = f"5h {window('window_5h')}, weekly {window('window_week')}, limit reached {reached}"
     text += ". " + workspace_text(summary)
+    if limit := summary.get("recorded_limit"):
+        text += f" Pool retry at {limit['until']}. Preview removal with {limit['command']}."
     if summary["asb_nulls"]:
         text += " ASB returned null usage or duration fields."
     return text
@@ -2618,8 +2620,8 @@ class QuotaInspector:
         from . import codex_limits
 
         out["codex"] = codex_summary(out["preflight"], out.get("asb_rate_limits"))
-        if before := codex_limits.ticket(self.ledger.codex_home):
-            out["codex"]["recorded_limit"] = codex_limits._public(*before)
+        if (before := codex_limits.ticket(self.ledger.codex_home)) and (limit := codex_limits._public(*before)):
+            out["codex"]["recorded_limit"] = limit
         add_workspace_history(out["codex"], self.ledger.codex_home)
         try:
             out["reset_credits"] = quota_fields(self.backend.get_rate_limit_reset_credits())

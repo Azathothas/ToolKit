@@ -258,11 +258,14 @@ def refusal(evidence):
 
 
 def _public(key, row):
+    deadline = _deadline(row, _schedule()["accounts"].get(key))
+    if deadline <= time.time():
+        return None
     ref = "codex-" + hashlib.sha256(json.dumps([key, row], sort_keys=True).encode()).hexdigest()[:32]
     return dict(
         account=key[:16],
         since=_stamp(row["at"]),
-        until=_stamp(row["until"]),
+        until=_stamp(deadline),
         why="Recorded Codex usage limit" if row.get("named") else "Recorded Codex usage limit without a reset time",
         ref=ref,
         command=f"dot_bridge recovery clear {ref}",
@@ -270,7 +273,7 @@ def _public(key, row):
 
 
 def refusals():
-    return [_public(key, row) for key, row in _read().items() if re.fullmatch("[a-f0-9]{64}", key)]
+    return [item for key, row in _read().items() if re.fullmatch("[a-f0-9]{64}", key) and (item := _public(key, row))]
 
 
 def clear(ref, apply):
@@ -281,7 +284,7 @@ def clear(ref, apply):
                 rows = _read(strict=True)
                 for key, row in rows.items():
                     item = _public(key, row)
-                    if item["ref"] != ref or not re.fullmatch("[a-f0-9]{64}", key):
+                    if not item or item["ref"] != ref or not re.fullmatch("[a-f0-9]{64}", key):
                         continue
                     if not apply:
                         return dict(item, status="preview", next_command=item["command"] + " --apply")

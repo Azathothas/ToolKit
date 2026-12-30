@@ -521,3 +521,26 @@ def test_superseded_codex_read_cannot_restore_old_disk_refusal(tmp_path, service
         with pytest.raises(BridgeError, match="superseded"):
             older.result()
     assert status._codex_summary(tmp_path)["limit_reached"] is False
+
+
+def test_pool_deadline_in_quota_and_recovery(tmp_path, capsys, services, monkeypatch):
+    from unittest.mock import Mock
+    from dot_bridge import codex_limits as limits
+
+    backend, asb = services
+    backend.get_usage.return_value = backend.get_rate_limit_reset_credits.return_value = {}
+    backend.get_last_codex_rate_limit_headers.return_value = ({}, 0)
+    asb.read_account_rate_limits.return_value = {}
+    monkeypatch.setattr(limits, "_path", lambda: tmp_path / "codex_limit.json")
+    monkeypatch.setattr(limits, "scope", lambda home: "a" * 64)
+    clock = Mock()
+    clock.time.return_value, clock.monotonic.return_value = 1800000000, 300
+    monkeypatch.setattr(limits, "time", clock)
+    limits.remember(tmp_path)
+    clock.time.return_value += 3600
+    row = invoke(tmp_path, capsys, "quota")[1]["codex"]["recorded_limit"]
+    assert row["until"] == limits.health(tmp_path)["retry_after"]
+    assert limits.refusals() == [row]
+    clock.monotonic.return_value += limits.UNKNOWN_S
+    assert "recorded_limit" not in invoke(tmp_path, capsys, "quota")[1]["codex"]
+    assert not limits.refusals()
