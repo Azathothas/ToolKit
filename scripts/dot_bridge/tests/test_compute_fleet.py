@@ -1181,7 +1181,7 @@ def test_full_profile_reports_account_leases_and_profiles_with_space(cloud, monk
 
     homes = {cloud.home: "primary", cloud.home / "second": "second"}
     monkeypatch.setattr(slot_holders, "_profiles", lambda: homes)
-    monkeypatch.setattr(mcp_profile_leases, "capacity", lambda home, *args: 2 if home != cloud.home else 0)
+    monkeypatch.setattr(mcp_profile_leases, "capacity", lambda home, *args, **kw: 2 if home != cloud.home else 0)
     cloud.free = 0
     handle = cloud.lease("old")
     row = cloud.manager.record(handle)
@@ -1209,3 +1209,32 @@ def test_cancel_can_end_unadmitted_spare_when_list_disk_is_full(cloud, monkeypat
         assert code and result["cancel_argv"][-1] == ident
     assert cloud.names() == [] and cloud.leases == len(cloud.ended) == 1
     assert cloud.up("--cancel", ident)[1] == 0
+
+
+def test_unreadable_profile_discovery_marks_capacity_partial(cloud, monkeypatch):
+    from dot_bridge import mcp_compute, slot_holders
+
+    monkeypatch.setattr(slot_holders, "_profiles", lambda: None)
+    cloud.free = 0
+    report, code = cloud.up("work", "--count", "1")
+    assert report["capacity"]["partial"]
+    assert "at least 0" in report["detail"]
+    assert mcp_compute.compact(report, code)["capacity"] == report["capacity"]
+
+
+def test_signed_out_profile_cannot_offer_its_stale_publication(cloud, monkeypatch):
+    from dot_bridge import compute_capacity, slot_holders
+
+    other = cloud.home / "second"
+    (other / ".dot_bridge").mkdir(parents=True)
+    (other / ".dot_bridge/cloud-readiness.json").write_text(
+        json.dumps({"account": "a" * 64, "publications": {"config": {"name": "compute"}}})
+    )
+    from dot_bridge import mcp_profile_leases
+
+    monkeypatch.setattr(mcp_profile_leases, "compute_config_name", lambda name: True)
+    monkeypatch.setattr(configurations, "free", lambda manager, names, blocked, **kw: list(names))
+    monkeypatch.setattr(slot_holders, "_profiles", lambda: {cloud.home: "first", other: "second"})
+    report = {}
+    compute_capacity.explain(cloud.manager, report)
+    assert report["capacity"]["available_profiles"] == {}

@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: 0BSD
 """Local capacity evidence for a start that did not obtain its requested configuration."""
 
+from types import SimpleNamespace
+
+from .auth import AuthManager
 from .container_lock import compute_root
 from .env_access import Environments
 from .errors import BridgeError
@@ -10,24 +13,36 @@ def explain(manager, report, *, profiles=None):
     from .mcp_profile_leases import capacity
     from .slot_holders import _profiles
 
-    homes = dict((_profiles() or {}) if profiles is None else profiles)
+    discovered = _profiles() if profiles is None else profiles
+    partial = discovered is None
+    homes = dict(discovered or {})
     homes.setdefault(manager.home, "current")
     profile = homes[manager.home] or "current"
     try:
         account = compute_root(manager.home, manager.asb).name
     except (BridgeError, OSError, ValueError, TypeError, AttributeError):
+        report["capacity"] = {"profile": profile, "partial": True}
+        report["detail"] = " ".join(
+            filter(None, (report.get("detail"), "The selected account could not be verified on this PC."))
+        )
         return
     leases, available = set(), {}
-    partial = False
     for home, label in homes.items():
         try:
             errors = {}
-            source = manager if home == manager.home else Environments(home, None, None)
+            source = (
+                manager if home == manager.home else Environments(home, None, SimpleNamespace(auth=AuthManager(home)))
+            )
             for handle, row in source.records(errors=errors).items():
                 if row.get("account") == account and not row.get("reservation_released"):
                     leases.add(row.get("environment_id") or handle)
             partial |= bool(errors)
-            if label and home != manager.home and (room := capacity(home, "compute_up", {})):
+            if (
+                not errors
+                and label
+                and home != manager.home
+                and (room := capacity(home, "compute_up", {}, manager=source))
+            ):
                 available[label] = room
         except (OSError, TypeError, AttributeError, ValueError, BridgeError):
             partial = True
