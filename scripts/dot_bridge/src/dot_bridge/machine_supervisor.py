@@ -60,13 +60,15 @@ from .machine_link import (
     read_json,
     ssh_argv,
     ssh_diagnostic,
-    words,
+    _CODES,
 )
 
 # More often than any SSH server asks for a sign of life, so an idle tunnel is never cut.
 BEAT_S = 5
 SILENCE_S = 30
 MAX_DELAY_S = 60
+UNREACHABLE_S = 20 * 60
+PROBE_S = 30 * 60
 MISSING_S = 5  # So long the list of machines has to be missing before the tunnels end.
 STEADY_S = 60
 START_GAP_S = 0.25
@@ -328,11 +330,15 @@ class Supervisor:
     def set_state(self, name, state, **fields):
         old = self.states.get(name, {})
         since = old.get("since") if old.get("state") == state else time.time()
+        since = fields.pop("since", since)
         if up_at := time.time() if state == "up" else old.get("up_at"):
             fields["up_at"] = up_at
         self.states[name] = dict(state=state, since=since, attempts=old.get("attempts", 0), **fields)
         if old.get("state") != state:
-            log.info("tunnel machine=%s state=%s reason=%s", name, state, fields.get("reason", "none"))
+            if state == "unreachable":
+                log.info("tunnel state=unreachable %s", fields["notice"])
+            else:
+                log.info("tunnel machine=%s state=%s reason=%s", name, state, fields.get("reason", "none"))
 
     async def save(self):
         body = dict(instance=self.instance, pid=os.getpid(), version=self.version, tunnels=self.states)
@@ -365,13 +371,16 @@ class Supervisor:
 
     async def tunnel(self, name):
         delay = 1
+        failures = 0
         while True:
             now = time.monotonic()
             self.next_start = max(now, self.next_start) + START_GAP_S
             await asyncio.sleep(self.next_start - START_GAP_S - now)
-            begun, reason = None, "failed"
+            begun, reason, tried = None, "failed", False
             try:
-                self.set_state(name, "connecting", reason=self.states.get(name, {}).get("reason"))
+                old = self.states.get(name, {})
+                if old.get("state") != "unreachable":
+                    self.set_state(name, "connecting", reason=old.get("reason"))
                 self.states[name]["attempts"] += 1
                 from .machines import quiet_notice
 
@@ -382,13 +391,30 @@ class Supervisor:
                 elif await self.config_conflicts(self.machines[name]):
                     reason = "ssh_config_conflict"
                 else:
+                    if not failures:
+                        first, since = time.monotonic(), time.time()
+                    tried = True
                     begun, reason = await self.connection(name)
             except (OSError, BridgeError) as exc:
                 reason = type(exc).__name__
             if begun and time.monotonic() - begun > STEADY_S:
                 delay = 1
             wait = delay * random.uniform(0.8, 1.2)
-            self.set_state(name, "waiting", reason=reason, retry_at=time.time() + wait)
+            # Only consecutive connection failures count. A quiet lease and
+            # a local configuration conflict say nothing about reachability.
+            failures = failures + 1 if tried and begun is None else 0
+            if failures >= 3 and time.monotonic() - first >= UNREACHABLE_S:
+                wait = PROBE_S
+                stamp = datetime.fromtimestamp(since, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+                notice = (
+                    f"{name} not reachable since {stamp}. Retrying every 30 minutes. "
+                    f"Retry now with dot_bridge machine check {name} or forget it with dot_bridge machine remove {name}."
+                )
+                self.set_state(
+                    name, "unreachable", since=since, notice=notice, reason=reason, retry_at=time.time() + wait
+                )
+            else:
+                self.set_state(name, "waiting", reason=reason, retry_at=time.time() + wait)
             wake = self.wakes.setdefault(name, asyncio.Event())
             try:
                 await asyncio.wait_for(wake.wait(), wait)
@@ -433,7 +459,9 @@ class Supervisor:
                     self.set_state(name, "up", port=port)
                     self.states[name]["attempts"] = 0
                 elif isinstance(data.get("error"), dict):
-                    refused = words(data["error"].get("code"), 40)
+                    refused = data["error"].get("code")
+                    if refused not in _CODES:
+                        refused = "invalid_response"
             return refused
 
         async def complain():

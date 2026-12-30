@@ -2984,6 +2984,10 @@ A shared account failure alone leaves those candidates eligible. A separate faul
 A capacity refusal counts identified leases in the checked profiles and names visible profiles with locally available configurations.
 In `compute list`, an external lease offers inspection. Its owning program manages its lifetime.
 
+After 20 minutes and at least three failed tunnel connections, `machine list` and `machine status` show when contact was lost.
+The supervisor retries every 30 minutes. Run `dot_bridge machine check HOST` to retry now. Starting or continuing work also retries.
+If the machine is gone for good, run `dot_bridge machine remove HOST`.
+
 During an account wait, `machine status` shows the known UTC reset and the time remaining.
 After a refusal, `machine wait` gives the worker and its lead the same deadlines.
 In JSON, `reset_in_s` counts seconds to `reset_at`, and `retry_in_s` counts seconds to `retry_at`.

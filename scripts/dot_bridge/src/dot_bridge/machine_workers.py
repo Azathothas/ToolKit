@@ -332,6 +332,7 @@ class MachineWorkers:
         self._check_spawn(args)
         name = args["name"]
         machines.machine(self.home, args["machine"])
+        machines.wake_unreachable(self.home, args["machine"])
         key = _digest(args["request_key"]) if args.get("request_key") else None
         print_ = _digest({k: v for k, v in args.items() if k not in ("request_key", "force", "expected_generation_id")})
         kept = ("request_key", "force", "expected_generation_id", "machine")
@@ -510,7 +511,7 @@ class MachineWorkers:
             try:
                 return action()
             except BridgeError as exc:
-                again = exc.code == "machine_unreachable" or also(exc)
+                again = (exc.code == "machine_unreachable" and exc.details.get("retryable", True)) or also(exc)
                 if not again or time.monotonic() + 5 > end or self.team._shutdown.is_set():
                     raise
                 self.team._shutdown.wait(3)
@@ -600,6 +601,7 @@ class MachineWorkers:
             raise ValidationError("A machine worker cannot be steered. Send a follow-up, or set interrupt=true.")
         _refuse(args, SEND_FIELDS, "worker_send")
         row = self._current(args)
+        machines.wake_unreachable(self.home, row["machine"])
         key = _digest(args["request_key"]) if args.get("request_key") else None
         print_ = _digest([args["message"], bool(args.get("interrupt")), args.get("timeout_s")])
         if not (key and key in row["keys"]):
@@ -1430,6 +1432,8 @@ def call(team, action, args, ctx, *, commands=True):
         result = team.call(action, args, ctx)
         if known := sorted(machines.load(mine.home)):
             result["machines"] = dict(names=known, use=agent_spec.MACHINE_RULE)
+            if notices := machines.outages(mine.home):
+                result["machines"]["unreachable"] = notices
         return result
     if not mine.root.is_dir():
         return team.call(action, args, ctx)
@@ -1444,6 +1448,10 @@ def call(team, action, args, ctx, *, commands=True):
         return team.call(action, args, ctx)
     if action == "list":
         rows = mine.listing(args)
+        if rows and (notices := machines.outages(mine.home)):
+            for row in rows:
+                if row["machine"] in notices:
+                    row["machine_notice"] = notices[row["machine"]]
         if args.get("name") and rows:
             hint = 2 if any(row["status"] in ("running", "queued") for row in rows) else 0
             return dict(agents=rows, next_wait_hint_seconds=hint, **team.version_info())

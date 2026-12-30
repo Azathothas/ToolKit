@@ -272,7 +272,12 @@ def call(home, name, op, request=None, *, timeout=CALL_S, alone=False):
     request = dict(request or {}, op=op, dir=row["dir"], client=row.get("client"))
     answer = None if alone else _by_tunnel(home, name, request, timeout)
     if answer is None:
-        answer = _by_ssh(name, row, request, timeout)
+        try:
+            answer = _by_ssh(name, row, request, timeout)
+        except BridgeError as exc:
+            if exc.code == "machine_unreachable" and (notice := outages(home).get(name)):
+                raise _connection_error(notice, retryable=False) from None
+            raise
     answer = accept(request, answer)
     if "result" in answer:
         return answer["result"]
@@ -282,9 +287,38 @@ def call(home, name, op, request=None, *, timeout=CALL_S, alone=False):
     raise BridgeError(redact_text(text), code=code, details=dict(error, retryable=False))
 
 
+def _snapshot(home):
+    return read_json(home / ".dot_bridge" / "machines" / "supervisor.json")
+
+
+def outages(home, state=None):
+    root = home / ".dot_bridge" / "machines"
+    if state is None:
+        state = _snapshot(home)
+    down = {
+        name: row["notice"]
+        for name, row in state.get("tunnels", {}).items()
+        if row.get("state") == "unreachable" and row.get("notice")
+    }
+    if down and not _running(root, 0):
+        return {}
+    return down
+
+
+def wake_unreachable(home, name):
+    if name in outages(home):
+        (folder(home) / f"wake-{name}").touch()
+
+
 def _by_tunnel(home, name, request, timeout):
-    state = read_json(home / ".dot_bridge" / "machines" / "supervisor.json")
-    if state.get("tunnels", {}).get(name, {}).get("state") != "up" or state.get("program") != program_id():
+    state = _snapshot(home)
+    tunnel = state.get("tunnels", {}).get(name, {})
+    if tunnel.get("state") == "unreachable" and (notice := outages(home, state).get(name)):
+        if request["op"] in ("list", "poll", "lookup"):
+            raise _connection_error(notice, retryable=False, retry_at=tunnel.get("retry_at"))
+        if request["op"] == "check":
+            (folder(home) / f"wake-{name}").touch()
+    if tunnel.get("state") != "up" or state.get("program") != program_id():
         return None
     end, data = time.monotonic() + timeout, bytearray()
     try:
@@ -398,6 +432,10 @@ STEPS = {
 }
 
 
+def _connection_error(text, **details):
+    return BridgeError(text, code="machine_unreachable", details=details)
+
+
 def _unreachable(name, detail):
     remedy = {
         "ssh exit 255: host key verification failed": "verify the host fingerprint with its administrator and configure trust in the selected SSH client",
@@ -410,10 +448,10 @@ def _unreachable(name, detail):
         f"Try again, or run dot_bridge machine check {name} on the PC. If the machine is gone for good, run "
         f"dot_bridge machine remove {name} --force and close its workers."
     )
-    exc = BridgeError(
+    exc = _connection_error(
         f"Machine {name} does not answer over SSH ({detail}). Work that already runs there goes on. " + advice,
-        code="machine_unreachable",
-        details=dict(retryable=True, retry_after_s=15),
+        retryable=True,
+        retry_after_s=15,
     )
     exc.retry_after = 15
     return exc
@@ -422,10 +460,10 @@ def _unreachable(name, detail):
 # --- supervisor --------------------------------------------------------------------------------------------------
 
 
-def _running(root):
+def _running(root, timeout=0.15):
     try:
         # Another caller can hold the lock for the moment of the same test. Only a supervisor keeps it.
-        with FileLock(str(root / "supervisor.lock")).acquire(timeout=0.15, poll_interval=0.02):
+        with FileLock(str(root / "supervisor.lock")).acquire(timeout=timeout, poll_interval=0.02):
             return False
     except Timeout:
         return True
@@ -569,6 +607,8 @@ def tunnel_returns(home, name, details):
     One that was up under this supervisor comes back. One that never was gets a few tries and then a clear refusal.
     """
     tunnel = supervisor(home).get("tunnels", {}).get(name, {})
+    if tunnel.get("state") == "unreachable":
+        return False
     if details.get("reason") != "no tunnel" or tunnel.get("reason") == "ssh_config_conflict":
         return False
     return "up_at" in tunnel or tunnel.get("attempts", 0) < 3
@@ -762,6 +802,7 @@ def check(home, name, *, install=False, wait=30):
     machine(home, name)
     from .http_server import DEFAULT_WORKER_MAX as turns
 
+    wake_unreachable(home, name)
     report = dict(name=name, ready=False)
     if lines := config_conflicts(machine(home, name)):
         return dict(report, reachable=True, problems=[_conflict(machine(home, name), lines)])
@@ -895,6 +936,8 @@ def _work(args, home, emit):
             result = dict(cli_command(home, args), placement=choice)
     else:
         result = cli_command(home, args)
+    if action == "status" and (notice := outages(home).get(args.name)):
+        result = dict(workers=result, notice=notice)
     if action == "answer":
         return _answer(args, result, emit)
     emit(result, as_json=args.as_json)
