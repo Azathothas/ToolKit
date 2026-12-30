@@ -133,28 +133,8 @@ class Shares:
             path = ":memory:" if preview and not self.path.exists() else self.path
             with closing(sqlite3.connect(path, timeout=LOCK_S)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS limits (kind TEXT, name TEXT, maximum INTEGER, until REAL, PRIMARY KEY(kind,name))"
-                )
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS visits (kind TEXT, name TEXT, conversation TEXT, seen REAL, PRIMARY KEY(kind,name,conversation))"
-                )
-                db.execute("CREATE INDEX IF NOT EXISTS visits_seen ON visits(seen)")
-                # The clock of the computer, which all its processes share and nobody sets back.
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS queue (kind TEXT, name TEXT, conversation TEXT, since REAL, beat REAL, "
-                    "PRIMARY KEY(kind,name,conversation))"
-                )
-                # A turn that runs on Codex credits, and the gateway that serves it.
-                db.execute("CREATE TABLE IF NOT EXISTS running (run TEXT PRIMARY KEY, conversation TEXT, holder TEXT)")
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS pauses (name TEXT PRIMARY KEY, since REAL, until REAL, previous_max INTEGER, previous_until REAL)"
-                )
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS account_runs (run TEXT PRIMARY KEY, name TEXT, kind TEXT, holder TEXT)"
-                )
-                db.execute("CREATE TABLE IF NOT EXISTS account_last (name TEXT PRIMARY KEY, finished REAL)")
-                db.execute("CREATE TABLE IF NOT EXISTS codex_pauses (name TEXT PRIMARY KEY, since REAL, until REAL)")
+                if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                    self._initialize(db)
                 db.execute("DELETE FROM codex_pauses WHERE until<=?", (time.time(),))
                 for (name,) in db.execute("SELECT name FROM pauses WHERE until<=?", (time.time(),)).fetchall():
                     self._resume(db, name)
@@ -179,6 +159,30 @@ class Shares:
             ) from exc
         finally:
             self._writer.release()
+
+    @staticmethod
+    def _initialize(db):
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS limits (kind TEXT, name TEXT, maximum INTEGER, until REAL, PRIMARY KEY(kind,name))"
+        )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS visits (kind TEXT, name TEXT, conversation TEXT, seen REAL, PRIMARY KEY(kind,name,conversation))"
+        )
+        db.execute("CREATE INDEX IF NOT EXISTS visits_seen ON visits(seen)")
+        # The clock of the computer, which all its processes share and nobody sets back.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS queue (kind TEXT, name TEXT, conversation TEXT, since REAL, beat REAL, "
+            "PRIMARY KEY(kind,name,conversation))"
+        )
+        # A turn that runs on Codex credits, and the gateway that serves it.
+        db.execute("CREATE TABLE IF NOT EXISTS running (run TEXT PRIMARY KEY, conversation TEXT, holder TEXT)")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS pauses (name TEXT PRIMARY KEY, since REAL, until REAL, previous_max INTEGER, previous_until REAL)"
+        )
+        db.execute("CREATE TABLE IF NOT EXISTS account_runs (run TEXT PRIMARY KEY, name TEXT, kind TEXT, holder TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS account_last (name TEXT PRIMARY KEY, finished REAL)")
+        db.execute("CREATE TABLE IF NOT EXISTS codex_pauses (name TEXT PRIMARY KEY, since REAL, until REAL)")
+        db.execute("PRAGMA user_version=1")
 
     def _holder(self):
         """The name of this process in the table. Its file stays locked until the process ends, in any way."""

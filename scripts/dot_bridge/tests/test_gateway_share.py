@@ -863,3 +863,23 @@ def test_gateway_capability_probe_respects_pause(tmp_path, monkeypatch):
     finally:
         gateway.server_close()
         d.close()
+
+
+def test_warm_unpaused_turn_skips_schema_creation(tmp_path, monkeypatch):
+    import sqlite3
+
+    shares = Shares(tmp_path)
+    with shares.use("member", "dot"):
+        pass
+    statements = []
+    connect = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(statements.append)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    with shares.use("member", "dot"):
+        pass
+    assert statements and not any(s.startswith("CREATE") for s in statements)
