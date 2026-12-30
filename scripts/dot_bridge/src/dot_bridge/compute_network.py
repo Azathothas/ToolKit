@@ -110,10 +110,10 @@ def targets(urls):
 
 
 def has_custom_endpoint(member):
-    from .compute_download import DEFAULT_URL
+    from .compute_download import DEFAULT_URL, effective_url
 
     urls = member.get("probe_urls")
-    download = member.get("download_url")
+    download = effective_url(member.get("download_url"))
     return bool(urls and urls != list(DEFAULT) or download and download != DEFAULT_URL)
 
 

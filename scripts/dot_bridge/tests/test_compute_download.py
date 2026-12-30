@@ -402,3 +402,20 @@ def test_startup_measurements_show_rates_without_counting_as_slow_controls(cloud
     new = results["machines"][0]
     assert code == 0 and new["seconds"] == 5 and new["download"]["mb_s"] == 1
     assert new["ratio"] is None and new["unfit"] is None
+
+
+def test_default_samples_a_locked_package_and_upgrades_saved_default():
+    from pathlib import Path
+    import tomllib
+    from dot_bridge import compute_download as download
+
+    lock = tomllib.loads((Path(__file__).resolve().parents[1] / "uv.lock").read_text("utf-8"))
+    assert any(
+        file["url"] == download.target(None) and file["size"] >= download.SIZE
+        for package in lock["package"]
+        for file in package.get("wheels", [])
+    )
+    old = "https://speed.cloudflare.com/__down?bytes=1000000"
+    assert download.target(old) == download.DEFAULT_URL
+    sample = dict(at=100, boot="b", target=download.compute_network.target_id(download.DEFAULT_URL), mb_s=5)
+    assert download.latest({"download_url": old, "download_history": [sample]}, 101, "b")["mb_s"] == 5

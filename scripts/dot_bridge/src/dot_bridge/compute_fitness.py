@@ -167,7 +167,8 @@ def verdict(member, now):
         and downloads[-1]["boot"] == boot
         and (
             not member.get("download_url")
-            or downloads[-1]["target"] == compute_network.target_id(member["download_url"])
+            or downloads[-1]["target"]
+            == compute_network.target_id(compute_download.effective_url(member["download_url"]))
         )
     ):
         if transfer := compute_download.fault(downloads, now, after=compute_network.settled_after(member)):

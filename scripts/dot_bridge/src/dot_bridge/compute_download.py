@@ -5,7 +5,11 @@ import math
 
 from . import compute_network
 
-DEFAULT_URL = "https://speed.cloudflare.com/__down?bytes=1000000"
+DEFAULT_URL = (
+    "https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/"
+    "pygments-2.21.0-py3-none-any.whl"
+)
+LEGACY_URL = "https://speed.cloudflare.com/__down?bytes=1000000"
 SIZE = 1_000_000
 
 # The child has a wall-clock deadline even when the server continues to send one byte at a time.
@@ -82,8 +86,12 @@ def fetch_download(url):
 )
 
 
+def effective_url(value):
+    return DEFAULT_URL if value in (None, LEGACY_URL) else value
+
+
 def target(value):
-    return DEFAULT_URL if value is None or value == DEFAULT_URL else compute_network.targets([value])[0]
+    return compute_network.targets([effective_url(value)])[0]
 
 
 def observation(raw, url, now, *, timing_error_s=0):
@@ -351,7 +359,7 @@ def fault(rows, now, *, after=0):
 
 
 def latest(member, now, boot):
-    url = member.get("download_url") or DEFAULT_URL
+    url = effective_url(member.get("download_url"))
     for row in reversed(member.get("download_history", [])):
         if row["boot"] == boot and row["target"] == compute_network.target_id(url) and now - 86400 < row["at"] <= now:
             return {k: v for k, v in row.items() if k != "boot"}
