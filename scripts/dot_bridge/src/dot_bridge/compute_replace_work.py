@@ -8,7 +8,6 @@ import secrets
 import shlex
 import tempfile
 import time
-from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -470,8 +469,12 @@ def copy(manager, item, save, *, remaining=False):
     begun = item.get("transferring")
     if begun in known and known[begun] != current.get(begun):
         for worker in (old, new):
-            with suppress(BridgeError):  # An archive of the first try takes only room.
+            try:
                 remote(manager, item, worker, "release", begun, known[begun])
+            except BridgeError as exc:
+                if exc.details.get("displaced_path"):
+                    raise
+                # An unverified archive stays on disk. A later copy uses a different digest.
         item.pop("transferring")
     item[receipt] = current
     save()

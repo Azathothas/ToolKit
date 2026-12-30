@@ -266,3 +266,29 @@ def test_setup_records_only_entries_created_during_the_observed_run(monkeypatch,
     monkeypatch.setattr(work, "inventory", lambda *a: next(scans))
     work.setup(manager, item)
     assert item.get("setup_outputs", {}) == ({} if replay else {"new": "c" * 64})
+
+
+def test_recopied_source_preserves_conflict_found_during_cleanup(monkeypatch):
+    from dot_bridge import compute_fleet_end, compute_replace_work as work
+    from dot_bridge.errors import BridgeError
+
+    before, after = "a" * 64, "b" * 64
+    item = dict(
+        handle="old", winner="slot", candidates={"slot": {"handle": "new"}}, files={"work": before}, transferring="work"
+    )
+    monkeypatch.setattr(work, "require_movable", lambda *a: None)
+    monkeypatch.setattr(work, "inventory", lambda m, i, h, names: {"work": after if h == "old" else before})
+    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (dict(containers=[], missed=[]), None))
+
+    def remote(m, i, h, verb, *args):
+        assert verb == "release", "started another transfer after a displaced save was found"
+        if h == "new":
+            raise BridgeError(
+                "Changed during exchange", code="replacement_unverified", details={"displaced_path": "/workspace/work"}
+            )
+
+    monkeypatch.setattr(work, "remote", remote)
+    with pytest.raises(BridgeError) as error:
+        work.copy(SimpleNamespace(record=lambda _: {}), item, lambda: None)
+    assert error.value.details["displaced_path"] == "/workspace/work"
+    assert item["transferring"] == "work" and item["files"]["work"] == before
