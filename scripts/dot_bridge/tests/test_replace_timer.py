@@ -630,3 +630,20 @@ def test_missing_path_baseline_keeps_the_verified_change_name(previous, monkeypa
     monkeypatch.setattr(end.work, "remote", absent)
     assert life.renew(s.manager, HANDLE, s.grant - 900)
     assert "/workspace/late" in s.manager.record(HANDLE)["compute"]["replacement_old"]["finding"]
+
+
+@pytest.mark.parametrize("winner_verified", [False, True])
+def test_list_names_newer_workspace_file_alongside_other_findings(previous, monkeypatch, winner_verified):
+    from dot_bridge import compute_replace_old as old
+
+    s = previous(renew_until_verified=True)
+    quiet_checks(monkeypatch)
+    monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a, **kw: winner_verified)
+    monkeypatch.setattr(compute_replace_left, "look", lambda *a: dict(OUTSIDE, paths=["/home/user/notes"]))
+    monkeypatch.setattr(
+        end.work, "inventory", lambda m, i, h: dict(i["files"], newer="f" * 64) if h == HANDLE else i["files"]
+    )
+    assert life.renew(s.manager, HANDLE, s.grant - 900)
+    notice = old.status(s.manager.record(HANDLE)["compute"])["old_notice"]
+    assert "/workspace/newer" in notice
+    assert ("~/notes" if winner_verified else "no verified replacement disk") in notice

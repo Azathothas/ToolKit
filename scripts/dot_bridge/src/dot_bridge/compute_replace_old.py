@@ -158,42 +158,48 @@ def changed_finding(manager, note, worker, changed):
     return text
 
 
+def other_finding(manager, worker, row, note):
+    from . import compute_replace_left as left, compute_unsaved
+
+    verified = left.has_copy(manager, note, through=row["compute"]["grant"])
+    if note["files"] and not verified:
+        return "no verified replacement disk with a grant beyond this one"
+    outside = left.look(manager, worker, note.get("new") if verified else None)
+    if outside["paths"] or outside["more"] or outside.get("stopped"):
+        return "files that exist only there: " + left.named(outside)
+    if not outside["complete"]:
+        return "incomplete inspection"
+    found = compute_unsaved.look(manager, row, list(note["files"]))
+    if not found["complete"]:
+        return "incomplete inspection"
+    # Home content was compared above. A tracked deletion still counts as work.
+    data = [d for d in found["data"] if not str(d.get("path")).startswith(outside["home"] + "/")]
+    if found["repositories"] or data or found.get("unfinished_jobs"):
+        return "additional work"
+    if lost := left.missing(manager, note, list(note["files"])):
+        return "workspace files that the new machine does not have: " + ", ".join(map(printable, lost[:4]))
+    return None
+
+
 def check(manager, worker, row, note):
-    from . import compute_replace_end as end, compute_replace_work as work, compute_unsaved, compute_writers
+    from . import compute_replace_end as end, compute_replace_work as work, compute_writers
     from .compute_record import quiet_deadline
 
     if quiet_deadline(row["compute"]) > compute_draft.service_time():
         return "visits paused"
     try:
         with compute_writers.activity(manager, worker, "inspection", exclusive=True):
-            from . import compute_replace_left as left
-
             end.holdings(manager, row, note["files"], kept=True)
-            verified = left.has_copy(manager, note, through=row["compute"]["grant"])
-            if note["files"] and not verified:
-                return "no verified replacement disk with a grant beyond this one"
-            outside = left.look(manager, worker, note.get("new") if verified else None)
-            if outside["paths"] or outside["more"] or outside.get("stopped"):
-                return "files that exist only there: " + left.named(outside)
-            if not outside["complete"]:
-                return "incomplete inspection"
-            found = compute_unsaved.look(manager, row, list(note["files"]))
-            if not found["complete"]:
-                return "incomplete inspection"
-            # The home folder was compared above, by content.
-            data = [d for d in found["data"] if not str(d.get("path")).startswith(outside["home"] + "/")]
-            lost = left.missing(manager, note, list(note["files"]))
+            finding = other_finding(manager, worker, row, note)
             current = work.inventory(manager, note, worker)
             if current != note["files"]:
                 changed = sorted(
                     n for n in current.keys() | note["files"].keys() if current.get(n) != note["files"].get(n)
                 )
-                return changed_finding(manager, note, worker, changed)
-            # A tracked deletion has no file for the content comparison to see.
-            if found["repositories"] or data or found.get("unfinished_jobs"):
-                return "additional work"
-            if lost:
-                return "workspace files that the new machine does not have: " + ", ".join(map(printable, lost[:4]))
+                names = changed_finding(manager, note, worker, changed)
+                return ". ".join(filter(None, (names, finding)))
+            if finding:
+                return finding
             work.workspace_idle(manager, note, sessions=True)
     except BridgeError as exc:
         return {
