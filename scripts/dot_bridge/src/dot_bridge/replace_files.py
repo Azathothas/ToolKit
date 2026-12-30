@@ -163,7 +163,7 @@ def survey(root, exclude=(), *, whole=True):
     )
 
 
-def digest(root, observed=None, *, ignored=()):
+def digest(root, observed=None, *, ignored=(), entries=None):
     """Content, mode and owner of a tree. A symbolic link counts by its text and is never followed. Names of one file
     that are hard links count as files of their own, which is what the copy makes of them."""
     local = observed is None
@@ -187,7 +187,10 @@ def digest(root, observed=None, *, ignored=()):
         entry = [str(path.relative_to(root)), info.st_mode, info.st_uid, info.st_gid, content]
         if attrs:
             entry.append(attrs)
-        result.update(json.dumps(entry).encode() + b"\n")
+        encoded = json.dumps(entry).encode()
+        result.update(encoded + b"\n")
+        if entries is not None:
+            entries[str(path.relative_to(root.parent))] = hashlib.sha256(encoded).hexdigest()
         if directory:
             for child in sorted(path.iterdir()):
                 if child not in ignored:
@@ -199,16 +202,36 @@ def digest(root, observed=None, *, ignored=()):
     return result.hexdigest()
 
 
-def inventory(root, exclude=(), selected=(), *, additions=()):
+def inventory(root, exclude=(), selected=(), *, additions=(), entries=None):
     ignored = {root / relative for relative in additions}
     observed = {root: stamp(root)}
     entries = {
-        p.name: digest(p, observed, ignored=ignored)
+        p.name: digest(p, observed, ignored=ignored, entries=entries)
         for p in sorted(root.iterdir())
         if p not in ignored and p.name not in exclude and (not selected or p.name in selected)
     }
     unchanged(observed)
     return entries
+
+
+def save_baseline(root, manifest):
+    entries = {}
+    files = inventory(root, exclude=OWN, entries=entries)
+    write_receipt(manifest, entries)
+    return files
+
+
+def changed_paths(root, manifest, selected=(), notice=None):
+    before = json.loads(manifest.read_text())
+    after = {}
+    files = inventory(root, exclude=OWN, selected=selected, entries=after)
+    if notice and files.get(MOVE_NOTICE) == notice:
+        after.pop(MOVE_NOTICE, None)
+    return sorted(
+        name
+        for name in before.keys() | after.keys()
+        if (not selected or name.split("/", 1)[0] in selected) and before.get(name) != after.get(name)
+    )
 
 
 class Archive(tarfile.TarFile):
@@ -499,12 +522,21 @@ def main(verb, ident, disk_kind, disk, *args):
     if marker.is_symlink() or marker.read_text().strip() != disk or not disk:
         raise ValueError("Disk identity changed.")
     # A bind mount can have the same device number as the files it hides.
-    if verb in ("survey", "inventory", "recovered", "pack", "install", "release", "notice"):
+    if verb in ("survey", "inventory", "recovered", "pack", "install", "release", "notice", "baseline", "changes"):
         mounts = Path("/proc/self/mountinfo").read_bytes().splitlines()
         if not mounts or any(len(line.split()) < 6 for line in mounts):
             raise ValueError("Incomplete mount inventory.")
         if root.is_symlink() or any(line.split()[4].startswith(b"/workspace/") for line in mounts):
             raise NestedMount("A workspace mount or redirect can hide local files.")
+    if verb in ("baseline", "changes"):
+        folder = batch_folder(ident)
+        manifest = folder / "handover-files.json"
+        if verb == "baseline":
+            return save_baseline(root, manifest)
+        changed = changed_paths(root, manifest, notice=args[0])
+        report = folder / "changed-paths.json"
+        write_receipt(report, changed)
+        return dict(paths=changed[:5], total=len(changed))
     if verb == "notice":
         return move_notice(root, args[0])
     if verb == "survey":

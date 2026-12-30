@@ -129,18 +129,23 @@ def _emulate(folder, stop):
         root = disk(worker)
         if verb == "setup":
             result = "/workspace/.dot-bridge-setup/" + args[0] + "/init.sh"
+        elif verb == "baseline":
+            result = replace_files.save_baseline(root, root.parent / "baseline.json")
+        elif verb == "changes":
+            paths = replace_files.changed_paths(root, root.parent / "baseline.json", notice=args[0])
+            result = dict(paths=paths[:5], total=len(paths))
         elif verb == "notice":
             result = replace_files.move_notice(root, args[0])
         elif verb == "missing":
             result = replace_files.first_missing(root, args[0])
         elif verb == "recovered":
-            result = replace_files.inventory(root, additions=args)
+            result = replace_files.inventory(root, exclude=replace_files.OWN, additions=args)
         elif verb == "expect":
             result = replace_files.digest(root / args[0])
         elif verb == "repos":
             result = replace_files.git_receipt(root)
         elif verb == "inventory":
-            result = replace_files.inventory(root)
+            result = replace_files.inventory(root, exclude=replace_files.OWN, selected=args)
         elif verb == "survey":
             result = replace_files.survey(root)
         else:
@@ -430,7 +435,9 @@ def check_timer(manager, old, disk, mp, die, machine):
     member = manager.record(old)["compute"]
     note = member["replacement_old"]
     assert not life.renewal_due(manager.record(old), member["grant"], member["grant"] - 60)
-    assert note["files"] == replace_files.inventory(disk(machine["replacement"]), additions=["first/trial-result"])
+    assert note["files"] == replace_files.inventory(
+        disk(machine["replacement"]), exclude=replace_files.OWN, additions=["first/trial-result"]
+    )
     assert (disk(old) / "first" / "untracked").read_text() == "late write"
     initial = note["grant"]
     ledger = manager.home / "extended"

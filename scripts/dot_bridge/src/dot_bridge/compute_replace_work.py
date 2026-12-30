@@ -124,7 +124,8 @@ def remote(manager, item, handle, verb, *args):
     if (
         isinstance(row, dict)
         and "guest_options" in row.get("compute", {})
-        and verb in ("survey", "inventory", "recovered", "repos", "expect", "pack", "install", "release")
+        and verb
+        in ("survey", "inventory", "recovered", "repos", "expect", "pack", "install", "release", "baseline", "changes")
     ):
         # Probe the actual guest. Without sudo, the ordinary survey names entries it cannot carry.
         argv = ["sh", "-c", 'if sudo -n -- true 2>/dev/null; then exec sudo -n -- "$@"; fi; exec "$@"', "sh", *argv]
@@ -323,6 +324,15 @@ def require_movable(manager, item):
 def inventory(manager, item, worker, names=()):
     if worker != item["handle"] and item.get("trial_additions"):
         found = remote(manager, item, worker, "recovered", *item["trial_additions"])
+    elif (
+        worker == item["handle"]
+        and item.get("stage") == "handover"
+        and not item.get("end_old")
+        and item.get("renew_until_verified")
+        and not names
+    ):
+        found = remote(manager, item, worker, "baseline")
+        item["path_baseline"] = True
     else:
         found = remote(manager, item, worker, "inventory", *names)
     if not isinstance(found, dict) or not all(

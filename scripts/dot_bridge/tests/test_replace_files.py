@@ -292,3 +292,17 @@ def test_publication_refusal_keeps_both_public_entries(tmp_path, monkeypatch, fa
         files.publish(incoming, target, exchange=True)
     assert caught.value.errno == getattr(errno, "ENOSYS" if failure == "missing" else failure)
     assert incoming.read_bytes() == b"new" and target.read_bytes() == b"previous"
+
+
+def test_retention_finding_names_nested_changes_and_deletions(tmp_path):
+    from dot_bridge import replace_files as files
+
+    root = tmp_path / "workspace"
+    (root / "project").mkdir(parents=True)
+    for leaf in ("kept", "edited", "deleted"):
+        (root / "project" / leaf).write_bytes(b"first")
+    manifest = tmp_path / "baseline"
+    assert files.save_baseline(root, manifest) == files.inventory(root)
+    (root / "project" / "edited").write_bytes(b"new")
+    (root / "project" / "deleted").unlink()
+    assert files.changed_paths(root, manifest, ["project"]) == ["project/deleted", "project/edited"]

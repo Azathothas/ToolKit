@@ -49,6 +49,7 @@ def retain(rows, item, source):
         trial_additions=item.get("trial_additions", []),
         renew_until_verified=item.get("renew_until_verified") is True,
         new=(item.get("candidates", {}).get(item.get("winner")) or {}).get("handle"),
+        path_baseline=item.get("path_baseline") is True,
         new_disk=(item.get("candidates", {}).get(item.get("winner")) or {}).get("disk"),
         grant=source.get("grant"),
     )
@@ -150,6 +151,13 @@ def check(manager, worker, row, note):
                 changed = sorted(
                     n for n in current.keys() | note["files"].keys() if current.get(n) != note["files"].get(n)
                 )
+                if note.get("path_baseline"):
+                    details = work.remote(manager, note, worker, "changes", note.get("notice_digest", ""))
+                    if details["paths"]:
+                        names = work.named_entries(details["paths"])
+                        if details["total"] > len(details["paths"]):
+                            names += f" (all {details['total']} paths in ~/.cache/dot-bridge/replace-{note['id']}/changed-paths.json)"
+                        return "workspace changed: " + names
                 return "workspace changed: " + work.named_entries(changed)
             end.holdings(manager, row, note["files"], kept=True)
             verified = left.has_copy(manager, note, through=row["compute"]["grant"])
