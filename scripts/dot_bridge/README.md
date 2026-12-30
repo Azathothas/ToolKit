@@ -264,6 +264,7 @@ On Windows, finish open work before upgrading or removing the tool. Run `dot_bri
 If `install.ps1` detects a process in the installed tool directory, it exits with code 12.
 Close the listed processes before you retry.
 Exit code 13 means that the release is installed and only a check has something left. Exit code 14 on Linux and macOS means that another installer or update is at work.
+Exit code 15 means dot_bridge is installed and the Codex CLI download failed. Run `dot_bridge post-install` when the release site is reachable.
 
 Post-install reuses a compatible Codex CLI or provisions the private copy described above. It registers stdio MCP in `CODEX_HOME` or `~/.codex`, defaults to `workers`, preserves existing tool choices and runs local doctor. Exit 10 means setup succeeded and sign-in remains. Sign in on that host. Repeat `dot_bridge post-install`.
 

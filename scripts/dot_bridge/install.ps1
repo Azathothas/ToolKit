@@ -1426,7 +1426,9 @@ $code = $LASTEXITCODE
 # This script stops no program. It names those that still run the previous version, and older skills.
 $check = 'import sys; import dot_bridge.updater as u; getattr(u, ''leftovers'', lambda *_: None)(*sys.argv[1:])'
 & (Join-Path (Get-BridgeRoot) 'Scripts/python.exe') -IB -c $check $toolDir $bridge
-if ($code -ne 0) {
+if ($code -eq 15) {
+    Write-Output 'dot_bridge is installed. The Codex CLI download failed. Run dot_bridge post-install when the release site is reachable.'
+} elseif ($code -ne 0) {
     Write-Output "The installation is complete: $(& $bridge version). Only the setup check above has something left (exit $code)."
     # 10 is the sign-in and 11 a decision. Every other code would look like a failed installation.
     if ($code -ne 10 -and $code -ne 11) { $code = 13 }

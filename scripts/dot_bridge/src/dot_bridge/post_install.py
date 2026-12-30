@@ -2,6 +2,7 @@
 """Local CLI setup and an optional upgrade of an existing cloud worker configuration."""
 
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -29,6 +30,7 @@ from .runtime_env import MIN_CODEX_CLI_VERSION, binary_stamp, codex_binary_versi
 CODEX = MIN_CODEX_CLI_VERSION
 SETUP_FAILED = 5
 INCOMPLETE_DETACH = 6
+CODEX_DOWNLOAD_FAILED = 15
 # A required setup decision was previewed or has no interactive input.
 NEEDS_CONFIRMATION = 11
 PINNED_SHA256: dict[str, str] = {}
@@ -62,6 +64,10 @@ class _CodexPlan(dict):
     stamps: dict[str, tuple[int, ...] | None]
 
 
+class CodexDownloadError(ValidationError):
+    """The release download failed before setup could continue."""
+
+
 def _provision_codex(target: Path, plan: _CodexPlan) -> None:
     spec = _download()
     asset, name = spec["asset"], spec["name"]
@@ -71,8 +77,8 @@ def _provision_codex(target: Path, plan: _CodexPlan) -> None:
         try:
             with urllib.request.urlopen(spec["url"], timeout=120) as response, archive.open("wb") as output:
                 shutil.copyfileobj(response, output)
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise ValidationError(
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead) as exc:
+            raise CodexDownloadError(
                 "Codex CLI download failed. Check the connection to the release site before retrying `dot_bridge post-install`."
             ) from exc
         with archive.open("rb") as stream:
@@ -420,7 +426,15 @@ def post_install(
             _render(plan)
         return code
     plan["mode"] = "apply"
-    codex = _apply_codex(codex_plan, as_json=as_json)
+    try:
+        codex = _apply_codex(codex_plan, as_json=as_json)
+    except CodexDownloadError as exc:
+        plan.update(status="codex_download_failed", exit_code=CODEX_DOWNLOAD_FAILED, error=str(exc))
+        if as_json:
+            emit(plan)
+        else:
+            print(str(exc), file=sys.stderr)
+        return CODEX_DOWNLOAD_FAILED
     if codex is None:
         plan.update(mode="needs_confirmation", exit_code=NEEDS_CONFIRMATION)
         if as_json:

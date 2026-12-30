@@ -153,7 +153,9 @@ def test_install_and_return(tmp_path, old_source, installer):
     assert Path(installed["source"]) == wheel
     assert inventory("list") == {old_handle}
     check_clients()
-    machine = run(python, WRITER, "0.2.0-base.zip", "job").strip()
+    # install.sh publishes beside the retained interpreter. Exercise the release behind the public launcher.
+    published_python = cli.resolve(strict=True).with_name("python")
+    machine = run(published_python, WRITER, "0.2.0-base.zip", "job").strip()
     registry = profile / ".dot_bridge/env/leases.json"
     job = json.loads(registry.read_bytes())[machine]["compute"]["machine"]["jobs"]
     assert list(job.values()) == [["check", 0]]

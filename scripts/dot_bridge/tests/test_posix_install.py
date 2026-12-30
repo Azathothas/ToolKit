@@ -309,7 +309,8 @@ def test_collection_keeps_unowned_staging_below_a_previous_generation(tmp_path):
     assert posix_install.staging_advice(anchor) == [posix_install.removal_advice(debris)]
 
 
-def test_installer_finishes_a_published_source_without_reinstalling_it(published):
+@pytest.mark.parametrize("setup_code", [10, 15])
+def test_installer_finishes_a_published_source_without_reinstalling_it(published, setup_code):
     import hashlib
     import json
     from dot_bridge import posix_install
@@ -336,15 +337,18 @@ def test_installer_finishes_a_published_source_without_reinstalling_it(published
     executable(
         active / "bin/dot_bridge",
         """if [ "$1" = version ]; then echo '{"version":"0.2.3"}'
-else echo "finished post-install"; exit 10; fi
+else echo "finished post-install"; exit "$SETUP_RESULT"; fi
 """,
     )
     pivot = anchor / ".bridge-first/commands"
     old = pivot.lstat()
+    env["SETUP_RESULT"] = str(setup_code)
     r = subprocess.run(
         ["sh", PACKAGE / "install.sh", "--source", source, "--yes"], env=env, text=True, capture_output=True
     )
-    assert r.returncode == 10 and "finished post-install" in r.stdout, (r.stdout, r.stderr)
+    assert r.returncode == setup_code and "finished post-install" in r.stdout, (r.stdout, r.stderr)
+    if setup_code == 15:
+        assert "dot_bridge is installed" in r.stdout and "dot_bridge post-install" in r.stdout
     assert os.path.samestat(pivot.lstat(), old) and not pending.exists()
 
 

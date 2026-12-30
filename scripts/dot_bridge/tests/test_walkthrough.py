@@ -563,3 +563,20 @@ def test_move_uses_the_copy_of_the_restore_script():
 
     page = people_text({"bridge.tag": "release"})
     assert "sh ./restore.sh" in page and "restore_argv[2]" in page
+
+
+def test_setup_reports_interrupted_cli_download_as_an_incomplete_setup(tmp_path, monkeypatch, capsys):
+    import json
+
+    plan = post_install._CodexPlan(action="install_private", confirm=False, download={"path": str(tmp_path / "cli")})
+    monkeypatch.setattr(post_install, "plan_post_install", lambda *_, **__: {"codex_cli": plan})
+    monkeypatch.setattr(post_install, "_check_private_plan", lambda _: None)
+
+    def interrupted(*_, **__):
+        raise URLError("connection interrupted")
+
+    monkeypatch.setattr(post_install.urllib.request, "urlopen", interrupted)
+    code = post_install.post_install(tmp_path, yes=True, dry_run=False, uninstall=False, as_json=True)
+    report = json.loads(capsys.readouterr().out)
+    assert report["exit_code"] == code == 15
+    assert report["status"] == "codex_download_failed" and "dot_bridge post-install" in report["error"]
