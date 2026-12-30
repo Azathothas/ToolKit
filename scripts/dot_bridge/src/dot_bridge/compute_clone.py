@@ -1,0 +1,220 @@
+# SPDX-License-Identifier: 0BSD
+"""Preview a clone through the pinned login of an existing lease."""
+
+import json
+from pathlib import Path
+import subprocess
+
+from . import compute_clone_guest
+from .errors import BridgeError
+
+OFFERED = False
+
+
+def inventory_receipt(result):
+    if not isinstance(result, dict) or result.get("schema") != "compute-clone-inventory/1":
+        return False
+    expected = {
+        str: ("access", "outside_scope", "runtime", "package_scope"),
+        int: ("secret_files",),
+        list: ("files", "users", "groups", "scope", "units", "crontabs", "processes", "unknown"),
+        dict: ("root_sizes", "packages", "containers", "volume_sizes"),
+    }
+    fields = {"schema", "apt_image_changes"}
+    for kind, names in expected.items():
+        fields.update(names)
+        if any(type(result.get(name)) is not kind for name in names):
+            return False
+    if set(result) != fields or not isinstance(result["apt_image_changes"], (list, type(None))):
+        return False
+    required = {"path", "bytes", "kind", "reason"}
+    allowed = required | {"owner", "group", "mode", "plain_limit", "fingerprint"}
+    return all(
+        isinstance(row, dict)
+        and required <= row.keys() <= allowed
+        and isinstance(row["path"], str)
+        and isinstance(row["reason"], str)
+        and type(row["bytes"]) is int
+        for row in result["files"]
+    )
+
+
+def inspect(manager, old, with_secrets, *, compare=False):
+    from .compute_fleet_look import running
+    from .compute_session import ssh_invocation
+
+    handle, row = running(manager, old)
+    argv, env = ssh_invocation(
+        manager,
+        handle,
+        row,
+        "auto",
+        [
+            "/usr/bin/python3",
+            "-IB",
+            "-",
+            *(["--compare"] if compare else []),
+        ],
+    )
+    try:
+        reply = subprocess.run(
+            argv,
+            input=Path(compute_clone_guest.__file__).read_bytes(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            timeout=300,
+        )
+        if reply.returncode == 0:
+            result = json.loads(reply.stdout)
+            if inventory_receipt(result):
+                return result
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    raise BridgeError(
+        "The source returned no complete inventory. No lease was bought. Check the source login.",
+        code="clone_inventory_failed",
+    )
+
+
+def differences(current, fresh):
+    old = {r["path"]: r for r in current["files"]}
+    base = {r["path"]: r for r in fresh["files"]}
+    added, changed, removed, uncompared = [], [], [], []
+    for name in sorted(old.keys() | base.keys()):
+        absent = current if name not in old else fresh if name not in base else None
+        if absent is not None and not any(
+            name == p or name.startswith(p + "/") for p in absent["unknown"] if p.startswith("/")
+        ):
+            (added if name in old else removed).append(name)
+        elif not old.get(name, {}).get("fingerprint") or not base.get(name, {}).get("fingerprint"):
+            uncompared.append(name)
+        elif old[name]["fingerprint"] != base[name]["fingerprint"]:
+            changed.append(name)
+
+    def records(info, field):
+        return {json.dumps(r, sort_keys=True) for r in info[field]}
+
+    settings = {}
+    for field in ("users", "groups", "units", "crontabs"):
+        a, b = records(current, field), records(fresh, field)
+        settings[field] = dict(
+            added=[json.loads(v) for v in sorted(a - b)], removed=[json.loads(v) for v in sorted(b - a)]
+        )
+    from .compute_clone_guest import observed
+
+    a, b = observed(current["packages"]), observed(fresh["packages"])
+    return dict(
+        files_added=added,
+        files_changed=changed,
+        files_removed=removed,
+        files_uncompared=uncompared,
+        packages_added=sorted(a - b),
+        packages_removed=sorted(b - a),
+        settings=settings,
+        reference_unknown=[item for item in fresh["unknown"] if item != compute_clone_guest.BASELINE],
+    )
+
+
+def compare_machines(manager, old, reference, with_secrets):
+    from .compute_fleet_look import running
+
+    a, source = running(manager, old)
+    b, fresh = running(manager, reference)
+    left, right = source["compute"], fresh["compute"]
+    manifest = (left.get("publication") or {}).get("manifest")
+    if (
+        a == b
+        or not manifest
+        or manifest != (right.get("publication") or {}).get("manifest")
+        or ("guest_options" in left) != ("guest_options" in right)
+        or any(
+            (left.get("guest_options") or {}).get(k) != (right.get("guest_options") or {}).get(k)
+            for k in ("net", "size", "ram_percent", "persistent")
+        )
+    ):
+        raise BridgeError(
+            "The reference needs a distinct lease of the same publication and kind. Choose a fresh reference.",
+            code="invalid_input",
+        )
+    found = inspect(manager, a, with_secrets, compare=True)
+    base = inspect(manager, b, False, compare=True)
+    found["comparison"] = dict(reference=reference, **differences(found, base))
+    for row in found["files"]:
+        row.pop("fingerprint", None)
+    found["unknown"] = [item for item in found["unknown"] if item != compute_clone_guest.BASELINE]
+    return found
+
+
+def command(manager, old, *, name=None, dry_run=False, with_secrets=False, compare_to=None):
+    from .compute_session import lease_name
+
+    if not OFFERED:
+        raise BridgeError(
+            "Clone is waiting for live checks. Use compute status to inspect the lease.", code="not_in_this_version"
+        )
+    destination = lease_name(name) if name is not None else None
+    if destination == old.removesuffix(".dbr"):
+        raise BridgeError("Source and destination have the same name. Choose a new name.", code="invalid_input")
+    report = dict(
+        schema="compute-clone/1",
+        state="preview",
+        source=old,
+        destination=destination,
+        purchases=0,
+        inventory=compare_machines(manager, old, compare_to, with_secrets)
+        if compare_to
+        else inspect(manager, old, with_secrets),
+        exit_code=0,
+    )
+    if not dry_run:
+        report.update(
+            state="refused",
+            reason="clone_preparation_unavailable",
+            exit_code=1,
+            detail="Clone has no reserved destination. Review the source inventory with --dry-run.",
+        )
+        report.update(code=report["reason"], error=report["detail"])
+    return report, report["exit_code"]
+
+
+def display(report):
+    from .compute_errors import printable
+
+    seen = report["inventory"]
+    lines = [
+        f"Source {printable(report['source'])}. Bought 0 leases.",
+        seen["access"],
+        f"Credential files: {seen['secret_files']}",
+    ]
+    if report.get("transfer"):
+        lines.append(report["transfer"]["detail"])
+    for field in ("outside_scope", "runtime", "package_scope"):
+        if seen.get(field):
+            lines.append(seen[field])
+    for name, size in seen.get("root_sizes", {}).items():
+        lines.append(f"{printable(name)}: {size['files']} entries, {size['logical_bytes']} logical bytes")
+    for row in seen["files"]:
+        reason = row["reason"]
+        limit = row.get("plain_limit")
+        if limit:
+            reason += f". Plain login: {limit}"
+        lines.append(f"  {printable(row['path'])}  {row['bytes']} bytes  {reason}")
+    for tool, packages in seen["packages"].items():
+        values = ", ".join(printable(p["name"]) + " " + printable(p["version"]) for p in packages)
+        lines.append(f"{tool}: {values or 'none reported'}")
+    if seen.get("apt_image_changes") is not None:
+        lines.append(
+            "Manual apt changes against the guest image package receipt: " + json.dumps(seen["apt_image_changes"])
+        )
+    if seen.get("volume_sizes"):
+        lines.append("Local volume sizes in bytes: " + json.dumps(seen["volume_sizes"]))
+    for field in ("users", "groups", "units", "crontabs", "containers", "processes"):
+        lines.append(f"{field}: " + json.dumps(seen[field], ensure_ascii=True))
+    if "comparison" in seen:
+        lines.append("Compared with fresh reference: " + json.dumps(seen["comparison"], ensure_ascii=True))
+    for unknown in seen["unknown"]:
+        lines.append("Unverified: " + printable(unknown))
+    if report.get("detail"):
+        lines.append(report["detail"])
+    return "\n".join(lines)

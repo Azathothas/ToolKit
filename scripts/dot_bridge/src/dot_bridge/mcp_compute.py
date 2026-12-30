@@ -23,7 +23,7 @@ import json
 import re
 import shlex
 
-from . import compute_calls, compute_job, compute_lifecycle, compute_replace_gate
+from . import compute_calls, compute_clone, compute_job, compute_lifecycle, compute_replace_gate
 from .errors import GATEWAY_SIGN_IN_TEXT, BridgeError, ValidationError
 from .redaction import without_profile
 
@@ -54,6 +54,7 @@ DESTRUCTIVE = frozenset(
 )
 TOOLS = (
     "compute_up",
+    *(("compute_clone",) if compute_clone.OFFERED else ()),
     *(("compute_replace",) if compute_replace_gate.OFFERED else ()),
     "compute_list",
     "compute_status",
@@ -1137,6 +1138,35 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             draft_hint(h_reap, "env_status"),
         ),
     ]
+    if compute_clone.OFFERED:
+
+        def h_clone(args, ctx):
+            manager, lease = target(args, ctx)
+            reference = _authorize(dispatcher, ctx, manager, args["compare_to"]) if args.get("compare_to") else None
+            report, _ = compute_clone.command(
+                manager,
+                lease,
+                name=args.get("name"),
+                dry_run=bool(args.get("dry_run")),
+                compare_to=reference,
+            )
+            return report
+
+        specs.append(
+            tool_spec(
+                "compute_clone",
+                "Preview what another lease would need.",
+                {
+                    "lease": LEASE,
+                    "compare_to": LEASE,
+                    "name": {"type": "string"},
+                    "dry_run": {"type": "boolean"},
+                },
+                ("lease",),
+                ro,
+                h_clone,
+            )
+        )
     return [s for s in specs if compute_replace_gate.OFFERED or s.name != "compute_replace"]
 
 

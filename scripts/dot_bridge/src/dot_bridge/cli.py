@@ -176,7 +176,7 @@ def server_cause(issue: dict, message: str) -> str:
 
 
 def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False) -> argparse.ArgumentParser:
-    from . import compute_replace_gate
+    from . import compute_clone, compute_replace_gate
     from .new_names import command_hint, current_words
 
     class ArgumentParser(argparse.ArgumentParser):
@@ -849,6 +849,16 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         help="Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this "
         "profile until compute autostart enable.",
     )
+    if compute_clone.OFFERED:
+        clone = compute_actions.add_parser(
+            "clone", parents=[sub_globals], help="Preview what another lease would need."
+        )
+        clone.add_argument("handle", metavar="OLD", help=lease_help)
+        clone.add_argument(
+            "--compare-to", metavar="FRESH", help="Compare with a fresh lease of the same publication and kind."
+        )
+        clone.add_argument("--name", metavar="NEW", help="Name for the new lease.")
+        clone.add_argument("--dry-run", action="store_true", help="Show the source inventory before buying a lease.")
     if compute_replace_gate.OFFERED or closed_too:
         replace = compute_actions.add_parser(
             "replace",
@@ -4581,6 +4591,18 @@ def main(argv: list[str] | None = None) -> int:
                     from .compute_up import command as up_command
 
                     report, code = up_command(manager, args)
+                elif args.compute_action == "clone":
+                    from . import compute_clone
+
+                    report, code = compute_clone.command(
+                        manager,
+                        args.handle,
+                        name=args.name,
+                        dry_run=args.dry_run,
+                        compare_to=args.compare_to,
+                    )
+                    if not args.as_json:
+                        report = compute_clone.display(report)
                 elif args.compute_action == "replace":
                     from . import compute_replace
 
