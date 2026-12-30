@@ -1636,7 +1636,7 @@ def remove_abandoned(root, *, suffix=".lock", age=0):
 
 
 @contextmanager
-def claim(home, key, *, expire=True, recover_missing=False):
+def claim(home, key, *, expire=True, recover_missing=False, persist_restored=True):
     if not key:
         yield None
         return
@@ -1681,7 +1681,7 @@ def claim(home, key, *, expire=True, recover_missing=False):
             # Never touch the locks of running work: each one costs a guard.
             remove_abandoned(root, age=TTL)
         receipt = Receipt(path, recover_missing=recover_missing, recover_damaged=True)
-        if receipt.restored:
+        if receipt.restored and persist_restored:
             receipt.save(**receipt.data)
         if expire and receipt.data.get("phase") == "not_admitted":
             # Settled as never submitted, so the request may still run.
@@ -2282,9 +2282,7 @@ def _verified_receipt(home, ref):
         locators = {}
     matches = list(_pending_paths(home, ref[:12], locators))
     if len(matches) == 1:
-        with claim(home, matches[0].stem, expire=False) as receipt:
-            if not receipt.data:
-                receipt.restore_locator()
+        with claim(home, matches[0].stem, expire=False, recover_missing=True, persist_restored=False) as receipt:
             if (
                 receipt.data.get("state") in ("submitting", "active") or receipt.data.get("phase") == "expired"
             ) and receipt.reference() == ref:
