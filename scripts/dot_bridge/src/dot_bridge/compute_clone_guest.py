@@ -349,6 +349,36 @@ def strictest(reasons):
     )
 
 
+PROBE_BYTES = 16 << 10
+PRIVATE_HEADER = re.compile(rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----")
+LOGIN_FIELD = re.compile(
+    rb'"(?:access_token|refresh_token|client_secret|private_key|api_key|password)"\s*:\s*"[^"\s]', re.I
+)
+LOGIN_ASSIGNMENT = re.compile(
+    rb"(?mi)^\s*(?:export\s+)?(?:AWS_SECRET_ACCESS_KEY|[A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN))\s*=\s*[^\s#$]"
+)
+
+
+def credential_prefix(data):
+    prefix = data.lstrip(b"\xef\xbb\xbf \t\r\n")
+    return bool(
+        PRIVATE_HEADER.match(prefix)
+        or prefix.startswith(b"{")
+        and LOGIN_FIELD.search(prefix)
+        or b"\0" not in prefix
+        and LOGIN_ASSIGNMENT.search(prefix)
+    )
+
+
+def regular_stream(path, info):
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+    stream = os.fdopen(fd, "rb")
+    if not os.path.samestat(info, os.fstat(fd)):
+        stream.close()
+        raise OSError("file changed")
+    return stream
+
+
 def protected(name):
     parts = name.lower().split("/")
     if any(fnmatch.fnmatchcase(name, p) or name.startswith(p + "/") for p in IDENTITY) or LOCAL_STATE.intersection(
@@ -443,7 +473,7 @@ def login_ids():
     return uid, groups
 
 
-def inventory(root, *, run=query, privileged=False, compare=False):
+def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=False):
     unknown = {BASELINE}
     mounts = mount_points(root, unknown)
 
@@ -503,6 +533,14 @@ def inventory(root, *, run=query, privileged=False, compare=False):
                     info = path.lstat()
                     metadata = dict(owner=info.st_uid, group=info.st_gid, mode=stat.S_IMODE(info.st_mode))
                     policy = protected(name) or managed_tree(name)
+                    if not policy and stat.S_ISREG(info.st_mode):
+                        try:
+                            with regular_stream(path, info) as stream:
+                                if credential_prefix(stream.read(PROBE_BYTES)):
+                                    policy = "secret"
+                        except OSError:
+                            unknown.add(name)
+                            policy = "unreadable file excluded"
                     if stat.S_ISLNK(info.st_mode) and policy in (
                         IDENTITY_REASON,
                         "secret",
@@ -603,7 +641,7 @@ def inventory(root, *, run=query, privileged=False, compare=False):
         reason = overrides.get(row["path"], row["reason"])
         if reason == "secret":
             secret_files += row["kind"] != "directory"
-            reason = "secret excluded"
+            reason = "secret included by request" if with_secrets else "secret excluded"
         row["reason"] = reason
     if compare:
         for row in rows:
@@ -728,6 +766,7 @@ if __name__ == "__main__":
         json.dumps(
             inventory(
                 Path("/"),
+                with_secrets="--with-secrets" in sys.argv[1:],
                 compare="--compare" in sys.argv[1:],
                 privileged=getattr(os, "geteuid", lambda: 1)() == 0,
             )

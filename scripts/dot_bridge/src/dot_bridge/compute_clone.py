@@ -53,6 +53,7 @@ def inspect(manager, old, with_secrets, *, compare=False):
             "/usr/bin/python3",
             "-IB",
             "-",
+            *(["--with-secrets"] if with_secrets else []),
             *(["--compare"] if compare else []),
         ],
     )

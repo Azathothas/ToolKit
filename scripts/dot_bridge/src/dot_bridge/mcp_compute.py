@@ -1148,6 +1148,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 lease,
                 name=args.get("name"),
                 dry_run=bool(args.get("dry_run")),
+                with_secrets=args.get("with_secrets") is True,
                 compare_to=reference,
             )
             return report
@@ -1161,6 +1162,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                     "compare_to": LEASE,
                     "name": {"type": "string"},
                     "dry_run": {"type": "boolean"},
+                    "with_secrets": {"type": "boolean"},
                 },
                 ("lease",),
                 ro,

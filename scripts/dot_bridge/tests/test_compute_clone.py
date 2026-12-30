@@ -72,6 +72,29 @@ def test_human_preview_shows_sizes_secrets_and_access():
     assert "secret excluded" in shown and "/opt/app" in shown and observed["access"] in shown
 
 
+def test_mcp_authorizes_each_lease_and_returns_cli_inventory(monkeypatch):
+    monkeypatch.setattr(compute_clone, "OFFERED", True)
+    manager = object()
+    monkeypatch.setattr(mcp_compute, "environments", lambda *args: manager)
+    monkeypatch.setattr(mcp_compute, "http_owner", lambda *args: "session")
+    checked = []
+
+    def authorize(dispatcher, ctx, target, lease):
+        assert target is manager
+        checked.append(lease)
+        return lease + "-handle"
+
+    monkeypatch.setattr(mcp_compute, "_authorize", authorize)
+    monkeypatch.setattr(
+        compute_clone, "compare_machines", lambda m, old, fresh, secrets: dict(old=old, reference=fresh, opt_in=secrets)
+    )
+    report = specs()["compute_clone"].handler(
+        dict(lease="old", name="new", compare_to="fresh", with_secrets=True, dry_run=True), None
+    )
+    assert checked == ["old", "fresh"] and report["purchases"] == 0
+    assert report["inventory"] == dict(old="old-handle", reference="fresh-handle", opt_in=True)
+
+
 def test_mcp_unprepared_clone_is_an_error_with_the_inventory(monkeypatch):
     from dot_bridge.mcp_stdio import _reports_failure
 

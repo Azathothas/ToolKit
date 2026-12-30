@@ -855,6 +855,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         )
         clone.add_argument("handle", metavar="OLD", help=lease_help)
         clone.add_argument(
+            "--with-secrets",
+            action="store_true",
+            help="Include credential files in the preview. Machine identity stays behind.",
+        )
+        clone.add_argument(
             "--compare-to", metavar="FRESH", help="Compare with a fresh lease of the same publication and kind."
         )
         clone.add_argument("--name", metavar="NEW", help="Name for the new lease.")
@@ -4599,6 +4604,7 @@ def main(argv: list[str] | None = None) -> int:
                         args.handle,
                         name=args.name,
                         dry_run=args.dry_run,
+                        with_secrets=args.with_secrets,
                         compare_to=args.compare_to,
                     )
                     if not args.as_json:
