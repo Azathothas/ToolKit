@@ -937,11 +937,20 @@ def member_pools(profile, account):
 
 
 def command(home, args):
-    shares = Shares(home)
     op = args.registration
+    if op == "grant":
+        from .http_server import load_token_file
+
+        if not args.token_file or args.maximum is not None or args.until is not None:
+            raise ValidationError("Use gateway share grant --token-file FILE.")
+        ids = [principal.principal_id for path in args.token_file for principal in load_token_file(path)]
+        if not ids:
+            raise ValidationError("No principals found. Supply a populated token file.")
+        return {"principals": ids}
+    shares = Shares(home)
     warning = None
     if op not in ("list", "set", "remove", "pause", "resume"):
-        raise ValidationError("Choose gateway share set, list, remove, pause or resume.")
+        raise ValidationError("Choose gateway share set, list, remove, pause, resume or grant.")
     if op == "list":
         if args.codex or any(x is not None for x in (args.client, args.account, args.maximum, args.until)):
             raise ValidationError("gateway share list takes no share options.")

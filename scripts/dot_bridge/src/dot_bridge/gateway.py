@@ -2359,7 +2359,7 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "registration",
         nargs="?",
-        choices=("enable", "disable", "status", "check", "set", "list", "remove", "pause", "resume"),
+        choices=("enable", "disable", "status", "check", "set", "list", "remove", "pause", "resume", "grant"),
         help="Autostart registration or share operation. Pause an account to stop new turns on both credit types. Resume to restore its limit.",
     )
     parser.add_argument(
@@ -2371,6 +2371,12 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
         "--allow-last", action="store_true", help="Confirm pausing the last account for the selected credits."
     )
     subject = parser.add_mutually_exclusive_group()
+    subject.add_argument(
+        "--token-file",
+        action="append",
+        metavar="FILE",
+        help="Show pool principal IDs for this file with gateway share grant. Repeat for more files.",
+    )
     subject.add_argument("--client", help="Name of a bearer token for gateway share.")
     subject.add_argument("--account", help="Pool member profile name for gateway share.")
     subject.add_argument(
@@ -2514,7 +2520,9 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
 def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     if getattr(args, "allow_last", False) and not (args.action == "share" and args.registration == "pause"):
         raise ValidationError("--allow-last requires gateway share pause.")
-    if getattr(args, "credits", None) and not (args.action == "share" and args.registration in ("pause", "resume")):
+    if getattr(args, "credits", None) and not (
+        args.action == "share" and args.registration in ("pause", "resume", "grant")
+    ):
         raise ValidationError("--credits requires gateway share pause or resume.")
     if args.action in ("share", "restart") and any(
         getattr(args, name, None) not in (None, False)
@@ -2524,11 +2532,16 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     if (
         getattr(args, "dry_run", False)
         and args.action != "autostart"
-        and not (args.action == "share" and args.registration in ("pause", "resume"))
+        and not (args.action == "share" and args.registration in ("pause", "resume", "grant"))
     ):
         raise ValidationError("Use --dry-run with autostart or gateway share pause or resume.")
     if args.action in ("share", "restart") and getattr(args, "if_idle", None) is not None:
         raise ValidationError("--if-idle requires gateway stop.")
+    if (getattr(args, "token_file", None) or getattr(args, "registration", None) == "grant") and (
+        args.action,
+        args.registration,
+    ) != ("share", "grant"):
+        raise ValidationError("Use gateway share grant --token-file FILE.")
     if args.action == "share":
         if args.graceful or args.port is not None or getattr(args, "drain_seconds", None) is not None:
             raise ValidationError("Share limits apply to the profile. Omit --port, --graceful and --drain-seconds.")
@@ -2537,7 +2550,7 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         return command(home, args)
     if any(getattr(args, key, None) is not None for key in ("client", "account", "maximum", "until")):
         raise ValidationError("Client and account limits require gateway share.")
-    if args.action == "autostart" and args.registration in ("set", "list", "remove", "pause", "resume"):
+    if args.action == "autostart" and args.registration in ("set", "list", "remove", "pause", "resume", "grant"):
         raise ValidationError("Choose gateway autostart enable, disable, status or check.")
     if args.action == "restart" or getattr(args, "graceful", False):
         if args.action != "restart" or not args.graceful or args.registration:

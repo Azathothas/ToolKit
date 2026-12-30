@@ -2175,20 +2175,8 @@ For users of one workspace, set `member_key` to `workspace_user` in the standalo
 
 For separate client limits, add this entry to the array in the gateway home's `.dot_bridge/dot-pools.json`.
 List all four profile names in `members`. In `principals`, replace `"local"` with the three IDs for the clients.
-With one raw bearer per private UTF-8 file, this prints the JSON array of IDs without printing the bearers:
-
-```sh
-python -c "
-import hashlib, json, sys
-from pathlib import Path
-ids = []
-for filename in sys.argv[1:]:
-    bearer = Path(filename).read_text(encoding='utf-8-sig').strip()
-    digest = hashlib.sha256(bearer.encode()).hexdigest()
-    ids.append('tok:' + digest[:12] + ':default')
-print(json.dumps(ids))
-" a.token b.token c.token
-```
+Print the IDs with `dot_bridge gateway share grant --token-file a.token --token-file b.token --token-file c.token`.
+Copy the returned `principals` array into the pool entry.
 
 Start it with `dot_bridge serve --dot-pool dev --pool-slots 2 --token-file a.token --token-file b.token --token-file c.token`.
 The pool grant uses the token IDs. Share limits use the filename stems. When rotating a raw bearer, replace

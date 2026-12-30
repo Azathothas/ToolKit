@@ -1071,3 +1071,13 @@ with shares.use("member", "dot"):
     admin.pause("member", None)
     [row] = admin.list()
     assert row["unconfirmed"] == 1 and row["last_use_at"]
+
+
+def test_share_grant_uses_serving_token_ids(tmp_path, capsys):
+    token_file = tmp_path / "friend.token"
+    token_file.write_text("# ignored\n" + TOKEN + "\npinned=another-example\n", encoding="utf-8-sig")
+    argv = ["--codex-home", str(tmp_path), "--json", "gateway", "share", "grant", "--token-file", str(token_file)]
+    assert cli.main(argv) == 0
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"principals": [p.principal_id for p in http_server.load_token_file(token_file)]}
+    assert TOKEN not in output.out + output.err and "another-example" not in output.out + output.err
