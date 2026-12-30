@@ -81,7 +81,7 @@ def test_detached_stop_records_timeout_only_after_confirmation(tmp_path, monkeyp
     receipt = replay.Receipt(tmp_path / ("a" * 64 + ".json"))
     receipt.save(state="active", phase="admitted", turn_id="first", abandoned=True, key="key", created_at=time.time())
     status = "in_progress"
-    monkeypatch.setattr(replay, "saved_thread", lambda *_: "thread")
+    monkeypatch.setattr(replay, "saved_worker", lambda *_: {"thread_id": "thread", "environment": {"mode": "none"}})
     monkeypatch.setattr(replay, "lookup", lambda *_: replay.Lookup("admitted", status, "first"))
     service = Mock()
     with pytest.raises(BridgeError):

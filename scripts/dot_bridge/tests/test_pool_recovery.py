@@ -2097,11 +2097,15 @@ def test_receipt_refusals_end_from_first_wait(tmp_path, monkeypatch, refusal):
             return receipt.unresolved(schedule=False)
         service = Mock()
         if refusal == "interrupt failed":
-            monkeypatch.setattr(replay, "saved_thread", lambda *_: "thread")
+            monkeypatch.setattr(
+                replay, "saved_worker", lambda *_: {"thread_id": "thread", "environment": {"mode": "none"}}
+            )
             monkeypatch.setattr(replay, "lookup", lambda *_: replay.Lookup("admitted", "in_progress", "turn"))
             service.interrupt_turn.side_effect = OSError("disconnected")
         with pytest.raises(BridgeError) as refused:
             receipt.stop_detached(tmp_path, service)
+        if refusal == "interrupt failed":
+            service.interrupt_turn.assert_called_once_with("thread", turn_id="turn")
         return refused.value
 
     for elapsed in (0, 59, 60, 180):
