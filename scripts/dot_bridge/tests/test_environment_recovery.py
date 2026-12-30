@@ -39,3 +39,26 @@ def test_ongoing_environment_keeps_original_worker(h, monkeypatch, tmp_path, poo
         reply = work.post(msg)
         assert reply.status_code == 409, reply.text
         assert len(h.asb.added) == 1 and not h.asb.interrupts
+
+
+def test_warning_dates_only_observed_progress(h, monkeypatch, tmp_path):
+    from datetime import UTC, datetime
+
+    work = stale_work(h, monkeypatch, tmp_path, True, "responses")
+    items = []
+    monkeypatch.setattr(h.asb, "list_items", lambda *a, **kw: {"items": list(items)})
+    first = work.post(work.next("check the work")).text
+
+    def stamp(t):
+        return datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%d %H:%M")
+
+    assert stamp(replay.Receipt(work.prior).data["created_at"]) in first
+    assert "last sign of progress is unknown" in first
+    work.time.seconds = 960
+    items.append({"commandExecution": {"id": "build", "status": "in_progress", "command": "private-text"}})
+    warning = work.post(work.next("check again")).text
+    assert stamp(replay.time.time()) in warning and "last sign of progress" in warning
+    work.time.seconds += 300
+    unchanged = work.post(work.next("check once more")).text
+    assert stamp(replay.time.time()) not in unchanged
+    assert "private-text" not in work.prior.read_text() and "private-text" not in warning

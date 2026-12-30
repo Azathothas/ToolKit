@@ -21,6 +21,7 @@ from collections import deque
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 import httpx
 from filelock import Timeout
@@ -1184,12 +1185,48 @@ class Receipt:
         return exc
 
     def running_error(self, asb, thread, result, *, waited=None):
+        from .asb import scoped_items
+        from .upstream import request_deadline
+
+        identity = _digest([self.data.get("generation"), thread, result.turn_id])
+        watch = dict(self.data.get("running_activity") or {})
+        if watch.get("identity") != identity:
+            watch = {"identity": identity}
+        try:
+            with request_deadline(time.monotonic() + 3):
+                items = scoped_items(asb, thread, result.turn_id)
+        except PolicyRefusal:
+            raise
+        except (BridgeError, OSError, httpx.TransportError):
+            items = None
+        if items is not None:
+            fields = ("id", "type", "status", "startedAt", "updatedAt", "completedAt", "exitCode")
+
+            def metadata(entry):
+                item = entry.get("item", entry)
+                return [
+                    [part.get(k) for k in fields] for part in (entry, item, *item.values()) if isinstance(part, dict)
+                ]
+
+            mark = _digest([metadata(entry) for entry in items])
+            if mark != watch.get("mark"):
+                if "mark" in watch:
+                    watch["last"] = time.time()
+                watch["mark"] = mark
+        if self.data.get("running_activity") != watch:
+            self.save(**(self.data | {"running_activity": watch}))
+
+        def stamp(seconds):
+            return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        last = f"was observed at {stamp(watch['last'])}" if "last" in watch else "is unknown"
+        start = self.data.get("created_at") or self.path.stat().st_mtime
         error = self.prior_error("still runs in its worker environment", waited=waited)
         if error.reason != "recovery_wait_expired":
             error.reason = "prior_request_open"
         error.args = (
-            f"The earlier work still runs in its worker environment. Commands can change files. "
-            f"Check them first. Run {self.command()} to check this turn.",
+            f"The earlier work was submitted at {stamp(start)} and still runs in its worker environment. "
+            f"Its last sign of progress {last}. Commands can change files. Check them first. Run {self.command()}.",
         )
         return error
 
@@ -1244,7 +1281,12 @@ class Receipt:
             and not self.data.get("submitted")
         ):
             phase = "not_admitted"
-        elif not expired and not require_proof and self._elapsed_seconds() >= PENDING_TTL:
+        elif (
+            not expired
+            and not require_proof
+            and self._elapsed_seconds() >= PENDING_TTL
+            and not saved.get("running_activity")
+        ):
             if self.detached() and "reader_since" in saved and self.reader_age() < READER_TIMEOUT_S:
                 return False
             phase = "expired"
