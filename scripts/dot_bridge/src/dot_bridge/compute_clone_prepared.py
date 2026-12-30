@@ -67,15 +67,23 @@ def stage(root, scratch, inspect, send, remote):
     passes = []
     with tempfile.TemporaryDirectory(dir=scratch) as folder:
         for number in (1, 2):
-            source = inspect()
-            current = files.snapshot(root, source)
+            archive = Path(folder) / f"{number}.tar"
+            # Only the live first pass may race writers. Reapply the full
+            # identity and credential policy before retrying an unsent archive.
+            for attempt in range(3):
+                try:
+                    current = files.snapshot(root, inspect())
+                    if current != previous:
+                        plan = files.pack(root, archive, current, previous=previous)
+                    break
+                except files.Changed:
+                    if number != 1 or attempt == 2:
+                        raise
             if current == previous:
                 # Keep the final independent inspection of both disks, even when
                 # there is no delta to pack, measure or publish.
                 passes.append(dict(pass_number=number, changed=0, removed=0, bytes=0, decisions=[], measurements=[]))
                 continue
-            archive = Path(folder) / f"{number}.tar"
-            plan = files.pack(root, archive, current, previous=previous)
             transport = send(archive)
             if transport.get("sha256") != plan["sha256"]:
                 raise files.Conflict("The destination returned another archive checksum. Repeat the transfer.")

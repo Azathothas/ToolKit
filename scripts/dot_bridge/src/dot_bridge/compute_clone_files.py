@@ -150,6 +150,8 @@ def snapshot(root, inventory):
 
 def run(argv, *, data=None):
     result = subprocess.run(argv, input=data or b"", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode == 1 and argv[:2] == ["tar", "--create"]:
+        raise Changed("An entry changed while packing. Repeat the inventory.")
     if result.returncode:
         raise Conflict("File staging failed. Check source readability, destination permissions and free space.")
 

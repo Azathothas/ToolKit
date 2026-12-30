@@ -307,3 +307,54 @@ with stage_lock(Path(sys.argv[1])/"source"):
         finally:
             process.communicate(b"done\n", timeout=10)
     assert wire.serve(request, tmp_path, private) == {"value": "ran"}
+
+
+def test_busy_first_pass_rescans_and_excludes_new_sign_in(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import subprocess
+    import pytest
+    from dot_bridge import compute_clone_prepared as prepared, compute_clone_guest as guest
+
+    if os.name != "posix" or not shutil.which("tar") or b"GNU tar" not in subprocess.check_output(["tar", "--version"]):
+        pytest.skip("requires GNU tar")
+    root = tmp_path / "source"
+    work = root / "workspace"
+    work.mkdir(parents=True)
+    changing = work / "ordinary"
+    changing.write_text("initial")
+    (work / "data").write_text("keep")
+    pack = prepared.files.pack
+    attempts = []
+
+    def moving(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            changing.write_text('{"access_token":"fixture-only"}')
+        return pack(*args, **kwargs)
+
+    monkeypatch.setattr(prepared.files, "pack", moving)
+    stage = tmp_path / "stage"
+    received = tmp_path / "receiver"
+
+    def send(path):
+        import hashlib
+
+        data = path.read_bytes()
+        assert b"fixture-only" not in data
+        digest = hashlib.sha256(data).hexdigest()
+        folder = received / digest
+        folder.mkdir(parents=True)
+        (folder / "archive").write_bytes(data)
+        return dict(bytes=len(data), sha256=digest, decisions=[], measurements=[])
+
+    def remote(verb, body):
+        return prepared.destination(verb, body, stage, received, lambda: inventory([]))
+
+    def scan():
+        return guest.inventory(root, run=lambda *_: None, privileged=True)
+
+    result = prepared.stage(root, tmp_path, scan, send, remote)
+    assert len(attempts) == 2 and len(result["passes"]) == 2
+    assert result["proof"]["equal"] == ["/workspace/data"]
+    assert not (stage / "workspace/ordinary").exists()
