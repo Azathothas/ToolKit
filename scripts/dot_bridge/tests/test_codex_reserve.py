@@ -950,3 +950,22 @@ def test_pause_requires_verified_history(reserve, model):
     assert len(reserve.turns) == 2 and reserve.turns[1][0] != original
     text = str(reserve.h.asb.added[-1])
     assert "hello" in text and "OK" in text and "continue" in text
+
+
+def test_pause_after_dispatch_suppresses_quota_refresh(reserve, tmp_path):
+    reserve.shares.set(*CODEX, 3, None)
+    reserve.full.update("ab")
+    script = reserve.h.asb.script
+
+    def pause_on_refusal(*args):
+        result = script(*args)
+        reserve.shares.pause(reserve.turns[-1][0], None)
+        return result
+
+    reserve.h.asb.script = pause_on_refusal
+    reply = reserve.ask("thread")
+    assert reply.status_code == 429
+    for name, _ in reserve.turns:
+        bundle = reserve.h.dispatcher._get_clients(SimpleNamespace(codex_home=tmp_path / name))
+        bundle.quota.after_refusal.assert_not_called()
+    assert reserve.turns

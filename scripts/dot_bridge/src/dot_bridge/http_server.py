@@ -1974,6 +1974,7 @@ def create_http_server(
             snapshot = None
             try:
                 with ask_once(), request_deadline(time.monotonic() + CODEX_WINDOWS_S):
+                    shares.require_usage_read(self._codex_profile)
                     snapshot = self._codex_quota.after_refusal()
             except (BridgeError, OSError, ValueError):
                 pass  # The message says that the windows could not be read.
@@ -3306,6 +3307,8 @@ def create_http_server(
             try:
                 pctx = self._resolve_principal_profile(principal)
                 bundle = state.dispatcher._get_clients(pctx)
+                if self._query_bool(query, "include_history") or self._query_bool(query, "include_breakdown"):
+                    shares.require_usage_read(pctx.name)
                 res = bundle.ledger.summarize(
                     since=query.get("since"),
                     project=query.get("project"),
@@ -3337,6 +3340,7 @@ def create_http_server(
             try:
                 pctx = self._resolve_principal_profile(principal)
                 bundle = state.dispatcher._get_clients(pctx)
+                shares.require_usage_read(pctx.name)
                 snap = bundle.quota.snapshot(
                     include_history=self._query_bool(query, "include_history"),
                     include_breakdown=self._query_bool(query, "include_breakdown"),
@@ -4772,6 +4776,7 @@ def create_http_server(
                         codex_limits.ticket(ctx.codex_home) if resume else codex_limits.admit(ctx.codex_home)
                     )
                     self._codex_quota, self._codex_member = getattr(bundle, "quota", None), ctx.codex_home
+                    self._codex_profile = ctx.name
                 window = windows.get((member.account, request.model), request.context_window)
                 first, room = request.first_window, largest.get((member.account, request.model))
                 if first and room:
@@ -5156,6 +5161,7 @@ def create_http_server(
                 req.receipt.response_id = response_id
                 req.receipt.output_format = replay.text_format(req, self._messages)
             self._codex_quota = getattr(bundle, "quota", None) if plane == "subagent" else None
+            self._codex_profile = pctx.name
             attempt_id = (req.receipt.data.get("attempt_id") if req.receipt else None) or self._attempt_id("primary")
             meta = dict(account=account, surface=req.wire, attempt_id=attempt_id, winner=True)
             if not reattaching:
@@ -6037,6 +6043,7 @@ def create_http_server(
             self.server.check_admission()
             if project_id and log.get("plane") == "subagent":
                 self._codex_quota = getattr(bundle, "quota", None)
+                self._codex_profile = pctx.name
             dot_target = state.config.default_dot
             if req.model.startswith("dot:"):
                 dot_target = req.model[4:].strip() or dot_target

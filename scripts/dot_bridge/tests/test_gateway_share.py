@@ -736,3 +736,51 @@ def test_old_gateway_reads_the_original_cap_after_pause_expiry(tmp_path, existin
         assert value == (None if visible is None else (visible,))
         if existing is None:
             assert old.execute(query, (time.time(),)).fetchone() == (0,)
+
+
+@pytest.mark.parametrize("credit", ["dot", "codex"])
+def test_paused_http_usage_reads_stay_local(tmp_path, credit):
+    h = Harness(tmp_path)
+    try:
+        shares = Shares(h.home)
+        shares.pause("default", None, credit)
+        h.bundle.quota.snapshot.return_value = {}
+        h.bundle.ledger.summarize.return_value = {}
+        for path in ("/v1/quota", "/v1/analytics?include_history=true"):
+            response = h.get(path)
+            assert response.status_code == 429, response.text
+            assert response.json()["error"]["code"] == "gateway_share_limit"
+        assert h.get("/v1/analytics").status_code == 200
+        h.bundle.quota.snapshot.assert_not_called()
+        h.bundle.backend.get_plan_limit_history.assert_not_called()
+        shares.resume("default")
+        assert h.get("/v1/quota").status_code == 200
+        h.bundle.quota.snapshot.assert_called_once()
+    finally:
+        h.stop()
+
+
+@pytest.mark.parametrize(
+    "tool,args", [("dot_quota", {}), ("dot_usage", {}), ("dot_analytics", {"include_history": True})]
+)
+def test_paused_gateway_mcp_usage_reads_stay_local(tmp_path, tool, args):
+    from test_mcp_compute import server, call, scope
+    from unittest.mock import MagicMock
+
+    bundle = MagicMock()
+    bundle.ledger.summarize.return_value = {}
+    bundle.quota.snapshot.return_value = bundle.backend.get_usage.return_value = {}
+    d = server(tmp_path, tool_set="legacy", bundle=bundle)
+    gateway = http_server.create_http_server(
+        d, http_server.HttpGatewayConfig(port=0, principals=http_server.parse_token_specs([TOKEN]))
+    )
+    try:
+        Shares(tmp_path).pause(d.profile_ctx.name, None)
+        result, failed = call(d, tool, http=True, scope=scope("first"), **args)
+        assert failed and "gateway_share_limit" in str(result)
+        bundle.backend.get_usage.assert_not_called()
+        bundle.quota.snapshot.assert_not_called()
+        bundle.backend.get_plan_limit_history.assert_not_called()
+    finally:
+        gateway.server_close()
+        d.close()

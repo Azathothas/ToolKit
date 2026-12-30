@@ -1719,7 +1719,12 @@ class McpDispatcher:
             b = _bundle(args, ctx)
             return b.backend.list_plugins(dot_name=args.get("dot"))
 
+        def require_usage_read(args, ctx):
+            if ctx.http_client is not None and (shares := getattr(self, "gateway_shares", None)):
+                shares.require_usage_read(ctx.profile_ctx.resolve_target(args.get("profile")).name)
+
         def h_dot_usage(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            require_usage_read(args, ctx)
             b = _bundle(args, ctx)
             usage = quota_fields(b.backend.get_usage())
             out: dict[str, Any] = dict(usage) if isinstance(usage, dict) else {"usage": usage}
@@ -2030,6 +2035,8 @@ class McpDispatcher:
             )
 
         def h_dot_analytics(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            if args.get("include_history") or args.get("include_breakdown"):
+                require_usage_read(args, ctx)
             b = _bundle(args, ctx)
             assert b.ledger is not None
             out = b.ledger.summarize(
@@ -2054,6 +2061,7 @@ class McpDispatcher:
             from .mcp_compute import visible_leases
             from .slot_holders import scoped_quota
 
+            require_usage_read(args, ctx)
             b = _bundle(args, ctx)
             assert b.quota is not None
             report = b.quota.snapshot(

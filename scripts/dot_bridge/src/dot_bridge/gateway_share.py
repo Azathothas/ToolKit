@@ -356,6 +356,14 @@ class Shares:
             with self.transaction() as db:
                 return self._paused(db, name, credits)
 
+    def require_usage_read(self, name):
+        """Account-wide service readings use the identity shared by both credit types."""
+        if self.path.exists():
+            with self.transaction() as db:
+                for credit in ("dot", "codex"):
+                    if refusal := self._paused(db, name, credit):
+                        raise refusal
+
     def all_paused_indefinitely(self, names, credits):
         if not names or not self.path.exists():
             return False
