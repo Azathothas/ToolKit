@@ -420,12 +420,12 @@ def test_early_gateway_refusal_belongs_to_selected_home(limited_gateway, tmp_pat
 
 @pytest.mark.parametrize("journal_fault", ["locked", "broken", "slow", "full"], indirect=True)
 def test_http_refusal_returns_with_a_faulty_journal(limited_gateway, journal_fault):
-    import time
-
     with journal_fault(limited_gateway.home):
-        start = time.monotonic()
-        assert limited_request(limited_gateway).status_code == 429
-        assert time.monotonic() - start < 1
+        reply = limited_request(limited_gateway)
+        assert reply.status_code == 429
+        # Time the whole HTTP exchange without the client's one-time setup.
+        assert reply.elapsed.total_seconds() < 1
+        assert limited_gateway.home in limited_gateway.server.state.limited_homes
 
 
 def test_gateway_event_names_the_bound_port(limited_gateway):
