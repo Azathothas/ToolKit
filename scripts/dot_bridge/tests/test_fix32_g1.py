@@ -164,13 +164,25 @@ def test_outage_cap_survives_reload_without_isolation(h, monkeypatch):
 
 @pytest.mark.parametrize("rate", [1, 0.9], ids=["equal", "lagging"])
 def test_hold_expires_as_one_typed_stream(h, monkeypatch, rate):
-    body, headers, _, _ = interrupt(h, monkeypatch)
-    start, clock = time.time(), Mock(wraps=time)
-    clock.time.side_effect = lambda: start + (time.time() - start) * rate
+    # The first refusal starts the receipt clock. Keep setup and the HTTP round trip
+    # outside the simulated outage so the retry arrives before the 350 ms deadline.
+    wall, mono = time.time(), time.monotonic()
+    clock = Mock(wraps=time)
+    clock.time.return_value, clock.monotonic.return_value = wall, mono
     monkeypatch.setattr(replay, "time", clock)
+    body, headers, _, _ = interrupt(h, monkeypatch)
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 0.35)
     monkeypatch.setattr(replay, "OUTAGE_HEARTBEAT_S", 0.05)
-    monkeypatch.setattr(h.asb, "list_turns", Mock(side_effect=ConnectionRefusedError()))
+
+    def unavailable(*args, **kwargs):
+        if clock.monotonic.side_effect is not None:
+            raise ConnectionRefusedError()
+        start = time.monotonic()
+        clock.time.side_effect = lambda: wall + (time.monotonic() - start) * rate
+        clock.monotonic.side_effect = lambda: mono + time.monotonic() - start
+        raise ConnectionRefusedError()
+
+    monkeypatch.setattr(h.asb, "list_turns", unavailable)
     response = h.post(RESPONSES, body, headers)
     assert response.status_code == 200
     first, *beats, end = sse_events(response.text)
