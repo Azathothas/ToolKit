@@ -248,6 +248,8 @@ def sweep(h, clock, *homes):
         with store.transaction() as db:
             for table in ("routes", "pending", "completed"):
                 assert not db.execute(f"SELECT 1 FROM {table}").fetchall()
+    # The gateway owns its activity lease for its entire lifetime. Close it before checking all locks.
+    h.server.state.shares.close()
     for lock in h.tmp.rglob("*.lock"):
         with FileLock(str(lock), timeout=0):
             pass
