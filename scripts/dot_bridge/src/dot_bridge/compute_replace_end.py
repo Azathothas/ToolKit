@@ -278,19 +278,17 @@ def inspect(manager, item):
         refuse("setup_unverified", "The source setup changed. Inspect the setup job before resuming.")
     kept = not item.get("end_old")
     holdings(manager, row, item["files"], kept=kept)
-    work.workspace_idle(manager, item)
-    work.verify(manager, item)
     item["left_behind"] = left_behind(manager, row, item)
-    if kept:
-        return
-    refused = compute_unsaved.guard(manager, old, verified_outputs=list(item["files"]))
-    if refused:
+    if not kept and (refused := compute_unsaved.guard(manager, old, verified_outputs=list(item["files"]))):
         report, _ = refused
         raise BridgeError(
             f"The shutdown guard kept {old}. Inspect the work outside the verified copy.",
             code=report["reason"],
             details={"next_argv": report["next_argv"]},
         )
+    work.workspace_idle(manager, item)
+    work.verify(manager, item)
+    work.workspace_idle(manager, item)
 
 
 GROUP_WAIT_S = compute_group.LOOK_S

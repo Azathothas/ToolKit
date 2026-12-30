@@ -247,3 +247,25 @@ def test_unverifiable_outside_work_blocks_immediate_handover(tmp_path, monkeypat
     monkeypatch.setattr(left, "ask", lambda *a: seen)
     with pytest.raises(BridgeError, match="outside|container"):
         end.left_behind(SimpleNamespace(home=tmp_path), {}, item)
+
+
+def test_handover_refuses_a_writer_that_opened_during_comparison(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_end as end
+    from dot_bridge.errors import BridgeError
+
+    item = dict(handle="old", disk="d", files={}, stage="handover")
+    manager = SimpleNamespace(record=lambda _: {"compute": {}})
+    sequence = []
+    monkeypatch.setattr(end, "identity", lambda *a: None)
+    monkeypatch.setattr(end, "holdings", lambda *a, **kw: None)
+    monkeypatch.setattr(end, "left_behind", lambda *a: {})
+    monkeypatch.setattr(end.work, "verify", lambda *a: sequence.append("compared"))
+
+    def idle(*args):
+        if sequence:
+            raise BridgeError("Workspace writer active.", code="lease_writer_active")
+
+    monkeypatch.setattr(end.work, "workspace_idle", idle)
+    with pytest.raises(BridgeError, match="writer active"):
+        end.inspect(manager, item)

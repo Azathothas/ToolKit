@@ -153,3 +153,45 @@ def test_failed_setup_continuation_names_the_existing_job(tmp_path):
         "tool": "compute_job",
         "arguments": {"action": "log", "lease": "new", "name": "setup"},
     }
+
+
+@pytest.mark.parametrize("verb,expected", [("empty_outputs", False), ("repos", {})])
+def test_guest_receives_repository_code_only_for_repository_checks(tmp_path, monkeypatch, verb, expected):
+    import json
+    import subprocess
+    import sys
+    from dot_bridge import compute_replace_work as work
+
+    (tmp_path / ".dot-bridge-lease").write_text("disk")
+    monkeypatch.setattr(work, "recorded_disk", lambda *a: ({}, {"workspace": "disk"}))
+
+    def on_machine(manager, row, argv, timeout):
+        program = argv[3]
+        assert ("def git_receipt(" in program) == (verb == "repos")
+        program = program.replace('root = Path("/workspace")', "root = Path(" + repr(str(tmp_path)) + ")")
+        result = subprocess.run(
+            [sys.executable, *argv[1:3], program, *argv[4:]], cwd=tmp_path, capture_output=True, check=True, text=True
+        )
+        assert json.loads(result.stdout) == expected
+        return {"exit_code": 0, "stdout": result.stdout}
+
+    monkeypatch.setattr(work.compute_fleet_look, "on_machine", on_machine)
+    assert work.remote(None, {"id": "a" * 24, "handle": "old"}, "old", verb) == expected
+
+
+@pytest.mark.parametrize("code,flag", [("replacement_conflict", True), ("saved_source_changed", "true")])
+def test_only_a_typed_source_change_can_restart_an_automatic_copy(monkeypatch, code, flag):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace as swap
+    from dot_bridge.errors import BridgeError
+
+    calls = []
+
+    def advance(*args):
+        calls.append(1)
+        raise BridgeError("Files changed.", code=code, details={"copy_again": flag})
+
+    monkeypatch.setattr(swap, "advance", advance)
+    with pytest.raises(BridgeError) as caught:
+        swap.proceed(None, SimpleNamespace(save=lambda data: None), {}, {"stage": "copy", "handle": "old"})
+    assert calls == [1] and caught.value.code == code

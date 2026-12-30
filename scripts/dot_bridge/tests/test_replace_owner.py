@@ -269,16 +269,18 @@ def test_the_same_command_goes_on_after_any_change_of_the_source(monkeypatch, ch
     else:
         source["app"] = c
     if change == "trial":
-        item["trial_inputs"] = {"app": a}
+        item.update(trial_inputs={"app": a}, trial_id="previous", trial_receipt={"id": "job"})
     if change == "foreign":  # Not what was copied: a program on the new machine changed it.
         dest["app"] = "d" * 64
     manager = SimpleNamespace(record=lambda h: {"compute": {}})
-    if change in ("trial", "used", "foreign"):
+    if change in ("used", "foreign"):
         with pytest.raises(BridgeError) as caught:
             work.copy(manager, item, lambda: None)
         assert caught.value.code == "replacement_conflict" and "compute down slot --yes" in str(caught.value)
         return
     work.copy(manager, item, lambda: None)
+    if change == "trial":
+        assert item["trial_id"] != "previous" and "trial_receipt" not in item
     assert item["files"] == source and "transferring" not in item
     assert dest == ({"app": a, **source} if change == "vanished" else source)
     assert all(step[0] in ("pack", "stage", "install", "release") for step in sent)
@@ -288,10 +290,12 @@ def test_the_same_command_goes_on_after_any_change_of_the_source(monkeypatch, ch
 def test_a_file_saved_after_the_copy_begins_it_anew(monkeypatch, changes):
     from contextlib import nullcontext
 
-    item = dict(id="op", handle="old", alias="dev", stage="inspect", winner="slot", files={"app": "0" * 64})
+    item = dict(
+        id="op", handle="old", alias="dev", stage="handover", winner="slot", files={"app": "0" * 64}, end_old=True
+    )
     item["candidates"] = {"slot": {"handle": "new"}}
     seen, state = [], dict(source=1, copied=0)
-    order = ["copy", "trial", "inspect", "complete"]
+    order = ["copy", "trial", "inspect", "handover", "complete"]
     plan = SimpleNamespace(save=lambda d: None, advance=lambda d, i: i.update(stage=order[order.index(i["stage"]) + 1]))
     manager = SimpleNamespace(record=lambda h: {"state": "running", "compute": {}})
 
@@ -309,6 +313,7 @@ def test_a_file_saved_after_the_copy_begins_it_anew(monkeypatch, changes):
     monkeypatch.setattr(work, "remote", lambda *a: {})
     monkeypatch.setattr(work, "trial", lambda *a: None)
     monkeypatch.setattr(swap.end, "inspect", lambda m, i: work.verify(m, i))
+    monkeypatch.setattr(swap.end, "handover", lambda *a: None)
     monkeypatch.setattr(swap.tailnet, "prepare", lambda *a: None)
     monkeypatch.setattr(swap.end, "holdings", lambda *a: seen.append("jobs"))
     monkeypatch.setattr(work, "workspace_idle", lambda *a: seen.append("editor"))

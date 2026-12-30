@@ -17,6 +17,13 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 
+# The PC includes the repository check in the guest script only for a repos request.
+if __package__:
+    from .replace_repos import git_receipt
+elif sys.argv[1:2] == ["repos"] and "git_receipt" not in globals():
+    from replace_repos import git_receipt
+
+
 def stamp(path):
     info = path.lstat()
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_ctime_ns, info.st_mtime_ns
@@ -193,12 +200,16 @@ class Archive(tarfile.TarFile):
 def pack(root, archive, expected):
     if found := survey(root, whole=False)["entries"]:
         raise Unmovable(found[0]["path"], found[0]["why"])
-    if digest(root) != expected:
+    observed = {}
+    if digest(root, observed) != expected:
         raise Changed("The source changed before copy.")
     with tempfile.TemporaryDirectory(dir=archive.parent) as folder:
         staging = Path(folder) / "archive"
-        with Archive.open(staging, mode="w") as tar:
-            tar.add(root, arcname="tree")
+        try:
+            with Archive.open(staging, mode="w") as tar:
+                tar.add(root, arcname="tree")
+        finally:
+            unchanged(observed)
         os.replace(staging, archive)
 
 
@@ -213,7 +224,35 @@ def empty_outputs(path):
     return path.name == "outputs" and not path.is_symlink() and path.is_dir() and not any(path.iterdir())
 
 
+def clear_incoming(target, archive):
+    receipt = archive.with_suffix(".incoming")
+    if not os.path.lexists(receipt):
+        return
+    archive_stamp(receipt)
+    name, entry, device, inode, expected, previous = json.loads(receipt.read_text())
+    if not re.fullmatch(r"dot-bridge-incoming-[a-z0-9_]+", name) or entry != target.name or name == entry:
+        raise ValueError("Unexpected incoming directory receipt.")
+    folder = target.parent / name
+    if os.path.lexists(folder):
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != (device, inode):
+            raise ValueError("Incoming directory changed. Its contents were kept.")
+        tree = folder / "tree"
+        if previous is not None:
+            actual = digest(target) if os.path.lexists(target) else None
+            if actual not in (previous, expected) or (
+                actual == expected and os.path.lexists(tree) and digest(tree) != previous
+            ):
+                raise ValueError("Workspace changed during publication. Both entries were kept.")
+        # The recorded directory is private scratch. An extracted directory can be read-only.
+        for root, _, _ in os.walk(folder):
+            os.chmod(root, 0o700, follow_symlinks=False)
+        shutil.rmtree(folder)
+    receipt.unlink()
+
+
 def install(target, archive, expected, previous=None):
+    clear_incoming(target, archive)
     placeholder = previous is None and empty_outputs(target)
     if not placeholder and os.path.lexists(target):
         existing = digest(target)
@@ -221,7 +260,12 @@ def install(target, archive, expected, previous=None):
             return
         if existing != previous:
             raise ValueError("Destination conflict. Both trees were kept.")
-    with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix="dot-bridge-incoming-") as folder:
+        info = Path(folder).stat()
+        write_receipt(
+            archive.with_suffix(".incoming"),
+            [Path(folder).name, target.name, info.st_dev, info.st_ino, expected, previous],
+        )
         links = []
         with tarfile.open(archive, mode="r:") as tar:
 
@@ -274,6 +318,7 @@ def install(target, archive, expected, previous=None):
             os.rename(tree, target)
         else:
             publish(tree, target)
+    archive.with_suffix(".incoming").unlink()
 
 
 def in_use(path, proc=Path("/proc")):
@@ -309,86 +354,26 @@ def archive_stamp(path):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def remember_archive(path):
-    receipt = path.with_suffix(".receipt")
-    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+def write_receipt(receipt, value):
+    with tempfile.TemporaryDirectory(dir=receipt.parent) as folder:
         temp = Path(folder) / "receipt"
-        temp.write_text(json.dumps(archive_stamp(path)))
+        temp.write_text(json.dumps(value))
         os.replace(temp, receipt)
 
 
-def release_archive(path):
+def remember_archive(path):
+    write_receipt(path.with_suffix(".receipt"), archive_stamp(path))
+
+
+def release_archive(path, target=None):
+    if target is not None:
+        clear_incoming(target, path)
     receipt = path.with_suffix(".receipt")
     if os.path.lexists(path):
         if not receipt.is_file() or receipt.is_symlink() or json.loads(receipt.read_text()) != archive_stamp(path):
             raise ValueError("The staging file changed after verification.")
         path.unlink()
     receipt.unlink(missing_ok=True)
-
-
-def git_receipt(root):
-    """Check every repository against its own object database. Only reference digests leave the lease."""
-    env = {"PATH": os.defpath, "LC_ALL": "C"}
-    env.update(
-        GIT_CONFIG_NOSYSTEM="1",
-        GIT_CONFIG_GLOBAL=os.devnull,
-        GIT_ALLOW_PROTOCOL="",
-        GIT_TERMINAL_PROMPT="0",
-        GIT_OPTIONAL_LOCKS="0",
-        GIT_NO_LAZY_FETCH="1",
-    )
-    results = {}
-
-    def unreadable(error):
-        raise error
-
-    for folder, dirs, files in os.walk(root, onerror=unreadable):
-        place = Path(folder)
-        marker = place / ".git"
-        if ".git" in dirs:
-            dirs.remove(".git")
-            db = marker
-        elif ".git" in files:
-            line = marker.read_text().strip()
-            if not line.startswith("gitdir: "):
-                raise ValueError("Invalid repository link.")
-            db = (place / line[8:]).resolve()
-        elif "HEAD" in files and {"refs", "objects"} <= set(dirs):
-            db = place
-            dirs.clear()
-        else:
-            continue
-        if (
-            not db.resolve().is_relative_to(root.resolve())
-            or not db.is_dir()
-            or any(
-                (db / key).exists()
-                for key in ("commondir", "worktrees", "objects/info/alternates", "objects/info/http-alternates")
-            )
-        ):
-            raise ValueError("A repository depends on another worktree or object database.")
-        git = [
-            shutil.which("git") or "git",
-            "--no-replace-objects",
-            "--git-dir=" + str(db),
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-        ]
-        subprocess.run(
-            [*git, "fsck", "--full", "--no-dangling"],
-            env=env,
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=120,
-        )
-        refs = subprocess.check_output(
-            [*git, "for-each-ref", "--format=%(refname) %(objectname)"], env=env, stderr=subprocess.DEVNULL, timeout=30
-        )
-        results[place.relative_to(root).as_posix()] = hashlib.sha256(refs).hexdigest()
-    return results
 
 
 def first_missing(root, relative):
@@ -427,7 +412,7 @@ def main(verb, ident, disk_kind, disk, *args):
     if marker.is_symlink() or marker.read_text().strip() != disk or not disk:
         raise ValueError("Disk identity changed.")
     # A bind mount can have the same device number as the files it hides.
-    if verb in ("survey", "inventory", "recovered", "pack", "install"):
+    if verb in ("survey", "inventory", "recovered", "pack", "install", "release"):
         mounts = Path("/proc/self/mountinfo").read_bytes().splitlines()
         if not mounts or any(len(line.split()) < 6 for line in mounts):
             raise ValueError("Incomplete mount inventory.")
@@ -477,7 +462,7 @@ def main(verb, ident, disk_kind, disk, *args):
         remember_archive(archive)
         install(root / name, archive, expected, *prior)
     elif verb == "release":
-        release_archive(archive)
+        release_archive(archive, root / name)
     elif verb != "stage":
         raise ValueError("Unknown replacement step.")
     return str(archive)

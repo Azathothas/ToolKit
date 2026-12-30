@@ -4,6 +4,7 @@
 import hashlib
 import json
 import re
+import secrets
 import shlex
 import tempfile
 import time
@@ -11,7 +12,7 @@ from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import compute_calls, compute_copy, compute_fleet_look, compute_job, replace_files
+from . import compute_calls, compute_copy, compute_fleet_look, compute_job, replace_files, replace_repos
 from .compute_admission import prefix
 from .errors import BridgeError
 
@@ -95,6 +96,8 @@ def remote(manager, item, handle, verb, *args):
     row, expected = recorded_disk(manager, item, handle)
     ((kind, mark),) = expected.items()
     script = Path(replace_files.__file__).read_text(encoding="utf-8")
+    if verb == "repos":
+        script = Path(replace_repos.__file__).read_text(encoding="utf-8") + "\n" + script
     argv = ["python3", "-IB", "-c", script, verb, item["id"], kind, mark, *args]
     reply = compute_fleet_look.on_machine(manager, row, argv, 300)
     if reply.get("exit_code") == replace_files.NESTED_MOUNT:
@@ -307,13 +310,24 @@ def copy(manager, item, save, *, remaining=False):
     if "outputs" in current and "outputs" in dest and dest["outputs"] != current["outputs"]:
         if remote(manager, item, new, "empty_outputs") is True:
             del dest["outputs"]
-    # A user goes on working on the source until the handover. Nothing of a user is on the new machine, so what differs
-    # there from the source gives way and comes anew, and what is gone on the source goes there too. The comparison of
-    # every file before the handover proves the result. The inputs of a trial stay: it proved this machine with those.
-    fixed = item.get("trial_inputs", {})
+    # The source can change between the trial and the remaining copy. Re-run the trial on its revised inputs.
+    tested = item.get("trial_inputs", {})
+    if item.get("trial") and not first and item.get("trial_receipt"):
+        tested = item.get("files", {})
+    if tested and (
+        any(current.get(n) != d for n, d in tested.items()) or not first and tested.keys() != current.keys()
+    ):
+        if remaining:
+            raise BridgeError(
+                "Trial inputs changed. Repeat the copy.", code="saved_source_changed", details={"copy_again": True}
+            )
+        item["trial_id"] = secrets.token_hex(16)
+        for key in ("trial_inputs", "trial_receipt", "trial_outputs"):
+            item.pop(key, None)
+        save()
     came = {**item.get("files", {}), **item.get("copied", {})}
-    differs = [name for name, value in current.items() if name in dest and dest[name] != value and name not in fixed]
-    gone = [name for name in dest if name in came and name not in current and name not in fixed]
+    differs = [name for name, value in current.items() if name in dest and dest[name] != value]
+    gone = [name for name in dest if name in came and name not in current]
     if (
         gone and not current.keys() & came.keys()
     ):  # The source answers and has lost its files: this can be the only copy.
@@ -345,14 +359,6 @@ def copy(manager, item, save, *, remaining=False):
         )
     receipt = "trial_inputs" if selected else "files"
     known = item.get(receipt, current)
-    # Nothing that has arrived differs, that was settled above, and what has not arrived counts as it is now. A removed
-    # entry that could not be taken away there must not come back.
-    if any(current.get(n) != d for n, d in item.get("trial_inputs", {}).items()):
-        raise BridgeError(
-            f"Files on {source_name(item)} that had arrived were removed or changed during the replacement. "
-            f"{on_source(item)}. Put them back. {go_on(item)}",
-            code="saved_source_changed",
-        )
     begun = item.get("transferring")
     if begun in known and known[begun] != current.get(begun):
         for worker in (old, new):

@@ -181,3 +181,22 @@ def test_previous_tree_keeps_its_name_until_verified_exchange(tmp_path, monkeypa
     else:
         files.install(target, archive, after, before)
         assert files.digest(target) == after
+
+
+def test_change_while_packing_retries_without_publishing_archive(tmp_path, monkeypatch):
+    from dot_bridge import replace_files as files
+
+    source = tmp_path / "note"
+    source.write_text("original")
+    archive = tmp_path / "workspace.tar"
+    expected = files.digest(source)
+    add = files.Archive.add
+
+    def edited(tar, path, *args, **kw):
+        source.write_text("saved during copy")
+        return add(tar, path, *args, **kw)
+
+    monkeypatch.setattr(files.Archive, "add", edited)
+    with pytest.raises(files.Changed):
+        files.pack(source, archive, expected)
+    assert not archive.exists()

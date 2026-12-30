@@ -140,17 +140,19 @@ def _emulate(folder, stop):
         elif verb == "survey":
             result = replace_files.survey(root)
         else:
-            name, digest = args
+            name, digest, *previous = args
             stage = root.parent / ".cache" / "dot-bridge" / ("replace-" + ident) / (digest + ".tar")
             stage.parent.mkdir(parents=True, exist_ok=True)
             if verb == "pack":
                 replace_files.pack(root / name, stage, digest)
                 replace_files.remember_archive(stage)
             elif verb == "release":
-                replace_files.release_archive(stage)
+                replace_files.release_archive(stage, root / name)
             elif verb == "install":
                 replace_files.remember_archive(stage)
-                replace_files.install(root / name, stage, digest)
+                replace_files.install(root / name, stage, digest, *previous)
+                if name == "second" and stop.startswith("exchange-") and not previous:
+                    (disk(old) / name / "untracked").write_text("second version")
                 die("installed-" + name)
             result = "/" + stage.as_posix().lstrip("/")  # A lease answers with a Linux path, also to a PC with Windows.
         return dict(exit_code=0, stdout=json.dumps(result))
@@ -217,6 +219,16 @@ def _emulate(folder, stop):
         shutil.copyfile(disk(handle) / source.removeprefix("/workspace/"), target)
         return {}, 0
 
+    publish_tree = replace_files.publish
+
+    def publish(tree, target, exchange=False):
+        if exchange:
+            die("exchange-before")
+            publish_tree(tree, target, True)
+            die("exchange-after")
+        else:
+            publish_tree(tree, target)
+
     def advance(p, data, item):
         if timer and item["stage"] == "handover":
             # Both registry aliases and the manifest have committed. No open
@@ -239,6 +251,7 @@ def _emulate(folder, stop):
     if stop == "job-runs":
         empty["jobs"] = [("training", True)]
     with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(replace_files, "publish", publish)
         mp.setattr(Plan, "advance", advance)
         mp.setattr(Plan, "save", save)
         mp.setattr(replace, "local", lambda *a: None)
@@ -439,6 +452,7 @@ def check_timer(manager, old, disk, mp, die, machine):
         *("access-" + s for s in ("rename-source", "rename-candidate", "door-published", "door-withdrawn")),
         "copy-ack",
         "installed-second",
+        *(["exchange-before", "exchange-after"] if sys.platform.startswith("linux") else []),
         "setup-ack",
         "trial-ack",
         "spare-release",
@@ -451,6 +465,14 @@ def test_resume_after_process_exit(tmp_path, border):
     assert subprocess.run([*args, border], timeout=25).returncode == (
         -signal.SIGKILL if sys.platform.startswith("linux") else 73
     )
+    # Check the public trees while the first process is dead, before any recovery can repair them.
+    manager = Environments(tmp_path, None, None)
+    for entry in ("first", "second"):
+        content = "second version" if border.startswith("exchange-") and entry == "second" else entry
+        paths = [tmp_path / h / "workspace" / entry / "untracked" for h in manager.records()]
+        if border == "retain-timer-alias" and entry == "first":
+            content = "late write"
+        assert any(p.is_file() and p.read_text() == content for p in paths)
     subprocess.run([*args, "resume"], check=True, timeout=25)
 
 

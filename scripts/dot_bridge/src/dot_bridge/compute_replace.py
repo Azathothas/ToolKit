@@ -144,8 +144,8 @@ STEPS = {
     "setup": "running its setup script on the replacement",
     "copy": "copying /workspace",
     "trial": "trying the replacement",
-    "inspect": "comparing every file on both machines",
-    "handover": "comparing once more, then moving the name",
+    "inspect": "finishing the copy and preparing the name",
+    "handover": "comparing every file before moving the name",
     "park": "moving the tailnet name",
     "doors": "telling the group the new address",
     "retire": "ending the previous machine",
@@ -284,7 +284,11 @@ def proceed(manager, plan, data, item, say=lambda text: None):
             return advance(manager, plan, data, item, say)
         except BridgeError as exc:
             before = item["stage"] in ("copy", "inspect", "handover")
-            if not before or not (getattr(exc, "details", None) or {}).get("copy_again"):
+            if (
+                not before
+                or exc.code != "saved_source_changed"
+                or (getattr(exc, "details", None) or {}).get("copy_again") is not True
+            ):
                 raise
             item["stage"] = "copy"
             plan.save(data)
@@ -347,12 +351,12 @@ def advance(manager, plan, data, item, say):
             if stage == "inspect" and item.get("inputs"):
                 work.copy(manager, item, save, remaining=True)
             with end.exclusion(manager, item):
-                end.inspect(manager, item)
                 if stage == "inspect":
                     tailnet.prepare(manager, item)
                 if stage == "handover":
                     if not item.get("end_old"):
                         compute_replace_old.refresh_grant(manager, item)
+                    end.inspect(manager, item)
                     # Recovery after the registry commit skips inspection. Persist the last comparison first.
                     save()
                     for text in left_text(dict(item, source_name=item.get("alias") or item["handle"])):
