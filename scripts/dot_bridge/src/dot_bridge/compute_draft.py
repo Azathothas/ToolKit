@@ -13,9 +13,12 @@ from .runtime_env import server_clock_offset
 # The record format of this build. Leases of the builds before it use other locks for the same record, so the two
 # builds must not manage one lease together.
 SCHEMA = 2
-REPLACEMENT_SOURCE = "compute-replace-source/1"
-REPLACEMENT_DESTINATION = "compute-replace-destination/1"
-REPLACEMENT_RETIREMENT = "compute-replace-retirement/1"
+REPLACEMENT_SOURCE = "compute-replace-source/2"
+SOURCE_SCHEMAS = (REPLACEMENT_SOURCE, "compute-replace-source/1")
+REPLACEMENT_DESTINATION = "compute-replace-destination/2"
+DESTINATION_SCHEMAS = (REPLACEMENT_DESTINATION, "compute-replace-destination/1")
+REPLACEMENT_RETIREMENT = "compute-replace-retirement/2"
+RETIREMENT_SCHEMAS = (REPLACEMENT_RETIREMENT, "compute-replace-retirement/1")
 OTHER_BUILD = "lease_from_other_build"
 
 
@@ -40,16 +43,20 @@ def side_lock(manager, worker, kind, wait=30.0):
 
 def other_build(row):
     receipt = row.get("compute")
-    if isinstance(receipt, dict) and receipt.get("schema") == REPLACEMENT_SOURCE:
+    if isinstance(receipt, dict) and receipt.get("schema") in SOURCE_SCHEMAS:
         return not (receipt.get("replacement_access") and receipt.get("replacement_retire"))
-    if isinstance(receipt, dict) and receipt.get("schema") == REPLACEMENT_DESTINATION:
+    if isinstance(receipt, dict) and receipt.get("schema") in DESTINATION_SCHEMAS:
         return not (receipt.get("replacement_id") and receipt["replacement_id"] == receipt.get("replacement_receipt"))
-    if isinstance(receipt, dict) and receipt.get("schema") == REPLACEMENT_RETIREMENT:
+    if isinstance(receipt, dict) and receipt.get("schema") in RETIREMENT_SCHEMAS:
         source = (receipt.get("saved_source") or {}).get("replacement") or {}
+        ident = receipt.get("replacement_retire")
+        if source.get("retained") is True:
+            previous = receipt.get("replacement_old") or {}
+            ident = previous.get("id") if previous.get("new") == source.get("winner") else None
         return not (
             row.get("state") == "cleanup_pending"
             and source.get("id")
-            and source["id"] == receipt.get("replacement_retire")
+            and source["id"] == ident
             and source.get("handle") == receipt.get("generation")
         )
     return isinstance(receipt, dict) and receipt.get("schema") != SCHEMA
@@ -430,7 +437,7 @@ def retire_ended(manager, worker, row):
         member.pop("replacement_access")
         if "replacement_door" in member:
             member["replacement_door"].update(withdrawn=True, ended=True)
-        if member.get("schema") == REPLACEMENT_SOURCE:
+        if member.get("schema") in SOURCE_SCHEMAS:
             member["schema"] = SCHEMA
     row["state"] = "cleanup_pending"
     manager._store(worker, row)

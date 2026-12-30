@@ -246,9 +246,8 @@ def another_machine(member):
 def kept_until(row):
     """The end of a requested keep: a timestamp, FOREVER, or None for a lease that nobody asked to keep."""
     keep = (row.get("compute") or {}).get("keep") or {}
-    if keep.get("replacement_guard") and keep["replacement_guard"] == (row["compute"].get("replacement_old") or {}).get(
-        "id"
-    ):
+    ident = ((row.get("compute") or {}).get("replacement_old") or {}).get("id")
+    if ident and keep.get("replacement_guard") in (ident, f"v2-{ident}"):
         return None  # Compatibility hold for timers that predate the final inspection.
     if not keep or keep.get("off") or another_machine(row["compute"]):
         return None
@@ -1857,7 +1856,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
         if out["reason"] in ("saved_source_changed", "saved_source_unverified"):
             out.update(state="refused", changed_paths=exc.details["changed_paths"])
             step = (
-                ["replace", exc.details["replacement_target"]]
+                ["replace", exc.details["replacement_target"], *(["--end-old"] if exc.details.get("end_old") else [])]
                 if exc.details.get("replacement_target")
                 else ["save", worker]
             )
@@ -1999,7 +1998,7 @@ def down(manager, worker, progress, *, skip_copy=False, saved_source=None):
     """Wait only for confirmed deletion to propagate. Revalidate ownership on every poll."""
     from .compute_replace import only_copy
 
-    if saved_source is None and not skip_copy and (text := only_copy(manager, worker)):
+    if not (saved_source or {}).get("replacement") and not skip_copy and (text := only_copy(manager, worker)):
         from .compute_unsaved import UNSAVED, refusal
 
         return refusal(manager, None, worker, UNSAVED, text, "list")

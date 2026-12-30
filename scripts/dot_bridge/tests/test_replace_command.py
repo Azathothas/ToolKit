@@ -395,7 +395,13 @@ def test_the_previous_machine_can_end_when_the_new_one_is_gone(tmp_path, monkeyp
     assert r.Plan(tmp_path).open("another", lambda: [])["sources"] == []
 
 
-@pytest.mark.parametrize("stage,committed", [("copy", False), ("handover", False), ("handover", True)])
+@pytest.mark.parametrize(
+    "stage,committed",
+    [
+        *((stage, False) for stage in ("setup", "copy", "trial", "inspect", "handover")),
+        *((stage, True) for stage in ("handover", "publish", "park", "claim", "doors", "withdraw", "retire")),
+    ],
+)
 def test_winner_gone_before_journal_ack(tmp_path, monkeypatch, stage, committed):
     from dot_bridge import compute_replace as swap, compute_fleet_look
     from dot_bridge.errors import BridgeError

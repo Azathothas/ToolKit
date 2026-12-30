@@ -416,6 +416,25 @@ def check_stopped(manager, worker):
 
 
 def before_discard(manager, worker, row, item):
+    if item.get("retained") is True:
+        from .compute_replace_finish import last_look
+
+        note = row["compute"].get("replacement_old") or {}
+        if (
+            worker != item["handle"]
+            or note.get("id") != item["id"]
+            or note.get("disk") != item["disk"]
+            or note.get("new") != work.candidate(item)
+            or note.get("new_disk") != item["candidates"][item["winner"]]["disk"]
+        ):
+            refuse("replacement_disk_changed", "The retained disks changed. Inspect compute list.")
+        holdings(manager, row, note["files"], kept=True)
+        work.workspace_idle(manager, note, sessions=True)
+        _, only, _, _ = last_look(manager, worker, ending=False)
+        if only:
+            refuse("saved_source_changed", "The previous machine holds unverified work. Check compute list.")
+        work.workspace_idle(manager, note, sessions=True)
+        return
     if worker != item["handle"] or row["compute"].get("replacement_retire") != item["id"]:
         refuse("replacement_disk_changed", "The retired generation no longer matches its receipt.")
     dest = manager.record(work.candidate(item)) or {}
@@ -499,7 +518,7 @@ def release_target(manager, item):
     def release(member):
         if member.get("replacement_receipt") != item["id"] or member.get("schema") not in (
             compute_draft.SCHEMA,
-            compute_draft.REPLACEMENT_DESTINATION,
+            *compute_draft.DESTINATION_SCHEMAS,
         ):
             refuse("conflict", "The replacement receipt changed. See dot_bridge compute list.")
         member["schema"] = compute_draft.SCHEMA

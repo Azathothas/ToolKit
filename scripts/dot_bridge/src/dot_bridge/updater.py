@@ -1175,7 +1175,8 @@ def renewed_for_ever(tag, homes, launcher):
     from .compute_lifecycle import utc
     from .env_access import Environments
 
-    if not MACHINES_SINCE <= number(tag) < KEPT_SINCE:
+    version = number(tag)
+    if not MACHINES_SINCE <= version < (0, 2, 3):
         return []
     found = []
     for home in homes:
@@ -1187,7 +1188,8 @@ def renewed_for_ever(tag, homes, launcher):
             member = row.get("compute")
             if not isinstance(member, dict) or row.get("state") != "running" or not member.get("replacement_old"):
                 continue
-            if (member.get("keep") or {}).get("replacement_guard"):  # `compute keep` of the owner takes it away.
+            guard = (member.get("keep") or {}).get("replacement_guard")
+            if guard and (version < KEPT_SINCE or str(guard).startswith("v2-")):
                 name = member.get("alias") or handle
                 compute = [launcher, "--codex-home", home, "compute"]
                 ends = utc(member["grant"]) if member.get("grant") else None

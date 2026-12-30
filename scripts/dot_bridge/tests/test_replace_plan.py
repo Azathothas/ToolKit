@@ -64,3 +64,59 @@ def test_a_corrected_setup_script_is_the_one_to_replay():
         with pytest.raises(BridgeError) as exc:
             setup_digest({"setup_requests": unclear})
         assert exc.value.code == "setup_unverified"
+
+
+def test_independent_names_resume_their_own_candidate_batch(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace as swap
+
+    manager = SimpleNamespace(path=tmp_path / "leases", home=tmp_path, records=lambda: {}, record=lambda _: {})
+    monkeypatch.setattr(swap, "snapshot", lambda m, name, visible: [dict(handle=name, alias=name)])
+    visits = []
+
+    def interrupted(manager, plan, data, item, say):
+        visits.append((item["handle"], item["id"], plan.path))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(swap, "proceed", interrupted)
+    for name in ("first", "second", "first"):
+        _, code = swap.command(manager, name, yes=True)
+        assert code == 130
+    assert visits[0] == visits[2] and visits[0][2] != visits[1][2]
+
+
+def test_batch_members_have_separate_receipts_and_cannot_be_bought_twice(tmp_path):
+    import json
+    from dot_bridge.compute_replace_plan import Plan
+    from dot_bridge.errors import BridgeError
+
+    plan = Plan.for_target(tmp_path, "--unfit")
+    sources = [dict(handle=name, alias=name) for name in ("one", "two")]
+    batch = plan.open("--unfit", lambda: sources)
+    manifest = json.loads(plan.path.read_text())
+    assert len(set(manifest["members"])) == 2 and "sources" not in manifest
+    assert plan.read()["sources"] == batch["sources"]
+    for item in batch["sources"]:
+        assert Plan.by_id(tmp_path, item["id"])[1] == item
+        named = Plan.for_target(tmp_path, item["alias"])
+        with pytest.raises(BridgeError) as caught:
+            named.open(item["alias"], lambda: [item])
+        assert caught.value.code == "replacement_pending"
+
+
+@pytest.mark.parametrize("first,second", [("dev", "dev.dbr"), ("dev.dbr", "dev")])
+def test_ssh_spelling_resumes_the_same_named_receipt(tmp_path, first, second):
+    from dot_bridge.compute_replace_plan import Plan
+
+    original = Plan.for_target(tmp_path, first)
+    data = original.open(first, lambda: [dict(handle="old", alias="dev")])
+    resumed = Plan.for_target(tmp_path, second)
+    assert resumed.path == original.path
+    assert resumed.open(second, lambda: pytest.fail("selected a new batch"))["sources"] == data["sources"]
+
+
+def test_an_invalid_ssh_name_never_becomes_the_batch_selector(tmp_path):
+    from dot_bridge.compute_replace_plan import Plan, canonical_target
+
+    assert canonical_target("--unfit.dbr") != "--unfit"
+    assert Plan.for_target(tmp_path, "--unfit.dbr").path != Plan.for_target(tmp_path, "--unfit").path

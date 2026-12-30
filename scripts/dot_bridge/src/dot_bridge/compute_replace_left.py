@@ -43,8 +43,9 @@ def chunks(names):
         yield part
 
 
-def has_copy(manager, note, *, limit=60):
+def has_copy(manager, note, *, limit=60, through=None):
     """Whether the new machine still has the disk that took the copy of /workspace. It can end, or come back empty."""
+    from . import compute_lifecycle
     from .compute_job import disk_mark
 
     row = manager.record(note["new"]) if note.get("new") else None
@@ -57,6 +58,10 @@ def has_copy(manager, note, *, limit=60):
         or member.get("replaced")
         or member.get("replacement_receipt") != note["id"]
     ):
+        return False
+    # A service-side change can shorten or extend a grant without updating the local record.
+    deadline = compute_lifecycle.service_time() if through is None else through
+    if compute_lifecycle.grant_deadline(manager, row) <= deadline:
         return False
     # The record can be older than the last restart. Only the disk itself tells.
     path = "/etc/machine-id" if kind == "machine_id" else "/workspace/.dot-bridge-lease"
@@ -98,13 +103,14 @@ def look(manager, old, new=None, *, limit=60):
     )
 
 
-def missing(manager, new, names, *, limit=60):
-    """The entries of /workspace that are gone from the new machine. An error if it does not answer."""
-    gone = []
-    for part in chunks([f"/workspace/{name}" for name in names]):
-        there = ask(manager, new, "digests", json.dumps(part), **({} if limit == 60 else {"limit": limit}))
-        gone += [path.removeprefix("/workspace/") for path in part if there[path] is None]
-    return gone
+def missing(manager, note, names):
+    """Return source entries whose verified tree is no longer present on the retained winner."""
+    from . import compute_replace_work as work
+
+    if not names:
+        return []
+    found = work.inventory(manager, note, note["new"])
+    return sorted(name for name in names if found.get(name) != note["files"][name])
 
 
 def pack(manager, item, found):

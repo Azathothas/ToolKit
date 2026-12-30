@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: 0BSD
 """The local receipt for one explicit replacement, including a batch selected by --unfit."""
 
+import hashlib
 import json
+import re
+from contextlib import nullcontext
 import secrets
 
 from .profile_locks import FileLock
@@ -33,11 +36,23 @@ STAGES = (
 )
 
 
+def canonical_target(target):
+    # A positional spelling must never turn into the batch selector.
+    return target.removesuffix(".dbr") if not target.startswith("-") else target
+
+
+def unknown_receipt(name):
+    return (
+        f"This PC cannot verify the replacement receipt for {name}. Running leases still cost. "
+        "Check dot_bridge compute list on the PC that started the replacement."
+    )
+
+
 def open_words(data):
-    """One profile has one open replacement. Both ways on, word for word."""
+    """Explain how to resume the replacement owning a selected lease."""
     target = data["target"]
     item = next((s for s in data["sources"] if s["stage"] != "complete"), data["sources"][0] if data["sources"] else {})
-    text = f"The replacement of {target} is still open, and only one can be. To go on with it: dot_bridge compute replace {target} --yes"
+    text = f"The replacement of {target} is still open. To go on with it: dot_bridge compute replace {target} --yes"
     slots = item.get("candidates") or {}
     alive = [
         name for name, slot in slots.items() if slot.get("handle") and not slot.get("ended") and not slot.get("kept")
@@ -52,13 +67,80 @@ def open_words(data):
 
 
 class Plan:
-    def __init__(self, directory):
-        self.path = directory / "compute-replace.json"
+    def __init__(self, directory, filename="compute-replace.json"):
+        self.path = directory / filename
         self.lock = FileLock(str(self.path) + ".lock", timeout=0, mode=0o600)
 
+    @classmethod
+    def journals(cls, directory):
+        legacy = cls(directory)
+        if legacy.path.exists():
+            yield legacy
+        for path in sorted(directory.glob("compute-replace-*.json")):
+            yield cls(directory, path.name)
+
+    @classmethod
+    def for_target(cls, directory, target):
+        legacy = cls(directory)
+        target = canonical_target(target)
+        key = hashlib.sha256(target.encode()).hexdigest()
+        plan = cls(directory, "compute-replace-batch.json" if target == "--unfit" else f"compute-replace-{key}.json")
+        if legacy.path.exists():
+            try:
+                data = legacy.read()
+                if not data.get("finished") or data["target"] == target and not plan.path.exists():
+                    return legacy
+            except (OSError, ValueError, KeyError, TypeError):
+                return legacy  # The normal reader reports the invalid receipt.
+        return plan
+
+    def read(self):
+        data = json.loads(read_shared(self.path))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid replacement receipt.")
+        if isinstance(data.get("target"), str):
+            data["target"] = canonical_target(data["target"])
+        if "members" in data:
+            if self.path.name != "compute-replace-batch.json":
+                raise ValueError("Unexpected batch receipt.")
+            sources = []
+            for ident in data["members"]:
+                if not isinstance(ident, str) or not re.fullmatch("[0-9a-f]{24}", ident):
+                    raise ValueError("Invalid batch member.")
+                try:
+                    item = json.loads(read_shared(self.path.parent / "compute-replace-members" / (ident + ".json")))
+                except FileNotFoundError as exc:
+                    raise ValueError("Missing batch member.") from exc
+                if item["id"] != ident:
+                    raise ValueError("Unexpected batch member.")
+                sources.append(item)
+            data["sources"] = sources
+        sources = data.get("sources")
+        if not isinstance(sources, list) or not all(isinstance(s, dict) for s in sources):
+            raise ValueError("Invalid replacement sources.")
+        finished = data.get("finished", False)
+        if type(finished) is not bool or finished and any(s.get("stage") != "complete" for s in sources):
+            raise ValueError("Invalid replacement completion receipt.")
+        return data
+
+    @classmethod
+    def by_id(cls, directory, ident):
+        for plan in cls.journals(directory):
+            data = plan.read()
+            for item in data["sources"]:
+                if item.get("id") == ident:
+                    return data, item
+        return None
+
     def open(self, target, select, *, scope=None, completed=None, read_only=False):
+        # Serialize only the initial claim across names and --unfit. Transfers hold their own journal lock.
+        guard = FileLock(str(self.path.parent / "compute-replace-claims.lock"), timeout=5, mode=0o600)
+        with nullcontext() if read_only else guard:
+            return self._open(canonical_target(target), select, scope, completed, read_only)
+
+    def _open(self, target, select, scope, completed, read_only):
         try:
-            current = json.loads(read_shared(self.path))
+            current = self.read()
             if (
                 not isinstance(current, dict)
                 or current.get("schema") != "compute-replace/1"
@@ -74,8 +156,6 @@ class Plan:
                     and len(s.get("names", ())) == 4
                     for s in current["sources"]
                 )
-                or current.get("finished")
-                and any(s["stage"] != "complete" for s in current["sources"])
             ):
                 raise ValueError("invalid replacement receipt")
         except FileNotFoundError:
@@ -92,6 +172,11 @@ class Plan:
                 )
             if target != current["target"]:
                 raise BridgeError(open_words(current), code="replacement_pending")
+            if any(item.get("away") or item.get("set_aside") for item in current["sources"]):
+                raise BridgeError(
+                    "An older replacement kept files outside the workspace. Preserve its disks and inspect its journal.",
+                    code="replacement_pending",
+                )
             return current
         if (
             current
@@ -104,14 +189,36 @@ class Plan:
         if read_only:
             return {"sources": select()}
         sources = []
-        for source in select():
+        selected = select()
+        handles = {s["handle"] for s in selected}
+        for other in self.journals(self.path.parent):
+            if other.path == self.path:
+                continue
+            try:
+                data = other.read()
+                if not data.get("finished") and any(s["handle"] in handles for s in data["sources"]):
+                    raise BridgeError(open_words(data), code="replacement_pending")
+            except (ValueError, KeyError, OSError, TypeError) as exc:
+                raise BridgeError(
+                    "A replacement receipt cannot be read. Inspect the recorded leases before retrying.",
+                    code="invalid_registry",
+                ) from exc
+        for source in selected:
             if source.get("stage") == "complete":
                 sources.append(source)
                 continue
             ident = secrets.token_hex(12)
             names = [f"swap-{ident[:12]}-{number}" for number in range(1, 5)]
             sources.append(
-                dict(source, id=ident, names=names, stage=STAGES[0], candidates={}, trial_id=secrets.token_hex(16))
+                dict(
+                    source,
+                    id=ident,
+                    names=names,
+                    stage=STAGES[0],
+                    candidates={},
+                    trial_id=secrets.token_hex(16),
+                    renew_until_verified=True,
+                )
             )
         data = dict(schema="compute-replace/1", target=target, scope=scope, sources=sources)
         self.save(data)
@@ -127,6 +234,15 @@ class Plan:
         self.save(data)
 
     def save(self, data):
+        if self.path.name == "compute-replace-batch.json":
+            members = []
+            for item in data["sources"]:
+                ident = item["id"]
+                path = self.path.parent / "compute-replace-members" / (ident + ".json")
+                _atomic_write_json(path, item)
+                members.append(ident)
+            data = {key: value for key, value in data.items() if key != "sources"}
+            data["members"] = members
         _atomic_write_json(self.path, data)
 
 

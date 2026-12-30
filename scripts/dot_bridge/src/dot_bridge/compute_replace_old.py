@@ -46,6 +46,8 @@ def retain(rows, item, source):
         handle=item["handle"],
         disk=item["disk"],
         files=item.get("files", {}),
+        trial_additions=item.get("trial_additions", []),
+        renew_until_verified=item.get("renew_until_verified") is True,
         new=(item.get("candidates", {}).get(item.get("winner")) or {}).get("handle"),
         new_disk=(item.get("candidates", {}).get(item.get("winner")) or {}).get("disk"),
         grant=source.get("grant"),
@@ -55,7 +57,8 @@ def retain(rows, item, source):
         source["replacement_old"].update(pending="grace", from_grant=grant)
     # Older timers know keep but cannot inspect the retained manifest. Favor
     # an extra grant over unattended expiry until the new timer takes over.
-    source["keep"] = {"until": None, "replacement_guard": item["id"]}
+    guard = "v2-" + item["id"] if item.get("renew_until_verified") is True else item["id"]
+    source["keep"] = {"until": None, "replacement_guard": guard}
     source.pop("quiet_until", None)
     source.pop("replacement_lifetime", None)
     source["ttl_seconds"] = 1
@@ -92,10 +95,17 @@ def due(row, now):
         return False
     if note.get("pending") or note.get("guard") and not note.get("announced"):
         return True
-    grant = member.get("grant")
+    return inspection_due(row, now)
+
+
+def inspection_due(row, now):
+    from . import compute_lifecycle as life
+
+    member = row["compute"]
+    note, grant = member["replacement_old"], member.get("grant")
     return bool(
         grant
-        and not note.get("guard")
+        and (not note.get("guard") or note.get("renew_until_verified") is True)
         and note.get("clean") != grant
         and not life.is_kept(row, life.service_time(now))
         and 0 < grant - life.service_time(now) <= life.LAST_COPY_S
@@ -113,9 +123,10 @@ def check(manager, worker, row, note):
             from . import compute_replace_left as left
 
             end.holdings(manager, row, note["files"], kept=True)
-            if note["files"] and not left.has_copy(manager, note):
-                return "a workspace that the new machine does not have any more"
-            outside = left.look(manager, worker, note.get("new"))
+            verified = left.has_copy(manager, note, through=row["compute"]["grant"])
+            if note["files"] and not verified:
+                return "no verified replacement disk with a grant beyond this one"
+            outside = left.look(manager, worker, note.get("new") if verified else None)
             if outside["paths"] or outside["more"] or outside.get("stopped"):
                 return "files that exist only there: " + left.named(outside)
             if not outside["complete"]:
@@ -130,7 +141,7 @@ def check(manager, worker, row, note):
                 return "additional work"
             if work.inventory(manager, note, worker) != note["files"]:
                 return "workspace changed"
-            if lost := left.missing(manager, note.get("new"), list(note["files"])):
+            if lost := left.missing(manager, note, list(note["files"])):
                 return "workspace files that the new machine does not have: " + ", ".join(map(printable, lost[:4]))
             work.workspace_idle(manager, note, sessions=True)
     except BridgeError as exc:
@@ -166,8 +177,8 @@ def inspect_before_expiry(manager, worker, row, note, now):
         note["finding"] = finding
     else:
         note["clean"] = grant
-        for key in ("pending", "from_grant", "finding"):
-            note.pop(key)
+        for key in ("pending", "from_grant", "finding", "guard"):
+            note.pop(key, None)
     manager._store(worker, row)
 
 
@@ -205,9 +216,9 @@ def protect(manager, worker, now):
             raise BridgeError(
                 "The previous lease changed. See both handles in dot_bridge compute list.", code="conflict"
             )
-        if note.get("guard"):
-            return False
         if not note.get("pending"):
+            if not inspection_due(row, now):
+                return False
             inspect_before_expiry(manager, worker, row, note, now)
             if not note.get("pending"):
                 return False
@@ -243,10 +254,14 @@ def status(member):
     deadline = life.utc(member["grant"]) if member.get("grant") else None
     message = f"The machine before the replacement, ends at {deadline or 'an unconfirmed time'}, not renewed."
     kept = life.is_kept({"compute": member}, life.service_time())
+    if note.get("renew_until_verified") is True:
+        message = f"The previous machine {name} costs until its grant ends at {deadline or 'an unconfirmed time'}. An active timer renews it while work or its copy remains unverified."
     if kept:
         message = f"The machine before the replacement is kept. The current grant ends at {deadline}."
     elif note.get("pending"):
         message = f"The machine before the replacement, ends at {deadline}. One renewal is pending."
+    elif note.get("guard") and note.get("renew_until_verified") is True:
+        message = f"{name} still costs because of {note['finding']}. Its grant ends at {deadline}. An active timer checks again before each expiry."
     elif note.get("guard"):
         message += f" It was renewed once because of {note['finding']}."
     elif note.get("grace"):
@@ -264,8 +279,12 @@ def forecast(item, member, rows):
         return status(member)["old_notice"]
     name = old_name(rows, item)
     deadline = utc(member["grant"]) if member.get("grant") else "the current grant expires"
+    policy = (
+        "With 30 minutes left, an active timer renews the previous lease at each expiry while work or its copy cannot be verified. It still costs."
+        if item.get("renew_until_verified", "stage" not in item)
+        else "With 30 minutes left, changes or an incomplete check trigger one extra renewal."
+    )
     return (
         f"After handover two leases remain. The previous machine will hold its place as {name} until {deadline}. "
-        "Under 90 minutes remaining at handover gets one extension. With 30 minutes left, changes or an incomplete check "
-        "trigger one extra renewal. An older timer may keep renewing until upgraded."
+        f"Under 90 minutes remaining at handover gets one extension. {policy} An older timer may keep renewing until upgraded."
     )

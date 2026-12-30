@@ -12,7 +12,8 @@ from dot_bridge import compute_draft, compute_lifecycle
 
 
 @pytest.mark.parametrize(
-    "ref", ["dot-bridge-v0.1.17", "dot-bridge-v0.1.18", "dot-bridge-v0.1.19", "dot-bridge-v0.2.0", "c921732b"]
+    "ref",
+    ["dot-bridge-v0.1.17", "dot-bridge-v0.1.18", "dot-bridge-v0.1.19", "dot-bridge-v0.2.0", "c921732b", "d59e44d1"],
 )
 @pytest.mark.parametrize("publishing", [False, True])
 def test_older_client_preserves_the_guard_and_can_write_a_neighbour(lease, tmp_path, ref, publishing):  # noqa: F811
@@ -269,3 +270,17 @@ def test_handover_refuses_a_writer_that_opened_during_comparison(monkeypatch):
     monkeypatch.setattr(end.work, "workspace_idle", idle)
     with pytest.raises(BridgeError, match="writer active"):
         end.inspect(manager, item)
+
+
+@pytest.mark.parametrize("kind", ["source", "destination", "retirement"])
+def test_current_client_can_read_a_matching_version_one_receipt(kind):
+    member = dict(schema="compute-replace-" + kind + "/1", generation=HANDLE, replacement_retire="op")
+    if kind == "source":
+        member["replacement_access"] = "work"
+    if kind == "destination":
+        member.update(replacement_id="op", replacement_receipt="op")
+    if kind == "retirement":
+        member["saved_source"] = {"replacement": {"id": "op", "handle": HANDLE}}
+    assert not compute_draft.other_build(
+        dict(state="cleanup_pending" if kind == "retirement" else "running", compute=member)
+    )

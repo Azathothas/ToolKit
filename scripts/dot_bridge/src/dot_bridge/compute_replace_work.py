@@ -26,22 +26,44 @@ def recorded_disk(manager, item, handle):
     member = row.get("compute") or {}
     kind, mark = compute_job.disk_mark(member)
     old = handle == item["handle"]
-    expected = item["disk"] if old else item["candidates"][item["winner"]]["disk"]
+    retained = not old and handle == item.get("new")
+    if old:
+        expected = item["disk"]
+    elif retained:
+        expected = item.get("new_disk")
+    else:
+        expected = item["candidates"][item["winner"]]["disk"]
+    retirement = (member.get("saved_source") or {}).get("replacement") or {}
+    closing_source = (
+        old
+        and row.get("state") == "cleanup_pending"
+        and (
+            member.get("replacement_retire") == item["id"]
+            or retirement.get("retained") is True
+            and retirement.get("id") == item["id"]
+        )
+    )
     if (
         member.get("generation") != handle
         or not expected
         or mark != expected
         or member.get("replaced")
         or row.get("state") != "running"
-        and not (old and member.get("replacement_retire") == item["id"])
+        and not closing_source
     ):
         raise BridgeError(
             "The recorded disk changed. See both leases in dot_bridge compute list.",
             code="replacement_disk_changed",
         )
-    if not old and (
-        member.get("replacement_id") != item["id"]
-        or item["id"] not in (member.get("fleet"), member.get("replacement_receipt"))
+    if retained and member.get("replacement_receipt") != item["id"]:
+        raise BridgeError("The replacement receipt changed. Check compute list.", code="replacement_disk_changed")
+    if (
+        not old
+        and not retained
+        and (
+            member.get("replacement_id") != item["id"]
+            or item["id"] not in (member.get("fleet"), member.get("replacement_receipt"))
+        )
     ):
         raise BridgeError(
             "The candidate is no longer reserved for this replacement. Inspect it with dot_bridge compute list.",
@@ -484,6 +506,18 @@ def verify(manager, item):
             f"To give up instead: dot_bridge compute down {item['winner']} --yes",
             code="saved_source_changed",
             details={"copy_again": True},
+        )
+
+    from . import compute_lifecycle
+
+    winner = manager.record(new)
+    if not winner or winner.get("state") != "running":
+        raise BridgeError(
+            "The selected machine is no longer running. Check compute list.", code="replacement_disk_changed"
+        )
+    if compute_lifecycle.grant_deadline(manager, winner) <= compute_lifecycle.service_time():
+        raise BridgeError(
+            "The selected machine's grant expired. The source was kept. Check compute list.", code="lease_expired"
         )
 
 

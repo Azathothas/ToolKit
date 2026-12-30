@@ -2,13 +2,11 @@
 """The end of the machine that a finished replacement kept: `compute replace NAME --end-old` afterwards, and the words
 before `compute down NAME-old`. Nothing here leases a machine."""
 
-import json
 import re
 
 from . import compute_replace_left as left, compute_session
 from .compute_errors import printable
 from .errors import BridgeError
-from .fileio import read_shared
 
 QUICK_S = 15
 
@@ -36,7 +34,11 @@ def ways(manager, worker, new, seen):
 
     note = manager.record(worker)["compute"]["replacement_old"]
     kept = compute_session.alias_of(manager.record(worker)["compute"]) or worker
-    name = compute_session.alias_of((manager.record(new) or {}).get("compute")) if new else None
+    name = (
+        compute_session.alias_of((manager.record(new) or {}).get("compute"))
+        if new and seen["raw"].get("verified_winner") == new
+        else None
+    )
     lines = []
     if name and seen["raw"]["paths"]:
         try:
@@ -59,28 +61,29 @@ def last_look(manager, worker, *, limit=60, ending=True):
     member = manager.record(worker)["compute"]
     note = member["replacement_old"]
     new = note.get("new")
-    seen = left.look(manager, worker, new if new and manager.record(new) else None, limit=limit)
+    verified = left.has_copy(manager, note, limit=limit)
+    seen = left.look(manager, worker, new if verified else None, limit=limit)
     files = work.inventory(manager, note, worker)
-    copied = not files or left.has_copy(manager, note, limit=limit)
+    copied = not files or verified
     changed = sorted(name for name, digest in files.items() if not copied or note["files"].get(name) != digest)
-    # The disk is there, but an entry can be gone from it. What the new machine changed since is its own work.
+    # A directory can still exist after a nested file changes or disappears.
     same = [name for name in files if name not in changed]
-    lost = sorted(left.missing(manager, new, same, limit=limit)) if same else []
+    lost = left.missing(manager, note, same) if same else []
     found = dict(
         paths=left.short(seen),
         count=len(seen["paths"]) + seen["more"],
         stopped=len(seen.get("stopped", [])),
         complete=seen["complete"],
         changed=[*changed, *lost],
-        raw=seen,
+        raw=dict(seen, verified_winner=new if verified else None),
     )
     name = compute_session.alias_of(member) or worker
     until = utc(member["grant"]) if member.get("grant") else None
     lines = replace.left_text(dict(left_behind=found, source_name=name, end_old=ending, source_grant=until))
     why = "Changed in /workspace since the replacement, and in this state"
     if not copied:
-        why = "The new machine does not have the copy of /workspace any more. It is"
-    for entries, words in ((changed, why), (lost, "In /workspace, and no longer on the new machine,")):
+        why = "The new disk or its current grant could not be verified. The confirmed copy is"
+    for entries, words in ((changed, why), (lost, "In /workspace, and no longer identical on the new machine,")):
         if entries:
             more = f" and {len(entries) - 8} more" if len(entries) > 8 else ""
             lines.append(f"{words} only on {name}: {', '.join(map(printable, entries[:8]))}{more}")
@@ -154,7 +157,7 @@ def previous(manager, target, visible=None):
 def ended_there(plan, target, new):
     """The journal of a replacement of this name that ended the source itself. Its last answer can have got lost."""
     try:
-        data = json.loads(read_shared(plan.path))
+        data = plan.read()
         item = data["sources"][0]
         won = item["candidates"][item["winner"]]["handle"]
         if data.get("finished") and data["target"] == target and item.get("end_old") and won == new:
@@ -167,7 +170,7 @@ def ended_there(plan, target, new):
 def unfinished(plan, target, handles):
     """If the journal still works on this replacement. Then the ordinary command goes on with it."""
     try:
-        data = json.loads(read_shared(plan.path))
+        data = plan.read()
         if data.get("finished"):
             return False
         used = {s.get("handle") for s in data["sources"]}
@@ -250,6 +253,20 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         )
     fields = dict(name=name, source=old, source_name=kept, replacement=new)
     begun = original.get("state") != "running"  # An earlier end was interrupted. Only its rest is due.
+    proof = dict(
+        id=note["id"],
+        handle=old,
+        disk=note["disk"],
+        target=name,
+        retained=True,
+        winner=new,
+        candidates={new: {"handle": new, "disk": note.get("new_disk")}},
+    )
+    if begun and (member.get("saved_source") or {}).get("replacement") != proof:
+        raise BridgeError(
+            f"The shutdown already in progress has no matching replacement check. Check dot_bridge compute status {kept}.",
+            code="replacement_unverified",
+        )
     if not begun and not replace.answers(manager, manager.record(old)):
         raise BridgeError(replace.silent(kept, member), code="replacement_unverified")
     buys = f"This buys 0 machines. It ends {kept}, the machine before the last replacement of {name}, and deletes its disk."
@@ -292,10 +309,16 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
                 return report("kept", **fields, stage="complete", detail=text, reason=why, **extra, **more), 1
             for text in lines:
                 say(text)
-            done, code = compute_lifecycle.down(manager, old, say)
+            # The timer can finish the retirement after this process exits.
+            done, code = compute_lifecycle.down(manager, old, say, saved_source={"replacement": proof})
     if code:
         again = [*prefix(manager), "replace", target, "--end-old"]
         text = done.get("detail") or f"The end of {kept} is not confirmed yet. Repeat the command."
+        if done["reason"] in ("saved_source_changed", "saved_source_unverified"):
+            text += f" Both {kept} and {name} still cost."
+            return report(
+                "kept", **fields, **extra, stage="complete", detail=text, reason=done["reason"], next_argv=again
+            ), 1
         return report(
             "pending", **fields, **extra, stage="retire", detail=text, reason=done["reason"], next_argv=again
         ), 1

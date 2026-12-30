@@ -37,21 +37,27 @@ def swapped(tmp_path, monkeypatch):
         worker = OLD if worker == "dev-old" else worker
         s.order.append("ended " + worker)
         if s.code:
+            if "saved_source" in options:
+                rows[worker]["compute"]["saved_source"] = options["saved_source"]
             return dict(reason="cleanup_pending", detail="Not confirmed."), 1
         rows.pop(worker)
         return dict(reason="lease_reconciled"), 0
 
     monkeypatch.setattr(compute_lifecycle, "down", end)
-    monkeypatch.setattr(left, "look", lambda m, old, new, **k: s.seen if (old, new) == (OLD, NEW) else pytest.fail(new))
+    monkeypatch.setattr(
+        left, "look", lambda m, old, new, **k: s.seen if old == OLD and new in (None, NEW) else pytest.fail(new)
+    )
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", lambda *a: time.time() + 3600)
     s.files, s.jobs = {"kept": "1", "edited": "2", "late": "1"}, [["setup", False], ["build", False]]
-    monkeypatch.setattr(swap.work, "inventory", lambda *a: s.files)
-    s.there = None  # The names in /workspace of the new machine. None: whatever is asked for.
+    s.there = None
 
-    def ask(manager, handle, verb, names, **options):
-        assert (handle, verb) == (NEW, "digests")
-        return {n: "special" if s.there is None or n.rpartition("/")[2] in s.there else None for n in json.loads(names)}
+    def inventory(manager, item, worker):
+        if worker == OLD:
+            return s.files
+        assert worker == NEW
+        return {n: d for n, d in note["files"].items() if s.there is None or n in s.there}
 
-    monkeypatch.setattr(left, "ask", ask)
+    monkeypatch.setattr(swap.work, "inventory", inventory)
     monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (dict(jobs=s.jobs), None))
     monkeypatch.setattr(left, "has_copy", lambda *a, **k: True)
     monkeypatch.setattr(left, "pack", lambda *a: "/home/user/.cache/left.tar")
@@ -99,6 +105,20 @@ def test_the_only_copy_of_the_workspace_is_never_ended(swapped, monkeypatch, los
     assert code == int(bool(lost)) and (OLD in swapped.rows) == bool(lost)
     if lost:
         assert report["machines"][0]["reason"] == "unsaved_work"
+
+
+@pytest.mark.parametrize("remaining", [-60, 3600])
+def test_winner_grant_at_retirement_uses_the_service_deadline(swapped, monkeypatch, remaining):
+    swapped.seen, swapped.files = CLEAN, {"kept": "1"}
+    swapped.rows[NEW]["compute"].update(workspace_id="new", grant=time.time() + 7200)
+    swapped.rows[OLD]["compute"]["replacement_old"]["new_disk"] = "new"
+    monkeypatch.setattr(left, "has_copy", has_copy)
+    monkeypatch.setattr(left.compute_fleet_look, "on_machine", lambda *args: dict(exit_code=0, stdout="new"))
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", lambda m, row: time.time() + remaining)
+    report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    assert bool(code) == (remaining < 0)
+    assert (OLD in swapped.rows) == (remaining < 0)
+    assert report["machines"][0]["source_retained"] == (remaining < 0)
 
 
 @pytest.mark.parametrize("target", ["dev", "dev.dbr", "dev-old", OLD])
@@ -179,7 +199,7 @@ def test_an_unfinished_replacement_goes_on_as_before(swapped):
     source = dict(handle=OLD, candidates={"slot": {"handle": NEW}})
     for data, expected in (
         (dict(target="dev", sources=[source]), True),
-        (dict(target="dev", sources=[source], finished=True), False),
+        (dict(target="dev", sources=[dict(source, stage="complete")], finished=True), False),
         (dict(target="other", sources=[dict(handle="else", candidates={})]), False),
     ):
         plan.path.write_text(json.dumps(data))
@@ -446,16 +466,19 @@ def test_end_old_names_a_workspace_entry_that_the_new_machine_lost(swapped, yes)
     report, code = swap.command(swapped.manager, "dev", yes=yes, end_old=True)
     assert code == 1 and OLD in swapped.rows
     assert report["machines"][0]["left_behind"]["changed"] == ["kept"]
-    assert "no longer on the new machine, only on dev-old: kept" in swap.display(report)
+    assert "no longer identical on the new machine, only on dev-old: kept" in swap.display(report)
     assert not yes or "/workspace/kept-from-dev-old" in swap.display(report)
 
 
 def test_end_old_ends_nothing_while_the_new_machine_is_silent(swapped, monkeypatch):
-    def silent(manager, handle, verb, *args, **options):
+    def silent(manager, item, worker):
+        if worker == OLD:
+            return swapped.files
+        assert worker == NEW
         raise BridgeError("No answer.", code="service_unavailable")
 
     swapped.seen, swapped.files = CLEAN, {"kept": "1"}
-    monkeypatch.setattr(left, "ask", silent)
+    monkeypatch.setattr(swap.work, "inventory", silent)
     with pytest.raises(BridgeError):
         swap.command(swapped.manager, "dev", yes=True, end_old=True)
     assert OLD in swapped.rows
@@ -584,3 +607,77 @@ def test_content_decides_whose_unit_and_log_identity_it_is(tmp_path, monkeypatch
     assert log in ours()  # It ended.
     (tmp_path / ".dtn/bin/tailscale").unlink()
     assert log not in ours()  # Without an enrollment nothing of it is here.
+
+
+def test_nested_winner_deletion_keeps_the_only_remaining_copy(swapped, monkeypatch):
+    swapped.seen, swapped.files = CLEAN, {"kept": "1"}
+    # The top-level directory still exists, but a file was removed from inside it.
+    monkeypatch.setattr(
+        swap.work, "inventory", lambda m, note, worker, *args, **kw: swapped.files if worker == OLD else {"kept": "2"}
+    )
+    report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    assert code and report["machines"][0]["reason"] == "unsaved_work"
+    assert OLD in swapped.rows and NEW in swapped.rows
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_delayed_retirement_rechecks_the_winner_at_discard(swapped, monkeypatch, lost):
+    from dot_bridge import compute_save
+
+    swapped.seen, swapped.files = CLEAN, {"kept": "1"}
+    swapped.manager._store = lambda worker, row, **kw: swapped.rows.update({worker: row})
+
+    def down(manager, worker, say, *, saved_source=None):
+        assert saved_source is not None, "A later reap would discard without checking the winner"
+        row = swapped.rows[worker]
+        row["state"] = "cleanup_pending"
+        row["compute"]["saved_source"] = saved_source
+        if lost:
+            swapped.there = []
+        compute_save.check_before_discard(manager, worker, row)
+        swapped.rows.pop(worker)
+        return {}, 0
+
+    monkeypatch.setattr(compute_lifecycle, "down", down)
+    if lost:
+        with pytest.raises(BridgeError) as caught:
+            swap.command(swapped.manager, "dev", yes=True, end_old=True)
+        assert caught.value.code == "saved_source_changed" and "--end-old" in str(caught.value)
+        assert swapped.rows[OLD]["state"] == "running"
+    else:
+        report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
+        assert code == 0 and report["machines"][0]["state"] == "replaced"
+    assert NEW in swapped.rows and (OLD in swapped.rows) == lost
+
+
+def test_end_old_cannot_resume_an_unverified_shutdown(swapped):
+    swapped.rows[OLD]["state"] = "cleanup_pending"
+    with pytest.raises(BridgeError) as caught:
+        swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    assert caught.value.code == "replacement_unverified"
+    assert OLD in swapped.rows and NEW in swapped.rows
+
+
+def test_cancelled_final_check_reports_both_leases_kept(swapped, monkeypatch):
+    swapped.seen, swapped.files = CLEAN, {"kept": "1"}
+
+    def cancelled(*args, **kwargs):
+        return dict(reason="saved_source_changed", detail="Retirement was cancelled."), 1
+
+    monkeypatch.setattr(compute_lifecycle, "down", cancelled)
+    report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    result = report["machines"][0]
+    assert code and result["state"] == "kept" and result["source_retained"]
+    assert result["next_argv"][-3:] == ["replace", "dev", "--end-old"]
+
+
+def test_empty_workspace_still_protects_home_files_when_the_winner_grant_ends(swapped, monkeypatch):
+    swapped.files = {}
+    monkeypatch.setattr(left, "has_copy", lambda *a, **kw: False)
+    monkeypatch.setattr(
+        left, "look", lambda m, old, new, **kw: CLEAN if new else dict(CLEAN, paths=["/home/user/note"])
+    )
+    report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    item = report["machines"][0]
+    assert code and item["state"] == "kept" and OLD in swapped.rows
+    assert item["left_behind"]["paths"] == ["~/note"] and not item["copy_commands"]

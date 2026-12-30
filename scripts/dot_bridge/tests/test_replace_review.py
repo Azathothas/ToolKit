@@ -254,6 +254,8 @@ def test_internal_copy_proxy_preserves_candidate_and_a_login_waits_for_its_end(t
     with pytest.raises(BridgeError, match="open replacement of dev"):
         compute_session.proxy(manager, new + ".dbr")
     assert member.get("fleet") == ident  # What is paid stays in the replacement.
+    for source in journal["sources"]:
+        source["stage"] = "complete"
     (tmp_path / "compute-replace.json").write_text(json.dumps(dict(journal, finished=True)))
     compute_session.proxy(manager, new + ".dbr")
     assert "fleet" not in member

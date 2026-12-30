@@ -18,9 +18,9 @@ def previous(lease, monkeypatch):  # noqa: F811
     monkeypatch.setattr(time, "time", lambda: now)
     monkeypatch.setattr(runtime_env, "_SKEW", {})
 
-    def start(left=10000):
+    def start(left=10000, *, renew_until_verified=False):
         rows, item = records(), receipt()
-        item.update(handle=HANDLE, files={"work": "a" * 64})
+        item.update(handle=HANDLE, files={"work": "a" * 64}, renew_until_verified=renew_until_verified)
         rows[HANDLE] = row = lease.row
         row["create_at"] = now - 5000
         row["compute"].update(
@@ -93,8 +93,7 @@ def quiet_checks(monkeypatch):
     monkeypatch.setattr(end, "holdings", lambda *a, **k: None)
     monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[]))
     monkeypatch.setattr(compute_replace_left, "look", lambda *a: OUTSIDE)
-    monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a: True)
-    monkeypatch.setattr(compute_replace_left, "missing", lambda *a: [])
+    monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a, **kw: True)
 
 
 @pytest.mark.parametrize(
@@ -132,7 +131,7 @@ def test_last_opportunity(previous, monkeypatch, problem):
     monkeypatch.setattr(end.work, "workspace_idle", busy)
     monkeypatch.setattr(end.work, "inventory", inventory)
     monkeypatch.setattr(end, "holdings", holdings)
-    monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a: problem != "no copy")
+    monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a, **kw: problem != "no copy")
     if problem == "unknown":
         monkeypatch.setattr(end.compute_unsaved, "look", lambda *a: dict(complete=False))
     assert not life.timer_renewal_due(m.record(HANDLE), s.grant - 1801, 5400)
@@ -244,12 +243,12 @@ def test_grace_and_changed_workspace_each_get_one_extension(previous, monkeypatc
     assert s.resumes == 2
 
 
-@pytest.mark.parametrize("release", ["dot-bridge-v0.2.0", "dot-bridge-v0.2.1"])
+@pytest.mark.parametrize("release", ["dot-bridge-v0.2.0", "dot-bridge-v0.2.1", "d59e44d1"])
 def test_old_timer_chooses_renewal_and_preserves_manifest(previous, tmp_path, release):
     import history
     import subprocess, sys
 
-    s = previous()
+    s = previous(renew_until_verified=True)
     m = s.manager
     before = m.record(HANDLE)["compute"]["replacement_old"]
     path = history.unpack(tmp_path / "old-release", release, "src/dot_bridge", "cloud_worker")
@@ -483,14 +482,73 @@ def test_home_repository_with_unsaved_work_gets_a_guard(previous, monkeypatch):
     assert s.resumes == 1
 
 
-def test_the_timer_keeps_a_workspace_entry_that_the_new_machine_lost(previous, monkeypatch):
+@pytest.mark.parametrize("winner", [{}, {"work": "b" * 64}])
+def test_the_timer_keeps_a_workspace_entry_that_the_new_machine_lost(previous, monkeypatch, winner):
     from dot_bridge import compute_replace_old as old
 
     s = previous()
     quiet_checks(monkeypatch)
-    monkeypatch.setattr(compute_replace_left, "missing", lambda manager, new, names: names[:1])
+    monkeypatch.setattr(end.work, "inventory", lambda m, note, handle: note["files"] if handle == HANDLE else winner)
     assert life.renew(s.manager, HANDLE, s.grant - 1800, 5400) and s.resumes == 1
     assert (
         "workspace files that the new machine does not have"
         in old.status(s.manager.record(HANDLE)["compute"])["old_notice"]
     )
+
+
+@pytest.mark.parametrize("extra_seconds", [-1, 0, 3600])
+def test_previous_disk_is_kept_if_the_winner_grant_ends_first(previous, monkeypatch, extra_seconds):
+    real_copy = compute_replace_left.has_copy
+    s = previous()
+    m = s.manager
+    quiet_checks(monkeypatch)
+    note = m.record(HANDLE)["compute"]["replacement_old"]
+    winner = dict(
+        state="running",
+        compute=dict(generation=note["new"], workspace_id=note["new_disk"], replacement_receipt=note["id"]),
+    )
+    record = m.record
+    monkeypatch.setattr(m, "record", lambda h, **kw: winner if h == note["new"] else record(h, **kw))
+    monkeypatch.setattr(compute_replace_left, "has_copy", real_copy)
+    monkeypatch.setattr(
+        compute_replace_left.compute_fleet_look, "on_machine", lambda *args: dict(exit_code=0, stdout=note["new_disk"])
+    )
+    deadline = life.grant_deadline
+    monkeypatch.setattr(
+        life, "grant_deadline", lambda m, row: s.grant + extra_seconds if row is winner else deadline(m, row)
+    )
+    assert life.renew(m, HANDLE, s.grant - 1800, 5400) == (extra_seconds <= 0)
+    assert s.resumes == int(extra_seconds <= 0)
+
+
+def test_retained_source_gets_another_grant_only_while_its_copy_is_unverified(previous, monkeypatch):
+    from dot_bridge import compute_replace_old as old
+
+    s = previous(renew_until_verified=True)
+    quiet_checks(monkeypatch)
+    readable = False
+    monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a, **kw: readable)
+    for expected in (1, 2):
+        deadline = s.grant
+        assert life.renew(s.manager, HANDLE, deadline - 1800)
+        assert s.resumes == expected
+        assert not life.renew(s.manager, HANDLE, deadline - 1800)
+    assert "still costs" in old.status(s.manager.record(HANDLE)["compute"])["old_notice"]
+    readable = True
+    assert not life.renew(s.manager, HANDLE, s.grant - 1800)
+    assert s.resumes == 2
+    assert s.manager.record(HANDLE)["compute"]["replacement_old"]["clean"] == s.grant
+
+
+def test_timer_checks_the_winner_before_discounting_home_files(previous, monkeypatch):
+    s = previous(renew_until_verified=True)
+    row = s.manager.record(HANDLE)
+    row["compute"]["replacement_old"]["files"] = {}
+    s.manager._store(HANDLE, row)
+    quiet_checks(monkeypatch)
+    monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a, **kw: False)
+    monkeypatch.setattr(
+        compute_replace_left, "look", lambda m, old, new: OUTSIDE if new else dict(OUTSIDE, paths=["/home/user/note"])
+    )
+    assert life.renew(s.manager, HANDLE, s.grant - 1800)
+    assert s.resumes == 1

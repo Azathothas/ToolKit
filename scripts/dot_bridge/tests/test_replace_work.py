@@ -130,10 +130,15 @@ def test_nested_trial_output_can_coexist_with_verified_input(tmp_path, monkeypat
         pytest.fail(verb)
 
     monkeypatch.setattr(work, "remote", answer)
-    work.verify(None, item)
+    from types import SimpleNamespace
+    from dot_bridge import compute_lifecycle
+
+    manager = SimpleNamespace(record=lambda handle: {"state": "running"})
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", lambda *a: float("inf"))
+    work.verify(manager, item)
     (tmp_path / "new/tools/input").write_text("later edit")
     with pytest.raises(Exception, match="changed"):
-        work.verify(None, item)
+        work.verify(manager, item)
 
 
 def test_failed_setup_continuation_names_the_existing_job(tmp_path):
@@ -195,3 +200,20 @@ def test_only_a_typed_source_change_can_restart_an_automatic_copy(monkeypatch, c
     with pytest.raises(BridgeError) as caught:
         swap.proceed(None, SimpleNamespace(save=lambda data: None), {}, {"stage": "copy", "handle": "old"})
     assert calls == [1] and caught.value.code == code
+
+
+def test_an_expired_winner_cannot_pass_the_final_comparison(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_lifecycle, compute_replace_work as work
+    from dot_bridge.errors import BridgeError
+
+    row = dict(state="running", compute={"grant": 9000})
+    manager = SimpleNamespace(record=lambda handle: row)
+    item = dict(handle="old", winner="slot", candidates={"slot": {"handle": "new"}}, files={})
+    monkeypatch.setattr(work, "inventory", lambda *a: {})
+    monkeypatch.setattr(work, "remote", lambda *a: {})
+    monkeypatch.setattr(compute_lifecycle, "service_time", lambda: 1000)
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", lambda m, r: 999)
+    with pytest.raises(BridgeError) as caught:
+        work.verify(manager, item)
+    assert caught.value.code == "lease_expired"

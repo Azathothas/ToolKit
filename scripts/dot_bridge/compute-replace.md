@@ -2,27 +2,49 @@
 
 This command is not offered yet. `compute_replace_gate.py` is the one place that opens it. The guide and the notes for its users wait at the end of this file.
 
-| State | What a repeat does |
-|---|---|
-| `reserve` | Check the source disk, admission, capacity, setup receipt, access bindings, running jobs and local writers. |
-| `admit` | Bind each handle before dispatch. Recover a confirmed start on that handle. Send an uncertain start through guarded cleanup. |
-| `measure` | Probe the same targets across the batch, recheck incomplete candidates, and persist the measurements and selection. |
-| `spares` | Release each unused candidate through the fleet guard and record any spare that another caller took. |
-| `setup` | Check the original script digest. Recover the same setup request on the selected disk. |
-| `copy` | Copy verified workspace trees between the recorded handles. Explicit trial inputs go first. |
-| `trial` | Recover the trial by request ID, require a successful exit, and verify each declared output. Without a trial, use the candidate check. |
-| `inspect` | Recover remaining folders. Check repository objects and refs, disk identities, file digests, holdings and writers. |
-| `handover` | Inspect again, stage SSH identities, then commit both aliases, the previous workspace manifest and the renewal policy in one registry write. |
-| `publish` | Refresh SSH aliases and reconcile one extension if the original grant had less than 90 minutes left. |
-| `park` | Rename the verified source tailnet device to the journal's temporary name. Check ownership again at claim. |
-| `claim` | Rename the verified candidate device to the released name, then check its device ID in the tailnet inventory and peer map. On failure report the holder or restore a free label to the source. |
-| `doors` | Publish the candidate's own group keys and pair. Wait for peer receipts, including other profiles, or for a recent service date to establish pair expiry. The old machine's end also closes its door. |
-| `withdraw` | Remove the old door by immutable handle and confirm the candidate still serves the group. |
-| `retain` | Finish publication with the previous disk reachable by its old-machine alias. Skip retirement. |
-| `retire` | Only with `--end-old`. Recheck both disks through guarded shutdown, including on a later reap. Match the source release receipt before releasing the destination fence. |
-| `complete` | Return the recorded handles, measurements, timings and disposition. |
+| State | Workspace location and charges | What a repeat does |
+|---|---|---|
+| `reserve` | NAME holds the source. No candidates have been bought. | Check the source disk, admission, capacity, setup receipt, access bindings, running jobs and local writers. |
+| `admit` | NAME holds the source. Each confirmed candidate costs from allocation. | Bind each handle before dispatch. Recover a confirmed start on that handle. Send an uncertain start through guarded cleanup. |
+| `measure` | NAME holds the source. Allocated candidates also cost. | Probe the same targets across the batch, recheck incomplete candidates, and persist the measurements and selection. |
+| `spares` | NAME holds the source. Unconfirmed releases may still cost. | Release each unused candidate through the fleet guard and record any spare that another caller took. |
+| `setup` | NAME holds the source. The named winner runs setup. Both leases cost. | Check the original script digest. Recover the same setup request on the selected disk. |
+| `copy` | NAME serves the source. Verified entries also live under their own names on the paid winner. | Copy verified workspace trees between the recorded handles. Explicit trial inputs go first. |
+| `trial` | NAME holds the source. Trial inputs and results live on the paid winner. | Recover the trial by request ID, require a successful exit, and verify each declared output. Without a trial, use the candidate check. |
+| `inspect` | NAME holds the source. The winner receives the remaining entries. Both cost. | Recover remaining folders and prepare the tailnet name. |
+| `handover` | Both disks are paid. NAME moves to the winner in one registry write. The source keeps its handle. | Check holdings, writers, repository objects and file digests. Publish both aliases in one registry write. |
+| `publish` | NAME belongs to the winner. Both disks remain paid while SSH names are published. | Refresh SSH aliases and reconcile one extension if the original grant had less than 90 minutes left. |
+| `park` | Both handles reach their paid disks while the tailnet name moves. | Rename the verified source tailnet device to the journal's temporary name. Check ownership again at claim. |
+| `claim` | Both disks remain paid. Use their recorded handles if the tailnet name is unavailable. | Rename the verified candidate device to the released name, then check its device ID in the tailnet inventory and peer map. On failure report the holder or restore a free label to the source. |
+| `doors` | NAME reaches the winner. Both disks remain paid while peers update. | Publish the candidate's own group keys and pair. Wait for peer receipts, including other profiles, or for a recent service date to establish pair expiry. The old machine's end also closes its door. |
+| `withdraw` | The previous disk remains paid until its grant expires or its release is confirmed. | Remove the old door by immutable handle and confirm the candidate still serves the group. |
+| `retain` | NAME reaches the winner. NAME-old or its numbered variant reaches the previous disk. Both cost. | Finish publication with the previous disk reachable by its old-machine alias. Skip retirement. |
+| `retire` | NAME reaches the winner. The previous handle may still cost until release is confirmed. | Only with `--end-old`. Recheck both disks through guarded shutdown, including on a later reap. Match the source release receipt before releasing the destination fence. |
+| `complete` | On success NAME reaches the winner. A retained source costs until its grant ends or the user ends it. | Return the recorded handles, measurements, timings and disposition. |
 
 The old lease remains available by handle throughout external publication. Repeat the original command after any interruption.
+
+## Commands during recovery
+
+Before handover, NAME reaches the source. Each paid candidate has its own name.
+After the registry commits, NAME reaches the winner. The previous handle still reaches the source until confirmed release.
+Billing follows each live lease through interruptions. A missing local record cannot prove that billing ended.
+
+| Command or event | Admission and measurement | Setup, copy and trial | Handover and publication | After completion |
+|---|---|---|---|---|
+| Repeat | Resume the same four requests. | Reuse the winner and compare arrived entries. | Read both registry receipts and finish pending name changes. | Return the receipt until a new measurement requests another batch. |
+| Down on source | Keep the open source. Resume by name. | Keep the source and its workspace. | Before commit, keep the source. After commit, use its guarded previous handle. | Inspect the previous disk before ending it. |
+| Down on winner | A release can cancel the selection. | Compare both workspaces before giving up the winner. A changed file or trial output can exist only there. | Resolve immutable handles before ending either lease. | Ordinary shutdown checks apply. |
+| Down on spare | A confirmed release settles that candidate. | Spares already require release evidence. | Inspect an unconfirmed handle before treating it as ended. | A kept spare remains an ordinary paid lease. |
+| Down with save | The open source stays. | Saving does not override the only-copy guard. | An incomplete save cannot authorize retirement. | The normal save checks apply. |
+| Login | The source accepts work. Reserved candidates refuse. | Use the source. A lost source releases the candidate for recovery. | Use the reported handle while aliases change. | NAME reaches the winner. |
+| Timer | Existing grants run. | Both grants run during a pause. | Check the previous grant after publishing. | An active timer keeps paying for the previous disk while work or its copy remains unverified. |
+| PC stops | Repeat with the same profile. | Repeat and compare the public entries. | Registry receipts identify the committed owner. | A lost reply returns the recorded outcome. |
+| Silent source | Stop before buying when preflight cannot read it. | Keep both disks paid. | Stop at the first unverified step. | Inspect the previous disk before requesting retirement. |
+| Source permanently lost | Resolve candidate releases. | Keep the named winner with the entries that arrived. | Reconcile the registry and any confirmed release. | The winner retains its copy. |
+| Winner gone | Reconcile the pending allocation. | Keep the source and report any unconfirmed lease. | Check the handover receipt and restore access to the surviving source. | The timer checks the winner’s disk and grant before allowing the previous grant to expire. |
+| Winner grant expires | Reconcile its recorded handle before buying again. | Source keeps NAME and costs. Inspect the winner’s release status. | Check the committed names and use the surviving source handle. | The previous lease stays paid while its timer sees an equal or earlier winner deadline. |
+| Second PC | Require the existing lease reservation. | With a missing or unreadable receipt, the candidate stays paid. Use the PC that started the replacement. | Require matching disk and publication receipts. | Use the normal reservation and access checks. |
 
 ## Recovery and verification
 
@@ -37,7 +59,7 @@ An explicit `compute replace NAME --yes` authorizes one batch of four same-kind 
 | Try the work | Run the operator's representative work on the candidate with a recorded job request ID. Verify its exit and expected outputs. | A failed or unknown trial keeps the old lease serving its name. Recover the existing job and candidate when the command repeats. |
 | Inspect and recover | After a successful trial, enumerate every remaining work folder, repository, declared output, running job and active copy on the old machine. | Check each repository's commits and refs, then recover and verify staged, unstaged and untracked changes. A known commit alone cannot account for working-tree changes. |
 | Hand over | Verify both disk identities and recheck the source inventory under writer exclusion. Commit names, group intent, assignment and time limit in one registry transaction. | Reconcile the registry by handle, republish SSH names and confirm group access with the new host key. A changed source returns to recovery. |
-| Retain the old lease | The old alias defaults to `NAME-old`, then `NAME-old-2` and higher. | The timer checks for changes with 30 minutes left and renews once on work or uncertainty. A clean source expires at its service deadline. |
+| Retain the old lease | The old alias defaults to `NAME-old`, then `NAME-old-2` and higher. | The timer checks with 30 minutes left and renews while work or uncertainty remains. A clean source expires at its service deadline. |
 | End the old lease with `--end-old` | Invoke the ordinary guarded `compute down` path on the original handle as the final step. | A running job, unverified file, active copy or incomplete scan keeps the old lease. A retry completes the same retirement after those conditions clear. |
 
 The ten-minute manual swap supplies the acceptance case. Copy 386 MB of tools, run the work successfully, then inspect seven work folders. Verify known commits in all seven and recover the uncommitted changes in two before retirement. Record copy duration separately from the application trial. The observed 46 seconds is an example measurement.
@@ -58,7 +80,7 @@ Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work befor
 The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
 Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
 
-The timer extends once below 90 minutes at handover and once for changes or an incomplete check with 30 minutes left.
+Below 90 minutes at handover, the timer extends once. With 30 minutes left, unresolved work keeps the previous lease paid at each expiry.
 Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
 
 With `--end-old`, retirement follows final checks and a file saved in the last seconds can be lost.
@@ -75,13 +97,12 @@ Save the data with its own tool, such as pg_dump, and move the folder out of `/w
 Correct everything on the source. A file that changes there makes the copy begin again, on the same new machine.
 The new machine refuses logins, copies and jobs until its replacement is closed.
 
-Each profile has one open replacement. A command for another machine is refused and names both ways on.
+Each selected machine has its own journal. An interrupted batch keeps its selection. Independent names can proceed.
 `compute replace NAME --yes` goes on. `compute down CANDIDATE --yes` gives up and leaves the source as it is.
 
 Giving up needs a source that answers and still has its files. Otherwise the new machine can hold the only copy.
 `compute down CANDIDATE --yes --skip-copy` ends it all the same.
-An earlier copy of a changed file waits there in `~/.cache/dot-bridge/replace-ID` until the newer one has arrived.
-If the source is lost first, it goes back into `/workspace`, as `FILE.before-swap` when the name is taken.
+The winner keeps each verified entry under its original workspace name. A checked replacement takes that name in one exchange.
 
 **What stays on NAME-old**
 
@@ -100,11 +121,11 @@ After the copy, `--end-old` still refuses, because the files arrive under anothe
 It also refuses when the new machine has ended or lost its disk, because the workspace then exists only on `NAME-old`.
 Until you end one of them, both machines live and cost.
 
-The look compares the top level of `/workspace`. A file that is gone from inside a folder of the new machine goes unnoticed.
+Before retirement, both machines are checked against the saved workspace digests. A changed or missing nested file keeps the previous machine.
 Login keys that you added count as yours. After two replacements the answer also names an older `NAME-old`.
 
 The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.
-An `update --to` 0.2.1 or 0.2.0 stops while `NAME-old` lives, because their timers renew it without an end.
+For new replacements, downgrading to 0.2.2, 0.2.1 or 0.2.0 warns that its timer can keep paying for `NAME-old` indefinitely.
 
 ## Notes for users
 
@@ -118,7 +139,7 @@ An `update --to` 0.2.1 or 0.2.0 stops while `NAME-old` lives, because their time
 - `compute replace` also refuses a workspace that is too large for the new machine, with the numbers.
 - While a large entry changes during a swap, the new machine needs about three times its size.
 - `compute down CANDIDATE --yes` gives up an open replacement and leaves the old machine as it is.
-- A second replacement in the same profile is refused while one is open, and the answer names both ways on.
+- Independent names can resume their own replacements. Overlapping selections wait for the existing operation.
 - A new machine is not ended while the old one is silent or without its files, unless you add `--skip-copy`.
 - Login keys that you added on the old machine are named before it ends, and an older `NAME-old` from an earlier replacement is named too.
 - Each preview of a replacement begins with the number of machines that it buys.

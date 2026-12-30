@@ -37,16 +37,18 @@ def claim(member, why, name):
 
 def open_replacement(manager, member):
     """The name whose open replacement needs this machine, or None. Its journal decides, so nothing stays shut for ever."""
-    import json
-
-    from .fileio import read_shared
+    from .compute_replace_plan import Plan, unknown_receipt
 
     ident = member.get("replacement_id")
     if not ident or member.get("fleet") != ident:
         return None
     try:
-        data = json.loads(read_shared(manager.path.parent / "compute-replace.json"))
-        item = next((s for s in data["sources"] if s.get("id") == ident), None)
+        found = Plan.by_id(manager.path.parent, ident)
+        if found is None:
+            raise BridgeError(
+                unknown_receipt(member.get("alias") or member.get("generation") or "this lease"), code="conflict"
+            )
+        data, item = found
         if data.get("finished") or item is None or item.get("stage") == "complete":
             return None
         from .compute_replace_work import source_lost
@@ -54,10 +56,10 @@ def open_replacement(manager, member):
         if source_lost(manager, item):
             return None  # Nothing can go on with it, and what was copied can be the only copy.
         return item.get("alias") or item["handle"]
-    except (FileNotFoundError, AttributeError):
-        return None
-    except (OSError, ValueError, KeyError, TypeError):
-        return "another machine"  # An unreadable journal is no proof that the replacement ended.
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise BridgeError(
+            unknown_receipt(member.get("alias") or member.get("generation") or "this lease"), code="conflict"
+        ) from exc
 
 
 def refuse_open_replacement(manager, member, name):

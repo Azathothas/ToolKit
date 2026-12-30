@@ -1245,6 +1245,30 @@ FILES = {
         "compute_replace_plan",
         "One explicit replacement batch, its immutable lease handles, current step and verified copy receipts.",
     ),
+    "D/env/compute-replace-{digest}.json[.lock]": FileFamily(
+        "D/env/compute-replace-{digest}.json[.lock]",
+        "Workers and cloud",
+        "compute_replace_plan",
+        "The named replacement and its operation lock.",
+    ),
+    "D/env/compute-replace-batch.json[.lock]": FileFamily(
+        "D/env/compute-replace-batch.json[.lock]",
+        "Workers and cloud",
+        "compute_replace_plan",
+        "The pinned selection for an unfit batch.",
+    ),
+    "D/env/compute-replace-members/{id}.json": FileFamily(
+        "D/env/compute-replace-members/{id}.json",
+        "Workers and cloud",
+        "compute_replace_plan",
+        "The journal for one source in an unfit batch.",
+    ),
+    "D/env/compute-replace-claims.lock": FileFamily(
+        "D/env/compute-replace-claims.lock",
+        "Workers and cloud",
+        "compute_replace_plan",
+        "Serialize selection of overlapping lease handles before purchase.",
+    ),
     "D/env/autostart.{off|lock}": FileFamily(
         "D/env/autostart.{off|lock}",
         "Workers and cloud",

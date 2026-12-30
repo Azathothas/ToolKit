@@ -2,7 +2,7 @@
 """Explicit, journalled replacement of a named lease or a snapshot of the unfit leases."""
 
 import time
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 
 from filelock import Timeout
 
@@ -13,7 +13,7 @@ from .compute_calls import scrub
 from .compute_draft import local, other_build
 from .compute_lifecycle import renewal_target
 from . import compute_replace_gate, compute_replace_tailnet as tailnet, compute_replace_old
-from .compute_replace_plan import Plan
+from .compute_replace_plan import Plan, canonical_target, unknown_receipt
 from .errors import BridgeError, ValidationError
 from .result_files import check_relative
 
@@ -153,49 +153,65 @@ STEPS = {
 
 
 def has_files(manager, item):
-    """Whether the source answers now and still has something of what was copied. Its record can be hours old."""
+    """Check that the source still has both the recorded copy and all work now present on the winner."""
     from .compute_admission import FAILURES
 
     try:
         row = manager.record(item["handle"])
         if not answers(manager, row):
             return False
-        for name in sorted({**item.get("files", {}), **item.get("copied", {})})[:20]:
-            with suppress(BridgeError):  # This look refuses a link. Another entry can answer.
-                if work.remote(manager, item, item["handle"], "missing", name) is None:
-                    return True
-        return False
+        expected = {**item.get("trial_inputs", {}), **item.get("files", {}), **item.get("copied", {})}
+        source = work.inventory(manager, item, item["handle"])
+        if not all(source.get(name) == value for name, value in expected.items()):
+            return False
+        # A trial can create files on the winner alone. Count those too before discarding its disk.
+        winner = work.inventory(manager, dict(item, trial_additions=[]), work.candidate(item))
+        return all(source.get(name) == value for name, value in winner.items())
     except (*FAILURES, ValueError, KeyError, TypeError):
         return False
 
 
 def only_copy(manager, worker):
     """Words against the end of a new machine that can have the only copy of a workspace, or None."""
-    import json
-
-    from .fileio import read_shared
-
     try:
         worker = compute_session.resolve_handle(manager, worker)
         member = manager.record(worker)["compute"]
+    except (BridgeError, KeyError, TypeError, AttributeError):
+        return None
+    try:
         if not member.get("replacement_id") or member.get("fleet") != member["replacement_id"]:
+            for plan in Plan.journals(manager.path.parent):
+                data = plan.read()
+                for item in data["sources"]:
+                    if worker == item["handle"] and item["stage"] != "complete" and not stage_after_handover(item):
+                        name = item.get("alias") or worker
+                        return f"{name} still holds the source workspace. Its replacement is open and running leases still cost. Resume with dot_bridge compute replace {name} --yes."
             return None
-        data = json.loads(read_shared(Plan(manager.path.parent).path))
-        item = next(s for s in data["sources"] if s["id"] == member["replacement_id"])
+        found = Plan.by_id(manager.path.parent, member["replacement_id"])
+        if not found:
+            return unknown_receipt(worker)
+        data, item = found
         won = item["candidates"].get(item.get("winner")) or {}
-        if data.get("finished") or won.get("handle") != worker or not item.get("copied") and not item.get("files"):
+        if (
+            data.get("finished")
+            or won.get("handle") != worker
+            or not any(
+                item.get(k)
+                for k in ("copied", "files", "trial_inputs", "transferring", "trial_outputs", "trial_receipt")
+            )
+        ):
             return None
         lost = work.source_lost(manager, item)
         if not lost and has_files(manager, item):
             return None
-    except (BridgeError, OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
-        return None
+    except (BridgeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return unknown_receipt(worker)
     name, new = item.get("alias") or item["handle"], item["winner"]
     if not lost:
         return (
-            f"Nothing was ended. {name} does not answer now or has lost its files, and {new} can have the only copy of its "
-            f"workspace. A machine can come back after an hour, and then sometimes with an empty disk. Repeat this when {name} "
-            f"answers. To end {new} all the same: dot_bridge compute down {new} --yes --skip-copy"
+            f"Nothing was ended. The workspace on {name} could not be verified against {new}, which may hold the only copy. "
+            f"Both leases still cost. Resume with dot_bridge compute replace {name} --yes. "
+            f"To discard the files on {new} explicitly: dot_bridge compute down {new} --yes --skip-copy"
         )
     return (
         f"Nothing was ended. {name} is gone, and {new} can have the only copy of its workspace. Look at it first: "
@@ -209,12 +225,8 @@ def give_up(manager, plan, *, beside=None):
 
     Under the lock of the journal, so no replacement runs. After the handover of the name nothing is given up. `beside`:
     a command for this name asks. Its own journal is left to it: it tells first and buys no other batch unasked."""
-    import json
-
-    from .fileio import read_shared
-
     try:
-        data = json.loads(read_shared(plan.path))
+        data = plan.read()
         open_items = (
             []
             if data.get("finished") or data["target"] == beside
@@ -260,14 +272,21 @@ def give_up(manager, plan, *, beside=None):
 def after_end(manager, handle, say):
     """`compute down` of the new machine gives its replacement up. Never fails the end of that machine."""
     try:
-        plan = Plan(manager.path.parent)
-        if not plan.path.exists():
-            return
-        with plan.lock:
-            for name in give_up(manager, plan):
-                say(f"The replacement of {name} was given up, and its other machines ended. {name} stays as it is.")
-    except Timeout:
-        pass  # A replacement runs and ends its own machines.
+        for plan in Plan.journals(manager.path.parent):
+            try:
+                with plan.lock:
+                    data = plan.read()
+                    if not any(
+                        handle in (s["handle"], *(slot.get("handle") for slot in s["candidates"].values()))
+                        for s in data["sources"]
+                    ):
+                        continue
+                    for name in give_up(manager, plan):
+                        say(
+                            f"The replacement of {name} was given up, and its other machines ended. {name} stays as it is."
+                        )
+            except Timeout:
+                continue
     except (BridgeError, OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
         say(
             f"The replacement that {handle} belonged to is not closed yet: {scrub(str(exc))} Repeat it or end its other machines."
@@ -703,13 +722,14 @@ def command(
     compute_replace_gate.refuse()
     if not target:
         raise ValidationError("Choose a lease name or --unfit.")
+    target = canonical_target(target)
     if inputs and (not trial or any("/" in name for name in inputs)):
         raise ValidationError("--input needs --trial and a top-level workspace name.")
     for path in [*([] if trial is None else [trial]), *expect, *inputs]:
         if "/".join(check_relative(path)) != path:
             raise ValidationError("Use a workspace-relative path.")
     preview_only = dry_run or not yes
-    plan = Plan(manager.path.parent)
+    plan = Plan.for_target(manager.path.parent, target)
     machines = []
     try:
         with nullcontext() if preview_only else plan.lock:

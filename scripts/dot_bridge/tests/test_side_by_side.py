@@ -488,14 +488,19 @@ def test_the_way_back_names_the_machines_that_an_older_timer_never_lets_end(upda
 
 
 @pytest.mark.parametrize("tag, dry_run, told", [("0.2.0", True, True), ("0.2.1", True, True), ("0.2.2", False, False)])
-def test_only_an_older_timer_holds_back_for_a_kept_machine(update, monkeypatch, tag, dry_run, told):
+@pytest.mark.parametrize("guard", ["a", "v2-a"])
+def test_only_an_older_timer_holds_back_for_a_kept_machine(update, monkeypatch, tag, dry_run, told, guard):
+    told = told or tag == "0.2.2" and guard == "v2-a"
     args, root, home, _ = update
     args.dry_run = dry_run
     monkeypatch.setattr(updater, "release", lambda _: TAG + tag)
-    member = dict(alias="dev-old", replacement_old={"id": "a"}, keep={"until": None, "replacement_guard": "a"})
+    member = dict(alias="dev-old", replacement_old={"id": "a"}, keep={"until": None, "replacement_guard": guard})
     leases(home).write_text(json.dumps({HANDLE: draft("asenvcfg_one", "machine", compute=member)}))
     report = updater.update_release(args)
-    assert "error" not in report and ("dev-old" in report.get("warning", "")) == ("kept_machines" in report) == told
+    assert ("dev-old" in report.get("warning", "")) == ("kept_machines" in report) == told
+    assert ("error" in report) == (told and not dry_run)
+    if told and not dry_run:
+        assert "Nothing was changed" in report["error"] and not (root / VERSIONS).exists()
 
 
 @pytest.mark.parametrize("broken", ["one record", "the file"])

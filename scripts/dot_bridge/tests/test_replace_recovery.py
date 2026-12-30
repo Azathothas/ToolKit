@@ -170,9 +170,27 @@ def _emulate(folder, stop):
     def down(m, handle, say, **options):
         row = m.record(handle)
         if receipt := options.get("saved_source"):
-            assert handle == old and row["compute"]["replacement_retire"]
-            row["compute"]["saved_source"] = receipt
-            compute_save.check_before_discard(m, handle, row)
+            assert handle == old
+            if receipt["replacement"].get("retained"):
+                assert row["compute"]["replacement_old"]["id"] == receipt["replacement"]["id"]
+                if stop == "delayed-loss":
+                    (disk(receipt["replacement"]["winner"]) / "first" / "untracked").unlink()
+            else:
+                assert row["compute"]["replacement_retire"]
+            row["state"] = "cleanup_pending"
+            row["compute"].update(saved_source=receipt, schema=replace.end.compute_draft.REPLACEMENT_RETIREMENT)
+            m._store(handle, row)
+            assert not replace.end.compute_draft.other_build(m.record(handle)), (
+                "A later timer must recognize this retirement"
+            )
+            from dot_bridge.errors import BridgeError
+
+            try:
+                compute_save.check_before_discard(m, handle, row)
+            except BridgeError as exc:
+                if stop != "delayed-loss":
+                    raise
+                return {"reason": exc.code, "detail": str(exc)}, 1
         else:
             assert row["compute"].get("fleet")
         if access:
@@ -288,7 +306,7 @@ def _emulate(folder, stop):
         mp.setattr(replace.end.compute_fleet_end, "holdings", lambda *a: (empty, None))
         mp.setattr(replace.end.compute_fleet_end, "remains", lambda *a, **kw: {"state": "empty", "holdings": empty})
         outside = dict(paths=[], fingerprints=[], more=0, complete=True, home="/home/user")
-        mp.setattr(compute_replace_left, "look", lambda *a: outside)
+        mp.setattr(compute_replace_left, "look", lambda *a, **kw: outside)
         mp.setattr(compute_unsaved, "local", lambda *a: None)
         mp.setattr(compute_unsaved, "gone", lambda *a: False)
         mp.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[], looked_in=[]))
@@ -314,6 +332,18 @@ def _emulate(folder, stop):
             expect=["first/trial-result"],
             inputs=["first"],
         )
+        if stop in ("delayed-loss", "delayed-clean"):
+            assert not code, report
+            new = report["machines"][0]["replacement"]
+            # The winner actually contains a nested trial addition absent from the source.
+            assert (disk(new) / "first/trial-result").is_file()
+            report, code = replace.command(manager, "work", yes=True, end_old=True)
+            result = report["machines"][0]
+            assert code == int(stop == "delayed-loss"), result
+            assert result["state"] == ("kept" if code else "replaced")
+            assert (manager.record(old) is not None) == bool(code)
+            assert manager.record(new)["compute"]["alias"] == "work"
+            return
         if stop == "short":
             assert extensions == [old]
             assert manager.record(old)["compute"]["grant"] == deadline + 18000
@@ -401,7 +431,13 @@ def check_timer(manager, old, disk, mp, die, machine):
         return initial + 18000
 
     mp.setattr(life, "resume_grant", resume)
-    mp.setattr(life, "grant_deadline", lambda *a: initial + 18000 if ledger.exists() else initial)
+
+    def grant_deadline(m, row):
+        if row["compute"]["generation"] == note["new"]:
+            return initial + 36000
+        return initial + 18000 if ledger.exists() else initial
+
+    mp.setattr(life, "grant_deadline", grant_deadline)
     inventory = replace.work.inventory
 
     def scan(*args):
@@ -428,7 +464,7 @@ def check_timer(manager, old, disk, mp, die, machine):
 
     mp.setattr(manager, "_store", persist)
     life.renew(manager, old, initial - 1800)
-    life.renew(manager, old, initial + 18000 - 1800)
+    life.renew(manager, old, initial - 1700)
     assert ledger.exists() and manager.record(old)["compute"]["grant"] == initial + 18000
     assert (
         len([e for e in events.read(manager.home, None, fitness=True) if e["kind"] == "machine.replaced_has_changes"])
@@ -500,3 +536,8 @@ if __name__ == "__main__":
 
     compute_replace_gate.OFFERED = True
     emulate(Path(sys.argv[1]), sys.argv[2])
+
+
+@pytest.mark.parametrize("case", ["delayed-clean", "delayed-loss"])
+def test_deferred_end_checks_the_two_workspaces_after_the_trial(tmp_path, case):
+    emulate(tmp_path, "retain-" + case)

@@ -289,6 +289,9 @@ def test_the_same_command_goes_on_after_any_change_of_the_source(monkeypatch, ch
 @pytest.mark.parametrize("changes", [1, 2, 3])
 def test_a_file_saved_after_the_copy_begins_it_anew(monkeypatch, changes):
     from contextlib import nullcontext
+    from dot_bridge import compute_lifecycle
+
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", lambda *args: float("inf"))
 
     item = dict(
         id="op", handle="old", alias="dev", stage="handover", winner="slot", files={"app": "0" * 64}, end_old=True
@@ -399,7 +402,8 @@ def test_a_closed_folder_of_a_database_is_named(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("words", [["ssh"], ["copy"], ["job", "start"], ["keep"], ["assign"]])
-def test_no_use_by_name_takes_a_paid_machine_out_of_an_open_replacement(tmp_path, monkeypatch, words):
+@pytest.mark.parametrize("stage", ["admit", "measure", "spares", "setup", "copy", "trial", "inspect", "handover"])
+def test_no_use_by_name_takes_a_paid_machine_out_of_an_open_replacement(tmp_path, monkeypatch, words, stage):
     """Seen live: a message sent the person to the winner, the login took it, and four machines had to be bought again."""
     from dot_bridge import cli, compute_fleet_look, compute_fleet_mark as mark, compute_session
 
@@ -420,14 +424,15 @@ def test_no_use_by_name_takes_a_paid_machine_out_of_an_open_replacement(tmp_path
     assert used and not cli._used_leases(
         SimpleNamespace(compute_action="job", job_action="log", lease="swap-1"), manager
     )
-    journal = dict(sources=[dict(id="op", alias="dev", handle="old", disk="d", stage="copy")])
+    journal = dict(sources=[dict(id="op", alias="dev", handle="old", disk="d", stage=stage)])
     (tmp_path / "compute-replace.json").write_text(json.dumps(journal))
     with pytest.raises(BridgeError) as caught:
         mark.take(manager, used)
     text = str(caught.value)
     assert "open replacement of dev" in text and "on dev." in text and "compute down swap-1 ends it" in text
     assert member["fleet"] == "op" and "fleet_was" not in member
-    for closed in (dict(journal, finished=True), dict(sources=[dict(journal["sources"][0], stage="complete")])):
+    complete = dict(sources=[dict(journal["sources"][0], stage="complete")])
+    for closed in (dict(complete, finished=True), complete):
         (tmp_path / "compute-replace.json").write_text(json.dumps(closed))
         assert mark.open_replacement(manager, member) is None
     mark.take(manager, used)
@@ -629,7 +634,8 @@ def test_a_replacement_without_its_machine_lets_the_next_command_in(tmp_path, mo
 
 
 @pytest.mark.parametrize("lost", ["ended", "ending", "new disk", "other disk"])
-def test_a_paid_machine_is_free_when_its_source_is_lost(tmp_path, monkeypatch, lost):
+@pytest.mark.parametrize("stage", ["setup", "copy", "trial", "inspect", "handover"])
+def test_a_paid_machine_is_free_when_its_source_is_lost(tmp_path, monkeypatch, lost, stage):
     """After a crash of the PC the source can end first. The paid machine then has the only copy of the workspace."""
     from dot_bridge import compute_fleet_look, compute_fleet_mark as mark
 
@@ -642,7 +648,7 @@ def test_a_paid_machine_is_free_when_its_source_is_lost(tmp_path, monkeypatch, l
         home=tmp_path, path=tmp_path / "leases.json", records=lambda **k: rows, record=lambda h, **k: rows.get(h)
     )
     monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(rows[h]["compute"]))
-    item = dict(id="op", alias="dev", handle=old, disk="d", stage="copy", winner="swap-1", names=["swap-1"] * 4)
+    item = dict(id="op", alias="dev", handle=old, disk="d", stage=stage, winner="swap-1", names=["swap-1"] * 4)
     item["candidates"] = {"swap-1": {"handle": new}}
     plan = swap.Plan(tmp_path)
     plan.save(dict(schema="compute-replace/1", target="dev", sources=[item]))
@@ -676,11 +682,27 @@ def test_a_source_that_lost_its_files_empties_nothing(monkeypatch):
     assert item["files"] == dest
 
 
-@pytest.mark.parametrize("case", ["lost", "silent", "emptied", "forced", "alive", "nothing copied", "given out"])
-def test_the_only_copy_is_never_ended_without_a_word(tmp_path, monkeypatch, case):
+@pytest.mark.parametrize(
+    "case",
+    [
+        "lost",
+        "silent",
+        "emptied",
+        "partly lost",
+        "winner edited",
+        "winner added",
+        "forced",
+        "alive",
+        "nothing copied",
+        "given out",
+    ],
+)
+@pytest.mark.parametrize("stage", ["copy", "trial", "inspect", "handover"])
+@pytest.mark.parametrize("saved", [False, True])
+def test_the_only_copy_is_never_ended_without_a_word(tmp_path, monkeypatch, case, stage, saved):
     from dot_bridge import compute_lifecycle as life, compute_session, compute_unsaved
 
-    s = broken_swap(tmp_path, monkeypatch)
+    s = broken_swap(tmp_path, monkeypatch, stage)
     data = json.loads(s.plan.path.read_text())
     data["sources"][0].update({} if case == "nothing copied" else {"copied": {"app": "a" * 64, "a-link": "b" * 64}})
     s.plan.save(data)
@@ -688,12 +710,19 @@ def test_the_only_copy_is_never_ended_without_a_word(tmp_path, monkeypatch, case
         s.rows.pop("old")
     monkeypatch.setattr(swap, "answers", lambda m, row: case not in ("silent", "forced"))
 
-    def remote(m, i, h, verb, name):
-        if name == "a-link":
-            raise BridgeError("A link.", code="replacement_unverified")
-        return name if case == "emptied" else None
+    def inventory(m, i, h):
+        found = dict(i["copied"])
+        if case == "emptied":
+            return {}
+        if case == "partly lost":
+            found.pop("app")
+        if h == "n1" and case == "winner edited":
+            found["app"] = "c" * 64
+        if h == "n1" and case == "winner added":
+            found["trial-result"] = "c" * 64
+        return found
 
-    monkeypatch.setattr(work, "remote", remote)
+    monkeypatch.setattr(work, "inventory", inventory)
     if case == "given out":
         s.rows["n1"]["compute"].pop("fleet")
     monkeypatch.setattr(compute_session, "resolve_handle", lambda m, name, **k: "n1")
@@ -703,8 +732,14 @@ def test_the_only_copy_is_never_ended_without_a_word(tmp_path, monkeypatch, case
     ended = []
     monkeypatch.setattr(life, "command", lambda *a, **k: ended.append(1) or (dict(handle="n1"), 0))
     monkeypatch.setattr(swap, "after_end", lambda *a: None)
-    report, code = life.down(s.manager, "slot", lambda text: None, skip_copy=case == "forced")
-    kept = case in ("lost", "silent", "emptied")
+    report, code = life.down(
+        s.manager,
+        "slot",
+        lambda text: None,
+        skip_copy=case == "forced",
+        saved_source={"token": "saved"} if saved else None,
+    )
+    kept = case in ("lost", "silent", "emptied", "partly lost", "winner edited", "winner added")
     assert bool(ended) != kept and code == int(kept)
     if kept:
         way = "compute ssh slot" if case == "lost" else "compute down slot --yes --skip-copy"
@@ -793,3 +828,51 @@ def test_down_preserves_the_recovery_detail_for_skip_copy(monkeypatch):
         monkeypatch.setattr(compute_calls.compute_lifecycle, "down", lambda *a, d=detail: (dict(detail=d), 1))
         report, code = compute_calls.down(None, "slot", lambda text: None, yes=True)
         assert code == 1 and report["detail"] == detail
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize(
+    "stage", ["reserve", "admit", "measure", "spares", "setup", "copy", "trial", "inspect", "handover"]
+)
+def test_source_shutdown_keeps_an_open_workspace(tmp_path, monkeypatch, stage, saved):
+    from dot_bridge import compute_lifecycle as life, compute_session, compute_unsaved
+
+    s = broken_swap(tmp_path, monkeypatch, stage)
+    monkeypatch.setattr(compute_session, "resolve_handle", lambda *args: "old")
+    monkeypatch.setattr(life, "command", lambda *a, **kw: pytest.fail("ended source"))
+    monkeypatch.setattr(compute_unsaved, "refusal", lambda m, r, w, reason, detail, step: (dict(detail=detail), 1))
+    reply, code = life.down(s.manager, "dev", lambda text: None, saved_source={"token": "saved"} if saved else None)
+    assert code and "still cost" in reply["detail"] and "replace dev --yes" in reply["detail"]
+
+
+@pytest.mark.parametrize("receipt", ["missing", "unreadable", "false as text", "unfinished member"])
+@pytest.mark.parametrize("action", ["login", "down", "save"])
+def test_second_pc_preserves_a_reserved_disk_without_its_receipt(tmp_path, monkeypatch, receipt, action):
+    from dot_bridge import compute_fleet_mark, compute_lifecycle, compute_session, compute_unsaved
+
+    s = broken_swap(tmp_path, monkeypatch)
+    remote = tmp_path / "second"
+    remote.mkdir()
+    s.manager.path = remote / "leases.json"
+    plan = swap.Plan.for_target(remote, "dev")
+    if receipt == "unreadable":
+        plan.path.write_text("{")
+    if receipt in ("false as text", "unfinished member"):
+        data = s.plan.read()
+        data["finished"] = "false" if receipt == "false as text" else True
+        plan.save(data)
+    monkeypatch.setattr(compute_session, "resolve_handle", lambda *a, **k: "n1")
+    monkeypatch.setattr(compute_lifecycle, "command", lambda *a, **k: pytest.fail("dispatched shutdown"))
+    monkeypatch.setattr(compute_unsaved, "refusal", lambda m, r, w, reason, detail, step: ({"detail": detail}, 1))
+    if action == "login":
+        with pytest.raises(BridgeError) as caught:
+            compute_fleet_mark.refuse_open_replacement(s.manager, s.rows["n1"]["compute"], "slot")
+        detail = str(caught.value)
+    else:
+        saved = {"token": "saved"} if action == "save" else None
+        result, code = compute_lifecycle.down(s.manager, "slot", lambda text: None, saved_source=saved)
+        assert code
+        detail = result["detail"]
+    assert "cost" in detail and "dot_bridge compute list" in detail
+    assert "replace another machine" not in detail
+    assert set(s.rows) == {"old", "n1"} and s.rows["n1"]["compute"]["fleet"] == "op"
