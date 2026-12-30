@@ -320,10 +320,14 @@ def _by_tunnel(home, name, request, timeout):
             (folder(home) / f"wake-{name}").touch()
     if tunnel.get("state") != "up" or state.get("program") != program_id():
         return None
+    return _control(state, name, timeout, request=request)
+
+
+def _control(state, name, timeout, **fields):
     end, data = time.monotonic() + timeout, bytearray()
     try:
         with socket.create_connection(("127.0.0.1", state["control"]), timeout=3) as link:
-            asked = dict(secret=state["secret"], machine=name, request=request, timeout=timeout)
+            asked = dict(secret=state["secret"], machine=name, timeout=timeout, **fields)
             link.sendall(json.dumps(asked).encode() + b"\n")
             link.settimeout(0.5)
             while not data.endswith(b"\n"):
@@ -879,7 +883,16 @@ def remove(home, name, *, force=False):
             details=dict(workers=busy, retryable=False),
         )
     _change(home, lambda rows, _: rows.pop(name, None))
-    return dict(removed=name, token="revoked", files="Worker files stay on the machine.")
+    result = dict(removed=name, token="revoked", files="Worker files stay on the machine.")
+    root = folder(home)
+    if _running(root, 0):
+        state = _snapshot(home)
+        answer = _control(state, name, 3, removed=True)
+        if not (answer and answer.get("result")) and _running(root, 0):
+            result["notice"] = (
+                "Registration removed. Local tunnel shutdown was not confirmed. Check dot_bridge machine list."
+            )
+    return result
 
 
 def _text(report):

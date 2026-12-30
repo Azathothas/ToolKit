@@ -304,6 +304,8 @@ class Supervisor:
         self.secret, self.control, self.program = secrets.token_hex(32), None, program_id()
         self.links = {}
         self.next_start = 0.0
+        self.recheck = asyncio.Event()
+        self.checked = asyncio.Event()
 
     # --- registry and state files
 
@@ -506,7 +508,15 @@ class Supervisor:
             if not hmac.compare_digest(str(asked.get("secret")), self.secret):
                 return
             answer = dict(lost=True)
-            if link := self.links.get(asked["machine"]):
+            if asked.get("removed"):
+                # Only the main loop changes the task list. Acknowledge once
+                # a fresh registry read and all resulting cancellations finish.
+                checked = self.checked
+                self.recheck.set()
+                async with asyncio.timeout(3):
+                    await checked.wait()
+                answer = dict(result=asked["machine"] not in self.tasks)
+            elif link := self.links.get(asked["machine"]):
                 key, future = link.ask(asked["request"])
                 answer = await asyncio.wait_for(future, asked["timeout"])
             writer.write(json.dumps(answer).encode() + b"\n")
@@ -890,14 +900,16 @@ class Supervisor:
         log.info("supervisor state=start version=%s", self.version)
         try:
             while not stop.exists():
+                checked, self.checked = self.checked, asyncio.Event()
+                if self.recheck.is_set():
+                    self.recheck.clear()
+                    self.stamp = None
                 self.reload()
                 for name, task in list(self.tasks.items()):
                     if task.done():
                         log.error("tunnel machine=%s reason=%r", name, task.exception())
                     if task.done() or self.used[name] != self.address(name):
                         await self.end(name)
-                if not self.machines:
-                    break
                 for name in self.machines:
                     if name not in self.tasks:
                         await self.begin(name)
@@ -907,7 +919,15 @@ class Supervisor:
                     if name in self.machines:
                         self.wakes.setdefault(name, asyncio.Event()).set()
                 await self.save()
-                await asyncio.sleep(1)
+                checked.set()
+                if not self.machines:
+                    # Let waiting control requests write their acknowledgements
+                    # before the loop closes, including concurrent removals.
+                    self.checked.set()
+                    await asyncio.sleep(0)
+                    break
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self.recheck.wait(), 1)
         finally:
             # Side by side. A newer supervisor waits 20 seconds for this one, also with fifty machines.
             await asyncio.gather(*(self.end(name) for name in list(self.tasks)))
