@@ -293,3 +293,10 @@ def test_pool_and_lease_guides_keep_decisions_in_short_paragraphs():
             sentences = re.split(r"(?<=[.?!])\s+", block.strip())
             assert len(sentences) <= 6, phrase
             assert max(len(s.split()) for s in sentences) <= 25, phrase
+
+
+def test_paused_member_deadlines_in_pool_guide():
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf-8")
+    paragraph = next(p for p in manual.split("\n\n") if "earliest eligible retry" in p)
+    assert "indefinite pause" in paragraph and "both the pause and the credit window" in paragraph
+    assert "gateway.limit_wait" in paragraph
