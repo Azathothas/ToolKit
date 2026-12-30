@@ -1386,3 +1386,29 @@ def test_unusable_sample_releases_the_empty_host_even_on_a_shortfall(cloud, monk
     assert code and not report["given_out"]
     assert not cloud.names() and cloud.ended == ["work-1"] and cloud.leases == 1
     assert report["continue_argv"] and not report.get("cancel_argv")
+
+
+def test_journal_write_failure_still_attempts_release_of_rejected_hosts(cloud, monkeypatch):
+    from dot_bridge import compute_guest
+
+    def allocate(manager, args):
+        handle = cloud.lease(args.lease_name, args.fleet, admitted=False)
+        look.change(manager, handle, lambda member: member.update(guest_options={}, admission="incomplete"))
+        return {"state": "allocated", "handle": handle}, 0
+
+    save = compute_fleet.Fleet.save
+
+    def full(fleet, **changes):
+        if "unfit" in changes:
+            raise OSError(28, "No space left")
+        return save(fleet, **changes)
+
+    monkeypatch.setattr(compute_fleet.Fleet, "save", full)
+    monkeypatch.setattr(compute_admission, "launch", allocate)
+    monkeypatch.setattr(compute_guest, "stage_candidate", lambda *a: None)
+    monkeypatch.setattr(
+        look, "measure", lambda manager, handle, **k: (handle, dict(at=time.time(), cpu=EPYC, seconds=1))
+    )
+    report, code = cloud.up("work", "--count", "1", "--over", "2", "--cpu", "wanted")
+    assert code and report["given_out"] == []
+    assert cloud.leases == len(cloud.ended) == 2 and not report["not_given_out"]

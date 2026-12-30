@@ -709,8 +709,12 @@ class Call:
                 self.why[name] = "its processor is not known. " + self.why.get(name, "")
 
         rejecting = {name: rows[name][0] for name in rejected}
-        self.fleet.save(unfit=self.unfit, shared_readiness={}, rejecting=rejecting)
-        self.end(rejected, expected=rejecting)
+        try:
+            self.fleet.save(unfit=self.unfit, shared_readiness={}, rejecting=rejecting)
+        finally:
+            # The lease registry can still accept retirement when writing the separate fleet file failed.
+            if rejecting:
+                self.end(rejected, expected=rejecting)
 
         def priority(name):
             measured = (self.speeds.get(name) or {}).get("network") or {}
