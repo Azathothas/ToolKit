@@ -994,24 +994,33 @@ def _save_window(path, identity, proof, newest, malformed):
         pass
 
 
-def _outside_window(handle, bounds, identity, recent, cutoff):
-    """Return the damaged line count if the entire segment can be skipped."""
+def _read_window(bounds, identity):
+    """Verified timestamp bound and malformed count for this file identity."""
     try:
         fields, checksum = bounds.read_text(encoding="ascii").rsplit("|", 1)
         if hashlib.sha256(fields.encode("ascii")).hexdigest() != checksum:
             return None
         saved, proof, latest, malformed = fields.rsplit("|", 3)
-        if saved == identity and float(latest) < cutoff.timestamp():
-            count = int(malformed)
-            if proof == "-":
-                return count
+        if saved == identity:
+            return proof, float(latest), int(malformed)
+    except (ValueError, OSError):
+        pass
+    return None
+
+
+def _outside_window(handle, bounds, identity, recent, cutoff, known):
+    """Return the damaged line count if the entire segment can be skipped."""
+    proof, latest, count = known
+    if latest < cutoff.timestamp():
+        if proof == "-":
+            return count
+        try:
             if segment_digest(handle).hex() == proof:
-                # Keep verifying until a scan outside the original tick confirms the bytes.
                 if not recent:
                     _save_window(bounds, identity, "-", latest, count)
                 return count
-    except (ValueError, OSError):
-        pass
+        except OSError:
+            pass
     return None
 
 
@@ -1319,12 +1328,15 @@ class AnalyticsLedger:
                         # Older bounds have no proof that an edit in the same tick was visible.
                         identity = f"v3 {device} {inode} {changed} {modified} {size}"
                         recent = recent_change(changed)
-                        if cutoff is not None:
-                            count = _outside_window(handle, bounds, identity, recent, cutoff)
+                        known = _read_window(bounds, identity)
+                        if cutoff is not None and known is not None:
+                            count = _outside_window(handle, bounds, identity, recent, cutoff, known)
                             if count is not None:
                                 scope["malformed"] += count
                                 continue
-                        if recent:
+                        if known and known[0] == "-":
+                            bounds = None  # The existing stable bound also serves an unfiltered read.
+                        elif recent:
                             digest = hashlib.sha256()
                         newest = -math.inf
                         bad_before = scope["malformed"]
@@ -1356,7 +1368,9 @@ class AnalyticsLedger:
                         yield obj
                     if bounds:
                         proof = digest.hexdigest() if digest is not None else "-"
-                        _save_window(bounds, identity, proof, newest, scope["malformed"] - bad_before)
+                        malformed = scope["malformed"] - bad_before
+                        if known != (proof, newest, malformed):
+                            _save_window(bounds, identity, proof, newest, malformed)
             except OSError:
                 scope["read_error"] = True
         # A rollover between listing and opening the active file can leave a gap.

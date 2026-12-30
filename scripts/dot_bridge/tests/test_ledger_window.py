@@ -160,3 +160,16 @@ def test_damaged_cutoff_cannot_hide_a_retained_record(tmp_path):
     assert newest in saved
     bounds.write_bytes(saved.replace(newest, b"1700787200.0"))
     assert [r["total_tokens"] for r in ledger.read_records(since="2025-02-01")] == [10]
+
+
+def test_unchanged_full_reports_do_not_republish_segment_bounds(ledger, monkeypatch):
+    from dot_bridge import analytics
+
+    # Let the proof for the most recent filesystem tick settle before counting writes.
+    clock = time.time_ns() + 10_000_000_000
+    monkeypatch.setattr(time, "time_ns", lambda: clock)
+    expected = ledger.read_records()
+    writes = []
+    monkeypatch.setattr(analytics, "atomic_write_text", lambda path, *a, **kw: writes.append(path))
+    assert ledger.read_records() == expected
+    assert not writes
