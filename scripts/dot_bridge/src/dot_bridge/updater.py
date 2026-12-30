@@ -1285,6 +1285,7 @@ def update_release(args, *, ask=None):
             report["warning"] = text
             if not args.dry_run and not (ask and ask(f"{text} Go back all the same?")):
                 raise ValueError(f"{text} Nothing was changed. End them first: {'; '.join(m['end'] for m in machines)}")
+        confirmations = []
         if kept := renewed_for_ever(tag, checked_homes, launcher):
             report["kept_machines"] = kept
             names = ", ".join(row["name"] + (f" (ends {row['ends_at']})" if row["ends_at"] else "") for row in kept)
@@ -1293,11 +1294,13 @@ def update_release(args, *, ask=None):
                 f"they cost until somebody ends them: {names}."
             )
             report["warning"] = text
-            if not args.dry_run and not (ask and ask(f"{text} Go back all the same?")):
-                raise ValueError(
+            confirmations.append(
+                (
+                    f"{text} Go back all the same?",
                     f"{text} Nothing was changed. End each one now: {'; '.join(m['end'] for m in kept)}. "
-                    f"Or let it run to its end without a renewal: {'; '.join(m['let_end'] for m in kept)}"
+                    f"Or let it run to its end without a renewal: {'; '.join(m['let_end'] for m in kept)}",
                 )
+            )
         if guests := guests_after_downgrade(
             tag, checked_homes, launcher, previous=active or base_tag, development=not active and base_commit
         ):
@@ -1311,10 +1314,17 @@ def update_release(args, *, ask=None):
                 f"To manage these guests after switching, run {restore}."
             )
             report["warning"] = " ".join(filter(None, (report.get("warning"), text)))
-            if not args.dry_run and not getattr(args, "yes", False) and not (ask and ask(f"{text} Switch anyway?")):
-                raise ValueError(
-                    f"{text} The version was not switched. To accept the guest kit warning, repeat with --yes."
+            if not getattr(args, "yes", False):
+                confirmations.append(
+                    (
+                        f"{text} Switch anyway?",
+                        f"{text} The version was not switched. To accept the guest kit warning, repeat with --yes.",
+                    )
                 )
+        if not args.dry_run:
+            for question, refusal in confirmations:
+                if not (ask and ask(question)):
+                    raise ValueError(refusal)
         homes = client_homes(ctx)
         if len(root.parts) > 3 and root.parts[-3].startswith(EARLIER):
             # A running installation cannot move its own folder.

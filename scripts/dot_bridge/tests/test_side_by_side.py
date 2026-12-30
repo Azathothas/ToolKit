@@ -671,3 +671,16 @@ def test_downgrade_consent_without_a_terminal(update, monkeypatch, capsys, optio
     assert report["guest_kits"] == [{"name": HANDLE, "home": str(home), "kit": "unconfirmed"}]
     assert code == (0 if goes or "--dry-run" in options else 1)
     assert (root / VERSIONS / "current").exists() == goes
+
+
+def test_a_retained_machine_cannot_hide_a_guest_kit_warning(update, monkeypatch):
+    args, root, home, _ = update
+    args.yes = True
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "release", lambda _: TAG + "0.2.1")
+    member = dict(alias="older", replacement_old={"id": "a"}, keep={"replacement_guard": "a"}, guest_options={})
+    leases(home).write_text(json.dumps({HANDLE: draft("config", "one", compute=member)}))
+    result = updater.update_release(args)
+    assert "error" in result and not (root / VERSIONS / "current").exists()
+    assert result["guest_kits"][0]["name"] == result["kept_machines"][0]["name"] == "older"
+    assert "again and again" in result["warning"] and "older (unconfirmed)" in result["warning"]
