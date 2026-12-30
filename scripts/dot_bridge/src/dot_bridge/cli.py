@@ -851,18 +851,20 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     )
     if compute_clone.OFFERED:
         clone = compute_actions.add_parser(
-            "clone", parents=[sub_globals], help="Preview what another lease would need."
+            "clone", parents=[sub_globals], help="Copy a lease onto a verified candidate."
         )
         clone.add_argument("handle", metavar="OLD", help=lease_help)
         clone.add_argument(
             "--with-secrets",
             action="store_true",
-            help="Include credential files in the preview. Machine identity stays behind.",
+            help="Include eligible credential files in the copy. Preserve each machine’s own identity.",
         )
         clone.add_argument("--via", metavar="LEASE", help="Also compare the path through this lease after allocation.")
         clone.add_argument(
             "--compare-to", metavar="FRESH", help="Compare with a fresh lease of the same publication and kind."
         )
+        clone.add_argument("--yes", action="store_true", help="Buy four candidates and run or resume the clone.")
+        clone.add_argument("--cancel", action="store_true", help="Cancel the open clone and end its candidates.")
         clone.add_argument("--name", metavar="NEW", help="Name for the new lease.")
         clone.add_argument("--dry-run", action="store_true", help="Show the source inventory before buying a lease.")
     if compute_replace_gate.OFFERED or closed_too:
@@ -4606,6 +4608,9 @@ def main(argv: list[str] | None = None) -> int:
                         name=args.name,
                         dry_run=args.dry_run,
                         with_secrets=args.with_secrets,
+                        yes=args.yes,
+                        cancel=args.cancel,
+                        say=lambda text: print(text, file=sys.stderr, flush=True),
                         compare_to=args.compare_to,
                         via=args.via,
                     )

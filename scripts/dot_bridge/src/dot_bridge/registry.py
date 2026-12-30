@@ -1239,6 +1239,18 @@ FILES = {
         "compute_replace_old",
         "Serialize recovery grant decisions between the timer and handover.",
     ),
+    "D/env/compute-clone-{digest}.json[.lock]": FileFamily(
+        "D/env/compute-clone-{digest}.json[.lock]",
+        "Workers and cloud",
+        "compute_clone_operation",
+        "Candidate handles, release receipts, the selected copy and the next clone step.",
+    ),
+    "{remote-home}/.cache/dot-bridge-clone/": FileFamily(
+        "{remote-home}/.cache/dot-bridge-clone/",
+        "Workers and cloud",
+        "compute_clone_wire",
+        "Private transfer receipts, archive blocks and staging trees. Temporary login keys stay inside their private session folders.",
+    ),
     "D/env/compute-replace.json[.lock]": FileFamily(
         "D/env/compute-replace.json[.lock]",
         "Workers and cloud",
@@ -1668,6 +1680,18 @@ FAILURES = {
     "file_store_full": Failure("other", "artifacts", "Delete unused files or wait for expiry."),
     "invalid_file_upload": Failure("other", "artifacts", "Check multipart fields and file size."),
     "lease_busy": Failure("other", "compute", "Check the reported holder or timer and retry when idle."),
+    "clone_disk_changed": Failure("other", "compute", "Check the candidate handles with compute list."),
+    "clone_source_changed": Failure("other", "compute", "Stop the writer and repeat the same clone."),
+    "clone_inventory_failed": Failure(
+        "other", "compute", "Inspect the source inventory with compute clone OLD --dry-run."
+    ),
+    "clone_staging_conflict": Failure(
+        "other", "compute", "Check the reported files and permissions before resuming the clone."
+    ),
+    "clone_transport_failed": Failure("other", "compute", "Resume the clone to measure the available paths again."),
+    "clone_response_unconfirmed": Failure("other", "compute", "Resume the clone to check its disk receipts."),
+    "clone_activation_unverified": Failure("other", "compute", "Check the copy report before resuming the clone."),
+    "clone_closed": Failure("other", "compute", "Use compute list to inspect the completed operation's leases."),
     "not_in_this_version": Failure("other", "compute", "Follow the numbered steps in the message."),
     "replacement_access_in_use": Failure("other", "compute", "Inspect the existing access with compute status LEASE."),
     "replacement_group_pending": Failure("other", "compute", "Wait for the group timers, then repeat compute replace."),

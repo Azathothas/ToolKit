@@ -40,6 +40,7 @@ DESTRUCTIVE = frozenset(
     {
         "compute_up",
         "compute_replace",
+        "compute_clone",
         "compute_exec",
         "compute_job",
         "compute_push",
@@ -314,6 +315,18 @@ def _remember(dispatcher, ctx, report, handle=None):
                 _owners(dispatcher, ctx.profile_ctx.codex_home).pop(handle, None)
             else:
                 _owners(dispatcher, ctx.profile_ctx.codex_home)[handle] = owner
+
+
+def remember_candidates(owners, owner, candidates):
+    for candidate in candidates:
+        handle = candidate.get("handle")
+        if not handle or candidate.get("kept") or candidate.get("unconfirmed"):
+            continue
+        if candidate.get("ended"):
+            if owners.get(handle) == owner:
+                owners.pop(handle)
+        else:
+            owners.setdefault(handle, owner)
 
 
 def detach_compute(dispatcher, scope, *, ending):
@@ -914,15 +927,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         for machine in report["machines"]:
             with dispatcher._team_lock:
                 owners = _owners(dispatcher, ctx.profile_ctx.codex_home)
-                for candidate in machine["candidates"]:
-                    handle = candidate.get("handle")
-                    if not handle or candidate.get("kept") or candidate.get("unconfirmed"):
-                        continue
-                    if candidate.get("ended"):
-                        if owners.get(handle) == owner:
-                            owners.pop(handle)
-                    else:
-                        owners.setdefault(handle, owner)
+                remember_candidates(owners, owner, machine["candidates"])
                 if (
                     machine["state"] == "replaced"
                     and not machine.get("source_retained")
@@ -1141,7 +1146,12 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
     if compute_clone.OFFERED:
 
         def h_clone(args, ctx):
-            manager, lease = target(args, ctx)
+            owner = http_owner(dispatcher, ctx)
+            paid = args.get("cancel") is True or args.get("yes") is True and not args.get("dry_run")
+            manager = environments(dispatcher, ctx)
+            # A lost handover reply can leave the new alias outside the HTTP owner map.
+            # execute checks the original source and journal scope under lock before any mutation.
+            lease = args["lease"] if paid else _authorize(dispatcher, ctx, manager, args["lease"])
             via = _authorize(dispatcher, ctx, manager, args["via"]) if args.get("via") else None
             reference = _authorize(dispatcher, ctx, manager, args["compare_to"]) if args.get("compare_to") else None
             report, _ = compute_clone.command(
@@ -1152,23 +1162,33 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 with_secrets=args.get("with_secrets") is True,
                 compare_to=reference,
                 via=via,
+                yes=args.get("yes") is True,
+                cancel=args.get("cancel") is True,
+                scope=hashlib.sha256(owner.encode()).hexdigest() if owner else None,
+                visible=visible_leases(dispatcher, ctx) if owner and paid else None,
             )
+            if paid and report.get("candidates"):
+                with dispatcher._team_lock:
+                    owners = _owners(dispatcher, ctx.profile_ctx.codex_home)
+                    remember_candidates(owners, owner or dispatcher._stdio_owner, report["candidates"])
             return report
 
         specs.append(
             tool_spec(
                 "compute_clone",
-                "Preview what another lease would need.",
+                "Preview, run, resume or cancel a clone. Confirmation buys four candidates.",
                 {
                     "lease": LEASE,
                     "compare_to": LEASE,
                     "via": LEASE,
                     "name": {"type": "string"},
+                    "yes": {"type": "boolean"},
+                    "cancel": {"type": "boolean"},
                     "dry_run": {"type": "boolean"},
                     "with_secrets": {"type": "boolean"},
                 },
                 ("lease",),
-                ro,
+                destructive,
                 h_clone,
             )
         )

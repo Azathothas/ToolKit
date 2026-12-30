@@ -4,7 +4,7 @@
 import re
 from pathlib import Path
 
-from . import compute_replace_gate, wire
+from . import compute_clone, compute_replace_gate, wire
 from .agent_spec import DEFAULT_MODEL
 from .result_files import CAPTURE_MULTI_KIB, CAPTURE_SINGLE_KIB
 
@@ -3108,6 +3108,8 @@ $names = ($reply | ConvertFrom-Json).given_out
 
    **Move your work to another machine**
 
+   The [clone guide](compute-clone.md) describes the gated command and its live checks.
+
    The timer names an unfit lease and never moves anything by itself. This moves the work of `dev` to `dev-2`:
 
    ```powershell
@@ -4036,6 +4038,7 @@ TOOL_GROUPS = (
             "compute_push",
             "compute_pull",
             "compute_extend",
+            *(("compute_clone",) if compute_clone.OFFERED else ()),
             *(("compute_replace",) if compute_replace_gate.OFFERED else ()),
             "compute_down",
             "compute_checkpoint",

@@ -21,6 +21,7 @@ def inventory_receipt(result):
     if not isinstance(result, dict) or result.get("schema") != "compute-clone-inventory/1":
         return False
     expected = {
+        bool: ("privileged",),
         str: ("access", "outside_scope", "runtime", "package_scope"),
         int: ("secret_files",),
         list: ("mounts", "files", "users", "groups", "scope", "units", "crontabs", "processes", "unknown"),
@@ -72,6 +73,7 @@ def inspect(manager, old, with_secrets, *, compare=False):
         row,
         "auto",
         [
+            *(["sudo", "-n", "-H", "--"] if "guest_options" in row.get("compute", {}) else []),
             "/usr/bin/python3",
             "-IB",
             "-",
@@ -170,23 +172,53 @@ def compare_machines(manager, old, reference, with_secrets):
     return found
 
 
-def command(manager, old, *, name=None, dry_run=False, with_secrets=False, compare_to=None, via=None):
+def command(
+    manager,
+    old,
+    *,
+    name=None,
+    dry_run=False,
+    yes=False,
+    cancel=False,
+    with_secrets=False,
+    compare_to=None,
+    via=None,
+    scope=None,
+    visible=None,
+    say=lambda text: None,
+):
     from .compute_session import lease_name
 
-    if not OFFERED:
-        raise BridgeError(
-            "Clone is waiting for live checks. Use compute status to inspect the lease.", code="not_in_this_version"
-        )
+    require_offered()
     destination = lease_name(name) if name is not None else None
     if destination == old.removesuffix(".dbr"):
         raise BridgeError("Source and destination have the same name. Choose a new name.", code="invalid_input")
-    if via:
+    if cancel and dry_run:
+        raise BridgeError("Choose cancellation or a preview.", code="invalid_input")
+    if via and not cancel:
         from .compute_fleet_look import running
 
         old_handle, _ = running(manager, old)
-        via, _ = running(manager, via)
+        via, hop = running(manager, via)
+        if hop.get("compute", {}).get("fleet"):
+            raise BridgeError("The hop belongs to a reserved batch. Choose a third running lease.", code="conflict")
         if via == old_handle:
             raise BridgeError("The extra path uses the source as its hop. Choose a third lease.", code="invalid_input")
+    if cancel or yes and not dry_run:
+        from .compute_clone_operation import execute
+
+        return execute(
+            manager,
+            old,
+            name=destination,
+            with_secrets=with_secrets,
+            compare_to=compare_to,
+            via=via,
+            cancelling=cancel,
+            scope=scope,
+            visible=visible,
+            say=say,
+        )
     transfer = dict(
         routes=["direct", "tailnet", "relay"],
         via=via,
@@ -205,20 +237,55 @@ def command(manager, old, *, name=None, dry_run=False, with_secrets=False, compa
         else inspect(manager, old, with_secrets),
         exit_code=0,
     )
+    from .compute_clone_operation import preview_cost
+    from .compute_clone_proof import scoped_blockers
+
+    inventory = report["inventory"]
+    blockers = scoped_blockers(inventory, privileged=inventory.get("privileged", False))
+    count = 0 if blockers else preview_cost(manager, old, destination, scope)
+    price = f"This buys {count} {'machine' if count == 1 else 'machines'}."
+    detail = (
+        "Resolve the unverified source observations before buying candidates."
+        if blockers
+        else "The fastest suitable candidate stays. The active timer renews the source until you end it."
+    )
+    report.update(planned_purchases=count, blockers=blockers, detail=f"{price} {detail}")
     if not dry_run:
-        report.update(
-            state="refused",
-            reason="clone_preparation_unavailable",
-            exit_code=1,
-            detail="Clone has no reserved destination. Review the source inventory with --dry-run.",
-        )
-        report.update(code=report["reason"], error=report["detail"])
+        reason = "clone_inventory_failed" if blockers else "confirmation_required"
+        if not blockers:
+            report["detail"] += " Add --yes to proceed."
+        report.update(exit_code=1, code=reason, reason=reason, error=report["detail"])
     return report, report["exit_code"]
 
 
 def display(report):
     from .compute_errors import printable
 
+    if "inventory" not in report:
+        lines = [report["detail"], f"Source: {printable(report.get('source_name') or report['source'])}"]
+        if report.get("destination_name"):
+            lines.append(f"Destination: {printable(report['destination_name'])}")
+        for slot in report.get("candidates", []):
+            status = "ended" if slot.get("ended") else "unconfirmed" if slot.get("unconfirmed") else "reserved"
+            lines.append(f"  {printable(slot['name'])}  {printable(slot.get('handle') or 'pending')}  {status}")
+        for observation in report.get("unverified_observations", []):
+            lines.append("Unverified: " + printable(observation))
+        if report.get("copy"):
+            proof = report["copy"]["proof"]
+            lines.append(f"Staging matched {len(proof['equal'])} entries. Full inventory coverage: {proof['state']}.")
+            if "verified_package_files" in report["copy"]:
+                lines.append(f"Verified {report['copy']['verified_package_files']} package entries after restart.")
+            for field in ("blockers", "package_paths_missing"):
+                if report["copy"].get(field):
+                    lines.append(field + ": " + json.dumps(report["copy"][field], ensure_ascii=True))
+            for field in ("missing", "differ", "intentional", "missing_packages", "settings_to_verify", "unknown"):
+                if proof[field]:
+                    lines.append(field + ": " + json.dumps(proof[field], ensure_ascii=True))
+        if report.get("next_argv"):
+            from .compute_copy import command_text
+
+            lines.append(command_text(report["next_argv"]))
+        return "\n".join(lines)
     seen = report["inventory"]
     lines = [
         f"Source {printable(report['source'])}. Bought 0 leases.",
@@ -277,10 +344,7 @@ def stage_reserved(
     from . import compute_replace_work as work
     from .compute_session import ssh_invocation
 
-    if not OFFERED:
-        raise BridgeError(
-            "Clone is waiting for live checks. Use compute status to inspect the lease.", code="not_in_this_version"
-        )
+    require_offered()
     if item.get("stage") != "copy" or not re.fullmatch("[0-9a-f]{24}", item.get("id", "")):
         raise BridgeError("The destination has no copy reservation. Inspect the replacement.", code="conflict")
     old = item["handle"]
@@ -292,7 +356,7 @@ def stage_reserved(
         return row, dict(kind=kind, disk_hash=hashlib.sha256(mark.encode()).hexdigest())
 
     source, identity = checked(old)
-    _, target = checked(new)
+    target_row, target = checked(new)
     if old == new or identity == target:
         raise BridgeError("Both endpoints identify the same disk. Check the destination reservation.", code="conflict")
     privileged = "guest_options" in source.get("compute", {})
@@ -308,6 +372,7 @@ def stage_reserved(
         target=target,
         with_secrets=with_secrets,
         host_pins=host_pins(source),
+        target_pins=host_pins(target_row),
         privileged=privileged,
         activate=activate,
     )
@@ -329,10 +394,7 @@ def verify_activation(manager, item, proof, *, node_command, restart, control_lo
     from . import compute_replace_work as work
     from .compute_session import ssh_invocation
 
-    if not OFFERED:
-        raise BridgeError(
-            "Clone is waiting for live checks. Use compute status to inspect the lease.", code="not_in_this_version"
-        )
+    require_offered()
     if (
         proof.get("state") != "verified"
         or proof.get("name_moved") is not False

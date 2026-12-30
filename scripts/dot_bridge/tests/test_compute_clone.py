@@ -44,13 +44,18 @@ def test_preview_uses_source_only(monkeypatch):
     assert calls == [(None, "old", False)]
 
 
-def test_unprepared_clone_returns_inventory_before_refusing_purchase(monkeypatch):
+def test_clone_returns_inventory_and_price_before_purchase(monkeypatch):
     monkeypatch.setattr(compute_clone, "OFFERED", True)
     seen = {"schema": "compute-clone-inventory/1", "files": [], "unknown": []}
     monkeypatch.setattr(compute_clone, "inspect", lambda *args: seen)
     report, code = compute_clone.command(None, "old", name="new")
-    assert code and report["purchases"] == 0 and report["inventory"] is seen
-    assert report["reason"] == "clone_preparation_unavailable"
+    assert (
+        code
+        and report["reason"] == "confirmation_required"
+        and report["purchases"] == 0
+        and report["inventory"] is seen
+    )
+    assert report["planned_purchases"] == 4 and "This buys 4 machines" in report["detail"]
 
 
 def test_human_preview_shows_sizes_secrets_and_access():
@@ -134,7 +139,7 @@ def test_optional_third_lease_is_named_before_measurement(monkeypatch):
     assert report["transfer"]["measurements"] == [] and report["purchases"] == 0
 
 
-def test_mcp_unprepared_clone_is_an_error_with_the_inventory(monkeypatch):
+def test_mcp_default_clone_previews_cost_and_inventory(monkeypatch):
     from dot_bridge.mcp_stdio import _reports_failure
 
     monkeypatch.setattr(compute_clone, "OFFERED", True)
@@ -142,8 +147,8 @@ def test_mcp_unprepared_clone_is_an_error_with_the_inventory(monkeypatch):
     monkeypatch.setattr(mcp_compute, "http_owner", lambda *args: None)
     monkeypatch.setattr(compute_clone, "inspect", lambda *args: {"files": [], "unknown": []})
     result = specs()["compute_clone"].handler({"lease": "old"}, None)
-    assert _reports_failure("compute_clone", result)
-    assert result["code"] == result["reason"] and result["exit_code"] == 1 and "inventory" in result
+    assert _reports_failure("compute_clone", result) and result["code"] == result["reason"] == "confirmation_required"
+    assert result["planned_purchases"] == 4 and result["exit_code"] == 1 and "inventory" in result
 
 
 def test_incomplete_inventory_receipt_is_a_typed_refusal(monkeypatch):

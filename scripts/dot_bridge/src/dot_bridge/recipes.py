@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Explicit ownership and offline argument fixtures. New surfaces require a recipe."""
 
-from . import compute_replace_gate
+from . import compute_clone, compute_replace_gate
 from .agent_spec import DOTS_CONTEXT_WINDOW_MIN
 from .reference import (
     CLAUDE_GUIDE,
@@ -199,6 +199,7 @@ OWNERS = {
             "compute_push",
             "compute_pull",
             "compute_extend",
+            *(("compute_clone",) if compute_clone.OFFERED else ()),
             *(("compute_replace",) if compute_replace_gate.OFFERED else ()),
             "compute_down",
             "compute_checkpoint",
@@ -223,6 +224,7 @@ OWNERS = {
             "env pull": "env pull --worker NAME /workspace/in output.txt",
             "env history": "env history",
             "compute": "compute list --offline",
+            **({"compute clone": "compute clone dev --dry-run --json"} if compute_clone.OFFERED else {}),
             **({"compute replace": "compute replace dev --json"} if compute_replace_gate.OFFERED else {}),
             "compute up": "compute up dev --ttl 2h --json",
             "compute autostart": "compute autostart status --json",
@@ -365,6 +367,7 @@ ARGUMENTS = {
     "compute_pull": dict(lease="LEASE", remote="work/out.txt", local="output.txt"),
     "compute_extend": dict(lease="LEASE", ttl="90m"),
     "compute_replace": dict(lease="LEASE"),
+    "compute_clone": dict(lease="LEASE", dry_run=True),
     "compute_down": dict(lease="LEASE"),
     "compute_checkpoint": dict(lease="LEASE"),
     "compute_reap": dict(lease="LEASE", dry_run=True),

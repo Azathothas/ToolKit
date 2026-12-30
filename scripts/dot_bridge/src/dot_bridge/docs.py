@@ -7,7 +7,7 @@ import json
 import re
 from itertools import groupby
 
-from . import agent_spec, compute_replace_gate, gateway, http_server, registry
+from . import agent_spec, compute_clone, compute_replace_gate, gateway, http_server, registry
 from .agent_spec import is_worker_tool
 from .capabilities import INDEX
 from .doc_audit import audit
@@ -89,6 +89,8 @@ def facts(spec):
             f"unknown or repeated {sorted({n for n in grouped if grouped.count(n) > 1 or n not in expected})}"
         )
     closed = set() if compute_replace_gate.OFFERED else {"compute_replace"}
+    if not compute_clone.OFFERED:
+        closed.add("compute_clone")
     if missing := set(DESTRUCTIVE_GATED_TOOLS) - set(grouped) - closed:
         raise ValueError(f"Destructive tools outside the full set groups: {sorted(missing)}")
     order = [n for n in OWNERS["dot-bridge"]["tools"] if is_worker_tool(n)]
