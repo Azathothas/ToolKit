@@ -137,6 +137,27 @@ def inspection_due(row, now):
     )
 
 
+def changed_finding(manager, note, worker, changed):
+    from . import compute_replace_work as work
+
+    text = "workspace changed: " + work.named_entries(changed)
+    if not note.get("path_baseline"):
+        return text
+    try:
+        details = work.remote(manager, note, worker, "changes", note.get("notice_digest") or "")
+        paths, total = details["paths"], details["total"]
+        if not isinstance(paths, list) or not 0 < len(paths) <= 5 or not all(isinstance(p, str) for p in paths):
+            return text
+        if type(total) is not int or total < len(paths):
+            return text
+    except (BridgeError, OSError, ValueError, KeyError, TypeError):
+        return text
+    text = "workspace changed: " + work.named_entries(paths)
+    if total > len(paths):
+        text += f" (all {total} paths in ~/.cache/dot-bridge/replace-{note['id']}/changed-paths.json)"
+    return text
+
+
 def check(manager, worker, row, note):
     from . import compute_replace_end as end, compute_replace_work as work, compute_unsaved, compute_writers
     from .compute_record import quiet_deadline
@@ -167,14 +188,7 @@ def check(manager, worker, row, note):
                 changed = sorted(
                     n for n in current.keys() | note["files"].keys() if current.get(n) != note["files"].get(n)
                 )
-                if note.get("path_baseline"):
-                    details = work.remote(manager, note, worker, "changes", note.get("notice_digest") or "")
-                    if details["paths"]:
-                        names = work.named_entries(details["paths"])
-                        if details["total"] > len(details["paths"]):
-                            names += f" (all {details['total']} paths in ~/.cache/dot-bridge/replace-{note['id']}/changed-paths.json)"
-                        return "workspace changed: " + names
-                return "workspace changed: " + work.named_entries(changed)
+                return changed_finding(manager, note, worker, changed)
             # A tracked deletion has no file for the content comparison to see.
             if found["repositories"] or data or found.get("unfinished_jobs"):
                 return "additional work"

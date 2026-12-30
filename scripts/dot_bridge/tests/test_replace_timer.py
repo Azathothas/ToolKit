@@ -610,3 +610,23 @@ def test_final_source_hash_observes_a_save_during_winner_check(previous, monkeyp
     monkeypatch.setattr(end.work, "inventory", lambda *args: dict(files))
     assert life.renew(s.manager, HANDLE, s.grant - 900)
     assert "/workspace/late" in s.manager.record(HANDLE)["compute"]["replacement_old"]["finding"]
+
+
+def test_missing_path_baseline_keeps_the_verified_change_name(previous, monkeypatch):
+    from dot_bridge.errors import BridgeError
+
+    s = previous(renew_until_verified=True)
+    quiet_checks(monkeypatch)
+    row = s.manager.record(HANDLE)
+    row["compute"]["replacement_old"]["path_baseline"] = True
+    s.manager._store(HANDLE, row)
+    monkeypatch.setattr(
+        end.work, "inventory", lambda m, i, h: dict(i["files"], late="b" * 64) if h == HANDLE else i["files"]
+    )
+
+    def absent(*args):
+        raise BridgeError("Manifest unavailable", code="replacement_unverified")
+
+    monkeypatch.setattr(end.work, "remote", absent)
+    assert life.renew(s.manager, HANDLE, s.grant - 900)
+    assert "/workspace/late" in s.manager.record(HANDLE)["compute"]["replacement_old"]["finding"]
