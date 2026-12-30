@@ -126,18 +126,23 @@ def test_concurrent_commands_take_the_lease_snapshot_in_write_order(tmp_path, mo
             newer_read.set()
         return f"{config.BEGIN.decode()}\nHost {home.name}\n{config.END.decode()}\n", []
 
-    def newer():
-        newer_started.set()
-        return config.combined(tmp_path / "newer", args)
+    writer = config.SettingsFile.writer
+
+    def enter_writer(settings):
+        if older_read.is_set():
+            newer_started.set()
+        return writer(settings)
+
+    monkeypatch.setattr(config.SettingsFile, "writer", enter_writer)
 
     monkeypatch.setattr(config, "config_for", snapshot)
     with ThreadPoolExecutor(2) as pool:
         older = pool.submit(config.combined, tmp_path / "older", args)
         assert older_read.wait(10)
-        later = pool.submit(newer)
+        later = pool.submit(config.combined, tmp_path / "newer", args)
         try:
             assert newer_started.wait(10)
-            assert not newer_read.wait(0.5)
+            assert not newer_read.is_set()
         finally:
             release.set()
         older.result()

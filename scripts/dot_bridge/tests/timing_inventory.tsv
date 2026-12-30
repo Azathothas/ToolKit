@@ -221,6 +221,7 @@ test_codex_reserve.py	572	test_queue_rank_survives_client_admission	shares.wait	
 test_codex_reserve.py	586	test_machine_stream_waits_after_empty_quota_refusal.window	time.time() + offset	0.5
 test_codex_reserve.py	609	test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room.window	time.time() + offset	2.0
 test_codex_reserve.py	618	test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room	LEAST_S	1.0
+test_codex_reserve.py	633	test_served_turn_reopens_only_its_account	CONFIRM_S	0.0
 test_codex_reserve.py	682	test_waiters_notice_cleared_windows	WINDOW_CHECK_S	0.1
 test_codex_reserve.py	705	test_background_reads_share_budget_and_resume_stream	WINDOW_CHECK_S	0.1
 test_codex_reserve.py	750	test_false_zeros_allow_only_one_turn_before_refusal	replace(microsecond)	0.0
@@ -229,6 +230,7 @@ test_codex_reserve.py	817	test_trial_taken_during_selection_still_reports_record
 test_codex_reserve.py	822	test_trial_taken_during_selection_still_reports_recorded_limit	_queue_s	0.0
 test_codex_reserve.py	840	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	WINDOW_CHECK_S	0.1
 test_codex_reserve.py	845	test_woken_stream_keeps_waiting_when_pool_slots_are_taken	_queue_s	0.0
+test_codex_reserve.py	1161	test_mixed_credit_pool_keeps_member_capacity	router._queue_s	0.0
 test_command_contract.py	328	test_interrupted_setup_keeps_the_ready_report	shell sleep	300.0
 test_compute_copy.py	27	relay	delay	0.0
 test_compute_copy.py	100	test_an_untouched_file_looks_the_same_by_path_and_when_open	time.sleep	0.05
@@ -248,6 +250,7 @@ test_compute_copy.py	912	test_interrupt_reaps_helpers_waiting_for_setup	embedded
 test_compute_copy.py	913	test_interrupt_reaps_helpers_waiting_for_setup	time.monotonic() - start	3.0
 test_compute_copy.py	1283	test_tree_receipt_counts_only_extra_files	seconds	1.0
 test_compute_copy.py	1321	test_tree_receipt_reports_unreadable_destination_subtree	seconds	1.0
+test_compute_copy.py	1473	test_copy_reports_excluded_machine_entries	dict(seconds)	1.0
 test_compute_dial.py	73	dialed	session.time.sleep	0.0
 test_compute_dial.py	448	test_first_blocked_handshake_reports_progress_before_any_retry.open_socket	noticed.wait	1.0
 test_compute_dial.py	453	test_first_blocked_handshake_reports_progress_before_any_retry	SETUP_NOTICE_SECONDS	0.02
@@ -1227,6 +1230,7 @@ test_lease_repair.py	1951	test_slow_pc_still_retries_within_a_minute	abs(cut_off
 test_lease_repair.py	2090	test_timer_renews_with_a_faulty_journal	time.monotonic() - start	1.0
 test_leases_beside_gateway.py	96	test_the_slot_goes_to_queued_work_and_never_takes_a_lease	RELEASE_GRACE_S	0.3
 test_leases_beside_gateway.py	106	test_the_slot_goes_to_queued_work_and_never_takes_a_lease	time.sleep	1.5
+test_ledger_window.py	91	test_edit_in_one_clock_tick_is_visible_even_on_a_later_read	parametrize(delay)	0.0
 test_limit_wait.py	93	make	POLL_S	0.02
 test_limit_wait.py	94	make	SPACING_S	0.02
 test_limit_wait.py	97	make	Gateway(confirm_wait_seconds)	0.2
@@ -1301,7 +1305,6 @@ test_machine_faults.py	169	test_unknown_and_unreachable_machine	SUBMIT_S	1.0
 test_machine_faults.py	172	test_unknown_and_unreachable_machine	machines.check(wait)	1.0
 test_machine_faults.py	202	test_replaced_machine	shell sleep	60.0
 test_machine_faults.py	218	test_frozen_connection_moves_to_another_port	shell sleep	1.0
-test_machine_faults.py	234	test_work_outlives_a_long_outage_of_the_pc	shell sleep	3.0
 test_machine_faults.py	238	test_work_outlives_a_long_outage_of_the_pc	time.sleep	6.0
 test_machine_faults.py	265	test_a_slow_answer_does_not_lose_a_newer_turn	shell sleep	3.0
 test_machine_faults.py	283	test_a_look_waits_for_a_start_that_is_under_way	time.sleep	0.3
@@ -1716,9 +1719,8 @@ test_reader_stop.py	28	gateway	POLL_S	0.05
 test_reader_stop.py	29	gateway	READER_GRACE_S	0.0
 test_reader_stop.py	30	gateway	Harness(confirm_wait_seconds)	0.0
 test_reader_stop.py	81	test_next_message_stops_first	time.sleep	0.02
-test_reader_stop.py	113	test_next_message_stops_first	time.monotonic() - started	3.0
+test_reader_stop.py	113	test_next_message_stops_first	reply.elapsed.total_seconds()	3.0
 test_reader_stop.py	122	wait_until	time.sleep	0.02
-test_reader_stop.py	140	test_unread_turn_expires_without_another_request	time.sleep	0.1
 test_reader_stop.py	248	test_accept_loop_never_enumerates_detached_records	server._reaper.join	2.0
 test_reader_stop.py	316	test_damaged_marker_does_not_disable_reader_deadline	READER_TIMEOUT_S	0.0
 test_reader_stop.py	339	test_new_turn_during_grace	time.monotonic() - started	3.0
@@ -2035,6 +2037,7 @@ test_silent_queue_file.py	30	test_a_silent_queue_file_costs_no_place	two(wait)	1
 test_silent_queue_file.py	60	test_a_silent_queue_file_costs_no_place	time.sleep	seconds + 0.5
 test_small_watcher.py	44	healthy	urllib.request.urlopen(timeout)	2.0
 test_small_watcher.py	47	healthy	time.sleep	0.1
+test_small_watcher.py	60	test_a_plain_gateway_has_a_small_watcher_and_restarts	time.sleep	0.05
 test_ssh_retirement.py	27	test_ssh_command_that_starts_after_commit_delays_the_final_copy	shell sleep	30.0
 test_ssh_retirement.py	33	test_ssh_command_that_starts_after_commit_delays_the_final_copy	shell sleep	30.0
 test_steady_start.py	237	test_a_start_names_the_foreign_timer_and_goes_on_after_its_end	R8_WAIT_S	0.0

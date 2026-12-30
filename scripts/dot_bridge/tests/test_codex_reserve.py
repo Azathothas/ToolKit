@@ -1219,7 +1219,15 @@ def test_newly_granted_member_serves_an_already_held_request(reserve, tmp_path, 
     server.stop()
     grant.parent.mkdir(exist_ok=True)
     grant.write_text("[]")
-    monkeypatch.setattr(http_server, "load_dot_pool", lambda *args, **kw: active)
+    rejected = threading.Event()
+
+    def load(*args, **kw):
+        grant = active
+        if grant.principals != original.principals:
+            rejected.set()
+        return grant
+
+    monkeypatch.setattr(http_server, "load_dot_pool", load)
     server.start()
     if credits == "codex":
         reserve.shares.set(*CODEX, 1, None)
@@ -1236,13 +1244,20 @@ def test_newly_granted_member_serves_an_already_held_request(reserve, tmp_path, 
         # A new member with another principal's grant cannot serve the held request.
         active = replace(original, principals=frozenset(["different"]))
         grant.write_text("[{}]")
-        time.sleep(0.2)
+        assert rejected.wait(10)
         assert not reply.done()
         active = replace(original, members=original.members[::-1], labels=("b", "a"))
         grant.write_text("[{}, {}]")
         assert completed(reply.result(4))["output_text"] == "OK"
     assert reserve.turns[-1] == ("b", credits)
     assert server.server.state.dot_pool.config.members == active.members
+
+
+def wait_for_checks(server, monkeypatch):
+    manager = server.server.state.limit_waits
+    step = Mock(wraps=manager._step)
+    monkeypatch.setattr(manager, "_step", step)
+    until(lambda: step.call_count >= 3)
 
 
 def test_model_incompatible_member_does_not_trigger_repeated_dispatch(reserve, tmp_path, monkeypatch):
@@ -1265,7 +1280,7 @@ def test_model_incompatible_member_does_not_trigger_repeated_dispatch(reserve, t
     with clients(reserve.h) as pool:
         reply = pool.submit(machine_stream, reserve, "waiting")
         held(reserve.h, reply)
-        time.sleep(0.4)
+        wait_for_checks(reserve.h, monkeypatch)
         assert calls == [1]
         assert reserve.h.server.state.limit_waits.snapshot()["next_try"] == deadline
         codex_limits.served(codex_limits.ticket(tmp_path / "b"))
@@ -1289,7 +1304,7 @@ def test_mixed_wait_remembers_closed_places_beside_a_window(reserve, tmp_path, c
     with clients(reserve.h) as executor:
         reply = executor.submit(machine_stream, reserve, "waiting")
         held(reserve.h, reply)
-        time.sleep(0.4)
+        wait_for_checks(reserve.h, monkeypatch)
         assert dispatch.call_count == 1 and reserve.h.server.state.limit_waits.snapshot()["next_try"] == due
         reserve.shares.set(*CODEX, 2, None)
         assert completed(reply.result(5))["output_text"] == "OK"

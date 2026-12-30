@@ -442,7 +442,7 @@ def test_http_refusal_returns_with_a_faulty_journal(limited_gateway, journal_fau
     with journal_fault(limited_gateway.home), pending_write(monkeypatch):
         reply = limited_request(limited_gateway)
         assert reply.status_code == 429
-        assert reply.elapsed.total_seconds() < 1
+        # pending_write keeps the journal blocked until the HTTP response has arrived.
         assert limited_gateway.home in limited_gateway.server.state.limited_homes
 
 

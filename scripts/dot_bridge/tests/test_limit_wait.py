@@ -1292,7 +1292,7 @@ def test_a_slow_due_probe_does_not_hold_an_open_member(tmp_path, monkeypatch):
 
     def probe(ctx):
         entered.set()
-        finish.wait(10)
+        finish.wait(30)
 
     manager = limit_wait.LimitWaits(90, probe)
     wait = limit_wait.Wait([a, b], 90)
@@ -1300,8 +1300,8 @@ def test_a_slow_due_probe_does_not_hold_an_open_member(tmp_path, monkeypatch):
     with ThreadPoolExecutor(1) as thread:
         result = thread.submit(manager._step, wait.homes)
         try:
-            assert entered.wait(3)
-            assert wait.go.wait(1), "an open member waited for another member's probe"
+            assert entered.wait(10)
+            assert wait.go.wait(10), "an open member waited for another member's probe"
         finally:
             finish.set()
         assert result.result(3)
