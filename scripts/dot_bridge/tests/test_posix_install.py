@@ -614,3 +614,29 @@ def test_checksum_failure_precedes_build_and_install(tmp_path, contents):
         text=True,
     )
     assert run.returncode != 0 and "SHA-256 mismatch" in run.stderr and not log.exists()
+
+
+def test_failed_detach_keeps_its_scheduled_checks(published, monkeypatch):
+    import json
+    from dot_bridge import user_scheduler as scheduler
+
+    anchor, active, bins, env = published
+    home = Path(env["HOME"])
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "config"))
+    env["XDG_CONFIG_HOME"] = str(home / "config")
+    for adapter in ("systemctl", "launchctl"):
+        executable(bins / adapter, "exit 0\n")
+    spec = scheduler.settings(home, bins / "dot_bridge")
+    helper = Path(spec["helper"])
+    helper.parent.mkdir(parents=True)
+    helper.write_bytes(Path(scheduler.__file__).read_bytes())
+    receipt = helper.with_name("receipt.json")
+    receipt.write_text(json.dumps(spec))
+    for path, content in scheduler.units(spec).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    executable(active / "bin/dot_bridge", 'if [ "$*" = "post-install --uninstall" ]; then exit 6; fi\n')
+    outcome = subprocess.run(["sh", PACKAGE / "install.sh", "--uninstall", "--yes"], env=env, capture_output=True)
+    assert outcome.returncode == 6
+    assert anchor.is_dir() and receipt.is_file() and helper.is_file()

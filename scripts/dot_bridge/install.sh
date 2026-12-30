@@ -1330,6 +1330,7 @@ if [ -f "$tools/dot-bridge/uv-receipt.toml" ]; then
         fi
         posix_action idle "$bin"
         "$bridge" post-install --uninstall --dry-run
+        if [ -d "$HOME/.local/state/dot_bridge/autostart" ]; then posix_action preview-schedules "$bin"; fi
         confirm "Detach this home and uninstall dot-bridge for all clients?"
         verify_tool
         posix_action prepare-uninstall "$bin"
@@ -1341,10 +1342,10 @@ if [ -f "$tools/dot-bridge/uv-receipt.toml" ]; then
         fi
         posix_action claim "$bin"
         posix_action idle "$bin"
-        if [ -d "$HOME/.local/state/dot_bridge/autostart" ]; then posix_action schedules "$bin"; fi
         "$bridge" post-install --uninstall
         verify_tool
         posix_action idle "$bin"
+        if [ -d "$HOME/.local/state/dot_bridge/autostart" ]; then posix_action schedules "$bin"; fi
         UV_TOOL_DIR="$tools" UV_TOOL_BIN_DIR="$bin" "$uv" tool uninstall dot-bridge
         for removed in "$anchor" "$bin/dot_bridge" "$bin/dot-bridge" "$bin/cg_profile"; do
             if [ -e "$removed" ] || [ -L "$removed" ]; then

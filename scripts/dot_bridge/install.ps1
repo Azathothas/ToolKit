@@ -1835,10 +1835,8 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
         & $bridge post-install --uninstall --dry-run
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $schedules = Join-Path $env:USERPROFILE '.local/state/dot_bridge/autostart'
-        if ($DryRun) {
-            if (Test-Path -LiteralPath $schedules) { Invoke-BridgeReplacement '--preview-schedules' }
-            exit 0
-        }
+        if (Test-Path -LiteralPath $schedules) { Invoke-BridgeReplacement '--preview-schedules' }
+        if ($DryRun) { exit 0 }
         Assert-BridgeIdle
         Confirm-BridgeAction 'Detach this home and uninstall dot-bridge for all clients?'
         Assert-BridgeTool
@@ -1851,10 +1849,10 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
             exit 12
         }
         Assert-BridgeTool
-        if (Test-Path -LiteralPath $schedules) { Invoke-BridgeReplacement '--schedules' }
         & $bridge post-install --uninstall
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Assert-BridgeTool
+        if (Test-Path -LiteralPath $schedules) { Invoke-BridgeReplacement '--schedules' }
         $activeRoot = Get-BridgeRoot
         $env:UV_TOOL_DIR = Split-Path -Parent $activeRoot
         & $uv tool uninstall dot-bridge
