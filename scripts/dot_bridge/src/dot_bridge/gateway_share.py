@@ -447,26 +447,21 @@ class Shares:
             handle.when_over(finish)
 
     def call(self, profile, kind, function, /, *args, **kwargs):
-        """A synchronous room turn or project batch has no worker handle."""
-        from contextlib import ExitStack
-
+        """Claim the credits for each synchronous turn when it starts."""
         from functools import partial
 
-        planes = {kwargs.get("plane", kwargs.get("mode", "room"))}
-        room_fallback = kwargs.get("fallback_plane") == "room"
         if "default_plane" in kwargs:
-            tasks = [task for task in args[0] if isinstance(task, dict)]
-            planes = {task.get("plane") or kwargs["default_plane"] for task in tasks}
-            room_fallback = any(
-                (task.get("fallback_plane") or kwargs.get("default_fallback_plane")) == "room" for task in tasks
-            )
-        if "subagent" in planes and room_fallback:
+            # A wholly paused batch can be refused before queuing. Each task also checks at dispatch.
+            planes = {item.get("plane") or kwargs["default_plane"] for item in args[0] if isinstance(item, dict)}
+            if len(planes) == 1:
+                credits = "codex" if "subagent" in planes else kind
+                if refusal := self.paused(profile, credits):
+                    raise refusal
+            return function(*args, gateway_run=partial(self.call, profile, kind), **kwargs)
+        subagent = kwargs.get("plane", kwargs.get("mode")) == "subagent"
+        if subagent and kwargs.get("fallback_plane") == "room":
             kwargs["room_fallback"] = partial(self.call, profile, kind)
-        with ExitStack() as claims:
-            if "subagent" in planes:
-                claims.enter_context(self.use(profile, "codex"))
-            if "subagent" not in planes or "room" in planes:
-                claims.enter_context(self.use(profile, kind))
+        with self.use(profile, "codex" if subagent else kind):
             return function(*args, **kwargs)
 
     def set(self, kind, name, maximum, until):

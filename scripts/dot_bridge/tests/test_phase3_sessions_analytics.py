@@ -1574,3 +1574,40 @@ def test_project_checks_a_paused_fallback_only_when_needed(tmp_path, exhausted):
             shares.call(*args, plane="subagent", fallback_plane="room")
     else:
         assert shares.call(*args, plane="subagent", fallback_plane="room")["plane"] == "subagent"
+
+
+@pytest.mark.parametrize("paused", ["dot", "codex", "after-first"])
+def test_fanout_admits_each_project_on_its_own_credits(tmp_path, monkeypatch, paused):
+    from dot_bridge.gateway_share import Shares
+
+    home = _make_auth_home(tmp_path, "member")
+    auth = AuthManager(home)
+    manager = ProjectSessionManager(
+        _make_mock_backend(auth),
+        _FakeBroadcastAsbState().make_client(auth),
+        profile_name="member",
+        allow_codex_credits=True,
+    )
+    shares = Shares(home)
+    calls = []
+
+    def run(project_id, prompt, **options):
+        calls.append(project_id)
+        if paused == "after-first":
+            shares.pause("member", None, "dot")
+        return {"project_id": project_id, "status": "completed"}
+
+    monkeypatch.setattr(manager, "run", run)
+    if paused != "after-first":
+        shares.pause("member", None, paused)
+    tasks = [
+        {"project_id": "first", "prompt": "ask"},
+        {"project_id": "second", "prompt": "ask", "plane": "room" if paused == "after-first" else "subagent"},
+    ]
+    batch = shares.call(
+        "member", "project", manager.fanout, tasks, default_plane="room", max_workers=1, stagger_jitter_ms=0
+    )
+    assert calls == (["second"] if paused == "dot" else ["first"])
+    assert batch["outcome"] == "partial"
+    (refused,) = [row for row in batch["results"] if row["status"] == "failed"]
+    assert "paused" in refused["error"] and "resume" in refused["error"]

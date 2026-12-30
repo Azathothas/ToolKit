@@ -20,6 +20,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -596,8 +597,6 @@ class ProjectSessionManager:
         if workspace_base is not None:
             if ephemeral is not True:
                 raise ValidationError("Workspace access requires ephemeral=True.")
-            from functools import partial
-
             from .workspace import workspace_tools
             from .workspace_turn import run_workspace_turn
 
@@ -864,7 +863,7 @@ class ProjectSessionManager:
         default_model: str | None = None,
         default_effort: str | None = None,
         default_fallback_plane: str = "none",
-        room_fallback=None,
+        gateway_run=None,
         workspace_base: Path | None = None,
         workspace: str = "off",
         allow_cross_profile: bool = False,
@@ -943,6 +942,8 @@ class ProjectSessionManager:
             if on_phase:
                 on_phase(pid, status)
 
+        run = partial(gateway_run, self.run) if gateway_run else self.run
+
         def _exec(idx: int, item: dict[str, Any], item_timeout: float, item_cw: int | str | None) -> None:
             pid = str(item["project_id"])
             try:
@@ -957,7 +958,7 @@ class ProjectSessionManager:
                 if cancel_event and cancel_event.is_set():
                     raise concurrent.futures.CancelledError
                 phase(pid, "running")
-                res = self.run(
+                res = run(
                     pid,
                     str(item["prompt"]),
                     plane=str(item.get("plane") or default_plane),
@@ -972,7 +973,6 @@ class ProjectSessionManager:
                     workspace_base=workspace_base,
                     workspace=workspace,
                     fallback_plane=str(item.get("fallback_plane") or default_fallback_plane),
-                    **({"room_fallback": room_fallback} if room_fallback else {}),
                     allow_cross_profile=allow_cross_profile,
                     timeout=item_timeout,
                     allow_danger_sandbox=allow_danger_sandbox,
