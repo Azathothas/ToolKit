@@ -346,3 +346,17 @@ def test_failed_binding_write_keeps_the_old_worker(h, monkeypatch, tmp_path, poo
     assert old not in h.asb.stopped
     assert work.post(message).status_code in (503, 409)
     assert len(h.asb.added) == 1
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_status_finds_stop_after_client_hides_warning(h, monkeypatch, tmp_path, missing):
+    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+    request = work.next("check")
+    work.post(request)
+    if missing:
+        work.prior.unlink()
+    work.time.seconds = 3 * replay.PENDING_TTL
+    assert work.post(request).status_code in (409, 503)
+    (entry,) = replay.status(work.home, h.asb)["pending"]
+    assert entry["suggested_action"].endswith("replay stop " + entry["ref"])
+    assert replay.stop(work.home, entry["ref"], h.asb)["status"] == "confirmation_required"

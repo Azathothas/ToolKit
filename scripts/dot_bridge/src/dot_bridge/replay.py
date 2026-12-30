@@ -2088,7 +2088,8 @@ def status(home, asb):
     for path in _pending_paths(home):
         receipt = Receipt(path)
         saved = receipt.data
-        if saved.get("state") not in ("submitting", "active"):
+        watched = bool(saved.get("running_activity"))
+        if saved.get("state") not in ("submitting", "active") and not (watched and saved.get("phase") == "expired"):
             continue
         try:
             created = saved.get("created_at") or saved.get("first_seen") or path.stat().st_mtime
@@ -2114,6 +2115,7 @@ def status(home, asb):
         if phase not in ("prepared", "dispatching", "admitted", "tool_delivery", "pause_verification"):
             phase = saved["state"]
         blocked = receipt.delivery_blocked(result)
+        action = receipt.command("stop") if watched and result.status == "in_progress" else receipt.command()
         entries.append(
             dict(
                 ref=receipt.reference(),
@@ -2123,7 +2125,7 @@ def status(home, asb):
                 remote_status=result.status,
                 blocked=blocked,
                 reconcile_after=receipt.delay(),
-                suggested_action=MANUAL_ACTION if blocked else receipt.command(),
+                suggested_action=MANUAL_ACTION if blocked else action,
                 recovery_requested=not blocked and bool(saved.get("resolve_requested")),
             )
         )
