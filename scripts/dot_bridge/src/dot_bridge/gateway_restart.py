@@ -166,9 +166,8 @@ def _wait(control, deadline):
 
 
 class Generation:
-    def __init__(self, args, listener, deadline=None, *, alone=False):
-        # Only the supervisor of a managed gateway counts, and it has loaded that module.
-        crashes = getattr(sys.modules.get("dot_bridge.gateway"), "_crashes", 0)
+    def __init__(self, args, listener, deadline=None, *, alone=False, crashes=0):
+        self.crashes = crashes
         self.resources = ExitStack()
         try:
             python = _python(self.resources, listener is not None)
@@ -224,7 +223,7 @@ class Generation:
         self.control.send_bytes(b"socket")
         _wait(self.control, deadline)
         with _receive_socket(self.control) as listener:
-            pending = Generation(args, listener, deadline)
+            pending = Generation(args, listener, deadline, crashes=self.crashes)
         try:
             _wait(pending.control, deadline)
             pending.control.recv_bytes()
@@ -242,6 +241,32 @@ class Generation:
         except (OSError, EOFError):
             pass
         return self.proc.poll() is not None
+
+
+def _listen(crashes, argv):
+    import _thread
+    from .clean_stop import clean_stop
+
+    split = argv.index("--")
+    home = Path(argv[argv.index("--codex-home") + 1])
+    instance = argv[argv.index("--instance") + 1]
+    stop = home / ".dot_bridge" / f"stop-{instance}"
+
+    def watch_stop():
+        while not stop.exists():
+            time.sleep(0.2)
+        _thread.interrupt_main()
+
+    def watch_lease():
+        # stdin is a private pipe. EOF means the supervisor lost the lease.
+        os.read(0, 1)
+        os._exit(1)
+
+    threading.Thread(target=watch_stop, daemon=True).start()
+    threading.Thread(target=watch_lease, daemon=True).start()
+    os.environ["DOT_BRIDGE_MANAGED_INSTANCE"] = instance
+    with clean_stop():
+        return supervise(["--codex-home", str(home), "serve", *argv[split + 1 :]], alone=True, crashes=crashes)
 
 
 def quick(args):
@@ -264,8 +289,8 @@ def quick(args):
         return supervise(args, alone=True)
 
 
-def supervise(args, *, alone=False):
-    active = Generation(args, None, alone=alone)
+def supervise(args, *, alone=False, crashes=0):
+    active = Generation(args, None, alone=alone, crashes=crashes)
     draining = []
     marker = request = None
     try:

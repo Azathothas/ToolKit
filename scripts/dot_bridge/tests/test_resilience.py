@@ -220,6 +220,14 @@ def test_ambiguous_submission_not_reissued(tmp_path):
 def test_supervised_process_recovers_without_token_call(tmp_path, monkeypatch):
     from dot_bridge import gateway
 
+    from test_gateway_restart import worker_startup
+
+    worker_startup(
+        tmp_path,
+        monkeypatch,
+        "    from dot_bridge import cli, gateway\n"
+        "    cli.main = lambda argv: int(gateway.GatewayActivity('scratch').snapshot()['crash_count'] != 1)\n",
+    )
     real_popen = subprocess.Popen
     attempts = []
 
@@ -228,11 +236,6 @@ def test_supervised_process_recovers_without_token_call(tmp_path, monkeypatch):
         if not int(cmd[4]):
             # Simulate a hard listener crash before normal cleanup can run.
             cmd[3] = "import os; os._exit(42)"
-        else:
-            cmd[3] = (
-                "from dot_bridge import cli,gateway; "
-                "cli.main=lambda argv: int(gateway.GatewayActivity('scratch').snapshot()['crash_count']!=1); " + cmd[3]
-            )
         return real_popen(cmd, **kwargs)
 
     monkeypatch.setattr(gateway.subprocess, "Popen", launch)

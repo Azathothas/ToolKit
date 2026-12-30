@@ -14,7 +14,6 @@ cg_profile launches the app), so closing the IDE terminal that ran `gateway star
 end it; a job that forbids breakaway is reported as `job_breakaway: false`.
 """
 
-import _thread
 import argparse
 import csv
 import hashlib
@@ -581,9 +580,14 @@ def _child(argv: list[str]) -> int:
     with FileLock(str(root / "gateway.owner"), timeout=1):
         stop = root / f"stop-{ns.instance}"
         # Keep the lease across listener crashes, including the backoff window.
+        from .recovery import start_checks
+
+        stopping = threading.Event()
+        start_checks(home, stopping, ns.instance)
         try:
             return _supervise(root, ns.instance, argv)
         finally:
+            stopping.set()
             stop.unlink(missing_ok=True)
 
 
@@ -624,7 +628,7 @@ def _supervise(root, instance, argv):
             sys.executable,
             "-P",
             "-c",
-            "import sys; from dot_bridge.gateway import _listen; sys.exit(_listen(int(sys.argv[1]), sys.argv[2:]))",
+            "import sys; from dot_bridge.gateway_restart import _listen; sys.exit(_listen(int(sys.argv[1]), sys.argv[2:]))",
             str(crashes),
             *argv,
         ]
@@ -667,42 +671,6 @@ def _supervise(root, instance, argv):
 
 
 _crashes = 0
-
-
-def _listen(crashes, argv):
-    global _crashes
-    _crashes = crashes
-    split = argv.index("--")
-    home = Path(argv[argv.index("--codex-home") + 1])
-    instance = argv[argv.index("--instance") + 1]
-    stop = home / ".dot_bridge" / f"stop-{instance}"
-
-    def watch_stop():
-        while not stop.exists():
-            time.sleep(0.2)
-        _thread.interrupt_main()
-
-    def watch_lease():
-        # stdin is a private pipe. EOF means the supervisor lost the lease.
-        os.read(0, 1)
-        os._exit(1)
-
-    threading.Thread(target=watch_stop, daemon=True).start()
-    threading.Thread(target=watch_lease, daemon=True).start()
-    from .cli import main, supervised_serve
-
-    os.environ["DOT_BRIDGE_MANAGED_INSTANCE"] = instance
-    from .recovery import start_checks
-
-    stopping = threading.Event()
-    start_checks(home, stopping, instance)
-    try:
-        with supervised_serve():
-            return main(["--codex-home", str(home), "serve", *argv[split + 1 :]])
-    except KeyboardInterrupt:
-        return 0
-    finally:
-        stopping.set()
 
 
 class GatewayActivity:

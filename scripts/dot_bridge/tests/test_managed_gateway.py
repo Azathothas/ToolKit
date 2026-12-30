@@ -942,3 +942,23 @@ def test_second_install_can_read_status_and_token_without_queuing_a_restart(tmp_
             assert not list(root.glob("gateway-update-*"))
     finally:
         gw.manage(home, "stop", "worker", port)
+
+
+def test_managed_restart_watcher_memory(tmp_path):
+    import psutil
+
+    port = _free_port()
+    home = _wired_home(tmp_path, port)
+    try:
+        gw.manage(home, "start", "worker", port)
+        marker = home / ".dot_bridge" / f"restart-{port}.json"
+        for _ in range(100):
+            if marker.exists():
+                break
+            time.sleep(0.05)
+        watcher = psutil.Process(json.loads(marker.read_text())["pid"])
+        mib = watcher.memory_info().rss / (1024**2)
+        print(f"Managed restart watcher RSS {mib:.1f} MiB")
+        assert mib < 32, f"Managed restart watcher RSS {mib:.1f} MiB"
+    finally:
+        gw.manage(home, "stop", "worker", port)
