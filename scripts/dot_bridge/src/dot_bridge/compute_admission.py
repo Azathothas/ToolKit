@@ -1103,6 +1103,7 @@ PARALLEL = (
     "renewal",
     "deadline_warnings",
     "unsaved_attempt",
+    "service_failure",
     "unsaved",
     "replaced",
     "restart",
@@ -2588,7 +2589,20 @@ def connect(manager, args, *, attempt=0):
             ssh_argv=None,
             attach_argv=None,
         )
-        out["next_argv"] = recovery(manager, worker, reason)
+        from .compute_disturbance import kind, login
+
+        if key := kind(exc):
+            out["service_kind"] = key
+        if incident := login(manager, worker, exc):
+            out.update(
+                state="pending",
+                reason="service_unreachable",
+                detail=incident["detail"],
+                next_argv=None,
+                disturbance=incident,
+            )
+        else:
+            out["next_argv"] = recovery(manager, worker, reason)
         return out, 1
 
 

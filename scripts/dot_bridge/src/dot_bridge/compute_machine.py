@@ -769,7 +769,13 @@ def table(report):
             lease = row["compute"]
             name = lease.get("name") or row["name"]
             restarted = (lease.get("restarted") or {}).get("detail")
-            for text in (*shared(lease), restarted, lease.get("warning"), silent_timer(lease), row.get("reason")):
+            for text in (
+                *shared(lease),
+                restarted,
+                lease.get("warning"),
+                None if row.get("service_unreachable") else silent_timer(lease),
+                row.get("reason"),
+            ):
                 if text:
                     lines.append(f"{name}: {text}")
     else:
@@ -779,6 +785,11 @@ def table(report):
             lines.append(f"{resource.get('configuration') or resource['name']}: {resource['reason']}")
     # The command itself says once that the sign-in was revoked, in place of a line for each source.
     codes = {source: code for source, code in report["errors"].items() if code != "reauth_required"}
+    if incident := report.get("disturbance"):
+        lines.append(incident["detail"])
+        for row in leases:
+            if row.get("service_unreachable"):
+                codes.pop("lease " + row["name"], None)
     lines += [f"Could not read {source}: {code}" for source, code in codes.items()]
     others = len(report["resources"]) - len(leases)
     if others:

@@ -141,6 +141,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     errors = {}
     error_classes = {}
     sign_in = {}
+    contacts = {}
+    from .compute_disturbance import detect, kind
 
     def read(source, load, default):
         try:
@@ -148,6 +150,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         except Exception as exc:
             from .compute_errors import classify_failure
 
+            if source.startswith("lease "):
+                contacts[source[6:]] = kind(exc)
             error_classes[source] = classify_failure(exc, scope="inventory").value
             errors[source] = getattr(exc, "code", "unreadable")
             if errors[source] == "reauth_required":
@@ -439,6 +443,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             status = read(
                 "lease " + handle, lambda handle=handle, lease=lease: _lease_status(manager, handle, lease), {}
             )
+            contacts.setdefault(handle, None)
             current = bool(status.get("phase"))
             phase = status.get("phase") or phase
         evidence = "live" if current else "last_known" if phase else "unverified"
@@ -612,7 +617,14 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             row.pop("action_tool", None)
         if argv := row["action_argv"]:
             row.update(_display_command(argv))
+    incident, affected = (
+        detect(leases, contacts, offline=offline or not contacts) if not configurations_only else ({}, set())
+    )
+    for item in rows:
+        if item["kind"] == "lease" and item["name"] in affected:
+            item["service_unreachable"] = True
     return dict(
+        **incident,
         status="partial" if offline or errors else "complete",
         coverage=dict(
             requested="offline" if offline else "live",

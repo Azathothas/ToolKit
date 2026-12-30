@@ -601,6 +601,8 @@ def check(manager, lease, tools, *, urls=None):
                     f"The transport did not confirm the custom endpoint check. Run dot_bridge compute check {worker}."
                 ],
             }
+        before = row["compute"].get("service_failure")
+        started = time.time()
         try:
             with rpc_log.private_probe(urls is not None):
                 reply, _ = run(manager, worker, argv, timeout_ms=CHECK_MS)
@@ -609,13 +611,31 @@ def check(manager, lease, tools, *, urls=None):
                 return private_failure
             raise
     except (BridgeError, OSError) as exc:
-        return {"name": lease, "ok": False, "login": False, "faults": [f"no login: {failure(exc)['detail']}"]}
+        from .compute_disturbance import kind
+
+        return {
+            **({"service_kind": key} if (key := kind(exc)) else {}),
+            "name": lease,
+            "ok": False,
+            "login": False,
+            "faults": [f"no login: {failure(exc)['detail']}"],
+        }
     out = {"name": lease, "handle": worker, "ok": False, "login": False}
     if "exit_code" not in reply or reply.get("transport_failure"):
         if urls is not None:
             return private_failure
         why = reply.get("detail") or reply.get("stderr") or reply.get("reason") or "no answer"
-        return {**out, "faults": [f"no login: {printable(why)}"]}
+        key = reply.get("service_kind")
+        if not key and reply.get("transport_failure") and not reply.get("reason"):
+            # A separate proxy process can record the typed failure during this login.
+            # Exit 255 and the wording of stderr alone say nothing about the service.
+            try:
+                saved = ((manager.record(worker) or {}).get("compute") or {}).get("service_failure")
+                if saved and saved != before and started <= saved["at"] <= time.time():
+                    key = saved["kind"]
+            except (BridgeError, OSError, KeyError, TypeError, AttributeError):
+                pass
+        return {**out, **({"service_kind": key} if key else {}), "faults": [f"no login: {printable(why)}"]}
     out["login"] = True
     try:
         if reply["exit_code"] != 0:
@@ -715,9 +735,16 @@ def check_command(manager, args):
     from .compute_session import alias_of
 
     records = manager.records(errors=errors)
-    by_name = {alias_of(r["compute"]): r for r in records.values() if isinstance(r.get("compute"), dict)}
+    from .compute_disturbance import detect
+
+    by_name = {alias_of(r["compute"]): k for k, r in records.items() if isinstance(r.get("compute"), dict)}
+    contacts = {}
+    handles = []
     for row in rows:
-        source = records.get(row.get("handle") or row["name"]) or by_name.get(row["name"]) or {}
+        handle = row.get("handle") or by_name.get(row["name"]) or row["name"]
+        handles.append(handle)
+        contacts[handle] = row.pop("service_kind", None)
+        source = records.get(handle) or {}
         member = source.get("compute") or {}
         now = time.time()
         if download := compute_download.latest(member, now, boot_of(member, now)):
@@ -726,13 +753,19 @@ def check_command(manager, args):
             row["unfit"] = fault
             row["ok"] = False
             row["faults"].append(description(fault))
+    incident, affected = detect(records, contacts)
+    for handle, row in zip(handles, rows, strict=True):
+        if handle in affected:
+            row["faults"][:1] = ["service_unreachable"]
     bad = [row["name"] for row in rows if not row["ok"]]
     code = int(bool(bad or errors))
     if args.as_json:
-        return {"schema": "compute-check/1", "good": not code, "machines": rows, "errors": errors}, code
+        return {**incident, "schema": "compute-check/1", "good": not code, "machines": rows, "errors": errors}, code
     if not rows and not errors:
         return "No running compute lease in this profile. dot_bridge compute up NAME starts one.", 0
     text = aligned([CHECK_COLUMNS, *map(check_cells, rows)]) if rows else []
+    if incident:
+        text.append(incident["disturbance"]["detail"])
     text += [f"Could not read {what}: {why}" for what, why in errors.items()]
     text.append(f"{len(rows) - len(bad)} of {len(rows)} are good." + (f" Not good: {', '.join(bad)}." if bad else ""))
     return "\n".join(text), code

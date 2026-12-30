@@ -549,6 +549,8 @@ def _stdio_inventory(report, rows, owned):
                 occupied.append(dict(state=row.get("state"), holder=row["holder"]))
         visible.append(row)
     out = dict(report)
+    if not any(r.get("service_unreachable") for r in visible):
+        out.pop("disturbance", None)
     for key in ("errors", "error_classes"):
         if isinstance(out.get(key), dict):
             out[key] = {
@@ -583,6 +585,8 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
             ],
             "error_count": len(report.get("errors") or {}),
         }
+        if report.get("disturbance") and any(r.get("service_unreachable") for r in kept):
+            out["disturbance"] = report["disturbance"]
         if report.get("sign_in"):
             out["detail"] = GATEWAY_SIGN_IN_TEXT["reauth_required"]
         from .slot_holders import visible_holder

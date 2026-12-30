@@ -1073,6 +1073,12 @@ def helper(verb, manager, host, body):
 
         with suppress(BridgeError, OSError, ValueError):
             exc = restart_words(manager, resolve_handle(manager, host), exc)
+        from .compute_disturbance import login
+
+        with suppress(BridgeError, OSError, ValueError):
+            if incident := login(manager, resolve_handle(manager, host), exc):
+                sys.stderr.write(f"dot_bridge compute {verb}: service_unreachable: {incident['detail']}\n")
+                return RETRY
         sys.stderr.write(failure_line(verb, exc, manager.home, host) + "\n")
         return failure(exc)[2]
 

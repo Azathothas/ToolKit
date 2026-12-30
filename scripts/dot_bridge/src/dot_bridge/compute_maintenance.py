@@ -566,7 +566,9 @@ class Visits:
         # The command at the end of a sign-in message has the path of the profile.
         limit = 400 if code == "reauth_required" else 200
         text = stderr_detail(str(exc))[:limit] if isinstance(exc, BridgeError) else type(exc).__name__
-        return dict(at=time.time(), reason=code, detail=text)
+        from .compute_disturbance import kind
+
+        return dict(at=time.time(), reason=code, detail=text, **({"service_kind": key} if (key := kind(exc)) else {}))
 
 
 def problem_text(timer):
