@@ -661,7 +661,11 @@ class DotPool:
             if left <= 0 or not candidates:
                 if delays and len(delays) == len(candidates):
                     raise PoolError("pool_limited", status_code=429, retry_after=min(delays))
-                raise PoolError()
+                error = PoolError()
+                if not resume and remaining and not available:
+                    error.reason = "pool_capacity"
+                    error.before_dispatch = True
+                raise error
             with self._condition:
                 self._condition.wait(min(left, 0.1))
 

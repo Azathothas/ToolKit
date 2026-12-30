@@ -830,3 +830,30 @@ def test_trial_taken_during_selection_still_reports_recorded_limit(reserve, tmp_
     reply = reserve.ask("raced")
     assert reply.status_code == 429 and reply.json()["error"]["code"] == codex_limits.WORKER
     assert not reserve.turns
+
+
+def test_woken_stream_keeps_waiting_when_pool_slots_are_taken(reserve, tmp_path, monkeypatch):
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+    from dot_bridge import limit_wait
+
+    monkeypatch.setattr(limit_wait, "WINDOW_CHECK_S", 0.1)
+    reserve.shares.set(*CODEX, 1, None)
+    for name in "ab":
+        codex_limits.remember(tmp_path / name)
+    router = reserve.h.server.state.codex_pool
+    monkeypatch.setattr(router, "_queue_s", 0)
+    with clients(reserve.h) as pool:
+        stream = pool.submit(machine_stream, reserve, "waiting")
+        held(reserve.h, stream)
+        with router._condition:
+            for load in router._load.values():
+                load.running = router._capacity
+        for row in codex_limits.refusals():
+            codex_limits.clear(row["ref"], True)
+        until(lambda: stream.done() or any(w.attempts for w in reserve.h.server.state.limit_waits._waiting))
+        assert not stream.done() and not reserve.turns
+        with router._condition:
+            for load in router._load.values():
+                load.running = 0
+        assert completed(stream.result(8))["output_text"] == "OK"

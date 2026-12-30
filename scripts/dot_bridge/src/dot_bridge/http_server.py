@@ -3714,6 +3714,9 @@ def create_http_server(
             req, contexts, _ = self._limit_request
             codex = self._codex_route()
             recorded = isinstance(exc, codex_limits.RecordedLimit)
+            busy = exc.code == "catalog_busy" or (
+                codex and exc.code == "pool_unavailable" and exc.reason == "pool_capacity"
+            )
             client_share = (
                 isinstance(exc, gateway_share.ShareLimit)
                 and exc.kind == "client"
@@ -3728,7 +3731,7 @@ def create_http_server(
                 if self.headers.get("X-Dot-Bridge-Limit-Wait") != "1":
                     return
                 share = isinstance(exc, gateway_share.ShareLimit) and exc.kind == "codex"
-                if not recorded and not share and not client_share and not (self._limit and exc.code == "catalog_busy"):
+                if not recorded and not share and not client_share and not (self._limit and busy):
                     return
                 if recorded:
                     # The refusal names the window of one account. Another one can have room now, or open earlier.
@@ -3759,8 +3762,8 @@ def create_http_server(
             if crossed:
                 # A member can reach its limit, or start its test turn, between its choice and its reservation.
                 exc = limit_wait.member_limit(contexts) or exc
-            if self._limit and exc.code == "catalog_busy" and not admitted:
-                # It has waited for hours, and only the list of models was slow at the moment of the move.
+            if self._limit and busy and not admitted:
+                # A busy catalog or occupied slot at wakeup should not end an existing wait.
                 if state.limit_waits.accepts(self._limit):
                     self._limit.not_before = time.monotonic() + 2
                     self._limit.tried.clear()
