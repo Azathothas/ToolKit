@@ -653,6 +653,11 @@ class DotPool:
             left = end - time.monotonic()
             if share_refusals and (not remaining or left <= 0):
                 raise _all_full(share_refusals, "")
+            if not resume and candidates and not remaining and self._limits is not dot_limits:
+                # Another gateway can consume the only early retry after candidate selection.
+                states = [self._limits.health(m.profile.codex_home) for m in candidates]
+                if all(map(self._limits.blocked, states)):
+                    raise self._limits.refusal(min(states, key=lambda row: row["retry_after"]))
             if left <= 0 or not candidates:
                 if delays and len(delays) == len(candidates):
                     raise PoolError("pool_limited", status_code=429, retry_after=min(delays))

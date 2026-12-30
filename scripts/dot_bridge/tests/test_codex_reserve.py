@@ -805,3 +805,28 @@ def test_wait_for_early_release_before_weekly_deadline(reserve, tmp_path, monkey
         row = codex_limits.refusals()[0]
         assert codex_limits.clear(row["ref"], True)["status"] == "cleared"
         assert completed(stream.result(5))["output_text"] == "OK"
+
+
+def test_trial_taken_during_selection_still_reports_recorded_limit(reserve, tmp_path, monkeypatch):
+    from test_early_reset import usage
+
+    reserve.shares.set(*CODEX, 4, None)
+    for name in "ab":
+        codex_limits.remember(tmp_path / name)
+    home = tmp_path / "a"
+    monkeypatch.setattr(codex_limits, "CONFIRM_S", 0)
+    for _ in range(2):
+        codex_limits.observe(codex_limits.ticket(home), usage(0))
+    router = reserve.h.server.state.codex_pool
+    check = router._check
+    monkeypatch.setattr(router, "_queue_s", 0)
+
+    def race(member, deadline):
+        assert member.profile.codex_home == home
+        codex_limits.admit(home)
+        return check(member, deadline)
+
+    monkeypatch.setattr(router, "_check", race)
+    reply = reserve.ask("raced")
+    assert reply.status_code == 429 and reply.json()["error"]["code"] == codex_limits.WORKER
+    assert not reserve.turns
