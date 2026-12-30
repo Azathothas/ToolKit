@@ -48,10 +48,24 @@ def unknown_receipt(name):
     )
 
 
+def clone_argv(item, target):
+    words = ["dot_bridge", "compute", "clone", target]
+    for flag, key in (("--name", "destination"), ("--via", "via"), ("--compare-to", "compare_to")):
+        if item.get(key):
+            words.extend([flag, item[key]])
+    if item.get("with_secrets"):
+        words.append("--with-secrets")
+    return [*words, "--cancel" if item.get("cancelling") else "--yes"]
+
+
 def open_words(data):
     """Explain how to resume the replacement owning a selected lease."""
     target = data["target"]
     item = next((s for s in data["sources"] if s["stage"] != "complete"), data["sources"][0] if data["sources"] else {})
+    if item.get("operation") == "clone":
+        from .compute_copy import command_text
+
+        return "The clone is still open. Resume with " + command_text(clone_argv(item, target))
     text = f"The replacement of {target} is still open. To go on with it: dot_bridge compute replace {target} --yes"
     slots = item.get("candidates") or {}
     alive = [
@@ -76,7 +90,9 @@ class Plan:
         legacy = cls(directory)
         if legacy.path.exists():
             yield legacy
-        for path in sorted(directory.glob("compute-replace-*.json")):
+        for path in sorted(
+            p for p in directory.glob("compute-*.json") if p.name.startswith(("compute-replace-", "compute-clone-"))
+        ):
             yield cls(directory, path.name)
 
     @classmethod

@@ -282,3 +282,42 @@ def verify(manager, item):
         if binding(member)["device"] != new["device"] or binding(member)["name"] != public_name(old):
             pending("The candidate lost its tailnet name receipt.")
         confirm(guest.workers(manager, member), new, public_name(old))
+
+
+def undo_clone(manager, item, *, source):
+    """Restore the original hostname and confirm its directory name after an interrupted clone handover."""
+    handle = item["handle"] if source else candidate(item)
+    member = manager.record(handle)["compute"]
+    from .compute_replace_work import recorded_disk
+
+    recorded_disk(manager, item, handle)
+    node = item["tailnet" if source else "candidate_node"]
+    if binding(member)["device"] != node["device"]:
+        pending("The enrolled device changed before cancellation.")
+    service = guest.workers(manager, member)
+    current, devices = observed(service, node)
+    target = public_name(node)
+    if any(
+        tw._device_id(d) != node["device"] and str(d.get("name")).lower().rstrip(".") == target + "." + node["suffix"]
+        for d in devices
+    ):
+        pending("Another device owns the original name.")
+    before = current.get("hostname")
+    if before != node["name"]:
+        if before not in (item["tailnet"]["parked"], public_name(item["tailnet"])):
+            pending("The device has an unexpected hostname.")
+        reply = compute_guest.direct(
+            manager,
+            manager.record(handle),
+            ["python3", "-IB", "-c", RENAME, node["device"], node["tag"], before, node["name"]],
+        )
+        if reply.get("exit_code") != 0:
+            pending("The device could not restore its hostname.")
+    confirm(service, node, target, hostname=node["name"])
+
+    def remember(m):
+        if binding(m)["device"] != node["device"]:
+            pending("The enrollment changed during cancellation.")
+        m["guest_node"].update(hostname=node["name"], host_sha=tw.sha(node["name"]))
+
+    change(manager, handle, remember)

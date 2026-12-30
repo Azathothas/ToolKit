@@ -151,8 +151,9 @@ def reserve(manager, item):
             end.check_stopped(manager, item["handle"])
         # What would stop the copy or the handover is told before anything is paid.
         work.workspace_idle(manager, item)
-        work.require_movable(manager, item)
-        work.inventory(manager, item, item["handle"])
+        if item.get("operation") != "clone":
+            work.require_movable(manager, item)
+            work.inventory(manager, item, item["handle"])
         item["setup"] = end.setup_digest(member)
         item["group"] = end.group_intent(member.get("group"))
     if (room := compute_configurations.places(manager)) is not None and room["free"] < 4:
@@ -234,12 +235,16 @@ def only_copy(manager, worker):
     except (BridgeError, KeyError, TypeError, AttributeError):
         return None
     try:
+        from .compute_replace_plan import open_words
+
         if detail := unfinished_winner(member, worker):
             return detail
         if claim := member.get("replacement_source_claim"):
             found = Plan.by_id(manager.path.parent, claim)
             if not found or found[1].get("handle") != worker:
                 return unknown_receipt(worker)
+            if found[1].get("operation") == "clone" and not found[0].get("finished"):
+                return open_words(found[0])
         if not member.get("replacement_id") or member.get("fleet") != member["replacement_id"]:
             for plan in Plan.journals(manager.path.parent):
                 data = plan.read()
@@ -252,6 +257,8 @@ def only_copy(manager, worker):
         if not found:
             return unknown_receipt(worker)
         data, item = found
+        if item.get("operation") == "clone" and not data.get("finished"):
+            return open_words(data)
         won = item["candidates"].get(item.get("winner")) or {}
         if data.get("finished") or won.get("handle") != worker:
             return None
@@ -289,7 +296,9 @@ def give_up(manager, plan, *, beside=None):
         data = plan.read()
         open_items = (
             []
-            if data.get("finished") or data["target"] == beside
+            if data.get("finished")
+            or data["target"] == beside
+            or any(s.get("operation") == "clone" for s in data["sources"])
             else [s for s in data["sources"] if s["stage"] != "complete"]
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

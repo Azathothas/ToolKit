@@ -55,6 +55,10 @@ def open_replacement(manager, member):
 
         if source_lost(manager, item):
             return None  # Nothing can go on with it, and what was copied can be the only copy.
+        if item.get("operation") == "clone":
+            from .compute_replace_plan import open_words
+
+            raise BridgeError(open_words(data), code="replacement_pending")
         return item.get("alias") or item["handle"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise BridgeError(

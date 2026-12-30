@@ -159,7 +159,12 @@ def transfer(rows, item):
     if clone:
         dest["clone_receipt"] = item["id"]
     if fork:
-        dest.update(alias=fork, replacement_receipt=item["id"], ttl_seconds=duration)
+        dest.update(
+            alias=fork,
+            replacement_receipt=item["id"],
+            ttl_seconds=duration,
+            schema=compute_draft.REPLACEMENT_DESTINATION,
+        )
         dest.pop("fleet")
         source.pop("replacement_source_claim")
         source.update(keep=item["keep_source"], clone_source_receipt=item["id"])
@@ -203,7 +208,7 @@ def transfer(rows, item):
     return True
 
 
-def handover(manager, item):
+def handover(manager, item, *, change=None):
     from .compute_record import for_released_timers
     from .fileio import _ensure_private_dir, atomic_write_bytes
     from .profile_locks import FileLock
@@ -224,7 +229,7 @@ def handover(manager, item):
                         "A lease disappeared before handover. Inspect the recorded handles with dot_bridge compute list.",
                     )
                 compute_draft.local(manager, handle, rows[handle])
-            if transfer(rows, item):
+            if (change or transfer)(rows, item):
                 compute_session.guest_aliases(rows)
                 # Both keys are usable across the registry rename. ProxyCommand and
                 # KnownHostsCommand still use the single current registry mapping.
