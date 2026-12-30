@@ -3199,10 +3199,12 @@ sent once for each place.
 
 A file goes to the named path, or into an existing directory under its source name. A directory's contents go into
 the named directory. A tree keeps internal symbolic links, hard links, empty directories and sparse files.
+
 Copy names links whose targets are missing or outside the tree. Machine-specific bridge state and SSH host keys stay behind.
 The receipt lists excluded files and directories in `omitted_state`, including PID and port files.
 Special files and top-level symbolic links are refused.
 Copy all hard links together in one tree. A single file with other hard links is refused.
+
 Windows volumes without sparse-file support store the full contents. The receipt counts these files in `expanded_sparse_files`.
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
 older files.
@@ -3214,8 +3216,9 @@ A file that a program writes at the moment can arrive in a mixed state, for exam
 
 Use a fresh destination directory when you need a separate copy. Tree copies preserve access and modification times and ordinary POSIX permission bits.
 Existing destination directories keep their POSIX permissions.
-A standalone file is published privately on POSIX. Quote paths with spaces in the shell, prefix a local
-name that starts with a dash with `./`, and use `%0A` for a newline in an SSH URL.
+A standalone file is published privately on POSIX.
+
+Quote paths containing spaces. Prefix a local name that starts with a dash with `./`. Encode a newline in an SSH URL as `%0A`.
 
 A drive path such as `C:\\Work` is local in Windows PowerShell. With a one-letter lease name, use `a.dbr:/path`.
 Windows also accepts `a:/path` when this profile has that lease and the drive letter is unused.
@@ -3659,6 +3662,7 @@ For one lease, ordinary `compute down` checks /workspace, the home directory and
 It checks worktrees, uncommitted changes, local commits, stashes and recent loose files outside declared outputs.
 It compares commits with local remote-tracking references. It never contacts the remote to check for missing commits.
 With `--skip-copy`, the outputs count as unsaved too.
+
 In MCP, `compute_down` with `skip_copy` checks for unsaved work even with `yes`. Use the command line to override a refusal.
 When inspected paths overlap an earlier verified `compute copy`, the report names the source and destination.
 The copy records where those files went at the time. Later edits still need saving, and retirement still needs confirmation.

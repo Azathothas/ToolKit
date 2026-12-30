@@ -1374,9 +1374,23 @@ LIST_TIMERS = (
 END_TIMER = "Stop-Process -Id $timerProcessId -Confirm"
 
 
-def release_install(known):
+def release_install(known, *, skill=False):
     url = f"git+https://github.com/Azathothas/ToolKit@{known['bridge.tag']}#subdirectory=scripts/dot_bridge"
     tag = known["bridge.tag"]
+    if skill:
+        return (
+            f'For a direct installation, run `uv tool install --python 3.13 "{url}"`. '
+            f"On Windows, verify the setup script and run `install.ps1 -Ref {tag}`. "
+            "The installer registers its command directory on the user PATH. "
+            "Start a fresh terminal after installation.\n\n"
+            "Upgrading from 0.2.2 requires Git or the verified release ZIP. "
+            "Preview changes with `dot_bridge update --dry-run`. "
+            "Use `dot_bridge update` to apply them. "
+            "Explicit removal cleans up idle installations and unregisters the directory added during setup.\n\n"
+            "For a busy launcher or a damaged installation, follow the "
+            f"[installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/{tag}/"
+            "scripts/dot_bridge/README.md#install)."
+        )
     return (
         f'Install the release with `uv tool install --python 3.13 "{url}"`. '
         "Preview the upgrade and repairs with `dot_bridge update --dry-run`. "
@@ -1439,7 +1453,7 @@ def skills(spec):
             f"---\nname: {name}\ndescription: {json.dumps(intro)}\n---",
             "# " + name,
             INDEX,
-            release_install(known),
+            release_install(known, skill=True),
             "Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. "
             "Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. "
             "Run `dot_bridge post-install`. Restart running gateways and affected clients.",

@@ -267,6 +267,7 @@ Windows asks `Continue [y/N]` before replacement. Type `y` to continue or `n` to
 On Windows, finish open work before upgrading or removing the tool. Run `dot_bridge gateway stop` and quit Codex and Claude Code.
 If `install.ps1` detects a process in the installed tool directory, it exits with code 12.
 Close the listed processes before you retry.
+
 Exit code 13 means that the release is installed and only a check has something left. Exit code 14 on Linux and macOS means that another installer or update is at work.
 Exit code 15 means dot_bridge is installed and the Codex CLI download failed. Run `dot_bridge post-install` when the release site is reachable.
 

@@ -241,3 +241,35 @@ def test_verified_windows_script_uses_process_policy():
     assert setup.index("SHA-256") < setup.index(
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1"
     )
+
+
+def test_copy_and_retirement_guidance_fit_in_short_paragraphs():
+    import re
+
+    for phrase in (
+        "omitted_state",
+        "expanded_sparse_files",
+        "overlap an earlier verified",
+        "Existing destination directories",
+    ):
+        (block,) = [p for p in reference.COMPUTE.split("\n\n") if phrase in p]
+        sentences = re.split(r"(?<=[.?!])\s+", block)
+        assert len(sentences) <= 6, phrase
+        assert max(len(s.split()) for s in sentences) <= 25, phrase
+
+
+def test_install_skill_and_manual_have_distinct_release_instructions():
+    import re
+
+    known = {"bridge.tag": "TAG"}
+    manual = docs.release_install(known)
+    skill = docs.release_install(known, skill=True)
+    assert "0.2.2" in skill and "user PATH" in skill and "-Ref TAG" in skill
+    sentences = lambda text: set(re.split(r"(?<=[.!?])\s+", text))
+    assert not sentences(manual).intersection(sentences(skill))
+
+
+def test_installation_exit_codes_have_their_own_paragraph():
+    manual = (docs.BRIDGE / "README.md").read_text()
+    (block,) = [p for p in manual.split("\n\n") if "Exit code 15 means dot_bridge is installed" in p]
+    assert block.startswith("Exit code 13")
