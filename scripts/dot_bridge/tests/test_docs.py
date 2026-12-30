@@ -116,6 +116,7 @@ def test_local_work_and_replay_guidance(spec):
             "admitted",
             "reconcile_after",
             "gateway crashes",
+            "hour of silence",
             "replay stop REF",
             "--yes",
         ):
