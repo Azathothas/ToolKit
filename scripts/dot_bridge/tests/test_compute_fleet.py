@@ -1303,3 +1303,35 @@ def test_interrupt_with_full_journal_reports_the_existing_lease(cloud, monkeypat
     assert "not saved" in result["detail"]
     assert cloud.up(*result["cancel_argv"][-2:])[1] == 0
     assert cloud.leases == len(cloud.ended) == 1
+
+
+@pytest.mark.parametrize("decision", ["rejected", "different handle", "claimed", "active controller"])
+def test_timer_recovers_only_the_orphaned_rejected_host(cloud, monkeypatch, decision):
+    ident, handles = unfinished(cloud)
+    handle = handles["work-1"]
+    row = cloud.manager.record(handle)
+    row["compute"].update(guest_options={}, admission="incomplete")
+    cloud.manager._store(handle, {**row, "state": "running"})
+    if decision == "claimed":
+        compute_fleet_mark.take(cloud.manager, [handle])
+    fleet = compute_fleet.Fleet.read(cloud.home, ident)
+    fleet.save(rejecting={"work-1": "env-" + "f" * 32 if decision == "different handle" else handle})
+    commits = []
+
+    def retire(manager, key, skip_copy):
+        assert key == handle and skip_copy
+        commits.append(key)
+        manager._store(key, {**manager.record(key), "state": "cleanup_pending"})
+
+    def check(key, expected, *, wait):
+        if cloud.manager.record(key)["state"] == "cleanup_pending":
+            cloud.manager._store(key, None)
+            cloud.ended.append("work-1")
+
+    monkeypatch.setattr(compute_lifecycle, "request_retirement", retire)
+    monkeypatch.setattr(cloud.manager, "_check_lease", check)
+    timer = compute_maintenance.Visits(lambda: cloud.manager)
+    with fleet.alone() if decision == "active controller" else nullcontext():
+        timer.visit(handle, cloud.manager.record(handle), None)
+    assert len(commits) == len(cloud.ended) == int(decision == "rejected")
+    assert len(cloud.names()) + len(cloud.ended) == cloud.leases == 1

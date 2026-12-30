@@ -461,7 +461,7 @@ IN_USE = {
 }
 
 
-def end_one(manager, fleet, handle):
+def end_one(manager, fleet, handle, *, request_only=False):
     """End a machine that this call made and never gave out, if it is proven that nothing is on it."""
     from contextlib import nullcontext
 
@@ -470,19 +470,24 @@ def end_one(manager, fleet, handle):
     row = manager.record(handle)
     if row is None:
         return
-    member = row.get("compute") or {}
-    if member.get("fleet") != fleet.ident:
-        raise BridgeError("This machine was given out, so it was not ended.", code="conflict")
     inspection = activity(manager, handle, "inspection") if row.get("state") == "running" else nullcontext()
     with inspection:
-        _end_spare(manager, fleet, handle, row, member)
+        row = manager.record(handle)
+        if row is None:
+            return
+        member = row.get("compute") or {}
+        if member.get("fleet") != fleet.ident:
+            raise BridgeError("This machine was given out, so it was not ended.", code="conflict")
+        _end_spare(manager, fleet, handle, row, member, request_only=request_only)
 
 
-def _end_spare(manager, fleet, handle, row, member):
+def _end_spare(manager, fleet, handle, row, member, *, request_only):
     from .compute_admission import was_admitted
     from .compute_fleet_end import everything, remains, unknown
-    from .compute_lifecycle import down
+    from .compute_lifecycle import down, request_retirement
 
+    if request_only and (row.get("state") != "running" or was_admitted(row) or member.get("uml_identity")):
+        return
     if row.get("state") == "running":
         why = next((text for key, text in IN_USE.items() if member.get(key)), None)
         seen = {"state": "empty"}
@@ -503,6 +508,9 @@ def _end_spare(manager, fleet, handle, row, member):
 
         look.change(manager, handle, edit)
     try:
+        if request_only:
+            request_retirement(manager, handle, skip_copy=True)
+            return
         report, code = down(manager, handle, lambda text: None, skip_copy=True)
         if code:
             raise BridgeError(report.get("detail") or "The end is not confirmed yet.", code=report["reason"])
@@ -510,6 +518,32 @@ def _end_spare(manager, fleet, handle, row, member):
         with suppress(BridgeError, Timeout, OSError):  # Only while it runs. An end that has begun goes on by itself.
             look.change(manager, handle, lambda member: member.pop("fleet_ending", None))
         raise
+
+
+def recover_rejection(manager, handle, row):
+    """Move an orphaned screening rejection into ordinary retirement before the timer probes the host."""
+    from .compute_admission import was_admitted
+    from .compute_session import alias_of
+
+    member = row["compute"]
+    ident = member.get("fleet")
+    if not ident or row.get("state") != "running" or "guest_options" not in member or was_admitted(row):
+        return
+    name = alias_of(member) or handle
+    try:
+        fleet = Fleet.read(manager.home, ident)
+    except (ValidationError, OSError):
+        return  # A missing, closed or unreadable journal never authorizes a release.
+    if fleet.data.get("rejecting", {}).get(name) != handle:
+        return
+    try:
+        with fleet.alone():
+            fleet = Fleet.read(manager.home, ident)
+            if fleet.data.get("rejecting", {}).get(name) == handle:
+                end_one(manager, fleet, handle, request_only=True)
+    except BridgeError as exc:
+        if exc.code != "busy":
+            raise
 
 
 def keep_for_user(manager, fleet, handle, why):

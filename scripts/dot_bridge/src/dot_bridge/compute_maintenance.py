@@ -504,6 +504,10 @@ class Visits:
             if not put_off:
                 with request_deadline(time.monotonic() + VISIT_BUDGET_S):
                     try:
+                        if row["compute"].get("fleet"):
+                            from .compute_fleet import recover_rejection
+
+                            recover_rejection(manager, worker, row)
                         manager._check_lease(worker, row, wait=LOCK_WAIT_S)
                     except compute_record.LeaseBusy as exc:
                         if (exc.work or {}).get("action") != "saving work":
