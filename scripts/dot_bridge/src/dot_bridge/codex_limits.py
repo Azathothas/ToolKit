@@ -7,7 +7,9 @@ Fresh usage reads can reopen an account early without a test turn.
 
 import hashlib
 import json
+import os
 import secrets
+import threading
 import re
 import sys
 import time
@@ -46,12 +48,23 @@ def _valid_row(row):
     return True
 
 
-def _read(*, strict=False):
+def _read(*, strict=False, journal=False):
     try:
         rows = json.loads(read_shared(_path()))
         if not isinstance(rows, dict):
             raise ValueError("Invalid account store.")
-        return {key: row for key, row in rows.items() if _valid_row(row)}
+        rows = {key: row for key, row in rows.items() if _valid_row(row)}
+        try:
+            events = _pending() if rows and not journal else ()
+        except OSError:
+            if strict:
+                raise
+            return rows  # An unreadable completion cannot clear a known refusal.
+        if events:
+            with suppress(*_STORE_ERRORS), _checks(timeout=0) as (current, _):
+                return current
+            _apply_pending(rows, {}, events)
+        return rows
     except FileNotFoundError:
         return {}
     except (OSError, ValueError):
@@ -140,13 +153,78 @@ def _deadline(row, check):
     return row["until"]
 
 
+# On contention, publish the observation independently of the journal owner.
+# Unique names let a writer acknowledge exactly the events it incorporated.
+_pending_lock = threading.Lock()
+_unsaved = set()
+
+
+def _generation(key, row):
+    return hashlib.sha256(json.dumps([key, row], sort_keys=True).encode()).hexdigest()
+
+
+def _defer(kind, key, row):
+    folder = _path().with_name("codex_pending")
+    event = folder / f"{kind}.{_generation(key, row)}.{secrets.token_hex(8)}"
+    with _pending_lock:
+        _unsaved.add(event)
+        try:
+            folder.mkdir(mode=0o700, exist_ok=True)
+            os.close(os.open(event, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except OSError:
+            return  # This process still applies the observation until a journal write succeeds.
+        _unsaved.discard(event)
+
+
+def _pending():
+    folder = _path().with_name("codex_pending")
+    with _pending_lock:
+        events = {p for p in _unsaved if p.parent == folder}
+        try:
+            events.update(
+                p for p in folder.iterdir() if re.fullmatch(r"(closed|served)\.[0-9a-f]{64}\.[0-9a-f]{16}", p.name)
+            )
+        except FileNotFoundError:
+            pass
+    return events
+
+
+def _apply_pending(rows, accounts, events):
+    if events:
+        generations = {_generation(key, row): key for key, row in rows.items()}
+        for event in events:
+            kind, generation, _ = event.name.split(".")
+            if (key := generations.get(generation)) is not None:
+                if kind == "served":
+                    rows.pop(key, None)
+                else:
+                    check = accounts.get(key)
+                    if isinstance(check, dict):
+                        check.pop("ready", None)
+                        check.pop("first", None)
+
+
+def _drain(path, rows, data):
+    events = _pending()
+    if events:
+        count = len(rows)
+        _apply_pending(rows, data["accounts"], events)
+        if len(rows) != count:
+            atomic_write_text(path, json.dumps(rows), private=True)
+        atomic_write_text(path.with_name("codex_checks.json"), json.dumps(data), private=True)
+        with _pending_lock:
+            for event in events:
+                event.unlink(missing_ok=True)
+                _unsaved.discard(event)
+
+
 @contextmanager
 def _checks(*, recording=False, timeout=3):
     """Keep scheduling data beside the old store, under the same lock."""
     path = _path()
     checks = path.with_name("codex_checks.json")
     with FileLock(str(path) + ".lock", timeout=timeout):
-        rows = _read(strict=True)
+        rows = _read(strict=True, journal=True)
         try:
             data = _schedule(strict=True)
         except (OSError, ValueError):
@@ -155,6 +233,12 @@ def _checks(*, recording=False, timeout=3):
             # A missing schedule must never prevent a 429 or erase a probe reservation.
             yield rows, {}
             return
+        try:
+            _drain(path, rows, data)
+        except OSError:
+            if not recording:
+                raise
+            # Preserve a new service refusal even when its auxiliary store is unavailable.
         before = json.dumps(data)
         yield rows, data
         if json.dumps(data) != before:
@@ -206,8 +290,17 @@ def ticket(home, *, strict=False):
         return key, rows[key]
 
 
-def _ready(row, check):
-    return isinstance(check, dict) and check.get("row") == row and check.get("ready") is True
+def _ready(key, row, check):
+    if not isinstance(check, dict) or check.get("row") != row or check.get("ready") is not True:
+        return False
+    try:
+        events = _pending()
+    except OSError:
+        return False
+    if not events:
+        return True
+    generation = _generation(key, row)
+    return all(event.name.split(".")[1] != generation for event in events)
 
 
 def admit(home):
@@ -225,13 +318,15 @@ def admit(home):
         return before
     key, row = before
     try:
-        with _checks() as (rows, data):
+        generation = _generation(key, row)
+        deferred = any(event.name.split(".")[1] == generation for event in _pending())
+        with _checks(timeout=0 if deferred else 3) as (rows, data):
             if key not in rows:
                 return None
             # Selection may have raced another gateway taking the retry or recording a 429.
             current = rows[key]
             check = data["accounts"].get(key, {})
-            if _ready(current, check):
+            if _ready(key, current, check):
                 del check["ready"]
                 check.pop("first", None)
                 check["trial"] = time.monotonic()
@@ -249,35 +344,43 @@ def served(before):
     """A completed turn supersedes the refusal seen before dispatch."""
     if before:
         key, row = before
-        with suppress(*_STORE_ERRORS), FileLock(str(_path()) + ".lock", timeout=3):
-            rows = _read(strict=True)
-            if rows.get(key) == row:
-                del rows[key]
-                atomic_write_text(_path(), json.dumps(rows), private=True)
+        try:
+            with FileLock(str(_path()) + ".lock", timeout=0):
+                rows = _read(strict=True, journal=True)
+                if rows.get(key) == row:
+                    del rows[key]
+                    atomic_write_text(_path(), json.dumps(rows), private=True)
+        except _STORE_ERRORS:
+            _defer("served", key, row)
 
 
 def observe(before, raw, *, started=None):
     if not before:
         return
     key, row = before
-    with suppress(*_STORE_ERRORS), _checks() as (rows, data):
-        if rows.get(key) != row:
-            return
-        check = data.setdefault("accounts", {}).setdefault(key, {})
-        now = check["read"] = time.monotonic()
-        first = check.get("first")
-        if not _open(raw):
-            check.pop("first", None)
-            check.pop("ready", None)
-        elif check.get("row") != row:
-            data["accounts"][key] = dict(row=row, first=now, read=now)
-        elif 0 <= now - check.get("trial", -CHECK_S) < CHECK_S:
-            return
-        elif first is None or now < first:
-            check["first"] = now
-        elif (now if started is None else started) - first >= CONFIRM_S:
-            # Keep the old row visible to gateways that do not know about early retries.
-            check["ready"] = True
+    opened = _open(raw)
+    try:
+        with _checks(timeout=3 if opened else 0) as (rows, data):
+            if rows.get(key) != row:
+                return
+            check = data.setdefault("accounts", {}).setdefault(key, {})
+            now = check["read"] = time.monotonic()
+            first = check.get("first")
+            if not opened:
+                check.pop("first", None)
+                check.pop("ready", None)
+            elif check.get("row") != row:
+                data["accounts"][key] = dict(row=row, first=now, read=now)
+            elif 0 <= now - check.get("trial", -CHECK_S) < CHECK_S:
+                return
+            elif first is None or now < first:
+                check["first"] = now
+            elif (now if started is None else started) - first >= CONFIRM_S:
+                # Keep the old row visible to gateways that do not know about early retries.
+                check["ready"] = True
+    except _STORE_ERRORS:
+        if not opened:
+            _defer("closed", key, row)
 
 
 def member_evidence(home):
@@ -286,7 +389,7 @@ def member_evidence(home):
         return {}
     row = _read().get(key, {})
     check = _schedule()["accounts"].get(key) if row else None
-    if _ready(row, check):
+    if _ready(key, row, check):
         return dict(member=key[:16], state="unknown", count=0, early_retry=True)
     if not row or (deadline := _deadline(row, check)) <= time.time():
         return dict(member=key[:16], state="unknown", count=0)
@@ -355,7 +458,7 @@ def _public(key, row, *, accounts=None):
         why="Recorded Codex usage limit" if row.get("named") else "Recorded Codex usage limit without a reset time",
         ref=ref,
         command=f"dot_bridge recovery clear {ref}",
-        **({"early_retry": True} if _ready(row, check) else {}),
+        **({"early_retry": True} if _ready(key, row, check) else {}),
     )
 
 

@@ -2240,6 +2240,7 @@ The MCP tool `dot_quota` shows the selected account's refusal under `codex.recor
 Local cap and recorded quota refusals before dispatch report `x-dot-bridge-billing: none`.
 The per-user file `~/.dot_bridge/accounts/codex_limit.json` stores account refusals. Its `.lock` file serializes updates.
 The adjacent `codex_checks.json` shares the lock and records usage check times.
+While that lock is busy, `codex_pending/` records closed readings and completed retries. The next journal access applies them to the matching refusal.
 The pool stores separate routing records and locks under `D/pools/*/codex/`, inside the gateway profile's bridge directory.
 Models with member-specific credit assignments keep their routing records under `D/pools/*/credits/`.
 

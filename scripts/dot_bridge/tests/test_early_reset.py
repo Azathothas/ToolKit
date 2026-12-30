@@ -250,3 +250,63 @@ def test_damaged_readiness_flag_cannot_offer_a_trial(closed, monkeypatch):
     assert "early_retry" not in limits.refusals()[0]
     with pytest.raises(limits.RecordedLimit):
         limits.admit(home)
+
+
+def test_contended_closed_reading_and_completion_have_zero_lock_wait(closed, monkeypatch):
+    import subprocess
+    import sys
+
+    home, clock = closed
+    before = limits.ticket(home)
+    for _ in range(2):
+        read(home, Mock(return_value=usage(0)))
+        clock.monotonic.return_value += 10
+    assert not limits.blocked(limits.health(home))
+    lock = limits.FileLock
+    attempts = Mock(wraps=lock)
+    monkeypatch.setattr(limits, "FileLock", attempts)
+    path = limits._path()
+    with lock(str(path) + ".lock"):
+        read(home, Mock(return_value=usage(100)))
+        assert [call.kwargs["timeout"] for call in attempts.call_args_list] == [0]
+        assert limits.blocked(limits.health(home))
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import sys
+from pathlib import Path
+from dot_bridge import codex_limits as limits
+limits._path = lambda: Path(sys.argv[1])
+limits.scope = lambda home: home.name
+limits.time.time = lambda: 1800000000
+limits.time.monotonic = lambda: 1020
+assert limits.blocked(limits.health(Path('/home/user')))
+""",
+                str(path),
+            ],
+            check=True,
+            timeout=15,
+        )
+    with pytest.raises(limits.RecordedLimit):
+        limits.admit(home)
+    attempts.reset_mock()
+    with lock(str(path) + ".lock"):
+        limits.served(before)
+        assert [call.kwargs["timeout"] for call in attempts.call_args_list] == [0]
+        assert not limits.blocked(limits.health(home))
+    assert limits.admit(home) is None
+
+
+def test_deferred_reading_does_not_cancel_the_next_refusal(closed):
+    home, clock = closed
+    old = limits.ticket(home)
+    limits.remember(home)
+    for _ in range(2):
+        limits.observe(limits.ticket(home), usage(0))
+        clock.monotonic.return_value += 10
+    with limits.FileLock(str(limits._path()) + ".lock"):
+        limits.observe(old, usage(100))
+        limits.served(old)
+    assert limits.admit(home) == limits.ticket(home) != old
