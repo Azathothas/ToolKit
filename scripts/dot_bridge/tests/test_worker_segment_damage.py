@@ -165,3 +165,36 @@ def test_correction_during_a_capped_scan_is_seen_on_the_next_read(tmp_path, monk
     member = SimpleNamespace(profile=SimpleNamespace(codex_home=tmp_path))
     assert reader.read(member, codex_limits, "model", None)[1] in ([20, 40], [30, 40])
     assert reader.read(member, codex_limits, "model", None)[1] == [30, 40]
+
+
+def test_shrinking_closed_segment_ends_the_scan_and_counts_the_remaining_rows(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from dot_bridge import placement_history
+
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    segment = ledger.state_dir / "analytics.000000000001.jsonl"
+    now = time.time()
+    first = row(now - 2, 10)
+    segment.write_bytes(first + row(now - 1, 20))
+    scan = placement_history.LedgerIndex._scan
+
+    def interrupted(index, stream, *args, **kwargs):
+        segment.write_bytes(first)
+        reader = Mock(wraps=stream)
+        ended = False
+
+        def readline(size):
+            nonlocal ended
+            assert not ended, "the scanner read past EOF again"
+            line = stream.readline(size)
+            ended = not line
+            return line
+
+        reader.readline.side_effect = readline
+        return scan(index, reader, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placement_history.LedgerIndex, "_scan", interrupted)
+        assert dot_limits.repeated_estimate(tmp_path)["tokens"] == 10
+    assert placement.worker_usage(tmp_path)["tokens"] == 10

@@ -119,6 +119,8 @@ class LedgerIndex:
     def _scan(self, stream, file, stop, end, last_size=0, last_hash=b"", *, skip=0, sealed=False, digest=None):
         while stream.tell() < stop:
             line = stream.readline(stop - end)
+            if not line:
+                raise OSError("Analytics file ended before the observed size")
             if digest is not None:
                 digest.update(line)
             partial = not line.endswith(b"\n")
