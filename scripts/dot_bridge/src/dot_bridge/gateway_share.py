@@ -108,7 +108,8 @@ _SLOT = 65536
 
 
 class _Activity:
-    def __init__(self, path):
+    def __init__(self, path, zero_caps):
+        self.zero_caps = zero_caps
         self.path = path
         with open(path, "x+b", opener=lambda p, flags: os.open(p, flags, 0o600)) as file:
             file.truncate(3 + 2 * _SLOT)
@@ -197,17 +198,24 @@ class Shares:
         return True
 
     @contextmanager
-    def transaction(self, *, preview=False):
+    def transaction(self, *, preview=False, timeout=None):
         # SQLite serves its waiters in no order. The threads of one gateway queue here, so only one of them competes.
-        if not self._writer.acquire(timeout=LOCK_S):
+        timeout = LOCK_S if timeout is None else timeout
+        if not self._writer.acquire(timeout=timeout):
             raise BridgeError(
                 "Another request on this gateway holds the conversation share lock. Retry after it finishes."
             )
         try:
-            if not preview:
-                self._ensure_file()
-            path = ":memory:" if preview and not self.exists() else self.path
-            with closing(sqlite3.connect(path, timeout=LOCK_S)) as db, db:
+            if self._mapped is not None:
+                # Registration already created the private database. Do not recreate
+                # it with default permissions if it disappears during service.
+                connection = sqlite3.connect(self.path.absolute().as_uri() + "?mode=rw", timeout=timeout, uri=True)
+            else:
+                if not preview:
+                    self._ensure_file()
+                path = ":memory:" if preview and not self.exists() else self.path
+                connection = sqlite3.connect(path, timeout=timeout)
+            with closing(connection) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 if db.execute("PRAGMA user_version").fetchone()[0] < 3:
                     self._initialize(db)
@@ -268,6 +276,13 @@ class Shares:
         db.execute("CREATE TABLE IF NOT EXISTS activity_pages (holder TEXT PRIMARY KEY)")
         db.execute("PRAGMA user_version=3")
 
+    def start(self):
+        # A busy writer must not hold up server startup. Admission will retry
+        # registration under the normal timeout before sending any work.
+        with suppress(BridgeError):
+            with self.transaction(timeout=0) as db:
+                self._open_page(db)
+
     def _publish(self, *args, **kwargs):
         with self._activity_lock:
             return self._mapped is not None and self._mapped.publish(*args, **kwargs)
@@ -288,7 +303,8 @@ class Shares:
                 self._mapped = None
                 path.unlink(missing_ok=True)
             db.execute("INSERT INTO activity_pages VALUES(?)", (holder,))
-            page = _Activity(path)
+            zero_caps = db.execute("SELECT 1 FROM limits WHERE kind='account' AND maximum=0 LIMIT 1").fetchone()
+            page = _Activity(path, bool(zero_caps))
             try:
                 # No other thread may publish until operators can see the registration.
                 db.commit()
@@ -512,10 +528,15 @@ class Shares:
         if row:
             return AccountPaused(name, row[0], time.time())
 
-    def paused(self, name, credits="dot"):
+    def _open_accounts(self, *, check_caps=False):
+        # A pause or a new zero cap freezes the page before the change commits.
         with self._activity_lock:
-            if self._mapped and not self._mapped.page[0]:
-                return None
+            page = self._mapped
+            return page is not None and not page.page[0] and not (check_caps and page.zero_caps)
+
+    def paused(self, name, credits="dot"):
+        if self._open_accounts():
+            return None
         if self.exists():
             with self.transaction() as db:
                 if credits == "both":
@@ -527,7 +548,7 @@ class Shares:
 
     def require_usage_read(self, name):
         """Account-wide service readings use the identity shared by both credit types."""
-        if self.exists():
+        if not self._open_accounts() and self.exists():
             with self.transaction() as db:
                 for credit in ("dot", "codex"):
                     if refusal := self._paused(db, name, credit):
@@ -677,6 +698,8 @@ class Shares:
         with self.transaction() as db:
             if kind == "account" and self._paused(db, name):
                 raise ValidationError("Account is paused. Resume it before changing its limit.")
+            if kind == "account" and maximum == 0:
+                self._drain(db)
             db.execute("INSERT OR REPLACE INTO limits VALUES(?,?,?,?)", (kind, name, maximum, until))
 
     def remove(self, kind, name):
@@ -748,6 +771,8 @@ class Shares:
 
     def closed(self, kind, name):
         """The refusal of a place count of zero, None if this one takes new conversations. A read only."""
+        if kind == "account" and self._open_accounts(check_caps=True):
+            return None
         if not self.exists():
             return None
         with self.transaction() as db:

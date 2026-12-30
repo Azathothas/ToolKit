@@ -6687,5 +6687,7 @@ def create_http_server(
         thread.start()
         return thread
 
+    if isinstance(shares.home, Path) and shares.home.is_dir():
+        shares.start()
     server.prime_local_catalog = prime_local_catalog
     return server

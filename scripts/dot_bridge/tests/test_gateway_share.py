@@ -1031,7 +1031,7 @@ def test_unpaused_gateway_turn_needs_no_share_transaction(tmp_path, monkeypatch)
     original = sqlite3.connect
 
     def connect(path, *args, **kwargs):
-        if path == shares.path:
+        if shares.path.name in str(path):
             calls.append(path)
         return original(path, *args, **kwargs)
 
@@ -1039,8 +1039,8 @@ def test_unpaused_gateway_turn_needs_no_share_transaction(tmp_path, monkeypatch)
         return h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "work"}, {"thread-id": thread})
 
     try:
-        assert send("first").status_code == 200
         monkeypatch.setattr(sqlite3, "connect", connect)
+        assert send("first").status_code == 200
         assert send("second").status_code == 200
         assert len(submissions) == 2
         assert not calls
@@ -1135,3 +1135,49 @@ def test_live_doctor_explains_a_paused_probe(tmp_path, monkeypatch, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["live_ping"]["code"] == "gateway_share_limit"
     listing.assert_not_called()
+
+
+def test_pool_turn_checks_share_file_once_per_admission(tmp_path, monkeypatch):
+    from dot_bridge.gateway_share import CODEX
+
+    admin = Shares(tmp_path / "codex")
+    admin.set(*CODEX, 2, None)
+    h = Harness(tmp_path)
+    try:
+        shares = h.server.state.shares
+        stat = type(tmp_path).stat
+        reads = []
+
+        def counted(path, *args, **kwargs):
+            if path == shares.path:
+                reads.append(path)
+            return stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(type(tmp_path), "stat", counted)
+        assert not shares.paused("a", "codex")
+        shares.admit([CODEX], "first", run="one", account="a")
+        with shares.use("a", "codex"):
+            pass
+        shares.end("one", True)
+        assert len(reads) <= 1
+        admin.pause("a", None)
+        assert shares.paused("a", "codex")
+    finally:
+        h.stop()
+
+
+def test_uncapped_pool_checks_open_members_without_writer(tmp_path, monkeypatch):
+    h = Harness(tmp_path)
+    try:
+        shares = h.server.state.shares
+        with monkeypatch.context() as patch:
+            patch.setattr(shares, "transaction", lambda: pytest.fail("extra share writer"))
+            assert shares.closed("account", "member") is None
+            shares.require_usage_read("member")
+        admin = Shares(h.home)
+        admin.set("account", "member", 0, None)
+        assert shares.closed("account", "member")
+        admin.remove("account", "member")
+        assert shares.closed("account", "member") is None
+    finally:
+        h.stop()
