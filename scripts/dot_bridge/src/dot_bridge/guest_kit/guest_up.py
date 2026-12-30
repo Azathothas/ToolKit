@@ -24,7 +24,7 @@ LEASE = Path("/workspace/lease")
 VM = LEASE / "vm"
 INBOX = LEASE / "in"
 CONTROL = "guest.sock"
-ACTIONS = ("up", "stop", "restart", "kill", "status", "ident")
+ACTIONS = ("up", "stop", "restart", "kill", "status", "ident", "router")
 # Supervisor networks that run podnet route, and the route each one selects. "warp" is podnet with
 # `via: warp`; "podnet" is podnet with `via: out` through the host proxy. passt is the last fallback.
 ROUTES = {"warp": "warp", "podnet": "out"}
@@ -1103,7 +1103,7 @@ def lifecycle(root, args):
             if action != "status":
                 reap_namespaces(root)
             return {"state": "stopped"}
-        if action == "ident":
+        if action in ("ident", "router"):
             raise
     settings_path = root / "settings.json"
     if settings_path.exists():

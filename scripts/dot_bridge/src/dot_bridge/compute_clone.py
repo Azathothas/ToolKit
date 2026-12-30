@@ -319,7 +319,7 @@ def stage_reserved(
         ) from None
 
 
-def verify_activation(manager, item, proof, *, node_command, restart):
+def verify_activation(manager, item, proof, *, node_command, restart, control_login=None):
     """Run under replacement exclusion after activation and checksum verification.
 
     The provider supplies a trusted command printing just the current network name.
@@ -357,7 +357,11 @@ def verify_activation(manager, item, proof, *, node_command, restart):
         if len(pins) != 1:
             stop()
         # ssh_invocation enforces the recorded host pin and disables connection sharing.
-        argv, env = ssh_invocation(manager, worker, row, "auto", node_command)
+        argv, env = (
+            control_login(manager, worker, row, node_command)
+            if control_login
+            else ssh_invocation(manager, worker, row, "auto", node_command)
+        )
         try:
             reply = subprocess.run(
                 argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90

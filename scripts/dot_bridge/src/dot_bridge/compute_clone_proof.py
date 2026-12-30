@@ -4,7 +4,7 @@
 from collections import defaultdict
 from pathlib import PurePosixPath
 
-from .compute_clone_guest import TRANSFER_REASON, observed
+from .compute_clone_guest import BASELINE, TRANSFER_REASON, observed
 
 
 def known_bytes(row):
@@ -38,6 +38,8 @@ def compare(source, copied, fresh, destination, other):
     """The caller collects fresh manifests from both disks under writer exclusion.
     copied is the second pass source receipt. destination describes the restored paths.
     """
+    from .compute_clone_files import ACCOUNTS
+
     equal, differ, intentional, missing = [], [], [], []
     examined = set()
     excluded = set()
@@ -51,12 +53,19 @@ def compare(source, copied, fresh, destination, other):
     for row in source["files"]:
         name = row["path"]
         examined.add(name)
-        if row["reason"] in planned:
+        account = name in ACCOUNTS
+        if account or row["reason"] in planned:
             excluded.add(name)
             if name in copied or name in destination:
                 differ.append(dict(path=name, reason="excluded file present in staging"))
             else:
-                intentional.append(dict(path=name, reason=row["reason"], bytes=known_bytes(row)))
+                intentional.append(
+                    dict(
+                        path=name,
+                        reason="destination account database preserved" if account else row["reason"],
+                        bytes=known_bytes(row),
+                    )
+                )
             continue
         if name in copied:
             continue
@@ -102,3 +111,33 @@ def compare(source, copied, fresh, destination, other):
         name_moved=False,
         folders_left_behind=folders_left(source, equal, missing, intentional, differ),
     )
+
+
+def inventory_blockers(unknown):
+    """Unresolved observations that could hide machine identity, selected files or package state."""
+    # The package inventories and live manifests attest their declared scope.
+    # BASELINE describes the limit of image-wide coverage on every inspection.
+    return [entry for entry in unknown if entry != BASELINE]
+
+
+def package_paths_missing(source, other):
+    expected = [r for r in source if r["reason"] == "restore through the package manager"]
+    if not expected:
+        return []
+    actual = {r["path"]: r for r in other}
+    missing = []
+    for row in expected:
+        found = actual.get(row["path"])
+        if not found or found["kind"] != row["kind"] or row["kind"] != "directory" and found["bytes"] != row["bytes"]:
+            missing.append(row["path"])
+    return missing
+
+
+def scoped_blockers(inventory, *, privileged):
+    unknown = inventory.get("unknown", ())
+    if privileged:
+        return inventory_blockers(unknown)
+    # A plain login cannot restore another owner's files. Keep every omission in the
+    # coverage report, and block on unresolved identity or unreadable work of this login.
+    limited = {row["path"] for row in inventory.get("files", ()) if row.get("plain_limit")}
+    return inventory_blockers(p for p in unknown if p not in limited and p != "/root" and not p.startswith("/root/"))

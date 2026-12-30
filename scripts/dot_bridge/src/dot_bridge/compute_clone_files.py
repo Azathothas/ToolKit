@@ -16,7 +16,13 @@ from .replace_files import publish
 from .compute_clone_identity import HOST_LINE, state_record
 from .compute_clone_sparse import data_extents, file_checksum, sparse_checksum
 
-TAKE = {"present on source", "unowned by dpkg", "differs from installed package", "secret included by request"}
+TAKE = {
+    "installed package has no verified checksum",
+    "present on source",
+    "unowned by dpkg",
+    "differs from installed package",
+    "secret included by request",
+}
 # Account databases are rebuilt through account management on the reserved destination.
 ACCOUNTS = {
     "/etc/passwd",

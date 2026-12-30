@@ -8,6 +8,7 @@ import re
 import tempfile
 
 from . import compute_clone_files as files
+from .compute_clone_activate import digest
 from . import compute_clone_proof as proof
 
 
@@ -22,6 +23,45 @@ def save(path, data):
             os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
+
+
+def prepare_source(folder, disk_hash, *, cancel=False):
+    """Under the source lock, clear only this operation's interrupted pack files."""
+    from .compute_clone_routes import valid_place
+
+    receipt = folder / "source.receipt"
+    if receipt.is_symlink():
+        raise files.Conflict("The source receipt was redirected.")
+    abandoned = [p for p in folder.iterdir() if re.fullmatch(r"pass-[a-z0-9_]{8}", p.name)]
+    try:
+        saved = json.loads(receipt.read_bytes())
+    except FileNotFoundError:
+        if abandoned or (folder / "stage.receipt").exists():
+            raise files.Conflict("The transfer scratch has no matching source receipt.")
+        saved = dict(disk_hash=disk_hash)
+        save(receipt, saved)
+    if saved["disk_hash"] != disk_hash or saved.get("cancelled") and not cancel:
+        raise files.Conflict("The source reservation changed or was cancelled.")
+    for work in abandoned:
+        valid_place(work)
+        if work.is_mount():
+            raise files.Conflict("A mount occupies the transfer scratch.")
+        for entry in work.iterdir():
+            if entry.name in ("1.tar", "2.tar") and entry.is_file() and not entry.is_symlink():
+                entry.unlink()
+            elif re.fullmatch(r"tmp[a-z0-9_]{8}", entry.name):
+                valid_place(entry)
+                if entry.is_mount() or any(
+                    f.name != "payload.tar" or f.is_symlink() or not f.is_file() for f in entry.iterdir()
+                ):
+                    raise files.Conflict("The private archive directory changed.")
+                (entry / "payload.tar").unlink(missing_ok=True)
+                entry.rmdir()
+            else:
+                raise files.Conflict("An unexpected file occupies the private archive directory.")
+        work.rmdir()
+    if cancel and not saved.get("cancelled"):
+        save(receipt, dict(saved, cancelled=True))
 
 
 def destination(verb, body, stage, received, inspect):
@@ -61,13 +101,13 @@ def destination(verb, body, stage, received, inspect):
         raise ValueError("Invalid staging operation.")
 
 
-def stage(root, scratch, inspect, send, remote):
+def stage(root, scratch, inspect, send, remote, *, assess=None):
     """Called on the source. send transfers an archive to the fenced destination.
     inspect surveys this login. remote invokes destination on the same reserved disk.
     """
     previous = remote("previous", {})
     passes = []
-    with tempfile.TemporaryDirectory(dir=scratch) as folder:
+    with tempfile.TemporaryDirectory(prefix="pass-", dir=scratch) as folder:
         for number in (1, 2):
             archive = Path(folder) / f"{number}.tar"
             # Only the live first pass may race writers. Reapply the full
@@ -106,4 +146,19 @@ def stage(root, scratch, inspect, send, remote):
     fresh = files.snapshot(root, source)
     other = remote("inspect", {})
     checked = proof.compare(source, previous, fresh, other["manifest"], other["inventory"])
-    return dict(state="staged", name_moved=False, passes=passes, proof=checked)
+    return dict(
+        **(
+            {
+                "blockers": sorted(set(assess(source) + assess(other["inventory"]))),
+                "package_paths_missing": proof.package_paths_missing(source["files"], other["inventory"]["files"]),
+            }
+            if assess
+            else {}
+        ),
+        **({"enabled_units": source["enabled_units"]} if "enabled_units" in source else {}),
+        state="staged",
+        name_moved=False,
+        passes=passes,
+        proof=checked,
+        digest=digest(fresh),
+    )

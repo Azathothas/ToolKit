@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 
-from .compute_clone_guest import observed
+from .compute_clone_guest import login_command, observed
 
 
 def available_formula_version(name):
@@ -53,7 +53,7 @@ def install_command(tool, package, *, lookup=available_formula_version, present=
 def install(argv):
     try:
         return subprocess.run(
-            argv,
+            login_command(argv),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

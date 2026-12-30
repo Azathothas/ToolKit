@@ -9,14 +9,17 @@ import re
 import subprocess
 import zlib
 
+from . import compute_clone_activate as activate
 from . import compute_clone_files as files
 from . import compute_clone_guest as guest
 from . import compute_clone_packages as packages
 from . import compute_clone_prepared as prepared
+from .compute_clone_proof import scoped_blockers
 from . import compute_clone_routes as routes
 
 MODULES = (
     "compute_clone_wire",
+    "compute_clone_activate",
     "compute_clone_files",
     "compute_clone_guest",
     "compute_clone_identity",
@@ -64,7 +67,9 @@ def call(argv, request, env=None, timeout=900):
         )
         if reply.returncode == 0:
             out = json.loads(reply.stdout)
-            if "value" in out:
+            if not isinstance(out, dict):
+                raise RemoteError("clone_response_unconfirmed")
+            if set(out) == {"value"}:
                 return out["value"]
             if out.get("error") in {
                 "clone_disk_changed",
@@ -80,28 +85,81 @@ def call(argv, request, env=None, timeout=900):
     raise RemoteError("clone_response_unconfirmed")
 
 
+def installed_packages():
+    return guest.packages(lambda *args: guest.query(*args) or "", set())
+
+
 def serve(request, root, private):
     try:
         if not re.fullmatch("[0-9a-f]{24}", request["id"]):
             raise files.Conflict("Invalid reservation.")
         if not routes.same_disk(root, request["kind"], request["disk_hash"]):
             return {"error": "clone_disk_changed"}
+        cleaning = request["verb"] == "clean-source"
+        if cleaning and not os.path.lexists(private):
+            return {"value": True}
         private.mkdir(mode=0o700, parents=True, exist_ok=True)
         routes.valid_place(private)
         folder = private / request["id"]
+        if cleaning and not os.path.lexists(folder):
+            return {"value": True}
         folder.mkdir(mode=0o700, exist_ok=True)
         routes.valid_place(folder)
         verb, body = request["verb"], request["body"]
-        if verb == "stage":
+        if verb == "ping":
+            result = True
+        elif verb == "stage" or cleaning:
             with files.stage_lock(folder / "source"):
-                result = stage(root, folder, request)
-        elif verb == "packages":
-
-            def installed():
-                return guest.inventory(root)["packages"]
-
+                prepared.prepare_source(folder, request["disk_hash"], cancel=cleaning)
+                result = True if cleaning else stage(root, folder, request)
+        elif verb == "activate":
             with files.stage_lock(folder / "stage.receipt"):
-                result = packages.restore(body["packages"], installed)
+                receipt = json.loads((folder / "stage.receipt").read_bytes())
+                current = receipt["previous"]
+                before = guest.inventory(
+                    root, host_pins=body.get("host_pins", []), privileged=getattr(os, "geteuid", lambda: 1)() == 0
+                )
+                expected = body["digest"]
+                if activate.digest(current) != expected:
+                    raise files.Conflict("Another manifest owns the staging tree.")
+                installed = folder / "activated.json"
+                try:
+                    prior = json.loads(installed.read_bytes())
+                except FileNotFoundError:
+                    prior = {}
+                activate.remove_previous(root, prior, current, before)
+                # Record the paths before the first live write. A retry verifies each stale leaf before removing it.
+                prepared.save(installed, current)
+                live = activate.install(root, folder / "stage", current, before, body["units"])
+                prepared.save(folder / "settings.json", dict(units=body["units"], packages=body["packages"]))
+                result = dict(equal=live == current, entries=len(live))
+        elif verb == "confirm-live":
+            current = json.loads((folder / "activated.json").read_bytes())
+            settings = json.loads((folder / "settings.json").read_bytes())
+            wanted = {(r["manager"], r["name"], r["version"]) for r in settings["packages"]}
+            result = (
+                activate.live_proof(root, current, body["digest"])
+                and set(map(tuple, settings["units"])).issubset(map(tuple, activate.units()))
+                and wanted <= guest.observed(installed_packages())
+            )
+        elif verb == "confirm-source":
+            source = guest.inventory(
+                root,
+                unit_states=True,
+                host_pins=body["host_pins"],
+                with_secrets=body["with_secrets"],
+                privileged=getattr(os, "geteuid", lambda: 1)() == 0,
+            )
+            wanted = {(r["manager"], r["name"], r["version"]) for r in body["packages"]}
+            result = (
+                not scoped_blockers(source, privileged=getattr(os, "geteuid", lambda: 1)() == 0)
+                and source["enabled_units"] == body["units"]
+                and guest.observed(source["packages"]) == wanted
+                and activate.digest(files.snapshot(root, source)) == body["digest"]
+            )
+        elif verb == "packages":
+            with files.stage_lock(folder / "stage.receipt"):
+                result = packages.restore(body["packages"], installed_packages)
         else:
             result = prepared.destination(
                 verb,
@@ -110,6 +168,8 @@ def serve(request, root, private):
                 private,
                 lambda: guest.inventory(root, privileged=getattr(os, "geteuid", lambda: 1)() == 0),
             )
+        if verb in ("confirm-source", "confirm-live") and result is True and body.get("package_paths"):
+            result = {"package_digest": activate.package_digest(root, body["package_paths"])}
         return {"value": result}
     except RemoteError as exc:
         return {"error": exc.code}
@@ -133,18 +193,23 @@ def stage(root, folder, request):
         roads = {key: [*argv[:-1], "sudo -n -H -- " + argv[-1]] for key, argv in roads.items()}
         interpreter = "sudo -n -H -- " + interpreter
 
+    control_paths = list(roads.values())
+
     def remote(verb, data):
         # The data goes by the measured route. Each control word needs one confirmed receiver.
-        for road in roads.values():
+        for road in control_paths.copy():
             try:
-                return call(
+                value = call(
                     [*road[:-1], interpreter], dict(target, id=request["id"], verb=verb, body=data), timeout=None
                 )
+                control_paths.remove(road)
+                control_paths.insert(0, road)
+                return value
             except RemoteError as exc:
                 if exc.code != "clone_response_unconfirmed":
                     raise
                 # A lost reply to an installation cannot authorize another installation.
-                if verb == "packages":
+                if verb in ("packages", "activate"):
                     raise
         raise RemoteError("clone_response_unconfirmed")
 
@@ -152,11 +217,59 @@ def stage(root, folder, request):
         return guest.inventory(
             root,
             host_pins=body.get("host_pins", ()),
+            unit_states=True,
             with_secrets=body.get("with_secrets") is True,
             privileged=getattr(os, "geteuid", lambda: 1)() == 0,
         )
 
-    package_result = remote("packages", {"packages": inspect()["packages"]})
-    report = prepared.stage(root, folder, inspect, lambda archive: routes.transfer(archive, roads), remote)
+    if remote("ping", {}) is not True:
+        raise files.Conflict("The destination disk did not confirm the control path.")
+    package_result = remote("packages", {"packages": installed_packages()})
+    assessment = (
+        {"assess": lambda survey: scoped_blockers(survey, privileged=body.get("privileged", False))}
+        if body.get("activate")
+        else {}
+    )
+    report = prepared.stage(
+        root, folder, inspect, lambda archive: routes.transfer(archive, roads), remote, **assessment
+    )
+    if body.get("activate"):
+        proof = report["proof"]
+        # The full coverage report includes the limits of optional package tools, mounts and base-image metadata.
+        # None of those is a receipt for an installed file. Compare the selected live entries independently.
+        blockers = [
+            r
+            for r in proof["missing"]
+            if (body.get("privileged") or r["reason"] not in ("requires another owner", "requires another group"))
+            and r["reason"]
+            not in {
+                "restore through the package manager",
+                "recreate accounts on the destination",
+                "external mount excluded",
+            }
+        ]
+        settings = set(proof["settings_to_verify"]) - {"units", "crontabs"}
+        if not (
+            blockers
+            or settings
+            or proof["differ"]
+            or package_result["missing"]
+            or proof["missing_packages"]
+            or report["blockers"]
+            or report["package_paths_missing"]
+        ):
+            live = remote(
+                "activate",
+                dict(
+                    units=report["enabled_units"],
+                    packages=package_result["equal"],
+                    digest=report["digest"],
+                    host_pins=body.get("target_pins", []),
+                ),
+            )
+            if live.get("equal") is True and live["entries"] == len(proof["equal"]):
+                report["activation"] = dict(state="verified", name_moved=False, entries=live["entries"])
+        if "activation" not in report:
+            report["activation"] = dict(state="unverified", name_moved=False)
     report["packages"] = package_result
     return report

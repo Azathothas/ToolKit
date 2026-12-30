@@ -44,9 +44,34 @@ SYSTEM = ("/etc/", "/usr/local/", "/opt/")
 BASELINE = "No fresh-image inventory is available. Installed package checksums cover only some system files."
 
 
+LOGIN_TOOLS = {"pip", "npm", "brew", "cargo", "uv", "podman"}
+
+
+def login_command(argv, settings=None):
+    """Ask the original login about its own packages and services during a root filesystem survey."""
+    if (
+        getattr(os, "geteuid", lambda: -1)() == 0
+        and (user := os.environ.get("SUDO_USER"))
+        and (uid := os.environ.get("SUDO_UID", "")).isdecimal()
+        and (argv[0] in LOGIN_TOOLS or tuple(argv[:2]) == ("systemctl", "--user"))
+    ):
+        return [
+            "sudo",
+            "-n",
+            "-i",
+            "-u",
+            user,
+            "--",
+            "env",
+            f"XDG_RUNTIME_DIR=/run/user/{uid}",
+            *(f"{k}={v}" for k, v in (settings or {}).items()),
+            *argv,
+        ]
+    return argv
+
+
 def query(*args):
-    env = dict(
-        os.environ,
+    settings = dict(
         LC_ALL="C",
         PIP_DISABLE_PIP_VERSION_CHECK="1",
         PIP_NO_CACHE_DIR="1",
@@ -56,9 +81,12 @@ def query(*args):
         npm_config_update_notifier="false",
         npm_config_logs_max="0",
     )
+    env = dict(os.environ, **settings)
+    command = login_command(args, settings)
+    optional = args[0] in LOGIN_TOOLS or args[0] in {"snap", "systemctl", "docker"}
     try:
         result = subprocess.run(
-            args,
+            command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -66,6 +94,22 @@ def query(*args):
             cwd="/",
             env=env,
         )
+        if result.returncode == 127 and optional and command != args:
+            # sudo could start the login shell while this optional executable is absent from its PATH.
+            check = [*command[: -len(args)], "sh", "-c", 'command -v "$1" >/dev/null || exit 44', "_", args[0]]
+            if subprocess.run(check, stdin=subprocess.DEVNULL, capture_output=True, timeout=12).returncode == 44:
+                return ""
+        if result.returncode and args[0] == "systemctl" and "list-unit-files" in args:
+            # A login without a user bus can still inspect the enabled links directly on disk.
+            result = subprocess.run(
+                [*command[: -len(args)], args[0], "--root=/", *args[1:]],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=12,
+                env=env,
+            )
+    except FileNotFoundError:
+        return "" if optional and command == args else None
     except (OSError, subprocess.TimeoutExpired):
         return None
     return result.stdout.decode("utf-8", "replace") if result.returncode == 0 else None
@@ -529,7 +573,7 @@ def owner_limit(info, uid, groups):
     return None
 
 
-def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=False, host_pins=()):
+def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=False, host_pins=(), unit_states=False):
     unknown = {BASELINE}
     mounts = mount_points(root, unknown)
 
@@ -838,6 +882,7 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
             except OSError:
                 unknown.add(row["path"])
     units = set()
+    enabled = []
     for options in [(), ("--user",)]:
         for line in ask(
             "systemctl", *options, "list-unit-files", "--state=enabled,enabled-runtime", "--no-legend", "--no-pager"
@@ -845,6 +890,8 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
             parts = line.split()
             if len(parts) >= 2 and parts[1] in ("enabled", "enabled-runtime"):
                 units.add(parts[0])
+                if unit_states:
+                    enabled.append(["user" if options else "system", parts[1], parts[0]])
     containers = {}
     volume_bytes = {}
     for engine in ("docker", "podman"):
@@ -884,6 +931,7 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
     )
     return dict(
         schema="compute-clone-inventory/1",
+        privileged=privileged,
         volume_sizes=volume_bytes,
         apt_image_changes=apt_changes,
         secret_files=secret_files,
@@ -898,6 +946,7 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
         packages=installed,
         package_scope="Package tools report this login's active environments. Lists can include image packages and dependencies.",
         units=sorted(units),
+        **({"enabled_units": sorted(enabled)} if unit_states else {}),
         crontabs=sorted(crons),
         containers=containers,
         processes=processes,

@@ -69,6 +69,39 @@ def helper(manager, handle, row, request):
         child.stdout.close()
 
 
+def disk_call(manager, item, worker, verb, body):
+    import hashlib
+    from . import compute_clone_wire as wire
+
+    row, mark = work.recorded_disk(manager, item, worker)
+    ((kind, value),) = mark.items()
+    interpreter = [*(["sudo", "-n", "-H", "--"] if "guest_options" in row["compute"] else []), "python3", "-IB", "-"]
+    cmd, env = invocation(manager, worker, row, interpreter)
+    request = dict(
+        id=item["id"],
+        kind=kind,
+        disk_hash=hashlib.sha256(value.encode()).hexdigest(),
+        verb=verb,
+        body=dict(body, host_pins=compute_clone.host_pins(row)),
+    )
+    return wire.call(cmd, request, env=env, timeout=None)
+
+
+def clean_source(manager, item):
+    from .compute_writers import activity
+
+    try:
+        with activity(manager, item["handle"], "clone cleanup"):
+            if disk_call(manager, item, item["handle"], "clean-source", {}) is True:
+                return
+    except (BridgeError, ValueError, OSError):
+        pass
+    raise BridgeError(
+        "The candidate releases are confirmed. Source archive cleanup is pending. Repeat the cancellation.",
+        code="cleanup_pending",
+    )
+
+
 def stage(manager, item):
     compute_clone.require_offered()
     old, new = item["handle"], work.candidate(item)
