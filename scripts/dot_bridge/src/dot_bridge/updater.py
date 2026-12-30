@@ -521,6 +521,25 @@ def install_version(folder, command):
         _populate_release(folder, command)
 
 
+def _installer_lines(stream):
+    from .errors import _PEM_BEGIN_RE, _PEM_END_RE
+
+    inside_key = False
+    for raw in stream:
+        line = raw.decode("utf-8", errors="replace")
+        if inside_key:
+            end = _PEM_END_RE.search(line)
+            if not end:
+                continue
+            line = line[end.end() :]
+            inside_key = False
+        for begin in _PEM_BEGIN_RE.finditer(line):
+            if not _PEM_END_RE.search(line, begin.end()):
+                inside_key = True
+                break
+        yield redact_text(line).rstrip("\r\n") + "\n"
+
+
 def _populate_release(folder, command):
     (folder / "installing").touch()
     if os.name != "posix":
@@ -541,16 +560,15 @@ def _populate_release(folder, command):
         environment["PATH"] = os.pathsep.join([*os.get_exec_path(environment), str(folder / "bin")])
         installer = subprocess.Popen(
             command,
-            stdout=sys.stderr,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             env=environment,
             **options,
         )
     with installer:
         try:
             detail = ""
-            for line in installer.stderr:
-                line = redact_text(line.decode("utf-8", errors="replace"))
+            for line in _installer_lines(installer.stdout):
                 sys.stderr.write(line)
                 detail = (detail + line)[-4096:]
             code = installer.wait()

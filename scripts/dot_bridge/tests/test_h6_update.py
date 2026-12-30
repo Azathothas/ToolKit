@@ -1214,3 +1214,21 @@ def test_rollback_keeps_archive_updater(update, monkeypatch):
     monkeypatch.setattr(release_layout, "public_launcher", lambda _: launcher)
     monkeypatch.setattr(release_layout.subprocess, "call", lambda *_: pytest.fail("forwarded to Git updater"))
     release_layout.forward("dot_bridge")
+
+
+@pytest.mark.parametrize("terminated", [True, False])
+def test_install_diagnostics_scrub_both_streams_and_multiline_values(tmp_path, capfd, terminated):
+    import sys
+
+    header = "-----BEGIN " + "PRIVATE KEY-----"
+    footer = "-----END " + "PRIVATE KEY-----"
+    output = "error: invalid archive token=private-fixture\n" + header + "\nfixture-body"
+    if terminated:
+        output += "\n" + footer + "\ncheck the archive"
+    command = [sys.executable, "-c", f"import sys; print({output!r}, flush=True); sys.exit(2)"]
+    with pytest.raises(ValueError) as failure:
+        updater.install_version(tmp_path / "dot-bridge-v0.2.3", command)
+    diagnostic = capfd.readouterr().err + str(failure.value)
+    assert "invalid archive" in diagnostic
+    assert "private-fixture" not in diagnostic and "fixture-body" not in diagnostic
+    assert ("check the archive" in diagnostic) == terminated
