@@ -595,3 +595,18 @@ def test_old_client_extension_is_visible_without_inventing_a_count(previous):
     assert view["old_renewals"] is None
     assert view["old_paid_seconds"] == 36 * 3600
     assert "36 paid lease hours" in view["old_notice"] and "unknown" in view["old_notice"]
+
+
+def test_final_source_hash_observes_a_save_during_winner_check(previous, monkeypatch):
+    s = previous(renew_until_verified=True)
+    quiet_checks(monkeypatch)
+    files = {"work": "a" * 64}
+
+    def winner(*args):
+        files["late"] = "b" * 64
+        return []
+
+    monkeypatch.setattr(compute_replace_left, "missing", winner)
+    monkeypatch.setattr(end.work, "inventory", lambda *args: dict(files))
+    assert life.renew(s.manager, HANDLE, s.grant - 900)
+    assert "/workspace/late" in s.manager.record(HANDLE)["compute"]["replacement_old"]["finding"]

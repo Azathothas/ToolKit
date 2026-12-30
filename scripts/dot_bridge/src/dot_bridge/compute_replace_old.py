@@ -146,19 +146,6 @@ def check(manager, worker, row, note):
         with compute_writers.activity(manager, worker, "inspection", exclusive=True):
             from . import compute_replace_left as left
 
-            current = work.inventory(manager, note, worker)
-            if current != note["files"]:
-                changed = sorted(
-                    n for n in current.keys() | note["files"].keys() if current.get(n) != note["files"].get(n)
-                )
-                if note.get("path_baseline"):
-                    details = work.remote(manager, note, worker, "changes", note.get("notice_digest", ""))
-                    if details["paths"]:
-                        names = work.named_entries(details["paths"])
-                        if details["total"] > len(details["paths"]):
-                            names += f" (all {details['total']} paths in ~/.cache/dot-bridge/replace-{note['id']}/changed-paths.json)"
-                        return "workspace changed: " + names
-                return "workspace changed: " + work.named_entries(changed)
             end.holdings(manager, row, note["files"], kept=True)
             verified = left.has_copy(manager, note, through=row["compute"]["grant"])
             if note["files"] and not verified:
@@ -173,10 +160,24 @@ def check(manager, worker, row, note):
                 return "incomplete inspection"
             # The home folder was compared above, by content.
             data = [d for d in found["data"] if not str(d.get("path")).startswith(outside["home"] + "/")]
+            lost = left.missing(manager, note, list(note["files"]))
+            current = work.inventory(manager, note, worker)
+            if current != note["files"]:
+                changed = sorted(
+                    n for n in current.keys() | note["files"].keys() if current.get(n) != note["files"].get(n)
+                )
+                if note.get("path_baseline"):
+                    details = work.remote(manager, note, worker, "changes", note.get("notice_digest", ""))
+                    if details["paths"]:
+                        names = work.named_entries(details["paths"])
+                        if details["total"] > len(details["paths"]):
+                            names += f" (all {details['total']} paths in ~/.cache/dot-bridge/replace-{note['id']}/changed-paths.json)"
+                        return "workspace changed: " + names
+                return "workspace changed: " + work.named_entries(changed)
             # A tracked deletion has no file for the content comparison to see.
             if found["repositories"] or data or found.get("unfinished_jobs"):
                 return "additional work"
-            if lost := left.missing(manager, note, list(note["files"])):
+            if lost:
                 return "workspace files that the new machine does not have: " + ", ".join(map(printable, lost[:4]))
             work.workspace_idle(manager, note, sessions=True)
     except BridgeError as exc:
