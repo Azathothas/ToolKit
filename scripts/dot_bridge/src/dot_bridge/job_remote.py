@@ -263,7 +263,7 @@ def adopted_children():
     return children
 
 
-def keep(job, meta, ready, lock):
+def keep(job, meta, ready, lock, setup_limit=None):
     """Run the job to its end. `ready` tells the starter that the job runs, or why it does not."""
     with suppress(OSError, AttributeError):
         ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)
@@ -354,7 +354,12 @@ def keep(job, meta, ready, lock):
             group(pid, signal.SIGTERM)
         elif now - closing > 2:
             group(pid, signal.SIGKILL)
-        if stop_requested(job, meta):
+        timed_out = (
+            setup_limit is not None
+            and closing - began >= setup_limit
+            and os.waitstatus_to_exitcode(status) in (124, 137, -signal.SIGKILL)
+        )
+        if timed_out or stop_requested(job, meta):
             # Once their parent exits, even new-session descendants are adopted by this subreaper.
             # Until this single-threaded keeper reaps a child, its PID cannot belong to anyone else.
             children = adopted_children()
@@ -466,6 +471,9 @@ def start(spec):
             "invalid_command",
             "Put the program and its arguments after -- (MCP: pass a nonempty argv array of strings without NUL).",
         )
+    setup_limit = spec.get("setup_limit")
+    if setup_limit is not None and (type(setup_limit) is not int or setup_limit < 1):
+        raise Refused("invalid_command", "Supply a positive setup time limit in seconds.")
     workspace = Path("/workspace")
     place = Path(spec.get("dir") or (workspace if workspace.is_dir() else Path.home())).expanduser().resolve()
     if not place.is_dir():
@@ -533,7 +541,7 @@ def start(spec):
             if os.fork():
                 os._exit(0)
             try:
-                keep(job, meta, ready, lock)
+                keep(job, meta, ready, lock, setup_limit)
             finally:
                 os._exit(0)
         os.close(ready)

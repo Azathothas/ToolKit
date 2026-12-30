@@ -868,3 +868,17 @@ def test_setup_can_limit_one_step_and_continue_with_the_next(cloud, machine, set
     result = setup(cloud.manager, handle, "script", data)
     assert result["exit_code"] == 0
     assert (machine.home / "next-step").exists() and not (machine.home / "late").exists()
+
+
+@LINUX
+def test_timed_out_setup_collects_its_detached_child(cloud, machine, setup_transport):
+    handle = cloud.lease("box")
+    script = b"""setsid sh -c 'trap "" TERM; exec sleep 30' </dev/null >/dev/null 2>&1 &
+echo $! > pid
+exec sleep 30
+"""
+    result = setup(cloud.manager, handle, "script", script, timeout="1s")
+    assert result["exit_code"] in (124, 137)
+    child = int((machine.home / "pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
