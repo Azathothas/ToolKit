@@ -62,8 +62,13 @@ elif verb == "connect":
     if Path(words[words.index("--token-file") + 1]).read_text() != (relay / (words[0] + ".token")).read_text():
         print("podnet: the relay refused the connect token", file=sys.stderr); sys.exit(78)
     s = socket.socket(socket.AF_UNIX)
-    try: s.connect(str(relay / words[0]))
-    except OSError: print("podnet: node offline", file=sys.stderr); sys.exit(69)
+    until = time.monotonic() + int(words[words.index("--wait") + 1])
+    while True:
+        try: s.connect(str(relay / words[0])); break
+        except (FileNotFoundError, ConnectionRefusedError):
+            if time.monotonic() >= until:
+                print("podnet: node offline", file=sys.stderr); sys.exit(75)
+            time.sleep(0.1)
     def out():
         try: carry(lambda n: os.read(0, n), s.sendall); s.shutdown(1)
         except OSError: pass

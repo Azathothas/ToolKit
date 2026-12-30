@@ -479,6 +479,41 @@ def test_group_close_reports_its_configured_capacity(monkeypatch, capsys):
     assert f"{group_door.CONNECTIONS} connections" in capsys.readouterr().err
 
 
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="The group door runs on Linux")
+@pytest.mark.parametrize("duration", [0.25, 60])
+def test_a_cut_session_is_an_error_and_is_not_repeated(monkeypatch, capsys, duration):
+    """podnet v0.4.0-beta.31 ends with 69 where the build before gave 0 for an upload that was cut."""
+    import io
+    import subprocess
+    from dot_bridge import group_door
+
+    clock, started = [100.0], []
+
+    class Session:
+        returncode, stderr = None, io.BytesIO(b"podnet: the session was cut\n")
+
+        def __init__(self, *args, **kwargs):
+            started.append(args)
+
+        def wait(self, timeout=None):
+            if timeout and duration > timeout:
+                raise subprocess.TimeoutExpired("podnet", timeout)
+            self.returncode = 69
+            clock[0] += duration
+            return 69
+
+    monkeypatch.setattr(group_door, "stored", lambda _: {"peer": {"expires": time.time() + 10}})
+    monkeypatch.setattr(group_door, "way_in", lambda *args: [])
+    monkeypatch.setattr(group_door.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(group_door.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(group_door.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(group_door.os, "dup2", lambda *args: None)
+    monkeypatch.setattr(group_door.subprocess, "Popen", Session)
+    assert group_door.dial("peer") == 69 and len(started) == 1
+    said = capsys.readouterr().err
+    assert said.startswith("Cut or failed: the connection to peer over the relay") and "session was cut" in said
+
+
 def test_leave_retries_a_local_cleanup_failure(owner, monkeypatch):
     from pathlib import Path
 

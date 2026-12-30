@@ -169,3 +169,16 @@ def test_a_release_without_the_file_changes_nothing(tree, monkeypatch):
     with pytest.raises(SystemExit, match="has no podnet"):
         tree.podnet("NEXT")
     assert tree.pins_now() == before
+
+
+def test_the_relay_copy_and_guest_use_the_verified_beta31_router():
+    from dot_bridge import compute_copy
+
+    digest = "2ced99e815f37d497493b190b97b1d80e97ce39df6603ae3139603f50d8830ea"  # PinnedSha256
+    with compute_copy.over_relay() as grant:
+        assert grant["podnet"]["sha256"] == verify.read_pins()["PIN_PODNET"] == digest
+        assert "/v0.4.0-beta.31/" in grant["podnet"]["sources"][0]
+    for manifest in ("kit.pin", "alt.pin"):
+        text = (compute_guest.KIT / "vm" / manifest).read_text(encoding="utf8")
+        current, _, previous, _ = release_cache.router_sources(text)
+        assert current[0] == digest and previous[0] == verify.read_pins()["PIN_PODNET_PREVIOUS"]

@@ -42,7 +42,7 @@ CONFIG_LINE = b"Include dot-bridge-group.conf\n"
 LEAD_S = 3600  # A pair with less time than this is replaced at a look.
 READY_S = 20
 CONNECTIONS = 64  # Maximum number of simultaneous server processes at the group door.
-UNREACHED = 69  # EX_UNAVAILABLE, also of podnet: no session was opened, and nothing of ssh was read.
+UNREACHED = 69  # EX_UNAVAILABLE includes a cut session.
 TRY_S = 12  # So long can the other machine be away for a moment, for example because its door starts again.
 CLOSE_S = 10  # So long can podnet take to end its session after ssh has ended.
 RESTRICTED = "AllowTcpForwarding no\nAllowStreamLocalForwarding no\n"  # The first word about a thing counts.
@@ -87,7 +87,18 @@ def node(pair):
 
 
 def way_in(pair, token_file):
-    return [str(PODNET), "relay", "connect", pair["name"], "--token-file", str(token_file), "--resume", "-q"]
+    return [
+        str(PODNET),
+        "relay",
+        "connect",
+        pair["name"],
+        "--token-file",
+        str(token_file),
+        "--resume",
+        "--wait",
+        str(TRY_S),
+        "-q",
+    ]
 
 
 def environment():
@@ -401,9 +412,8 @@ def dials():
 
 
 def dial(name):
-    """podnet carries the bytes itself, on the stdin and stdout of ssh. A try that ended within two seconds opened no
-    session and has read nothing, so it can be repeated."""
-    pair, until = stored("pairs").get(name), time.monotonic() + TRY_S
+    """Let podnet wait for the node before it opens the SSH stream. A cut stream cannot be replayed."""
+    pair = stored("pairs").get(name)
     if pair is None:
         print(f"{name} is not in the group of this lease any more.", file=sys.stderr)
         return UNREACHED
@@ -423,30 +433,30 @@ def dial(name):
 
     for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(number, stop)
-    while True:
-        began = time.monotonic()
-        argv = way_in(pair, TOP / "tokens" / name)  # A Ctrl-C of the terminal must not cut it either.
-        child = subprocess.Popen(argv, env=environment(), stderr=subprocess.PIPE, process_group=0)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            child.wait(2)
-        if child.returncode is None:
-            # A session, so no further try needs them. When the other machine ends it, podnet closes its output and
-            # waits for the end of its input. ssh sees that end only if nobody else holds the output.
-            nothing = os.open(os.devnull, os.O_RDWR)
+    began = time.monotonic()
+    argv = way_in(pair, TOP / "tokens" / name)  # A Ctrl-C of the terminal must not cut it either.
+    child = subprocess.Popen(argv, env=environment(), stderr=subprocess.PIPE, process_group=0)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        child.wait(2)
+    if child.returncode is None:
+        # ssh sees EOF from podnet only after this parent releases its copy of the output.
+        nothing = os.open(os.devnull, os.O_RDWR)
+        try:
             os.dup2(nothing, 0)
             os.dup2(nothing, 1)
-        said = child.stderr.read().decode(errors="replace")
-        code, now = child.wait(), time.monotonic()
-        if code != UNREACHED or now - began > 2 or now > until:
-            break
-        time.sleep(1)
+        finally:
+            os.close(nothing)
+    said = child.stderr.read().decode(errors="replace")
+    code, now = child.wait(), time.monotonic()
     if code:
         own = door.read(TOP / "name").strip()
         over = "Its pair at the relay is over, and your PC has to bring the next one. " * (
             pair["expires"] < time.time()
         )
+        # podnet ends with 69 for a session that was cut, too. Then what ssh carried is not whole.
+        what = "Cut or failed: the connection" if code == UNREACHED else "Connection failed"
         print(
-            f"No connection to {name} over the relay: {told(said, 0)}\n{over}The way through your PC is slower and "
+            f"{what} to {name} over the relay: {told(said, 0)}\n{over}The way through your PC is slower and "
             f"needs no relay. Run there: scp -3 {own}.dbr:FILE {name}.dbr:FILE",
             file=sys.stderr,
         )
