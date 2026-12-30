@@ -1273,3 +1273,47 @@ def test_update_refuses_an_active_bootstrap_before_staging(update, monkeypatch):
     result = updater.update_release(args)
     assert "Another installer runs" in result.get("error", "")
     assert not (root / VERSIONS).exists()
+
+
+def test_preview_then_apply_reuses_the_verified_archive(tmp_path, monkeypatch):
+    import zipfile
+    import sys
+
+    tag = "dot-bridge-v0.2.3"
+    tree = "tree-c8f57ae84f04fe445ac9513140095313bcc53e0e"
+    archive = tmp_path / "snapshot.zip"
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("repo/scripts/dot_bridge/pyproject.toml", b"approved project")
+    downloads = []
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "cache"))
+
+    def fetch(url, timeout):
+        downloads.append(url)
+        return archive.open("rb")
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", fetch)
+
+    def build(argv, **kwargs):
+        output = argv[-2]
+        output.mkdir()
+        with zipfile.ZipFile(output / "dot_bridge-0.2.3-py3-none-any.whl", "w") as wheel:
+            wheel.writestr("dot_bridge-0.2.3.dist-info/METADATA", "Name: dot-bridge\nVersion: 0.2.3\n")
+
+    monkeypatch.setattr(updater.release_archive.subprocess, "run", build)
+
+    class StopInstall(Exception):
+        pass
+
+    def uv(argv, **kwargs):
+        assert Path(argv[-1]).is_file()
+        raise StopInstall()
+
+    monkeypatch.setattr(updater.subprocess, "Popen", uv)
+    for stage in ("preview", "apply"):
+        folder = tmp_path / stage / tag
+        folder.mkdir(parents=True)
+        (folder / "lease").touch()
+        with pytest.raises(StopInstall):
+            updater._populate_release(folder, [sys.executable, updater.archive_url("a" * 40)], tree)
+    assert len(downloads) == 1

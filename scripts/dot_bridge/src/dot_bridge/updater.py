@@ -561,6 +561,12 @@ def _installer_lines(stream):
         yield redact_text(line).rstrip("\r\n") + "\n"
 
 
+def release_wheel_cache():
+    if os.name == "nt":
+        return Path(bridge_env.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "DotBridge/wheels"
+    return Path(bridge_env.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "dot-bridge/wheels"
+
+
 def _populate_release(folder, command, tree=None):
     (folder / "installing").touch()
     if os.name != "posix":
@@ -570,7 +576,12 @@ def _populate_release(folder, command, tree=None):
     with reader(folder) as lease:
         if tree:
             source = command[-1]
-            wheel = release_archive.prepared_wheel(command[0], source, tree, folder / "w", folder.name)
+            verified = release_archive.prepared_wheel(command[0], source, tree, release_wheel_cache(), folder.name)
+            # uv records its input. Keep a copy with the installed generation so clearing a cache cannot break its receipt.
+            inputs = folder / "w"
+            inputs.mkdir()
+            wheel = inputs / verified.name
+            shutil.copyfile(verified, wheel)
             atomic_write_text(folder / "archive.json", json.dumps({"url": source, "tree": tree}))
             command = [*command[:-1], str(wheel)]
         if os.name == "nt":
@@ -763,11 +774,7 @@ def replace_first(root, launcher, uv, tag, source=None):
     ):
         source, tree = release_archive.resolve_archive(match[1], read=release_metadata)
     if tree:
-        if os.name == "nt":
-            cache = Path(bridge_env.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "DotBridge/wheels"
-        else:
-            cache = Path(bridge_env.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "dot-bridge/wheels"
-        source = str(release_archive.prepared_wheel(uv, source, tree, cache, tag))
+        source = str(release_archive.prepared_wheel(uv, source, tree, release_wheel_cache(), tag))
     if os.name == "nt":
         anchor = root
         if len(root.parents) > 2 and GENERATION.fullmatch(root.parts[-3]):
