@@ -49,3 +49,14 @@ def test_open_store_does_not_look_empty(tmp_path, monkeypatch):
         result = codex_limits.clear(ref, True)
         assert result["status"] == "blocked" and result["next_command"]
     assert codex_limits.refusals()[0]["ref"] == ref
+
+
+def test_clear_reports_an_unreadable_store_even_before_locking(tmp_path, monkeypatch):
+    path = tmp_path / "codex_limit.json"
+    path.mkdir()
+    monkeypatch.setattr(codex_limits, "_path", lambda: path)
+
+    result = codex_limits.clear("codex-" + "0" * 32, True)
+    assert result["status"] == "blocked"
+    assert result["next_command"] == "dot_bridge recovery status"
+    assert path.is_dir()

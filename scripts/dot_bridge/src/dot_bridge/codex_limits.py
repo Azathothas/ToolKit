@@ -326,23 +326,25 @@ def refusals():
 
 def clear(ref, apply):
     path = _path()
-    if path.is_file():
-        try:
-            with FileLock(str(path) + ".lock", timeout=3):
-                rows = _read(strict=True)
-                for key, row in rows.items():
-                    item = _public(key, row)
-                    if not item or item["ref"] != ref or not re.fullmatch("[a-f0-9]{64}", key):
-                        continue
-                    if not apply:
-                        return dict(item, status="preview", next_command=item["command"] + " --apply")
-                    del rows[key]
-                    atomic_write_text(path, json.dumps(rows), private=True)
-                    return dict(item, status="cleared")
-        except _STORE_ERRORS:
-            return dict(
-                status="blocked",
-                message="The pool could not clear the recorded limit. Check the current refusal.",
-                next_command="dot_bridge recovery status",
-            )
+    try:
+        path.stat()  # Avoid creating a store just to preview an absent refusal.
+        with FileLock(str(path) + ".lock", timeout=3):
+            rows = _read(strict=True)
+            for key, row in rows.items():
+                item = _public(key, row)
+                if not item or item["ref"] != ref or not re.fullmatch("[a-f0-9]{64}", key):
+                    continue
+                if not apply:
+                    return dict(item, status="preview", next_command=item["command"] + " --apply")
+                del rows[key]
+                atomic_write_text(path, json.dumps(rows), private=True)
+                return dict(item, status="cleared")
+    except FileNotFoundError:
+        pass
+    except _STORE_ERRORS:
+        return dict(
+            status="blocked",
+            message="The pool could not clear the recorded limit. Check the current refusal.",
+            next_command="dot_bridge recovery status",
+        )
     return dict(status="stale", next_command="dot_bridge recovery status")
