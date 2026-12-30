@@ -62,6 +62,13 @@ def snapshot(manager, target, visible=None):
             if named:
                 raise BridgeError(detail, code="replacement_pending")
             continue
+        if named and target != handle and (receipt := member.get("replacement_receipt")):
+            if Plan.by_id(manager.path.parent, receipt) is None:
+                raise BridgeError(
+                    f"{handle} already received this name in a replacement. This PC lacks its receipt. "
+                    f"Use dot_bridge compute replace {handle} only to request a fresh batch.",
+                    code="replacement_pending",
+                )
         if member.get("replacement_old") or member.get("replacement_retire"):
             continue
         fault = compute_fitness.verdict(member, time.time())

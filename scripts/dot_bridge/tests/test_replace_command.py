@@ -452,3 +452,28 @@ def test_silent_preview_after_interruption_shows_paid_handles(tmp_path, monkeypa
     report, code = swap.command(manager, "work", dry_run=True)
     text = swap.display(report)
     assert code and "paid" in text and "Nothing was leased" not in text and "billing" in text
+
+
+def test_repeating_completed_alias_on_second_pc_does_not_buy_again(tmp_path):
+    from dot_bridge import compute_replace as swap
+    from dot_bridge.errors import BridgeError
+    from dot_bridge.env_access import Environments
+
+    m = Environments(tmp_path, None, None)
+    handle = "env-" + "1" * 32
+    member = dict(
+        schema=2,
+        generation=handle,
+        workspace_id="d",
+        alias="work",
+        admission="admitted",
+        grant=2_000_000_000,
+        service_allocated_at=1,
+        ttl_seconds=86400,
+        replacement_receipt="a" * 24,
+    )
+    m._store(handle, dict(mode="draft", state="running", compute=member))
+    with pytest.raises(BridgeError, match=handle) as error:
+        swap.snapshot(m, "work")
+    assert error.value.code == "replacement_pending"
+    assert swap.snapshot(m, handle)[0]["handle"] == handle
