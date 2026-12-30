@@ -972,9 +972,14 @@ def warn_during_command(manager, worker, say=lambda text: print(text, file=sys.s
                 member = row["compute"]
                 deadline = member["grant"]
                 warning = expiry_warning(row, deadline, time.time(), worker)
-                if warning and (deadline, bool(member.get("unsaved"))) != last:
+                if member.get("replacement_old"):
+                    from .compute_replace_old import status
+
+                    warning = " ".join(filter(None, (status(member)["old_notice"], warning)))
+                key = (deadline, bool(member.get("unsaved")), member.get("replacement_old"))
+                if warning and key != last:
                     say(warning)
-                    last = (deadline, bool(member.get("unsaved")))
+                    last = key
         except (BridgeError, KeyError, OSError, TypeError, ValueError):
             pass  # Best-effort diagnostics must preserve the command's I/O and exit status.
 

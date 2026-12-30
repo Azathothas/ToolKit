@@ -572,3 +572,14 @@ def test_clean_early_scan_rechecks_each_grant_and_reports_late_path(previous, mo
     quiet_checks(monkeypatch)
     assert not life.renew(s.manager, HANDLE, s.grant - 900)
     assert not life.timer_renewal_due(s.manager.record(HANDLE), s.grant - 60, 0)
+
+
+def test_login_by_source_handle_reports_move_and_late_file(previous):
+    s = previous(renew_until_verified=True)
+    row = s.manager.record(HANDLE)
+    row["compute"]["replacement_old"].update(guard=s.grant, finding="workspace changed: /workspace/late")
+    s.manager._store(HANDLE, row)
+    said = []
+    with life.warn_during_command(s.manager, HANDLE, said.append):
+        pass
+    assert len(said) == 1 and "compute ssh new" in said[0] and "/workspace/late" in said[0]

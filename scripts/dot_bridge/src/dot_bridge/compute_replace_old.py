@@ -281,6 +281,10 @@ def status(member):
     if not kept:
         message += f" compute keep {name} keeps it,"
     message += f" compute down {name} ends it now."
+    if note.get("new"):
+        message = f"Work moved to dot_bridge compute ssh {note['new']}. " + message
+    if note.get("finding") and note["finding"] not in message:
+        message += " Last inspection: " + note["finding"] + "."
     return dict(
         old_expires_at=deadline,
         old_notice=message,
