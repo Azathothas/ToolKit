@@ -969,3 +969,19 @@ def test_pause_after_dispatch_suppresses_quota_refresh(reserve, tmp_path):
         bundle = reserve.h.dispatcher._get_clients(SimpleNamespace(codex_home=tmp_path / name))
         bundle.quota.after_refusal.assert_not_called()
     assert reserve.turns
+
+
+@pytest.mark.parametrize("credit", ["dot", "codex"])
+def test_pause_after_scheduling_login_probe_preserves_quarantine(reserve, credit):
+    state = reserve.h.server.state
+    router = state.dot_pool if credit == "dot" else state.codex_pool
+    member = router.config.members[0]
+    backend = reserve.h.dispatcher._get_clients(member.profile).backend
+    router._store.note(member.account, code="reauth_required")
+    reserve.shares.pause(member.profile.name, None, credit)
+    assert not router._check(member, time.monotonic() + 5)
+    backend.list_dots.assert_not_called()
+    assert router._store.health(member.account).quarantined
+    reserve.shares.resume(member.profile.name, credit)
+    assert router._check(member, time.monotonic() + 5)
+    backend.list_dots.assert_called_once()

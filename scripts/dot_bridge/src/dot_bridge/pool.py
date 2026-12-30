@@ -511,6 +511,8 @@ class DotPool:
             if health.quarantined:
                 if self._verify_login is None or self._login_retry.get(member.account, 0) > time.monotonic():
                     return False
+                if isinstance(self._closed_member(member), AccountPaused):
+                    return False
                 try:
                     account_id = self._verify_login(member, settings)
                     check_budget()
