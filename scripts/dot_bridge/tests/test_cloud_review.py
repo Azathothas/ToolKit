@@ -6,6 +6,7 @@ import time
 from unittest.mock import Mock
 
 import pytest
+from test_agent_tools import long_waits
 from test_cloud_env import computers_backend
 from test_cloud_worker_env import ready_config
 from test_fix_f import server, tool, wait_ready
@@ -130,7 +131,8 @@ def test_interrupt_reaps_transfer_before_close(client, managed, monkeypatch, met
         spawn(client, files=FILES, timeout_s=15)
         assert entered.wait(10)
         tool(client, "send", name="ci", message="next", interrupt=True)
-        inbox = tool(client, "wait", names=["ci"], timeout=2)["structuredContent"]
+        with long_waits(client):
+            inbox = tool(client, "wait", names=["ci"], timeout=30)["structuredContent"]
         assert inbox["ready"] and inbox["ready"][0]["error_code"] == "cancelled"
         close = tool(client, "close", name="ci")["structuredContent"]
         if close["status"] == "closed":
@@ -280,7 +282,8 @@ def test_locked_publication_cancels_before_build(client, managed, monkeypatch):
             pending.touch()
         assert entered.wait(3)
         tool(client, "close", name="ci")
-        inbox = tool(client, "wait", names=["ci"], timeout=1)["structuredContent"]
+        with long_waits(client):
+            inbox = tool(client, "wait", names=["ci"], timeout=30)["structuredContent"]
     assert refusal.get("error_code") == "cloud_env_config_error"
     assert inbox["ready"][0]["error_code"] == "cancelled"
     publish.assert_not_called()

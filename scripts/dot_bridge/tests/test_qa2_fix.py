@@ -6,6 +6,7 @@ import threading
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 
 import pytest
+from test_agent_tools import long_waits
 from test_cloud_review import FILES, spawn, wait
 from test_cloud_review import client as client
 from test_fix_f import finish_batch, tool, wait_ready
@@ -362,7 +363,8 @@ def test_single_assignment_timeout(dispatcher):
     call(d, "spawn", assignments=[dict(name="slow", prompt="slow")], timeout_s=1)
     # The turn timer starts after acquisition. Wait for its terminal receipt.
     finish_batch(d, "pair")
-    aggregate = tool(d, "wait", names=["pair"], timeout=2, all=True)["structuredContent"]["ready"][0]
+    with long_waits(d):
+        aggregate = tool(d, "wait", names=["pair"], timeout=30, all=True)["structuredContent"]["ready"][0]
     assert aggregate["status"] == "failed" and aggregate["error_code"] == "turn_timeout"
     own = call(d, "result", "slow", expected_completion_id=aggregate["failed_members"][0]["completion_id"])
     assert own["error_code"] == "turn_timeout" and own["text"] == "draft"

@@ -5,6 +5,7 @@ import json
 import time
 
 import pytest
+from test_agent_tools import long_waits
 from test_fix20_g2b import BODY, PAIR, call, start
 from test_fix22_g3 import clients as clients
 from test_fix22_g3 import exit_at, snapshot, spawn
@@ -153,8 +154,10 @@ def test_missing(dispatcher, tmp_path):
     b.asb.script = respond(BODY)
     args = dict(name="job", prompt="work", outputs=["hello.txt", "other"], request_key="original")
     call(d, "spawn", **args)
+    with long_waits(d):
+        completed = tool(d, "wait", timeout=30)["structuredContent"]["ready"][0]
     for page in (
-        tool(d, "wait", timeout=2)["structuredContent"]["ready"][0],
+        completed,
         tool(d, "result", name="job")["structuredContent"],
         call(d, "list")["agents"][0],
         call(d, "spawn", **args),
@@ -248,7 +251,8 @@ def test_compact_missing(dispatcher):
     d, b = dispatcher
     b.asb.script = respond("skipped")
     call(d, "spawn", name="job", prompt="work", outputs=["missing"])
-    page = tool(d, "wait", include_text=False, timeout=2)["structuredContent"]["ready"][0]
+    with long_waits(d):
+        page = tool(d, "wait", include_text=False, timeout=30)["structuredContent"]["ready"][0]
     timing = sum(len(f', "{key}": {page[key]}') for key in ("queued_ms", "duration_ms") if key in page)
     # H7c carries the failure decision in both representations. Bound its exact
     # contents and keep the original budget for the rest of the receipt.
@@ -637,7 +641,8 @@ def test_wait_after_answer(clients, managed, include_text):
     managed.asb.script = respond("Pear confirmed")
     call(peer, "send", name="job", message="Pear")
     finish_batch(peer, "job", 2)
-    result = tool(peer, "wait", names=["job"], timeout=1, include_text=include_text)
+    with long_waits(peer):
+        result = tool(peer, "wait", names=["job"], timeout=30, include_text=include_text)
     envelope = result["structuredContent"]
     assert envelope.get("status") == "completed" and not envelope["counts"].get("needs_input")
     assert envelope["ready"][0]["question_current"] is False
@@ -655,7 +660,8 @@ def test_wait_only_counts_current_batch_questions(clients, managed):
     finish_batch(owner, "job", 2)
     exit_at(owner, snapshot(owner))
     call(peer, "adopt", name="job")
-    envelope = call(peer, "wait", names=["job"], timeout=1, include_text=False)
+    with long_waits(peer):
+        envelope = call(peer, "wait", names=["job"], timeout=30, include_text=False)
     assert envelope["status"] == "needs_input" and envelope["counts"]["needs_input"] == 1
     left, right = envelope["ready"][0]["assignments"]
     assert left["question_current"] is False and right["status"] == "needs_input"

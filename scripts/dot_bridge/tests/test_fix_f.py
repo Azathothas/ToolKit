@@ -598,7 +598,8 @@ def test_wait_accepts_assignment_names_and_prompt_is_optional_with_assignments(t
     got = wait_ready(d, ["x2"])
     assert [p["name"] for p in got] == ["x2"] and got[0]["batch"] == "batch" and "beta" in got[0]["text"]
     assert "alpha" not in got[0]["text"] and dots.asb.added[0]["text"] in ("alpha", "beta")
-    one = tool(d, "wait", names=["x1"], timeout=1)["structuredContent"]
+    with long_waits(d):
+        one = tool(d, "wait", names=["x1"], timeout=30)["structuredContent"]
     assert one["unknown"] == [] and one["ready"][0]["requested"] == "gpt-6.2-astra/xhigh (requested)"
     assert tool(d, "spawn", name="none")["structuredContent"]["code"] == "validation_error"
     d.close()

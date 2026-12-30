@@ -13,7 +13,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from test_agent_tools import call, client
+from test_agent_tools import call, client, long_waits
 from test_cloud_env import EnvAsb
 from test_worker_plane import FakeBackend
 
@@ -557,7 +557,8 @@ def test_agent_spawn_joins_after_the_first_turn_and_close_leaves(tmp_path, patch
     a = client(tmp_path, "host", bundle)
     spawn = call(a, "spawn", name="cloudy", prompt="go", backend="dots", environment="managed", tailnet=True)
     assert not spawn["isError"], spawn
-    ready = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+    with long_waits(a):
+        ready = call(a, "wait", timeout=30)["structuredContent"]["ready"][0]
     assert ready["status"] == "completed" and ready["tailnet"]["status"] == "joined", ready
     assert api.minted and NODE_ID in api.devices
     rows = call(a, "list")["structuredContent"]

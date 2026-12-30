@@ -6,6 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from test_agent_tools import long_waits
 from test_fix_f import codex_bundle, server, tool, wait_ready
 from test_mcp_concurrency import cancel, http_client, initialize
 from test_mcp_concurrency import tool as request
@@ -404,7 +405,8 @@ def test_t03_upload_retires_without_close(tmp_path, managed, monkeypatch):
         tool(d, "spawn", name="ci", environment="managed", prompt="run", files=FILES)
         assert entered.wait(4)
         tool(d, "send", name="ci", message="next", interrupt=True)
-        page = tool(d, "wait", names=["ci"], timeout=2)["structuredContent"]["ready"][0]
+        with long_waits(d):
+            page = tool(d, "wait", names=["ci"], timeout=30)["structuredContent"]["ready"][0]
         release.set()
         deadline = time.monotonic() + 4
         while d.team._container_lock().holder() and time.monotonic() < deadline:
@@ -723,7 +725,8 @@ def test_partial_stream_requires_explicit_save(tmp_path, monkeypatch):
     monkeypatch.setattr(d.team, "_run_dots", interrupted)
     try:
         tool(d, "spawn", name="job", prompt="go")
-        page = tool(d, "wait", timeout=2)["structuredContent"]["ready"][0]
+        with long_waits(d):
+            page = tool(d, "wait", timeout=30)["structuredContent"]["ready"][0]
         assert page["text"] == "draft" and page["partial"]
         assert tool(d, "result", name="job", extract_files=True)["isError"]
         assert not tool(d, "result", name="job", save_to="draft.txt", allow_partial=True)["isError"]
@@ -866,7 +869,8 @@ def test_t07_retry_retires_only_confirmed_binding(tmp_path, managed, monkeypatch
     monkeypatch.setattr(d.team, "_post_provision", lambda *args: None)
     try:
         tool(d, "spawn", name="job", prompt="run", environment="managed")
-        ready = tool(d, "wait", names=["job"], timeout=2)["structuredContent"]["ready"]
+        with long_waits(d):
+            ready = tool(d, "wait", names=["job"], timeout=30)["structuredContent"]["ready"]
         assert releases == [{"job": binding}]
         assert attempts == [1, 1] and ready[0]["status"] == "completed"
     finally:

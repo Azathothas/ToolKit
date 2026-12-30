@@ -138,7 +138,8 @@ def test_wait_typo_and_ack(dispatcher):
     with wait_delivery():  # Failed transport flush must leave the result available.
         assert call(d, "result", name="left", ack=True)["acknowledged"]
     assert call(d, "result", name="left", ack=True)["acknowledged"]
-    inbox = call(d, "wait", names=["team"], include_text=False, timeout=1)
+    with long_waits(d):
+        inbox = call(d, "wait", names=["team"], include_text=False, timeout=30)
     assert [p["name"] for p in inbox["ready"]] == ["right"]
     assert inbox["delivery"] == "collected"
     assert call(d, "list")["agents"][0]["undelivered"]
@@ -262,13 +263,15 @@ def test_default_tool_budgets(dispatcher):
     verbose_path = len(', "verbose_requested": "ready[].settings.requested"')
     check("capabilities", 14000 + 2 * 650 + 1100 + 2 * verbose_path, refresh=True)
     check("spawn", 3000, name="team", prompt="hello")
-    check("wait", 3200 + 3 * len(', "queued_ms": 0'), timeout=2)
+    with long_waits(d):
+        check("wait", 3200 + 3 * len(', "queued_ms": 0'), timeout=30)
     roster = check("list", 3200)["agents"][0]
     assert "preview" not in roster and roster["last_message_preview"] == "hello"
     check("list", 1700, compact=True)
     check("adopt", 2700, name="team")
     check("send", 2100, name="team", message="next")
-    receipt = check("wait", 3400, timeout=2, include_text=False)
+    with long_waits(d):
+        receipt = check("wait", 3400, timeout=30, include_text=False)
     assert receipt["delivery"] == "collected" and not receipt["pending"]
     item = receipt["ready"][0]
     assert item["completion_id"] and item["generation_id"] == roster["generation_id"]

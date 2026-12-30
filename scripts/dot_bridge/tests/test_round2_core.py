@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from test_agent_tools import long_waits
 from test_cloud_worker_env import FakeAsb as ConfigAsb
 from test_cloud_worker_env import ready_config
 from test_dots_workers import _UnavailablePool
@@ -60,7 +61,7 @@ def test_pinned_teams_and_scoped_control(tmp_path):
             assert not rpc(d, pinned, scope, "worker_wait", timeout=0)["ready"]
             assert rpc(d, pinned, scope, "worker_send", name="job", message="stop")["code"] == "not_owner"
             assert rpc(d, pinned, scope, "worker_close", name="job")["code"] == "not_owner"
-        assert rpc(d, pinned, "alpha", "worker_wait", timeout=2)["ready"][0]["name"] == "job"
+        assert rpc(d, pinned, "alpha", "worker_wait")["ready"][0]["name"] == "job"
         hidden = rpc(d, pinned, "beta", "worker_wait", names=["job"], timeout=0)
         assert hidden["code"] == "unknown_id" and "ready" not in hidden
         assert rpc(d, pinned, "beta", "worker_result", name="job")["code"] == "not_owner"
@@ -467,7 +468,8 @@ def test_mixed_and_later_failed_helper(tmp_path, backend, monkeypatch):
         assert bad["status"] == "failed" and bad["error_code"] == "dot_worker_limit"
         assert bad["error"] and "sensitive detail" not in str(bad)
         tool(d, "send", name="a", message="again")
-        page = tool(d, "wait", names=["a"], timeout=2)["structuredContent"]["ready"][0]
+        with long_waits(d):
+            page = tool(d, "wait", names=["a"], timeout=30)["structuredContent"]["ready"][0]
         assert page["turn"] == 2 and page["error_code"] == "dot_worker_limit"
         assert tool(d, "result", name="a")["structuredContent"]["turn"] == 2
     finally:

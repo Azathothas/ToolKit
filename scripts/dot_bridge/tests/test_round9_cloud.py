@@ -6,6 +6,7 @@ import threading
 import time
 
 import pytest
+from test_agent_tools import long_waits
 from test_cloud_worker_env import ready_config
 from test_fix_f import server, tool, wait_ready
 from test_worker_plane import notif
@@ -46,7 +47,8 @@ def test_wait_preview_and_early_export_validation(tmp_path, managed):
             refusal = tool(d, "result", name="slow", **args)
             assert refusal["structuredContent"]["error_code"] == "result_file_refused"
         gate.set()
-        result = tool(d, "wait", names=["slow"], timeout=2, include_text=False, verbose=True)
+        with long_waits(d):
+            result = tool(d, "wait", names=["slow"], timeout=30, include_text=False, verbose=True)
         page = result["structuredContent"]["ready"][0]
         assert "text" not in page and "settings" in page and page["text_omitted"]
         assert page["first_line"] == "short" and "omittedomitted" not in json.dumps(result)

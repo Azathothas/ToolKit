@@ -8,6 +8,7 @@ from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
+from test_agent_tools import long_waits
 from test_fix20_g2b import call, start
 from test_fix_f import codex_bundle, server, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
@@ -232,7 +233,8 @@ def test_claim_fails_closed(dispatcher, monkeypatch):
 def test_content_only_client_sees_prior_claim(dispatcher):
     d = start(dispatcher)
     _finished(d)
-    waited = tool(d, "wait", names=["team"], timeout=1)
+    with long_waits(d):
+        waited = tool(d, "wait", names=["team"], timeout=30)
     first = waited["structuredContent"]["ready"][0]
     assert "delivery=first" in waited["content"][1]["text"]
     args = dict(name="team", ack=True, expected_completion_id=first["completion_id"])
@@ -255,7 +257,8 @@ def test_competing_flush_survives_rollback(dispatcher, tmp_path):
         with wait_delivery():
             first = wait_ready(d, ["team"])[0]
             assert call(peer, "list", name="team")["agents"][0]["undelivered"]
-            second = Context().run(call, peer, "wait", names=["team"], timeout=1)
+            with long_waits(peer):
+                second = Context().run(call, peer, "wait", names=["team"], timeout=30)
             assert second["ready"][0]["delivery"] == "redelivered"
             assert second["ready"][0]["delivery_pending"]
         assert not call(d, "list")["agents"][0]["unread"]

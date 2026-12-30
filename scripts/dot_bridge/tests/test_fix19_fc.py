@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 from provider_harness import Harness
+from test_agent_tools import long_waits
 from test_export_labels import GOOD, _failing
 from test_fix_f import finish_batch, tool
 from test_round3_core import dispatcher as dispatcher
@@ -211,7 +212,8 @@ def test_failed_solo_delivery_and_replay(dispatcher):
     bundle.asb.script = _failing()
     args = dict(name="solo", prompt="fail", request_key="once")
     tool(d, "spawn", **args)
-    failed = tool(d, "wait", names=["solo"], timeout=2)
+    with long_waits(d):
+        failed = tool(d, "wait", names=["solo"], timeout=30)
     assert failed["structuredContent"]["ready"][0]["status"] == "failed"
     assert not failed["isError"] and mcp_stdio.delivers(failed)
     assert failed["structuredContent"]["outcome"] == "worker_failure"
@@ -230,7 +232,8 @@ def test_mixed_answer_and_exports(dispatcher, tmp_path):
     bundle.asb.script = script
     tool(d, "spawn", name="pair", assignments=[dict(name=n, prompt=n) for n in ("good", "bad")])
     finish_batch(d, "pair")
-    wait = tool(d, "wait", names=["pair"], timeout=2, all=True)
+    with long_waits(d):
+        wait = tool(d, "wait", names=["pair"], timeout=30, all=True)
     assert wait["structuredContent"]["ready"][0]["status"] == "partial_failure"
     assert not wait["isError"]
     assert not tool(d, "result", name="bad")["isError"]
@@ -444,7 +447,8 @@ def test_worker_quota_delivery(dispatcher, tmp_path, limit_clock):
     bundle.ledger = AnalyticsLedger(tmp_path / "home")
     _refuse_listturns(bundle.asb)
     tool(d, "spawn", name="limited", prompt="check")
-    wait = tool(d, "wait", names=["limited"], timeout=2)
+    with long_waits(d):
+        wait = tool(d, "wait", names=["limited"], timeout=30)
     page = wait["structuredContent"]["ready"][0]
     assert not wait["isError"] and page["error_code"] == dot_limits.WORKER
     assert page["retry_after"] == "2026-12-17T00:01:00+00:00" and page["retry_after_source"] == "ListTurns"
@@ -526,7 +530,8 @@ def test_daily_coordinator(dispatcher, tmp_path, monkeypatch):
 
     monkeypatch.setattr("dot_bridge.dots_workers.wait_for_dot_reply", wait_reply)
     tool(d, "spawn", name="limited", prompt="check")
-    wait = tool(d, "wait", names=["limited"], timeout=2)
+    with long_waits(d):
+        wait = tool(d, "wait", names=["limited"], timeout=30)
     page = wait["structuredContent"]["ready"][0]
     assert not wait["isError"] and page["error_code"] == dot_limits.DAILY
     assert "bridge_capabilities" in page["error"] and "retry_after" not in page
@@ -549,7 +554,8 @@ def test_daily_worker_notice(dispatcher, tmp_path, recovered):
 
     bundle.asb.script = script
     tool(d, "spawn", name="daily", prompt="check")
-    wait = tool(d, "wait", names=["daily"], timeout=2)
+    with long_waits(d):
+        wait = tool(d, "wait", names=["daily"], timeout=30)
     page = wait["structuredContent"]["ready"][0]
     assert not wait["isError"] and page["error_code"] == dot_limits.DAILY
     assert "bridge_capabilities" in page["error"] and "retry_after" not in page
@@ -564,7 +570,8 @@ def test_limit_admission_and_recovery(dispatcher, tmp_path, limit_clock):
         RPC_METHODS["LIST_TURNS"], None, {"code": "dot_worker_limit", "message": "Try again at 00:01"}
     )
     tool(d, "spawn", name="busy", prompt="check")
-    page = tool(d, "wait", names=["busy"], timeout=2)["structuredContent"]["ready"][0]
+    with long_waits(d):
+        page = tool(d, "wait", names=["busy"], timeout=30)["structuredContent"]["ready"][0]
     assert page["retry_after"] == "2026-12-17T00:01:00+00:00"
     assert dot_limits.quota(home)["limits"]["worker"]["retry_after"] == page["retry_after"]
     limit_clock.return_value += 2

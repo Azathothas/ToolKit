@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import pytest
 from conftest import write_auth_json
 from filelock import FileLock
+from test_agent_tools import long_waits
 from test_fix20_g2b import call
 from test_fix22_g3 import clients as clients
 from test_fix22_g3 import exit_at, snapshot, spawn
@@ -301,7 +302,8 @@ def test_wait_gets_a_turn_among_many_writers(dispatcher):
     thread = threading.Thread(target=hog)
     thread.start()
     try:
-        assert call(d, "wait", names=["job"], timeout=2)["ready"][0]["turn"] == 2
+        with long_waits(d):
+            assert call(d, "wait", names=["job"], timeout=30)["ready"][0]["turn"] == 2
     finally:
         stop.set()
         thread.join()

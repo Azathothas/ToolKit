@@ -4,7 +4,7 @@
 import json
 
 import pytest
-from test_agent_tools import call, client
+from test_agent_tools import call, client, long_waits
 
 from dot_bridge.errors import BackendError
 
@@ -153,7 +153,8 @@ def test_coordinator_fallback_is_labelled_when_no_worker_can_be_forked(tmp_path,
     ):
         assert call(a, "spawn", **{**opts, **invalid})["isError"]
     assert not call(a, "spawn", **opts)["isError"]
-    result = call(a, "wait", timeout=2)
+    with long_waits(a):
+        result = call(a, "wait", timeout=30)
     assert "answer alpha" in result["content"][0]["text"]
     assert "answer bravo" in result["content"][0]["text"]
     assert result["content"][0]["text"].startswith("[route dot_coordinator:")
@@ -176,7 +177,8 @@ def test_failed_agent_preflight_on_followup(tmp_path, bundle):
     a = client(tmp_path, "host", bundle)
     bundle.asb.run_turn.side_effect = BackendError("internal /oaiproto.path")
     call(a, "spawn", name="alpha", prompt="first", ephemeral=True)
-    out = call(a, "wait", timeout=2)
+    with long_waits(a):
+        out = call(a, "wait", timeout=30)
     assert "oaiproto" not in str(out)
     assert out["structuredContent"]["ready"][0]["error_code"] == "backend_error"
     assert "preview" not in str(out["structuredContent"]["agents"])

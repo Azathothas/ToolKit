@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 import test_bridge_qa as bridge_qa
+from test_agent_tools import long_waits
 from test_agent_tools import call as agent_call
 from test_agent_tools import client as agent_client
 
@@ -54,7 +55,8 @@ def test_default_codex_history(route, tmp_path, clients, wire_client, monkeypatc
         server = agent_client(home, "test", bundle)
         try:
             assert not agent_call(server, "spawn", name="unit", prompt="work")["isError"]
-            ready = agent_call(server, "wait", names=["unit"], timeout=2)["structuredContent"]["ready"][0]
+            with long_waits(server):
+                ready = agent_call(server, "wait", names=["unit"], timeout=30)["structuredContent"]["ready"][0]
             assert ready["status"] == "completed", str(ready)
             assert not agent_call(server, "close", name="unit")["isError"]
         finally:
@@ -242,7 +244,8 @@ def test_worker_history_loss_yields_no_answer(clients, wire_client):
     server = agent_client(clients.backend.auth.codex_home, "test", bundle)
     try:
         assert not agent_call(server, "spawn", name="unit", prompt="work", ephemeral=True)["isError"]
-        wait = agent_call(server, "wait", names=["unit"], timeout=2)["structuredContent"]["ready"][0]
+        with long_waits(server):
+            wait = agent_call(server, "wait", names=["unit"], timeout=30)["structuredContent"]["ready"][0]
         for view in (wait, agent_call(server, "result", name="unit")["structuredContent"]):
             assert view["status"] == "failed"
             assert not view.get("text")

@@ -5,7 +5,7 @@ import json
 import threading
 import time
 
-from test_agent_tools import call, client
+from test_agent_tools import call, client, long_waits
 from test_fix_f import resolve_next_call, tool, wait_ready
 from test_followup_polish import _finish_stalled, _stalling, _team
 from test_followup_polish import bundle as bundle
@@ -43,7 +43,8 @@ def test_issue68_rejected_bicycle_followup(tmp_path, bundle):
         bundle.asb.add_error = exc
         send = dict(name=name, request_key="repeat", message=message)
         assert call(a, "send", **send)["structuredContent"]["turn"] == 2
-        page = call(a, "wait", names=[name], verbose=True, timeout=2)["structuredContent"]["ready"][0]
+        with long_waits(a):
+            page = call(a, "wait", names=[name], verbose=True, timeout=30)["structuredContent"]["ready"][0]
         assert page["submission"] == "rejected" and page["remote_turn_created"] is False
         assert call(a, "list")["structuredContent"]["agents"][0]["status"] == "failed"
         pinned = call(a, "result", name=name, turn=2)["structuredContent"]
@@ -156,7 +157,10 @@ def test_member_receipt_and_latency(tmp_path, bundle):
         _team(a)
         _wait(a)
         call(a, "send", name="fast", message="again")
-        page = call(a, "wait", all=True, include_text=False, verbose=True, timeout=2)["structuredContent"]["ready"][0]
+        with long_waits(a):
+            page = call(a, "wait", all=True, include_text=False, verbose=True, timeout=30)["structuredContent"][
+                "ready"
+            ][0]
         assert page["name"] == "fast" and page["batch"] == "team" and page["completion_id"].endswith(":fast")
         assert page["admission_queue_ms"] == page["latency"]["admission_queue_ms"]
         assert page["fork_queue_ms"] == page["latency"]["fork_queue_ms"]

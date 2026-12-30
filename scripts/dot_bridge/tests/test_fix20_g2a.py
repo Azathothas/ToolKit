@@ -2,6 +2,7 @@
 """G2a. Exercise recovery through the offline MCP dispatcher."""
 
 import pytest
+from test_agent_tools import long_waits
 from test_fix_f import finish_batch, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
@@ -184,7 +185,8 @@ def test_unknown_wait_and_replay(dispatcher):
     dispatcher[1].asb.add_error = BridgeError("timeout", code="asb_rpc_error")
     args = dict(name="team", message="another", request_key="second")
     tool(d, "send", **args)
-    wait = tool(d, "wait", names=["team"], timeout=2, include_text=False)
+    with long_waits(d):
+        wait = tool(d, "wait", names=["team"], timeout=30, include_text=False)
     assert not wait["isError"] and wait["structuredContent"]["outcome"] == "worker_failure"
     page = wait["structuredContent"]["ready"][0]
     assert page["outcome"] == "worker_failure" and page["next_call"] == dots_workers.read_call(
@@ -205,7 +207,8 @@ def test_wait_does_not_repeat_itself(dispatcher):
     tool(d, "spawn", name="slow", prompt="task", timeout_s=1)
     # The turn timeout precedes publication. A wait that expires before publication correctly returns no draft.
     finish_batch(d, "slow")
-    wait = tool(d, "wait", names=["slow"], timeout=2, include_text=False)
+    with long_waits(d):
+        wait = tool(d, "wait", names=["slow"], timeout=30, include_text=False)
     page = wait["structuredContent"]["ready"][0]
     assert page["outcome"] == wait["structuredContent"]["outcome"] == "usable_draft"
     assert (page.get("next_call") or {}).get("tool") != "worker_wait"

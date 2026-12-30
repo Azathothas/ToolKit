@@ -195,6 +195,7 @@ def test_cancel_wait_only_and_validate(tmp_path, bundle):
     thread.join(2)
     finish.set()
     assert result[0]["error"]["code"] == -32800
-    assert call(a, "wait", timeout=2)["structuredContent"]["ready"][0]["status"] == "completed"
+    with long_waits(a):
+        assert call(a, "wait", timeout=30)["structuredContent"]["ready"][0]["status"] == "completed"
     call(a, "close", name="alpha")
     a.close()

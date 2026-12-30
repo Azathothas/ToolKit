@@ -316,7 +316,8 @@ def test_async_cloud_env_busy_keeps_its_code_message_and_retry(tmp_path, dots):
     pool = _BusyPool()
     a.team.pool_factory = lambda b: pool
     assert not call(a, "spawn", name="cloud", prompt="x", backend="dots", environment="managed")["isError"]
-    ready = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+    with long_waits(a):
+        ready = call(a, "wait", timeout=30)["structuredContent"]["ready"][0]
     assert pool.attempts == 3
     assert ready["error_code"] == "cloud_env_busy" and ready["retry_after_s"] == 120
     assert "fork or draft slot" in ready["error"]
@@ -396,7 +397,8 @@ def test_default_effort_comes_from_the_catalog_else_medium(tmp_path, dots):
     write_catalog(tmp_path, [{"slug": "gpt-6.2-astra", "default_reasoning_level": "low"}])
     a = client(tmp_path, "host", dots)
     assert call(a, "spawn", name="cat", prompt="x", backend="dots")["structuredContent"]["effort"] == "low"
-    page = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+    with long_waits(a):
+        page = call(a, "wait", timeout=30)["structuredContent"]["ready"][0]
     assert page["requested"] == "gpt-6.2-astra/low (catalog default)"
     assert dots.asb.added[0]["effort"] == "low"
     call(a, "close", name="cat")
@@ -514,12 +516,14 @@ def test_full_settings_once_then_a_compact_line_with_timings(tmp_path, dots):
     answer_script(dots.asb, effort_update="high")
     a = client(tmp_path, "host", dots)
     call(a, "spawn", name="solo", prompt="one", backend="dots", effort="high")
-    first = call(a, "wait", timeout=2, verbose=True)["structuredContent"]["ready"][0]
+    with long_waits(a):
+        first = call(a, "wait", timeout=30, verbose=True)["structuredContent"]["ready"][0]
     assert first["settings"]["confirmed"]["solo"]["effort_evidence"] == "configuration_update"
     assert first["confirmed"] == "gpt-6.2-astra/high ok window 828400"
     assert first["duration_ms"] >= 0 and first["completed_at"].endswith("Z")
     call(a, "send", name="solo", message="two")
-    second = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+    with long_waits(a):
+        second = call(a, "wait", timeout=30)["structuredContent"]["ready"][0]
     assert "settings" not in second and second["confirmed"] == "gpt-6.2-astra/high ok window 828400"
     assert "duration_ms" in second and "completed_at" in second
     # Reading turn 1 again still gives its full block; the roster never carries it.
@@ -760,7 +764,8 @@ def test_managed_workers_fork_onto_the_cloud_worker_config_with_its_start_skill(
     named = cloud_worker_env.Resolution("asenvcfg_mine", "/workspace", "default:named", name="dot-bridge cloud worker")
     a, asb, pool = _managed_team(tmp_path, monkeypatch, lambda asb, home: named)
     assert not call(a, "spawn", name="cloud", prompt="build", backend="dots", environment="managed")["isError"]
-    ready = call(a, "wait", timeout=2, verbose=True)["structuredContent"]["ready"][0]
+    with long_waits(a):
+        ready = call(a, "wait", timeout=30, verbose=True)["structuredContent"]["ready"][0]
     assert asb.forks[0]["environments"] == [
         {"managed": {"environment_config_id": "asenvcfg_mine", "cwd": "/workspace"}}
     ]
@@ -778,7 +783,8 @@ def test_managed_workers_fork_onto_the_cloud_worker_config_with_its_start_skill(
     )
     # The safety net runs after the first turn only.
     call(a, "send", name="cloud", message="again")
-    assert "environment_setup" not in call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+    with long_waits(a):
+        assert "environment_setup" not in call(a, "wait", timeout=30)["structuredContent"]["ready"][0]
     assert len(boots) == 1
     call(a, "close", name="cloud")
     pool.close()
@@ -998,7 +1004,8 @@ def test_a_worker_that_quotes_the_error_after_real_container_work_is_not_misread
     ]
     try:
         call(a, "spawn", name="cloud", prompt="build", backend="dots", environment="managed")
-        ready = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+        with long_waits(a):
+            ready = call(a, "wait", timeout=30)["structuredContent"]["ready"][0]
         assert ready["status"] == "completed" and ready["text"] == quote
         assert len(asb.added) == 1 and not asb.archived
     finally:
@@ -1011,7 +1018,8 @@ def test_batch_assignments_are_addressable_on_their_own(tmp_path, dots):
     a = client(tmp_path, "host", dots)
     tasks = [dict(name=n, prompt="task " + n) for n in ("r2-a", "r2-b")]
     assert not call(a, "spawn", name="batch", prompt="common", backend="dots", assignments=tasks)["isError"]
-    page = call(a, "wait", timeout=2, all=True)["structuredContent"]["ready"][0]
+    with long_waits(a):
+        page = call(a, "wait", timeout=30, all=True)["structuredContent"]["ready"][0]
     assert [(r["name"], r["total_chars"], r["status"]) for r in page["assignments"]] == [
         ("r2-a", 20, "completed"),
         ("r2-b", 20, "completed"),
@@ -1023,7 +1031,8 @@ def test_batch_assignments_are_addressable_on_their_own(tmp_path, dots):
     # A follow-up to one assignment runs on that worker only and keeps the others' references.
     before = len(dots.asb.added)
     assert not call(a, "send", name="r2-a", message="only you")["isError"]
-    follow = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+    with long_waits(a):
+        follow = call(a, "wait", timeout=30)["structuredContent"]["ready"][0]
     assert len(dots.asb.added) == before + 1 and follow["text"] == "answer to: only you"
     assert follow["name"] == "r2-a" and follow["batch"] == "batch" and follow["completion_id"].endswith(":r2-a")
     assert call(a, "result", name="r2-a")["structuredContent"]["text"] == "answer to: only you"

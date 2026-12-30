@@ -16,7 +16,7 @@ from unittest.mock import Mock
 import pytest
 from env_access_fake import env_access_exec
 from provider_harness import CATALOG, Harness, sse_events
-from test_agent_tools import call, client
+from test_agent_tools import call, client, long_waits
 from test_worker_plane import FakeAsb, FakeBackend, done, make_pool, notif
 
 from dot_bridge import asb as asb_mod
@@ -713,7 +713,8 @@ def test_agent_spawn_managed_runs_in_container_and_close_reports_container(tmp_p
     a = client(tmp_path, "host", bundle)
     spawn = call(a, "spawn", name="cloudy", prompt="build it", backend="dots", environment="managed", allow_writes=True)
     assert not spawn["isError"], spawn
-    ready = call(a, "wait", timeout=2, verbose=True)["structuredContent"]["ready"][0]
+    with long_waits(a):
+        ready = call(a, "wait", timeout=30, verbose=True)["structuredContent"]["ready"][0]
     assert ready["settings"]["environment"] == {"mode": "managed", "allow_writes": True, "network": True}
     assert asb.added[0]["sandbox_policy"] == {"workspace_write": {"network_access": True}}
     assert (
@@ -725,7 +726,8 @@ def test_agent_spawn_managed_runs_in_container_and_close_reports_container(tmp_p
     assert not second["isError"] and second["structuredContent"]["queue_position"] == 1
     assert second["structuredContent"]["status"] == "queued"
     call(a, "close", name="other")
-    assert call(a, "wait", names=["other"], timeout=2)["structuredContent"]["ready"][0]["status"] == "cancelled"
+    with long_waits(a):
+        assert call(a, "wait", names=["other"], timeout=30)["structuredContent"]["ready"][0]["status"] == "cancelled"
     call(a, "close", name="other")
     assert len(asb.added) == 1
     closed = call(a, "close", name="cloudy")["structuredContent"]

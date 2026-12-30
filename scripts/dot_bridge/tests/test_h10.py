@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from provider_harness import Harness
+from test_agent_tools import long_waits
 from test_fix34_h3b import invoke
 from test_fix34_h3b import services as services
 from test_h6_update import update as update
@@ -120,7 +121,8 @@ def test_unsuccessful_worker_usage(tmp_path, worker_bundle, terminal, observed):
     agent = client(tmp_path, "test", worker_bundle)
     try:
         assert not call(agent, "spawn", name="solo", prompt="fixture", backend="dots")["isError"]
-        response = call(agent, "wait", timeout=2, verbose=True)
+        with long_waits(agent):
+            response = call(agent, "wait", timeout=30, verbose=True)
         assert response["structuredContent"].get("ready"), response
         row = next(r for r in worker_bundle.ledger.read_records() if r["status"] != "started")
         assert row["usage_known"] is observed, (

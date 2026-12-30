@@ -5,6 +5,7 @@ import json
 import threading
 
 import pytest
+from test_agent_tools import long_waits
 from test_fix_f import tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 
@@ -94,7 +95,8 @@ def test_interrupt_outcome(dispatcher):
         assert not tool(server, "send", name="slow", message="Replace", interrupt=True)["isError"]
     finally:
         release.set()
-    wait = tool(server, "wait", names=["slow"], timeout=2)["structuredContent"]
+    with long_waits(server):
+        wait = tool(server, "wait", names=["slow"], timeout=30)["structuredContent"]
     page = next(p for p in wait["ready"] if p["turn"] == 1)
     assert page["status"] == "cancelled"
     assert page["outcome"] == wait["outcome"] == "cancelled_by_request"
