@@ -1257,8 +1257,9 @@ def state_text(spec):
                 ["Location", "Scope", "Owner", "Use"],
                 [(k, v.scope, v.source, v.purpose) for k, v in sorted(registry.FILES.items()) if printed(k)],
             ),
-            "The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals and recheck times. "
-            "`codex_limit.json.lock` serializes writes. Pool routing files for these models live under `D/pools/*/codex/`.\n\n"
+            "The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals. "
+            "The adjacent `codex_checks.json` stores usage check times and early retry evidence. "
+            "`codex_limit.json.lock` serializes writes to both files. Pool routing files for these models live under `D/pools/*/codex/`.\n\n"
             "On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. "
             "Another installer can hold it. Then wait for that run to finish. Retry after that.",
             "## Failure reference",

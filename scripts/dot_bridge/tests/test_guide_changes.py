@@ -226,3 +226,10 @@ def test_managed_storage_guide_explains_the_failed_build():
     guide = reference.MANAGED_PACKAGES
     for fact in ("subordinate IDs", "Podman", "BuildKit", "group 42", "dot_bridge compute up NAME"):
         assert fact in guide
+
+
+def test_file_inventory_names_the_refusal_store_and_its_separate_schedule():
+    inventory = docs.state_text(SimpleNamespace(errors={}))
+    paragraph = next(p for p in inventory.split("\n\n") if "codex_limit.json.lock" in p)
+    assert "codex_checks.json" in paragraph and "usage check" in paragraph
+    assert "refusals and recheck times" not in paragraph
