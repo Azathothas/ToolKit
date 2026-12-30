@@ -226,15 +226,15 @@ def admit(home):
             if key not in rows:
                 return None
             # Selection may have raced another gateway taking the retry or recording a 429.
-            evidence = health(home)
-            if blocked(evidence):
-                raise refusal(evidence)
+            current = rows[key]
             check = data["accounts"].get(key, {})
-            if _ready(rows[key], check):
+            if _ready(current, check):
                 del check["ready"]
                 check.pop("first", None)
                 check["trial"] = time.monotonic()
-            return key, rows[key]
+            elif (until := _deadline(current, check)) > time.time():
+                raise refusal(dict(retry_after=_stamp(until)))
+            return key, current
     except _STORE_ERRORS as exc:
         # A damaged schedule cannot extend a refusal beyond its fallback deadline.
         if row["until"] <= time.time() and not blocked(health(home)):

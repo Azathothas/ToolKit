@@ -627,8 +627,12 @@ def test_served_turn_reopens_only_its_account(reserve, monkeypatch, tmp_path):
     reserve.shares.set(*CODEX, 2, None)
     for name in "ab":
         codex_limits.remember(tmp_path / name)
-    # Let one real request through while the refusal is still recorded.
-    monkeypatch.setattr(codex_limits, "health", lambda home: dict(state="unknown", count=0))
+    # Open one real trial while both refusals are still recorded.
+    from test_early_reset import usage
+
+    monkeypatch.setattr(codex_limits, "CONFIRM_S", 0)
+    for _ in range(2):
+        codex_limits.observe(codex_limits.ticket(tmp_path / "a"), usage(0))
     assert reserve.ask("served").status_code == 200
     owner = reserve.turns[0][0]
     for name in "ab":

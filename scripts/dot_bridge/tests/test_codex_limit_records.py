@@ -86,3 +86,24 @@ def test_recovery_keeps_refusals_and_reports_an_unreadable_usage_schedule(tmp_pa
     assert status["next_command"] == "dot_bridge recovery status"
     assert "private diagnostic" not in str(status)
     assert checks == [1]
+
+
+def test_admission_uses_the_verified_refusal_under_the_lock(tmp_path, monkeypatch):
+    path = tmp_path / "codex_limit.json"
+    monkeypatch.setattr(codex_limits, "_path", lambda: path)
+    monkeypatch.setattr(codex_limits, "scope", lambda _: "a" * 64)
+    codex_limits.remember(tmp_path)
+    read = codex_limits.read_shared
+    primary_reads = []
+
+    def read_twice(file):
+        if file == path:
+            primary_reads.append(1)
+            if len(primary_reads) > 2:
+                raise PermissionError("temporary sharing failure")
+        return read(file)
+
+    monkeypatch.setattr(codex_limits, "read_shared", read_twice)
+    with pytest.raises(codex_limits.RecordedLimit):
+        codex_limits.admit(tmp_path)
+    assert len(primary_reads) == 2
