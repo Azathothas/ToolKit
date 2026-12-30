@@ -1747,6 +1747,7 @@ test_timer_handover.py	28	<module>	embedded time.sleep	0.2
 test_timer_handover.py	135	until	time.sleep	0.1
 test_timer_handover.py	438	test_a_timer_keeps_the_machines_that_the_selected_program_cannot_read	SUCCESSOR_S	0.5
 test_timer_handover.py	439	test_a_timer_keeps_the_machines_that_the_selected_program_cannot_read	FileLock(timeout)	0.0
+test_timing_cases.py	8	test_imported_fixture_and_helper_are_attributed	embedded time.sleep	0.1
 test_timing_inventory.py	9	test_inventory_recognises_short_waits	embedded time.sleep	4.0
 test_timing_inventory.py	56	test_inventory_follows_helpers_and_deadline_expressions	embedded time.sleep	0.1
 test_timing_inventory.py	76	test_inventory_follows_helpers_and_deadline_expressions	--connect-timeout	0.25
