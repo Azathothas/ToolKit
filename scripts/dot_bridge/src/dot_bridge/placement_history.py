@@ -152,7 +152,11 @@ class LedgerIndex:
         with path.open("rb") as stream:
             if not _same_prefix(meta, _metadata(stream)):
                 raise OSError("Analytics file changed while opening")
-            append = prior and _same_prefix(prior.metadata, meta)
+            # Only the active ledger grows by append. A changed retained
+            # segment may have been repaired anywhere before its old end.
+            append = prior and (
+                prior.metadata == meta or path == self.ledger.ledger_path and _same_prefix(prior.metadata, meta)
+            )
             if append and prior.last_size:
                 stream.seek(prior.end - prior.last_size)
                 append = _digest(stream.read(prior.last_size)) == prior.last_hash
