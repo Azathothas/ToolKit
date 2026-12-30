@@ -291,3 +291,14 @@ def test_reinstall_keeps_existing_mcp_options(tmp_path, no_claude_cli):
     assert args.count("--allow-codex-credits") == 1 and "--default-effort=high" in args
     assert args[args.index("--tool-set") + 1] == "compute" and "full" not in args
     assert not install("compute")["changed"]
+
+
+def test_doctor_identifies_obsolete_approval_rules(tmp_path, capsys):
+    settings = tmp_path / ".claude/settings.json"
+    settings.parent.mkdir()
+    old = "mcp__dot_bridge__agent_wait"
+    settings.write_text(json.dumps({"permissions": {"allow": [old, "unrelated private rule"]}}))
+    cli_main(["--codex-home", str(tmp_path), "doctor", "--local-only", "--json"])
+    notes = json.loads(capsys.readouterr().out)["advisories"]
+    assert any(old in note and "mcp__dot_bridge__worker_wait" in note for note in notes)
+    assert "unrelated private rule" not in str(notes)

@@ -141,6 +141,24 @@ def win_xml(spec):
 <Arguments>{escape(subprocess.list2cmdline(args))}</Arguments></Exec></Actions></Task>"""
 
 
+def last_task_result(home):
+    if sys.platform != "win32":
+        return None
+    name = user_id(home.resolve(), LEASES)
+    script = f"(Get-ScheduledTaskInfo -TaskPath '\\' -TaskName '{name}' -ErrorAction Stop).LastTaskResult"
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=5,
+        **QUIET,
+    )
+    if result.returncode:
+        raise OSError("Could not read the scheduled task result.")
+    return int(result.stdout.strip())
+
+
 def read_task(name):
     # A missing task is distinct from a scheduler or access failure.
     script = (

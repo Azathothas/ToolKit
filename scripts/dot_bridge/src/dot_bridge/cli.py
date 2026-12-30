@@ -3109,8 +3109,9 @@ def _doctor_report(args, pctx, cli_info, binary):
     issues.extend(desktop_issues)
     advisories.extend(desktop_advice)
 
-    from .doctor import profile_permissions, source_discovery, unconfigured_gateway
+    from .doctor import approval_advisories, profile_permissions, source_discovery, unconfigured_gateway
 
+    advisories.extend(approval_advisories(args.claude_config_dir, args.all_claude_profiles))
     advisories.extend(profile_permissions(pctx.codex_home))
 
     try:
@@ -3156,6 +3157,19 @@ def _doctor_report(args, pctx, cli_info, binary):
     from .compute_autostart import hint, timer_health
 
     timer = checks["lease_timer"] = timer_health(pctx.codex_home)
+    if timer.get("autostart") == "registered":
+        from .user_scheduler import last_task_result
+        from subprocess import TimeoutExpired
+
+        try:
+            result = last_task_result(pctx.codex_home)
+        except (OSError, ValueError, TimeoutExpired):
+            advisories.append("Could not read the lease timer task result. Check its history in Task Scheduler.")
+        else:
+            if result is not None:
+                timer["last_task_result"] = result
+                if result:
+                    advisories.append(f"Lease timer task last result: {result}. Run {hint(pctx.codex_home, 'check')}")
     advisories.extend(timer.get("uptime_warnings", []))
     advisories.extend(timer.get("unfit", []))
     if timer["leases"] and not timer["running"]:

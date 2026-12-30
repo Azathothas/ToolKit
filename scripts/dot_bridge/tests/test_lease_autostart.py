@@ -500,3 +500,13 @@ def test_disable_before_registration_takes_the_lock(desk, monkeypatch):
     monkeypatch.setattr(compute_autostart, "lock", disable_first)
     assert compute_autostart.register(desk.home, desk.say) == compute_autostart.OFF
     assert not desk.entries
+
+
+def test_doctor_reports_last_task_result(desk, monkeypatch, capsys):
+    desk.main("enable")
+    capsys.readouterr()
+    monkeypatch.setattr(user_scheduler, "last_task_result", lambda name: 17, raising=False)
+    cli.main(["--codex-home", str(desk.home), "doctor", "--local-only", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["lease_timer"]["last_task_result"] == 17
+    assert any("17" in note and "autostart check" in note for note in report["advisories"])

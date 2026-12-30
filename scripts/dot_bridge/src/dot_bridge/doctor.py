@@ -178,3 +178,29 @@ def profile_permissions(home):
             if name.endswith((".lock", ".mutex", ".owner", ".ticket")) or name == "compute-spare.start":
                 inspect(Path(folder) / name, 0o600)
     return sorted(issues)
+
+
+def approval_advisories(code_dirs, all_profiles):
+    from .hosts import claude_code_dirs
+    from .new_names import TOOLS
+
+    prefix = "mcp__dot_bridge__"
+    changes = {prefix + old: prefix + new for old, new in TOOLS.items() if old.startswith("agent_")}
+    changes[prefix + "agent_*"] = prefix + "worker_*"
+    notes = []
+    for folder in claude_code_dirs(code_dirs, all_profiles=all_profiles) or [None]:
+        path = (folder or Path.home() / ".claude") / "settings.json"
+        try:
+            settings = json.loads(read_shared(path, encoding="utf-8-sig"))
+        except (ValueError, OSError):
+            continue
+        permissions = settings.get("permissions") if isinstance(settings, dict) else None
+        if not isinstance(permissions, dict):
+            continue
+        for section in ("allow", "ask", "deny"):
+            rules = permissions.get(section)
+            if isinstance(rules, list):
+                for old, new in changes.items():
+                    if old in rules:
+                        notes.append(f"Review the obsolete {section} rule {old} in {path}. Current spelling: {new}.")
+    return notes
