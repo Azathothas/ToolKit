@@ -1631,3 +1631,61 @@ def test_windows_sets_link_time_without_changing_target(tmp_path, directory):
     copy_windows.set_link_times(link, (when, when))
     assert link.lstat().st_mtime_ns == when
     assert target.stat().st_mtime_ns == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="make the source links independently of Windows privileges")
+@pytest.mark.parametrize("winerror", [1314, 5])
+def test_receiver_link_privilege_preserves_files_and_reports_omissions(folders, monkeypatch, winerror):
+    src, dst = folders
+    (src / "dir").mkdir()
+    (src / "file").write_bytes(b"sent")
+    (src / "first").symlink_to("file")
+    (src / "dir/next").symlink_to(Path("..", "first"))
+    (src / "broken").symlink_to("absent")
+    (dst / "first").write_bytes(b"existing")
+    # Simulate the Windows error inside the bundled receiver, through to the public receipt.
+    deny = f"""
+def deny(*args, **kwargs):
+    error = OSError("link creation refused")
+    error.winerror = {winerror}
+    raise error
+os.symlink = deny
+"""
+    monkeypatch.setattr(copy, "BOOT", copy.BOOT.replace("import copy_peer", deny + "import copy_peer"))
+    with relay() as (_, grant):
+        if winerror != 1314:
+            with pytest.raises(copy.TransferError, match="link creation refused"):
+                run_pair(src, dst, grant)
+            return
+        result = run_pair(src, dst, grant)
+    assert (dst / "file").read_bytes() == b"sent"
+    assert (dst / "first").read_bytes() == b"existing"
+    assert list((dst / "dir").iterdir()) == []
+    assert result["extra_files"] == 1
+    assert sorted(result["omitted_links"]) == ["broken", "dir/next", "first"]
+    assert sorted(result["links_requiring_privilege"]) == ["dir/next", "first"]
+    assert copy.copy_status(result) == "verified with omissions"
+    text = copy.told_end(dict(result, seconds=1, via=copy.RELAY))
+    assert "Developer Mode" in text and all(repr(name) in text for name in result["omitted_links"])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows symbolic link privilege")
+def test_windows_receives_a_link_without_needing_to_create_one_at_source(tmp_path):
+    from types import SimpleNamespace
+    from dot_bridge import copy_files
+
+    # A remote source can send a link even when this account cannot create one.
+    manifest = {
+        "entries": [([], None), (["file"], 0), (["link"], 0)],
+        "metadata": {"2": {"symlink": ["file"], "times": [0, 0]}},
+    }
+    channel = SimpleNamespace(send=lambda request: None, recv=lambda: b"verified")
+    events = []
+    copy_files.receive([channel], tmp_path, manifest, events.append)
+    report = events[-1]
+    assert report["published"] and (tmp_path / "file").read_bytes() == b""
+    link = tmp_path / "link"
+    if link.is_symlink():
+        assert link.samefile(tmp_path / "file") and not report.get("omitted_links")
+    else:
+        assert not os.path.lexists(link) and report["omitted_links"] == ["link"]

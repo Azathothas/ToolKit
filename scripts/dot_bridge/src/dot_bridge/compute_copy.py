@@ -472,9 +472,14 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
             last["source_path"] = printable(said(source_path))
         if "destination_path" in last:
             last["destination_path"] = printable(said(last["destination_path"]))
+        denied = last.pop("omitted_links", [])
         for key in ("omitted_links", "omitted_state"):
             if omitted := ready[0].get("manifest", {}).get(key):
                 last[key] = [said(path) for path in omitted]
+        if denied:
+            # Keep destination privilege failures distinct from unresolved source links.
+            last["links_requiring_privilege"] = [said(path) for path in denied]
+            last.setdefault("omitted_links", []).extend(last["links_requiring_privilege"])
         if opened:
             last.update(streams=opened["open"], pairs=opened["pairs"])
             last["relay"] = urlsplit(ready[0]["pairs"][0].get("relay") or "").hostname  # podnet says which one it took.
@@ -746,8 +751,12 @@ def told_end(result):
         text += f"\nSparse files stored at full size: {count}. This destination cannot store holes."
     for path in result.get("omitted_state", []):
         text += f"\nMachine state omitted: {path!r}."
+    denied = set(result.get("links_requiring_privilege", []))
     for path in result.get("omitted_links", []):
-        text += f"\nLink omitted: {path!r} (target outside the copied entries)."
+        reason = "Windows denied link creation" if path in denied else "target outside the copied entries"
+        text += f"\nLink omitted: {path!r} ({reason})."
+    if denied:
+        text += "\nEnable Developer Mode on the destination and repeat the copy to create these links."
     if count := result.get("extra_files"):
         noun = "file there is" if count == 1 else "files there are"
         text += f"\n{count} {noun} not in the source."

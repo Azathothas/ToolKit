@@ -249,6 +249,7 @@ def test_copy_and_retirement_guidance_fit_in_short_paragraphs():
     for phrase in (
         "omitted_state",
         "expanded_sparse_files",
+        "links_requiring_privilege",
         "overlap an earlier verified",
         "Existing destination directories",
     ):

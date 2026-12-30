@@ -767,6 +767,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
     sums = Sums([size for _, size in rows])
     failed = threading.Event()
 
+    denied_links = {}
     expanded_sparse_files = 0
     extra_files = 0
     count_error = None
@@ -779,6 +780,8 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
             if final:
                 report["published"] = True
                 report["destination_path"] = str(root.path / name)
+                if denied_links:
+                    report["omitted_links"] = list(denied_links.values())
                 if expanded_sparse_files:
                     report["expanded_sparse_files"] = expanded_sparse_files
                 if extra_files:
@@ -1082,7 +1085,13 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                 target = child(root.path, detail.get("link_name", detail["symlink"]))
                 relative = os.path.relpath(target, parent.path)
                 directory = rows[entries[tuple(detail["symlink"])]][1] is None
-                os.symlink(relative, parent.at(temp), target_is_directory=directory, dir_fd=parent.dir_fd)
+                try:
+                    os.symlink(relative, parent.at(temp), target_is_directory=directory, dir_fd=parent.dir_fd)
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) != 1314:  # ERROR_PRIVILEGE_NOT_HELD
+                        raise
+                    denied_links[index] = "/".join(parts)
+                    continue
             else:
                 source = detail["hardlink"]
                 with entry(rows[source][0]) as (origin, original):
@@ -1119,9 +1128,10 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
             receipts[index] = receipts[detail["hardlink"]]
     if existing_tree:
         try:
-            # All manifest files are published now. Subtracting their count avoids a second name index
-            # and handles filesystems with case-insensitive names. The receipt checks their identities below.
-            extra_files = max(0, destination_files(root, progress) - sum(size is not None for _, size in rows))
+            # Subtract only published names. A file at a denied link name remains an extra.
+            # Counting also handles case-insensitive names. The receipt checks identities below.
+            published_files = sum(size is not None for _, size in rows) - len(denied_links)
+            extra_files = max(0, destination_files(root, progress) - published_files)
         except (OSError, RecursionError) as exc:
             # The user can copy into a writable directory without permission to list every existing subtree.
             count_error = f"Could not count additional destination files: {exc}"
@@ -1131,6 +1141,8 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
         if identity(ancestor.stat(leaf)) != identity(os.fstat(root.fd)):
             raise OSError("Destination changed during copy. Check the destination and repeat the copy.")
     for index, (parts, _) in enumerate(rows):
+        if index in denied_links:
+            continue
         with entry(parts) as (parent, leaf):
             if receipt(parent.stat(leaf)) != receipts[index]:
                 raise OSError("Destination changed during copy. Check the destination and repeat the copy.")

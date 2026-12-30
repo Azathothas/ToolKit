@@ -3224,6 +3224,10 @@ The receipt lists excluded files and directories in `omitted_state`, including P
 Special files and top-level symbolic links are refused.
 Copy all hard links together in one tree. A single file with other hard links is refused.
 
+Windows can deny permission to create symbolic links. Copy continues and lists those names in both `omitted_links` and `links_requiring_privilege`.
+Enable Developer Mode on the destination and repeat the copy to include them.
+If Windows refuses to restore a link's timestamps, the link keeps its new times.
+
 Windows volumes without sparse-file support store the full contents. The receipt counts these files in `expanded_sparse_files`.
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
 older files.
