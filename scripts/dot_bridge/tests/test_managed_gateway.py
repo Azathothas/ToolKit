@@ -962,3 +962,24 @@ def test_managed_restart_watcher_memory(tmp_path):
         assert mib < 32, f"Managed restart watcher RSS {mib:.1f} MiB"
     finally:
         gw.manage(home, "stop", "worker", port)
+
+
+def test_status_keeps_pauses_placement_and_wait_deadline_together(tmp_path, monkeypatch, capsys):
+    from dot_bridge.gateway_share import Shares
+
+    port = _free_port()
+    home = _wired_home(tmp_path, port)
+    settings, _ = gw.gateway_settings("worker", port, environ={})
+    record = dict(instance="a" * 32, mode="worker", port=port, settings=settings.serve_settings())
+    waiting = dict(waiting=1, next_try="2027-01-01T00:00:00+00:00", reasons={"limit": 1})
+    proof = dict(in_flight=1, idle_seconds=0, last_placement="assigned to b", limit_wait=waiting)
+    monkeypatch.setattr(gw, "_active", lambda root: True)
+    monkeypatch.setattr(gw, "_read_record", lambda path: record)
+    monkeypatch.setattr(gw, "_probe", lambda *args: proof)
+    Shares(home).pause("a", None, "codex")
+    assert main(["--codex-home", str(home), "gateway", "status", "--port", str(port), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["gateway_pauses"][0]["account"] == "a"
+    assert report["last_placement"] == proof["last_placement"]
+    assert report["limit_wait"] == waiting
+    assert report["in_flight"] == 1
