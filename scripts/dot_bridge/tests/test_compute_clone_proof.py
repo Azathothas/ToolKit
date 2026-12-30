@@ -235,3 +235,40 @@ def test_fresh_pinned_logins_bracket_both_restarts(tmp_path, monkeypatch):
 
     with pytest.raises(BridgeError):
         check(broken)
+
+
+def test_unchanged_second_pass_skips_transfer_and_still_checks_destination(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import pytest
+    from dot_bridge import compute_clone_prepared as prepared
+
+    if os.name != "posix" or not shutil.which("tar") or b"GNU tar" not in subprocess.check_output(["tar", "--version"]):
+        pytest.skip("requires GNU tar")
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "work").write_text("same")
+    seen = inventory([dict(path="/work", bytes=4, kind="file", reason="present on source")])
+    calls = []
+
+    def send(path):
+        import hashlib
+
+        return dict(
+            bytes=path.stat().st_size,
+            sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            decisions=[],
+            measurements=[],
+        )
+
+    def remote(verb, body):
+        calls.append(verb)
+        if verb == "inspect":
+            return dict(manifest={}, inventory=inventory([]))
+
+    result = prepared.stage(source, tmp_path, lambda: seen, send, remote)
+    assert calls == ["previous", "apply", "inspect"]
+    assert result["passes"][1]["bytes"] == 0
+    assert result["proof"]["state"] == "unverified"
+    assert result["proof"]["differ"] == [dict(path="/work", reason="destination differs")]

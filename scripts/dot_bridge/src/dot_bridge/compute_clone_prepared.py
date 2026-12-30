@@ -69,6 +69,11 @@ def stage(root, scratch, inspect, send, remote):
         for number in (1, 2):
             source = inspect()
             current = files.snapshot(root, source)
+            if current == previous:
+                # Keep the final independent inspection of both disks, even when
+                # there is no delta to pack, measure or publish.
+                passes.append(dict(pass_number=number, changed=0, removed=0, bytes=0, decisions=[], measurements=[]))
+                continue
             archive = Path(folder) / f"{number}.tar"
             plan = files.pack(root, archive, current, previous=previous)
             transport = send(archive)
