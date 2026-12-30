@@ -190,3 +190,15 @@ def test_login_measures_live_lease_checks(tmp_path, monkeypatch):
     monkeypatch.setattr(compute_admission, "live_proof", check)
     assert speed_compute.compute()["compute login ms"] > 0
     assert observed
+
+
+def test_cpu_noise_is_compared_before_dividing_by_completed_turns():
+    def sample(ns):
+        return {"cpu_ns": ns, "turns": 48}
+
+    baseline = [sample(360_000_000)] * 3
+    candidate = [sample(ns) for ns in (260_000_000, 310_000_000, 360_000_000)]
+    row = speed.compare(baseline, candidate)
+    assert row["verdict"] == "same"
+    assert row["candidate"]["counters"] == candidate
+    assert row["candidate"]["median"] == pytest.approx(310 / 48)

@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 import psutil
@@ -44,23 +44,38 @@ def schedule(pairs):
         yield "candidate"
 
 
+def sample_value(sample):
+    """Keep CPU time per turn exact until the result has been classified."""
+    if isinstance(sample, dict) and sample.keys() == {"cpu_ns", "turns"}:
+        ns, turns = sample["cpu_ns"], sample["turns"]
+        if type(ns) is int and ns >= 0 and type(turns) is int and turns > 0:
+            return Fraction(ns, 1_000_000 * turns)
+    if type(sample) in (int, float) and sample >= 0 and math.isfinite(sample):
+        return Fraction(str(sample))
+    raise ValueError("Invalid measurement. Check the workload and repeat this group.")
+
+
 def compare(a, b, higher=False):
     """Use the larger within-revision median absolute deviation, in the original units."""
 
     def summary(series):
-        values = [Decimal(str(x)) for x in series]
+        values = [sample_value(x) for x in series]
         middle = statistics.median(values)
-        return dict(
-            samples=series,
-            best=(max if higher else min)(series),
+        row = dict(
+            samples=[float(v) if isinstance(raw, dict) else raw for raw, v in zip(series, values, strict=True)],
+            best=float((max if higher else min)(values)),
             median=middle,
             mad=statistics.median(abs(x - middle) for x in values),
         )
 
+        if any(isinstance(raw, dict) for raw in series):
+            row["counters"] = series
+        return row
+
     baseline, candidate = summary(a), summary(b)
     noise = max(baseline["mad"], candidate["mad"])
     middle = baseline["median"]
-    threshold = max(noise, middle * Decimal("0.05"))
+    threshold = max(noise, middle / 20)
     if candidate["median"] > middle + threshold:
         verdict = "better" if higher else "WORSE"
     elif candidate["median"] < middle - threshold:
@@ -191,11 +206,10 @@ def measure(ref, groups, pairs):
                 print(f"{group} {len(samples[side]) + 1}/{pairs} {side}", file=sys.stderr, flush=True)
                 try:
                     values = run_group(roots[side], group, folder)
-                    if not isinstance(values, dict) or any(
-                        type(value) not in (int, float) or not math.isfinite(value) or value < 0
-                        for value in values.values()
-                    ):
+                    if not isinstance(values, dict):
                         raise ValueError("Invalid measurement. Check the workload and repeat this group.")
+                    for sample in values.values():
+                        sample_value(sample)
                 except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                     message = (
                         str(exc)

@@ -251,7 +251,7 @@ def gateway():
                     rows[label + "first byte ms"] = statistics.median(x for x, _ in samples)
                     rows[label + "end ms"] = statistics.median(y for _, y in samples)
                     rows[label + "requests/s"] = len(samples) / wall
-                    rows[label + "CPU ms/turn"] = cycles / (1_000_000 * len(samples))
+                    rows[label + "CPU ms/turn"] = dict(cpu_ns=cycles, turns=len(samples))
                 while used < 500:
                     count = min(8, 500 - used)
                     list(pool.map(lambda n: turn(n, None), range(used, used + count)))
