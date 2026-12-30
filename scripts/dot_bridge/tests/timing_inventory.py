@@ -29,6 +29,11 @@ def name(node):
     return ""
 
 
+def scale_of(label):
+    suffix = label.lower().replace("-", "_").rsplit("_", 1)[-1]
+    return {"ms": 1e-3, "us": 1e-6, "ns": 1e-9}.get(suffix, 1)
+
+
 def positional(fn):
     params = [arg.arg for arg in fn.args.posonlyargs + fn.args.args]
     if params and params[0] in {"self", "cls"}:
@@ -68,6 +73,7 @@ class Visitor(ast.NodeVisitor):
         self.path = path
         self.scope = []
         self.values = {}
+        self.units = {}
         self.rows = []
         self.aliases = {}
         self.arguments = {}
@@ -92,7 +98,30 @@ class Visitor(ast.NodeVisitor):
                 pass
         return None
 
-    def record(self, expr, subject, bound=3, milliseconds=False):
+    def clock_unit(self, expr):
+        if isinstance(expr, ast.Call):
+            fn = name(expr.func)
+            last = self.aliases.get(fn, fn).split(".")[-1]
+            if last.removesuffix("_ns") in {"time", "monotonic", "perf_counter", "process_time", "thread_time"}:
+                return scale_of(last)
+        if isinstance(expr, (ast.Name, ast.Attribute)):
+            return self.units.get(name(expr))
+        if isinstance(expr, ast.BinOp):
+            unit = self.clock_unit(expr.left)
+            if isinstance(expr.op, ast.Sub):
+                return unit or self.clock_unit(expr.right)
+            factor = self.number(expr.right)
+            if unit and factor and isinstance(expr.op, ast.Div):
+                return unit * factor
+            if isinstance(expr.op, ast.Mult):
+                if unit and factor:
+                    return unit / factor
+                other, factor = self.clock_unit(expr.right), self.number(expr.left)
+                if other and factor:
+                    return other / factor
+        return None
+
+    def record(self, expr, subject, bound=3, scale=1):
         if isinstance(expr, (ast.Tuple, ast.List, ast.Dict, ast.IfExp)):
             if isinstance(expr, ast.Dict):
                 parts = expr.values
@@ -101,14 +130,14 @@ class Visitor(ast.NodeVisitor):
             else:
                 parts = expr.elts
             for part in parts:
-                self.record(part, subject, bound, milliseconds)
+                self.record(part, subject, bound, scale)
             return
         value = self.number(expr)
         if value is None:
             if bound == float("inf"):
                 self.add(expr.lineno, subject, ast.unparse(expr))
             return
-        seconds = value / 1000 if milliseconds else value
+        seconds = value * scale
         if 0 <= seconds < bound:
             self.add(expr.lineno, subject, seconds)
 
@@ -146,7 +175,7 @@ class Visitor(ast.NodeVisitor):
                 self.record(value, "shell sleep", float("inf"))
             if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value.startswith("--"):
                 if TIMING.search(key.value.replace("-", "_")):
-                    self.record(value, key.value, milliseconds=key.value.endswith("-ms"))
+                    self.record(value, key.value, scale=scale_of(key.value))
         self.generic_visit(node)
 
     visit_Tuple = visit_List
@@ -169,12 +198,12 @@ class Visitor(ast.NodeVisitor):
                 parts = [case]
             for key, value in zip(keys, parts):
                 if TIMING.search(key):
-                    self.record(value, f"parametrize({key})", milliseconds=key.lower().endswith("_ms"))
+                    self.record(value, f"parametrize({key})", scale=scale_of(key))
 
     def visit_Dict(self, node):
         for key, value in zip(node.keys, node.values):
             if isinstance(key, ast.Constant) and isinstance(key.value, str) and TIMING.search(key.value):
-                self.record(value, key.value, milliseconds=key.value.lower().endswith("_ms"))
+                self.record(value, key.value, scale=scale_of(key.value))
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node):
@@ -182,8 +211,8 @@ class Visitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_FunctionDef(self, node):
-        previous = self.values
-        self.values = self.values.copy()
+        previous = self.values, self.units, self.imports, self.aliases
+        self.values, self.units, self.imports, self.aliases = (scope.copy() for scope in previous)
         self.scope.append(node.name)
         if hasattr(node, "args"):
             for arg, default in zip(reversed(node.args.posonlyargs + node.args.args), reversed(node.args.defaults)):
@@ -192,14 +221,15 @@ class Visitor(ast.NodeVisitor):
                 self.assignment(arg.arg, default)
         self.generic_visit(node)
         self.scope.pop()
-        self.values = previous
+        self.values, self.units, self.imports, self.aliases = previous
 
     visit_AsyncFunctionDef = visit_ClassDef = visit_FunctionDef
 
     def assignment(self, key, value):
+        self.units[key] = self.clock_unit(value)
         self.values[key] = self.number(value)
         if TIMING.search(key):
-            self.record(value, key, milliseconds=key.lower().endswith("_ms"))
+            self.record(value, key, scale=scale_of(key))
 
     def visit_Assign(self, node):
         for target in node.targets:
@@ -222,7 +252,7 @@ class Visitor(ast.NodeVisitor):
         elif verb in {"setenv", "setattr", "setitem"} and len(node.args) >= 2:
             key, value = node.args[-2:]
             if isinstance(key, ast.Constant) and isinstance(key.value, str) and TIMING.search(key.value):
-                self.record(value, key.value, milliseconds=key.value.lower().endswith("_ms"))
+                self.record(value, key.value, scale=scale_of(key.value))
         elif verb in WAITS and node.args:
             self.record(node.args[-1], target, float("inf") if verb == "sleep" else 3)
         else:
@@ -234,19 +264,22 @@ class Visitor(ast.NodeVisitor):
             if params:
                 for key, value in zip(params, node.args):
                     if TIMING.search(key):
-                        self.record(value, f"{target}({key})", milliseconds=key.lower().endswith("_ms"))
+                        self.record(value, f"{target}({key})", scale=scale_of(key))
         for kw in node.keywords:
             if kw.arg and TIMING.search(kw.arg):
-                self.record(kw.value, f"{target}({kw.arg})", milliseconds=kw.arg.lower().endswith("_ms"))
+                self.record(kw.value, f"{target}({kw.arg})", scale=scale_of(kw.arg))
         self.generic_visit(node)
 
     def visit_Compare(self, node):
         left = node.left
         for right in node.comparators:
             for expr, limit in ((left, right), (right, left)):
+                if self.number(limit) is None:
+                    continue
+                unit = self.clock_unit(expr)
                 subject = ast.unparse(expr)
-                if CLOCK.search(subject):
-                    self.record(limit, subject, 5)
+                if unit or CLOCK.search(subject):
+                    self.record(limit, subject, 5, unit or scale_of(subject))
             left = right
         self.generic_visit(node)
 

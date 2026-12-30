@@ -102,3 +102,16 @@ def test_service():
 """
     rows = findings("test_service.py", source)
     assert [(site.subject, site.seconds) for site in rows] == [("shell sleep", 0.8), ("shell sleep", 5)]
+
+
+def test_duration_compared_in_milliseconds_reports_seconds():
+    source = """
+from time import perf_counter_ns as tick
+def test_response():
+    began = tick()
+    measurement = (tick() - began) / 1_000_000
+    assert measurement < 2500
+    assert 5000 > measurement
+"""
+    rows = findings("test_response.py", source)
+    assert [(site.subject, site.seconds) for site in rows] == [("measurement", 2.5)]

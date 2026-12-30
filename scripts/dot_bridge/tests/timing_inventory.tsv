@@ -100,7 +100,9 @@ test_agent_tools.py	195	test_cancel_wait_only_and_validate	thread.join	2.0
 test_agent_tools.py	198	test_cancel_wait_only_and_validate	call(timeout)	2.0
 test_attach_circuit_cancel.py	33	HeldStream.__iter__	time.sleep	self.fail_after
 test_attach_circuit_cancel.py	83	_driver	AsbTurnDriver(interrupt_grace_s)	0.05
+test_attach_circuit_cancel.py	158	test_a_cancelled_half_open_probe_releases_the_circuit	circuit.until	0.0
 test_attach_circuit_cancel.py	165	test_a_stream_probe_outliving_the_probe_window_never_reopens_the_circuit	OPEN_S	0.3
+test_attach_circuit_cancel.py	172	test_a_stream_probe_outliving_the_probe_window_never_reopens_the_circuit	circuit.until	0.0
 test_attach_circuit_cancel.py	178	test_a_stream_probe_outliving_the_probe_window_never_reopens_the_circuit	time.monotonic() - began	0.25
 test_attach_circuit_cancel.py	180	test_a_stream_probe_outliving_the_probe_window_never_reopens_the_circuit	time.sleep	0.6
 test_attach_circuit_cancel.py	180	test_a_stream_probe_outliving_the_probe_window_never_reopens_the_circuit	time.sleep	1.3
@@ -171,12 +173,12 @@ test_cloud_review.py	283	test_locked_publication_cancels_before_build	tool(timeo
 test_cloud_review.py	292	test_connection_cannot_overrun_during_slow_progress	CONNECT_S	0.02
 test_cloud_review.py	298	test_connection_cannot_overrun_during_slow_progress.slow_read	time.sleep	0.04
 test_cloud_review.py	303	test_connection_cannot_overrun_during_slow_progress.slow_progress	time.sleep	0.12
+test_cloud_review.py	340	test_interrupted_replacement_invalidates_manifest.close	remaining	0.0
 test_cloud_review.py	474	test_camel_case_computer_never_receives_marker	spawn(timeout_s)	2.0
 test_cloud_review.py	565	test_preparation_uses_slot_deadline.delayed	time.sleep	1.1
 test_cloud_review.py	569	test_preparation_uses_slot_deadline	dot_bridge.agent_spec.MANAGED_TIMEOUT_DEFAULT_S	1.0
 test_cloud_review.py	628	test_retry_date_uses_server_clock_and_budget	client.timeout	2.0
 test_cloud_review.py	666	test_attach_budget_includes_header_and_refresh.connect	len(durations)	1.0
-test_cloud_review.py	675	test_attach_budget_includes_header_and_refresh	durations	3.0
 test_cloud_review.py	798	test_rpc_refusal_preserves_retry_after_on_http_success	client.timeout	2.0
 test_cloud_review.py	835	test_conflicting_status_id_cannot_verify_stop	wait_stopped(timeout_s)	0.0
 test_cloud_slots.py	192	slow	EVERY_S	0.05
@@ -689,8 +691,8 @@ test_fix22_g4.py	408	test_refusal_has_timings_without_fork.refuse	update(fork_qu
 test_fix22_g4.py	408	test_refusal_has_timings_without_fork.refuse	update(acquire_ms)	0.011
 test_fix22_g4.py	435	test_retry_refusal_has_own_spans.open_attempt	acquire_ms	0.047
 test_fix22_g4.py	439	test_retry_refusal_has_own_spans.open_attempt	update(acquire_ms)	0.029
-test_fix22_g4.py	439	test_retry_refusal_has_own_spans.open_attempt	update(queue_ms)	0.009
-test_fix22_g4.py	439	test_retry_refusal_has_own_spans.open_attempt	update(fork_queue_ms)	0.009
+test_fix22_g4.py	439	test_retry_refusal_has_own_spans.open_attempt	update(queue_ms)	0.009000000000000001
+test_fix22_g4.py	439	test_retry_refusal_has_own_spans.open_attempt	update(fork_queue_ms)	0.009000000000000001
 test_fix22_g4.py	454	test_hedged_attempts_keep_separate_timings	fork_ms	0.047
 test_fix22_g4.py	459	test_hedged_attempts_keep_separate_timings.spare	attach_ms	0.019
 test_fix22_g4.py	470	test_hedged_attempts_keep_separate_timings	attach_ms	0.019
@@ -957,6 +959,7 @@ test_fx_results.py	384	test_files_that_were_never_written_do_not_hold_the_slot	R
 test_fx_results.py	415	test_uncaptured_files_hold_the_slot_for_a_limited_time	RELEASE_GRACE_S	0.1
 test_fx_results.py	416	test_uncaptured_files_hold_the_slot_for_a_limited_time	RELEASE_CAPTURE_S	2.5
 test_fx_results.py	446	test_uncaptured_files_hold_the_slot_for_a_limited_time	time.sleep	1.2
+test_fx_results.py	450	test_uncaptured_files_hold_the_slot_for_a_limited_time	reads[before] - warned	1.5
 test_fx_results.py	475	test_a_spawn_gets_the_slot_of_a_finished_worker	RELEASE_GRACE_S	0.5
 test_fx_results.py	490	test_a_closed_job_leaves_the_idle_worker_alone	RELEASE_GRACE_S	1.5
 test_fx_results.py	499	test_a_closed_job_leaves_the_idle_worker_alone	time.sleep	3.5
@@ -1320,8 +1323,6 @@ test_managed_gateway.py	454	test_request_wins_race_with_idle_probe	UPDATE_IDLE_S
 test_managed_gateway.py	910	test_managed_listener_starts_while_event_marker_disk_stalls.stall	release.wait	2.0
 test_managed_gateway.py	917	test_managed_listener_starts_while_event_marker_disk_stalls	time.monotonic() - start	1.0
 test_managed_gateway.py	918	test_managed_listener_starts_while_event_marker_disk_stalls	entered.wait	1.0
-test_managed_usage.py	118	test_overlapping_leases_keep_fractional_time_at_midnight	[lease['duration_s'] for lease in report['leases']]	0.0004
-test_managed_usage.py	118	test_overlapping_leases_keep_fractional_time_at_midnight	[lease['duration_s'] for lease in report['leases']]	0.0004
 test_many_configurations.py	61	Cloud.baked	time.sleep	0.02
 test_many_configurations.py	222	test_a_slow_build_says_where_its_time_went	EVERY_S	0.05
 test_many_configurations.py	296	test_an_interrupt_finishes_what_runs_and_begins_nothing_more.wait	real(timeout)	0.02
@@ -1412,6 +1413,7 @@ test_ownerless_binding.py	77	test_recovery_protects_admission_before_exchange_an
 test_phase3_sessions_analytics.py	82	_FakeBroadcastAsbState.__init__	self.delay_seconds	0.0
 test_phase3_sessions_analytics.py	243	_FakeBroadcastAsbState.make_client.handler._AttachByteStream.__iter__	ev.wait(timeout)	0.02
 test_phase3_sessions_analytics.py	246	_FakeBroadcastAsbState.make_client.handler._AttachByteStream.__iter__	time.sleep	state.delay_seconds
+test_phase3_sessions_analytics.py	603	test_asb_attach_strict_thread_and_turn_isolation_drops_foreign_and_prior_replays	turn.server_duration_ms	0.42
 test_phase3_sessions_analytics.py	786	test_ws_double_nested_celsius_payload_and_last_offset_reconnect._FakeWsClient.stream_events	time.sleep	2.0
 test_phase3_sessions_analytics.py	898	test_delegation_default_limit_8_and_fifo_queue	state.delay_seconds	0.08
 test_phase3_sessions_analytics.py	1425	test_review_correctness_concurrency_regressions._make_midstream_eof_asb.handler._PartialStream.__iter__	sent_ev.wait(timeout)	2.0
@@ -1859,6 +1861,7 @@ test_safe_stop.py	812	test_unreadable_job_directory_prevents_retirement	shell sl
 test_save_link.py	99	test_save_over_portal.elapsed	acquire(poll_interval)	0.001
 test_save_link.py	159	test_save_over_portal	IDLE_TIMEOUT	0.05
 test_say_what.py	130	test_a_look_that_gets_no_answer_in_time	RETRY_S	0.01
+test_say_what.py	254	test_a_long_log_with_commands_costs_one_pass	time.thread_time() - began	1.0
 test_second_submission.py	82	Service.add	self.later(seconds)	0.0
 test_second_submission.py	83	Service.add	self.later(seconds)	0.0
 test_second_submission.py	121	test_the_second_model_answers_after_the_refusal_of_the_default	parametrize(delay)	0.0
