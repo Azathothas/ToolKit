@@ -17,6 +17,7 @@ DECLARATIONS = {"recipes", "reference", "docs", "doc_audit", "doc_spec", "doc_ex
 # These run on another machine and hand their environment on to a client. They read no setting of the bridge.
 REMOTE_PROGRAMS = {
     "compute_clone_guest",
+    "compute_clone_packages",
     "env_docker_guest",
     "job_remote",
     "replace_files",
