@@ -2562,7 +2562,9 @@ def _emit(payload: Any, *, as_json: bool, ascii_only: bool = False) -> None:
 
 def _profile_quotas(pctx, args):
     from .analytics import codex_text
+    from .gateway_share import Shares
 
+    shares = Shares(pctx.codex_home)
     profiles = {p.name: p.codex_home for p in pctx.discovered}
     profiles[pctx.name] = pctx.codex_home
     rows = []
@@ -2570,6 +2572,7 @@ def _profile_quotas(pctx, args):
         next_command = None
         auth = AuthManager(home, allow_direct_refresh=args.allow_direct_refresh)
         try:
+            shares.require_usage_read(name)
             with (
                 DotsBackendClient(auth, base_url=args.base_url) as backend,
                 AsbClient(auth, asb_url=args.asb_url) as asb,
@@ -2988,6 +2991,13 @@ def _doctor_report(args, pctx, cli_info, binary):
         issues.append(claude_provider["error"])
     from .desktop import gateway_policies
 
+    from .gateway_share import Shares, pause_report
+
+    try:
+        checks.update(pause_report(pctx.codex_home))
+        advisories.extend(row["summary"] for row in checks.get("gateway_pauses", ()))
+    except BridgeError as exc:
+        issues.append(str(exc))
     checks["gateway_credit_policy"] = gateway_policies(pctx.codex_home)
     checks["codex_credits"] = _codex_credit_status(pctx.codex_home, checks["hosts"], checks["gateway_credit_policy"])
     if "unknown" in checks["gateway_credit_policy"].values():
@@ -3009,6 +3019,7 @@ def _doctor_report(args, pctx, cli_info, binary):
         advisories.extend(network["advisories"])
     if args.live:
         try:
+            Shares(pctx.codex_home).require_usage_read(pctx.name)
             auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
             with DotsBackendClient(auth, base_url=args.base_url) as backend:
                 dots = backend.list_dots(use_cache=False)
@@ -5190,6 +5201,25 @@ def main(argv: list[str] | None = None) -> int:
                 return int(view["status"] == "failed")
 
             if args.command == "quota":
+                from .gateway_share import Shares, AccountPaused
+                from .analytics import codex_summary
+                from .managed_usage import quota as managed_quota
+
+                try:
+                    Shares(pctx.codex_home).require_usage_read(pctx.name)
+                except AccountPaused as exc:
+                    local = dict(
+                        dot=dot_limits.snapshot(pctx.codex_home),
+                        codex=codex_summary({}),
+                        managed_compute=managed_quota(pctx.codex_home),
+                        codex_error=exc.code,
+                        message=str(exc),
+                    )
+                    if not args.as_json:
+                        print(str(exc))
+                        print(_worker_estimate_text(local["dot"]["worker_usage"]))
+                    _emit_quota_report(local, args.as_json)
+                    return 0
                 ledger = AnalyticsLedger(pctx.codex_home)
                 require_sign_in(backend, pctx.codex_home)
                 inspector = QuotaInspector(backend, asb, ledger)
@@ -5209,8 +5239,6 @@ def main(argv: list[str] | None = None) -> int:
                     usage["new_warnings"] = dot_limits.new_warnings(pctx.codex_home, usage, "quota")
                     if not args.as_json:
                         print(_worker_estimate_text(usage))
-                from .managed_usage import quota as managed_quota
-
                 snap["managed_compute"] = managed_quota(pctx.codex_home)
                 _emit_quota_report(snap, args.as_json)
                 return 0

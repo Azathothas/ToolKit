@@ -1081,3 +1081,57 @@ def test_share_grant_uses_serving_token_ids(tmp_path, capsys):
     output = capsys.readouterr()
     assert json.loads(output.out) == {"principals": [p.principal_id for p in http_server.load_token_file(token_file)]}
     assert TOKEN not in output.out + output.err and "another-example" not in output.out + output.err
+
+
+def test_doctor_reports_the_same_pauses_as_status(tmp_path, capsys):
+    Shares(tmp_path).pause("member", None, "codex")
+    base = ["--codex-home", str(tmp_path), "--json"]
+    cli.main(base + ["doctor", "--local-only"])
+    report = json.loads(capsys.readouterr().out)
+    assert cli.main(base + ["gateway", "status"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert report["gateway_pauses"] == status["gateway_pauses"]
+
+
+def test_profile_quota_skips_paused_usage(tmp_path, capsys, monkeypatch):
+    from conftest import write_auth_json
+    from unittest.mock import Mock
+
+    write_auth_json(tmp_path)
+    Shares(tmp_path).pause(tmp_path.name, None, "dot")
+    snapshot = Mock(side_effect=AssertionError("asked a paused account"))
+    monkeypatch.setattr(cli.QuotaInspector, "snapshot", snapshot)
+    assert cli.main(["--codex-home", str(tmp_path), "--json", "quota", "--all-profiles"]) == 0
+    rows = json.loads(capsys.readouterr().out)["profiles"]
+    [row] = [item for item in rows if item["profile"] == tmp_path.name]
+    assert row["codex_error"] == "gateway_share_limit"
+    assert "worker_usage" in row["dot"]
+    snapshot.assert_not_called()
+
+
+def test_one_paused_profile_keeps_local_quota(tmp_path, capsys, monkeypatch):
+    from conftest import write_auth_json
+    from unittest.mock import Mock
+
+    write_auth_json(tmp_path)
+    Shares(tmp_path).pause(tmp_path.name, None, "codex")
+    snapshot = Mock(side_effect=AssertionError("asked a paused account"))
+    monkeypatch.setattr(cli.QuotaInspector, "snapshot", snapshot)
+    assert cli.main(["--codex-home", str(tmp_path), "--json", "quota"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["codex_error"] == "gateway_share_limit" and "worker_usage" in report["dot"]
+    snapshot.assert_not_called()
+
+
+def test_live_doctor_explains_a_paused_probe(tmp_path, monkeypatch, capsys):
+    from dot_bridge import network_health
+    from unittest.mock import Mock
+
+    Shares(tmp_path).pause(tmp_path.name, None, "dot")
+    monkeypatch.setattr(network_health, "sample", lambda *a, **kw: dict(issues=[], advisories=[]))
+    listing = Mock(side_effect=AssertionError("live check during pause"))
+    monkeypatch.setattr(cli.DotsBackendClient, "list_dots", listing)
+    assert cli.main(["--codex-home", str(tmp_path), "doctor", "--live", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["live_ping"]["code"] == "gateway_share_limit"
+    listing.assert_not_called()
