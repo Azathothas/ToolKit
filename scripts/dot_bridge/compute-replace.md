@@ -81,11 +81,6 @@ The SSH alias moves, the tailnet checks the new device ID and group peers receiv
 Recover other files with `compute ssh NAME-old` before expiry, using the numbered alias in `compute list` if necessary.
 
 Below 90 minutes at handover, the timer extends once. With 30 minutes left, unresolved work keeps the previous lease paid at each expiry.
-The source file `/workspace/MOVED-TO-THE-NEW-MACHINE.txt` identifies the winner by handle.
-A login to the previous handle shows the destination and the latest finding.
-After a clean scan, the timer checks again about 15 minutes before expiry.
-Changes keep the source for another paid grant. Check `compute list` or `compute status NAME-old` for affected workspace entries.
-Copy newer work yourself. A write after the final clean check can disappear when the lease expires.
 Use `compute keep NAME-old` to retain it or `compute down NAME-old` to end it now.
 
 With `--end-old`, retirement follows final checks and a file saved in the last seconds can be lost.
@@ -110,6 +105,12 @@ Giving up needs a source that answers and still has its files. Otherwise the new
 The winner keeps each verified entry under its original workspace name. A checked replacement takes that name in one exchange.
 
 **What stays on NAME-old**
+
+The source file `/workspace/MOVED-TO-THE-NEW-MACHINE.txt` identifies the winner by handle.
+A login to the previous handle shows the destination and the latest finding.
+After a clean scan, the timer checks again about 15 minutes before expiry.
+Changes keep the source for another paid grant. Check `compute list` or `compute status NAME-old` for affected workspace entries.
+Copy newer work yourself. A write after the final clean check can disappear when the lease expires.
 
 The report lists files that it found only on `NAME-old`, and a copy command when they fit into one archive.
 Name an unused destination, because the copy replaces a file that is already there.
