@@ -444,7 +444,7 @@ def test_empty_tree_entries_report_progress(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
-def test_new_destination_directory_is_private(folders):
+def test_new_destination_directory_keeps_source_permissions(folders):
     source, parent = folders
     (source / "private").mkdir(mode=0o700)
     target = parent / "new"
@@ -455,7 +455,7 @@ def test_new_destination_directory_is_private(folders):
     finally:
         os.umask(before)
     for folder in (target, target / "private"):
-        assert folder.stat().st_mode & 0o077 == 0
+        assert folder.stat().st_mode == (source / folder.relative_to(target)).stat().st_mode
 
 
 def test_junction_metadata_is_rejected_before_directory_walk(tmp_path, monkeypatch):
@@ -1355,3 +1355,83 @@ def test_a_bare_exit_69_does_not_prove_the_relay_never_opened(folders):
     with pytest.raises(copy.TransferError) as caught:
         copy.transfer(ends, [gone, gone], None, {"via": copy.RELAY, "podnet": {}}, 1)
     assert not caught.value.unreached and not caught.value.retryable
+
+
+def test_tree_keeps_links_modes_and_times_without_machine_state(folders):
+    src, dst = folders
+    empty = src / "empty"
+    empty.mkdir(mode=0o750)
+    (src / "unpopulated").mkdir()
+    with (src / "sparse").open("wb") as sparse:
+        if os.name == "nt":
+            from dot_bridge import copy_windows
+
+            if not copy_windows.set_sparse(sparse.fileno()):
+                pytest.skip("Requires a filesystem with sparse file support")
+        sparse.write(b"head")
+        sparse.seek(4 * PIECE)
+        sparse.write(b"!")
+    tool = src / "tool"
+    (src / ".dot-bridge-notes").write_text("notes")
+    tool.write_bytes(b"tool")
+    tool.chmod(0o751)
+    os.link(tool, src / "alias")
+    try:
+        (empty / "link").symlink_to("../tool")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symbolic link privilege required")
+        raise
+    (src / "chain").symlink_to("empty/link")
+    (src / "outside").symlink_to(src.parent, target_is_directory=True)
+    for path in (
+        ".dot-bridge-lease",
+        ".local/state/dot-bridge-group/pair",
+        ".local/state/ssh/listener.pid",
+        "forward.port",
+        ".ssh/authorized_keys",
+        "etc/ssh/ssh_host_ed25519_key",
+    ):
+        mark = src / path
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
+    os.link(src / ".dot-bridge-lease", src / "marker-alias")
+    when = 1_700_000_000_123_456_700  # Exactly representable by NTFS.
+    from dot_bridge import copy_peer
+
+    _, manifest = copy_peer.listed(src)
+    sparse_index = next(i for i, (parts, _) in enumerate(manifest["entries"]) if parts == ["sparse"])
+    assert manifest["metadata"][str(sparse_index)]["sparse"] is True
+    for path in (tool, empty, src):
+        os.utime(path, ns=(when, when))
+    with relay() as (_, grant):
+        result = run_pair(src, dst, grant)
+    assert list((dst / "unpopulated").iterdir()) == []
+    with (dst / "sparse").open("rb") as sparse:
+        assert sparse.read(4) == b"head"
+        sparse.seek(4 * PIECE - 1)
+        assert sparse.read() == b"\0!"
+    if os.name == "nt":
+        import stat
+
+        assert (dst / "sparse").stat().st_file_attributes & stat.FILE_ATTRIBUTE_SPARSE_FILE
+    else:
+        assert (dst / "sparse").stat().st_blocks * 512 < PIECE
+    assert (dst / "tool").samefile(dst / "alias")
+    assert (dst / ".dot-bridge-notes").read_text() == "notes"
+    assert (dst / "chain").readlink() == Path("empty/link")
+    assert (dst / "empty/link").is_symlink() and (dst / "empty/link").read_bytes() == b"tool"
+    assert not (dst / "outside").is_symlink() and set(result["omitted_links"]) == {"outside", "marker-alias"}
+    assert not (dst / "marker-alias").exists()
+    for path in (Path("."), Path("empty"), Path("tool")):
+        assert (dst / path).stat().st_mode == (src / path).stat().st_mode
+        assert (dst / path).stat().st_mtime_ns == when
+    for path in (
+        ".dot-bridge-lease",
+        ".local/state/dot-bridge-group",
+        ".local/state/ssh/listener.pid",
+        "forward.port",
+        ".ssh/authorized_keys",
+        "etc/ssh/ssh_host_ed25519_key",
+    ):
+        assert not (dst / path).exists()

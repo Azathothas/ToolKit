@@ -468,6 +468,8 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
             raise OSError(
                 "Receiver confirmed publication, but the source failed. Check the source diagnostic and verify the destination."
             )
+        if omitted := ready[0].get("manifest", {}).get("omitted_links"):
+            last["omitted_links"] = omitted
         if opened:
             last.update(streams=opened["open"], pairs=opened["pairs"])
             last["relay"] = urlsplit(ready[0]["pairs"][0].get("relay") or "").hostname  # podnet says which one it took.
@@ -701,6 +703,10 @@ def told_end(result):
     elif result.get("sent", result["bytes"]) < result["bytes"]:
         text += f". {result['sent'] / 1e6:.1f} MB had to be sent"
     text += ". SHA-256 is equal at both ends."
+    if count := result.get("expanded_sparse_files"):
+        text += f"\nSparse files stored at full size: {count}. This destination cannot store holes."
+    for path in result.get("omitted_links", []):
+        text += f"\nLink omitted: {path!r} (target outside the copied entries)."
     if count := result.get("extra_files"):
         noun = "file there is" if count == 1 else "files there are"
         text += f"\n{count} {noun} not in the source."

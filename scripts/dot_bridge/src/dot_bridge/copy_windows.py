@@ -27,6 +27,31 @@ close.argtypes = (wintypes.HANDLE,)
 close.restype = wintypes.BOOL
 
 
+control = kernel.DeviceIoControl
+control.argtypes = (
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.LPVOID,
+)
+control.restype = wintypes.BOOL
+
+
+def set_sparse(fd):
+    """Enable holes before extending the staged file. FAT and some network volumes cannot store them."""
+    returned = wintypes.DWORD()
+    if control(msvcrt.get_osfhandle(fd), 0x900C4, None, 0, None, 0, ctypes.byref(returned), None):  # FSCTL_SET_SPARSE
+        return True
+    error = ctypes.get_last_error()
+    if error in (1, 50):  # ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
+        return False
+    raise ctypes.WinError(error)
+
+
 def check_path(fd, path):
     handle = msvcrt.get_osfhandle(fd)
     size = final_name(handle, None, 0, 0)

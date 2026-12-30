@@ -3198,7 +3198,10 @@ stops no other. The command then names the places that are missing and prints th
 sent once for each place.
 
 A file goes to the named path, or into an existing directory under its source name. A directory's contents go into
-the named directory. Copy handles regular files and directories and refuses source symlinks and special files.
+the named directory. A tree keeps internal symbolic links, hard links, empty directories and sparse files.
+Copy names links whose targets are missing or outside the tree. Machine-specific bridge state and SSH host keys stay behind.
+Special files and top-level symbolic links are refused.
+Windows volumes without sparse-file support store the full contents. The receipt counts these files in `expanded_sparse_files`.
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
 older files.
 
@@ -3207,9 +3210,8 @@ If the bridge cannot count them, the copy can still succeed. Check `extra_files_
 
 A file that a program writes at the moment can arrive in a mixed state, for example a database. Stop the program first.
 
-Use a fresh destination directory when you need a separate copy. On POSIX, published files have
-mode 0600 and new directories are private. Copy uses destination timestamps. Restore executable bits or
-source timestamps separately if your workflow needs them. Quote paths with spaces in the shell, prefix a local
+Use a fresh destination directory when you need a separate copy. Tree copies preserve access and modification times and ordinary POSIX permission bits.
+A standalone file is published privately on POSIX. Quote paths with spaces in the shell, prefix a local
 name that starts with a dash with `./`, and use `%0A` for a newline in an SSH URL.
 
 A drive path such as `C:\\Work` is local in Windows PowerShell. With a one-letter lease name, use `a.dbr:/path`.

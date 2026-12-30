@@ -8,6 +8,8 @@ import hashlib
 import itertools
 import json
 import os
+import re
+import secrets
 import stat
 import struct
 import threading
@@ -21,6 +23,7 @@ PIECE = 1 << 20
 REQUEST = struct.Struct("!IQ32s")
 VERIFY = (1 << 64) - 1
 WHOLE = VERIFY - 1
+ZERO_PAGE = bytes(4096)
 SMALL_FILE = 64 << 10
 LENGTH = struct.Struct("!I")
 MAX_REQUESTS = 512
@@ -41,20 +44,155 @@ def redirects(info):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
 
 
-def inventory(root):
+# Fixed machine files and the temporary names used by setup, transfer and installation.
+MACHINE_NAMES = {
+    ".dot_bridge",
+    ".dot-bridge",
+    ".dtn",
+    ".dtn-k",
+    ".dtn-tailbridge",
+    "authorized_keys",
+    "authorized_keys2",
+    "compute-guest-in",
+    ".dot-bridge-lease",
+    ".dot-bridge-inputs",
+    ".dot-bridge-setup",
+    ".dot-bridge-setup.json",
+    ".dot-bridge-cloud-worker",
+    ".dot-bridge-active",
+    ".dot-bridge-proxy.sh",
+    ".dot-bridge-store",
+    ".dot-bridge-update.lock",
+    ".dot-bridge-rollback",
+}
+MACHINE_TEMP = re.compile(
+    r"\.dot-bridge-(?:[a-f0-9]{32}|(?:copy|link|kit|speed|remote|adopt|aside|install|retire|discard)-.+)"
+    r"|dot-bridge-(?:copy|save|cw)-.+"
+)
+STATE_DIRS = {
+    "dot_bridge",
+    "dot-bridge",
+    "dot-bridge-cloud-worker",
+    "dot-bridge-group",
+    "dot-bridge-enrollments",
+    "dot-bridge-shares",
+}
+
+
+def pid_or_port(name):
+    name = name.casefold()
+    return name in {"pid", "port"} or name.endswith((".pid", ".port"))
+
+
+def machine_state(path):
+    parts = tuple(part.casefold() for part in path.parts)
+    for i, part in enumerate(parts):
+        if part in MACHINE_NAMES or MACHINE_TEMP.fullmatch(part) or part.startswith("ssh_host_"):
+            return True
+        if part == "dot-bridge-cloud-worker" and i and parts[i - 1] == "opt":
+            return True
+        if (
+            part in STATE_DIRS
+            and i
+            and (
+                parts[i - 1] in {".cache", ".config"}
+                or parts[max(i - 2, 0) : i] in ((".local", "state"), (".local", "share"))
+            )
+        ):
+            return True
+        if i and parts[i - 1] == ".ssh" and part == "dot-bridge-group.conf":
+            return True
+        if i and parts[i - 1] == "relay" and part.startswith("pair-") and part.endswith(".json"):
+            return True
+    return False
+
+
+def inventory(root, metadata=None, omitted=None):
     rows = []
+    metadata = {} if metadata is None else metadata
+    omitted = [] if omitted is None else omitted
+    inodes = {}
+    link_names = {}
+    root = root.absolute()
+    resolved_root = root.resolve()
+    if machine_state(resolved_root):
+        raise ValueError("Source is machine state. Choose a work file or folder.")
 
     def visit(path, parts):
         info = path.lstat()
         directory = stat.S_ISDIR(info.st_mode)
-        if redirects(info) or (not directory and not stat.S_ISREG(info.st_mode)):
+        if not directory and pid_or_port(path.name):
+            if not parts:
+                raise ValueError("Source is a machine PID or port file. Choose a work file.")
+            return
+        size = None if directory else info.st_size
+        details = {"mode": info.st_mode & 0o777, "times": [info.st_atime_ns, info.st_mtime_ns]}
+        if redirects(info):
+            if not parts or not stat.S_ISLNK(info.st_mode):
+                raise ValueError(f"Expected a regular file or directory: {str(path)!r}")
+            try:
+                target = path.resolve(strict=True)
+                relative = target.relative_to(resolved_root)
+                if machine_state(target) or (pid_or_port(target.name) and target.is_file()):
+                    raise ValueError
+            except (ValueError, RuntimeError, OSError):
+                omitted.append("/".join(parts))
+                return
+            details["symlink"] = list(relative.parts)
+            # Preserve links to other internal links when both names are in the manifest.
+            direct = Path(os.path.normpath(path.parent / path.readlink()))
+            if direct.is_relative_to(root) and direct.resolve() == target:
+                link_names[tuple(parts)] = direct.relative_to(root).parts
+            size = 0
+            directory = False
+        elif not directory and not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Expected a regular file or directory: {str(path)!r}")
-        rows.append((parts, None if directory else info.st_size, stamp(info)))
+        elif parts and not directory and info.st_nlink > 1:
+            aliases = inodes.setdefault((info.st_dev, info.st_ino), [])
+            if aliases:
+                details["hardlink"] = aliases[0][0]
+                size = 0
+            aliases.append((len(rows), info.st_nlink))
+        if parts or directory:
+            metadata[str(len(rows))] = details
+        if size and (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_SPARSE_FILE
+            or (hasattr(info, "st_blocks") and info.st_blocks * 512 < size)
+        ):
+            metadata.setdefault(str(len(rows)), {})["sparse"] = True
+        rows.append((parts, size, stamp(info)))
         if directory:
             for child in sorted(path.iterdir()):
-                visit(child, [*parts, child.name])
+                if not machine_state(child):
+                    visit(child, [*parts, child.name])
 
     visit(root, [])
+    # An unlisted alias could be an excluded host key. Never read its inode.
+    excluded = {index for aliases in inodes.values() if len(aliases) != aliases[0][1] for index, _ in aliases}
+    if excluded:
+        hidden = {tuple(rows[index][0]) for index in excluded}
+        excluded.update(int(index) for index, detail in metadata.items() if tuple(detail.get("symlink", ())) in hidden)
+        kept = {}
+        numbers = {}
+        for index, (parts, _, _) in enumerate(rows):
+            if index in excluded:
+                omitted.append("/".join(parts))
+                continue
+            new = numbers[index] = len(numbers)
+            detail = metadata[str(index)]
+            if "hardlink" in detail:
+                detail["hardlink"] = numbers[detail["hardlink"]]
+            kept[str(new)] = detail
+        metadata.clear()
+        metadata.update(kept)
+        rows = [row for index, row in enumerate(rows) if index not in excluded]
+    names = {tuple(parts) for parts, _, _ in rows}
+    for index, (parts, _, _) in enumerate(rows):
+        direct = link_names.get(tuple(parts))
+        if direct in names:
+            detail = metadata[str(index)]
+            if tuple(detail["symlink"]) != direct:
+                detail["link_name"] = list(direct)
     return rows
 
 
@@ -100,10 +238,22 @@ def piece(file, offset, size):
     return digest, b"" if digest == zero_hash(size) else data
 
 
-def store(file, offset, content, digest):
-    """Write one piece and read it back, so that the last word about a piece is what the target really holds."""
-    if write_at(file, offset, content) != len(content):
-        raise OSError("Short write during copy")
+def store(file, offset, content, digest, *, sparse=False):
+    """Write and verify a piece. On an empty sparse range, leave whole zero pages unallocated."""
+
+    def write(start, end):
+        if write_at(file, offset + start, content[start:end]) != end - start:
+            raise OSError("Short write during copy")
+
+    start = 0
+    if sparse:
+        for at in range(0, len(content), len(ZERO_PAGE)):
+            if content[at : at + len(ZERO_PAGE)] == ZERO_PAGE:
+                if at > start:
+                    write(start, at)
+                start = at + len(ZERO_PAGE)
+    if start < len(content):
+        write(start, len(content))
     if piece(file, offset, len(content))[0] != digest:
         raise OSError("The target gave back other bytes than were written")
 
@@ -169,12 +319,12 @@ def serve(channel, root, rows, sums=None, squeeze=False):
                     if size is None or not 0 < size <= SMALL_FILE:
                         raise ValueError("Invalid small file request")
                     offset = 0
+                if size is None or offset >= size or offset % PIECE:
+                    raise ValueError("Invalid piece request")
                 if current != index:
                     opened.close()
                     file = opened.enter_context(path.open("rb", buffering=0))
                     current = index
-                if size is None or offset >= size or offset % PIECE:
-                    raise ValueError("Invalid piece request")
                 digest, data = piece(file, offset, min(PIECE, size - offset))
                 if stamp(os.fstat(file.fileno())) != expected:
                     raise OSError(f"Source changed during read: {str(path)!r}")
@@ -327,7 +477,7 @@ def staging_name(name):
 
 
 @contextlib.contextmanager
-def stage_at(parent, name, on_publish=None, notice=None):
+def stage_at(parent, name, on_publish=None, notice=None, metadata=None):
     original = parent.existing(name)
     if original and not (stat.S_ISREG(original.st_mode) or stat.S_ISLNK(original.st_mode)):
         raise OSError("Expected a regular file at the destination")
@@ -349,7 +499,18 @@ def stage_at(parent, name, on_publish=None, notice=None):
             if remove and not created:
                 cleanup.callback(remove_directory, info)
             yield file
-            if os.name != "nt":
+            if metadata and "mode" in metadata and os.name == "nt":
+                # Pin the name against replacement while the Windows path-based setters use it.
+                fd = folder.open("data", os.O_RDWR)
+                try:
+                    if not os.path.samestat(os.fstat(fd), os.fstat(file.fileno())):
+                        raise OSError("Staged file changed during copy")
+                    apply_metadata(fd, folder.path / "data", metadata)
+                finally:
+                    os.close(fd)
+            elif metadata and "mode" in metadata:
+                apply_metadata(file.fileno(), folder.path / "data", metadata)
+            elif os.name != "nt":
                 os.fchmod(file.fileno(), 0o600)
             os.fsync(file.fileno())
             current = parent.existing(name)
@@ -504,7 +665,18 @@ def child(root, parts):
     return path
 
 
+def apply_metadata(fd, path, metadata):
+    if os.name == "nt":
+        os.utime(path, ns=tuple(metadata["times"]))
+        os.chmod(path, metadata["mode"] & 0o777)
+    else:
+        os.fchmod(fd, metadata["mode"] & 0o777)
+        os.utime(fd, ns=tuple(metadata["times"]))
+
+
 def receive(channels, target, manifest, event):
+    if machine_state(target.absolute()):
+        raise ValueError("Destination is machine state. Choose a work file or folder.")
     rows = manifest["entries"]
     tree = rows[0][1] is None
     if rows[0][0] or (not tree and len(rows) != 1):
@@ -520,7 +692,7 @@ def receive(channels, target, manifest, event):
         if tree or (info and stat.S_ISDIR(info.st_mode)):
             parent = stack.enter_context(parent.subdir(name))
             name = "." if tree else child(Path(), [manifest["name"]]).name
-        receive_at(channels, parent, name, rows, event, existing_tree=existing_tree)
+        receive_at(channels, parent, name, rows, event, existing_tree=existing_tree, metadata=manifest.get("metadata"))
 
 
 def destination_files(directory, progress):
@@ -546,9 +718,39 @@ def destination_files(directory, progress):
     return total
 
 
-def receive_at(channels, root, name, rows, event, *, existing_tree=False):
+def receive_at(channels, root, name, rows, event, *, existing_tree=False, metadata=None):
     """Fetch all files over all channels. Each channel takes the next piece of work as soon as it is free, so many files
     of a middle size are as fast as one large file."""
+    metadata = metadata or {}
+    entries = {}
+    links = {}
+    for index, (parts, size) in enumerate(rows):
+        relative = child(Path(), parts)
+        destination = root.path / (relative if parts else name)
+        if machine_state(destination) or (size is not None and pid_or_port(destination.name)):
+            raise ValueError("Destination is machine state. Choose a work file or folder.")
+        if tuple(parts) in entries:
+            raise ValueError("Duplicate source entry")
+        entries[tuple(parts)] = index
+        detail = metadata.get(str(index), {})
+        if "symlink" in detail or "hardlink" in detail:
+            if not parts or size != 0:
+                raise ValueError("Invalid link entry")
+            links[index] = detail
+    for index, detail in links.items():
+        if "symlink" in detail:
+            child(Path(), detail["symlink"])
+            source = entries.get(tuple(detail["symlink"]))
+            if "link_name" in detail:
+                child(Path(), detail["link_name"])
+                if tuple(detail["link_name"]) not in entries:
+                    raise ValueError("Invalid link name")
+        else:
+            source = detail["hardlink"]
+            if type(source) is not int or not 0 <= source < index or rows[source][1] is None or source in links:
+                raise ValueError("Invalid hard link source")
+        if source is None or (source in links and "symlink" in links[source]):
+            raise ValueError("Invalid link target")
     total = sum(size or 0 for _, size in rows)
     done = moved = 0
     started = last = time.monotonic()
@@ -559,6 +761,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False):
     sums = Sums([size for _, size in rows])
     failed = threading.Event()
 
+    expanded_sparse_files = 0
     extra_files = 0
     count_error = None
 
@@ -569,6 +772,8 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False):
             report = {"bytes": done, "total": total, "sent": moved, "rate": moved / max(0.001, now - started)}
             if final:
                 report["published"] = True
+                if expanded_sparse_files:
+                    report["expanded_sparse_files"] = expanded_sparse_files
                 if extra_files:
                     report["extra_files"] = extra_files
                 if count_error:
@@ -629,6 +834,14 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False):
         else:
             yield None
 
+    def size_file(file, index):
+        nonlocal expanded_sparse_files
+        if os.name == "nt" and metadata.get(str(index), {}).get("sparse"):
+            if not copy_windows.set_sparse(file.fileno()):
+                with mutex:
+                    expanded_sparse_files += 1
+        file.truncate(rows[index][1])
+
     class SmallFiles:
         """Up to 512 files in one request and one answer."""
 
@@ -671,6 +884,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False):
                         and current.st_size == size
                         and current.st_nlink == 1
                         and digest == prior
+                        and not metadata.get(str(index))
                         and (
                             os.name == "nt"
                             or (stat.S_IMODE(current.st_mode) == 0o600 and current.st_uid == os.getuid())
@@ -679,11 +893,13 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False):
                     ):
                         publish(index, current)
                     else:
-                        with stage_at(parent, leaf, lambda info: publish(index, info), notice) as file:
+                        with stage_at(
+                            parent, leaf, lambda info: publish(index, info), notice, metadata.get(str(index))
+                        ) as file:
                             file.truncate(0)
-                            file.truncate(size)
+                            size_file(file, index)
                             if content:
-                                store(file, 0, content, digest)
+                                store(file, 0, content, digest, sparse=metadata.get(str(index), {}).get("sparse"))
                     sums.put(index, 0, digest)
                 count(size, sent)
             if replies:
@@ -702,9 +918,11 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False):
                 parent, leaf = stack.enter_context(entry(self.parts))
                 current = parent.existing(leaf)
                 distinct(current)
-                self.file = stack.enter_context(stage_at(parent, leaf, lambda info: publish(index, info), notice))
+                self.file = stack.enter_context(
+                    stage_at(parent, leaf, lambda info: publish(index, info), notice, metadata.get(str(index)))
+                )
                 self.basis = stack.enter_context(open_basis(parent, leaf, current, self.size))
-                self.file.truncate(self.size)
+                size_file(self.file, index)
                 self.stack = stack.pop_all()
 
     class Pieces:
@@ -726,7 +944,8 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False):
             for offset, length, staged, prior, saved in self.pending:
                 digest, content, sent = checked_piece(channel.recv(), length, prior, saved)
                 if digest != staged:
-                    store(file.file, offset, content or bytes(length), digest)
+                    empty_sparse = metadata.get(str(file.index), {}).get("sparse") and staged == zero_hash(length)
+                    store(file.file, offset, content or bytes(length), digest, sparse=empty_sparse)
                 sums.put(file.index, offset, digest)
                 count(length, sent)
             with turn:
@@ -749,6 +968,8 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False):
 
     folders, small, large = [], [], deque()
     for index, (_, size) in enumerate(rows):
+        if index in links:
+            continue
         if size is None:
             folders.append(index)
         elif index and 0 < size <= SMALL_FILE:
@@ -842,6 +1063,49 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False):
         channels[0].send(REQUEST.pack(0, VERIFY, sums.total()))
         if channels[0].recv() != b"verified":
             raise OSError("Source tree verification failed")
+    for index, detail in sorted(links.items(), key=lambda pair: "symlink" in pair[1]):
+        parts = rows[index][0]
+        with entry(parts) as (parent, leaf):
+            current = parent.existing(leaf)
+            distinct(current)
+            temp = ".dot-bridge-link-" + secrets.token_hex(16)
+            if "symlink" in detail:
+                target = child(root.path, detail.get("link_name", detail["symlink"]))
+                relative = os.path.relpath(target, parent.path)
+                directory = rows[entries[tuple(detail["symlink"])]][1] is None
+                os.symlink(relative, parent.at(temp), target_is_directory=directory, dir_fd=parent.dir_fd)
+            else:
+                source = detail["hardlink"]
+                with entry(rows[source][0]) as (origin, original):
+                    if receipt(origin.stat(original)) != receipts[source]:
+                        raise OSError("Hard link source changed during copy")
+                    os.link(
+                        origin.at(original),
+                        parent.at(temp),
+                        src_dir_fd=origin.dir_fd,
+                        dst_dir_fd=parent.dir_fd,
+                        follow_symlinks=False,
+                    )
+            try:
+                after = parent.existing(leaf)
+                if (after and stamp(after)) != (current and stamp(current)):
+                    raise OSError("Destination changed during copy")
+                if "hardlink" in detail and stamp(parent.stat(temp))[:-1] != receipts[source][:-1]:
+                    raise OSError("Hard link source changed during copy")
+                if "symlink" in detail:
+                    os.utime(parent.at(temp), ns=tuple(detail["times"]), dir_fd=parent.dir_fd, follow_symlinks=False)
+                os.replace(parent.at(temp), parent.at(leaf), src_dir_fd=parent.dir_fd, dst_dir_fd=parent.dir_fd)
+                info = parent.stat(leaf)
+                publish(index, info)
+                if "hardlink" in detail:
+                    receipts[source] = receipt(info)
+            finally:
+                with contextlib.suppress(FileNotFoundError):
+                    parent.unlink(temp)
+    # Creating each hard link changes the inode ctime for every name.
+    for index, detail in links.items():
+        if "hardlink" in detail:
+            receipts[index] = receipts[detail["hardlink"]]
     if existing_tree:
         try:
             # All manifest files are published now. Subtracting their count avoids a second name index
@@ -860,6 +1124,20 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False):
             if receipt(parent.stat(leaf)) != receipts[index]:
                 raise OSError("Destination changed during copy. Check the destination and repeat the copy.")
         progress()
+    for index in reversed(folders):
+        if detail := metadata.get(str(index)):
+            with entry(rows[index][0]) as (parent, leaf):
+                with parent.subdir(leaf) as directory:
+                    if receipt(os.fstat(directory.fd)) != receipts[index]:
+                        raise OSError("Destination directory changed during copy")
+                    if os.name == "nt":
+                        apply_metadata(directory.fd, directory.path, detail)
+                    else:
+                        fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=directory.fd)
+                        try:
+                            apply_metadata(fd, directory.path, detail)
+                        finally:
+                            os.close(fd)
     for channel in channels:
         channel.send(b"")
     progress(True)

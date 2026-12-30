@@ -198,8 +198,14 @@ def place(cfg):
 
 
 def listed(root):
-    rows = files.inventory(root)
-    return rows, {"name": root.resolve().name, "entries": [(p, s) for p, s, _ in rows]}
+    metadata, omitted = {}, []
+    rows = files.inventory(root, metadata, omitted)
+    return rows, {
+        "name": root.resolve().name,
+        "entries": [(p, s) for p, s, _ in rows],
+        "metadata": metadata,
+        "omitted_links": omitted,
+    }
 
 
 def fetch(channels, root, manifest):
@@ -314,10 +320,9 @@ def relay_target(relay, cfg, program, folder, leave):
 
 def endpoint(cfg):
     root = place(cfg)
-    rows = files.inventory(root) if cfg["source"] else None
-    ready = {}
-    if rows is not None:
-        ready["manifest"] = {"name": root.resolve().name, "entries": [(p, s) for p, s, _ in rows]}
+    rows, ready = None, {}
+    if cfg["source"]:
+        rows, ready["manifest"] = listed(root)
     with contextlib.ExitStack() as resources:
         ctx = None
         if cfg["server"]:
