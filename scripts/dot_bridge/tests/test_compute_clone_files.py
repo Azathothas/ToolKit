@@ -217,3 +217,56 @@ def test_new_credential_content_between_inventory_and_snapshot_stops_the_copy(so
     (source / "workspace/hello").write_bytes(b'{"refresh_token":"fixture-only"}')
     with pytest.raises(files.Changed, match="inventory"):
         files.snapshot(source, selected)
+
+
+def test_three_empty_disk_images_stay_empty_through_both_passes(tmp_path):
+    requires_gnu_tar()
+    if not hasattr(os, "SEEK_HOLE"):
+        pytest.skip("requires sparse extent reporting")
+    root = tmp_path / "source"
+    work = root / "workspace"
+    work.mkdir(parents=True)
+    size = 8_600_000_000
+    names = ["/workspace/disk-" + str(index) for index in range(3)]
+    for name in names:
+        with (root / name[1:]).open("wb") as stream:
+            stream.truncate(size)
+    if any((root / name[1:]).stat().st_blocks for name in names):
+        pytest.skip("filesystem allocates the full truncate")
+    seen = inventory(root)
+    assert [(r["bytes"], r.get("allocated_bytes")) for r in seen["files"]] == [(size, 0)] * 3
+    expected = files.snapshot(root, seen)
+    first = tmp_path / "base.tar"
+    target = tmp_path / "stage"
+    files.apply(target, first, files.pack(root, first, expected))
+    assert first.stat().st_size < 1 << 20
+    for name in names:
+        st = (target / name[1:]).stat()
+        assert st.st_size == size and st.st_blocks == 0
+    with (work / "disk-1").open("r+b") as stream:
+        stream.seek(size - 1)
+        stream.write(b"x")
+    fresh = files.snapshot(root, inventory(root))
+    delta = tmp_path / "delta.tar"
+    plan = files.pack(root, delta, fresh, previous=expected)
+    assert plan["changed"] == [names[1]]
+    files.apply(target, delta, plan, previous=expected)
+    assert files.matches(target, fresh) and delta.stat().st_size < 1 << 20
+    assert sum((target / name[1:]).stat().st_blocks * 512 for name in names) < 1 << 20
+
+
+def test_partially_inflated_hole_fails_proof_even_when_all_bytes_are_zero(tmp_path):
+    requires_gnu_tar()
+    if not hasattr(os, "SEEK_DATA"):
+        pytest.skip("requires sparse extent reporting")
+    work = tmp_path / "workspace"
+    work.mkdir()
+    path = work / "disk"
+    with path.open("wb") as stream:
+        stream.truncate(16 << 20)
+    observed = files.manifest(tmp_path, ["/workspace/disk"])
+    mtime = path.stat().st_mtime_ns
+    with path.open("r+b") as stream:
+        stream.write(bytes(1 << 20))
+    os.utime(path, ns=(mtime, mtime))
+    assert not files.matches(tmp_path, observed)

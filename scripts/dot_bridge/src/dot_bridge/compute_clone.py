@@ -27,7 +27,7 @@ def inventory_receipt(result):
     if set(result) != fields or not isinstance(result["apt_image_changes"], (list, type(None))):
         return False
     required = {"path", "bytes", "kind", "reason"}
-    allowed = required | {"owner", "group", "mode", "plain_limit", "fingerprint"}
+    allowed = required | {"owner", "group", "mode", "plain_limit", "fingerprint", "allocated_bytes"}
     return all(
         isinstance(row, dict)
         and required <= row.keys() <= allowed
@@ -221,7 +221,11 @@ def display(report):
         limit = row.get("plain_limit")
         if limit:
             reason += f". Plain login: {limit}"
-        lines.append(f"  {printable(row['path'])}  {row['bytes']} bytes  {reason}")
+        allocation = row.get("allocated_bytes")
+        size = f"{row['bytes']} bytes"
+        if allocation is not None and allocation < row["bytes"]:
+            size += f" ({allocation} allocated)"
+        lines.append(f"  {printable(row['path'])}  {size}  {reason}")
     for tool, packages in seen["packages"].items():
         values = ", ".join(printable(p["name"]) + " " + printable(p["version"]) for p in packages)
         lines.append(f"{tool}: {values or 'none reported'}")

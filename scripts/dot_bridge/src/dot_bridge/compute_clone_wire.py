@@ -20,6 +20,7 @@ MODULES = (
     "compute_clone_files",
     "compute_clone_guest",
     "compute_clone_identity",
+    "compute_clone_sparse",
     "compute_clone_packages",
     "compute_clone_prepared",
     "compute_clone_routes",

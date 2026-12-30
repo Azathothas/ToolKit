@@ -12,6 +12,7 @@ import tempfile
 
 from . import compute_clone_guest as guest
 from .replace_files import publish
+from .compute_clone_sparse import file_checksum, sparse_checksum
 
 TAKE = {"present on source", "unowned by dpkg", "differs from installed package", "secret included by request"}
 # Account databases are rebuilt through account management on the reserved destination.
@@ -62,7 +63,7 @@ def entry(root, name, *, check_credential=False):
                 if guest.credential_prefix(stream.read(guest.PROBE_BYTES)):
                     raise Changed("An entry now contains credential data. Repeat the inventory.")
                 stream.seek(0)
-            content = hashlib.file_digest(stream, "sha256").hexdigest()
+            content, algorithm = file_checksum(stream, info)
     elif stat.S_ISLNK(mode):
         content = hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
     elif stat.S_ISDIR(mode):
@@ -84,7 +85,9 @@ def entry(root, name, *, check_credential=False):
         attributes=attrs.hexdigest(),
     )
     if stat.S_ISREG(mode) and hasattr(info, "st_blocks") and info.st_blocks * 512 < info.st_size:
-        record["sparse"] = True
+        record.update(sparse=True, checksum_format=algorithm, logical_bytes=info.st_size)
+        if algorithm == "sha256":
+            record["allocated_bytes"] = info.st_blocks * 512
     return info, record
 
 
@@ -232,9 +235,17 @@ def inspect_archive(path, plan, *, contents=False):
                 or (member.isdir() and stat.S_ISDIR(mode))
             ):
                 raise Conflict("Unexpected archive type. Repeat the transfer.")
+            sparse = member.isreg() and row.get("checksum_format") == "sha256-sparse-extents/1"
+            if sparse and (member.sparse is None or member.size != row["logical_bytes"]):
+                raise Conflict("Archive lost its sparse layout. Repeat the transfer.")
             if contents and member.isreg():
                 with tar.extractfile(member) as stream:
-                    if hashlib.file_digest(stream, "sha256").hexdigest() != row["sha256"]:
+                    actual = (
+                        sparse_checksum(stream, member.size, member.sparse)
+                        if sparse
+                        else hashlib.file_digest(stream, "sha256").hexdigest()
+                    )
+                    if actual != row["sha256"]:
                         raise Changed("Archived content differs from the source manifest. Repeat the inventory.")
             if (
                 contents
@@ -270,6 +281,16 @@ def stage_lock(stage):
         os.close(fd)
 
 
+def require_sparse_files(folder):
+    with tempfile.TemporaryFile(dir=folder) as probe:
+        probe.truncate(1 << 20)
+        info = os.fstat(probe.fileno())
+        if getattr(info, "st_blocks", None) != 0:
+            raise Conflict(
+                "The staging filesystem allocates disk space for an empty hole. Choose a sparse-capable volume."
+            )
+
+
 def apply(stage, archive, plan, *, previous=None):
     expected = plan["current"]
     if any(plan.get(key) != value for key, value in changes(expected, previous).items()):
@@ -281,11 +302,13 @@ def apply(stage, archive, plan, *, previous=None):
         if (previous is None and os.path.lexists(stage)) or (previous is not None and not matches(stage, previous)):
             raise Conflict("The staging tree differs from the previous copy. Inspect both copies.")
         with tempfile.TemporaryDirectory(dir=stage.parent) as folder:
+            if any(row.get("sparse") for row in expected.values()):
+                require_sparse_files(folder)
             work = Path(folder) / "tree"
             if previous is None:
                 work.mkdir(mode=0o700)
             else:
-                run(["cp", "-a", "--reflink=auto", "--", str(stage), str(work)])
+                run(["cp", "-a", "--reflink=auto", "--sparse=always", "--", str(stage), str(work)])
                 for name in sorted(
                     (set(plan["removed"]) | set(plan["changed"])) & previous.keys(), key=lambda n: -n.count("/")
                 ):

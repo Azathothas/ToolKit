@@ -15,10 +15,15 @@ import sys
 
 if __package__:
     from .compute_clone_identity import IdentityScan, listening_sockets, runtime_name
+    from .compute_clone_sparse import file_checksum
 
 
 def program():
-    return Path(__file__).with_name("compute_clone_identity.py").read_bytes() + b"\n" + Path(__file__).read_bytes()
+    directory = Path(__file__).parent
+    return b"\n".join(
+        (directory / name).read_bytes()
+        for name in ("compute_clone_identity.py", "compute_clone_sparse.py", "compute_clone_guest.py")
+    )
 
 
 PLACES = (
@@ -559,6 +564,8 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                 try:
                     info = path.lstat()
                     metadata = dict(owner=info.st_uid, group=info.st_gid, mode=stat.S_IMODE(info.st_mode))
+                    if stat.S_ISREG(info.st_mode):
+                        metadata["allocated_bytes"] = info.st_blocks * 512 if hasattr(info, "st_blocks") else None
                     if not privileged and (limit := owner_limit(info, uid, groups)):
                         metadata["plain_limit"] = limit
                     policy = protected(name) or managed_tree(name)
@@ -718,7 +725,7 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                     with os.fdopen(os.open(path, flags), "rb") as stream:
                         if not os.path.samestat(initial, os.fstat(stream.fileno())):
                             raise OSError
-                        contents = hashlib.file_digest(stream, "sha256").hexdigest()
+                        contents = file_checksum(stream, initial)
                 elif stat.S_ISLNK(initial.st_mode):
                     contents = os.readlink(path)
                 elif stat.S_ISDIR(initial.st_mode):
