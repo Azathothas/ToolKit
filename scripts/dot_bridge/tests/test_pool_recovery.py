@@ -1613,8 +1613,12 @@ def test_running_turn_is_not_started_again_by_the_other_gateway(h, monkeypatch):
     assert order[1][1] - order[0][1] >= 9 and client.ran == ["task-1-1 step 0"] and not h.service.running()
 
 
-def test_a_late_repeat_leaves_the_newer_turn_of_another_gateway_alone(h):
+def test_a_late_repeat_leaves_the_newer_turn_of_another_gateway_alone(h, monkeypatch):
     """Without a pool no lock says that a newer turn runs on the thread. The late copy starts nothing over it."""
+    clock = Mock(wraps=time)
+    clock.time.return_value = time.time()
+    for module in (provider_bridge, replay):
+        monkeypatch.setattr(module, "time", clock)
     h.stop()
     del h.config["dot_pool"]
     h.start()
@@ -1628,18 +1632,19 @@ def test_a_late_repeat_leaves_the_newer_turn_of_another_gateway_alone(h):
         late = dict(client.body), dict(client.headers)
         h.base = bases[1]
         copy_ = Client(h)
-        copy_.patience = 2.0
-        assert copy_.post(*late) is None  # From now on this gateway knows the conversation as it is before the next.
+        assert copy_.post(*late) is None
+        assert copy_.failures[-1][0] != 0  # The second gateway actually answered before the newer turn existed.
         h.base = bases[0]
+        clock.time.return_value += replay.MAX_UNCERTAIN_S + 1
         h.service.unlisted = False
         assert client.say().take(client.send())
         (newer,) = h.service.running()
         before = list(h.asb.interrupts)
         h.base = bases[1]
-        end = time.monotonic() + 5
-        while time.monotonic() < end:
+        # Repeat across the receipt's retry schedule, including after its uncertainty budget.
+        for advance in (0, 1, 2, 4, replay.MAX_UNCERTAIN_S):
+            clock.time.return_value += advance
             copy_.post(*late)
-            time.sleep(0.2)
         assert h.asb.interrupts == before and newer in h.service.running()
         h.base = bases[0]
         assert client.work() == "finished after 1"
