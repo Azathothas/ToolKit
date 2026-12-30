@@ -102,9 +102,9 @@ def test_a_process_without_a_log_reads_the_ledger_twice_at_most(ledger, parsed):
     assert len(parsed) <= 2 * ROWS
 
 
-def test_one_estimate_runs_and_one_waits(ledger, monkeypatch):
-    running, most, reads = [], [], []
-    release = threading.Event()
+def held_turns(ledger, monkeypatch):
+    """(start, release, most, reads, calls): turns whose estimate stops where it reads, until `release`."""
+    running, most, reads, calls, release = [], [], [], [], threading.Event()
     estimate = dot_limits.worker_estimate
 
     def slow(home):
@@ -117,24 +117,65 @@ def test_one_estimate_runs_and_one_waits(ledger, monkeypatch):
         return estimate(home)
 
     monkeypatch.setattr(dot_limits, "repeated_estimate", slow)
-    calls = []
-    threads = [
-        threading.Thread(target=end, args=(ledger, n, 100_000_000), kwargs=dict(quota_log=calls.append))
-        for n in range(TURNS)
-    ]
-    [t.start() for t in threads]
+
+    def start(numbers):
+        options = dict(quota_log=calls.append)
+        threads = [threading.Thread(target=end, args=(ledger, n, 100_000_000), kwargs=options) for n in numbers]
+        [t.start() for t in threads]
+        return threads
+
+    return start, release, most, reads, calls
+
+
+def until(check):
     limit = time.monotonic() + 20
-    # All others have written their row and gone on, although no estimate has ended.
-    while sum(t.is_alive() for t in threads) > 2 and time.monotonic() < limit:
-        time.sleep(0.01)
-    assert sum(t.is_alive() for t in threads) == 2
-    release.set()
-    [t.join() for t in threads]
-    assert max(most) == 1 and len(reads) == 2
-    # The one that waited saw every turn, so no level is lost.
+    while not check() and time.monotonic() < limit:
+        time.sleep(0.005)
+    assert check()
+
+
+def each_level_came_once(ledger, reads, calls):
+    # The last estimate saw every turn, so no level is lost.
     assert reads[-1] == ROWS + TURNS
     assert [row["estimated_threshold"] for row in calls] == [80, 95]
     assert [row["kind"] for row in events.read(ledger.codex_home, None)] == ["quota.estimate80", "quota.estimate95"]
+
+
+def test_one_estimate_runs_and_one_waits(ledger, monkeypatch):
+    start, release, most, reads, calls = held_turns(ledger, monkeypatch)
+    first = start([0])
+    until(lambda: reads)  # It has read. What comes now needs another estimate.
+    others = start(range(1, TURNS))
+    # All others but one have written their row and gone on, although no estimate has ended.
+    until(lambda: sum(t.is_alive() for t in others) == 1)
+    assert first[0].is_alive() and len(reads) == 1
+    release.set()
+    [t.join() for t in first + others]
+    assert len(reads) == 2 and max(most) == 1  # Never two at the same time.
+    each_level_came_once(ledger, reads, calls)
+
+
+def test_nobody_waits_for_an_estimate_that_has_not_read_yet(ledger, monkeypatch):
+    """The first turn looks how much is unread before it reads. What ends in that time is counted by it."""
+    start, release, most, reads, calls = held_turns(ledger, monkeypatch)
+    look, reached, go_on = dot_limits._much_unread, threading.Event(), threading.Event()
+
+    def slow_look(home):
+        reached.set()
+        go_on.wait(20)
+        return look(home)
+
+    monkeypatch.setattr(dot_limits, "_much_unread", slow_look)
+    first = start([0])
+    assert reached.wait(20)
+    others = start(range(1, TURNS))
+    [t.join(20) for t in others]
+    assert not any(t.is_alive() for t in others) and first[0].is_alive() and not reads
+    go_on.set()
+    release.set()
+    first[0].join()
+    assert len(reads) == 1
+    each_level_came_once(ledger, reads, calls)
 
 
 def background():

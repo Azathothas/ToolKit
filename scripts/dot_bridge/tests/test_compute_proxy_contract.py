@@ -43,6 +43,7 @@ from dot_bridge import compute_session as session
 from dot_bridge.auth import AuthManager
 from dot_bridge.compute_spare import start as start_helper
 from dot_bridge.errors import AuthError, BridgeError, ValidationError
+from dot_bridge.profile_paths import make_directory
 
 ORIGIN = "https://lease.chatgpt.site"
 
@@ -175,7 +176,7 @@ def standing(tmp_path):
     write_auth_json(home, exp=int(time.time()) + 9000)
     asb = SimpleNamespace(auth=AuthManager(home))
     m = env_access.Environments(home, None, asb)
-    m.path.parent.mkdir(parents=True)
+    make_directory(m.path.parent, parents=True)
     keys.identity(home, HANDLE)
     host = keys.identity(home, HANDLE[:-1] + "b")
     keys.pin(home, HANDLE, HANDLE, host)

@@ -167,3 +167,56 @@ def test_lock_fallback_on_mount_without_flock_or_chmod(tmp_path, monkeypatch):
                 compute_autostart.lock(tmp_path).acquire(timeout=0)
         with compute_autostart.lock(tmp_path):
             pass
+
+
+USE = """
+import os, sys, time
+from pathlib import Path
+from dot_bridge import compute_checkpoint, compute_keys, compute_save, events, fileio, gateway
+from dot_bridge.affinity import Affinity
+from dot_bridge.analytics import AnalyticsLedger
+from dot_bridge.env_access import Environments
+from dot_bridge.profile_locks import FileLock
+
+home, handle = Path(sys.argv[1]), "env-" + sys.argv[3] * 32
+os.umask(int(sys.argv[2], 8))
+state = home / ".dot_bridge"
+member = dict(alias=sys.argv[3], generation="g" * 32)
+Environments(home, None, None)._store(handle, dict(mode="draft", state="running", created=time.time(), compute=member))
+compute_keys.identity(home, handle)
+names = [".dot_bridge", "compute-output", handle, "g" * 32]
+with compute_checkpoint.pinned_parent(home.absolute(), names, home.lstat(), create=True) as folder:
+    compute_checkpoint.require(compute_checkpoint.restrict_to_owner(folder.path), "Cannot protect checkpoint directory.")
+compute_save.make_directory(state / "saves/mine", mode=0o700, parents=True, exist_ok=True)
+compute_save.require(compute_save.restrict_to_owner(state / "saves/mine"), "Cannot protect save directory.")
+AnalyticsLedger(home).record_turn(
+    profile="default", plane="worker", status="completed", response_id=handle, usage={"total_tokens": 5}
+)
+gateway.claim_release(home)
+events.publish(home, "machine.back", "dev")
+events._flush(5)
+Affinity(state / "pools" / "fixture")
+with FileLock(str(state / "env/one.lock"), timeout=1, mode=0o600):
+    pass
+"""
+
+
+@pytest.mark.parametrize("mask", ["022", "002"])
+def test_a_profile_works_under_the_usual_umasks(tmp_path, mask):
+    """Our test machines had 077, where every folder is private by itself. A usual Linux has one of these."""
+
+    def use(handle):
+        done = subprocess.run([sys.executable, "-c", USE, str(tmp_path), mask, handle], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+
+    state = tmp_path / ".dot_bridge"
+    use("a")
+    folders = [state, *(p for p in state.rglob("*") if p.is_dir())]
+    assert len(folders) > 8 and {str(p.relative_to(tmp_path)): mode(p) for p in folders if mode(p) != 0o700} == {}
+    # 0.2.1 left the folders in between with the rights of the umask. They stay so, and the profile goes on.
+    between = [state / "compute-ssh", state / "compute-output", state / "pools"]
+    for folder in between:
+        folder.chmod(0o777 & ~int(mask, 8))
+    use("a")
+    use("b")
+    assert {mode(folder) for folder in between} == {0o777 & ~int(mask, 8)}

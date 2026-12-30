@@ -20,6 +20,7 @@ from dot_bridge import cli, mcp_stdio, remote_mcp
 from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
 from dot_bridge.delegate import DelegationManager, DelegationRecord
 from dot_bridge.env_access import EnvAccess, Target
+from dot_bridge.profile_paths import make_directory
 from dot_bridge.profiles import ProfileContext, ProfileInfo
 from dot_bridge.sessions import ProjectSessionManager, ProjectSessionRegistry
 
@@ -200,7 +201,7 @@ def configured(stack):
     from dot_bridge.exec_recorder import default_exec_log_dir
 
     logs = default_exec_log_dir(home)
-    logs.mkdir(parents=True)
+    make_directory(logs, parents=True)  # As the program makes it, whatever the umask of the machine is.
     events = [
         {"kind": "exec", "tool_call": "call-1", "argv": ["echo", "hello"], "cwd": "/project"},
         {"kind": "exit", "exit_code": 0},
@@ -213,7 +214,7 @@ def configured(stack):
         encoding="utf-8",
     )
     fleet = home / ".dot_bridge/fleet/sample"
-    fleet.mkdir(parents=True)
+    make_directory(fleet, parents=True)
     (fleet / "state.json").write_text(
         json.dumps(
             dict(

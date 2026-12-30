@@ -40,6 +40,7 @@ ON, OFF = (f"[dot_bridge.compute]\nopen_ahead = {word}\n" for word in ("true", "
 
 def ready(home, setting=ON):
     """As `compute up` leaves the folder of the leases, and with the setting."""
+    fileio._ensure_private_dir(home / ".dot_bridge/env")
     assert fileio.restrict_to_owner(home / ".dot_bridge/env")
     (home / "config.toml").write_text(setting)
     return home
@@ -805,7 +806,6 @@ def test_where_others_can_write_there_is_no_helper(stranger, monkeypatch, what):
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no such group.")
 def test_the_group_that_only_this_user_is_in_is_nobody_else(tmp_path):
     """Under the usual umask of Ubuntu every home of a program is 0775."""
-    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
     ready(tmp_path)
     for path in (tmp_path, tmp_path / ".dot_bridge"):
         path.chmod(0o775)
@@ -828,7 +828,6 @@ SETTINGS = {
 
 @pytest.mark.parametrize("text", SETTINGS)
 def test_the_quick_look_and_the_helper_read_the_same_setting(tmp_path, text):
-    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
     ready(tmp_path, text)
     assert ask.opens_ahead(tmp_path) is spare.wanted(tmp_path) is SETTINGS[text]
 

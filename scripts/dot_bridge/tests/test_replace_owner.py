@@ -15,6 +15,45 @@ from dot_bridge.errors import BridgeError
 linux = pytest.mark.skipif(sys.platform == "win32", reason="Runs on a Linux lease")
 
 
+def special_below(folder):
+    """How many entries have something beside their owner. They are listed too, and the image of a machine decides how
+    many its own folders have: none on a leased machine, more than a thousand on one of GitHub."""
+
+    def special(path):
+        mode, link = path.lstat().st_mode, path.is_symlink()
+        strange = not (link or path.is_dir() or path.is_file())
+        return bool(strange or not link and mode & 0o7000 or os.listxattr(path, follow_symlinks=False))
+
+    return sum(special(path) for path in folder.rglob("*"))
+
+
+@linux
+def test_what_is_special_below_a_folder_of_somebody_else_is_listed_each_once(tmp_path, monkeypatch):
+    """Without root nobody can give a file away. So the group of this user is another one here, for every entry."""
+    theirs = tmp_path / "workspace/theirs"
+    (theirs / "shared/deep").mkdir(parents=True)
+    for name in ("plain", "shared/noted", "shared/deep/plain"):
+        (theirs / name).write_text(name)
+    (theirs / "link").symlink_to("plain")
+    (theirs / "shared").chmod(0o2755)
+    os.mkfifo(theirs / "shared/deep/pipe")
+    os.setxattr(theirs / "shared/noted", "user.note", b"1")
+    assert (theirs / "shared").stat().st_mode & 0o7000 == 0o2000
+    inherited = (theirs / "shared/deep").stat().st_mode & 0o7000  # Made before the bit was set.
+    assert not inherited and special_below(theirs) == 3
+    group = os.getgid()
+    monkeypatch.setattr(files.os, "getgid", lambda: group + 1)
+    found = files.survey(tmp_path / "workspace")
+    assert found["listed"] == 1 + special_below(theirs) and found["count"] == 1 + 7
+    kinds = {Path(entry["path"]).name: entry["kinds"] for entry in found["entries"]}
+    assert kinds == {
+        "theirs": ["owner"],
+        "shared": ["bits", "owner"],
+        "noted": ["lists", "owner"],
+        "pipe": ["special", "owner"],
+    }
+
+
 @linux
 def test_a_real_second_owner_is_counted_and_named_once():
     """The system folders of the test machine belong to root and this user does not: a real second owner."""
@@ -22,9 +61,8 @@ def test_a_real_second_owner_is_counted_and_named_once():
     if os.getuid() == 0 or (root / "doc").stat().st_uid != 0:
         pytest.skip("needs a user that is not root")
     found = files.survey(root, exclude=[p.name for p in root.iterdir() if p.name != "doc"])
-    assert (
-        found["count"] > 10 and found["listed"] == 1
-    )  # Only the top folder is listed, everything below it is counted.
+    # Only the top folder is listed for its owner, everything below it is counted.
+    assert found["count"] > 10 and found["listed"] == 1 + special_below(root / "doc")
     assert found["entries"][0]["path"] == "/usr/share/doc" and "belongs to root:root" in found["entries"][0]["why"]
     assert found["tops"] == ["/usr/share/doc"] and found["owner"] == files.named(os.getuid(), os.getgid())
     with pytest.raises(files.Unmovable, match="belongs to root:root"):

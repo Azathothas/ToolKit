@@ -23,6 +23,7 @@ from dot_bridge import compute_lifecycle, compute_portal
 from dot_bridge import env_access as env
 from dot_bridge.cloud_worker_env import ConfigService
 from dot_bridge.errors import AsbRpcError, BridgeError
+from dot_bridge.profile_paths import make_directory
 
 HANDLE = "env-" + "a" * 32
 # `lease` replaces compute_root. A module that is imported for the first time meanwhile would keep the replacement, and
@@ -44,7 +45,7 @@ def lease(tmp_path, monkeypatch):
     backend = Mock()
     backend.list_computers.return_value = {"items": []}
     m = env.Environments(tmp_path, backend, asb)
-    m.path.parent.mkdir(parents=True)
+    make_directory(m.path.parent, parents=True)
     slot = Mock()
     slot.mutex = nullcontext()
     slot.holder.return_value = {"session": HANDLE, "worker": HANDLE}
