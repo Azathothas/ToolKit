@@ -1954,7 +1954,7 @@
     },
     {
       "name": "env_info",
-      "description": "Shell, working directory and optional Docker storage.",
+      "description": "Shell, directory and Docker usage. For separate storage, lease a guest with compute_up.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1968,7 +1968,7 @@
               "dot-workspace",
               "pc"
             ],
-            "description": "Opt into the Dot cloud workspace or inspect the linked PC. Docker needs a guest."
+            "description": "Dot cloud workspace or linked PC."
           },
           "docker": {
             "type": "boolean"
