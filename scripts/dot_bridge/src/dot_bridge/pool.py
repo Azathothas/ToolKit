@@ -1018,6 +1018,19 @@ class DotPool:
                     raise _Restart(None, "dropped")
                 return True
 
+            def earliest_refusal(closures):
+                share = _all_full(closures, digest(conv.scope, conv.key)) if closures else None
+                if limited:
+                    limit = self._limits.refusal(min(limited, key=lambda row: row["retry_after"]))
+                    error = limit if share is None or limit.retry_after <= share.next_opening() else share
+                else:
+                    error = share
+                # A signed-out member can rejoin. An incompatible catalog cannot serve this request.
+                error.incompatible_homes = {
+                    m.profile.codex_home for m in incompatible if not signed_out or not signed_out(m)
+                }
+                return error
+
             def nowhere(refusal):
                 """It could go to another account, but all are closed or limited. Wait for the first that opens."""
                 for m in config.members:
@@ -1027,13 +1040,12 @@ class DotPool:
                         shut.append(found)
                     elif self._limits.blocked(evidence := self._limits.health(m.profile.codex_home)):
                         limited.append(evidence)
-                if limited and refusal.next_opening() == math.inf:
-                    return self._limits.refusal(min(limited, key=lambda r: r["retry_after"]))
-                return _all_full([refusal, *shut], digest(conv.scope, conv.key))
+                return earliest_refusal([refusal, *shut])
 
             rule = config.model_routes.get(req.model)
             limited = []
             shut = []
+            incompatible = set()
             rejected_models = set()
             crowded = set()  # Members whose new worker cannot take the whole history.
             shorten = False
@@ -1070,7 +1082,9 @@ class DotPool:
                             leave_open_call()
                     if owner not in skipped and self._limits.blocked(evidence):
                         if not can_move or not _portable(req):
-                            raise self._limits.refusal(evidence)
+                            error = self._limits.refusal(evidence)
+                            error.pinned_home = current.profile.codex_home
+                            raise error
                         limited.append(evidence)
                         skipped.add(owner)
                         failover = True
@@ -1107,9 +1121,11 @@ class DotPool:
                             or not compatible(m, candidate)
                         ):
                             if not rule or (pinned or previous) and not continuing_substitute:
+                                incompatible.add(m)
                                 continue
                             candidate.model, candidate.effort = rule.model, rule.effort
                             if (m.account, candidate.model) in rejected_models or not compatible(m, candidate):
+                                incompatible.add(m)
                                 continue
                             choices[m.account] = rule
                         if rule:
@@ -1148,10 +1164,8 @@ class DotPool:
                         ready = [m for m in ready if m not in tight and small[m.account] == most]
                     else:
                         ready = [m for m in ready if m.account not in small]
-                    if not ready and limited:
-                        raise self._limits.refusal(min(limited, key=lambda r: r["retry_after"]))
-                    if not ready and shut:
-                        raise _all_full(shut, digest(conv.scope, conv.key))
+                    if not ready and (limited or shut):
+                        raise earliest_refusal(shut)
                     if limited:
                         failover = True
                     if crowded and not ready and not shorten:
@@ -1269,7 +1283,7 @@ class DotPool:
                     if owner in ("", *skipped) or not can_move or not _portable(req):
                         if owner and owner not in skipped and leave_open_call():
                             raise nowhere(exc) from None
-                        raise _all_full([*shut, exc], digest(conv.scope, conv.key)) from None
+                        raise earliest_refusal([*shut, exc]) from None
                     # Its place went to another conversation, or the operator closed the account.
                     shut.append(exc)
                     skipped.add(owner)

@@ -1278,3 +1278,57 @@ def test_held_error_keeps_a_service_reset_when_local_evidence_has_none(h, monkey
     handler._write_held_error(refusal)
     error = json.loads(handler._write_sse.call_args.args[0])["error"]
     assert error["reset_in_s"] == 7200 and error["retry_in_s"] == 3600
+
+
+def test_a_slow_due_probe_does_not_hold_an_open_member(tmp_path, monkeypatch):
+    import threading
+
+    a, b = [SimpleNamespace(codex_home=tmp_path / name) for name in "ab"]
+    due = dict(state="refused", probe_due=True, retry_after="2026-12-25T12:10:00+00:00")
+    monkeypatch.setattr(
+        dot_limits, "member_evidence", lambda home: due if home == a.codex_home else dict(state="served")
+    )
+    entered, finish = threading.Event(), threading.Event()
+
+    def probe(ctx):
+        entered.set()
+        finish.wait(10)
+
+    manager = limit_wait.LimitWaits(90, probe)
+    wait = limit_wait.Wait([a, b], 90)
+    manager._waiting.append(wait)
+    with ThreadPoolExecutor(1) as thread:
+        result = thread.submit(manager._step, wait.homes)
+        try:
+            assert entered.wait(3)
+            assert wait.go.wait(1), "an open member waited for another member's probe"
+        finally:
+            finish.set()
+        assert result.result(3)
+
+
+def test_dot_wait_notice_follows_the_earliest_of_four_members(h, monkeypatch, clock, tmp_path):
+
+    contexts = [SimpleNamespace(codex_home=tmp_path / name) for name in "abcd"]
+    offsets = [4 * 3600, 3 * 3600, 2 * 3600, 5 * 3600]
+
+    def state(home):
+        delay = offsets["abcd".index(home.name)]
+        return dict(state="refused", probe_due=False, retry_after=dot_limits._stamp(START + delay))
+
+    monkeypatch.setattr(dot_limits, "member_evidence", state)
+    manager = h.server.state.limit_waits
+    wait = limit_wait.Wait(contexts, 36000)
+    manager._waiting.append(wait)
+    manager._step(wait.homes)
+    assert wait.retry_at == dot_limits._stamp(START + 2 * 3600)
+    offsets[2] = 6 * 3600
+    manager._step(wait.homes)
+    assert wait.retry_at == dot_limits._stamp(START + 3 * 3600)
+
+    sent = []
+    handler = object.__new__(h.server.RequestHandlerClass)
+    handler._limit = wait
+    handler._write_frame = sent.append
+    handler._wait_notice(dot_limits.refusal(state(contexts[3].codex_home)))
+    assert json.loads(sent[-1].split(b" ", 3)[3])["retry_at"] == wait.retry_at

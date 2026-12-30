@@ -1241,3 +1241,30 @@ def test_newly_granted_member_serves_an_already_held_request(reserve, tmp_path, 
         grant.write_text("[{}, {}]")
         assert completed(reply.result(4))["output_text"] == "OK"
     assert reserve.turns[-1] == ("b", credits)
+
+
+def test_model_incompatible_member_does_not_trigger_repeated_dispatch(reserve, tmp_path, monkeypatch):
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+
+    reserve.shares.set(*CODEX, 2, None)
+    deadline = codex_limits.remember(tmp_path / "b")
+    router = reserve.h.server.state.codex_pool
+    original = router.dispatch
+    calls = []
+
+    def dispatch(*args, compatible, **kw):
+        calls.append(1)
+        return original(
+            *args, compatible=lambda member, req: member.profile.name == "b" and compatible(member, req), **kw
+        )
+
+    monkeypatch.setattr(router, "dispatch", dispatch)
+    with clients(reserve.h) as pool:
+        reply = pool.submit(machine_stream, reserve, "waiting")
+        held(reserve.h, reply)
+        time.sleep(0.4)
+        assert calls == [1]
+        assert reserve.h.server.state.limit_waits.snapshot()["next_try"] == deadline
+        codex_limits.served(codex_limits.ticket(tmp_path / "b"))
+        assert completed(reply.result(4))["output_text"] == "OK"

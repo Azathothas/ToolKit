@@ -1728,6 +1728,8 @@ def create_http_server(
         _producer = False
         _slot = None
         _limit: limit_wait.Wait | None = None
+        _incompatible_homes = frozenset()
+        _pinned_home = None
         _codex_member: Path | None = None  # The account whose Codex window this request uses.
         _queue: tuple | None = (
             None  # The accounts at which this request waits for a place, its conversation, since when.
@@ -3776,6 +3778,8 @@ def create_http_server(
                 m.profile
                 for m in self._router.config.members
                 if self._artifact_account in (None, m.account)
+                and self._pinned_home in (None, m.profile.codex_home)
+                and m.profile.codex_home not in self._incompatible_homes
                 and self._router.limits_for(m.profile.codex_home) is limits
             )
 
@@ -3784,8 +3788,8 @@ def create_http_server(
 
         def _pool_retry(self, fallback):
             states = [codex_limits.member_evidence(home) for home in self._codex_homes()]
-            if mixed := self._router.member_credits:
-                states.extend(state.limit_waits._state(home) for home in mixed.dot_homes)
+            if self._router.member_credits:
+                states.extend(state.limit_waits._state(ctx.codex_home) for ctx in self._credit_members(dot_limits))
             return codex_limits.pool_retry(states, fallback)
 
         def _hold_limit(self, exc, *, response_id=None, admitted=False):
@@ -3793,6 +3797,8 @@ def create_http_server(
             if not self._limit_request or dot_limits.forced() or isinstance(exc, gateway_share.AccountPaused):
                 return
             req, contexts, _ = self._limit_request
+            self._incompatible_homes = getattr(exc, "incompatible_homes", frozenset())
+            self._pinned_home = getattr(exc, "pinned_home", None)
             mixed = self._router and self._router.member_credits
             codex = self._codex_route() or (mixed and isinstance(exc, codex_limits.RecordedLimit))
             recorded = isinstance(exc, codex_limits.RecordedLimit)
@@ -3820,8 +3826,8 @@ def create_http_server(
                     retry_at = self._pool_retry(exc.retry_at)
                     all_limited = retry_at is not None
                     exc = codex_limits.refusal(dict(retry_after=retry_at or codex_limits._stamp(time.time())))
-            if codex or mixed:
-                contexts = tuple(ctx for ctx in contexts if mixed and ctx.codex_home in mixed.dot_homes)
+            if self._router:
+                contexts = self._credit_members(dot_limits)
             if (
                 admitted
                 and state.dot_pool
@@ -3878,6 +3884,10 @@ def create_http_server(
             if mixed and not recorded and watch_windows:
                 retry_at = self._pool_retry(None)
             wait.retry_at = retry_at
+            if contexts and exc.code == dot_limits.WORKER and not watch_windows:
+                wait.retry_at = dot_limits.retry_fields(exc).get("retry_after")
+                if len(contexts) > 1 and (first := limit_wait.member_limit(contexts)):
+                    wait.retry_at = first.limit_fields["retry_after"]
             if recorded:
                 wait.not_before = 0
                 opens = _seconds_until(retry_at) if retry_at else 0
@@ -3948,7 +3958,12 @@ def create_http_server(
             if wait.noted == (entry["error_code"], entry["reason"]) and now - wait.noted_at < WAIT_NOTE_S:
                 return
             wait.noted, wait.noted_at = (entry["error_code"], entry["reason"]), now
-            retry = _limit_fields(exc, {}).get("retry_after") or getattr(exc, "fields", {}).get("retry_at")
+            retry = (
+                wait.retry_at
+                or getattr(exc, "retry_at", None)
+                or _limit_fields(exc, {}).get("retry_after")
+                or getattr(exc, "fields", {}).get("retry_at")
+            )
             entry.update(retry_at=retry, attempts=wait.attempts, limit_wait_ms=int((now - wait.started) * 1000))
             state.emit_access_log({k: v for k, v in entry.items() if v not in (None, [])})
 
@@ -3986,7 +4001,7 @@ def create_http_server(
                     if isinstance(exc, codex_limits.RecordedLimit) and time.monotonic() >= check_at:
                         check_at = time.monotonic() + limit_wait.WINDOW_CHECK_S
                         self._check_windows(self._credit_members(codex_limits))
-                    if wait.codex_homes and (retry := wait.retry_at) and retry != last_retry:
+                    if (retry := wait.retry_at) and retry != last_retry:
                         last_retry = retry
                         if isinstance(exc, codex_limits.RecordedLimit):
                             exc = codex_limits.refusal(dict(retry_after=retry))
@@ -4038,7 +4053,7 @@ def create_http_server(
             code = _client_error_code(exc.code)
             if code in machine_rules.LIMITS:
                 facts = dot_limits.retry_fields(exc) or getattr(exc, "fields", {})
-                if retry := retry or getattr(exc, "retry_at", None):
+                if retry := retry or self._limit.retry_at or getattr(exc, "retry_at", None):
                     facts = dict(facts, retry_at=retry)
                 credits = (
                     "dot_or_codex"
@@ -4055,7 +4070,7 @@ def create_http_server(
             """Open the stream, or go on with the open one. Return the sign of life of this protocol."""
             self.server.answering.add(self.connection)
             if not self._stream_started:
-                check = getattr(exc, "retry_at", None)
+                check = wait.retry_at or getattr(exc, "retry_at", None)
                 if isinstance(exc, gateway_share.ShareLimit):
                     check = exc.fields["retry_at"]
                 elif not check:
@@ -4129,6 +4144,7 @@ def create_http_server(
         def _generate(self, principal, body, *, wire):
             # A resumed stream may be refused locally before it selects its next account.
             self._codex_quota = self._codex_member = self._codex_ticket = None
+            self._incompatible_homes, self._pinned_home = frozenset(), None
             started = time.monotonic()
             # Generation owns the log from here, including errors sent before its finalizer.
             self._local_wire = None

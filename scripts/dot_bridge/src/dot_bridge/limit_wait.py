@@ -118,6 +118,8 @@ class LimitWaits:
             if not refusal.fields["until"]:
                 return {}
             until = refusal.fields["until"]
+            if not usable(state) and state.get("retry_after") and _seconds(state["retry_after"]) > _seconds(until):
+                return state
             return state | dict(state="refused", probe_due=False, retry_after=until, reset_at=until)
         return state
 
@@ -252,7 +254,8 @@ class LimitWaits:
             if state.get("probe_due"):
                 # Pool selection can already be probing this account. A reserved check
                 # time is not evidence that the probe has finished.
-                timeout = 0 if self._tested.get(home) == state["retry_after"] else 2 * PROBE_TIMEOUT_S
+                alone = len(states) == 1 and not codex_waits
+                timeout = 2 * PROBE_TIMEOUT_S if alone and self._tested.get(home) != state["retry_after"] else 0
                 if not self.test(homes[home], timeout):
                     continue
                 state = states[home] = self._state(home)
@@ -285,6 +288,20 @@ class LimitWaits:
                 if now < wait.not_before:
                     continue
                 able = ready.intersection(wait.homes)
+                if wait.homes and not wait.codex_homes and wait.reason == "limit":
+                    wait.retry_at = (
+                        None
+                        if able
+                        else min(
+                            (
+                                states[h]["retry_after"]
+                                for h in wait.homes.keys() & states.keys()
+                                if states[h].get("retry_after")
+                            ),
+                            key=_seconds,
+                            default=wait.retry_at,
+                        )
+                    )
                 # The account can open between two looks, so that nobody sees it limited. Its test turn is the proof.
                 wait.tried = {h for h in wait.tried & able if wait.tests.get(h) == self._tested.get(h)}
                 if (
