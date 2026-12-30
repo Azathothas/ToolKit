@@ -272,3 +272,38 @@ def test_unchanged_second_pass_skips_transfer_and_still_checks_destination(tmp_p
     assert result["passes"][1]["bytes"] == 0
     assert result["proof"]["state"] == "unverified"
     assert result["proof"]["differ"] == [dict(path="/work", reason="destination differs")]
+
+
+def test_second_source_cannot_begin_while_first_program_runs(tmp_path, monkeypatch):
+    import hashlib
+    import subprocess
+    import sys
+    from dot_bridge import compute_clone_wire as wire
+
+    marker = tmp_path / "workspace/.dot-bridge-lease"
+    marker.parent.mkdir()
+    marker.write_text("fixture")
+    request = dict(
+        id="b" * 24, kind="workspace", disk_hash=hashlib.sha256(b"fixture").hexdigest(), verb="stage", body={}
+    )
+    private = tmp_path / "private"
+    folder = private / request["id"]
+    private.mkdir(mode=0o700)
+    folder.mkdir(mode=0o700)
+    monkeypatch.setattr(wire, "stage", lambda *args: "ran")
+    script = """import sys
+from pathlib import Path
+from dot_bridge.compute_clone_files import stage_lock
+with stage_lock(Path(sys.argv[1])/"source"):
+    print("ready",flush=True)
+    sys.stdin.readline()
+"""
+    with subprocess.Popen(
+        [sys.executable, "-B", "-c", script, str(folder)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as process:
+        try:
+            assert process.stdout.readline() == b"ready\n"
+            assert wire.serve(request, tmp_path, private) == {"error": "clone_staging_conflict"}
+        finally:
+            process.communicate(b"done\n", timeout=10)
+    assert wire.serve(request, tmp_path, private) == {"value": "ran"}

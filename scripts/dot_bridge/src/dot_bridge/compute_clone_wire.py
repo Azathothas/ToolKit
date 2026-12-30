@@ -93,13 +93,15 @@ def serve(request, root, private):
         routes.valid_place(folder)
         verb, body = request["verb"], request["body"]
         if verb == "stage":
-            result = stage(root, folder, request)
+            with files.stage_lock(folder / "source"):
+                result = stage(root, folder, request)
         elif verb == "packages":
 
             def installed():
                 return guest.inventory(root)["packages"]
 
-            result = packages.restore(body["packages"], installed)
+            with files.stage_lock(folder / "stage.receipt"):
+                result = packages.restore(body["packages"], installed)
         else:
             result = prepared.destination(
                 verb,
@@ -130,7 +132,9 @@ def stage(root, folder, request):
         # The data goes by the measured route. Each control word needs one confirmed receiver.
         for road in roads.values():
             try:
-                return call([*road[:-1], "python3 -IB -"], dict(target, id=request["id"], verb=verb, body=data))
+                return call(
+                    [*road[:-1], "python3 -IB -"], dict(target, id=request["id"], verb=verb, body=data), timeout=None
+                )
             except RemoteError as exc:
                 if exc.code != "clone_response_unconfirmed":
                     raise
