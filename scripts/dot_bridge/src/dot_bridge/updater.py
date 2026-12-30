@@ -534,12 +534,12 @@ def install_version(folder, command):
         from .posix_install import owned_directory, owner_file
 
         with owned_directory(folder):
-            _populate_release(folder, command, tree)
+            evidence = _populate_release(folder, command, tree)
             owner_file(folder).unlink()  # The complete release retains the inside name of the same lease.
-    else:
-        check_windows_target(folder / "tools/dot-bridge")
-        folder.mkdir()
-        _populate_release(folder, command, tree)
+            return evidence
+    check_windows_target(folder / "tools/dot-bridge")
+    folder.mkdir()
+    return _populate_release(folder, command, tree)
 
 
 def _installer_lines(stream):
@@ -573,6 +573,7 @@ def _populate_release(folder, command, tree=None):
         (folder / "lease").touch()
     # uv can outlive a killed updater. Its open lease keeps recovery from removing the
     # destination while uv can still create files there, even when uv runs outside that tree.
+    evidence = None
     with reader(folder) as lease:
         if tree:
             source = command[-1]
@@ -582,6 +583,15 @@ def _populate_release(folder, command, tree=None):
             inputs.mkdir()
             wheel = inputs / verified.name
             shutil.copyfile(verified, wheel)
+            evidence = {"url": source, "git_tree": tree.removeprefix("tree-"), "wheel": str(wheel)}
+            try:
+                checksum = (verified.parent / "archive.sha256").read_text(encoding="ascii")
+            except FileNotFoundError:
+                pass  # An existing verified wheel may predate the separate archive digest.
+            else:
+                if not re.fullmatch("[a-f0-9]{64}", checksum):
+                    raise ValueError("Invalid cached archive checksum. Remove the cached build and retry.")
+                evidence["sha256"] = checksum
             atomic_write_text(folder / "archive.json", json.dumps({"url": source, "tree": tree}))
             command = [*command[:-1], str(wheel)]
         if os.name == "nt":
@@ -630,6 +640,7 @@ def _populate_release(folder, command, tree=None):
         encoding="utf-8",
     )
     (folder / "installing").unlink()
+    return evidence
 
 
 def guarded_start_available(python):
@@ -1522,6 +1533,10 @@ def update_release(args, *, ask=None):
                 report["serve_gateways"] = lines
             return gateways
 
+        def install_and_report(destination):
+            if evidence := install_version(destination, command):
+                report.update(archive=evidence, install=[*command[:-1], evidence["wheel"]])
+
         candidate_python = python_for(folder / "tools/dot-bridge" if target else root)
 
         def report_older(gateways, python):
@@ -1540,7 +1555,7 @@ def update_release(args, *, ask=None):
             with preview_folder() as tmp:
                 if needs_install:
                     preview = tmp / tag
-                    install_version(preview, command)
+                    install_and_report(preview)
                     verify(preview / "bin" / launcher.name, tag)
                     candidate_python = python_for(preview / "tools/dot-bridge")
                 gateways = preflight(candidate_python)
@@ -1587,7 +1602,7 @@ def update_release(args, *, ask=None):
                 report["install_required"] = target is not None and target != active and not folder.exists()
                 if report["install_required"]:
                     # This install writes only into the new release. Retirement checks the old files later.
-                    install_version(folder, command)
+                    install_and_report(folder)
                 if target:
                     verify(folder / "bin" / launcher.name, tag)
                 if "old_base" in report and (0, 1, 14) <= number(base_tag) <= (0, 1, 17):

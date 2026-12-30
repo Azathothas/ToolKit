@@ -1317,3 +1317,21 @@ def test_preview_then_apply_reuses_the_verified_archive(tmp_path, monkeypatch):
         with pytest.raises(StopInstall):
             updater._populate_release(folder, [sys.executable, updater.archive_url("a" * 40)], tree)
     assert len(downloads) == 1
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_update_reports_installed_wheel_and_archive_identity(update, monkeypatch, preview):
+    args, _, _, _ = update
+    args.dry_run = preview
+    install = updater.install_version
+    source = updater.archive_url("a" * 40)
+
+    def checked(folder, cmd):
+        install(folder, cmd)
+        return {"url": source, "git_tree": "b" * 40, "sha256": "c" * 64, "wheel": str(folder / "w/release.whl")}
+
+    monkeypatch.setattr(updater, "install_version", checked)
+    report = updater.update_release(args)
+    assert report["archive"]["url"] == source
+    assert report["archive"]["sha256"] == "c" * 64
+    assert report["install"][-1] == report["archive"]["wheel"]

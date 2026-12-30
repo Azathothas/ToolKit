@@ -379,6 +379,7 @@ def _prepare(uv, source, expected, cache, revision):
         complete.mkdir()
         shutil.copy2(wheel, complete / wheel.name)
         (complete / "wheel.sha256").write_text(file_hash(wheel), encoding="ascii")
+        (complete / "archive.sha256").write_text(digest.hexdigest(), encoding="ascii")
         try:
             complete.rename(folder)
         except OSError:
