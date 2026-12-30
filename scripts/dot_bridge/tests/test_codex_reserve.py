@@ -1238,10 +1238,11 @@ def test_newly_granted_member_serves_an_already_held_request(reserve, tmp_path, 
         grant.write_text("[{}]")
         time.sleep(0.2)
         assert not reply.done()
-        active = original
+        active = replace(original, members=original.members[::-1], labels=("b", "a"))
         grant.write_text("[{}, {}]")
         assert completed(reply.result(4))["output_text"] == "OK"
     assert reserve.turns[-1] == ("b", credits)
+    assert server.server.state.dot_pool.config.members == active.members
 
 
 def test_model_incompatible_member_does_not_trigger_repeated_dispatch(reserve, tmp_path, monkeypatch):

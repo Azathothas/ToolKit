@@ -5177,9 +5177,8 @@ def create_http_server(
                             activity.last_placement = f"{log.get('conv') or 'Conversation'} to {turn.member.profile.name}: {turn.placement_reason}"
                     if turn.restarted:
                         ex.recovery = "isolated_rebuild"
-                    log.update(
-                        pool_revision=router.config.revision[:16], pool_index=router.config.members.index(turn.member)
-                    )
+                    current = router.config
+                    log.update(pool_revision=current.revision[:16], pool_index=current.members.index(turn.member))
                     if isinstance(ex, replay.Receipt):
                         log.update(route="local", replay_outcome="invalid")
                         if "terminal_limit" in ex.data:
@@ -6779,8 +6778,6 @@ def create_http_server(
             ):
                 observed = stamp
                 return
-            names = {m.profile.name for m in old}
-            new = (*pool_config.members, *(m for m in new if m.profile.name not in names))
             # Each router keeps its original grant, including the resolved managed bearer.
             state.dot_pool.add_members(new, grant.revision, grant.labels)
             if state.codex_pool:
