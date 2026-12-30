@@ -245,6 +245,26 @@ def publish(tree, target, exchange=False):
         raise OSError(error, os.strerror(error))
 
 
+MOVE_NOTICE = "MOVED-TO-THE-NEW-MACHINE.txt"
+
+
+def move_notice(root, destination):
+    if not re.fullmatch(r"env-[a-f0-9]{32}", destination):
+        raise ValueError("Invalid destination handle.")
+    target = root / MOVE_NOTICE
+    with tempfile.TemporaryDirectory(dir=root) as folder:
+        ready = Path(folder) / "notice"
+        ready.write_text(f"Your workspace moved to dot_bridge compute ssh {destination}.\n", encoding="ascii")
+        ready.chmod(0o644)
+        expected = digest(ready)
+        try:
+            os.link(ready, target)
+        except FileExistsError:
+            if digest(target) != expected:
+                raise ValueError("The move notice name is occupied. Preserve the existing entry.")
+        return expected
+
+
 def empty_outputs(path):
     return path.name == "outputs" and not path.is_symlink() and path.is_dir() and not any(path.iterdir())
 
@@ -471,12 +491,14 @@ def main(verb, ident, disk_kind, disk, *args):
     if marker.is_symlink() or marker.read_text().strip() != disk or not disk:
         raise ValueError("Disk identity changed.")
     # A bind mount can have the same device number as the files it hides.
-    if verb in ("survey", "inventory", "recovered", "pack", "install", "release"):
+    if verb in ("survey", "inventory", "recovered", "pack", "install", "release", "notice"):
         mounts = Path("/proc/self/mountinfo").read_bytes().splitlines()
         if not mounts or any(len(line.split()) < 6 for line in mounts):
             raise ValueError("Incomplete mount inventory.")
         if root.is_symlink() or any(line.split()[4].startswith(b"/workspace/") for line in mounts):
             raise NestedMount("A workspace mount or redirect can hide local files.")
+    if verb == "notice":
+        return move_notice(root, args[0])
     if verb == "survey":
         cache = batch_folder(ident, create=False)
         volume = next(path for path in (cache, *cache.parents) if path.exists())

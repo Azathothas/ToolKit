@@ -255,3 +255,18 @@ def test_privileged_copy_preserves_numeric_owners_acls_and_binary_attributes(tmp
     assert os.getxattr(restored, "user.example") == b"\xff\x00"
     os.setxattr(note, "user.edit", b"same contents")
     assert files.digest(source) != expected
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Guest workspace metadata is POSIX.")
+def test_move_notice_survives_retry_and_preserves_an_occupied_name(tmp_path):
+    from dot_bridge import replace_files as files
+
+    target = tmp_path / "MOVED-TO-THE-NEW-MACHINE.txt"
+    dest = "env-" + "a" * 32
+    digest = files.move_notice(tmp_path, dest)
+    assert dest in target.read_text()
+    assert files.move_notice(tmp_path, dest) == digest == files.digest(target)
+    target.write_text("personal note")
+    with pytest.raises(ValueError):
+        files.move_notice(tmp_path, dest)
+    assert target.read_text() == "personal note"

@@ -65,6 +65,27 @@ def retain(rows, item, source):
     source["schema"] = compute_draft.SCHEMA
 
 
+def publish_notice(manager, item):
+    from . import compute_replace_work as work
+    from .compute_fleet_look import change
+
+    worker = item["handle"]
+    note = manager.record(worker)["compute"].get("replacement_old") or {}
+    if not note.get("renew_until_verified") or note.get("notice_digest"):
+        return
+    if note["id"] != item["id"]:
+        raise BridgeError("The previous lease changed. Inspect compute list.", code="conflict")
+    digest = work.remote(manager, note, worker, "notice", note["new"])
+
+    def record(member):
+        current = member.get("replacement_old") or {}
+        if current.get("id") != note["id"] or current.get("new") != note["new"]:
+            raise BridgeError("The handover record changed. Inspect compute list.", code="conflict")
+        current["notice_digest"] = digest
+
+    change(manager, worker, record)
+
+
 def finish(manager, item):
     from .compute_fleet_look import change
     from .compute_replace_end import release_target, finish_target

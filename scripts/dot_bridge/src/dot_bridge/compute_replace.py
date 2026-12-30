@@ -385,6 +385,7 @@ def advance(manager, plan, data, item, say):
             compute_session.write_ssh_names(manager.home, manager.records)
             if not item.get("end_old") and manager.record(item["handle"]) is not None:
                 compute_replace_old.protect(manager, item["handle"], time.time())
+                compute_replace_old.publish_notice(manager, item)
         elif stage in ("park", "claim"):
             if stage == "park" and item.get("tailnet") and "park_started_at" not in item:
                 item["park_started_at"] = time.time()

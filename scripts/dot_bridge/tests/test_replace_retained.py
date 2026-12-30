@@ -226,6 +226,12 @@ def test_unfit_counts_retained_places_between_sources(tmp_path, monkeypatch):
     monkeypatch.setattr(end, "inspect", lambda *a: None)
     monkeypatch.setattr(swap.compute_replace_old, "refresh_grant", lambda *a: None)
 
+    def notice(m, item, handle, verb, new):
+        assert (handle, verb, new) == (item["handle"], "notice", item["new"])
+        return "e" * 64
+
+    monkeypatch.setattr(swap.work, "remote", notice)
+
     def select(m, item):
         target = f"env-{100 + len(left):032x}"
         name = item["names"][0]

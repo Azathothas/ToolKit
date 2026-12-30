@@ -148,6 +148,12 @@ def remote(manager, item, handle, verb, *args):
             code="saved_source_changed",
             details={"copy_again": True},
         )
+    if verb == "notice" and reply.get("exit_code") != 0:
+        raise BridgeError(
+            f"The handover to {args[0]} was recorded. The source notice could not be confirmed. "
+            f"Inspect /workspace/{replace_files.MOVE_NOTICE} on {handle}.",
+            code="replacement_unverified",
+        )
     if reply.get("exit_code") != 0:
         raise BridgeError(
             (
@@ -321,6 +327,15 @@ def inventory(manager, item, worker, names=()):
             f"A name directly in /workspace is not valid UTF-8. {on_source(item)}. Rename it there. {go_on(item)}",
             code="replacement_unverified",
         )
+    marker = replace_files.MOVE_NOTICE
+    if worker == item["handle"] and marker in found:
+        if found[marker] == item.get("notice_digest"):
+            del found[marker]
+        elif item.get("stage") in ("reserve", "handover") and not item.get("end_old"):
+            raise BridgeError(
+                f"The source already contains /workspace/{marker}. Move that entry to another name before retrying.",
+                code="conflict",
+            )
     return {n: d for n, d in found.items() if not names or n in names}
 
 

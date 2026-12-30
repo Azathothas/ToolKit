@@ -129,6 +129,8 @@ def _emulate(folder, stop):
         root = disk(worker)
         if verb == "setup":
             result = "/workspace/.dot-bridge-setup/" + args[0] + "/init.sh"
+        elif verb == "notice":
+            result = replace_files.move_notice(root, args[0])
         elif verb == "missing":
             result = replace_files.first_missing(root, args[0])
         elif verb == "recovered":
@@ -408,7 +410,14 @@ def _emulate(folder, stop):
     else:
         assert len(manager.records()) == 1 and machine["replacement"] in manager.records()
     dest = disk(machine["replacement"])
-    assert replace_files.inventory(disk(old)) == replace_files.inventory(dest, additions=["first/trial-result"])
+    source_files = replace_files.inventory(disk(old))
+    if retained:
+        assert machine["replacement"] in (disk(old) / replace_files.MOVE_NOTICE).read_text()
+        assert (
+            source_files.pop(replace_files.MOVE_NOTICE)
+            == manager.record(old)["compute"]["replacement_old"]["notice_digest"]
+        )
+    assert source_files == replace_files.inventory(dest, additions=["first/trial-result"])
     assert (dest / "first" / "trial-result").read_text() == "pass"
     assert len(list((dest.parent / "jobs").iterdir())) == 2
 
@@ -461,7 +470,7 @@ def check_timer(manager, old, disk, mp, die, machine):
     def persist(worker, row, **kw):
         store(worker, row, **kw)
         saved = row["compute"]["replacement_old"]
-        if saved.get("finding") == "workspace changed":
+        if (saved.get("finding") or "").startswith("workspace changed: /workspace/first"):
             die("timer-confirmed" if saved.get("guard") else "timer-decision")
 
     mp.setattr(manager, "_store", persist)
