@@ -290,7 +290,7 @@ class MachineWorkers:
         from .model_health import selected_default
 
         gateway = machines.require_gateway(self.home)
-        if not dot_limits.forced():
+        if not (gateway.get("pooled") or gateway.get("dot_pool") or gateway.get("codex_models") or dot_limits.forced()):
             dot_limits.admit(self.home)
         model = args.get("model") or selected_default(self.home, agent_spec.DEFAULT_MODEL)
         effort = args.get("effort") or self.team.default_effort
@@ -298,6 +298,8 @@ class MachineWorkers:
             self.home, model, effort, explicit=bool(args.get("effort")), gateway_port=gateway["port"]
         )
         billing = "codex" if model in (gateway.get("codex_models") or ()) else "dot"
+        if model in (gateway.get("mixed_credit_models") or ()):
+            billing = "dot_or_codex"
         return dict(model=model, effort=effort, preferred="model" not in args, billing=billing)
 
     def _check_spawn(self, args):

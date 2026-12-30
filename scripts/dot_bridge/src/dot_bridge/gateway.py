@@ -1135,7 +1135,20 @@ def serving(home: Path, port: int, *, config=None, token_files=()):
             instance=None,
             token_file=str(Path(token_files[0]).expanduser().resolve()),
             token_sha256=config.principals[0].token_sha256,
-            settings=dict(worker_max=config.worker_max, codex_models=list(getattr(config, "codex_models", ()))),
+            settings=dict(
+                worker_max=config.worker_max,
+                codex_models=list(getattr(config, "codex_models", ())),
+                **(
+                    {"mixed_credit_models": sorted({s.partition("=")[0] for s in config.dot_model_members})}
+                    if getattr(config, "dot_model_members", ())
+                    else {}
+                ),
+                **(
+                    {"pooled": True}
+                    if getattr(config, "dot_pool", None) or getattr(config, "pool_profiles", ())
+                    else {}
+                ),
+            ),
         )
     atomic_write_text(path, json.dumps(row), private=True)
     try:

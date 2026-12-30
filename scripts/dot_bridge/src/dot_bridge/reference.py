@@ -2196,8 +2196,10 @@ By default a pool spends only its members' Dot credits. Managed pools keep that 
 For a standalone pool, add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve`.
 Repeat `--codex-model` for more models. The gateway matches the resolved model name.
 
-Those models spend the selected member's Codex credits. All others spend Dot credits.
-Changing models can change who pays. A refusal never switches credit types.
+A named model uses Codex credits unless you assign Dot credits to specific members.
+Add `--dot-model-member MODEL=PROFILE` for each member that should serve that model on Dot credits.
+Other members serve the named model on Codex credits. Other models use Dot credits.
+The gateway selects an available member within these assignments. A refusal cannot authorize a new payer.
 
 Codex places start closed. Run `dot_bridge gateway share set --codex --max 3` in the gateway profile.
 All named models and accounts share that cap. Changes take effect without restarting.
@@ -2208,6 +2210,9 @@ After failure or detection of gateway loss, the return period is fifteen minutes
 
 At a full cap, machine worker streams wait in arrival order up to `--limit-wait`. A waiting stream can move to a
 member with room. If all credit windows are full, it can wait for one to open.
+
+The pool reports its earliest eligible retry. A refusing member can have a later reset.
+Machine status shows the credits and updates the recheck time while the stream waits.
 
 Other requests receive HTTP 429
 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds).

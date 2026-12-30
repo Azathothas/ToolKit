@@ -245,8 +245,9 @@ def waiting(since, notice=None):
             phase = f"waits for the reset at {times['reset_at']} ({duration(times['reset_in_s'])} remaining)"
         elif times.get("retry_at"):
             phase = f"waits for a recheck at {times['retry_at']} ({duration(times['retry_in_s'])} remaining)"
-        if (credits := notice.get("waiting_for_credits")) in ("dot", "codex"):
-            phase += f" for {credits.capitalize()} credits"
+        if (credits := notice.get("waiting_for_credits")) in ("dot", "codex", "dot_or_codex"):
+            label = "Dot or Codex" if credits == "dot_or_codex" else credits.capitalize()
+            phase += f" for {label} credits"
             times["waiting_for_credits"] = credits
         return dict(waiting_since=since, phase=phase, limit_code=notice["limit_code"], **times)
     return dict(waiting_since=since, phase=phase)

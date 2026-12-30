@@ -51,6 +51,7 @@ class Wait:
         self.attempts = 0
         self.not_before = 0.0
         self.codex_homes = None
+        self.check_codex_share = False
         self.retry_at = None
         self.reason = "limit"
         self.all_accounts = False
@@ -88,11 +89,12 @@ def member_limit(contexts):
 class LimitWaits:
     """All requests of one gateway that wait for a Dot usage limit."""
 
-    def __init__(self, seconds, probe, closed=lambda home: None):
+    def __init__(self, seconds, probe, closed=lambda home: None, codex_open=lambda: True):
         self.seconds = seconds
         self._probe = probe
         # The refusal of an account that the operator closed. It serves nobody, and it gets no test turn.
         self._closed_home = closed
+        self._codex_open = codex_open
         self._changed = threading.Lock()
         self._waiting = []
         self._order = itertools.count()
@@ -122,7 +124,7 @@ class LimitWaits:
             return False
         if len(self._waiting) >= MAX_WAITING:
             return False
-        if not wait.homes:
+        if not wait.homes or wait.codex_homes:
             # A capped model waits on the share clock or a recorded window, never a Dot probe.
             return True
         latest_reset = dot_limits.time.time() + (wait.end - time.monotonic())
@@ -223,10 +225,9 @@ class LimitWaits:
         """Test one due account, then let the first request go that an account can take."""
         with self._changed:
             codex_waits = [(w, w.codex_homes()) for w in self._waiting if w.codex_homes]
+        codex_open = not any(w.check_codex_share for w, _ in codex_waits) or self._codex_open()
         # Read each member once per scheduler tick, however many requests are held.
         evidence = {h: codex_limits.member_evidence(h) for h in {h for _, hs in codex_waits for h in hs}}
-        for wait, members in codex_waits:
-            wait.retry_at = codex_limits.pool_retry((evidence[h] for h in members), wait.retry_at)
         # A pool member without a login has no evidence. It serves nobody, so it ends no wait.
         states = {home: state for home in homes if (state := self._state(home))}
         ready = set()
@@ -245,15 +246,37 @@ class LimitWaits:
         now = time.monotonic()
         with self._changed:
             self._next = min(due, default=None)
+            codex_ready = set()
+            for wait, members in codex_waits:
+                readings = [evidence[h] for h in members if evidence[h] and (codex_open or not wait.check_codex_share)]
+                retry = codex_limits.pool_retry(readings, None)
+                if readings and not retry:
+                    codex_ready.add(wait)
+                deadlines = [
+                    states[h]["retry_after"]
+                    for h in wait.homes.keys() & states.keys()
+                    if h not in ready and states[h].get("retry_after")
+                ]
+                if retry:
+                    deadlines.append(retry)
+                wait.retry_at = (
+                    min(deadlines, key=_seconds, default=None)
+                    if wait not in codex_ready and not ready.intersection(wait.homes)
+                    else None
+                )
             for wait in self._waiting:
-                if now < wait.not_before or (
-                    wait.codex_homes and wait.retry_at and _seconds(wait.retry_at) > time.time()
-                ):
+                if now < wait.not_before:
                     continue
                 able = ready.intersection(wait.homes)
                 # The account can open between two looks, so that nobody sees it limited. Its test turn is the proof.
                 wait.tried = {h for h in wait.tried & able if wait.tests.get(h) == self._tested.get(h)}
-                if not wait.homes or able - wait.tried or able and now - wait.released >= AGAIN_S:
+                if (
+                    wait in codex_ready
+                    or not (wait.homes or wait.codex_homes)
+                    or able - wait.tried
+                    or able
+                    and now - wait.released >= AGAIN_S
+                ):
                     wait.tried, wait.released = able, now
                     wait.tests = {home: self._tested.get(home) for home in able}
                     self._waiting.remove(wait)

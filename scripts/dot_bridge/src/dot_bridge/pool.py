@@ -21,6 +21,7 @@ from filelock import Timeout
 
 from .profile_locks import FileLock
 from . import dot_limits, model_health, placement, replay
+from .pool_credits import MemberCredits
 from .gateway_share import AccountPaused, ShareLimit
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
@@ -92,7 +93,10 @@ def check_pool_request(headers: Mapping, body: Mapping, *, plane: str = "worker"
 def _all_full(refusals: Sequence[ShareLimit], conversation: str) -> ShareLimit:
     """The refusal that ends first, with all accounts at which this conversation now waits for a place."""
     first = min(refusals, key=ShareLimit.next_opening)
-    first.accounts = {name for exc in refusals for name in (exc.accounts or {exc.fields["account"]})}
+    first.accounts = {
+        name for exc in refusals if exc.kind == "account" for name in (exc.accounts or {exc.fields["account"]})
+    }
+    first.waits_for_codex = any(exc.kind == "codex" or getattr(exc, "waits_for_codex", False) for exc in refusals)
     first.conversation = conversation
     return first
 
@@ -403,6 +407,7 @@ class DotPool:
         self.config = config
         # Who pays decides which refusals of an account count: dot_limits, or codex_limits for named models.
         self._limits = limits
+        self.member_credits = limits if isinstance(limits, MemberCredits) else None
         self._store = Affinity(config.root)
         self._store.remember_members(config.members)
         self._probe = probe if config.probe else None
@@ -565,9 +570,19 @@ class DotPool:
         finally:
             guard.release()
 
+    def share_capacity(self, dot, codex):
+        """A route using either payer draws from the same member slots as the single-payer routes."""
+        self._condition = dot._condition
+        for member in self.config.members:
+            owner = dot if self.limits_for(member.profile.codex_home) is dot_limits else codex
+            self._load[member.account] = owner._load[member.account]
+
+    def limits_for(self, home):
+        return self.member_credits.limits(home) if self.member_credits else self._limits
+
     def _refused_models(self, home):
         """Models that the service refused to Dot workers. That says nothing about the other credits."""
-        return model_health.refused_models(home) if self._limits is dot_limits else {}
+        return model_health.refused_models(home) if self.limits_for(home) is dot_limits else {}
 
     @staticmethod
     def _window_priority(member):
@@ -641,7 +656,7 @@ class DotPool:
                         try:
                             admit(member)
                         except ShareLimit as exc:
-                            if exc.kind != "account":
+                            if exc.kind != "account" and not (self.member_credits and exc.kind == "codex"):
                                 raise
                             if not moving:
                                 share_refusals.append(exc)
@@ -1190,7 +1205,7 @@ class DotPool:
                     readings = {
                         m.account: self._observations.read(
                             m,
-                            self._limits,
+                            self.limits_for(m.profile.codex_home),
                             choices[m.account].model if m.account in choices else req.model,
                             client_home,
                         )
@@ -1230,7 +1245,7 @@ class DotPool:
                 except ShareLimit as exc:
                     if isinstance(exc, AccountPaused) and owner and owner not in skipped:
                         check_pause(exc)
-                    if exc.kind != "account":
+                    if exc.kind != "account" and not (self.member_credits and exc.kind == "codex"):
                         exc.conversation = digest(conv.scope, conv.key)
                         raise
                     if owner in ("", *skipped) or not can_move or not _portable(req):
@@ -1304,7 +1319,7 @@ class DotPool:
                                 or str(exc.details.get("admission", "")).endswith("_STARTED")
                             ):
                                 raise
-                            if exc.code != self._limits.WORKER:
+                            if exc.code != self.limits_for(member.profile.codex_home).WORKER:
                                 conv.save(route)
                                 raise
                             evidence = self._limits.health(member.profile.codex_home)
@@ -1424,7 +1439,7 @@ class DotPool:
         evidence = self._limits.member_evidence(member.profile.codex_home)
         if not evidence or evidence.get("probe_due") or self._limits.blocked(evidence) or self._closed_member(member):
             return False
-        if self._limits is dot_limits and evidence.get("state") != "served":
+        if self.limits_for(member.profile.codex_home) is dot_limits and evidence.get("state") != "served":
             return False
         state = self._store.health(member.account)
         return not (state.quarantined or state.failures or state.until > time.time())

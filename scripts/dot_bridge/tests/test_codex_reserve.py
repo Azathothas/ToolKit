@@ -1106,3 +1106,95 @@ def test_held_stream_updates_an_earlier_pool_deadline(reserve, tmp_path, monkeyp
         assert not reserve.turns
         codex_limits.served(codex_limits.ticket(tmp_path / "b"))
         assert completed(reply.result(3))["output_text"] == "OK"
+
+
+@pytest.mark.parametrize("open_credits", ["dot", "codex"])
+def test_explicit_credit_assignment_routes_the_same_model(reserve, tmp_path, open_credits):
+    from test_provider_bridge import completed
+
+    reserve.h.stop()
+    reserve.h.config["dot_model_members"] = (CODEX_MODEL + "=b",)
+    reserve.h.start()
+    if open_credits == "dot":
+        # Codex has a recorded window and its conversation cap is still closed.
+        codex_limits.remember(tmp_path / "a")
+        expected = ("b", "dot")
+    else:
+        reserve.shares.set("account", "b", 0, None)
+        reserve.shares.set(*CODEX, 1, None)
+        expected = ("a", "codex")
+    reply = machine_stream(reserve, "one")
+    assert completed(reply)["output_text"] == "OK"
+    assert reserve.turns == [expected]
+    assert reply.headers["x-dot-bridge-billing"] == open_credits
+
+
+def test_open_dot_member_wakes_a_mixed_credit_wait(reserve, tmp_path):
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+
+    reserve.h.stop()
+    reserve.h.config["dot_model_members"] = (CODEX_MODEL + "=b",)
+    reserve.h.start()
+    reserve.shares.set(*CODEX, 1, None)
+    reserve.shares.set("account", "b", 0, None)
+    codex_limits.remember(tmp_path / "a")
+    with clients(reserve.h) as pool:
+        reply = pool.submit(machine_stream, reserve, "one")
+        held(reserve.h, reply)
+        reserve.shares.set("account", "b", 2, None)
+        assert completed(reply.result(5))["output_text"] == "OK"
+    assert reserve.turns == [("b", "dot")]
+
+
+def test_mixed_credit_pool_keeps_member_capacity(reserve):
+    reserve.h.stop()
+    reserve.h.config.update(pool_slots=1, dot_model_members=(CODEX_MODEL + "=b",))
+    reserve.h.start()
+    state = reserve.h.server.state
+    router = state.credit_pools[CODEX_MODEL]
+    router._queue_s = 0
+    reserve.shares.set(*CODEX, 0, None)
+    dot_member = next(m for m in state.dot_pool.config.members if m.profile.name == "b")
+    with state.dot_pool._reserve([dot_member], None, resume=True):
+        reply = reserve.ask("full")
+        assert reply.status_code != 200 and not reserve.turns
+    assert reserve.ask("next").status_code == 200
+    assert reserve.turns == [("b", "dot")]
+
+
+def test_machine_spawn_checks_the_pool_instead_of_the_local_dot_window(monkeypatch):
+    from pathlib import Path
+    from dot_bridge import dot_limits, hosts, machine_workers, machines
+
+    gateway = dict(pooled=True, codex_models=[CODEX_MODEL], mixed_credit_models=[CODEX_MODEL], port=1234)
+    monkeypatch.setattr(machines, "require_gateway", lambda home: gateway)
+    monkeypatch.setattr(hosts, "checked_model", lambda home, model, effort, **kw: (model, effort))
+    monkeypatch.setattr(dot_limits, "admit", lambda home: pytest.fail("the local account cannot refuse a pooled turn"))
+    worker = SimpleNamespace(home=Path("/home/user"), team=SimpleNamespace(default_effort="low"))
+    for model, credits in ((CODEX_MODEL, "dot_or_codex"), (DOT_MODEL, "dot")):
+        result = machine_workers.MachineWorkers._settings(worker, dict(model=model))
+        assert result["billing"] == credits
+
+
+@pytest.mark.parametrize("changed", ["permit_dot_only", "permit_both"])
+def test_closed_codex_places_do_not_end_a_timed_dot_wait(reserve, tmp_path, changed):
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+
+    reserve.h.stop()
+    reserve.h.config["dot_model_members"] = (CODEX_MODEL + "=b",)
+    reserve.h.start()
+    # The Codex window is open but admission is closed. Dot admission has a known reopening.
+    reserve.shares.set("account", "b", 0, time.time() + 600)
+    with clients(reserve.h) as pool:
+        reply = pool.submit(machine_stream, reserve, "one")
+        held(reserve.h, reply)
+        if changed == "permit_both":
+            reserve.shares.set(*CODEX, 2, None)
+            expected = ("a", "codex")
+        else:
+            reserve.shares.set("account", "b", 2, None)
+            expected = ("b", "dot")
+        assert completed(reply.result(8))["output_text"] == "OK"
+    assert reserve.turns == [expected]

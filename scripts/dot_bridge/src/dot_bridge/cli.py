@@ -2213,7 +2213,14 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         default=[],
         metavar="MODEL",
         help="In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed "
-        "until gateway share set --codex --max N. Every other model uses Dot credits, and neither replaces the other.",
+        "until gateway share set --codex --max N. Use --dot-model-member to assign Dot credits on specific members.",
+    )
+    p_serve.add_argument(
+        "--dot-model-member",
+        action="append",
+        metavar="MODEL=PROFILE",
+        default=[],
+        help="For a --codex-model, allow this member to serve the same model on Dot credits. Other members use Codex credits.",
     )
     p_serve.add_argument(
         "--hedge-first-output",
@@ -4287,6 +4294,7 @@ def main(argv: list[str] | None = None) -> int:
                 dot_pool=args.dot_pool,
                 pool_slots=args.pool_slots,
                 codex_models=tuple(args.codex_model),
+                dot_model_members=tuple(args.dot_model_member),
                 pool_profiles=tuple(s.strip() for s in args.pool_profiles.split(",")) if args.pool_profiles else (),
                 hedge_first_output=args.hedge_first_output or 0,
                 confirm_wait_seconds=args.confirm_wait_seconds,

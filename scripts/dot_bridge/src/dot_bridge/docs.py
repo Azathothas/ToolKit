@@ -427,7 +427,7 @@ def cli_text(spec, owner=None):
         if key == "serve":
             out.append(
                 "Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `--codex-model MODEL`. "
-                "Only those models spend the selected member's Codex credits. There is no automatic switch.\n\n"
+                "Those models use Codex credits by default. Use `--dot-model-member MODEL=PROFILE` to assign Dot credits on a member.\n\n"
                 "Open places across those models with `dot_bridge gateway share set --codex --max 3`. "
                 "Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new admissions. "
                 "Running turns keep their places through tool calls. A place also stays one minute after completion.\n\n"
