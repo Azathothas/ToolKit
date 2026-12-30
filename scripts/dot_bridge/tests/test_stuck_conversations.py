@@ -991,12 +991,18 @@ def test_abandoned_environment_turn_is_never_replaced_unseen(env, environment, s
     # The refusal also ends the request that lost its client. Its row can come before or after this one.
     refusal = next(row for row in h.log(4) if row["status"] == 409)
     text = reply.json()["error"]["message"]
-    assert refusal["reason"] == "environment_effects" and "Check them" in text
+    assert refusal["reason"] == ("recovery_wait_expired" if status else "environment_effects") and "Check them" in text
     assert ("still runs" in text) == bool(status)
     assert len(h.asb.added) == 1 and not h.asb.interrupts
-    # The refusal comes once, also if the service never closes the old turn. The user decided to go on.
+    if status:
+        assert h.post(PATH, body, headers).status_code == 409
+        assert len(h.asb.added) == 1 and not h.asb.interrupts
+        h.asb.listed_turns[old][0]["status"] = "TURN_STATUS_INTERRUPTED"
+    # A verified end permits the same healthy environment to resume.
     assert on_new_worker(h, body, headers) == "next"
-    assert len(h.asb.added) == 2 and h.asb.added[-1]["thread"] != old
+    assert len(h.asb.added) == 2
+    if not status:
+        assert h.asb.added[-1]["thread"] != old
     # The request that lost its client has its own row.
     assert 499 in [row["status"] for row in h.log(6)]
 

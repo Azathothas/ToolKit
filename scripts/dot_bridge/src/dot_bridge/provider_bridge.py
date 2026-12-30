@@ -517,15 +517,9 @@ def _rebuild_limit(count: int) -> BridgeError:
     )
 
 
-def _environment_effects(*, open_turn: bool, running: bool = False) -> BridgeError:
+def _environment_effects(*, open_turn: bool) -> BridgeError:
     """The refusal for work that ran in a worker environment. Its effects stay outside the conversation."""
-    if running:
-        text = (
-            "The earlier turn lost its client, and the service says that it still runs in its worker environment. Its "
-            "commands can still change files. Check them first. A new message continues on a new worker, and both "
-            "can then write in the same place."
-        )
-    elif open_turn:
+    if open_turn:
         text = (
             "The gateway cannot follow the earlier turn. It ran in a worker environment, so its commands and file "
             "changes may have run or may still run. Check them first. Then send a new message to continue on a new "
@@ -1527,6 +1521,8 @@ class Binding:
     unanswered: tuple[list[str], int, float, bool] | None = field(default=None, repr=False)
     # Turns in a row that the service ended with an error on the present thread, and the request that already
     # got a new thread for that reason.
+    suspected_submission: str | None = None
+    lost_submission: str | None = None
     refused_input: str | None = None
     failed: int = 0
     last_counted_turn: tuple[str, int, str] | None = None
@@ -1551,6 +1547,7 @@ class Binding:
             "kind": self.kind,
             "paused": self.paused,
             "answered": self.answered,
+            **({"lost_submission": self.lost_submission} if self.lost_submission else {}),
             "refused_input": self.refused_input,
             "failed": min(self.failed, BROKEN_THREAD_TURNS),
             "restarted": self.restarted,
@@ -1630,6 +1627,7 @@ class Binding:
         ):
             raise BridgeError("Malformed binding failure record.", code="invalid_binding")
         return cls(
+            lost_submission=data.get("lost_submission"),
             refused_input=data.get("refused_input"),
             failed=failed,
             restarted=restarted,
@@ -3013,6 +3011,7 @@ class WorkerBridge:
                     self._leave_prior(st, binding, prior, result, waited, effects, whole_history)
                 elif handle.status not in TERMINAL_TURN_STATES:
                     handle._driver.detach()
+                binding.lost_submission = None
                 st.store.save(binding, required=True)
                 binding.handle = None
                 binding.orphan = None
@@ -3022,13 +3021,30 @@ class WorkerBridge:
                 locked.lock.release()
             raise
 
+    @staticmethod
+    def _hold_running(st, binding, prior, result, thread, waited=None):
+        if binding.lost_submission != prior.path.stem:
+            binding.lost_submission = prior.path.stem
+            st.store.save(binding, required=True)
+        session = st.pool.get(binding.worker_key or binding.key)
+        if session and session.thread_id == thread and session.generation == prior.data.get("generation"):
+            if session.running_receipt != prior.path.stem:
+                session.running_receipt = prior.path.stem
+                st.pool._record(session, status="active" if session.busy else "idle")
+        raise prior.running_error(st.pool.asb, thread, result, waited=waited)
+
     def _leave_prior(self, st, binding, prior, result, waited, effects, whole_history, thread=None):
         """The client went on without an earlier request, and its turn is not known to be over.
 
         Refuse for a bounded time. Then stop the turn: the next complete request continues from the history."""
+        if (effects or binding.lost_submission == prior.path.stem) and result.status == "in_progress":
+            thread = thread or (binding.handle and binding.handle.session.thread_id)
+            self._hold_running(st, binding, prior, result, thread, waited)
+        if binding.lost_submission == prior.path.stem:
+            raise prior.prior_error("has an unverified end", waited=waited)
         # Work with effects may finish. A service that does not answer can come back.
-        wait = (effects and result.status == "in_progress") or result.outcome == "unreachable"
-        if result.outcome == "unreachable" or waited < (replay.MAX_OUTAGE_S if wait else UNCERTAIN_S):
+        wait = result.outcome == "unreachable"
+        if wait or waited < UNCERTAIN_S:
             cause = "is still running" if result.status == "in_progress" else "cannot be verified"
             error = prior.prior_error(f"lost its client and {cause}", waited=waited)
             if error.reason != "recovery_wait_expired":
@@ -3045,9 +3061,7 @@ class WorkerBridge:
         self._drop_turn(st, binding, over=effects or stopped, prior=turn, thread=thread)
         binding.orphan = None
         if effects:
-            # Once, also if the service still says that the turn runs. It may never close that record, and a refusal
-            # without an end would lock the conversation for good.
-            raise _environment_effects(open_turn=True, running=result.status == "in_progress")
+            raise _environment_effects(open_turn=True)
         if not whole_history:
             raise _no_history()
 
@@ -3126,12 +3140,23 @@ class WorkerBridge:
             raise receipt.prior_error("still owns the conversation")
         try:
             receipt.finish_leaving()
-            if news and receipt.detached() and receipt.stop_detached(pctx.codex_home, st.pool.asb):
+            worker = replay.saved_worker(pctx.codex_home, saved)
+            old_environment = (worker or {}).get("environment") or {}
+            if (
+                news
+                and receipt.detached()
+                and old_environment.get("mode") not in ("managed", "pc_readonly")
+                and receipt.stop_detached(pctx.codex_home, st.pool.asb)
+            ):
                 self._drop_turn(st, binding, over=True)
                 return "dropped"
-            thread = replay.saved_thread(pctx.codex_home, saved)
+            thread = worker and worker["thread_id"]
             if left := receipt.settle(pctx.codex_home, st.pool.asb, deadline):
-                effects = binding.environment != "none" or self.environment_for(req).mode != "none"
+                effects = (
+                    binding.environment != "none"
+                    or self.environment_for(req).mode != "none"
+                    or old_environment.get("mode") in ("managed", "pc_readonly")
+                )
                 try:
                     self._leave_prior(st, binding, receipt, left, waited, effects, _whole_history(req), thread)
                 except BridgeError as exc:
@@ -3140,6 +3165,9 @@ class WorkerBridge:
                     raise
                 return "dropped"
             fence = receipt.data
+            if binding.lost_submission == receipt.path.stem:
+                binding.lost_submission = None
+                st.store.save(binding, required=True)
             if fence["phase"] == "not_admitted":
                 return "unsent"
             same = not news and (extends or hashes[-1:] == [fence["last_hash"]])
@@ -3257,6 +3285,27 @@ class WorkerBridge:
         reported = saved.get("state") == "active"
         try:
             binding = self._lock_binding(st, resolved, whole_history=whole_history)
+            previous_submission = binding.lost_submission or binding.suspected_submission
+            if previous_submission and not saved and not pool_admission:
+                if not isinstance(previous_submission, str) or not re.fullmatch("[a-f0-9]{64}", previous_submission):
+                    raise BridgeError("Invalid prior request reference. Check replay status.", code="invalid_binding")
+                with replay.claim(pctx.codex_home, previous_submission, expire=False) as prior:
+                    if prior.data.get("key") == binding.key and prior.data.get("state") in (
+                        "active",
+                        "submitting",
+                        "retired",
+                    ):
+                        if left := prior.settle(pctx.codex_home, st.pool.asb, time.monotonic()):
+                            if left.status == "in_progress":
+                                self._hold_running(
+                                    st, binding, prior, left, replay.saved_thread(pctx.codex_home, prior.data)
+                                )
+                            if binding.lost_submission:
+                                raise prior.prior_error("has an unverified end")
+                    binding.suspected_submission = None
+                    if binding.lost_submission:
+                        binding.lost_submission = None
+                        st.store.save(binding, required=True)
             if binding.refused_input == _sha(compact(hashes)):
                 raise PolicyRefusal(replayed=True)
             if not saved and not pool_admission and req.items and req.items[-1].get("role") == "user":
@@ -4599,6 +4648,14 @@ class WorkerBridge:
                 and exc.rpc_code is None
                 and not getattr(exc.__cause__, "__cause__", None)
             )
+            if (
+                checkpoint
+                and environment.own_tools
+                and not pool_admission
+                and not (rejected or local_refusal)
+                and checkpoint.data.get("client_message_id")
+            ):
+                binding.suspected_submission = checkpoint.path.stem
             if checkpoint and exc.code == "instructions_unconfirmed":
                 checkpoint.safe = False
                 checkpoint.save(**(checkpoint.data | {"safe": False}))

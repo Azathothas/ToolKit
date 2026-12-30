@@ -2,6 +2,7 @@
 from unittest.mock import Mock
 
 import pytest
+from test_running_way_out import stale_work
 from test_pool_recovery import h as h, managed_client, without_pool
 
 from dot_bridge import replay
@@ -25,3 +26,16 @@ def test_ordinary_environment_io(h, monkeypatch, tmp_path, pooled):
     assert client.post()
     counts = {k: v.call_count for k, v in calls.items()}
     assert counts == dict(read_shared=1 if pooled else 2, atomic_write_text=5, owned=3 if pooled else 1, connect=9)
+
+
+@pytest.mark.parametrize("pooled", [True, False])
+def test_ongoing_environment_keeps_original_worker(h, monkeypatch, tmp_path, pooled):
+    work = stale_work(h, monkeypatch, tmp_path, pooled, "responses")
+    first = work.next("check the earlier work")
+    h.service.silent = False
+    assert work.post(first).status_code == 503
+    work.time.seconds = 960
+    for msg in (first, first, work.next("check it again")):
+        reply = work.post(msg)
+        assert reply.status_code == 409, reply.text
+        assert len(h.asb.added) == 1 and not h.asb.interrupts

@@ -1123,6 +1123,7 @@ class WorkerSession:
     ) -> None:
         self.pool = pool
         self.key = key
+        self.running_receipt = None
         self.key_hash = key_hash(key)
         self.capture_only = False
         self.thread_id = thread_id
@@ -2616,7 +2617,11 @@ class WorkerPool:
         counts = {"archived": 0, "failed": 0, "detached": 0}
 
         def release(session: WorkerSession) -> str:
-            if keep_adoptable and (session.environment.mode != "managed" or session.key in self.pending_outputs):
+            if keep_adoptable and (
+                session.environment.mode != "managed"
+                or session.key in self.pending_outputs
+                or self._running_receipt(session)
+            ):
                 self._record(session, status="idle", detach=True)
                 return "detached"
             turn = session._turn
@@ -2838,6 +2843,8 @@ class WorkerPool:
                 confirmed=dict(session.confirmed),
                 tools_fingerprint=session.fingerprint,
             )
+            if session.running_receipt:
+                row["running_receipt"] = session.running_receipt
             if turn_finished:
                 row["turns"] = int(row.get("turns") or 0) + 1
             if detach:
@@ -5486,7 +5493,7 @@ class WorkerPool:
     ) -> WorkerSession:
         origin = row.get("origin") if row.get("origin") in ORIGINS else "fork"
         shared = row.get("isolation") == "shared"
-        return WorkerSession(
+        session = WorkerSession(
             self,
             key=key,
             thread_id=row["thread_id"],
@@ -5503,6 +5510,8 @@ class WorkerPool:
             archive_on_release=not shared and row.get("archive_on_release", True) is not False,
             environment=EnvironmentSpec.from_dict(row.get("environment")),
         )
+        session.running_receipt = row.get("running_receipt")
+        return session
 
     def _capture_held(self, khash, worker):
         """The atomic agent plan is the hold. It predates dispatch and survives both owners."""
@@ -5724,11 +5733,29 @@ class WorkerPool:
             self.registry.save(rows)
             return claim
 
+    def _running_receipt(self, session):
+        key = session.running_receipt
+        if not key:
+            return False
+        from . import replay
+
+        if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key):
+            raise BridgeError("Invalid running turn reference. Check replay status.", code="invalid_binding")
+        prior = replay.Receipt(self.home / ".dot_bridge" / "replay" / (key + ".json"))
+        if prior.data.get("state") in ("active", "submitting") or prior.data.get("phase") == "expired":
+            result = replay.lookup(self.asb, session.thread_id, prior.data.copy())
+            return result.status not in replay.TERMINAL_STATUSES
+        return False
+
     def _retire(
         self, session: WorkerSession, *, verify_container_s: float = 0.0, detached=None
     ) -> tuple[str, str | None]:
         """Archive (or release) a session. Returns (remote_archive, container); container is None for
         workers without a managed container."""
+        if self._running_receipt(session):
+            raise BridgeError(
+                "Earlier environment work still needs its worker. Check replay status.", code="cleanup_pending"
+            )
         claim = None
         if session.environment.mode == "managed":
             worker = detached or self._row(session.key_hash)

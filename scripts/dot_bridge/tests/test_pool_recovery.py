@@ -1519,6 +1519,9 @@ def test_environment_work_never_starts_anew_unseen(h, monkeypatch, tmp_path, kno
     assert client.post(*request) is None and client.failures[-1][0] == (0 if known == "running" else 409)
     client.patience = 60
     assert len(h.asb.added) == 1 and not h.asb.interrupts
+    if known == "running":
+        assert client.post() is None and len(h.asb.added) == 1
+        h.service.finish(h.service.running()[0], "late answer")
     goes_on(h, client)
 
 

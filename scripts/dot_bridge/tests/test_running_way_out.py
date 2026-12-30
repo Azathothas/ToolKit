@@ -76,26 +76,31 @@ def stale_work(h, monkeypatch, tmp_path, pooled, wire):
 
 @pytest.mark.parametrize("wire", ["responses", "chat"])
 @pytest.mark.parametrize("restart", [False, True])
-def test_running_work_is_refused_once_after_the_deadline(h, monkeypatch, tmp_path, wire, restart):
-    """The service may never close the record of a lost turn. Its conversation must not end with it."""
+def test_running_work_is_refused_until_it_ends(h, monkeypatch, tmp_path, wire, restart):
+    """The service may never close the record of a lost turn. A repeat must leave its worker alone."""
     work = stale_work(h, monkeypatch, tmp_path, True, wire)
     for seconds in (0, 600):
         work.time.seconds = seconds
         assert work.post(work.next(f"message-{seconds}")).status_code == 503
         assert len(h.asb.added) == 1
     if restart:
+        target = h.asb.container_of[h.asb.added[0]["thread"]]
         h.server.bridge.hand_over()
         h.restart()
+        assert target not in h.asb.stopped
     work.time.seconds = 960
     refusal = work.post(work.next("message after the deadline"))
     assert refusal.status_code == 409 and refusal.headers["x-should-retry"] == "false"
     text = refusal.json()["error"]["message"]
-    assert "still runs" in text and "Check them first" in text and "new message" in text
+    assert "still runs" in text and "Check them first" in text and "replay" in text
     assert len(h.asb.added) == 1 and not h.asb.interrupts
     (old,) = h.service.running()
     h.service.silent = False
     follow_up = work.next("I checked them, go on")
-    for _ in range(3):  # The account has one container slot. The janitor frees it.
+    assert work.post(follow_up).status_code == 409
+    assert len(h.asb.added) == 1 and not h.asb.interrupts
+    h.service.finish(old, "late answer")
+    for _ in range(3):
         reply = work.post(follow_up)
         if reply.status_code != 429:
             break
@@ -103,10 +108,6 @@ def test_running_work_is_refused_once_after_the_deadline(h, monkeypatch, tmp_pat
             workers.janitor_pass()
     assert reply.status_code == 200, reply.text
     assert work.post(work.next("and once more")).status_code == 200
-    first, *later = [row["thread"] for row in h.asb.added]
-    assert len(later) == 2 and len(set(later)) == 1 and first not in later
-    # The first message never runs again. Its own answer can still come.
-    assert work.post(work.original).status_code != 200 and len(h.asb.added) == 3
-    h.service.finish(old, "late answer")
     late = work.post(work.original)
     assert len(h.asb.added) == 3, late.text
+    assert late.status_code == 200 and "late answer" in late.text

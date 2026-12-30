@@ -1024,12 +1024,19 @@ class Receipt:
         from .upstream import request_deadline
 
         saved = self.data
-        thread = saved_thread(home, saved)
+        worker = saved_worker(home, saved)
+        thread = worker and worker["thread_id"]
         if not thread:
             raise self.unresolved(schedule=False)
         with request_deadline(time.monotonic() + 1):
             result = lookup(asb, thread, saved.copy())
         interrupted = result.status not in TERMINAL_STATUSES
+        if interrupted and (worker.get("environment") or {}).get("mode") in ("managed", "pc_readonly"):
+            raise (
+                self.running_error(asb, thread, result)
+                if result.status == "in_progress"
+                else self.prior_error("has an unverified end")
+            )
         if interrupted:
             try:
                 with request_deadline(time.monotonic() + 2):
@@ -1175,6 +1182,16 @@ class Receipt:
         )
         exc.retry_after = delay
         return exc
+
+    def running_error(self, asb, thread, result, *, waited=None):
+        error = self.prior_error("still runs in its worker environment", waited=waited)
+        if error.reason != "recovery_wait_expired":
+            error.reason = "prior_request_open"
+        error.args = (
+            f"The earlier work still runs in its worker environment. Commands can change files. "
+            f"Check them first. Run {self.command()} to check this turn.",
+        )
+        return error
 
     def prior_error(self, cause, *, waited=None):
         if final := self.wait_limit(waited=waited):
@@ -1892,23 +1909,28 @@ class WorkerQueue:
                 self.changed.notify_all()
 
 
-def saved_thread(home, saved):
+def saved_worker(home, saved):
     """The thread of a receipt, from the worker registry. The receipt itself keeps only a hash."""
     from .worker_plane import _parse_registry, short_hash
 
     try:
         registry = home / ".dot_bridge" / "workers" / "registry.json"
         rows = _parse_registry(read_shared(registry))
-        threads = {
-            row["thread_id"]
+        matches = [
+            row
             for row in rows.values()
             if row.get("generation") == saved.get("generation")
             and row.get("thread_id")
             and short_hash(row["thread_id"], 32) == saved.get("thread_hash")
-        }
-        return threads.pop() if len(threads) == 1 else None
+        ]
+        return matches[0] if len(matches) == 1 else None
     except (BridgeError, OSError, ValueError, TypeError, KeyError):
         return None
+
+
+def saved_thread(home, saved):
+    worker = saved_worker(home, saved)
+    return worker and worker["thread_id"]
 
 
 def _operator_lookup(home, asb, saved):
