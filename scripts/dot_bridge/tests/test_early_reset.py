@@ -218,3 +218,17 @@ def test_short_service_reset_keeps_its_time_after_pool_scheduling(closed):
     evidence = limits.member_evidence(home)
     assert evidence["retry_after"] == retry
     assert evidence["reset_at"] == reset
+
+
+def test_a_previous_boot_cannot_extend_a_pool_deadline(closed):
+    import json
+
+    home, clock = closed
+    path = limits._path().with_name("codex_checks.json")
+    data = json.loads(path.read_bytes())
+    data["accounts"][home.name]["boot"] = "previous-boot"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    # The PC was off overnight. Its new uptime happens to exceed the old anchor.
+    clock.time.return_value += 86400
+    clock.monotonic.return_value += 1
+    assert not limits.blocked(limits.health(home))

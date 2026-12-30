@@ -9,6 +9,7 @@ import hashlib
 import json
 import secrets
 import re
+import sys
 import time
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
@@ -85,7 +86,7 @@ def remember(home, reset_at=None, *, retry_at=None):
             if reset_at:
                 rows[key]["reset"] = until
             atomic_write_text(path, json.dumps(rows), private=True)
-            accounts[key] = dict(row=rows[key], start=time.monotonic())
+            accounts[key] = dict(row=rows[key], start=time.monotonic(), boot=_boot())
         return _stamp(rows[key]["until"])
     except (OSError, Timeout, ValueError):
         pass  # The account refuses the next request again, without any cost.
@@ -110,9 +111,24 @@ def _schedule(*, strict=False):
     return {"accounts": {}}
 
 
+def _boot():
+    if sys.platform == "darwin":
+        from .posix_install import boot_id
+
+        return boot_id()
+    from .replay import _boot_id
+
+    return _boot_id()
+
+
 def _deadline(row, check):
     # Older writers have no matching monotonic anchor. Retain their UTC deadline.
-    if isinstance(check, dict) and check.get("row") == row and type(start := check.get("start")) in (int, float):
+    if (
+        isinstance(check, dict)
+        and check.get("row") == row
+        and type(start := check.get("start")) in (int, float)
+        and check.get("boot") == _boot()
+    ):
         elapsed = time.monotonic() - start
         if elapsed >= 0:
             drift = time.time() - row["at"] - elapsed
