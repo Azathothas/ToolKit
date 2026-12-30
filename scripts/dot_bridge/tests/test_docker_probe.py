@@ -21,3 +21,24 @@ def test_probe_reports_missing_utilities_without_disclosing_the_environment(tmp_
     assert facts["default_driver"] is None
     assert {"subuid_file", "subgid_file", "cgroup2_root_writable", "seccomp", "fuse", "tun"} <= facts.keys()
     assert "private-probe-value" not in result.stdout and str(tmp_path) not in result.stdout
+
+
+def test_probe_limits_report_values_to_known_driver_names_and_seccomp_modes(monkeypatch, capsys):
+    import runpy
+
+    script = Path(__file__).parents[1] / "tools" / "docker_probe.py"
+    output = {"docker": "overlay2", "awk": "2"}
+
+    def run(words, **kwargs):
+        return subprocess.CompletedProcess(words, 0, stdout=output.get(words[0], ""))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    runpy.run_path(str(script))
+    facts = json.loads(capsys.readouterr().out)
+    assert (facts["default_driver"], facts["seccomp"]) == ("overlay2", "2")
+    output.update(docker="private diagnostic text", awk="2\nprivate diagnostic text")
+    runpy.run_path(str(script))
+    public = capsys.readouterr().out
+    assert "private diagnostic text" not in public
+    facts = json.loads(public)
+    assert facts["default_driver"] == "other" and facts["seccomp"] is None

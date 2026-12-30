@@ -8,13 +8,15 @@ import subprocess
 from pathlib import Path
 
 
-def probe(*args, output=False):
+def probe(*args, values=None, unknown=None):
     try:
-        p = subprocess.run(args, capture_output=True, text=True, timeout=5)
+        p = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if output:
-        return p.stdout.strip() if p.returncode == 0 else None
+    if values is not None:
+        if p.returncode or not (answer := p.stdout.strip()):
+            return None
+        return answer if answer in values else unknown
     return p.returncode == 0
 
 
@@ -35,6 +37,26 @@ facts["single_id_namespace"] = probe("unshare", "--user", "--map-root-user", "tr
 facts["subordinate_namespace"] = probe("unshare", "--user", "--map-auto", "true")
 cgroup = Path("/sys/fs/cgroup")
 facts["cgroup2_root_writable"] = (cgroup / "cgroup.controllers").exists() and os.access(cgroup, os.W_OK)
-facts["seccomp"] = probe("awk", "/^Seccomp:/{print $2}", "/proc/self/status", output=True)
-facts["default_driver"] = probe("docker", "-H", "unix:///var/run/docker.sock", "info", "-f", "{{.Driver}}", output=True)
+facts["seccomp"] = probe("awk", "/^Seccomp:/{print $2}", "/proc/self/status", values={"0", "1", "2"})
+facts["default_driver"] = probe(
+    "docker",
+    "-H",
+    "unix:///var/run/docker.sock",
+    "info",
+    "-f",
+    "{{.Driver}}",
+    values={
+        "aufs",
+        "btrfs",
+        "devicemapper",
+        "fuse-overlayfs",
+        "overlay",
+        "overlay2",
+        "overlayfs",
+        "vfs",
+        "windowsfilter",
+        "zfs",
+    },
+    unknown="other",
+)
 print(json.dumps(facts, sort_keys=True))
