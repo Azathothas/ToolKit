@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=3a184632ec1f128973d60910aa2a2e49f8548e2ea2924572ffbf67b4e3dbcd56 -->
+<!-- bridge-sha256: PinnedSha256=a0d83c5206aea0408f95b891971e8c6d00762a997ac7bbd8cf4ede9d219f7fff -->
 
 # dot-bridge-operator
 
@@ -63,6 +63,7 @@ Use `dot_bridge recovery status --json` to inspect local blockers and managed re
 For a recorded Codex limit, preview removal with `dot_bridge recovery clear REF`. Add `--apply` to remove that refusal.
 Send `x-dot-bridge-force: 1` for one try without clearing it first.
 Use a refusal's `clear_ref` to clear that observation.
+
 Run `dot_bridge recovery reconcile REF` with the exact reference from that list.
 For managed references this runs the same verified recheck as `dot_bridge env gc --recheck REF`.
 A stale reference or inconclusive check leaves the reservation in place. Never resend an uncertain post.

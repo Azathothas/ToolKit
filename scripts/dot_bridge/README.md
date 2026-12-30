@@ -1334,12 +1334,7 @@ For large builds, lease a guest with `dot_bridge compute up NAME`. It has a Dock
 MEASURED in one guest with `docker info`. The storage driver was `overlayfs`, which shares image layers.
 Build there with `dot_bridge compute ssh NAME -- docker build DIRECTORY`.
 
-MEASURED in one managed container with RootlessKit and Podman 5.4.2.
-The account could create a user namespace and open both FUSE and TUN devices.
-It had no subordinate IDs. RootlessKit refused to start.
-Podman served a Docker socket using one mapped ID and fuse-overlayfs.
-A root-owned image ran with Compose. Plain `docker build` failed because BuildKit needed group 42 to unpack its image.
-A build using a non-root user also failed with the legacy builder.
+See [managed container build limits](../../skills/dot-bridge-compute/SKILL.md#docker-and-packages-in-a-managed-container).
 
 Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
 Use `--password-stdin` to pipe a short-lived token. The guest process environment carries the password to the login command.
@@ -7005,6 +7000,7 @@ A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
 The pool skips that account until reset, with a minimum scheduled delay of one minute or fifteen minutes without a reset.
 A successful turn clears the refusal early.
+
 Two consecutive open usage readings at least five seconds apart let one real request try early.
 The pool keeps the refusal until a turn succeeds or the deadline passes.
 While requests wait or receive this refusal, gateways sharing a home can check usage once every five minutes.

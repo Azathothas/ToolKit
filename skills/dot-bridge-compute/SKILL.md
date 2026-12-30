@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=3dd01c8d5ec71b97f807c80e3e2194ea44fbb3c2a02058ff68eaf5fdd68e593a -->
+<!-- bridge-sha256: PinnedSha256=6064ba421668dcda101ad979601f219bedfe9a2d3ed9e98f7c8aad88cfd47320 -->
 
 # dot-bridge-compute
 
@@ -464,6 +464,7 @@ Build there with `dot_bridge compute ssh NAME -- docker build DIRECTORY`.
 MEASURED in one managed container with RootlessKit and Podman 5.4.2.
 The account could create a user namespace and open both FUSE and TUN devices.
 It had no subordinate IDs. RootlessKit refused to start.
+
 Podman served a Docker socket using one mapped ID and fuse-overlayfs.
 A root-owned image ran with Compose. Plain `docker build` failed because BuildKit needed group 42 to unpack its image.
 A build using a non-root user also failed with the legacy builder.
