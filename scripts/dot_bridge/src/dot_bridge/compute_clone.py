@@ -2,7 +2,6 @@
 """Preview a clone through the pinned login of an existing lease."""
 
 import json
-from pathlib import Path
 import subprocess
 
 from . import compute_clone_guest
@@ -39,6 +38,13 @@ def inventory_receipt(result):
     )
 
 
+def host_pins(row):
+    from .compute_keys import fingerprint
+
+    ssh = (row.get("compute") or {}).get("ssh") or {}
+    return [fingerprint(ssh["host_key"])] if ssh.get("host_key") else []
+
+
 def inspect(manager, old, with_secrets, *, compare=False):
     from .compute_fleet_look import running
     from .compute_session import ssh_invocation
@@ -55,12 +61,13 @@ def inspect(manager, old, with_secrets, *, compare=False):
             "-",
             *(["--with-secrets"] if with_secrets else []),
             *(["--compare"] if compare else []),
+            *host_pins(row),
         ],
     )
     try:
         reply = subprocess.run(
             argv,
-            input=Path(compute_clone_guest.__file__).read_bytes(),
+            input=compute_clone_guest.program(),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             env=env,
@@ -262,7 +269,9 @@ def stage_reserved(manager, item, config, aliases, *, jump=None, with_secrets=Fa
     if old == new or identity == target:
         raise BridgeError("Both endpoints identify the same disk. Check the destination reservation.", code="conflict")
     control, env = ssh_invocation(manager, old, source, "auto", ["python3", "-IB", "-"])
-    body = dict(config=config, aliases=aliases, jump=jump, target=target, with_secrets=with_secrets)
+    body = dict(
+        config=config, aliases=aliases, jump=jump, target=target, with_secrets=with_secrets, host_pins=host_pins(source)
+    )
     try:
         return wire.call(control, dict(identity, id=item["id"], verb="stage", body=body), env=env, timeout=None)
     except wire.RemoteError as exc:

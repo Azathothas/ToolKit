@@ -13,6 +13,14 @@ import stat
 import subprocess
 import sys
 
+if __package__:
+    from .compute_clone_identity import IdentityScan, listening_sockets, runtime_name
+
+
+def program():
+    return Path(__file__).with_name("compute_clone_identity.py").read_bytes() + b"\n" + Path(__file__).read_bytes()
+
+
 PLACES = (
     "/workspace",
     "/home",
@@ -381,8 +389,10 @@ def regular_stream(path, info):
 
 def protected(name):
     parts = name.lower().split("/")
-    if any(fnmatch.fnmatchcase(name, p) or name.startswith(p + "/") for p in IDENTITY) or LOCAL_STATE.intersection(
-        parts
+    if (
+        runtime_name(name)
+        or any(fnmatch.fnmatchcase(name, p) or name.startswith(p + "/") for p in IDENTITY)
+        or LOCAL_STATE.intersection(parts)
     ):
         return IDENTITY_REASON
     if name.endswith(("/.ssh/authorized_keys", "/.ssh/authorized_keys2")):
@@ -429,26 +439,31 @@ def disposition(path, info, name, owned, sums, unknown):
     return "present on source"
 
 
-def process_files(root, unknown):
+def process_files(root, unknown, identity):
     found = []
     try:
+        listen = listening_sockets(root / "proc/net")
         for pid in (root / "proc").iterdir():
             if not pid.name.isdecimal():
                 continue
             try:
                 program = os.path.basename(os.readlink(pid / "exe"))
                 names = {}
+                sockets = set()
                 for fd in (pid / "fd").iterdir():
                     try:
                         target = os.readlink(fd)
                     except FileNotFoundError:
                         continue
+                    if target.startswith("socket:["):
+                        sockets.add(target[8:-1])
                     if target.startswith("/"):
                         try:
                             size = fd.stat().st_size
                         except OSError:
                             size = None
                         names[target] = size
+                identity.process(pid, program, names, sockets, listen)
                 if names:
                     found.append(
                         dict(
@@ -483,7 +498,7 @@ def owner_limit(info, uid, groups):
     return None
 
 
-def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=False):
+def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=False, host_pins=()):
     unknown = {BASELINE}
     mounts = mount_points(root, unknown)
 
@@ -496,6 +511,8 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
     owned, sums = package_files(root, unknown)
     users = accounts(root, "passwd", unknown)
     places = [*PLACES, "/var/lib/tailscale", "/var/lib/dhcp", "/var/lib/NetworkManager", "/var/lib/dbus"]
+    identity = IdentityScan(root, [(u["name"], u["home"]) for u in users], host_pins)
+    processes = process_files(root, unknown, identity)
     linked = defaultdict(list)
     protected_targets = {}
     uid, groups = login_ids()
@@ -545,14 +562,20 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                     if not privileged and (limit := owner_limit(info, uid, groups)):
                         metadata["plain_limit"] = limit
                     policy = protected(name) or managed_tree(name)
-                    if not policy and stat.S_ISREG(info.st_mode):
+                    if identity.owned(name) or stat.S_ISSOCK(info.st_mode):
+                        policy = IDENTITY_REASON
+                    if stat.S_ISREG(info.st_mode) and (not policy or policy in ("secret", IDENTITY_REASON)):
                         try:
                             with regular_stream(path, info) as stream:
-                                if credential_prefix(stream.read(PROBE_BYTES)):
-                                    policy = "secret"
+                                prefix = stream.read(PROBE_BYTES)
+                            identity.inspect_file(name, prefix)
+                            if identity.owned(name):
+                                policy = IDENTITY_REASON
+                            elif not policy and credential_prefix(prefix):
+                                policy = "secret"
                         except OSError:
                             unknown.add(name)
-                            policy = "unreadable file excluded"
+                            policy = policy or "unreadable file excluded"
                     if stat.S_ISLNK(info.st_mode) and policy in (
                         IDENTITY_REASON,
                         "secret",
@@ -622,12 +645,30 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                         crons.append(name)
                 except OSError as exc:
                     missed(exc)
-    overrides = {}
+    listed = {row["path"] for row in rows}
+    for name in sorted(identity.paths - listed):
+        if name.startswith(("/dev/", "/proc/", "/sys/")):
+            continue
+        try:
+            info = (root / name[1:]).lstat()
+        except OSError:
+            unknown.add(name)
+            continue
+        rows.append(
+            dict(
+                path=name,
+                bytes=info.st_size,
+                reason=IDENTITY_REASON,
+                kind="directory" if stat.S_ISDIR(info.st_mode) else "file",
+            )
+        )
+    identity.finish()
+    overrides = {row["path"]: IDENTITY_REASON for row in rows if identity.owned(row["path"])}
     if protected_targets:
         for row in rows:
             name = row["path"]
             candidate = name
-            policies = [row["reason"]]
+            policies = [overrides.get(name, row["reason"])]
             while candidate:
                 policies.append(protected_targets.get(candidate))
                 candidate = candidate.rpartition("/")[0]
@@ -765,7 +806,7 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
         units=sorted(units),
         crontabs=sorted(crons),
         containers=containers,
-        processes=process_files(root, unknown),
+        processes=processes,
         unknown=sorted(unknown),
         access="The destination needs root to preserve system ownership."
         if privileged
@@ -780,6 +821,7 @@ if __name__ == "__main__":
                 Path("/"),
                 with_secrets="--with-secrets" in sys.argv[1:],
                 compare="--compare" in sys.argv[1:],
+                host_pins=[arg for arg in sys.argv[1:] if arg.startswith("SHA256:")],
                 privileged=getattr(os, "geteuid", lambda: 1)() == 0,
             )
         )

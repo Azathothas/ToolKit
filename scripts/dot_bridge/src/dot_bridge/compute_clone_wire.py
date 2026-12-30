@@ -19,6 +19,7 @@ MODULES = (
     "compute_clone_wire",
     "compute_clone_files",
     "compute_clone_guest",
+    "compute_clone_identity",
     "compute_clone_packages",
     "compute_clone_prepared",
     "compute_clone_routes",
@@ -139,7 +140,10 @@ def stage(root, folder, request):
 
     def inspect():
         return guest.inventory(
-            root, with_secrets=body.get("with_secrets") is True, privileged=getattr(os, "geteuid", lambda: 1)() == 0
+            root,
+            host_pins=body.get("host_pins", ()),
+            with_secrets=body.get("with_secrets") is True,
+            privileged=getattr(os, "geteuid", lambda: 1)() == 0,
         )
 
     package_result = remote("packages", {"packages": inspect()["packages"]})
