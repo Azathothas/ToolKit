@@ -166,3 +166,24 @@ def test_podnet_runtime_directory_is_excluded_under_its_own_name(lease):
         next(row["reason"] for row in report["files"] if row["path"] == private + "/run/live") == guest.IDENTITY_REASON
     )
     assert "fixture-only" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("path", ["/workspace/note", "/home/user/.env"])
+def test_reject_new_node_identity_between_inventory_and_snapshot(lease, path):
+    file = put(lease, path, "ordinary")
+    seen = guest.inventory(lease, run=lambda *_: None, privileged=True, with_secrets=True)
+    assert path in files.snapshot(lease, seen)
+    file.write_text('{"PrivateNodeKey":"fixture-only","NodeID":"fixture-only"}')
+    with pytest.raises(files.Changed):
+        files.snapshot(lease, seen)
+
+
+def test_attached_login_options_protect_relocated_state(lease):
+    put(lease, STATE + "/custom", f"HostKey {STATE}/private\nAuthorizedKeysFile {STATE}/entries\n")
+    for name in ("private", "entries", "other"):
+        put(lease, STATE + "/" + name, "fixture-only")
+    put(lease, "/proc/41/cmdline", ("sshd\0-f" + STATE + "/custom\0-h" + STATE + "/other\0").encode())
+    seen = guest.inventory(lease, run=lambda *_: None, privileged=True, with_secrets=True)
+    rows = {r["path"]: r["reason"] for r in seen["files"]}
+    for name in ("private", "entries", "other", "custom"):
+        assert rows[STATE + "/" + name] == guest.IDENTITY_REASON

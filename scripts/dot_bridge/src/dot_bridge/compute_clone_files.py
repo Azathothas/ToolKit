@@ -13,6 +13,7 @@ import tempfile
 
 from . import compute_clone_guest as guest
 from .replace_files import publish
+from .compute_clone_identity import HOST_LINE, state_record
 from .compute_clone_sparse import data_extents, file_checksum, sparse_checksum
 
 TAKE = {"present on source", "unowned by dpkg", "differs from installed package", "secret included by request"}
@@ -52,7 +53,7 @@ def relative(name):
     return value.relative_to("/").as_posix()
 
 
-def entry(root, name, *, check_credential=False):
+def entry(root, name, *, check_credential=None):
     path = root / relative(name)
     if any(parent.is_symlink() for parent in path.parents if parent.is_relative_to(root)):
         raise Changed("A parent became a link. Repeat the inventory.")
@@ -60,8 +61,11 @@ def entry(root, name, *, check_credential=False):
     mode = info.st_mode
     if stat.S_ISREG(mode):
         with guest.regular_stream(path, info) as stream:
-            if check_credential:
-                if guest.credential_prefix(stream.read(guest.PROBE_BYTES)):
+            if check_credential is not None:
+                prefix = stream.read(guest.PROBE_BYTES)
+                if state_record(prefix) or HOST_LINE.search(prefix):
+                    raise Changed("An entry now contains machine identity. Repeat the inventory.")
+                if check_credential and guest.credential_prefix(prefix):
                     raise Changed("An entry now contains credential data. Repeat the inventory.")
                 stream.seek(0)
             content, algorithm = file_checksum(stream, info)
@@ -92,10 +96,12 @@ def entry(root, name, *, check_credential=False):
     return info, record
 
 
-def manifest(root, names, *, check_credentials=()):
+def manifest(root, names, *, check_credentials=None):
     files, hardlinks, observed = {}, {}, {}
     for name in sorted(names):
-        info, record = entry(root, name, check_credential=name in check_credentials)
+        info, record = entry(
+            root, name, check_credential=None if check_credentials is None else name in check_credentials
+        )
         files[name] = record
         observed[name] = info
         if stat.S_ISREG(info.st_mode):

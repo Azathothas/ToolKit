@@ -233,6 +233,8 @@ class IdentityScan:
                 raise OSError("Unrecognized login service command line") from None
         previous = None
         for arg in args[1:]:
+            if program in LOGIN_SERVICES and len(arg) > 2 and arg[:2] in {"-h", "-r", "-f"}:
+                previous, arg = arg[:2], arg[2:]
             option, equals, value = arg.partition("=")
             value = value if equals else arg
             if value.startswith("unix:"):
