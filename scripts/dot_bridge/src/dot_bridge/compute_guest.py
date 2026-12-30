@@ -38,10 +38,11 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "a6a107744c696e1905aa9e9b401b9fdcf21d2ff1ad1bc1fbebed2481db799d6e"  # PinnedSha256
+KIT_DIGEST = "6a9393e65056b659fbfc84b55db41c16ae71dd0ad0731519a61232d907b1939b"  # PinnedSha256
 STAGE_DIGEST = "f4bedfd9d9114b46c98e8a5c37dbea3aab2fb24294e4227acd7b01c80810374d"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
+    "a6a107744c696e1905aa9e9b401b9fdcf21d2ff1ad1bc1fbebed2481db799d6e",  # PinnedSha256, 25a5a712
     "e0e55406060d05e4a6411d4bc44004cb2ea703909ad1a716358a76aac8ee4984",  # PinnedSha256, 02ce976f
     "7097f70005a453fb4c019a80549b72e9a79dd5bd204246259e529aa79cc861f2",  # PinnedSha256, a candidate of 0.2.1
     "8a5d910c586343dedb6b6cdf93e6a6bcbcf08bfd7916b07dbc0b48d8af4f0e79",  # PinnedSha256, 5e11eadb
@@ -332,6 +333,13 @@ def control(manager, worker, row, action, *options, **environment):
             code="environment_unverified",
             details={"reason": "guest_capacity_changed"},
         )
+    if action == "status" and (digest := data.get("podnet_sha256")):
+        from .guest_kit.release_cache import router_sources
+
+        for pinned, url in router_sources((KIT / "vm/kit.pin").read_text(encoding="utf-8")):
+            if digest == pinned and "/download/" in url:
+                data["podnet_version"] = url.split("/")[-2]
+                break
     return data
 
 

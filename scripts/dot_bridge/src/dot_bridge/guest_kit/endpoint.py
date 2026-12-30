@@ -71,9 +71,13 @@ def router(root, pins, proc=Path("/proc")):
                 if not sockets.issubset(held):
                     continue
                 with exe.open("rb") as f:
-                    if hashlib.file_digest(f, "sha256").hexdigest() not in digests:
+                    digest = hashlib.file_digest(f, "sha256").hexdigest()
+                    if digest not in digests:
                         raise ValueError("guest router executable changed")
-                return dict(pid=int(pid.name), birth=birth_of((pid / "stat").read_text()), port=2022)
+                result = dict(pid=int(pid.name), birth=birth_of((pid / "stat").read_text()), port=2022)
+                if path.name == "podnet":
+                    result["podnet_sha256"] = digest
+                return result
         except (FileNotFoundError, PermissionError, ProcessLookupError):
             continue
     spawned = spawned_passt(root, pins, proc, sockets)

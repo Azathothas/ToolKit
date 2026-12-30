@@ -32,6 +32,7 @@ from dot_bridge.errors import BridgeError
 from dot_bridge.release_layout import VERSIONS
 
 OLD = ("0.1.17", "0.1.19")
+RELEASED_KIT = "e0e55406060d05e4a6411d4bc44004cb2ea703909ad1a716358a76aac8ee4984"  # PinnedSha256, 0.2.1 and 0.2.2
 NEIGHBOUR = "env-" + "e" * 32
 # How often each process writes the lease map. A long run sets it higher.
 WRITES = int(os.environ.get("SIDE_BY_SIDE_WRITES", "60"))
@@ -537,7 +538,7 @@ def test_downgrade_names_guests_with_incompatible_or_unconfirmed_kits(update, mo
 
     records = {
         HANDLE: row("current", guest_kit=compute_guest.KIT_DIGEST),
-        NEIGHBOUR: row("earlier", guest_kit=compute_guest.PREVIOUS_KITS[0]),
+        NEIGHBOUR: row("earlier", guest_kit=RELEASED_KIT),
         "env-" + "b" * 32: row("pending", guest_kit="unconfirmed"),
         "env-" + "c" * 32: draft("asenvcfg_two", "two", compute={"alias": "plain"}),
         "env-" + "d" * 32: dict(row("released", guest_kit=compute_guest.KIT_DIGEST), reservation_released=True),
@@ -558,8 +559,6 @@ def test_downgrade_names_guests_with_incompatible_or_unconfirmed_kits(update, mo
     [("0.2.3", "0.2.0", True), ("0.2.1", "0.2.2", False), ("0.2.2", "0.2.2", False)],
 )
 def test_only_a_downgrade_checks_the_target_guest_kit(update, monkeypatch, base, target, expected):
-    from dot_bridge import compute_guest
-
     args, _, home, _ = update
     monkeypatch.setattr(updater, "base_version", lambda *_: (base, None))
     monkeypatch.setattr(updater, "release", lambda _: TAG + target)
@@ -567,7 +566,7 @@ def test_only_a_downgrade_checks_the_target_guest_kit(update, monkeypatch, base,
         HANDLE: draft(
             "asenvcfg_one",
             "one",
-            compute=dict(alias="earlier", guest_options={}, guest_kit=compute_guest.PREVIOUS_KITS[0]),
+            compute=dict(alias="earlier", guest_options={}, guest_kit=RELEASED_KIT),
         ),
         NEIGHBOUR: draft("asenvcfg_two", "two", compute=dict(alias="pending", guest_options={})),
     }

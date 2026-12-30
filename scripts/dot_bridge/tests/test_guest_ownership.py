@@ -773,3 +773,29 @@ def test_the_supervisor_records_the_spawned_passt(tmp_path, monkeypatch):
     (proc / "100/stat").write_text(_stat(100, "sleep", 50, "4242"))
     with pytest.raises(ValueError, match="not the spawned passt"):
         guest_up.record_router(proc)
+
+
+@posix
+def test_status_identifies_the_verified_fallback_router(tmp_path, monkeypatch, lease):  # noqa: F811
+    proc, root = _proc(tmp_path)
+    binary = root / "in/podnet"
+    binary.parent.mkdir()
+    binary.write_bytes(b"previous router")
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    pid = proc / "100"
+    (pid / "root").symlink_to(tmp_path / "parent-root")
+    (pid / "exe").symlink_to(binary)
+    (pid / "fd").mkdir()
+    (pid / "fd/3").symlink_to("socket:[777]")
+    observed = endpoint.router(root, {**PINS, "PIN_PODNET_PREVIOUS": digest}, proc)
+    assert observed["podnet_sha256"] == digest
+
+    # Use the packaged release addresses and substitute the simulated binary's digest.
+    manifest = (guest.KIT / "vm/kit.pin").read_text()
+    (tmp_path / "vm").mkdir()
+    (tmp_path / "vm/kit.pin").write_text(manifest.replace(verify.read_pins()["PIN_PODNET_PREVIOUS"], digest))
+    monkeypatch.setattr(guest, "KIT", tmp_path)
+    monkeypatch.setattr(guest, "execute", lambda *args: json.dumps(observed))
+    monkeypatch.setattr(guest, "local", lambda *args: None)
+    result = guest.control(lease.m, HANDLE, lease.row, "status")
+    assert result["podnet_version"] == "v0.4.0-beta.30"
