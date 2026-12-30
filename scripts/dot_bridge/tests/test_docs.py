@@ -809,3 +809,11 @@ def test_existing_compute_configuration_guide_explains_an_occupied_slot(spec):
         'dot_bridge configuration update --compute-configuration "dot-bridge compute" --if-release REVISION' in section
     )
     assert all(word in section for word in ("Windows", "Linux", "upgrade_revision", "running lease", "next_call"))
+
+
+def test_guest_storage_and_downgrade_consent_in_published_guide():
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    storage = next(line for line in manual.splitlines() if line.startswith("| Inspect Docker or choose its storage"))
+    update = manual.split("### update\n", 1)[1].split("### ", 1)[0]
+    assert "dot_bridge compute up NAME" in storage
+    assert all(term in update for term in ("guest_kits", "--dry-run --json", "--yes"))
