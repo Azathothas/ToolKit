@@ -124,3 +124,12 @@ def test_listing_cleans_abandoned_agent_lease(session, tmp_path):
     lease.touch()
     session(HELLO, LIST)
     assert not lease.exists()
+
+
+def test_a_damaged_tool_description_is_never_advertised(session, tmp_path):
+    first = session(HELLO, LIST, wire=True)
+    (listing,) = (tmp_path / "codex" / ".dot_bridge" / "mcp-front").iterdir()
+    raw = listing.read_bytes()
+    assert b"worker_list" in raw
+    listing.write_bytes(raw.replace(b"worker_list", b"worker_lost"))
+    assert session(HELLO, LIST, wire=True) == first

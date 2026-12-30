@@ -109,15 +109,30 @@ class _Output:
         self.stream.flush()
 
 
+def _checksum(answers):
+    return hashlib.sha256(json.dumps(answers, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def _read_listing(path):
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(saved, dict) and isinstance(answers := saved.get("answers"), dict):
+            if saved.get("checksum") == _checksum(answers):
+                return answers
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
 def quick(args):
     """The exit code of a session without a call. None: the caller starts the real server, which goes on from here."""
     global _store
     try:
         _store = _place(args)
-        known = json.loads(_store.read_text(encoding="utf-8")) if _store else None
+        known = _read_listing(_store) if _store else None
     except (OSError, ValueError):
         known = None
-    if not isinstance(known, dict):
+    if not known:
         return None
     try:
         os.utime(_store)  # The listings that nobody uses go first.
@@ -165,16 +180,12 @@ def remember(message, reply):
     from .fileio import atomic_write_text
 
     try:
-        try:
-            known = json.loads(_store.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            known = {}
-        if not isinstance(known, dict):
-            known = {}
+        known = _read_listing(_store)
         if known.get(question) == reply["result"]:
             return
         _store.parent.mkdir(exist_ok=True)
-        atomic_write_text(_store, json.dumps(known | {question: reply["result"]}), private=True)
+        known[question] = reply["result"]
+        atomic_write_text(_store, json.dumps({"answers": known, "checksum": _checksum(known)}), private=True)
         listings = sorted(_store.parent.glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
         for old in listings[KEPT:]:
             old.unlink(missing_ok=True)
