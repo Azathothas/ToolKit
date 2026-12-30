@@ -1443,15 +1443,30 @@ def test_a_large_history_moves_whole_or_not_at_all(h, size, fits):
         assert "does not fit" in client.message and set(h.where()) == {first}
 
 
-def test_history_above_the_window_is_one_named_failure(h):
+def test_history_above_the_window_is_one_named_failure(h, monkeypatch):
     """The whole history does not fit the model. A repeat reads the same failure and starts no other turn."""
     client = long_conversation(h)
+    clock = Mock(wraps=time)
+    clock.time.return_value = time.time()
+    mono = time.monotonic()
+    start = clock.time()
+    recovery_clock = SimpleNamespace(time=clock.time, monotonic=lambda: mono + (clock.time() - start))
+    for module in (replay, provider_bridge, pool):
+        monkeypatch.setattr(module, "time", clock)
+    wait_clock = replay.wait_clock
+    monkeypatch.setattr(replay, "wait_clock", lambda since, stamp, source: wait_clock(since, stamp, recovery_clock))
+
     lost(h, client.say())
+    assert len(h.asb.added) == 2 and client.failures[-1][0] == 503
     client.say()
     h.service.window = 150_000
-    end = time.monotonic() + 8
-    while len(h.asb.added) < 3:
-        assert client.post() is None and time.monotonic() < end
+    # Let the new message establish its wait before moving past the recovery deadline.
+    for _ in range(4):
+        assert client.post() is None
+        if len(h.asb.added) >= 3:
+            break
+        clock.time.return_value += replay.MAX_OUTAGE_S + 1
+    assert len(h.asb.added) == 3
     h.service.unlisted = False
     for _ in range(4):
         assert client.post() is None and client.failures[-1][1] == "response.failed", client.failures
