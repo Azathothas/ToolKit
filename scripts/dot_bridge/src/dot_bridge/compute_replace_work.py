@@ -515,7 +515,7 @@ def workspace_idle(manager, item, *, sessions=True):
         if pids:
             names = ",".join(map(str, pids))
             raise BridgeError(
-                f"Workspace files are open for writing by process {names}. The source stays open.",
+                f"Workspace writes may still be pending in process {names}. The source stays open.",
                 code="lease_writer_active",
                 details={"next_argv": [*prefix(manager), "ssh", worker, "--", "ps", "-p", names, "-o", "pid,comm"]},
             )

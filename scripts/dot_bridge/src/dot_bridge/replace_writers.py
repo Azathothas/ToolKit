@@ -24,6 +24,11 @@ def writing(process, prefix):
                         return True
         except FileNotFoundError:
             continue  # The descriptor closed before its flags were read.
+    # Git can wait for a hook or editor with every workspace descriptor closed.
+    if (process / "comm").read_bytes().rstrip() == b"git":
+        cwd = os.readlink(process / "cwd")
+        if cwd == prefix.rstrip("/") or cwd.startswith(prefix):
+            return True
     # A writeable shared mapping can outlive the descriptor that created it.
     with (process / "maps").open(errors="replace") as mappings:
         for line in mappings:

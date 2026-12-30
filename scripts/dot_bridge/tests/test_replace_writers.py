@@ -96,3 +96,15 @@ def test_terminal_buffer_blocks_replacement_without_writable_descriptor(monkeypa
     monkeypatch.setattr(work.compute_fleet_look, "on_machine", inspect)
     with pytest.raises(BridgeError, match="Terminal work"):
         work.workspace_idle(None, {"handle": "old"})
+
+
+def test_git_waiting_for_a_hook_is_busy_without_an_open_descriptor(tmp_path, monkeypatch):
+    from dot_bridge import replace_writers
+
+    proc = tmp_path / "process"
+    (proc / "fd").mkdir(parents=True)
+    (proc / "maps").write_text("")
+    (proc / "comm").write_text("git\n")
+    monkeypatch.setattr(replace_writers.os, "readlink", lambda path: "/workspace/project")
+    assert replace_writers.writing(proc, "/workspace/")
+    assert not replace_writers.writing(proc, "/workspace/elsewhere/")
