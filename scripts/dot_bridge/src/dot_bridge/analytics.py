@@ -1228,15 +1228,30 @@ class AnalyticsLedger:
             paths = sorted(paths + overflow, key=lambda path: path.stat().st_mtime_ns)
         return segments, paths
 
-    def _lines(self, scope, max_bytes):
+    def _records(self, scope, max_bytes, cutoff):
         """Stream immutable segments oldest first, applying an optional byte budget across files."""
         segments, paths = self._paths()
         scope["segments"] = len(paths)
         skip = max(0, sum(p.stat().st_size for p in paths) - max_bytes) if max_bytes else 0
         scope["truncated_bytes"] = bool(skip)
+        closed = set(segments)
         for path in paths:
             try:
                 with path.open("rb") as handle:
+                    bounds = path.with_suffix(".window") if path in closed and not max_bytes else None
+                    if bounds:
+                        stat = os.fstat(handle.fileno())
+                        identity = f"{stat.st_dev} {stat.st_ino} {stat.st_ctime_ns} {stat.st_mtime_ns} {stat.st_size}"
+                        if cutoff is not None:
+                            try:
+                                saved, latest, malformed = bounds.read_text(encoding="ascii").rsplit("|", 2)
+                                if saved == identity and float(latest) < cutoff.timestamp():
+                                    scope["malformed"] += int(malformed)
+                                    continue
+                            except (ValueError, OSError):
+                                pass
+                        newest = -math.inf
+                        bad_before = scope["malformed"]
                     if skip:
                         size = os.fstat(handle.fileno()).st_size
                         if skip >= size:
@@ -1245,7 +1260,28 @@ class AnalyticsLedger:
                         handle.seek(skip - 1)
                         handle.readline()
                         skip = 0
-                    yield from handle
+                    for line in handle:
+                        stripped = line.decode("utf-8", errors="replace").strip()
+                        if not stripped:
+                            continue
+                        try:
+                            obj = json.loads(stripped)
+                        except ValueError:
+                            obj = None
+                        if not isinstance(obj, dict):
+                            scope["malformed"] += 1
+                            continue
+                        if bounds:
+                            at = _epoch(obj.get("ts"))
+                            if at is not None:
+                                newest = max(newest, at)
+                        yield obj
+                    if bounds:
+                        summary = f"{identity}|{newest}|{scope['malformed'] - bad_before}"
+                        try:
+                            atomic_write_text(bounds, summary, private=True)
+                        except OSError:
+                            pass
             except OSError:
                 scope["read_error"] = True
         # A rollover between listing and opening the active file can leave a gap.
@@ -1290,18 +1326,7 @@ class AnalyticsLedger:
         cutoff = _parse_since_ts(since)
         ring: collections.deque[dict[str, Any]] = collections.deque(maxlen=max_records or None)
         try:
-            for raw_line in self._lines(scope, max_bytes):
-                stripped = raw_line.decode("utf-8", errors="replace").strip()
-                if not stripped:
-                    continue
-                try:
-                    obj = json.loads(stripped)
-                except ValueError:
-                    scope["malformed"] += 1
-                    continue
-                if not isinstance(obj, dict):
-                    scope["malformed"] += 1
-                    continue
+            for obj in self._records(scope, max_bytes, cutoff):
                 if project and str(obj.get("project_id") or "") != project:
                     continue
                 if cutoff is not None:

@@ -860,6 +860,12 @@ FILES = {
         "Supervisor job and lock",
     ),
     "D/analytics.jsonl": FileFamily("D/analytics.jsonl", "Sessions and reporting", "analytics", "Per-turn telemetry"),
+    "D/analytics.{serial}.window": FileFamily(
+        "D/analytics.{serial}.window",
+        "Sessions and reporting",
+        "analytics",
+        "Newest record time and damaged line count of a closed segment",
+    ),
     "D/analytics.{serial}.jsonl": FileFamily(
         "D/analytics.{serial}.jsonl", "Sessions and reporting", "analytics", "Rotated telemetry with a 12-digit serial"
     ),
