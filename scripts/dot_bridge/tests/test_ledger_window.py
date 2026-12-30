@@ -18,7 +18,7 @@ def ledger(tmp_path):
     now = time.time()
     for serial, days in enumerate((9, 5, 2), 1):
         path = ledger.state_dir / f"analytics.{serial:012d}.jsonl"
-        stamp = dt.datetime.fromtimestamp(now - days * 86400, dt.UTC).isoformat()
+        stamp = dt.datetime.fromtimestamp(now - days * 86400, dt.UTC).isoformat(timespec="microseconds")
         path.write_text(json.dumps(entry | {"ts": stamp, "logical_request_digest": str(days)}) + "\n", encoding="utf-8")
         os.utime(path, (now - days * 86400,) * 2)
     ledger.read_records()  # Older releases left no timestamp bounds. Learn them from the records.
@@ -61,3 +61,28 @@ def test_restored_timestamps_and_damaged_lines(ledger):
     scope = {}
     ledger.read_records(since="2100-01-01", scope=scope)
     assert scope["malformed"] == 1
+
+
+@pytest.mark.parametrize("file_id_available", [True, False])
+def test_same_length_edit_with_restored_mtime(ledger, monkeypatch, file_id_available):
+    if not file_id_available:
+        from types import SimpleNamespace
+
+        original = os.fstat
+
+        def without_file_id(fd):
+            stat = original(fd)
+            return SimpleNamespace(
+                st_dev=stat.st_dev, st_ino=0, st_size=stat.st_size, st_ctime_ns=0, st_mtime_ns=stat.st_mtime_ns
+            )
+
+        monkeypatch.setattr(os, "fstat", without_file_id)
+        ledger.read_records(since="24h")
+    path = ledger.state_dir / "analytics.000000000001.jsonl"
+    stamp = path.stat()
+    row = json.loads(path.read_text(encoding="utf-8"))
+    row["ts"] = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=1)).isoformat(timespec="microseconds")
+    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    assert path.stat().st_size == stamp.st_size
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert len(ledger.read_records(since="24h")) == 2

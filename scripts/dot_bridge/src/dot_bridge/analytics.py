@@ -947,6 +947,30 @@ def _member_record(item):
     return record
 
 
+def _segment_identity(handle):
+    stat = os.fstat(handle.fileno())
+    if os.name == "nt":
+        # Python 3.13 exposes the creation time as st_ctime on Windows.
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        class FileBasicInfo(ctypes.Structure):
+            _fields_ = [(field, ctypes.c_longlong) for field in ("created", "accessed", "written", "changed")]
+            _fields_ += [("attributes", wintypes.DWORD)]
+
+        info = FileBasicInfo()
+        native = wintypes.HANDLE(msvcrt.get_osfhandle(handle.fileno()))
+        if not ctypes.windll.kernel32.GetFileInformationByHandleEx(native, 0, ctypes.byref(info), ctypes.sizeof(info)):
+            return None
+        changed = info.changed
+    else:
+        changed = stat.st_ctime_ns
+    if not changed or not stat.st_ino:
+        return None
+    return f"{stat.st_dev} {stat.st_ino} {changed} {stat.st_mtime_ns} {stat.st_size}"
+
+
 class AnalyticsLedger:
     """Per-profile locked append-only zero-PII JSONL analytics store."""
 
@@ -1241,10 +1265,9 @@ class AnalyticsLedger:
         for path in paths:
             try:
                 with path.open("rb") as handle:
-                    bounds = path.with_suffix(".window") if path in closed and not max_bytes else None
+                    identity = _segment_identity(handle) if path in closed and not max_bytes else None
+                    bounds = path.with_suffix(".window") if identity else None
                     if bounds:
-                        stat = os.fstat(handle.fileno())
-                        identity = f"{stat.st_dev} {stat.st_ino} {stat.st_ctime_ns} {stat.st_mtime_ns} {stat.st_size}"
                         if cutoff is not None:
                             try:
                                 saved, latest, malformed = bounds.read_text(encoding="ascii").rsplit("|", 2)
