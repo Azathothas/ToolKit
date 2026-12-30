@@ -414,3 +414,37 @@ def test_late_open_descriptor_keeps_its_public_name(tmp_path, monkeypatch):
         for stream in opened:
             stream.close()
     assert target.read_text() == "old late write" and src.read_text() == "new"
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or sys.version_info < (3, 13), reason="Untracked Linux mapping"
+)
+def test_mapped_writer_keeps_its_name_after_closing_the_descriptor(tmp_path, monkeypatch):
+    import mmap
+    from dot_bridge import replace_files as files
+
+    src, target, archive = (tmp_path / n for n in ("source", "work\nentry", "copy.tar"))
+    src.write_bytes(b"new")
+    target.write_bytes(b"old")
+    previous, expected = files.digest(target), files.digest(src)
+    files.pack(src, archive, expected)
+    publish = files.publish
+    mappings = []
+
+    def map_then_exchange(tree, dest, exchange):
+        if not mappings:
+            with dest.open("r+b") as stream:
+                mappings.append(mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_WRITE, trackfd=False))
+        publish(tree, dest, exchange)
+
+    monkeypatch.setattr(files, "publish", map_then_exchange)
+    try:
+        try:
+            files.install(target, archive, expected, previous)
+        except files.DisplacedChanged:
+            pass
+        mappings[0][:] = b"map"
+    finally:
+        for mapping in mappings:
+            mapping.close()
+    assert target.read_bytes() == b"map" and src.read_bytes() == b"new"

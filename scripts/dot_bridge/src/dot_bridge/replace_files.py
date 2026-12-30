@@ -437,6 +437,7 @@ def install(target, archive, expected, previous=None):
 
 def in_use(path, proc=Path("/proc")):
     """If a program that this user can look into works in the entry: its folder, its program or an open file."""
+    mapped_path = os.fsencode(path).replace(b"\n", b"\\012")
     for process in proc.iterdir():
         if not process.name.isdigit():
             continue
@@ -450,6 +451,15 @@ def in_use(path, proc=Path("/proc")):
                     return True
             except OSError:
                 continue
+        try:
+            with (process / "maps").open("rb") as maps:
+                for line in maps:
+                    fields = line.rstrip(b"\n").split(maxsplit=5)
+                    if len(fields) == 6 and fields[1][1:2] == b"w" and fields[1].endswith(b"s"):
+                        if fields[5] == mapped_path or fields[5].startswith(mapped_path + b"/"):
+                            return True
+        except OSError:
+            continue
     return False
 
 
