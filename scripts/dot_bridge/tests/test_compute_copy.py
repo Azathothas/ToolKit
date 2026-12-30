@@ -86,6 +86,7 @@ def test_remote_tree(folders, kinds):
     (src / odd).write_bytes(os.urandom(3 * PIECE + 21))
     with relay() as (_, grant):
         result = run_pair(src, dst, grant, kinds=kinds)
+    assert result["source_path"] == str(src) and result["destination_path"] == str(dst)
     assert result["bytes"] == result["sent"] == (src / odd).stat().st_size
     assert (dst / odd).read_bytes() == (src / odd).read_bytes()
     assert sorted(f.relative_to(dst) for f in dst.rglob("*")) == sorted(f.relative_to(src) for f in src.rglob("*"))

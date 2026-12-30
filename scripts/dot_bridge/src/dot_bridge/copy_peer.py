@@ -202,6 +202,7 @@ def listed(root):
     rows = files.inventory(root, metadata, omitted)
     return rows, {
         "name": root.resolve().name,
+        "source_path": str(root.resolve()),
         "entries": [(p, s) for p, s, _ in rows],
         "metadata": metadata,
         "omitted_links": omitted,

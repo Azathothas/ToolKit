@@ -837,3 +837,26 @@ def test_env_stop_keeps_the_inspection_through_dispatch(box, monkeypatch):
 
     monkeypatch.setattr(box.m, "stop", stop)
     assert cli.main(["--codex-home", str(box.m.home), "env", "stop", "--worker", HANDLE]) == 0
+
+
+def test_down_reports_verified_copy_and_still_requires_confirmation(box, monkeypatch, capsys, tmp_path):
+    from dot_bridge import compute_copy
+
+    destination = tmp_path / "saved"
+    ends = [
+        compute_copy.Endpoint("lease", "/workspace/data", "dev.dbr"),
+        compute_copy.Endpoint("local", str(destination)),
+    ]
+    receipt = {"bytes": 12, "source_path": "/workspace/data", "destination_path": str(destination)}
+    monkeypatch.setattr(compute_copy, "_one", lambda *args: (receipt, 0))
+    compute_copy.one(ends, None, None, 1, manager=box.m)
+    assert box.main() == 1
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert not box.stopped and "--yes" in report["detail"]
+    assert str(destination) in err and "These exist only" not in err
+    assert report["unsaved"]["verified_copies"] == [{"source": "/workspace/data", "destination": str(destination)}]
+    remote, code = compute_calls.down(box.m, "dev", box.said.append, show_copy_destinations=False)
+    assert code == 1
+    assert str(destination) not in json.dumps(remote["unsaved"]["verified_copies"])
+    assert all(str(destination) not in line for line in box.said)

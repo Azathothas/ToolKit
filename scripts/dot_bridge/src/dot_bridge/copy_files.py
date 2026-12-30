@@ -772,6 +772,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
             report = {"bytes": done, "total": total, "sent": moved, "rate": moved / max(0.001, now - started)}
             if final:
                 report["published"] = True
+                report["destination_path"] = str(root.path / name)
                 if expanded_sparse_files:
                     report["expanded_sparse_files"] = expanded_sparse_files
                 if extra_files:

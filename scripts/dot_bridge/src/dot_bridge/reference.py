@@ -3656,6 +3656,8 @@ For one lease, ordinary `compute down` checks /workspace, the home directory and
 It checks worktrees, uncommitted changes, local commits, stashes and recent loose files outside declared outputs.
 It compares commits with local remote-tracking references. It never contacts the remote to check for missing commits.
 With `--skip-copy`, the outputs count as unsaved too.
+When inspected paths overlap an earlier verified `compute copy`, the report names the source and destination.
+The copy records where those files went at the time. Later edits still need saving, and retirement still needs confirmation.
 
 It skips platform state and the home's `.local` and `.config` directories.
 It can count credential-like names without inspecting their contents. Hidden credentials directly under the home may escape the count.

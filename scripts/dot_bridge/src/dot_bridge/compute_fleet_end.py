@@ -249,7 +249,10 @@ def lost_text(seen):
     if not seen.get("state") or seen["state"] == "gone":
         return None
     parts, why = everything(seen), unknown(seen)
-    texts = [f"NOT saved, and gone with the machine: {'; '.join(parts)}."] if parts else []
+    history = unsaved.copy_history(seen.get("unsaved") or {})
+    prefix = "Present at retirement" if history else "NOT saved, and gone with the machine"
+    texts = [f"{prefix}: {'; '.join(parts)}."] if parts else []
+    texts.extend(history)
     if why:
         texts.append(f"What {'else ' if parts else ''}was not saved is unknown, because {why}.")
     return " ".join(texts) or None

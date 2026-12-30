@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from . import compute_keys, compute_session
-from .compute_errors import said
+from .compute_errors import printable, said
 from .errors import BridgeError, ValidationError
 from .msys_paths import windows_line
 from .rendezvous import rdvlib
@@ -468,6 +468,10 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
             raise OSError(
                 "Receiver confirmed publication, but the source failed. Check the source diagnostic and verify the destination."
             )
+        if source_path := ready[0].get("manifest", {}).get("source_path"):
+            last["source_path"] = printable(said(source_path))
+        if "destination_path" in last:
+            last["destination_path"] = printable(said(last["destination_path"]))
         if omitted := ready[0].get("manifest", {}).get("omitted_links"):
             last["omitted_links"] = omitted
         if opened:
@@ -603,7 +607,35 @@ def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None, v
                 active.enter_context(activity(manager, worker, "copy"))
                 held.add(worker)
             ends[index] = replace(end, host=worker + ".dbr")
-        return _one(ends, argv, forward, streams, show, say, stop, via)
+        result, code = _one(ends, argv, forward, streams, show, say, stop, via)
+        source, destination = ends
+        worker = source.host.removesuffix(".dbr")
+        if not code and source.kind == "lease" and worker in held and source.host != destination.host and result:
+            try:
+                remember_copy(manager, worker, destination, result)
+            except (OSError, BridgeError) as exc:
+                result["receipt_warning"] = f"Copy verified, but its location could not be recorded: {copy_error(exc)}"
+                (say or (lambda msg: print(msg, file=sys.stderr)))(result["receipt_warning"])
+        return result, code
+
+
+def remember_copy(manager, worker, destination, result):
+    from .compute_draft import state
+
+    if not result.get("source_path") or not result.get("destination_path"):
+        return
+    place = result["destination_path"]
+    if destination.kind == "ssh" and destination.port:
+        place = f"ssh://{destination.host}:{destination.port}{place}"
+    elif destination.host:
+        place = f"{destination.host}:{place}"
+    receipt = {"source": printable(said(result["source_path"])), "destination": printable(said(place))}
+    with state(manager, worker):
+        row = manager.record(worker)
+        member = row["compute"]
+        history = [entry for entry in member.get("verified_copies", []) if entry != receipt]
+        member["verified_copies"] = [*history[-63:], receipt]
+        manager._store(worker, row)
 
 
 def _one(ends, argv, forward, streams, show, say, stop, via):

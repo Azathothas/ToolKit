@@ -11,6 +11,7 @@ person at a terminal decides then. Without one nothing is stopped or recorded, b
 machine later, when nobody looks."""
 
 import json
+from pathlib import PurePosixPath
 import subprocess
 import time
 
@@ -361,7 +362,23 @@ def look(manager, row, outputs, limit=None):
         lines(found, ""), summary(found, False)  # What cannot be told is no answer.
     except Exception as exc:  # noqa: BLE001
         raise Undecided("search_failed", "its list of files could not be read") from exc
+    found.pop("verified_copies", None)
+    paths = [PurePosixPath(item["path"]) for item in [*found["data"], *found["repositories"]]]
+    copies = []
+    for entry in row["compute"].get("verified_copies", []):
+        source = PurePosixPath(entry["source"])
+        if any(path.is_relative_to(source) or source.is_relative_to(path) for path in paths):
+            copies.append(entry)
+    if copies:
+        found["verified_copies"] = copies
     return found
+
+
+def copy_history(found):
+    return [
+        f"Copy previously verified: {entry['source']} to {entry['destination']}."
+        for entry in found.get("verified_copies", [])
+    ]
 
 
 def sane(value):
@@ -484,6 +501,7 @@ def guard(
     seen=None,
     until_end=None,
     verified_outputs=(),
+    show_copy_destinations=True,
 ):
     """Before a stop: None if it may go on, or the report and exit code of the refusal.
 
@@ -549,6 +567,11 @@ def guard(
             say(f"{lease} is gone at the service, so there is nothing to look at.")
             return None
         found = look(manager, row, outputs)
+        if not show_copy_destinations and found.get("verified_copies"):
+            found["verified_copies"] = [
+                {"source": entry["source"], "destination": "location recorded on the operator's PC"}
+                for entry in found["verified_copies"]
+            ]
         jobs = found.get("unfinished_jobs", [])
         empty = not found["repositories"] and not found["data"] and not jobs
         if empty and not found["complete"]:
@@ -589,7 +612,9 @@ def guard(
     from .compute_job import _compute_command
 
     hint = _compute_command(manager, "save", lease, *extra)
-    say(f"These exist only on {lease} and would be lost:\n{listed}\nSave them with {hint}")
+    history = copy_history(found)
+    heading = f"Work on {lease} before retirement" if history else f"These exist only on {lease} and would be lost"
+    say(f"{heading}:\n{listed}\n" + "".join(line + "\n" for line in history) + f"Save them with {hint}")
     if ask is not None:
         if ask(f"Stop {lease} and lose this?"):
             return None

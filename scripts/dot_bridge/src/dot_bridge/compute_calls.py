@@ -327,14 +327,23 @@ def status(manager, lease):
     return compute_lifecycle.command(manager, "status", lease)
 
 
-def down(manager, lease, progress, *, yes=False, skip_copy=False):
+def down(manager, lease, progress, *, yes=False, skip_copy=False, show_copy_destinations=True):
     """`compute down LEASE [--yes]`: work that only exists on the machine refuses the stop without `yes`."""
     from .compute_unsaved import guard
 
     seen = {}  # The look takes up to a minute. Only the lease that it was about ends.
     with ExitStack() as until_end:
         options = {"skip_copy": True} if skip_copy else {}
-        refused = guard(manager, lease, yes=yes, say=progress, seen=seen, until_end=until_end, **options)
+        refused = guard(
+            manager,
+            lease,
+            yes=yes,
+            say=progress,
+            seen=seen,
+            until_end=until_end,
+            show_copy_destinations=show_copy_destinations,
+            **options,
+        )
         return refused or compute_lifecycle.down(manager, seen.get("handle") or lease, progress, **options)
 
 

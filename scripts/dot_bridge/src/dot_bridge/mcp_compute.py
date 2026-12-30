@@ -945,7 +945,12 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             ctx.emit_progress(steps[0], None, compute_calls.scrub(message))
 
         report, code = compute_calls.down(
-            m, lease, progress, yes=bool(args.get("yes")), skip_copy=bool(args.get("skip_copy"))
+            m,
+            lease,
+            progress,
+            yes=bool(args.get("yes")),
+            skip_copy=bool(args.get("skip_copy")),
+            show_copy_destinations=ctx.http_client is None,
         )
         return finish("compute_down", args, ctx, report, code, lease)
 
