@@ -454,3 +454,17 @@ def test_first_blocked_handshake_reports_progress_before_any_retry(lease, dialed
     dialed.portal.side_effect = open_socket
     assert session.proxy(lease.m, HANDLE, "portal") == 0
     assert dialed.portal.call_count == 1
+
+
+@pytest.mark.parametrize("ancestor", ["scp", "scp.exe", "rsync"])
+def test_stock_copy_hint_is_only_on_stderr(ancestor, monkeypatch, capsys):
+    import psutil
+
+    monkeypatch.setattr(psutil.Process, "parents", lambda self: [SimpleNamespace(name=lambda: ancestor)])
+    monkeypatch.setattr(session, "helper", lambda *args: 0)
+    assert session.run_proxy(None, "dev.dbr") == 0
+    stdout, stderr = capsys.readouterr()
+    assert not stdout
+    assert stderr.splitlines() == (
+        ["For faster transfers, use dot_bridge compute copy."] if ancestor.startswith("scp") else []
+    )
