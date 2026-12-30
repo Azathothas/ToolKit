@@ -479,7 +479,12 @@ def copy(manager, item, save, *, remaining=False):
     item[receipt] = current
     save()
     started = time.monotonic()
-    for name, value in current.items():
+    # Complete the recorded publication before another entry can take its receipt.
+    order = current
+    if (pending := item.get("transferring")) in current:
+        order = [pending, *(name for name in current if name != pending)]
+    for name in order:
+        value = current[name]
         if name not in dest or name in exchange:
             item["transferring"] = name
             save()

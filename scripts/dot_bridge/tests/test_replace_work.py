@@ -292,3 +292,34 @@ def test_recopied_source_preserves_conflict_found_during_cleanup(monkeypatch):
         work.copy(SimpleNamespace(record=lambda _: {}), item, lambda: None)
     assert error.value.details["displaced_path"] == "/workspace/work"
     assert item["transferring"] == "work" and item["files"]["work"] == before
+
+
+def test_pending_publication_is_reconciled_before_a_new_entry(monkeypatch):
+    from dot_bridge import compute_replace_work as work
+    from dot_bridge.errors import BridgeError
+
+    item = dict(
+        handle="old",
+        winner="slot",
+        candidates={"slot": {"handle": "new"}},
+        files={"waiting": "c" * 64},
+        transferring="waiting",
+    )
+    monkeypatch.setattr(work, "require_movable", lambda *a: None)
+
+    def inventory(m, i, h, names):
+        return {"added": "b" * 64, "waiting": "c" * 64} if h == "old" else {"waiting": "c" * 64}
+
+    monkeypatch.setattr(work, "inventory", inventory)
+
+    def remote(m, i, h, verb, name, value):
+        assert (verb, name, i["transferring"]) == ("release", "waiting", "waiting")
+        if h == "new":
+            raise BridgeError(
+                "Competing save", code="replacement_unverified", details={"displaced_path": "/workspace/waiting"}
+            )
+
+    monkeypatch.setattr(work, "remote", remote)
+    with pytest.raises(BridgeError, match="Competing save"):
+        work.copy(None, item, lambda: None)
+    assert "added" not in item.get("copied", {})
