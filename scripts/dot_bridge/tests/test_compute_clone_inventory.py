@@ -199,3 +199,46 @@ def test_volume_sizes_ignore_file_contents_and_return_unknown_on_missing_data(tm
         seen = guest.inventory(tmp_path, run=query)
     assert seen["volume_sizes"]["podman"] == {"work": 5, "lost": None}
     assert "hello" not in json.dumps(seen)
+
+
+def test_user_mounts_count_work_beyond_home_filesystem(tmp_path):
+    from dot_bridge import compute_clone, compute_clone_files as files
+
+    put(tmp_path, "/etc/passwd", "user:x:1000:1000::/home/user:/bin/sh\n")
+    put(tmp_path, "/home/user/note", "hi")
+    put(tmp_path, "/home/user/work area/nested/data", "hello")
+    put(tmp_path, "/home/user/work area/more/result", "second")
+    put(tmp_path, "/home/user/system/hidden", "kernel")
+    put(
+        tmp_path,
+        "/proc/self/mountinfo",
+        "5 1 0:1 / / rw - ext4 root rw\n"
+        "6 5 8:2 / /home/user/work\\040area rw - ext4 disk rw\n"
+        "7 6 8:3 / /home/user/work\\040area/more rw - ext4 disk rw\n"
+        "8 5 0:8 / /home/user/system rw - proc proc rw\n",
+    )
+    seen = guest.inventory(tmp_path, run=lambda *_: None, privileged=True)
+    rows = {r["path"]: r for r in seen["files"]}
+    assert rows["/home/user"]["bytes"] == 13
+    assert seen["root_sizes"]["/home"]["logical_bytes"] == 13
+    volumes = {m["path"]: m for m in seen["mounts"]}
+    assert volumes["/home/user/work area"]["followed"] and volumes["/home/user/work area"]["logical_bytes"] == 5
+    assert volumes["/home/user/work area/more"]["logical_bytes"] == 6
+    assert not volumes["/home/user/system"]["followed"] and "/home/user/system/hidden" not in rows
+    assert "/home/user/work area/more/result" in files.snapshot(tmp_path, seen)
+    assert compute_clone.inventory_receipt(seen)
+    assert "/home/user/work area/more" in compute_clone.display(dict(source="old", inventory=seen))
+
+
+def test_recursive_bind_of_user_ancestor_is_reported_and_pruned(tmp_path):
+    put(tmp_path, "/home/user/tree/self/unreachable", "no")
+    put(tmp_path, "/etc/passwd", "user:x:1000:1000::/home/user:/bin/sh\n")
+    put(
+        tmp_path,
+        "/proc/self/mountinfo",
+        "5 1 8:1 / / rw - ext4 root rw\n6 5 8:1 /home/user /home/user/tree/self rw - ext4 root rw\n",
+    )
+    seen = guest.inventory(tmp_path, run=lambda *_: None)
+    (mount,) = seen["mounts"]
+    assert not mount["followed"] and "recursive" in mount["reason"]
+    assert "/home/user/tree/self/unreachable" not in {r["path"] for r in seen["files"]}
