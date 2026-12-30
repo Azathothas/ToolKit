@@ -1818,6 +1818,23 @@ A client or Dot account visit counts for three minutes. The time starts at its l
 The same conversation can renew its visit within fifteen minutes. That holds even after the maximum falls to zero.
 A zero account limit also suppresses Dot test turns. Codex places use separate timers.
 
+Preview the change with `dot_bridge gateway share pause --account PROFILE --dry-run` in the gateway profile.
+Remove `--dry-run` to pause both credit types. Choose one with `--credits dot` or `--credits codex`.
+Add `--until TIME` for a future ISO 8601 time with a UTC offset.
+Pausing the last available member in a saved pool requires `--allow-last`.
+Add `--json` for a machine-readable result.
+
+Running answers can finish, including pending tool calls on the original account.
+New conversations use other open accounts on the same credits.
+To continue elsewhere, send the complete conversation, including answers and tool results.
+For account-bound environments and files, resume the original account.
+
+Check `dot_bridge gateway status` for paused credits, running turns and unconfirmed work after a reader disconnects.
+Run `dot_bridge gateway share resume --account PROFILE` to reopen both credits or select one with `--credits`.
+Gateways using this version share the setting across restarts and graceful handoffs.
+Earlier versions see the ordinary zero limit for new Dot conversations only.
+Direct MCP connections and separately signed-in apps use their own settings.
+
 A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.
 Other requests receive the same 429.
 

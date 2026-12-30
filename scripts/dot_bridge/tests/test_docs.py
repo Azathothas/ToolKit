@@ -817,3 +817,11 @@ def test_guest_storage_and_downgrade_consent_in_published_guide():
     update = manual.split("### update\n", 1)[1].split("### ", 1)[0]
     assert "dot_bridge compute up NAME" in storage
     assert all(term in update for term in ("guest_kits", "--dry-run --json", "--yes"))
+
+
+def test_gateway_guide_shows_pause_preview_credit_scope_and_undo():
+    guide = reference.GATEWAY_RUN
+    assert "dot_bridge gateway share pause --account PROFILE --dry-run" in guide
+    assert "--credits dot" in guide and "--credits codex" in guide
+    assert "--allow-last" in guide and "gateway status" in guide
+    assert "dot_bridge gateway share resume --account PROFILE" in guide
