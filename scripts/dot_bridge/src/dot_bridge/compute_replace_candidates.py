@@ -79,7 +79,7 @@ def same_kind(source, dest):
     return all(0 < old <= new for old, new in zip(capacity(source), capacity(dest), strict=True))
 
 
-def select(source, speeds, causes, *, expected=None):
+def select(source, speeds, causes, *, expected=None, clone=False):
     """A 20 percent improvement in the affected measurement, or clean probes after a corroborated network fault."""
     expected = source["network"]["asked"] if expected is None else expected
     network = "network" in causes or "download" in causes
@@ -93,6 +93,9 @@ def select(source, speeds, causes, *, expected=None):
         if download["target"] != baseline.get("target"):
             continue
         cpu = speed["seconds"]
+        if clone:
+            choices.append(((cpu, -rate), name))
+            continue
         if ("slow" in causes or not network) and cpu > 0.8 * source["seconds"]:
             continue
         if "download" in causes and (not baseline.get("mb_s") or rate < 1.25 * baseline["mb_s"]):
@@ -370,7 +373,7 @@ def measure(manager, item):
     if item.get("target") == "--unfit" and not causes:
         item["outcome"] = "no_longer_unfit"
         return
-    item["winner"] = select(source, choices, causes, expected=expected)
+    item["winner"] = select(source, choices, causes, expected=expected, clone=item.get("operation") == "clone")
     if not item["winner"]:
         item["outcome"] = "no_better_machine"
 
