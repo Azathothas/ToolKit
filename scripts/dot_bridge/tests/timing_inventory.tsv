@@ -625,12 +625,11 @@ test_fix32_f4.py	144	test_batch_retry	call(timeout)	0.0
 test_fix32_f5.py	132	test_managed_first_refusal_checks_turn_scoped_items	handle.first_output_ms	0.0
 test_fix32_g1.py	111	test_hold_recovers_same_turn_once	OUTAGE_RETRY_S	0.08
 test_fix32_g1.py	112	test_hold_recovers_same_turn_once	OUTAGE_HEARTBEAT_S	0.04
-test_fix32_g1.py	171	test_hold_expires_as_one_typed_stream	MAX_OUTAGE_S	0.35
-test_fix32_g1.py	172	test_hold_expires_as_one_typed_stream	OUTAGE_HEARTBEAT_S	0.05
-test_fix32_g1.py	208	test_hold_heartbeat_and_disconnect	OUTAGE_HEARTBEAT_S	0.05
-test_fix32_g1.py	299	test_new_pooled_turn_reconciles_original_member	PRIOR_WAIT_S	0.1
-test_fix32_g1.py	361	test_lost_owner_cannot_overwrite_later_turn	BINDING_LOCK_TIMEOUT_S	0.15
-test_fix32_g1.py	380	test_lost_owner_cannot_overwrite_later_turn	entered.wait	2.0
+test_fix32_g1.py	175	test_hold_expires_as_one_typed_stream	OUTAGE_HEARTBEAT_S	0.05
+test_fix32_g1.py	223	test_hold_heartbeat_and_disconnect	OUTAGE_HEARTBEAT_S	0.05
+test_fix32_g1.py	314	test_new_pooled_turn_reconciles_original_member	PRIOR_WAIT_S	0.1
+test_fix32_g1.py	376	test_lost_owner_cannot_overwrite_later_turn	BINDING_LOCK_TIMEOUT_S	0.15
+test_fix32_g1.py	395	test_lost_owner_cannot_overwrite_later_turn	entered.wait	2.0
 test_fix32_g3_drill.py	130	test_loopback_stream	ready.wait	2.0
 test_fix32_g3_drill.py	187	test_control_interrupts_idle_stream_and_expires	ready.wait	2.0
 test_fix32_g3_drill.py	210	test_control_interrupts_idle_stream_and_expires	time.sleep	0.01

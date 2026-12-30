@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from provider_harness import TOKEN, sse_events
+from provider_harness import ANSWER_S, TOKEN, sse_events
 from test_fix22_g4 import RESPONSES, rows
 from test_fix22_g4 import h as h
 from test_provider_bridge import codex_turn_script, completed, fixture, follow_up
@@ -164,28 +164,31 @@ def test_outage_cap_survives_reload_without_isolation(h, monkeypatch):
 
 @pytest.mark.parametrize("rate", [1, 0.9], ids=["equal", "lagging"])
 def test_hold_expires_as_one_typed_stream(h, monkeypatch, rate):
-    # The first refusal starts the receipt clock. Keep setup and the HTTP round trip
-    # outside the simulated outage so the retry arrives before the 350 ms deadline.
+    body, headers, _, _ = interrupt(h, monkeypatch)
+    elapsed = 0
     wall, mono = time.time(), time.monotonic()
     clock = Mock(wraps=time)
-    clock.time.return_value, clock.monotonic.return_value = wall, mono
+    clock.time.side_effect = lambda: wall + elapsed * rate
+    clock.monotonic.side_effect = lambda: mono + elapsed
     monkeypatch.setattr(replay, "time", clock)
-    body, headers, _, _ = interrupt(h, monkeypatch)
-    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 0.35)
+    monkeypatch.setattr(http_server, "time", clock)
     monkeypatch.setattr(replay, "OUTAGE_HEARTBEAT_S", 0.05)
-
-    def unavailable(*args, **kwargs):
-        if clock.monotonic.side_effect is not None:
-            raise ConnectionRefusedError()
-        start = time.monotonic()
-        clock.time.side_effect = lambda: wall + (time.monotonic() - start) * rate
-        clock.monotonic.side_effect = lambda: mono + time.monotonic() - start
-        raise ConnectionRefusedError()
-
-    monkeypatch.setattr(h.asb, "list_turns", unavailable)
-    response = h.post(RESPONSES, body, headers)
-    assert response.status_code == 200
-    first, *beats, end = sse_events(response.text)
+    monkeypatch.setattr(h.asb, "list_turns", Mock(side_effect=ConnectionRefusedError()))
+    with httpx.stream(
+        "POST", h.base + RESPONSES, json=body, headers={"Authorization": f"Bearer {TOKEN}", **headers}, timeout=ANSWER_S
+    ) as response:
+        assert response.status_code == 200
+        frames = []
+        watchdog = time.monotonic() + ANSWER_S
+        for line in response.iter_lines():
+            assert time.monotonic() < watchdog, "held stream never ended"
+            for frame in sse_events(line):
+                frames.append(frame)
+                if len(frames) == 2:
+                    assert frame["type"] == "response.in_progress"
+                    # The client has seen a heartbeat. Expire the real outage budget on both gateway clocks.
+                    elapsed = replay.MAX_OUTAGE_S
+    first, *beats, end = frames
     assert first["type"] == "response.created"
     assert beats and all(e["type"] == "response.in_progress" for e in beats)
     assert end["type"] == "error" and end["error"]["code"] == "conversation_conflict"
