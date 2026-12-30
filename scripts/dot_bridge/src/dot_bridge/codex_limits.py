@@ -4,7 +4,9 @@
 Only a refusal of the service is recorded, with the reset time that the windows then showed. Fresh usage reads can reopen it early without a test turn.
 """
 
+import hashlib
 import json
+import re
 from contextlib import contextmanager, suppress
 import time
 from datetime import UTC, datetime
@@ -13,7 +15,7 @@ from pathlib import Path
 from filelock import Timeout
 
 from .profile_locks import FileLock
-from .dot_limits import _ensure_store, scope
+from .dot_limits import _ensure_store, forced, scope
 from .errors import BridgeError
 from .fileio import atomic_write_text, read_shared
 
@@ -194,7 +196,7 @@ health = member_evidence
 
 
 def blocked(evidence):
-    return evidence.get("state") == "refused"
+    return evidence.get("state") == "refused" and not forced()
 
 
 class RecordedLimit(BridgeError):
@@ -206,7 +208,45 @@ class RecordedLimit(BridgeError):
 
 def refusal(evidence):
     until = evidence["retry_after"]
-    error = RecordedLimit(f"The pool is waiting after a recorded Codex usage limit. Retry at {until}.")
+    error = RecordedLimit(
+        f"The pool is waiting after a recorded Codex usage limit. Retry at {until}. Force one try with x-dot-bridge-force: 1."
+    )
     error.retry_at = until
     error.retry_after = max(1, datetime.fromisoformat(until).timestamp() - time.time())
     return error
+
+
+def _public(key, row):
+    ref = "codex-" + hashlib.sha256(json.dumps([key, row], sort_keys=True).encode()).hexdigest()[:32]
+    return dict(
+        account=key[:16],
+        since=_stamp(row["at"]),
+        until=_stamp(row["until"]),
+        why="Recorded Codex usage limit" if row.get("named") else "Recorded Codex usage limit without a reset time",
+        ref=ref,
+        command=f"dot_bridge recovery clear {ref}",
+    )
+
+
+def refusals():
+    return [_public(key, row) for key, row in _read().items() if re.fullmatch("[a-f0-9]{64}", key)]
+
+
+def clear(ref, apply):
+    path = _path()
+    if path.is_file():
+        try:
+            with FileLock(str(path) + ".lock", timeout=3):
+                rows = _read(strict=True)
+                for key, row in rows.items():
+                    item = _public(key, row)
+                    if item["ref"] != ref or not re.fullmatch("[a-f0-9]{64}", key):
+                        continue
+                    if not apply:
+                        return dict(item, status="preview", next_command=item["command"] + " --apply")
+                    del rows[key]
+                    atomic_write_text(path, json.dumps(rows), private=True)
+                    return dict(item, status="cleared")
+        except _STORE_ERRORS:
+            return dict(status="blocked", next_command="dot_bridge recovery status")
+    return dict(status="stale", next_command="dot_bridge recovery status")

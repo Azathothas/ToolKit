@@ -17,7 +17,7 @@ from pathlib import Path
 from filelock import Timeout
 
 from .profile_locks import FileLock
-from . import dot_limits, gateway, install_mcp, sessions
+from . import codex_limits, dot_limits, gateway, install_mcp, sessions
 from .errors import BridgeError
 from .fileio import atomic_write_text, read_shared
 from .status import gateway_lease_active, lease_active
@@ -287,6 +287,8 @@ def status(home):
     from .model_health import refused_models
 
     result = {"items": [item.public(home) for item in _items(home)]}
+    if limits := codex_limits.refusals():
+        result["codex_limits"] = limits
     if refused := refused_models(home):
         result["refused_models"] = refused
     managed = {}

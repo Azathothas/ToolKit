@@ -2190,11 +2190,19 @@ Other requests receive HTTP 429
 A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions.
 
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
-The pool skips that account until reset, for at least one minute or fifteen minutes without a known reset.
-The next real request tests it. The gateway sends no Codex test turn.
+The pool skips that account until reset, with a minimum scheduled delay of one minute or fifteen minutes without a reset.
+A successful turn clears the refusal early. Two consecutive open usage readings at least five seconds apart also clear it.
+While requests wait or receive this refusal, gateways sharing a home can check usage once every five minutes.
+The gateway sends no Codex test turn.
+Send `x-dot-bridge-force: 1` for one try through the recorded limit. The operator's cap still applies.
+
+Run `dot_bridge recovery status --json` to find the account fingerprint, refusal time, deadline, reason and reference.
+Preview one removal with `dot_bridge recovery clear REF`. Add `--apply` to clear that same refusal.
+The MCP tool `dot_quota` shows the selected account's refusal under `codex.recorded_limit`.
 
 Local cap and recorded quota refusals before dispatch report `x-dot-bridge-billing: none`.
 The per-user file `~/.dot_bridge/accounts/codex_limit.json` stores account refusals. Its `.lock` file serializes updates.
+The adjacent `codex_checks.json` shares the lock and records usage check times.
 The pool stores separate routing records and locks under `D/pools/*/codex/`, inside the gateway profile's bridge directory.
 
 For Dot credits, a named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,

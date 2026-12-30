@@ -435,6 +435,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     repair = _add("recovery", "Inspect local blockers and recheck one generation.")
     actions = repair.add_subparsers(dest="recovery_action", required=True)
     actions.add_parser("status", parents=[sub_globals], help="Show local recovery evidence without changing it.")
+    clear = actions.add_parser("clear", parents=[sub_globals], help="Preview removal of one recorded Codex limit.")
+    clear.add_argument("ref", help="Codex limit reference from recovery status.")
+    clear.add_argument("--apply", action="store_true", help="Remove this refusal if it has not changed.")
     recheck = actions.add_parser(
         "reconcile", parents=[sub_globals], help="Recheck one blocker and preserve uncertain work."
     )
@@ -3488,6 +3491,10 @@ def main(argv: list[str] | None = None) -> int:
             ).codex_home
             if args.recovery_action == "status":
                 result = recovery.status(home)
+            elif args.recovery_action == "clear":
+                from . import codex_limits
+
+                result = codex_limits.clear(args.ref, args.apply)
             else:
                 result = recovery.reconcile(
                     home,

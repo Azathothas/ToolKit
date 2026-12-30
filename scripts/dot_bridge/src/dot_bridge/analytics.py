@@ -2615,7 +2615,11 @@ class QuotaInspector:
         return out
 
     def _add_parts(self, out, *, include_history, include_breakdown, include_flags):
+        from . import codex_limits
+
         out["codex"] = codex_summary(out["preflight"], out.get("asb_rate_limits"))
+        if before := codex_limits.ticket(self.ledger.codex_home):
+            out["codex"]["recorded_limit"] = codex_limits._public(*before)
         add_workspace_history(out["codex"], self.ledger.codex_home)
         try:
             out["reset_credits"] = quota_fields(self.backend.get_rate_limit_reset_credits())

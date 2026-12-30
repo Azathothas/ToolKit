@@ -633,3 +633,42 @@ def test_served_turn_reopens_only_its_account(reserve, monkeypatch, tmp_path):
     owner = reserve.turns[0][0]
     for name in "ab":
         assert codex_limits.blocked(codex_limits.member_evidence(tmp_path / name)) == (name != owner)
+
+
+def test_force_one_recorded_refusal(reserve, tmp_path):
+    reserve.shares.set(*CODEX, 1, None)
+    for name in "ab":
+        codex_limits.remember(tmp_path / name)
+    refused = reserve.ask("ordinary")
+    assert refused.status_code == 429
+    assert "x-dot-bridge-force: 1" in refused.json()["error"]["message"]
+    reply = reserve.h.post(
+        PATH, dict(model=CODEX_MODEL, input="hello"), {"thread-id": "forced", "x-dot-bridge-force": "1"}
+    )
+    assert reply.status_code == 200
+    assert len(reserve.turns) == 1
+    reserve.shares.set(*CODEX, 0, None)
+    assert (
+        reserve.h.post(
+            PATH, dict(model=CODEX_MODEL, input="hello"), {"thread-id": "cap", "x-dot-bridge-force": "1"}
+        ).status_code
+        == 429
+    )
+
+
+def test_preview_and_clear_one(reserve, tmp_path, capsys):
+    for name in "ab":
+        codex_limits.remember(tmp_path / name)
+
+    def invoke(*args, code=0):
+        assert cli.main(["--codex-home", str(tmp_path), "--json", "recovery", *args]) == code
+        return json.loads(capsys.readouterr().out)
+
+    rows = invoke("status")["codex_limits"]
+    assert len(rows) == 2 and all(r["since"] < r["until"] and r["why"] and r["account"] for r in rows)
+    ref = rows[0]["ref"]
+    assert invoke("clear", ref)["status"] == "preview"
+    assert invoke("status")["codex_limits"] == rows
+    assert invoke("clear", ref, "--apply")["status"] == "cleared"
+    assert invoke("status")["codex_limits"] == rows[1:]
+    assert invoke("clear", ref, "--apply", code=1)["status"] == "stale"

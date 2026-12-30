@@ -156,6 +156,7 @@ OWNERS = {
             "recovery": "recovery status",
             "recovery status": "recovery status --json",
             "recovery reconcile": "recovery reconcile REF",
+            "recovery clear": "recovery clear REF",
             "replay": "replay status",
             "replay status": "replay status --json",
             "replay resolve": "replay resolve REF",
@@ -381,6 +382,8 @@ Compare health, settings and backend. A matching port alone cannot prove ownersh
 `dot_bridge gateway stop --if-idle 60` requires a full minute of inactivity. A refusal exits 1.
 
 Use `dot_bridge recovery status --json` to inspect local blockers and managed reservations for this profile.
+For a recorded Codex limit, preview removal with `dot_bridge recovery clear REF`. Add `--apply` to remove that refusal.
+Send `x-dot-bridge-force: 1` for one try without clearing it first.
 Use a refusal's `clear_ref` to clear that observation.
 Run `dot_bridge recovery reconcile REF` with the exact reference from that list.
 For managed references this runs the same verified recheck as `dot_bridge env gc --recheck REF`.
