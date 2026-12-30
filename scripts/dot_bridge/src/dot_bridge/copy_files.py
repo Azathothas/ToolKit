@@ -85,6 +85,8 @@ def pid_or_port(name):
 def machine_state(path):
     parts = tuple(part.casefold() for part in path.parts)
     for i, part in enumerate(parts):
+        if parts[: i + 1] == (path.anchor.casefold(), "workspace", "lease", "in", "authorized_keys"):
+            return True
         if part in MACHINE_NAMES or MACHINE_TEMP.fullmatch(part) or part.startswith("ssh_host_"):
             return True
         if part == "dot-bridge-cloud-worker" and i and parts[i - 1] == "opt":

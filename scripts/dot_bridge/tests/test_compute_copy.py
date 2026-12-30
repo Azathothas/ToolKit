@@ -1498,3 +1498,9 @@ def test_copy_does_not_read_unlisted_alias_as_single_file(tmp_path):
     os.link(marker, tmp_path / "work")
     with pytest.raises(ValueError, match="hard link"):
         copy_files.inventory(tmp_path / "work")
+
+
+def test_guest_inbox_login_file_is_machine_state():
+    from dot_bridge import copy_files
+
+    assert copy_files.machine_state(Path("/workspace/lease/in/authorized_keys"))
