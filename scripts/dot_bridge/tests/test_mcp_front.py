@@ -30,23 +30,22 @@ def session(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DOT_BRIDGE_", "CG_PROFILE", "CODEX_"))}
     env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path))
 
-    def run(*messages, options=(), wire=False, code=0, **more):
+    def run(*messages, options=(), prefix=(), wire=False, code=0, **more):
         """The answers, and whether the program was loaded."""
+        payload = "".join((m if isinstance(m, str) else json.dumps(m)) + "\n" for m in messages).encode()
         done = subprocess.run(
             [sys.executable, "-X", "importtime", "-P", "-m", "dot_bridge", "--codex-home", str(tmp_path / "codex")]
-            + ["mcp", *options],
-            input="".join((m if isinstance(m, str) else json.dumps(m)) + "\n" for m in messages),
+            + [*prefix, "mcp", *options],
+            input=payload,
             env=env | more,
             cwd=tmp_path,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
             timeout=60,
         )
         assert done.returncode == code, done.stderr[-2000:]
         if wire:
-            return done.stdout.encode("utf-8")
-        return [json.loads(line) for line in done.stdout.splitlines()], "dot_bridge.agents\n" in done.stderr
+            return done.stdout
+        return [json.loads(line) for line in done.stdout.splitlines()], b"dot_bridge.agents" in done.stderr
 
     return run
 
@@ -103,6 +102,7 @@ def test_a_damaged_listing_is_made_again(session, tmp_path):
 
 def test_cached_listing_is_byte_exact_and_two_calls_are_answered(session):
     first = session(HELLO, READY, LIST, wire=True)
+    assert first == session(HELLO, READY, LIST, prefix=("--address-family", "auto"), wire=True)
     assert session(HELLO, READY, LIST, wire=True) == first
     replies, loaded = session(HELLO, LIST, CALL, dict(CALL, id=3))
     assert loaded and sorted(r["id"] for r in replies if isinstance(r["id"], int)) == [0, 2, 3]

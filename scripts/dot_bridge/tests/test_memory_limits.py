@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 import psutil
+import pytest
 from test_mcp_front import HELLO, READY, LIST
 
 
@@ -29,16 +30,18 @@ def test_gateway_peak_with_history_and_thirty_turns(tmp_path):
     assert usage["peak_mib"] < 140, usage
 
 
-def test_idle_mcp_after_tools_list(tmp_path):
+@pytest.mark.parametrize("cached", [False, True], ids=["first", "cached"])
+def test_idle_mcp_after_tools_list(tmp_path, cached):
     home = tmp_path / "codex"
     (home / ".dot_bridge").mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DOT_BRIDGE_", "CG_PROFILE", "CODEX_"))}
     env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path))
     command = [sys.executable, "-P", "-m", "dot_bridge", "--codex-home", str(home), "mcp"]
     handshake = "".join(json.dumps(message) + "\n" for message in (HELLO, READY, LIST))
-    warm = subprocess.run(
-        command, input=handshake, cwd=tmp_path, env=env, text=True, capture_output=True, timeout=60, check=True
-    )
+    if cached:
+        warm = subprocess.run(
+            command, input=handshake, cwd=tmp_path, env=env, text=True, capture_output=True, timeout=60, check=True
+        )
     with subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=tmp_path, env=env, text=True
     ) as child:
@@ -47,9 +50,11 @@ def test_idle_mcp_after_tools_list(tmp_path):
             child.stdin.flush()
             with ThreadPoolExecutor(1) as reader:
                 try:
-                    assert len(warm.stdout.splitlines()) == 2
-                    for expected in warm.stdout.splitlines():
-                        assert reader.submit(child.stdout.readline).result(timeout=60).rstrip("\n") == expected
+                    replies = [reader.submit(child.stdout.readline).result(timeout=60) for _ in range(2)]
+                    assert json.loads(replies[0])["id"] == HELLO["id"]
+                    assert json.loads(replies[1])["result"]["tools"]
+                    if cached:
+                        assert "".join(replies) == warm.stdout
                 except BaseException:
                     child.kill()
                     raise
