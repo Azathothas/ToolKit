@@ -3202,6 +3202,7 @@ the named directory. A tree keeps internal symbolic links, hard links, empty dir
 Copy names links whose targets are missing or outside the tree. Machine-specific bridge state and SSH host keys stay behind.
 The receipt lists excluded files and directories in `omitted_state`, including PID and port files.
 Special files and top-level symbolic links are refused.
+Copy all hard links together in one tree. A single file with other hard links is refused.
 Windows volumes without sparse-file support store the full contents. The receipt counts these files in `expanded_sparse_files`.
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
 older files.

@@ -1488,3 +1488,13 @@ def test_merge_keeps_private_destination_directories(folders):
     assert (dst / "sub/file").read_bytes() == src.name.encode()
     assert (dst / "sub/extra").read_bytes() == b"private"
     assert [path.stat().st_mode & 0o777 for path in (dst, dst / "sub")] == [0o700, 0o700]
+
+
+def test_copy_does_not_read_unlisted_alias_as_single_file(tmp_path):
+    from dot_bridge import copy_files
+
+    marker = tmp_path / ".dot-bridge-lease"
+    marker.touch()
+    os.link(marker, tmp_path / "work")
+    with pytest.raises(ValueError, match="hard link"):
+        copy_files.inventory(tmp_path / "work")
