@@ -218,3 +218,9 @@ def test_pool_guide_explains_how_to_check_a_family_without_a_gateway_list():
     guide = reference.CLAUDE_GUIDE
     assert "gateway profile has no model list" in guide
     assert "count_tokens" in guide and "x-dot-bridge-effective-model" in guide
+
+
+def test_managed_storage_guide_explains_the_failed_build():
+    guide = reference.MANAGED_PACKAGES
+    for fact in ("subordinate IDs", "Podman", "BuildKit", "group 42", "dot_bridge compute up NAME"):
+        assert fact in guide

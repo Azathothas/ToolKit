@@ -472,10 +472,12 @@ MEASURED in one guest with `docker info`. The storage driver was `overlayfs`, wh
 Build there with `dot_bridge compute ssh NAME -- docker build DIRECTORY`.
 
 `dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon in a container.
-It needs the rootless setup of Docker.
-The user also needs a runtime directory and subordinate IDs.
-Today's managed container has none of these.
-The command ends with an error there.
+MEASURED in one managed container with RootlessKit and Podman 5.4.2.
+The account could create a user namespace and open both FUSE and TUN devices.
+It had no subordinate IDs. RootlessKit refused to start.
+Podman served a Docker socket using one mapped ID and fuse-overlayfs.
+A root-owned image ran with Compose. Plain `docker build` failed because BuildKit needed group 42 to unpack its image.
+A build using a non-root user also failed with the legacy builder.
 
 Where the command works, add `--driver fuse-overlayfs` if the container supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
 `--data-dir DIR` selects an existing guest directory. To keep layers after the container ends, mount persistent storage there. Use that storage for nothing else.
