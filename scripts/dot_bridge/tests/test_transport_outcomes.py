@@ -126,6 +126,7 @@ def test_http_terminal_status(tmp_path, monkeypatch, route, stream, source, stat
     monkeypatch.setattr(http, "GatewayServer", server)
     dispatcher = Mock()
     dispatcher.profile_ctx.codex_home = tmp_path
+    dispatcher.profile_ctx.name = "default"
     bundle = dispatcher._get_clients.return_value
     result = {"status": status, "text": "partial", "error": None, "usage": {}, "model": "m"}
 
