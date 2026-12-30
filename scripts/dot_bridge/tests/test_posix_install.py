@@ -516,29 +516,58 @@ def test_uninstall_removes_only_schedules_for_its_launcher(published, monkeypatc
 
 @pytest.mark.parametrize("reply", ["a" * 40, "<html>temporarily unavailable</html>", "abcd"])
 def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
+    import json
+    import zipfile
+
     bins = tmp_path / "bin"
     bins.mkdir()
     uv_log = tmp_path / "uv-log"
+    tree = "c8f57ae84f04fe445ac9513140095313bcc53e0e"  # Git's tree for the fixture below.
+    tag = "dot-bridge-v0.2.3"
+    archive_url = updater.archive_url("a" * 40).partition("#")[0]
+    with zipfile.ZipFile(tmp_path / "archive.zip", "w") as z:
+        z.writestr("repo/scripts/dot_bridge/pyproject.toml", b"approved project")
+    metadata = (
+        json.dumps({"sha": reply, "commit": {"tree": {"sha": tree}}})
+        if reply != "<html>temporarily unavailable</html>"
+        else reply
+    )
+    # Execute the actual embedded resolver with offline HTTP replies. The build stub records the verified source bytes.
+    python = bins / "python"
+    python.write_text(
+        f"#!{sys.executable}\n"
+        "import io, os, sys, urllib.request, zipfile, subprocess\nfrom pathlib import Path\n"
+        "home = Path(os.environ['HOME'])\n"
+        "def fetch(url, timeout):\n"
+        f"    if url.endswith('/commits/tags/{tag}?per_page=1'): return io.BytesIO({metadata.encode()!r})\n"
+        f"    assert url == {archive_url!r}\n    return (home / 'archive.zip').open('rb')\n"
+        "def build(argv, **kwargs):\n"
+        "    assert (argv[-1] / 'pyproject.toml').read_bytes() == b'approved project'\n"
+        "    argv[-2].mkdir()\n"
+        "    with zipfile.ZipFile(argv[-2] / 'dot_bridge-0.2.3-py3-none-any.whl', 'w') as wheel:\n"
+        "        wheel.writestr('dot_bridge-0.2.3.dist-info/METADATA', 'Name: dot-bridge\\nVersion: 0.2.3\\n')\n"
+        "subprocess.run = build\nurllib.request.urlopen = fetch\nsys.argv = sys.argv[2:]\nexec(sys.stdin.read())\n"
+    )
+    python.chmod(0o755)
     executable(
         bins / "uv",
         """case "$*" in
             --version) echo 'uv 0.13.15';;
             'tool dir') echo "$HOME/tools";;
             'tool dir --bin') echo "$HOME/bin";;
+            'python find 3.13') echo "$HOME/bin/python";;
             *) printf '%s\\n' "$@" > "$HOME/uv-log"; exit 19;;
         esac
         """,
     )
-    executable(bins / "curl", "echo " + shlex.quote(reply))
     env = dict(
         os.environ, HOME=str(tmp_path), XDG_DATA_HOME=str(tmp_path), PATH=str(bins) + os.pathsep + os.environ["PATH"]
     )
-    result = subprocess.run(
-        ["sh", PACKAGE / "install.sh", "--yes", "--ref", "dot-bridge-v0.2.3"], env=env, capture_output=True
-    )
+    result = subprocess.run(["sh", PACKAGE / "install.sh", "--yes", "--ref", tag], env=env, capture_output=True)
     if reply == "a" * 40:
-        assert result.returncode == 19
-        assert uv_log.read_text().splitlines()[-1] == updater.archive_url(reply)
+        assert result.returncode == 19, result.stderr
+        wheel = Path(uv_log.read_text().splitlines()[-1])
+        assert wheel.is_file() and wheel.parent.name == "tree-" + tree
     else:
         assert result.returncode != 0 and not uv_log.exists()
 

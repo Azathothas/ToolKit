@@ -402,10 +402,12 @@ def test_installer_registers_the_verified_public_bin_and_keeps_private_bins_temp
 def test_windows_ref_resolves_to_immutable_archive_before_install():
     script = (ROOT / "install.ps1").read_text()
     assert "git+" not in script
-    assert "commits/$Ref" in script and "[0-9a-f]{40}" in script
-    assert "archive/$commit.zip#subdirectory=scripts/dot_bridge" in script
+    assert "source, digest = resolve_archive(ref[0])" in script and "[0-9a-f]{40}" in script
+    assert "archive/{commit}.zip#subdirectory=scripts/dot_bridge" in script
     assert (
-        script.index("if ($DryRun)") < script.index("commits/$Ref") < script.index("Invoke-BridgeReplacement $Source")
+        script.index("if ($DryRun)")
+        < script.index("source, digest = resolve_archive(ref[0])")
+        < script.index("Invoke-BridgeReplacement $Source")
     )
 
 

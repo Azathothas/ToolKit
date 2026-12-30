@@ -42,3 +42,21 @@ def test_verified_mirror_wheel_is_built_once_and_checks_requested_version(tmp_pa
     archive.write_bytes(b"changed")
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         release_archive.prepared_wheel(*args)
+
+
+def test_archive_with_wrong_git_tree_never_reaches_the_build(tmp_path, monkeypatch):
+    archive = tmp_path / "release.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("repo/scripts/dot_bridge/pyproject.toml", b"different project")
+    monkeypatch.setattr(release_archive.subprocess, "run", lambda *_a, **_kw: pytest.fail("built different source"))
+    with pytest.raises(ValueError, match="Git tree mismatch"):
+        release_archive.prepared_wheel("uv", str(archive), "tree-" + "1" * 40, tmp_path / "wheels")
+
+
+@pytest.mark.parametrize("payload", [b"<html>unavailable</html>", b"PK"])
+def test_damage_is_reported_before_build(tmp_path, payload, monkeypatch):
+    archive = tmp_path / "release.zip"
+    archive.write_bytes(payload)
+    monkeypatch.setattr(release_archive.subprocess, "run", lambda *_a, **_kw: pytest.fail("build started"))
+    with pytest.raises(ValueError, match="incomplete release ZIP"):
+        release_archive.prepared_wheel("uv", str(archive), "tree-" + "a" * 40, tmp_path / "wheels")

@@ -15,11 +15,11 @@ import tomllib
 import urllib.error
 import urllib.request
 from functools import partial
-from http.client import HTTPException, IncompleteRead
 from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
-from . import __version__
+from . import __version__, release_archive
+from .release_archive import release_metadata
 from .distribution import verify_tool
 from .errors import BridgeError, redact_text
 from .fileio import atomic_write_text, read_shared, read_shared_bytes
@@ -60,23 +60,6 @@ KEPT_SINCE = (0, 2, 2)
 # that it does not know, such as "configuration update", before the selected release sees them.
 FORWARDS_SINCE = (0, 2, 0)
 LAUNCHERS = NAMES | {name.removesuffix(".exe") for name in NAMES}
-
-
-def release_metadata(url):
-    try:
-        with urllib.request.urlopen(url, timeout=20) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as exc:
-        headers = exc.headers or {}
-        if exc.code == 429 or (exc.code == 403 and headers.get("X-RateLimit-Remaining") == "0"):
-            delay = headers.get("Retry-After", "")
-            when = f"in {delay} seconds" if delay.isascii() and delay.isdecimal() else "after the limit resets"
-            raise ValueError(f"The release site rate limit was reached. Retry {when}.") from None
-        raise ValueError(f"The release site returned HTTP {exc.code}. Check access, then retry.") from None
-    except IncompleteRead:
-        raise ValueError("The release site sent an incomplete reply. Retry the download.") from None
-    except (HTTPException, OSError, ValueError):
-        raise ValueError("Could not read release metadata. Check access to the release site, then retry.") from None
 
 
 def release(pin):
@@ -520,30 +503,24 @@ def archive_url(revision):
 def pinned_archive(tag):
     if not TAG.fullmatch(tag):
         raise ValueError("Invalid release tag.")
-    metadata = release_metadata(f"{API.removesuffix('/releases')}/commits/{tag}")
-    try:
-        commit = metadata["sha"]
-        if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
-            raise ValueError
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise ValueError(f"Cannot verify the commit for {tag}. Check access to the release site and retry.") from exc
-    return archive_url(commit)
+    return release_archive.resolve_archive(tag, read=release_metadata)
 
 
 def install_version(folder, command):
     # Resolve only when downloading. Keep the exact source in the update report and reuse it for publication.
+    tree = None
     if command and command[-1] == archive_url(folder.name):
-        command[-1] = pinned_archive(folder.name)
+        command[-1], tree = pinned_archive(folder.name)
     if os.name == "posix":
         from .posix_install import owned_directory, owner_file
 
         with owned_directory(folder):
-            _populate_release(folder, command)
+            _populate_release(folder, command, tree)
             owner_file(folder).unlink()  # The complete release retains the inside name of the same lease.
     else:
         check_windows_target(folder / "tools/dot-bridge")
         folder.mkdir()
-        _populate_release(folder, command)
+        _populate_release(folder, command, tree)
 
 
 def _installer_lines(stream):
@@ -565,13 +542,18 @@ def _installer_lines(stream):
         yield redact_text(line).rstrip("\r\n") + "\n"
 
 
-def _populate_release(folder, command):
+def _populate_release(folder, command, tree=None):
     (folder / "installing").touch()
     if os.name != "posix":
         (folder / "lease").touch()
     # uv can outlive a killed updater. Its open lease keeps recovery from removing the
     # destination while uv can still create files there, even when uv runs outside that tree.
     with reader(folder) as lease:
+        if tree:
+            source = command[-1]
+            wheel = release_archive.prepared_wheel(command[0], source, tree, folder / "w", folder.name)
+            atomic_write_text(folder / "archive.json", json.dumps({"url": source, "tree": tree}))
+            command = [*command[:-1], str(wheel)]
         if os.name == "nt":
             import msvcrt
 
@@ -746,8 +728,27 @@ def replace_first(root, launcher, uv, tag, source=None):
     if not uv:
         raise ValueError("The verified release is selected but uv could not be located.")
     bins = launcher.parent
+    tree = None
     if not source or source == archive_url(tag):
-        source = pinned_archive(tag)
+        try:
+            record = json.loads(read_shared(root / VERSIONS / tag / "archive.json"))
+            source, tree = record["url"], record["tree"]
+            if not re.fullmatch(
+                re.escape(REPO) + r"/archive/[a-f0-9]{40}\.zip#subdirectory=scripts/dot_bridge", source
+            ) or not re.fullmatch(r"tree-[0-9a-f]{40}", tree):
+                raise ValueError("Invalid cached release identity. Inspect the installed release before retrying.")
+        except FileNotFoundError:
+            source, tree = pinned_archive(tag)
+    elif match := re.fullmatch(
+        re.escape(REPO) + r"/archive/([a-f0-9]{40})\.zip#subdirectory=scripts/dot_bridge", source
+    ):
+        source, tree = release_archive.resolve_archive(match[1], read=release_metadata)
+    if tree:
+        if os.name == "nt":
+            cache = Path(bridge_env.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "DotBridge/wheels"
+        else:
+            cache = Path(bridge_env.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "dot-bridge/wheels"
+        source = str(release_archive.prepared_wheel(uv, source, tree, cache, tag))
     if os.name == "nt":
         anchor = root
         if len(root.parents) > 2 and GENERATION.fullmatch(root.parts[-3]):

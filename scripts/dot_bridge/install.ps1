@@ -129,7 +129,8 @@ function Read-Uv([string]$Arguments) {
     return $text.Trim()
 }
 function Resolve-BridgeSource {
-    if ($Sha256) {
+    if ($Sha256 -or $Ref) {
+        $digest = if ($Sha256) { $Sha256 } else { 'resolve' }
         $python = Read-Uv 'python find 3.13'
         if ($LASTEXITCODE -ne 0) {
             & $uv python install 3.13 | Out-Host
@@ -144,6 +145,7 @@ function Resolve-BridgeSource {
 """Verify a caller-pinned release ZIP before running its build. Also embedded in the two bootstrap scripts."""
 
 import hashlib
+import json
 import ntpath
 import os
 import re
@@ -151,10 +153,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 from email.parser import BytesParser
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 from pathlib import Path, PureWindowsPath
 
 
@@ -178,7 +181,63 @@ def wheel_in(folder, revision):
     return wheel
 
 
-def unpack_project(archive_file, tree):
+REPOSITORY = "https://github.com/Azathothas/ToolKit"
+COMMIT_API = "https://api.github.com/repos/Azathothas/ToolKit/commits/"
+
+
+def release_metadata(url):
+    try:
+        with urllib.request.urlopen(url, timeout=20) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        headers = exc.headers or {}
+        if exc.code == 429 or (exc.code == 403 and headers.get("X-RateLimit-Remaining") == "0"):
+            delay = headers.get("Retry-After", "")
+            when = f"in {delay} seconds" if delay.isascii() and delay.isdecimal() else "after the limit resets"
+            raise ValueError(f"The release site rate limit was reached. Retry {when}.") from None
+        raise ValueError(f"The release site returned HTTP {exc.code}. Check access, then retry.") from None
+    except IncompleteRead:
+        raise ValueError("The release site sent an incomplete reply. Retry the download.") from None
+    except (HTTPException, OSError, ValueError):
+        raise ValueError("Could not read release metadata. Check access to the release site, then retry.") from None
+
+
+def resolve_archive(ref, read=None):
+    if not re.fullmatch(r"[a-zA-Z0-9._/-]+", ref):
+        raise ValueError("Invalid release revision. Check the requested tag.")
+    selector = "tags/" + ref if re.fullmatch(r"dot-bridge-v[0-9]+\.[0-9]+\.[0-9]+", ref) else ref
+    url = COMMIT_API + selector + "?per_page=1"
+    row = (read or release_metadata)(url)
+    try:
+        commit, tree = row["sha"], row["commit"]["tree"]["sha"]
+        if not all(isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) for value in (commit, tree)):
+            raise ValueError
+        if re.fullmatch("[0-9a-f]{40}", ref) and ref != commit:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(f"Cannot verify the commit and tree for {ref}. Check the release site and retry.") from None
+    return f"{REPOSITORY}/archive/{commit}.zip#subdirectory=scripts/dot_bridge", "tree-" + tree
+
+
+def git_object(kind, contents):
+    header = kind + b" " + str(len(contents)).encode("ascii") + b"\0"
+    return hashlib.sha1(header + contents).digest()
+
+
+def tree_id(entries, normalized=False):
+    records = []
+    for name, child in entries.items():
+        if isinstance(child, dict):
+            mode, digest, sort_name = b"40000", tree_id(child, normalized), name + b"/"
+        else:
+            mode, raw, canonical = child
+            digest, sort_name = canonical if normalized else raw, name
+        records.append((sort_name, mode + b" " + name + b"\0" + digest))
+    return git_object(b"tree", b"".join(record for _, record in sorted(records)))
+
+
+def unpack_project(archive_file, tree, expected_tree=None):
+    entries = {}
     reserved = getattr(ntpath, "isreserved", lambda part: PureWindowsPath(part).is_reserved())
     with zipfile.ZipFile(archive_file) as archive:
         roots = {
@@ -189,7 +248,12 @@ def unpack_project(archive_file, tree):
         if len(roots) != 1:
             raise ValueError("Cannot identify the project in the ZIP. Supply the full release archive.")
         prefix = roots.pop()
-        for member in archive.infolist():
+        members = archive.infolist()
+        if expected_tree and (len(members) > 100_000 or sum(m.file_size for m in members) > 512 * 1024**2):
+            raise ValueError(
+                "Release ZIP exceeds the verified download limit. Use a release ZIP with its trusted SHA-256."
+            )
+        for member in members:
             # Strip the repository wrapper to keep the Windows staging path short.
             if not member.filename.startswith(prefix):
                 raise ValueError("Unexpected archive root. Check the release ZIP and retry.")
@@ -207,22 +271,51 @@ def unpack_project(archive_file, tree):
                     raise ValueError("Unexpected archive path. Check the release ZIP and retry.")
             path = tree.joinpath(*parts)
             if member.is_dir():
-                path.mkdir(parents=True, exist_ok=True)
-                continue
+                continue  # Git trees contain only directories that lead to tracked files.
             mode = member.external_attr >> 16
             if mode & 0o170000 not in (0, 0o100000):
                 raise ValueError("Unexpected archive file type. Check the release ZIP and retry.")
             path.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(member) as source, path.open("xb") as destination:
-                shutil.copyfileobj(source, destination)
+                if expected_tree:
+                    if member.file_size > 64 * 1024**2:
+                        raise ValueError("Oversized release member. Supply a release ZIP with its trusted SHA-256.")
+                    data = source.read()
+                    destination.write(data)
+                    raw = canonical = git_object(b"blob", data)
+                    if path.suffix.lower() in {".ps1", ".psm1", ".psd1", ".bat", ".cmd"} and b"\r\n" in data:
+                        # git archive applies the repository's eol=crlf rules to these files.
+                        lf = data.replace(b"\r\n", b"\n")
+                        if lf.replace(b"\n", b"\r\n") == data:
+                            canonical = git_object(b"blob", lf)
+                    parent = entries
+                    for part in parts[:-1]:
+                        parent = parent.setdefault(part.encode("utf-8"), {})
+                    parent[parts[-1].encode("utf-8")] = (b"100755" if mode & 0o111 else b"100644", raw, canonical)
+                else:
+                    shutil.copyfileobj(source, destination)
             if mode & 0o111:
                 path.chmod(0o700)
+    if (
+        expected_tree
+        and tree_id(entries).hex() != expected_tree
+        and tree_id(entries, normalized=True).hex() != expected_tree
+    ):
+        raise ValueError("Release ZIP Git tree mismatch. Check access to the release site and retry.")
     return tree / "scripts/dot_bridge"
 
 
 def prepared_wheel(uv, source, expected, cache, revision=""):
+    try:
+        return _prepare(uv, source, expected, cache, revision)
+    except (HTTPException, zipfile.BadZipFile, EOFError):
+        raise ValueError("Invalid or incomplete release ZIP. Check the download and retry.") from None
+
+
+def _prepare(uv, source, expected, cache, revision):
     expected = expected.lower()
-    if not re.fullmatch("[0-9a-f]{64}", expected):
+    tree = expected[5:] if re.fullmatch(r"tree-[0-9a-f]{40}", expected) else None
+    if not tree and not re.fullmatch("[0-9a-f]{64}", expected):
         raise ValueError("Supply the trusted 64-digit SHA-256 of the release ZIP.")
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     if cache.is_symlink() or (
@@ -244,25 +337,38 @@ def prepared_wheel(uv, source, expected, cache, revision=""):
         return wheel
 
     if folder.is_dir():
-        if not remote and file_hash(Path(source)) != expected:
+        if not remote and not tree and file_hash(Path(source)) != expected:
             raise ValueError("Release ZIP SHA-256 mismatch. Check the archive against the published checksum.")
         return cached()
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir=cache) as stage:
-        scratch, output = Path(tmp), Path(stage) / "wheel"
+        scratch, output = Path(tmp), Path(tmp) / "wheel"
         archive_file = scratch / "release.zip"
         stream = urllib.request.urlopen(source.partition("#")[0], timeout=60) if remote else open(source, "rb")
         with stream, archive_file.open("xb") as destination:
-            shutil.copyfileobj(stream, destination, length=1024 * 1024)
-        if file_hash(archive_file) != expected:
+            size = 0
+            digest = hashlib.sha256()
+            while block := stream.read(1024 * 1024):
+                size += len(block)
+                if tree and size > 512 * 1024**2:
+                    raise ValueError(
+                        "Release ZIP exceeds the download limit. Use a local ZIP with its trusted SHA-256."
+                    )
+                digest.update(block)
+                destination.write(block)
+        if not tree and digest.hexdigest() != expected:
             raise ValueError("Release ZIP SHA-256 mismatch. Check the archive against the published checksum.")
-        project = unpack_project(archive_file, scratch / "src")
+        project = unpack_project(archive_file, scratch / "src", tree)
         subprocess.run(
             [uv, "build", "--wheel", "--python", "3.13", "--out-dir", output, project], stdout=sys.stderr, check=True
         )
         wheel = wheel_in(output, revision)
-        (output / "wheel.sha256").write_text(file_hash(wheel), encoding="ascii")
+        # The build child can outlive a killed installer. Only the parent writes into the cache.
+        complete = Path(stage) / "complete"
+        complete.mkdir()
+        shutil.copy2(wheel, complete / wheel.name)
+        (complete / "wheel.sha256").write_text(file_hash(wheel), encoding="ascii")
         try:
-            output.rename(folder)
+            complete.rename(folder)
         except OSError:
             if not folder.is_dir():
                 raise
@@ -273,24 +379,17 @@ def prepared_wheel(uv, source, expected, cache, revision=""):
 if __name__ == "__main__":
     try:
         uv, source, digest, cache, *ref = sys.argv[1:]
-        print(prepared_wheel(uv, source, digest, Path(cache), *ref).name)
+        if digest == "resolve":
+            source, digest = resolve_archive(ref[0])
+        wheel = prepared_wheel(uv, source, digest, Path(cache), *ref)
+        print(wheel.relative_to(cache).as_posix())
     except (OSError, ValueError, HTTPException, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"Cannot prepare the release wheel: {exc}") from None
-'@ | & $python -IB - $uv $Source $Sha256 $cache $Ref
+'@ | & $python -IB - $uv $Source $digest $cache $Ref
         if ($LASTEXITCODE -ne 0) { exit 4 }
-        return Join-Path (Join-Path $cache $Sha256) $name
+        return Join-Path $cache $name
     }
-    if (!$Ref) { return $Source }
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    try {
-        $revision = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Uri "https://api.github.com/repos/Azathothas/ToolKit/commits/$Ref"
-        $commit = [string]$revision.sha
-        if ($commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid commit.' }
-    } catch {
-        throw "Cannot verify the commit for $Ref. Check the revision and release site, then rerun this installer."
-    }
-    Write-Host "Verified $Ref at $commit"
-    return "https://github.com/Azathothas/ToolKit/archive/$commit.zip#subdirectory=scripts/dot_bridge"
+    return $Source
 }
 $bin = Read-Uv 'tool dir --bin'
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

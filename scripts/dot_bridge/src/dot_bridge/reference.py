@@ -854,9 +854,18 @@ def manual_prose(text):
         (
             "Use `--ref REF` or `-Ref REF` for a published revision.",
             "Pass the release tag with `--ref` on Unix or `-Ref` on Windows.",
-            "To verify the release ZIP, supply a trusted SHA-256 with `--sha256 DIGEST` or `-Sha256 DIGEST`.",
-            "Use `--source FILE.zip` or `-Source FILE.zip` with that digest for a local mirror copy.",
-            "The installer keeps the verified build in its per-user wheels directory for later installations.",
+        ),
+        (
+            "Pass the release tag with `--ref` on Unix or `-Ref` on Windows. Preview with",
+            "Pass the release tag with `--ref` on Unix or `-Ref` on Windows. "
+            "The installer compares the archive's files and executable bits with the release site's Git tree before building. "
+            "For an independent checksum, pass `--sha256 DIGEST` or `-Sha256 DIGEST` from a trusted publisher. "
+            "Use `--source FILE.zip` or `-Source FILE.zip` with that digest for a local mirror copy. "
+            "The installer keeps the verified wheel in its per-user wheels directory. Preview with",
+        ),
+        (
+            "On Windows, finish open work before upgrading or removing the tool.",
+            "On Windows, finish open work before removing the tool. Release updates can run beside open clients.",
         ),
         (
             "Rerun to replace the tool.",

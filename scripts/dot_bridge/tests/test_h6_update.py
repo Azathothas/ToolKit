@@ -1162,11 +1162,11 @@ def test_install_pins_archive_before_starting_uv(tmp_path, monkeypatch, sha):
     calls = []
 
     def commit(url, timeout):
-        assert url.endswith("/commits/" + tag)
-        return BytesIO(json.dumps(dict(sha=sha)).encode())
+        assert url.endswith("/commits/tags/" + tag + "?per_page=1")
+        return BytesIO(json.dumps(dict(sha=sha, commit={"tree": {"sha": "b" * 40}})).encode())
 
     monkeypatch.setattr(updater.urllib.request, "urlopen", commit)
-    monkeypatch.setattr(updater, "_populate_release", lambda folder, cmd: calls.append(cmd[-1]))
+    monkeypatch.setattr(updater, "_populate_release", lambda folder, cmd, tree: calls.append((cmd[-1], tree)))
     cmd = [
         "uv",
         "tool",
@@ -1181,7 +1181,7 @@ def test_install_pins_archive_before_starting_uv(tmp_path, monkeypatch, sha):
         assert not calls
     else:
         updater.install_version(tmp_path / tag, cmd)
-        assert calls == [f"{updater.REPO}/archive/{sha}.zip#subdirectory=scripts/dot_bridge"]
+        assert calls == [(f"{updater.REPO}/archive/{sha}.zip#subdirectory=scripts/dot_bridge", "tree-" + "b" * 40)]
 
 
 def test_failed_installer_reports_redacted_diagnostic(tmp_path):
