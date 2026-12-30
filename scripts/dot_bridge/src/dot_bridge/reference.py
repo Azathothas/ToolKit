@@ -2214,6 +2214,7 @@ member with room. If all credit windows are full, it can wait for one to open.
 
 The pool reports its earliest eligible retry. A refusing member can have a later reset.
 Run `dot_bridge status --json` for the local count and earliest check under `gateway.limit_wait`.
+
 During a wait, a named pool picks up added members from its existing grant.
 Changing the principals, removing members or changing a routing rule requires restarting the listener.
 A listener started with `--pool-profiles` uses the list supplied at startup.
@@ -2240,6 +2241,7 @@ The MCP tool `dot_quota` shows the selected account's refusal under `codex.recor
 Local cap and recorded quota refusals before dispatch report `x-dot-bridge-billing: none`.
 The per-user file `~/.dot_bridge/accounts/codex_limit.json` stores account refusals. Its `.lock` file serializes updates.
 The adjacent `codex_checks.json` shares the lock and records usage check times.
+
 While that lock is busy, `codex_pending/` records closed readings and completed retries. The next journal access applies them to the matching refusal.
 The pool stores separate routing records and locks under `D/pools/*/codex/`, inside the gateway profile's bridge directory.
 Models with member-specific credit assignments keep their routing records under `D/pools/*/credits/`.
@@ -2644,6 +2646,7 @@ and boot.
 For several profiles, run `dot_bridge compute ssh-config --all-profiles --output FILE`.
 The command lists each running lease and writes a separate Host block for it.
 If two leases share a name, the command adds the profile name and, when necessary, a number.
+
 Use the printed names with `ssh -F FILE NAME.dbr`, `scp -F FILE NAME.dbr:PATH .` or `rsync -e "ssh -F FILE" NAME.dbr:PATH .`.
 Quote paths with spaces. You can also put the printed Include line first in your SSH configuration.
 Repeat after adding, renaming or ending leases. Only the marked section changes when you update the file.
@@ -2959,6 +2962,7 @@ Only selected hosts proceed to guest admission.
 
 The fleet records rejected hosts before release. Its lease timer can continue their retirement after an interruption.
 Use `compute up --cancel LIST` to release outstanding spares. A service outage can delay confirmation.
+
 Fleet checks compare fast proxy refusals with probes on the same endpoint from peers on the same account.
 A shared account failure alone leaves those candidates eligible. A separate fault can rule out a host while its peers are healthy.
 
@@ -3476,10 +3480,12 @@ To renew a lease without further commands, use `compute up --keep 48h` or `compu
 `--until TIME` or `--off`. The lease timer renews the service grant about 3 hours before its end, without a terminal.
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
+
 The timer checks for unsaved work outside declared outputs at most once every 15 minutes.
 Each check has three seconds. A missed check leaves the previous measurement in place.
 Warnings show bytes, files, the age of the measurement and whether the check finished.
 The count covers the checked folders. Later writes, other folders, and container storage can hold additional work.
+
 A zero count still warns before the lease ends.
 Before an unrenewed lease ends, look for `lease.ending` in `dot_bridge events` or a desktop notification.
 Run `dot_bridge compute save NAME` to save the work on this PC.

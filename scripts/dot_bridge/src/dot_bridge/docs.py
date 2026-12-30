@@ -426,11 +426,18 @@ def cli_text(spec, owner=None):
             out.append(table(["Usage", "Requirement and default", "Purpose"], options))
         if key == "serve":
             out.append(
-                "Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `--codex-model MODEL`. "
-                "Those models use Codex credits by default. Use `--dot-model-member MODEL=PROFILE` to assign Dot credits on a member.\n\n"
-                "Open places across those models with `dot_bridge gateway share set --codex --max 3`. "
-                "Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new Codex admissions. "
-                "Running turns keep their places through tool calls. A place also stays one minute after completion.\n\n"
+                (
+                    "Select `--allow-codex-credits` and repeat `--codex-model MODEL` for models that should use Codex credits. "
+                    "Other models use Dot credits. To keep a specific member on Dot credits, pass `--dot-model-member MODEL=PROFILE`.\n\n"
+                    "Set a shared cap with `dot_bridge gateway share set --codex --max 3` (0 to 9223372036854775807). "
+                    "A zero or expired cap blocks new Codex admissions, as does `dot_bridge gateway share remove --codex`. "
+                    if owner
+                    else "Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `--codex-model MODEL`. "
+                    "Those models use Codex credits by default. Use `--dot-model-member MODEL=PROFILE` to assign Dot credits on a member.\n\n"
+                    "Open places across those models with `dot_bridge gateway share set --codex --max 3`. "
+                    "Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new Codex admissions. "
+                )
+                + "Running turns keep their places through tool calls. A place also stays one minute after completion.\n\n"
                 "At a full cap, machine worker streams can queue. "
                 "They wait in arrival order up to `--limit-wait`. "
                 "Other requests receive HTTP 429 `gateway_share_limit`. "
@@ -540,10 +547,16 @@ def cli_text(spec, owner=None):
                 "Run `dot_bridge doctor` for the reason a saved entry cannot start.\n\n"
                 "Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. "
                 "The checks cover worker, lease and checkpoint records. "
-                "To select an older release, use `dot_bridge update --to dot-bridge-v0.2.1`.\n\n"
-                "Preview a downgrade with `--dry-run --json`. The `guest_kits` list names incompatible or unconfirmed guests in configured profiles. "
-                "Answer yes at the terminal or add `--yes` to accept this warning. Scripts and JSON mode require the flag. "
-                "Run the update on the PC where the bridge is installed."
+                + (
+                    "Choose the earlier version on the installation PC with `dot_bridge update --to dot-bridge-v0.2.1`.\n\n"
+                    "First add `--dry-run --json` and inspect `guest_kits` for incompatible or unconfirmed guests across configured profiles. "
+                    "Accept the warning interactively or pass `--yes`. Include `--yes` in scripts and JSON mode."
+                    if owner
+                    else "To select an older release, use `dot_bridge update --to dot-bridge-v0.2.1`.\n\n"
+                    "Preview a downgrade with `--dry-run --json`. The `guest_kits` list names incompatible or unconfirmed guests in configured profiles. "
+                    "Answer yes at the terminal or add `--yes` to accept this warning. Scripts and JSON mode require the flag. "
+                    "Run the update on the PC where the bridge is installed."
+                )
             )
         if key == "events":
             out.append(
@@ -1250,7 +1263,7 @@ def profile_text(ps, *, skill=False):
     return "\n\n".join(out)
 
 
-def state_text(spec):
+def state_text(spec, *, skill=False):
     agent_errors = agent_spec.documented_errors()
     return "\n\n".join(
         [
@@ -1274,10 +1287,16 @@ def state_text(spec):
                 ["Location", "Scope", "Owner", "Use"],
                 [(k, v.scope, v.source, v.purpose) for k, v in sorted(registry.FILES.items()) if printed(k)],
             ),
-            "The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals. "
-            "The adjacent `codex_checks.json` stores usage check times and early retry evidence. "
-            "`codex_limit.json.lock` serializes writes to both files. Pool routing files for these models live under `D/pools/*/codex/`.\n\n"
-            "On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. "
+            (
+                "Check refusals in `~/.dot_bridge/accounts/codex_limit.json`. "
+                "See `codex_checks.json` beside it for usage check times and evidence of an early reset. "
+                "Both writers use `codex_limit.json.lock`. Look in `D/pools/*/codex/` for routing records.\n\n"
+                if skill
+                else "The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals. "
+                "The adjacent `codex_checks.json` stores usage check times and early retry evidence. "
+                "`codex_limit.json.lock` serializes writes to both files. Pool routing files for these models live under `D/pools/*/codex/`.\n\n"
+            )
+            + "On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. "
             "Another installer can hold it. Then wait for that run to finish. Retry after that.",
             "## Failure reference",
             "HTTP 410 `reader_timeout` means the gateway stopped a turn. "
@@ -1475,7 +1494,7 @@ def skills(spec):
             if record["tools"]:
                 parts.append(mcp_text(spec, name))
         if name == "dot-bridge-operator":
-            parts.extend([network_text(spec), state_text(spec)])
+            parts.extend([network_text(spec), state_text(spec, skill=True)])
         if name == "dot-bridge-compute":
             pins = [
                 line.split("\t")[:2]

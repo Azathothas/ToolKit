@@ -273,3 +273,23 @@ def test_installation_exit_codes_have_their_own_paragraph():
     manual = (docs.BRIDGE / "README.md").read_text()
     (block,) = [p for p in manual.split("\n\n") if "Exit code 15 means dot_bridge is installed" in p]
     assert block.startswith("Exit code 13")
+
+
+def test_pool_and_lease_guides_keep_decisions_in_short_paragraphs():
+    import re
+
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf-8")
+    for phrase in (
+        "earliest eligible retry",
+        "codex_pending/",
+        "For several profiles, run",
+        "The fleet records rejected hosts",
+        "without further commands",
+        "A missed check leaves",
+    ):
+        blocks = [p for p in manual.split("\n\n") if phrase in p and not p.startswith("|")]
+        assert blocks, phrase
+        for block in blocks:
+            sentences = re.split(r"(?<=[.?!])\s+", block.strip())
+            assert len(sentences) <= 6, phrase
+            assert max(len(s.split()) for s in sentences) <= 25, phrase

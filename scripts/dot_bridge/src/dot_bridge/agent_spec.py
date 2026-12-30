@@ -1068,7 +1068,7 @@ def _stamp_block() -> str:
     return (
         f"Tool spec `{spec_hash()}`. `worker_list` and `bridge_capabilities` report the running server's "
         "`server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only "
-        "its checkout copy for the advisory. After a server change, reconnect the MCP server. "
+        "its checkout copy for the advisory.\n\nAfter a server change, reconnect the MCP server. "
         "Refresh the client with `dot_bridge install-skill --target codex --force` or "
         "`dot_bridge install-skill --target claude-code --force`. For remote Codex, run "
         "`dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps."
