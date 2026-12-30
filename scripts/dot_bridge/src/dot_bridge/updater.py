@@ -874,8 +874,12 @@ def finish_first_update():
         return  # Another helper is already waiting for this switch.
 
 
+def profile_folders(ctx):
+    return sorted({ctx.codex_home, *(r.codex_home for r in ctx.discovered)})
+
+
 def client_homes(ctx):
-    return sorted({p for p in [ctx.codex_home, *(r.codex_home for r in ctx.discovered)] if p.is_dir()})
+    return [p for p in profile_folders(ctx) if p.is_dir()]
 
 
 def older_processes(tools):
@@ -1297,7 +1301,7 @@ def update_release(args, *, ask=None):
                     f"Or let it run to its end without a renewal: {'; '.join(m['let_end'] for m in kept)}"
                 )
         if guests := guests_after_downgrade(
-            tag, homes, launcher, previous=active or base_tag, development=not active and base_commit
+            tag, profile_folders(ctx), launcher, previous=active or base_tag, development=not active and base_commit
         ):
             report["guest_kits"] = guests
             names = ", ".join(row["name"] + " (" + row["kit"] + ")" for row in guests)

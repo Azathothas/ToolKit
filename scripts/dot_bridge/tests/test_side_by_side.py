@@ -577,3 +577,27 @@ def test_only_a_downgrade_checks_the_target_guest_kit(update, monkeypatch, base,
     assert {r["name"]: r["kit"] for r in report.get("guest_kits", [])} == (
         {"earlier": "incompatible", "pending": "unconfirmed"} if expected else {}
     )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX directory search permissions")
+def test_an_inaccessible_discovered_home_stops_a_downgrade(update, monkeypatch):
+    args, root, home, _ = update
+    parent = home.parent / "private"
+    other = parent / "profile"
+    leases(other).write_text("{}")
+    monkeypatch.setattr(
+        updater,
+        "resolve_profile",
+        lambda **kw: SimpleNamespace(codex_home=home, discovered=[SimpleNamespace(codex_home=other)]),
+    )
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "release", lambda _: TAG + "0.2.2")
+    parent.chmod(0)
+    try:
+        if os.access(other, os.R_OK):
+            pytest.skip("directory permissions are bypassed by this user")
+        result = updater.update_release(args, ask=lambda message: True)
+    finally:
+        parent.chmod(0o700)
+    assert str(other) in result["error"] and "compute list" in result["error"]
+    assert not (root / VERSIONS / "current").exists()
