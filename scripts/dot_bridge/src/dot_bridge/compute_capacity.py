@@ -34,7 +34,11 @@ def explain(manager, report, *, profiles=None):
                 manager if home == manager.home else Environments(home, None, SimpleNamespace(auth=AuthManager(home)))
             )
             for handle, row in source.records(errors=errors).items():
-                if row.get("account") == account and not row.get("reservation_released"):
+                if row.get("reservation_released"):
+                    continue
+                if not row.get("account"):
+                    partial = True
+                elif row["account"] == account:
                     leases.add(row.get("environment_id") or handle)
             partial |= bool(errors)
             if (
@@ -48,7 +52,7 @@ def explain(manager, report, *, profiles=None):
             partial = True
     count = len(leases)
     number = f"{'at least ' if partial else ''}{count} recorded lease{'s' if count != 1 else ''}"
-    detail = f"The account selected by profile {profile} has {number} on this PC."
+    detail = f"The checked profile records show {number} for the account selected by profile {profile}."
     if available:
         detail += (
             " Locally available configurations by profile are "
@@ -56,7 +60,7 @@ def explain(manager, report, *, profiles=None):
             + "."
         )
     elif profiles is None or len(homes) > 1:
-        detail += " No other profile has confirmed room."
+        detail += " No other checked profile has confirmed room."
     report["detail"] = " ".join(filter(None, (report.get("detail"), detail)))
     report["capacity"] = {"profile": profile, "recorded_leases": count, "available_profiles": available}
     if partial:

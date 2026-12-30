@@ -1412,3 +1412,24 @@ def test_journal_write_failure_still_attempts_release_of_rejected_hosts(cloud, m
     report, code = cloud.up("work", "--count", "1", "--over", "2", "--cpu", "wanted")
     assert code and report["given_out"] == []
     assert cloud.leases == len(cloud.ended) == 2 and not report["not_given_out"]
+
+
+def test_capacity_counts_only_identified_leases_in_the_checked_profiles(cloud, monkeypatch):
+    from dot_bridge import compute_capacity, mcp_compute, mcp_profile_leases
+
+    first = cloud.lease("first")
+    cloud.lease("unattributed")
+    row = {**cloud.manager.record(first), "account": "offline", "environment_id": "shared"}
+    cloud.manager._store(first, row)
+    other = Environments(cloud.home / "second", None, None)
+    other.path.parent.mkdir(parents=True)
+    other._store("env-" + "a" * 32, row)
+    other._store("env-" + "b" * 32, {**row, "environment_id": "another"})
+    monkeypatch.setattr(mcp_profile_leases, "capacity", lambda *a, **k: 0)
+    for homes, expected in (({cloud.home: "current"}, 1), ({cloud.home: "current", other.home: "second"}, 2)):
+        report = {}
+        compute_capacity.explain(cloud.manager, report, profiles=homes)
+        assert report["capacity"]["recorded_leases"] == expected
+        assert report["capacity"].get("partial") and "checked profile records" in report["detail"]
+        view = mcp_compute.compact(report, 1, http=len(homes) == 1)
+        assert view["capacity"]["partial"] and view["capacity"]["recorded_leases"] == expected
