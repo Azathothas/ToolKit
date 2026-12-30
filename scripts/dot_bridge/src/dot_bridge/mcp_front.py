@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 """Answer the handshake of a stdio MCP session before the program is loaded.
 
-A short-lived interpreter prepares a missing listing with the ordinary stdio server. Later sessions reuse the listing
-for the same program, options and settings. A request that requires the runtime replays earlier messages in order.
+On a cache miss the ordinary server prepares the listing and serves the entire session.
+Later sessions reuse it until a request needs the runtime.
 
 SPDX-License-Identifier: 0BSD
 """
@@ -33,9 +33,13 @@ def _place(args):
     words = list(args)
     home = bridge_env.get("CODEX_HOME")
     if words[:1] == ["--codex-home"] and len(words) >= 2:
+        if words[1].startswith("-"):
+            return None
         home = words[1].strip() or home
         del words[:2]
-    if words != ["mcp"] and not (len(words) == 3 and words[:2] == ["mcp", "--tool-set"]):
+    if words != ["mcp"] and not (
+        len(words) == 3 and words[:2] == ["mcp", "--tool-set"] and words[2] in ("workers", "full", "compute")
+    ):
         return None
     if any(bridge_env.get(k) for k in ("MSYSTEM", "DOT_BRIDGE_MSYS_ARGS", "DOT_BRIDGE_WORKSPACE_ROOT")):
         return None
@@ -122,51 +126,64 @@ def _read_listing(path):
     return {}
 
 
-def _describe(args):
-    """Use the regular parser, startup checks and wire encoder in a short-lived interpreter."""
-    import io
-    from .__main__ import _ensure_streams
-    from .cli import main
+def _serve(args, listing=None):
+    """Start the stdio dispatcher for the exact default-option forms accepted by _place."""
+    from filelock import Timeout
+    from . import lock_holder, rpc_log, wire
+    from .analytics import client_context
+    from .errors import BridgeError, classify_upstream
+    from .mcp_stdio import McpDispatcher, run_stdio_server
+    from .profiles import resolve_profile
+
+    home = args[1] if args[:1] == ["--codex-home"] else None
+    tool_set = args[-1] if args[-2:-1] == ["--tool-set"] else "workers"
+    restore = None
+    try:
+        with client_context("dot_bridge"):
+            profile = resolve_profile(codex_home=home, strict_profile_mode=True)
+            restore = rpc_log.configure(None, rpc_log.log_path(profile.codex_home))
+            wire.bind_home(profile.codex_home)
+            root = Path.cwd()
+            dispatcher = McpDispatcher(profile, tool_set=tool_set, allowed_file_root=root, result_root=root)
+            if listing is not None:
+                _prepare_listing(listing, dispatcher)
+            return run_stdio_server(dispatcher)
+    except (BridgeError, Timeout) as exc:
+        error = lock_holder.error(exc) if isinstance(exc, Timeout) else classify_upstream(exc)
+        print(f"dot_bridge: {error}", file=sys.stderr, flush=True)
+        return 1
+    except Exception as exc:
+        import subprocess
+        from .compute_errors import said
+
+        kind = "" if isinstance(exc, subprocess.SubprocessError) else "unexpected error: "
+        print(f"dot_bridge: {kind}{said(exc)}", file=sys.stderr, flush=True)
+        return 2
+    finally:
+        if restore:
+            restore()
+
+
+def _prepare_listing(path, dispatcher):
+    """Cache only server-defined requests, before client identity or roots can affect the dispatcher."""
     from .mcp_stdio import SUPPORTED_PROTOCOL_VERSIONS
 
-    _ensure_streams()
     messages = [
         {"jsonrpc": "2.0", "method": "initialize", "params": {"protocolVersion": version}}
         for version in (None, *SUPPORTED_PROTOCOL_VERSIONS)
     ]
     messages.append({"jsonrpc": "2.0", "method": "tools/list"})
+    answers = {}
     for msg in messages:
         msg["id"] = 0
-        msg["id"] = _question(msg)
-    sys.stdin = io.StringIO("".join(json.dumps(msg) + "\n" for msg in messages))
-    return main(args)
-
-
-def _first_listing(args):
-    import subprocess
-
-    # Keep interpreter isolation, warning filters and diagnostic flags on the child.
-    cmd = [
-        sys.executable,
-        *subprocess._args_from_interpreter_flags(),
-        "-P",
-        "-c",
-        "import sys; from dot_bridge.mcp_front import _describe; sys.exit(_describe(sys.argv[1:]))",
-        *args,
-    ]
-    child = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-    if child.returncode:
-        if child.stdout:
-            sys.stdout.buffer.write(child.stdout)
-            sys.stdout.flush()
-        return child.returncode, {}
-    answers = {}
-    for line in child.stdout.splitlines():
-        reply = json.loads(line)
-        if "result" not in reply:
-            return None, {}
-        answers[reply["id"]] = reply["result"]
-    return None, answers
+        reply = dispatcher.handle_message(msg)
+        if not reply or "result" not in reply:
+            return
+        answers[_question(msg)] = reply["result"]
+    try:
+        _save(path, answers)
+    except OSError:
+        pass  # The session can run normally without a cache.
 
 
 def _save(path, known):
@@ -185,7 +202,7 @@ def _save(path, known):
 
 
 def quick(args):
-    """The exit code of a session without a call. None: the caller starts the real server, which goes on from here."""
+    """Run recognized stdio sessions. Return None for command lines that need the general parser."""
     try:
         listing = _place(args)
         known = _read_listing(listing) if listing else None
@@ -194,16 +211,7 @@ def quick(args):
     if listing is None:
         return None
     if not known:
-        try:
-            code, known = _first_listing(args)
-        except (OSError, ValueError):
-            return None
-        if code is not None or not known:
-            return code
-        try:
-            _save(listing, known)
-        except OSError:
-            pass
+        return _serve(args, listing)
     try:
         os.utime(listing)  # The listings that nobody uses go first.
     except OSError:
@@ -238,5 +246,5 @@ def quick(args):
             and str(message.get("method")).startswith("notifications/")
         ):
             sys.stdin, sys.stdout = _Input(lines, sys.stdin), _Output(answered, sys.stdout)
-            return None
+            return _serve(args)
     return 0

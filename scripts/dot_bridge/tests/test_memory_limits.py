@@ -61,7 +61,13 @@ def test_idle_mcp_after_tools_list(tmp_path, cached):
             # The Windows launcher and interpreter share mapped images. Budget 32 MiB of private
             # allocations across both, excluding shared pages counted in each working set.
             metric, limit = ("private", 32) if sys.platform == "win32" else ("rss", 36)
+            # The first server builds the listing and stays available for calls.
+            # Only this start may keep one runtime resident (0.2.2 used 49.7 MiB RSS).
+            if not cached:
+                limit = 50
             processes = [process, *process.children(recursive=True)]
+            if sys.platform == "linux":
+                assert len(processes) == 1
             mib = sum(getattr(p.memory_info(), metric) for p in processes) / 1024**2
             print(f"Idle MCP {metric} {mib:.1f} MiB")
             assert mib < limit, mib

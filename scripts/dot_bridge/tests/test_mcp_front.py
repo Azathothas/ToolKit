@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""A session that calls nothing does not load the program, and one that calls something notices no difference."""
+"""A cached session that calls nothing does not load the program, and one that calls something notices no difference."""
 
 import json
 import os
@@ -36,7 +36,7 @@ def session(tmp_path):
     (tmp_path / "codex" / ".dot_bridge").mkdir(parents=True)
     env = plain_environment(tmp_path)
 
-    def run(*messages, options=(), prefix=(), wire=False, code=0, **more):
+    def run(*messages, options=(), prefix=(), wire=False, imports=False, code=0, **more):
         """The answers, and whether the program was loaded."""
         payload = "".join((m if isinstance(m, str) else json.dumps(m)) + "\n" for m in messages).encode()
         done = subprocess.run(
@@ -49,6 +49,9 @@ def session(tmp_path):
             timeout=60,
         )
         assert done.returncode == code, done.stderr[-2000:]
+        if imports:
+            modules = [line.split(b"|")[-1].strip() for line in done.stderr.splitlines()]
+            return modules.count(b"dot_bridge.agents"), modules.count(b"dot_bridge.cli")
         if wire:
             return done.stdout
         return [json.loads(line) for line in done.stdout.splitlines()], b"dot_bridge.agents" in done.stderr
@@ -182,3 +185,62 @@ def test_blank_home_option_checks_agent_state_in_the_environment_profile(tmp_pat
     monkeypatch.delenv("MSYSTEM", raising=False)
     monkeypatch.delenv("DOT_BRIDGE_MSYS_ARGS", raising=False)
     assert mcp_front._place(["--codex-home", "", "mcp"]) is None
+
+
+@pytest.mark.parametrize("roots", [False, True])
+@pytest.mark.parametrize("call", [False, True])
+def test_cold_session_loads_the_runtime_once(session, roots, call):
+    hello = dict(HELLO, params={**HELLO["params"], "capabilities": {"roots": {}}})
+    messages = [hello if roots else HELLO, READY, LIST]
+    if call:
+        messages.append(CALL)
+    assert session(*messages, imports=True) == (1, 0)
+    assert session(HELLO, READY, LIST, imports=True) == (0, 0)
+
+
+def test_cold_roots_keeps_buffered_input_and_standard_replies(session):
+    hello = dict(HELLO, params={**HELLO["params"], "capabilities": {"roots": {}}})
+    messages, loaded = session(hello, READY, LIST, CALL)
+    assert loaded and [m["method"] for m in messages if "method" in m] == ["roots/list"]
+    replies = [m for m in messages if "result" in m]
+    assert [m["id"] for m in replies] == [0, "one", 2]
+    assert (
+        replies[-1]["result"] == session(hello, READY, LIST, CALL, prefix=("--address-family", "auto"))[0][-1]["result"]
+    )
+
+
+def test_cold_front_negotiates_uncached_version_once(session):
+    hello = dict(HELLO, params={**HELLO["params"], "protocolVersion": "unknown"})
+    messages, _ = session(hello, READY, LIST)
+    assert [m["id"] for m in messages] == [0, "one"]
+
+
+def test_invalid_cold_profile_exits_while_input_is_still_open(tmp_path):
+    home = tmp_path / "codex"
+    (home / ".dot_bridge").mkdir(parents=True)
+    (tmp_path / ".cg_profiles.json").write_text("{", encoding="utf8")
+    with subprocess.Popen(
+        [sys.executable, "-P", "-m", "dot_bridge", "--codex-home", str(home), "mcp"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=plain_environment(tmp_path),
+    ) as child:
+        try:
+            assert child.wait(timeout=15) == 1
+            assert not child.stdout.read()
+            assert b".cg_profiles.json" in child.stderr.read()
+        finally:
+            child.kill()
+
+
+@pytest.mark.parametrize("tool_set", ["workers", "compute", "full"])
+def test_every_quick_listing_matches_the_general_parser(session, tool_set):
+    options = ("--tool-set", tool_set)
+    expected = session(HELLO, READY, LIST, options=options, prefix=("--address-family", "auto"), wire=True)
+    for _ in range(2):
+        assert session(HELLO, READY, LIST, options=options, wire=True) == expected
+
+
+def test_invalid_tool_set_still_goes_to_the_parser(session):
+    assert session(HELLO, LIST, options=("--tool-set", "invalid"), code=2, wire=True) == b""
