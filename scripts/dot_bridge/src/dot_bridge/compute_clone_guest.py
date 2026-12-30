@@ -473,6 +473,16 @@ def login_ids():
     return uid, groups
 
 
+def owner_limit(info, uid, groups):
+    if uid is None:
+        return "login ownership unknown"
+    if info.st_uid != uid:
+        return "requires another owner"
+    if info.st_gid not in groups:
+        return "requires another group"
+    return None
+
+
 def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=False):
     unknown = {BASELINE}
     mounts = mount_points(root, unknown)
@@ -532,6 +542,8 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                 try:
                     info = path.lstat()
                     metadata = dict(owner=info.st_uid, group=info.st_gid, mode=stat.S_IMODE(info.st_mode))
+                    if not privileged and (limit := owner_limit(info, uid, groups)):
+                        metadata["plain_limit"] = limit
                     policy = protected(name) or managed_tree(name)
                     if not policy and stat.S_ISREG(info.st_mode):
                         try:
