@@ -17,7 +17,7 @@ import psutil
 import pytest
 from ports import free_port
 
-from dot_bridge import gateway
+from dot_bridge import fileio, gateway
 
 
 @pytest.mark.parametrize("managed", [False, True])
@@ -279,7 +279,7 @@ def test_restart_start_modes(tmp_path, kind, options, monkeypatch):
                 assert (proc is None or proc.poll() is None) and time.monotonic() < end
                 time.sleep(0.05)
             for held in (False, True, False):
-                generation = json.loads(marker.read_bytes())["generation"]
+                generation = json.loads(fileio.read_shared(marker))["generation"]
                 with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=60)) as slow:
                     if held:
                         bearer = (root / "managed-token.txt" if managed else token).read_text().strip()
@@ -299,7 +299,7 @@ def test_restart_start_modes(tmp_path, kind, options, monkeypatch):
                     subprocess.run(
                         [*cli, "gateway", "restart", "--port", str(port), "--graceful"], check=True, env=env, timeout=50
                     )
-                    assert json.loads(marker.read_bytes())["generation"] != generation
+                    assert json.loads(fileio.read_shared(marker))["generation"] != generation
                     assert httpx.get(f"http://127.0.0.1:{port}/healthz", trust_env=False).status_code == 200
                     if held:
                         slow.send(body[-1:])

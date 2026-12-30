@@ -12,6 +12,7 @@ import psutil
 import pytest
 
 from ports import free_port
+from dot_bridge import fileio
 
 
 @pytest.fixture
@@ -57,7 +58,7 @@ def test_a_plain_gateway_has_a_small_watcher_and_restarts(start, tmp_path):
     deadline = time.monotonic() + 15
     while not marker.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
-    record = json.loads(marker.read_bytes())
+    record = json.loads(fileio.read_shared(marker))
     supervisor = psutil.Process(record["pid"])
     assert supervisor.create_time() == record["started"]
     launcher = psutil.Process(watcher.pid)
