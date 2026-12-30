@@ -10,7 +10,7 @@ from . import compute_configurations, compute_fitness, compute_job, compute_repl
 from . import compute_replace_end as end, compute_replace_work as work, compute_session
 from .compute_admission import prefix, was_admitted
 from .compute_calls import scrub
-from .compute_draft import local, other_build
+from .compute_draft import DESTINATION_SCHEMAS, local, other_build
 from .compute_lifecycle import renewal_target
 from . import compute_replace_gate, compute_replace_tailnet as tailnet, compute_replace_old
 from .compute_replace_plan import Plan, canonical_target, unknown_receipt
@@ -27,6 +27,15 @@ OUTCOMES = {
     "replacement_access_in_use": "Existing access needs attention before replacement. The source kept its names and no candidate was leased.",
     "no_better_machine": "No clean candidate measured clearly better. The source stays in place. Measure it again before requesting a fresh batch.",
 }
+
+
+def unfinished_winner(member, worker):
+    if member.get("schema") in DESTINATION_SCHEMAS:
+        return (
+            f"The name moved to {worker}, but its handover is unfinished. "
+            "Resume the replacement on the PC that started it."
+        )
+    return None
 
 
 def snapshot(manager, target, visible=None):
@@ -48,6 +57,10 @@ def snapshot(manager, target, visible=None):
             continue
         member = row.get("compute") or {}
         if row.get("state") != "running" or not member or other_build(row) or member.get("fleet"):
+            continue
+        if detail := unfinished_winner(member, handle):
+            if named:
+                raise BridgeError(detail, code="replacement_pending")
             continue
         if member.get("replacement_old") or member.get("replacement_retire"):
             continue
@@ -138,6 +151,8 @@ def reserve(manager, item):
     if not item.get("outcome"):
 
         def claim(current):
+            if detail := unfinished_winner(current, item["handle"]):
+                raise BridgeError(detail, code="replacement_pending")
             if (
                 current.get("generation") != item["handle"]
                 or compute_job.disk_mark(current)[1] != item["disk"]
@@ -207,6 +222,8 @@ def only_copy(manager, worker):
     except (BridgeError, KeyError, TypeError, AttributeError):
         return None
     try:
+        if detail := unfinished_winner(member, worker):
+            return detail
         if claim := member.get("replacement_source_claim"):
             found = Plan.by_id(manager.path.parent, claim)
             if not found or found[1].get("handle") != worker:

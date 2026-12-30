@@ -324,3 +324,27 @@ def test_absent_peer_delays_old_door_until_pair_expires(monkeypatch, expired):
     else:
         with pytest.raises(Exception, match="confirmed"):
             end.confirm_group(svc, item)
+
+
+@pytest.mark.parametrize("action", ["replace", "down", "save"])
+def test_second_pc_keeps_a_winner_while_handover_is_open(tmp_path, monkeypatch, action):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_end as end
+    from dot_bridge.errors import BridgeError
+    from dot_bridge import compute_lifecycle as life, compute_replace as swap, compute_session, compute_unsaved
+
+    rows, item = records(), receipt()
+    end.transfer(rows, item)
+    manager = SimpleNamespace(path=tmp_path / "leases", home=tmp_path, record=rows.get, records=lambda: rows)
+    monkeypatch.setattr(compute_session, "resolve_handle", lambda *args, **kw: "new")
+    if action == "replace":
+        with pytest.raises(BridgeError) as refused:
+            swap.snapshot(manager, "dev")
+        assert refused.value.code == "replacement_pending"
+    else:
+        monkeypatch.setattr(life, "command", lambda *a, **kw: pytest.fail("retired the active winner"))
+        monkeypatch.setattr(compute_unsaved, "refusal", lambda m, r, w, reason, detail, step: ({"detail": detail}, 1))
+        report, code = life.down(
+            manager, "dev", lambda _: None, saved_source={"token": "saved"} if action == "save" else None
+        )
+        assert code and "handover" in report["detail"]
