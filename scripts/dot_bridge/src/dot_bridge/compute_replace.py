@@ -331,11 +331,21 @@ AGAIN = 2  # How often one command begins the copy anew by itself.
 
 def proceed(manager, plan, data, item, say=lambda text: None):
     """Until the handover the user goes on working on the source. A change begins the copy anew, on the same machine."""
+    if item.get("displaced_path") and item["stage"] != "complete":
+        leave_the_new_one(manager, item)
+        plan.save(data)
+        return
     for again in range(AGAIN + 1):
         try:
             return advance(manager, plan, data, item, say)
         except BridgeError as exc:
             before = item["stage"] in ("copy", "inspect", "handover")
+            if before and (path := (getattr(exc, "details", None) or {}).get("displaced_path")):
+                item["displaced_path"] = path
+                plan.save(data)
+                leave_the_new_one(manager, item)
+                plan.save(data)
+                return
             if (
                 not before
                 or exc.code != "saved_source_changed"
@@ -498,18 +508,28 @@ def without_the_new_one(manager, item):
 
 
 def leave_the_new_one(manager, item):
-    """The source is lost before the name moved. The paid machine can hold the only copy, so it becomes an ordinary one."""
+    """Release a reserved winner for recovery when either disk can hold the only copy."""
     from .compute_fleet_look import change
-    from .compute_fleet_mark import spare, unmark
+    from .compute_fleet_mark import claim, spare
 
     def edit(member):
+        if member.get("replacement_id") != item["id"] or spare(member) not in (None, item["id"]):
+            raise BridgeError("The candidate reservation changed. Inspect compute list.", code="conflict")
         if spare(member):
-            unmark(member, "its source is gone")
+            claim(member, "workspace recovery" if item.get("displaced_path") else "its source is gone", item["winner"])
 
     name = item["winner"]
     change(manager, work.candidate(item), edit)
     release_source_claim(manager, item)
     item["candidates"][name]["kept"] = True
+    if path := item.get("displaced_path"):
+        worker = work.candidate(item)
+        detail = (
+            f"The source kept its name. A competing save remains at {path} on {worker}. "
+            f"Both leases still cost. Recover your work with dot_bridge compute ssh {worker}."
+        )
+        item.update(outcome="replacement_unverified", detail=detail, stage="complete")
+        return
     text = (
         f"The machine to replace ended or lost its disk before its name moved. {name} is kept as an ordinary lease and "
         f"still costs. It has what was copied until then: dot_bridge compute ssh {name}. End it "

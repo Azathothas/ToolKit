@@ -954,3 +954,30 @@ def test_second_pc_without_journal_cannot_end_claimed_source(tmp_path, monkeypat
     monkeypatch.setattr(compute_unsaved, "refusal", lambda m, r, w, reason, detail, step: ({"detail": detail}, 1))
     report, code = life.down(s.manager, "dev", lambda _: None, saved_source={"token": "saved"} if saved else None)
     assert code and "PC that started" in report["detail"]
+
+
+def test_publication_conflict_releases_the_winner_for_recovery(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from dot_bridge import compute_fleet_look
+
+    s = broken_swap(tmp_path, monkeypatch)
+    data = s.plan.read()
+    data["sources"][0]["disk"] = "source"
+    s.plan.save(data)
+    s.rows["old"]["compute"]["workspace_id"] = "source"
+    monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(s.rows[h]["compute"]))
+    monkeypatch.setattr(swap.end, "exclusion", lambda *a: nullcontext())
+    monkeypatch.setattr(swap.end, "holdings", lambda *a: None)
+    monkeypatch.setattr(work, "workspace_idle", lambda *a: None)
+
+    def conflict(*args):
+        raise BridgeError(
+            "Competing save", code="replacement_unverified", details={"displaced_path": "/workspace/work"}
+        )
+
+    monkeypatch.setattr(work, "copy", conflict)
+    report, code = swap.command(s.manager, "dev", yes=True)
+    result = report["machines"][0]
+    assert code and result["state"] == "kept" and result["stage"] == "complete"
+    assert "compute ssh n1" in result["detail"] and "/workspace/work" in result["detail"]
+    assert "fleet" not in s.rows["n1"]["compute"] and set(s.rows) == {"n1", "old"}
