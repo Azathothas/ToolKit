@@ -20,7 +20,7 @@ def test_capabilities_does_not_wait_for_remote_probes(tmp_path, monkeypatch):
 
     def slow_quota(*, use_cache):
         entered.set()
-        release.wait(4)
+        assert release.wait(30)
         return {"allowed": False, "limit_reached": True}
 
     bundle.quota.preflight.side_effect = slow_quota
@@ -28,20 +28,30 @@ def test_capabilities_does_not_wait_for_remote_probes(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_worker_env, "config_readiness", ready)
     dispatcher = server(tmp_path, bundle, result_root=tmp_path, allow_codex=False)
     try:
-        start = time.monotonic()
-        cap = tool(dispatcher, "capabilities")["structuredContent"]
-        assert time.monotonic() - start < 1, "AgentTeam.capabilities must use capability_cache.capability_snapshot"
-        assert entered.wait(1)
+        cache = capability_cache._Cache()
+        bundle._capability_caches = {tmp_path / "home": cache}
+        wait_for = cache.lock.wait_for
+        budgets = []
+
+        def cold_wait(predicate, timeout=None):
+            # Check the budget offered to the probe independently of when pytest gets CPU time.
+            budgets.append(timeout)
+            return wait_for(predicate, timeout)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cache.lock, "wait_for", cold_wait)
+            cap = tool(dispatcher, "capabilities")["structuredContent"]
+        assert None not in budgets and sum(budgets) < 1, budgets
+        assert entered.wait(30)
         assert "capability_cache" not in cap
         assert cap["fork_sources"] is None
         assert cap["status"] == "pending" and "cloud_configs" not in cap
         assert cap["backends"]["codex"]["enabled"] is False
         assert cap["result_root"] == str(tmp_path)
         release.set()
-        deadline = time.monotonic() + 3
-        while "quota" not in cap["backends"]["codex"] and time.monotonic() < deadline:
-            time.sleep(0.01)
-            cap = tool(dispatcher, "capabilities")["structuredContent"]
+        with cache.lock:
+            assert cache.lock.wait_for(lambda: not cache.running, timeout=30)
+        cap = tool(dispatcher, "capabilities")["structuredContent"]
         cached = capability_snapshot(bundle, dispatcher.team._pool, tmp_path / "home", refresh=False)
         assert cached["cloud_configs"]["managed"] is True
         assert cap["backends"]["codex"]["quota"]["limit_reached"] is True

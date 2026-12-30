@@ -111,11 +111,8 @@ test_build_limit.py	64	test_the_wait_has_its_own_limit_and_says_what_to_do	LINE_
 test_build_line.py	23	until	time.sleep	0.01
 test_build_line.py	82	test_somebody_who_comes_later_does_not_pass_the_first_one.first	time.sleep	0.5
 test_build_line.py	86	test_somebody_who_comes_later_does_not_pass_the_first_one.later	time.sleep	0.001
-test_capability_cache.py	33	test_capabilities_does_not_wait_for_remote_probes	time.monotonic() - start	1.0
-test_capability_cache.py	34	test_capabilities_does_not_wait_for_remote_probes	entered.wait	1.0
-test_capability_cache.py	43	test_capabilities_does_not_wait_for_remote_probes	time.sleep	0.01
-test_capability_cache.py	86	test_expired_snapshot_has_one_background_refresh_and_bounded_staleness	entered.wait	1.0
-test_capability_cache.py	96	test_expired_snapshot_has_one_background_refresh_and_bounded_staleness	time.sleep	0.01
+test_capability_cache.py	96	test_expired_snapshot_has_one_background_refresh_and_bounded_staleness	entered.wait	1.0
+test_capability_cache.py	106	test_expired_snapshot_has_one_background_refresh_and_bounded_staleness	time.sleep	0.01
 test_change_feed.py	273	test_gateway_limit_returns_with_a_faulty_journal	time.monotonic() - start	1.0
 test_change_feed.py	374	test_ten_writers_and_reader_retry_windows_sharing	REPLACE_BACKOFF_SECONDS	0.0
 test_ci_shards.py	28	test_a_shard_that_is_red_or_silent_makes_the_result_red	summary.update(seconds)	1.0
