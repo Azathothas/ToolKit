@@ -3665,8 +3665,21 @@ class WorkerBridge:
                 raise
             if pool_admission and isinstance(exc, BridgeError) and receipt and not receipt.data:
                 exc.before_dispatch = True
+            pending = binding.lost_submission, binding.suspected_submission
             binding.lock.release()
-            # Only recovery reads qualify. A failed fresh dispatch keeps its own admission semantics.
+            # A direct environment submission has no pool to report uncertain admission.
+            # Its saved locator must lead the client back to this receipt, even if the
+            # registry was busy when we tried to publish the locator.
+            if (
+                receipt
+                and not saved
+                and not pool_admission
+                and receipt.data.get("phase") == "dispatching"
+                and receipt.path.stem in pending
+                and (replay.transport_failure(exc) or isinstance(exc, BridgeError) and exc.code == "registry_busy")
+            ):
+                raise receipt.unresolved(schedule=False) from exc
+            # Only recovery reads qualify for the outage budget.
             if (
                 receipt
                 and (saved or receipt.data.get("phase") == "pause_verification")

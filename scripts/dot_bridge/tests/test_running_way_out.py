@@ -55,11 +55,7 @@ def stale_work(h, monkeypatch, tmp_path, pooled, wire):
     monkeypatch.setattr(replay, "wait_clock", lambda since, stamp, source: wait_clock(since, stamp, clock))
 
     initial = h.post(path, body, headers)
-    if pooled:
-        assert initial.status_code == 503
-    else:
-        # Without a router the original submission timeout reaches the HTTP client.
-        assert (initial.status_code, initial.json()["error"]["code"]) == (504, "asb_rpc_error")
+    assert initial.status_code == 503, initial.status_code
     assert len(h.asb.added) == 1
     candidates = list(tmp_path.glob("**/.dot_bridge/replay/*.json"))
     prior = next(p for p in candidates if replay.Receipt(p).data.get("client_message_id"))
