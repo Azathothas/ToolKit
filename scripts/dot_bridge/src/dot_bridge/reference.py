@@ -2905,6 +2905,8 @@ If another program holds the file, the bridge tries for about two seconds after 
 For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 Use `--setup-timeout 10m` to bound each machine's setup script. The default has no limit.
+After a timeout, the job keeper collects detached child processes before recording the result.
+Continue or cancel a timed fleet with a version that supports setup deadlines.
 For separate limits inside the script, prefix individual commands with `timeout --kill-after=5s 2m`.
 
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
@@ -2925,8 +2927,12 @@ A damaged neighbouring record no longer blocks a valid lease addressed by name o
 When no fresh service time is available, `compute quiet` reports that its deadline uses the PC clock.
 A gateway identity check waits briefly for a concurrent check to finish and retries one busy reply.
 
-`compute measure` and `compute up --count` sample up to 216 HTTPS HEAD requests per machine over roughly 80 seconds. Fleet starts measure guest hosts while staging their input files.
-Only selected hosts proceed to guest admission. A rejected host never boots a guest.
+`compute measure` and `compute up --count` sample up to 216 HTTPS HEAD requests per machine over roughly 80 seconds. Fleet starts finish measuring hosts before staging guest inputs.
+One look across 18 machines sends up to 3,888 HEAD requests and reads up to 18,000,000 measured download body bytes.
+Retries, proxy headers and TLS add traffic.
+Only selected hosts proceed to guest admission.
+The fleet records rejected hosts before release. Its lease timer can continue their retirement after an interruption.
+Use `compute up --cancel LIST` to release outstanding spares. A service outage can delay confirmation.
 They compare fast proxy refusals with probes on the same endpoint from peers on the same account.
 A shared account failure leaves those candidates eligible.
 A capacity refusal names the selected profile, its account's recorded leases, and other visible profiles with locally available configurations.

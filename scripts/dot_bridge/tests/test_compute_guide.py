@@ -98,3 +98,12 @@ def test_measurement_errors_have_a_lease_diagnostic():
 def test_job_machine_error_has_a_directory_check():
     guide = reference.COMPUTE.split("`machine_error`", 1)
     assert len(guide) == 2 and "free space" in guide[1][:140]
+
+
+def test_fleet_guide_sizes_one_measurement_for_eighteen_hosts():
+    from dot_bridge.compute_download import SIZE
+    from dot_bridge.compute_network import MEASURE_REQUESTS
+
+    assert f"{18 * MEASURE_REQUESTS:,} HEAD requests" in reference.COMPUTE
+    assert f"{18 * SIZE:,} measured download body bytes" in reference.COMPUTE
+    assert "before staging guest inputs" in reference.COMPUTE
