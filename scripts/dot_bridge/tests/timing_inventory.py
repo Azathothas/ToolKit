@@ -164,8 +164,9 @@ class Visitor(ast.NodeVisitor):
     def visit_Constant(self, node):
         if not isinstance(node.value, str) or "sleep" not in node.value.lower():
             return
-        for match in EMBEDDED_SLEEP.finditer(node.value):
-            self.add(node.lineno, "embedded time.sleep", float(match[1]))
+        for match in re.finditer(r"\btime\.sleep\(", node.value):
+            literal = EMBEDDED_SLEEP.match(node.value, match.start())
+            self.add(node.lineno, "embedded time.sleep", float(literal[1]) if literal else "computed")
         for match in SHELL_SLEEP.finditer(node.value):
             self.add(node.lineno, "shell sleep", float(match[1]) * SCALE[match[2].lower()])
 
@@ -226,6 +227,12 @@ class Visitor(ast.NodeVisitor):
     visit_AsyncFunctionDef = visit_ClassDef = visit_FunctionDef
 
     def assignment(self, key, value):
+        target = name(value)
+        source = self.aliases.get(target, target)
+        if source in {"asyncio.sleep", "time.sleep"}:
+            self.aliases[key] = source
+        else:
+            self.aliases.pop(key, None)
         self.units[key] = self.clock_unit(value)
         self.values[key] = self.number(value)
         if TIMING.search(key):

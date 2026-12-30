@@ -63,7 +63,7 @@ machine_harness.py	336	Farm.finish	self.good(timeout)	2.0
 offline/process_watch.py	17	<module>	LOOK_SECONDS	0.25
 offline/process_watch.py	108	watch	time.sleep	0.25
 offline/process_watch.py	118	watch	time.sleep	0.25
-pause_pytest.py	20	exercise	sleep	rng.uniform(0.3, 2)
+pause_pytest.py	21	exercise	time.sleep	rng.uniform(0.3, 2)
 portal_peer.py	131	main.proven	time.sleep	float(seconds)
 provider_harness.py	89	Harness.__init__	dict(confirm_wait_seconds)	0.5
 provider_harness.py	90	Harness.__init__	dict(sse_keepalive_seconds)	0.2
@@ -346,16 +346,27 @@ test_compute_platform.py	426	test_a_portal_that_hangs_gets_company	race.took	1.0
 test_compute_platform.py	441	test_a_portal_that_is_full_is_no_fault	race.took	1.0
 test_compute_platform.py	457	test_a_tunnel_that_was_first_and_fails_costs_no_time	race.took	1.0
 test_compute_platform.py	478	test_the_first_open_route_wins_also_when_both_are_on_their_way	race.took	4.0
+test_compute_platform.py	485	test_the_tries_of_the_portal_end_when_the_tunnel_is_open	time.sleep	2.5
 test_compute_platform.py	493	test_a_portal_that_comes_back_wins_against_a_slow_tunnel	race.took	3.0
 test_compute_platform.py	504	test_a_machine_that_was_replaced_ends_the_login_at_once	race.took	4.0
+test_compute_platform.py	517	test_the_loser_never_reports_before_the_winner.Queue.put	time.sleep	0.0
+test_compute_platform.py	517	test_the_loser_never_reports_before_the_winner.Queue.put	time.sleep	0.3
+test_compute_platform.py	526	test_the_loser_never_reports_before_the_winner.asks	time.sleep	0.01
 test_compute_platform.py	541	test_ctrl_c_ends_a_tunnel_that_is_on_its_way.Queue.__init__	time.monotonic() + offset	1.5
+test_compute_platform.py	559	test_no_tunnel_starts_when_the_portal_opened_during_the_version_check.version	time.sleep	1.0
+test_compute_platform.py	568	test_no_tunnel_starts_when_the_portal_opened_during_the_version_check	time.sleep	0.5
+test_compute_platform.py	597	test_only_some_logins_open_a_tunnel_at_the_same_time.stream	time.sleep	0.3
+test_compute_platform.py	630	test_a_login_that_waits_for_its_turn_gives_way_to_the_portal	time.sleep	0.05
+test_compute_platform.py	693	test_the_login_of_the_tunnels_is_written_only_when_it_changed	time.sleep	0.5
 test_compute_platform.py	898	test_a_tunnel_without_a_machine_behind_it_is_no_connection	embedded time.sleep	60.0
 test_compute_platform.py	917	test_the_end_of_a_login_leaves_no_process	embedded time.sleep	60.0
 test_compute_platform.py	925	test_the_end_of_a_login_leaves_no_process	time.sleep	0.1
+test_compute_platform.py	1037	server.serve	time.sleep	0.05
 test_compute_platform.py	1123	test_no_guest_is_reached_past_the_service_that_ended_its_lease.refused	time.sleep	1.0
 test_compute_platform.py	1145	test_a_lease_that_ends_during_the_login_ends_every_way	race.took	3.4
 test_compute_platform.py	1172	test_two_ways_that_hang_get_the_tailnet_beside_them	race.took	2.0
 test_compute_platform.py	1172	test_two_ways_that_hang_get_the_tailnet_beside_them	race.took	4.0
+test_compute_platform.py	1289	test_a_short_fault_of_the_portal_is_repeated_before_the_platform_admits	time.sleep	s
 test_compute_platform_linux.py	72	listening	time.sleep	0.05
 test_compute_platform_linux.py	145	ours	time.sleep	0.2
 test_compute_platform_linux.py	290	test_logins_over_the_connection_that_waits	PEER_PROOF_S	0.1
@@ -396,6 +407,7 @@ test_compute_share.py	508	test_a_running_connection_ends_when_the_owner_says_so	
 test_compute_share.py	525	test_a_running_connection_asks_what_a_new_one_asks	WATCH_S	0.2
 test_compute_share.py	526	test_a_running_connection_asks_what_a_new_one_asks	UNREAD_S	1.5
 test_compute_share.py	538	test_a_running_connection_asks_what_a_new_one_asks.happen	time.sleep	0.8
+test_compute_share.py	548	test_a_running_connection_asks_what_a_new_one_asks.connect	embedded time.sleep	computed
 test_compute_socket.py	110	test_a_busy_pc_still_notices_a_silent_peer.stall	time.sleep	0.3
 test_compute_socket.py	140	test_an_upload_to_a_machine_that_stands_still_is_not_cut_by_a_relay_that_never_pings.session	peer.stop.wait	0.05
 test_compute_socket.py	159	test_what_crosses_an_upload_on_its_way_does_not_shorten_its_patience.session	time.sleep	0.2
@@ -421,7 +433,7 @@ test_compute_spare.py	873	test_without_the_setting_nothing_of_the_helper_is_ther
 test_compute_spare.py	880	test_without_the_setting_nothing_of_the_helper_is_there	server.settimeout	0.2
 test_compute_spare.py	902	test_warnings_do_not_make_the_wait_longer.warns	time.sleep	0.3
 test_compute_spare.py	954	test_the_first_login_starts_the_helper	START_S	0.0
-test_compute_spare.py	983	test_of_many_logins_at_the_same_moment_one_starts_it	wait	0.01
+test_compute_spare.py	983	test_of_many_logins_at_the_same_moment_one_starts_it	time.sleep	0.01
 test_compute_spare.py	996	app	PEER_PROOF_S	0.1
 test_compute_spare.py	1042	test_the_app_that_started_the_helper_can_close	time.sleep	0.5
 test_compute_spare.py	1046	test_the_app_that_started_the_helper_can_close	time.sleep	2.0
@@ -541,6 +553,7 @@ test_f13.py	442	test_only_rejected_steer_can_fall_back	tool(timeout)	0.2
 test_f13.py	471	test_question_interrupts_wait_all_and_preserves_batch_failure	tool(timeout_s)	2.0
 test_f13.py	540	test_the_last_member_brings_the_outcome_of_its_batch.publish	time.sleep	2.5
 test_f13.py	548	test_the_last_member_brings_the_outcome_of_its_batch	tool(timeout_s)	2.0
+test_files_others_replace.py	154	<module>	embedded time.sleep	computed
 test_files_others_replace.py	182	test_a_list_that_stays_busy_is_called_busy	FIRST_STORE_S	1.0
 test_files_others_replace.py	195	test_a_broken_list_is_still_called_broken	REGISTRY_READ_WAIT_S	0.0
 test_files_others_replace.py	207	test_a_program_that_never_lets_go_is_not_a_broken_list	REGISTRY_READ_WAIT_S	0.0
@@ -1136,6 +1149,7 @@ test_lease_locks.py	146	test_a_note_of_a_dead_process_names_nobody	time.sleep	0.
 test_lease_locks.py	218	test_processes_and_a_long_job_lose_no_ticket	time.sleep	0.02
 test_lease_locks.py	294	test_the_lease_map_is_read_again_after_a_sharing_violation	REGISTRY_READ_WAIT_S	0.0
 test_lease_locks.py	339	test_down_interrupts_a_running_repair.repair	time.sleep	0.01
+test_lease_names.py	236	<module>	embedded time.sleep	computed
 test_lease_names.py	236	<module>	embedded time.sleep	0.005
 test_lease_repair.py	98	test_one_dead_lease_does_not_delay_four_others	time.sleep	0.05
 test_lease_repair.py	110	test_a_skipped_lease_is_reported_with_the_holder	LOCK_WAIT_S	0.2
@@ -1527,6 +1541,7 @@ test_posix_install.py	125	test_killed_generation_waits_for_the_inherited_uv_leas
 test_posix_install.py	139	test_killed_generation_waits_for_the_inherited_uv_lease	time.sleep	0.02
 test_posix_install.py	150	test_killed_generation_waits_for_the_inherited_uv_lease	time.sleep	0.02
 test_process_watch.py	16	<module>	embedded time.sleep	600.0
+test_process_watch.py	30	<module>	embedded time.sleep	computed
 test_process_watch.py	49	gone	time.sleep	0.1
 test_process_watch.py	71	test_nothing_outlives_the_run	time.sleep	0.05
 test_process_watch.py	81	test_nothing_outlives_the_run	time.sleep	1.0
@@ -1640,6 +1655,7 @@ test_reader_stop.py	339	test_new_turn_during_grace	time.monotonic() - started	3.
 test_reader_stop.py	378	test_crash_between_the_index_and_the_receipt	READER_TIMEOUT_S	0.0
 test_reader_stop.py	420	test_a_repeat_at_another_gateway_of_the_home	time.sleep	0.3
 test_reader_stop.py	455	test_failed_repeat_keeps_unread_turn_deadline	READER_TIMEOUT_S	0.0
+test_receipt_locks.py	24	<module>	embedded time.sleep	computed
 test_receipt_locks.py	24	<module>	embedded time.sleep	0.002
 test_receipt_locks.py	68	repeat	time.sleep	0.05
 test_receipt_locks.py	110	h	Harness(confirm_wait_seconds)	0.0
@@ -1691,6 +1707,9 @@ test_renewal_ahead.py	133	test_a_key_whose_last_try_got_no_answer_is_not_tried_e
 test_renewal_ahead.py	206	test_a_command_in_a_container_starts_no_early_renewal	time.sleep	2.0
 test_renewal_ahead.py	213	test_the_end_of_a_server_in_a_container_waits_for_its_early_renewal	case.caller(server_seconds)	0.0
 test_renewal_ahead.py	367	test_the_end_of_a_job_does_not_lose_the_new_key	time.sleep	0.05
+test_renewal_reuse.py	35	<module>	embedded time.sleep	computed
+test_renewal_reuse.py	35	<module>	embedded time.sleep	computed
+test_renewal_reuse.py	73	<module>	embedded time.sleep	computed
 test_renewal_reuse.py	129	Tokens.__init__	self.delay	0.0
 test_renewal_reuse.py	148	Answer.do_POST	time.sleep	server.delay
 test_renewal_reuse.py	286	settle	time.sleep	0.1
@@ -1924,6 +1943,7 @@ test_sharing_violation.py	153	test_reading_the_journal_of_a_build_never_keeps_it
 test_side_by_side.py	174	<module>	embedded time.sleep	600.0
 test_side_by_side.py	174	<module>	embedded time.sleep	0.01
 test_side_by_side.py	265	test_a_start_that_is_still_under_way_is_never_taken	time.sleep	0.1
+test_side_by_side.py	276	<module>	embedded time.sleep	computed
 test_side_by_side.py	398	test_a_lease_map_that_is_missing_for_a_moment_is_not_empty	FIRST_STORE_S	0.0
 test_side_by_side.py	505	test_a_record_that_cannot_be_read_stops_the_way_back	REGISTRY_READ_WAIT_S	0.0
 test_signin_regressions.py	80	test_up_refuses_wrong_options_before_login	--ttl	0.0
@@ -1978,6 +1998,7 @@ test_timing_inventory.py	9	test_inventory_recognises_short_waits	embedded time.s
 test_timing_inventory.py	56	test_inventory_follows_helpers_and_deadline_expressions	embedded time.sleep	0.1
 test_timing_inventory.py	76	test_inventory_follows_helpers_and_deadline_expressions	--connect-timeout	0.25
 test_timing_inventory.py	98	test_sleep_in_a_shell_standin_is_a_timing_site	shell sleep	0.8
+test_timing_inventory.py	121	test_saved_sleep_and_generated_sleep_are_visible	embedded time.sleep	computed
 test_transport_outcomes.py	140	test_http_terminal_status	http.HttpGatewayConfig(sse_keepalive_seconds)	0.0
 test_turn_cost.py	133	until	time.sleep	0.005
 test_turn_cost.py	238	test_a_process_ends_without_waiting_and_the_next_one_warns	embedded time.sleep	60.0

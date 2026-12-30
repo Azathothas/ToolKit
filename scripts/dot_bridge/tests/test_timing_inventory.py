@@ -115,3 +115,17 @@ def test_response():
 """
     rows = findings("test_response.py", source)
     assert [(site.subject, site.seconds) for site in rows] == [("measurement", 2.5)]
+
+
+def test_saved_sleep_and_generated_sleep_are_visible():
+    source = """
+saved_sleep = time.sleep
+def test_peer(delay):
+    saved_sleep(delay)
+    launch("import time, sys; time.sleep(float(sys.argv[1]))")
+"""
+    rows = findings("test_peer.py", source)
+    assert [(site.subject, site.seconds) for site in rows] == [
+        ("time.sleep", "delay"),
+        ("embedded time.sleep", "computed"),
+    ]
