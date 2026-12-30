@@ -86,3 +86,62 @@ def test_same_length_edit_with_restored_mtime(ledger, monkeypatch, file_id_avail
     assert path.stat().st_size == stamp.st_size
     os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     assert len(ledger.read_records(since="24h")) == 2
+
+
+@pytest.mark.parametrize("delay", [0, 86400])
+def test_edit_in_one_clock_tick_is_visible_even_on_a_later_read(tmp_path, monkeypatch, delay):
+    from dot_bridge import analytics
+
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    path = ledger.state_dir / "analytics.000000000001.jsonl"
+    old = b'{"ts":"2025-01-01","total_tokens":10}\n'
+    path.write_bytes(old * 3)
+    stamp = path.stat()
+    tick = time.time_ns()
+    metadata = analytics.ledger_metadata
+    monkeypatch.setattr(analytics, "ledger_metadata", lambda f: (*metadata(f)[:4], tick))
+    monkeypatch.setattr(time, "time_ns", lambda: tick)
+    ledger.read_records()
+    assert not ledger.read_records(since="2025-02-01")
+    path.write_bytes(old + old.replace(b"01-01", b"03-01") + old)
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    monkeypatch.setattr(time, "time_ns", lambda: tick + delay * 10**9)
+    assert [r["total_tokens"] for r in ledger.read_records(since="2025-02-01")] == [10]
+
+
+def test_an_old_bound_without_content_evidence_is_rebuilt(ledger):
+    from dot_bridge import analytics
+
+    path = ledger.state_dir / "analytics.000000000001.jsonl"
+    with path.open("rb") as handle:
+        device, inode, size, modified, changed = analytics.ledger_metadata(handle)
+    path.with_suffix(".window").write_text(f"{device} {inode} {changed} {modified} {size}|0|0")
+    assert len(ledger.read_records(since="30d")) == 4
+
+
+def test_verified_bound_survives_a_read_only_cache(tmp_path, monkeypatch):
+    from dot_bridge import analytics
+
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    path = ledger.state_dir / "analytics.000000000001.jsonl"
+    path.write_bytes(b'{"ts":"2025-01-01"}\ninvalid\n')
+    tick = time.time_ns()
+    monkeypatch.setattr(time, "time_ns", lambda: tick)
+    ledger.read_records()
+    monkeypatch.setattr(time, "time_ns", lambda: tick + 86400 * 10**9)
+
+    def denied(*args, **kwargs):
+        raise PermissionError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(analytics, "atomic_write_text", denied)
+        scope = {}
+        assert not ledger.read_records(since="2025-02-01", scope=scope)
+        assert scope["malformed"] == 1
+
+    assert not ledger.read_records(since="2025-02-01")
+    monkeypatch.setattr(analytics, "segment_digest", lambda _: pytest.fail("read a stable segment again"))
+    monkeypatch.setattr(json, "loads", lambda _: pytest.fail("parsed a stable segment again"))
+    assert not ledger.read_records(since="2025-02-01")

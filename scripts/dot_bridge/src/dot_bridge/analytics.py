@@ -963,17 +963,51 @@ def ledger_metadata(handle):
         info = FileBasicInfo()
         native = wintypes.HANDLE(msvcrt.get_osfhandle(handle.fileno()))
         ok = ctypes.windll.kernel32.GetFileInformationByHandleEx(native, 0, ctypes.byref(info), ctypes.sizeof(info))
-        changed = info.changed if ok else 0
+        # FILETIME counts 100 ns intervals from 1601. Compare both systems in Unix nanoseconds.
+        changed = (info.changed - 116_444_736_000_000_000) * 100 if ok and info.changed else 0
     else:
         changed = stat.st_ctime_ns
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, changed
 
 
-def _segment_identity(handle):
-    device, inode, size, modified, changed = ledger_metadata(handle)
-    if not changed or not inode:
-        return None
-    return f"{device} {inode} {changed} {modified} {size}"
+def recent_change(changed):
+    # A second write can share the change time of a just-closed file. Cover even
+    # two-second filesystem ticks. A future timestamp is also ambiguous.
+    return time.time_ns() - changed < 2_000_000_000
+
+
+def segment_digest(handle, skip=0):
+    """Check the indexed bytes without decoding rows or retaining their contents."""
+    handle.seek(max(0, skip - 1))
+    try:
+        return hashlib.file_digest(handle, "sha256").digest()
+    finally:
+        handle.seek(0)
+
+
+def _save_window(path, identity, proof, newest, malformed):
+    try:
+        atomic_write_text(path, f"{identity}|{proof}|{newest}|{malformed}", private=True)
+    except OSError:
+        pass
+
+
+def _outside_window(handle, bounds, identity, recent, cutoff):
+    """Return the damaged line count if the entire segment can be skipped."""
+    try:
+        saved, proof, latest, malformed = bounds.read_text(encoding="ascii").rsplit("|", 3)
+        if saved == identity and float(latest) < cutoff.timestamp():
+            count = int(malformed)
+            if proof == "-":
+                return count
+            if segment_digest(handle).hex() == proof:
+                # Keep verifying until a scan outside the original tick confirms the bytes.
+                if not recent:
+                    _save_window(bounds, identity, "-", latest, count)
+                return count
+    except (ValueError, OSError):
+        pass
+    return None
 
 
 class AnalyticsLedger:
@@ -1270,17 +1304,23 @@ class AnalyticsLedger:
         for path in paths:
             try:
                 with path.open("rb") as handle:
-                    identity = _segment_identity(handle) if path in closed and not max_bytes else None
-                    bounds = path.with_suffix(".window") if identity else None
+                    bounds = None
+                    digest = None
+                    if path in closed and not max_bytes:
+                        device, inode, size, modified, changed = ledger_metadata(handle)
+                        if changed and inode:
+                            bounds = path.with_suffix(".window")
                     if bounds:
+                        # Older bounds have no proof that an edit in the same tick was visible.
+                        identity = f"v2 {device} {inode} {changed} {modified} {size}"
+                        recent = recent_change(changed)
                         if cutoff is not None:
-                            try:
-                                saved, latest, malformed = bounds.read_text(encoding="ascii").rsplit("|", 2)
-                                if saved == identity and float(latest) < cutoff.timestamp():
-                                    scope["malformed"] += int(malformed)
-                                    continue
-                            except (ValueError, OSError):
-                                pass
+                            count = _outside_window(handle, bounds, identity, recent, cutoff)
+                            if count is not None:
+                                scope["malformed"] += count
+                                continue
+                        if recent:
+                            digest = hashlib.sha256()
                         newest = -math.inf
                         bad_before = scope["malformed"]
                     if skip:
@@ -1292,6 +1332,8 @@ class AnalyticsLedger:
                         handle.readline()
                         skip = 0
                     for line in handle:
+                        if digest is not None:
+                            digest.update(line)
                         stripped = line.decode("utf-8", errors="replace").strip()
                         if not stripped:
                             continue
@@ -1308,11 +1350,8 @@ class AnalyticsLedger:
                                 newest = max(newest, at)
                         yield obj
                     if bounds:
-                        summary = f"{identity}|{newest}|{scope['malformed'] - bad_before}"
-                        try:
-                            atomic_write_text(bounds, summary, private=True)
-                        except OSError:
-                            pass
+                        proof = digest.hexdigest() if digest is not None else "-"
+                        _save_window(bounds, identity, proof, newest, scope["malformed"] - bad_before)
             except OSError:
                 scope["read_error"] = True
         # A rollover between listing and opening the active file can leave a gap.

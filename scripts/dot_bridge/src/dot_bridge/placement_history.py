@@ -9,7 +9,7 @@ import sqlite3
 import threading
 from bisect import bisect_right
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from weakref import WeakValueDictionary, finalize
 
@@ -32,6 +32,7 @@ class Cursor:
     end: int
     last_size: int
     last_hash: bytes
+    proof: bytes | None = None
 
 
 def _digest(value):
@@ -115,9 +116,11 @@ class LedgerIndex:
         self.full = False
         self.total = 0
 
-    def _scan(self, stream, file, stop, end, last_size=0, last_hash=b"", *, skip=0, sealed=False):
+    def _scan(self, stream, file, stop, end, last_size=0, last_hash=b"", *, skip=0, sealed=False, digest=None):
         while stream.tell() < stop:
             line = stream.readline(stop - end)
+            if digest is not None:
+                digest.update(line)
             partial = not line.endswith(b"\n")
             # Replay accepts a complete final JSON object without a delimiter.
             # Leave a torn active append pending until the writer finishes it.
@@ -134,12 +137,14 @@ class LedgerIndex:
         return end, last_size, last_hash
 
     @staticmethod
-    def _start(stream, skip, stop):
+    def _start(stream, skip, stop, digest=None):
         if not skip:
             stream.seek(0)
             return 0
         stream.seek(skip - 1)
         skipped = stream.readline(stop - skip + 1)
+        if digest is not None:
+            digest.update(skipped)
         # Keep discarding the partial first line until its terminating newline arrives.
         return stream.tell() if skipped.endswith(b"\n") else skip - 1
 
@@ -154,12 +159,24 @@ class LedgerIndex:
                 raise OSError("Analytics file changed while opening")
             # Without a file ID and change time, an unchanged tail cannot identify a repaired prefix.
             append = prior and meta[1] and meta[4] and self._same_prefix(path, prior.metadata, meta)
-            if append and prior.last_size:
+            sealed = path != self.ledger.ledger_path
+            recent = sealed and meta[1] and meta[4] and analytics.recent_change(meta[4])
+            # If the byte budget moves, cover the new range before verifying the
+            # retained rows. A correction during backfill must invalidate the next read.
+            proof = None
+            if append and recent and skip != prior.skip and skip < meta[2]:
+                proof = analytics.segment_digest(stream, skip)
+            if append and prior.proof is not None:
+                # The first read after a same-tick edit may come long after the file was closed.
+                append = analytics.segment_digest(stream, prior.skip) == prior.proof
+            elif append and prior.last_size:
                 stream.seek(prior.end - prior.last_size)
                 boundary = stream.read(prior.last_size)
                 # More bytes can invalidate an object previously accepted at EOF.
                 append = _digest(boundary) == prior.last_hash and (meta == prior.metadata or boundary.endswith(b"\n"))
             if append and meta == prior.metadata and skip == prior.skip:
+                if prior.proof is not None and not recent:
+                    return replace(prior, proof=None), False
                 return prior, False
             file = prior.file if prior else self.next_file
             if prior is None:
@@ -173,6 +190,7 @@ class LedgerIndex:
                 else:
                     begin = self._start(stream, skip, first)
                     self._scan(stream, file, first, begin, skip=skip)
+            digest = None
             if append:
                 end, last_size, last_hash = prior.end, prior.last_size, prior.last_hash
                 stream.seek(end)
@@ -182,10 +200,15 @@ class LedgerIndex:
                     end, last_size, last_hash = self._start(stream, skip, meta[2]), 0, b""
             else:
                 self.db.execute("DELETE FROM events WHERE file=?", (file,))
-                end, last_size, last_hash = self._start(stream, skip, meta[2]), 0, b""
+                # Hash exactly the bytes being indexed, including the boundary of a capped read.
+                if recent and skip < meta[2]:
+                    digest = hashlib.sha256()
+                end, last_size, last_hash = self._start(stream, skip, meta[2], digest), 0, b""
             end, last_size, last_hash = self._scan(
-                stream, file, meta[2], end, last_size, last_hash, skip=skip, sealed=path != self.ledger.ledger_path
+                stream, file, meta[2], end, last_size, last_hash, skip=skip, sealed=sealed, digest=digest
             )
+            if digest is not None:
+                proof = digest.digest()
             after = analytics.ledger_metadata(stream)
             if after != meta:
                 # Appends beyond our original EOF belong to the next snapshot. A
@@ -196,7 +219,7 @@ class LedgerIndex:
                     stream.seek(end - last_size)
                     if _digest(stream.read(last_size)) != last_hash:
                         raise OSError("Analytics boundary changed while reading")
-        return Cursor(file, meta, skip, end, last_size, last_hash), not append
+        return Cursor(file, meta, skip, end, last_size, last_hash, proof), not append
 
     def _paths(self):
         # Numbered segments keep their order. Deferred files sort by mtime,

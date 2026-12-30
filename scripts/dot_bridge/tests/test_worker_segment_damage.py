@@ -107,3 +107,61 @@ def test_report_cutoff_preserves_repaired_refusal_samples(tmp_path, monkeypatch)
     usage = placement.worker_usage(tmp_path)
     assert usage["tokens_at_refusals"] == [30]
     assert usage == dot_limits.snapshot(tmp_path)["worker_usage"] == dot_limits.worker_estimate(tmp_path)
+
+
+def test_retained_middle_row_repaired_in_one_clock_tick(tmp_path, monkeypatch):
+    import os
+    from dot_bridge import analytics
+
+    now = 2_000_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    segment = ledger.state_dir / "analytics.000000000001.jsonl"
+    first, last = row(now - 3, 10), row(now - 1, 40)
+    segment.write_bytes(first + row(now - 2, 20) + last)
+    stamp = segment.stat()
+    tick = time.time_ns()
+    metadata = analytics.ledger_metadata
+    monkeypatch.setattr(analytics, "ledger_metadata", lambda f: (*metadata(f)[:4], tick))
+    monkeypatch.setattr(time, "time_ns", lambda: tick)
+    assert placement.worker_usage(tmp_path)["tokens"] == 70
+    segment.write_bytes(first + row(now - 2, 30) + last)
+    os.utime(segment, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    monkeypatch.setattr(time, "time_ns", lambda: tick + 86400 * 10**9)
+    assert placement.worker_usage(tmp_path)["tokens"] == 80
+
+
+def test_correction_during_a_capped_scan_is_seen_on_the_next_read(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    from dot_bridge import analytics, codex_limits, placement_history
+
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    path = ledger.state_dir / "analytics.000000000001.jsonl"
+    now = time.time()
+    prefix = row(now - 3, 10, padding="x" * 262144)
+    old = row(now - 2, 20, plane="subagent")
+    path.write_bytes(prefix + old + row(now - 1, 40, plane="subagent"))
+    stamp = path.stat()
+    tick = time.time_ns()
+    metadata = analytics.ledger_metadata
+    monkeypatch.setattr(analytics, "ledger_metadata", lambda f: (*metadata(f)[:4], tick))
+    monkeypatch.setattr(time, "time_ns", lambda: tick)
+    record = placement_history._record
+
+    def repair(file, pos, raw):
+        if raw == old:
+            with path.open("r+b") as writer:
+                writer.seek(len(prefix))
+                writer.write(row(now - 2, 30, plane="subagent"))
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        return record(file, pos, raw)
+
+    monkeypatch.setattr(placement_history, "_record", repair)
+    reader = placement.Observations()
+    member = SimpleNamespace(profile=SimpleNamespace(codex_home=tmp_path))
+    assert reader.read(member, codex_limits, "model", None)[1] in ([20, 40], [30, 40])
+    assert reader.read(member, codex_limits, "model", None)[1] == [30, 40]
