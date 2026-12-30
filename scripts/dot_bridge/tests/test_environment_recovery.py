@@ -291,3 +291,29 @@ def test_terminal_receipt_no_longer_pins_the_worker(h, monkeypatch, tmp_path):
         bridge._check_single_submission(state, binding)
     assert binding.lost_submission is None
     assert session.running_receipt is None and "running_receipt" not in state.pool._row(session.key_hash)
+
+
+def test_managed_stream_restart_keeps_the_disconnected_turn(tmp_path, monkeypatch):
+    from provider_harness import Harness
+    from test_cloud_env import EnvAsb
+    from test_reader_stop import cut, next_message, rows
+    from dot_bridge import worker_plane
+
+    monkeypatch.setenv("DOT_BRIDGE_CLOUD_ENV_CONFIG", "base")
+    monkeypatch.setattr(worker_plane, "_registry_directory", lambda: tmp_path / "registries")
+    monkeypatch.setattr(replay, "READER_GRACE_S", 0)
+    h = Harness(tmp_path, confirm_wait_seconds=0, worker_environment="managed")
+    h.stop()
+    h.asb = EnvAsb()
+    h.start()
+    try:
+        thread, turn = cut(h)
+        assert rows(h)[0]["status"] == 499
+        h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+        h.restart()
+        assert h.asb.container_of[thread] not in h.asb.stopped
+        reply = next_message(h)
+        assert reply.status_code == 503 and "last sign of progress" in reply.text
+        assert len(h.asb.added) == 1 and not h.asb.interrupts
+    finally:
+        h.stop()

@@ -1519,10 +1519,11 @@ class Binding:
     # Requests without a receipt: the last one that got no answer, how often it went out, since when,
     # and whether it may have effects at the service.
     unanswered: tuple[list[str], int, float, bool] | None = field(default=None, repr=False)
-    # Turns in a row that the service ended with an error on the present thread, and the request that already
-    # got a new thread for that reason.
+    # Keep an uncertain environment submission in memory until the service confirms it is running.
     suspected_submission: str | None = None
     lost_submission: str | None = None
+    # Turns in a row that the service ended with an error on the present thread, and the request that already
+    # got a new thread for that reason.
     refused_input: str | None = None
     failed: int = 0
     last_counted_turn: tuple[str, int, str] | None = None
@@ -2440,6 +2441,8 @@ class Exchange:
         if receipt and receipt.data:
             # A repeat needs a fresh replay from the beginning, including already consumed events.
             receipt.leave_reader(self.req.account_scope, elapsed)
+            if self.environment.own_tools:
+                self.binding.suspected_submission = receipt.path.stem
             self.handle._driver.detach()
             self._left = True
         else:
@@ -3126,7 +3129,7 @@ class WorkerBridge:
     def _leave_prior(self, st, binding, prior, result, waited, effects, whole_history, thread=None):
         """The client went on without an earlier request, and its turn is not known to be over.
 
-        Refuse for a bounded time. Then stop the turn: the next complete request continues from the history."""
+        Keep verified environment work on its worker. Other turns use the bounded wait before replaying history."""
         if (effects or binding.lost_submission == prior.path.stem) and result.status == "in_progress":
             thread = thread or (binding.handle and binding.handle.session.thread_id)
             self._hold_running(st, binding, prior, result, thread, waited)
