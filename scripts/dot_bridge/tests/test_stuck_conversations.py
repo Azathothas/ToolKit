@@ -965,7 +965,7 @@ def start_and_leave(h, headers):
 
 
 @pytest.mark.parametrize("environment", ["none", "managed"])
-@pytest.mark.parametrize(("status", "bound"), [("IN_PROGRESS", "MAX_OUTAGE_S"), (None, "MAX_UNCERTAIN_S")])
+@pytest.mark.parametrize(("status", "bound"), [("IN_PROGRESS", "MAX_OUTAGE_S"), (None, "MAX_OUTAGE_S")])
 def test_abandoned_environment_turn_is_never_replaced_unseen(env, environment, status, bound):
     """The old turn can run commands. The environment of the next message says nothing about it."""
     h, bound = env, getattr(replay, bound)
@@ -991,18 +991,15 @@ def test_abandoned_environment_turn_is_never_replaced_unseen(env, environment, s
     # The refusal also ends the request that lost its client. Its row can come before or after this one.
     refusal = next(row for row in h.log(4) if row["status"] == 409)
     text = reply.json()["error"]["message"]
-    assert refusal["reason"] == ("recovery_wait_expired" if status else "environment_effects") and "Check them" in text
+    assert refusal["reason"] == "recovery_wait_expired"
     assert ("still runs" in text) == bool(status)
+    assert ("Check them" if status else "could not verify") in text
+    # A missing listing cannot prove that the disconnected environment stopped writing.
+    assert h.post(PATH, body, headers).status_code == 409
     assert len(h.asb.added) == 1 and not h.asb.interrupts
-    if status:
-        assert h.post(PATH, body, headers).status_code == 409
-        assert len(h.asb.added) == 1 and not h.asb.interrupts
-        h.asb.listed_turns[old][0]["status"] = "TURN_STATUS_INTERRUPTED"
-    # A verified end permits the same healthy environment to resume.
+    h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_INTERRUPTED")]
     assert on_new_worker(h, body, headers) == "next"
     assert len(h.asb.added) == 2
-    if not status:
-        assert h.asb.added[-1]["thread"] != old
     # The request that lost its client has its own row.
     assert 499 in [row["status"] for row in h.log(6)]
 
