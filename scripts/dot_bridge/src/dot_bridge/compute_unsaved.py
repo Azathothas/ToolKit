@@ -74,6 +74,7 @@ until=time.monotonic()+budget
 work,home=(Path(os.path.realpath(p)) for p in (sys.argv[4] if len(sys.argv)>4 else "/workspace",Path.home()))
 shm=Path(sys.argv[5]) if len(sys.argv)>5 else Path("/dev/shm")
 roots=list(dict.fromkeys([work,home,shm]))
+totals=globals().get("totals",False)
 saving=globals().get("saving",False)
 credentials=globals().get("credentials",False)
 loose,skipped,empty_dirs=[],[],[]
@@ -102,6 +103,7 @@ def run(path,*argv):
     env=dict(os.environ,GIT_OPTIONAL_LOCKS="0",GIT_TERMINAL_PROMPT="0",LC_ALL="C")
     env["GIT_CEILING_DIRECTORIES"]=str(Path(path).parent)
     trust=[] if saving else ["-c","safe.directory=*"]
+    if left()<=0: raise subprocess.TimeoutExpired("git",budget)
     done=subprocess.run([git,*trust,"-c","core.fsmonitor=false","-C",str(path),*argv],env=env,
         stdin=subprocess.DEVNULL,capture_output=True,text=True,errors="surrogateescape",timeout=max(0.1,left()))
     if done.returncode:
@@ -120,7 +122,7 @@ def check(path,bare=False):
     if not git: row["problem"]="git is missing on the machine"; return
     try:
         # The user's own settings can hide new files or changed submodules. They do not count here.
-        asked=("status","--porcelain=v1","-z","--no-renames","--untracked-files=all" if globals().get("totals") else "--untracked-files=normal","--ignore-submodules=none")
+        asked=("status","--porcelain=v1","-z","--no-renames","--untracked-files=all" if totals else "--untracked-files=normal","--ignore-submodules=none")
         files=[] if bare else [item[3:] for item in run(path,*asked).split("\0") if item]
         if not bare and not saving:
             # Git omits ignored files from status. Nested repositories have their own checks.
@@ -141,8 +143,9 @@ def check(path,bare=False):
             kept=[item.split()[1] for item in run(path,"ls-files","-s","-z","--",*quiet).split("\0") if item]
             now=run(path,"hash-object","--",*quiet).split()
             files+=[name for name,old,new in zip(quiet,kept,now) if old!=new]
-        if globals().get("totals"):
+        if totals:
             for name in files:
+                if left()<=0: missed(path,"no time left"); break
                 item=path/name
                 try:
                     info=item.lstat()
@@ -195,47 +198,52 @@ def walk(root,omit):
     while stack:
         folder,count=stack.pop()
         if left()<=0:
-            for rest,_ in [(folder,count),*stack]: missed(rest,"no time left")
+            missed(folder,"no time left")
+            if not totals:
+                for rest,_ in stack: missed(rest,"no time left")
             return
         if folder in declared: skip(folder,"declared output"); continue
         try:
-            if saving: observations[str(folder)]=signature(folder.lstat())
-            entries=list(os.scandir(folder))
-        except FileNotFoundError: missed(folder,"disappeared during scan"); continue
-        except OSError as exc: missed(folder,exc.strerror or "unreadable"); continue
-        if saving and not entries and folder not in roots:
-            if count: empty_dirs.append(folder)
-            else: skip(folder,"empty directory inside repository")
-        names={entry.name for entry in entries}
-        if saving: directory_entries[str(folder)]=sorted(names)
-        if {"HEAD","objects","refs"} <= names:
-            check(folder,bare=True); continue
-        if any(entry.name==".git" for entry in entries): check(folder); count=False
-        for entry in entries:
-            path=folder/entry.name
-            if entry.name==".git": skip(path,"Git metadata"); continue
-            if path in roots and path!=root: continue
-            why=exclusion(entry.name)
-            if why=="credential" and count and not (folder==home and entry.name.startswith(".")):
-                top=str(root/path.relative_to(root).parts[0]); item=data.setdefault(top,[0,0]); item[0]+=1
-            if (folder==root and omit(entry.name)) or (why=="platform state" and not searched(folder,roots,home)):
-                skip(path,why or "home or platform exclusion")
-                continue
-            try:
-                folder_too=entry.is_dir(follow_symlinks=False)
-                if not folder_too and (why or not count): continue
-                info=os.lstat(path)
-                if folder_too:
-                    if info.st_dev!=device: missed(path,"another file system")
-                    else: stack.append((path,count and not why and not searched(path,roots,home)))
-                    continue
-            except FileNotFoundError: missed(path,"disappeared during scan"); continue
-            except OSError as exc: missed(path,exc.strerror or "unreadable"); continue
-            if path in declared: skip(path,"declared output"); continue
-            if not saving and max(info.st_mtime,info.st_ctime)<=since: continue
-            if saving: loose.append(path)
-            top=str(root/path.relative_to(root).parts[0])
-            item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
+            with os.scandir(folder) as listing:
+                if totals:
+                    entries=listing
+                    bare=all(os.path.lexists(folder/n) for n in ("HEAD","objects","refs"))
+                    tracked=os.path.lexists(folder/".git")
+                else:
+                    entries=list(listing)
+                    names={entry.name for entry in entries}
+                    bare={"HEAD","objects","refs"} <= names
+                    tracked=".git" in names
+                if bare: check(folder,bare=True); continue
+                if tracked: check(folder); count=False
+                for entry in entries:
+                    if totals and left()<=0: missed(folder,"no time left"); return
+                    path=folder/entry.name
+                    if entry.name==".git": skip(path,"Git metadata"); continue
+                    if path in roots and path!=root: continue
+                    why=exclusion(entry.name)
+                    if why=="credential" and count and not (folder==home and entry.name.startswith(".")):
+                        top="" if totals else str(root/path.relative_to(root).parts[0]); item=data.setdefault(top,[0,0]); item[0]+=1
+                    if (folder==root and omit(entry.name)) or (why=="platform state" and not searched(folder,roots,home)):
+                        skip(path,why or "home or platform exclusion")
+                        continue
+                    try:
+                        folder_too=entry.is_dir(follow_symlinks=False)
+                        if not folder_too and (why or not count): continue
+                        info=os.lstat(path)
+                        if folder_too:
+                            if info.st_dev!=device: missed(path,"another file system")
+                            else: stack.append((path,count and not why and not searched(path,roots,home)))
+                            continue
+                    except FileNotFoundError: missed(path,"disappeared during scan"); continue
+                    except OSError as exc: missed(path,exc.strerror or "unreadable"); continue
+                    if path in declared: skip(path,"declared output"); continue
+                    if not saving and max(info.st_mtime,info.st_ctime)<=since: continue
+                    if saving: loose.append(path)
+                    top="" if totals else str(root/path.relative_to(root).parts[0])
+                    item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
+        except FileNotFoundError: missed(folder,"disappeared during scan")
+        except OSError as exc: missed(folder,exc.strerror or "unreadable")
 # Shared search rules
 # Inspect the job receipts
 if not saving:
@@ -247,11 +255,14 @@ if home!=work: walk(home,lambda name: (not saving and name==".local") or name in
 # A replacement can have put work of the user there, inside a cache that is not searched otherwise. Its archives are none.
 if not saving:
     for place in [*(home/".cache/dot-bridge").glob("replace-*/older-*"),*(home/".cache/dot-bridge").glob("replace-*/setup-*")]:
-        files=[place]
-        if place.is_dir() and not place.is_symlink():
-            files=[os.path.join(at,name) for at,_,names in os.walk(place,onerror=lambda exc: missed(exc.filename,"unreadable")) for name in names]
-        if left()<=0: missed(place,"no time left"); break
-        data[str(place)]=[len(files),sum(os.lstat(name).st_size for name in files if os.path.lexists(name))]
+        count=size=0
+        files=(os.path.join(at,n) for at,_,names in os.walk(place,onerror=lambda exc: missed(exc.filename,"unreadable")) for n in names) if place.is_dir() and not place.is_symlink() else [place]
+        for name in files:
+            if left()<=0: missed(place,"no time left"); break
+            try: size+=os.lstat(name).st_size; count+=1
+            except OSError: missed(place,"unreadable")
+        data[str(place)]=[count,size]
+        if left()<=0: break
 # The platform and podman keep files of their own there, on a machine that nobody has used, too.
 locks=("libpod_lock","libpod_rootless_lock_%d"%getattr(os,"getuid",int)())
 if shm not in (work,home): walk(shm,lambda name: name in locks or name=="codex-orbit-desktop" and (shm/name).is_dir())
@@ -266,7 +277,7 @@ found=dict(looked_in=list(map(str,roots)),complete=not unfinished,unfinished=unf
     repositories=lost[:50],repositories_checked=len(repos),data=rows[:50],data_entries=len(rows))
 if unfinished_jobs: found["unfinished_jobs"]=unfinished_jobs
 # A file name need not be UTF-8, but the report is.
-if globals().get("totals"):
+if totals:
     other=bool(unfinished_jobs or any(r["unpushed"] or r["stashes"] for r in lost))
     print(json.dumps(dict(files=sum(r["files"] for r in rows)+sum(r["uncommitted"] for r in lost),
         bytes=sum(r["bytes"] for r in rows)+sum(r.get("bytes",0) for r in lost),other=other,

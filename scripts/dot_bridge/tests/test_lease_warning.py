@@ -204,3 +204,31 @@ def test_guest_warns_once_when_both_thresholds_are_due(monkeypatch, local_now):
         life.warn_guest(manager, "dev", row, m["grant"], lambda: local_now)
     wall.assert_called_once()
     assert set(m["deadline_warnings"]) == {"30", "5"}
+
+
+def test_timer_stops_inside_one_directory(tmp_path):
+    import json
+
+    work = tmp_path / "work"
+    work.mkdir()
+    for i in range(40):
+        (work / f"sample-{i}").touch()
+    # Advance the scan clock for each sampled file, independent of disk speed.
+    clock = """
+import os,time
+from pathlib import Path
+elapsed=[100.]
+lstat=os.lstat
+def sample(path,*args,**kwargs):
+    if Path(path).name.startswith("sample-"): elapsed[0]+=0.25
+    return lstat(path,*args,**kwargs)
+os.lstat=sample
+time.monotonic=lambda:elapsed[0]
+totals=True
+"""
+    result = subprocess.check_output(
+        [sys.executable, "-IB", "-c", clock + compute_unsaved.LOOK, "[]", "2", "dev", work, tmp_path / "missing"],
+        env={**os.environ, "HOME": str(work), "USERPROFILE": str(work)},
+    )
+    seen = json.loads(result)
+    assert not seen["complete"] and 0 < seen["files"] <= 8
