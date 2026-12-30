@@ -318,3 +318,28 @@ def test_managed_stream_restart_keeps_the_disconnected_turn(tmp_path, monkeypatc
         assert len(h.asb.added) == 1 and not h.asb.interrupts
     finally:
         h.stop()
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_failed_binding_write_keeps_the_old_worker(h, monkeypatch, tmp_path, pooled):
+    from dot_bridge.errors import BridgeError
+    from dot_bridge.provider_bridge import BindingStore
+
+    work = stale_work(h, monkeypatch, tmp_path, pooled, "responses")
+    old = h.asb.container_of[h.asb.added[0]["thread"]]
+    save = BindingStore.save
+    attempts = []
+
+    def fail_once(store, binding, **kw):
+        if binding.lost_submission and not attempts:
+            attempts.append(True)
+            raise BridgeError("Cannot save the binding.", code="upstream_unavailable")
+        return save(store, binding, **kw)
+
+    monkeypatch.setattr(BindingStore, "save", fail_once)
+    message = work.next("check the work")
+    assert work.post(message).status_code >= 400 and attempts
+    h.restart()
+    assert old not in h.asb.stopped
+    assert work.post(message).status_code in (503, 409)
+    assert len(h.asb.added) == 1

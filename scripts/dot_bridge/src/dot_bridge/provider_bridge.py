@@ -3113,15 +3113,27 @@ class WorkerBridge:
 
     @staticmethod
     def _remember_running(st, binding, prior, thread):
+        ref = prior.path.stem
+        worker = binding.worker_key or binding.key
+        session = st.pool.get(worker)
+        if binding.lost_submission != ref or session and session.running_receipt != ref:
+            # A fresh gateway may have no local session for a worker it must protect.
+            def protect(row):
+                if row and row.get("thread_id") == thread and row.get("generation", 1) == prior.data.get("generation"):
+                    row["running_receipt"] = ref
+                return row
+
+            binding.suspected_submission = ref
+            st.pool.registry.update(key_hash(worker), protect)
+            if session and session.thread_id == thread and session.generation == prior.data.get("generation"):
+                session.running_receipt = ref
+            old, binding.lost_submission = binding.lost_submission, ref
+            try:
+                st.store.save(binding, required=True)
+            except BaseException:
+                binding.lost_submission = old
+                raise
         binding.suspected_submission = None
-        if binding.lost_submission != prior.path.stem:
-            binding.lost_submission = prior.path.stem
-            st.store.save(binding, required=True)
-        session = st.pool.get(binding.worker_key or binding.key)
-        if session and session.thread_id == thread and session.generation == prior.data.get("generation"):
-            if session.running_receipt != prior.path.stem:
-                session.running_receipt = prior.path.stem
-                st.pool._record(session, status="active" if session.busy else "idle")
 
     def _hold_running(self, st, binding, prior, result, thread, waited=None):
         self._remember_running(st, binding, prior, thread)
@@ -3251,7 +3263,7 @@ class WorkerBridge:
                 try:
                     self._leave_prior(st, binding, receipt, left, waited, effects, _whole_history(req), thread)
                 except BridgeError as exc:
-                    if exc.reason not in ("prior_request_open", "recovery_wait_expired"):
+                    if exc.reason in ("environment_effects", "no_history"):
                         exc.turn_closed = "refused"
                     raise
                 return "dropped"
