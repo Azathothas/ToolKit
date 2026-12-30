@@ -541,3 +541,47 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
         assert uv_log.read_text().splitlines()[-1] == updater.archive_url(reply)
     else:
         assert result.returncode != 0 and not uv_log.exists()
+
+
+@pytest.mark.parametrize("contents", [b"not a zip", b"PK"])
+def test_checksum_failure_precedes_build_and_install(tmp_path, contents):
+    import hashlib
+
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    log = tmp_path / "changed"
+    executable(
+        bins / "uv",
+        """case "$*" in
+        --version) echo 'uv 0.13.15';;
+        'tool dir') echo "$HOME/tools";;
+        'tool dir --bin') echo "$HOME/bin";;
+        'python find 3.13') echo "$TEST_PYTHON";;
+        *) echo changed > "$HOME/changed"; exit 19;;
+        esac
+        """,
+    )
+    archive = tmp_path / "mirror.zip"
+    archive.write_bytes(contents)
+    env = dict(
+        os.environ,
+        HOME=str(tmp_path),
+        XDG_DATA_HOME=str(tmp_path),
+        TEST_PYTHON=sys.executable,
+        PATH=str(bins) + os.pathsep + os.environ["PATH"],
+    )
+    run = subprocess.run(
+        [
+            "sh",
+            PACKAGE / "install.sh",
+            "--yes",
+            "--source",
+            str(archive),
+            "--sha256",
+            hashlib.sha256(b"approved").hexdigest(),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode != 0 and "SHA-256 mismatch" in run.stderr and not log.exists()

@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: 0BSD
+import hashlib
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from dot_bridge import release_archive
+
+
+def test_both_installers_embed_the_verified_archive_builder():
+    root = Path(__file__).resolve().parents[1]
+    source = Path(release_archive.__file__).read_text().strip()
+    for script in ("install.ps1", "install.sh"):
+        assert source in (root / script).read_text()
+
+
+def test_verified_mirror_wheel_is_built_once_and_checks_requested_version(tmp_path, monkeypatch):
+    archive = tmp_path / "mirror copy.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("toolkit/scripts/dot_bridge/pyproject.toml", b"approved project")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    cache = tmp_path / "local wheels"
+    calls = []
+
+    def build(argv, **kwargs):
+        calls.append(argv)
+        assert (argv[-1] / "pyproject.toml").read_bytes() == b"approved project"
+        output = argv[-2]
+        output.mkdir()
+        with zipfile.ZipFile(output / "dot_bridge-0.2.3-py3-none-any.whl", "w") as wheel:
+            wheel.writestr("dot_bridge-0.2.3.dist-info/METADATA", "Name: dot-bridge\nVersion: 0.2.3\n")
+
+    monkeypatch.setattr(release_archive.subprocess, "run", build)
+    args = "uv", str(archive), digest, cache
+    with pytest.raises(ValueError, match="requested release"):
+        release_archive.prepared_wheel(*args, "dot-bridge-v0.2.4")
+    assert not (cache / digest).exists()
+    wheel = release_archive.prepared_wheel(*args, "dot-bridge-v0.2.3")
+    assert release_archive.prepared_wheel(*args, "dot-bridge-v0.2.3") == wheel
+    assert len(calls) == 2 and wheel.is_file()
+    archive.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        release_archive.prepared_wheel(*args)

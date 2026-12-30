@@ -854,6 +854,9 @@ def manual_prose(text):
         (
             "Use `--ref REF` or `-Ref REF` for a published revision.",
             "Pass the release tag with `--ref` on Unix or `-Ref` on Windows.",
+            "To verify the release ZIP, supply a trusted SHA-256 with `--sha256 DIGEST` or `-Sha256 DIGEST`.",
+            "Use `--source FILE.zip` or `-Source FILE.zip` with that digest for a local mirror copy.",
+            "The installer keeps the verified build in its per-user wheels directory for later installations.",
         ),
         (
             "Rerun to replace the tool.",
