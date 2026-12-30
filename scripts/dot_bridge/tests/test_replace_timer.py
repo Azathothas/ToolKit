@@ -243,45 +243,25 @@ def test_grace_and_changed_workspace_each_get_one_extension(previous, monkeypatc
     assert s.resumes == 2
 
 
-@pytest.mark.parametrize("release", ["dot-bridge-v0.2.0", "dot-bridge-v0.2.1", "d59e44d1"])
-def test_old_timer_chooses_renewal_and_preserves_manifest(previous, tmp_path, release):
-    import history
-    import subprocess, sys
-
+def test_new_retention_has_no_indefinite_keep_for_older_timers(previous):
     s = previous(renew_until_verified=True)
-    m = s.manager
-    before = m.record(HANDLE)["compute"]["replacement_old"]
-    path = history.unpack(tmp_path / "old-release", release, "src/dot_bridge", "cloud_worker")
-    code = """
-from pathlib import Path
-import sys
-sys.path.insert(0,sys.argv[1])
-from dot_bridge import compute_lifecycle as life,compute_draft
-from dot_bridge.env_access import Environments
-m=Environments(Path(sys.argv[2]),None,None)
-worker=sys.argv[3]
-row=m.record(worker)
-assert not compute_draft.other_build(row)
-grant=row['compute']['grant']
-calls=[]
-def renew(m,w,r,deadline,now,**options):
-    calls.append(w)
-    return deadline+18000
-life.resume_grant=renew
-# A journal of this build makes an earlier timer ask the service first. The grant is still the old one.
-life.grant_deadline=lambda *args: grant
-observed=life.renew_if_due(m,worker,row,grant,grant-300)
-assert calls==[worker] and observed>grant
-row['compute']['grant']=observed
-m._store(worker,row)
-"""
-    subprocess.run([sys.executable, "-IB", "-c", code, str(path / "src"), str(m.home), HANDLE], check=True)
-    current = m.record(HANDLE)
-    assert current["state"] == "running" and current["compute"]["replacement_old"] == before
-    assert "saved_source" not in current["compute"]
-    assert current["compute"]["grant"] > s.grant
-    assert not life.renewal_due(current, current["compute"]["grant"], current["compute"]["grant"] - 300)
-    assert life.timer_renewal_due(current, current["compute"]["grant"] - 300, 0)
+    row = s.manager.record(HANDLE)
+    assert "keep" not in row["compute"]
+    assert not life.is_kept(row, s.now)
+    assert life.timer_renewal_due(row, s.grant - 300, 0)
+
+
+@pytest.mark.parametrize("prefix", ["", "v2-"])
+def test_existing_retention_guard_survives_upgrade_without_becoming_a_keep(previous, prefix):
+    s = previous(renew_until_verified=True)
+    row = s.manager.record(HANDLE)
+    note = row["compute"]["replacement_old"]
+    row["compute"]["keep"] = {"until": None, "replacement_guard": prefix + note["id"]}
+    s.manager._store(HANDLE, row)
+    restored = s.manager.record(HANDLE)
+    assert restored["compute"]["replacement_old"] == note
+    assert not life.is_kept(restored, s.now)
+    assert life.timer_renewal_due(restored, s.grant - 300, 0)
 
 
 def test_explicit_keep_overrides_retention_without_changing_other_lease(previous, monkeypatch):

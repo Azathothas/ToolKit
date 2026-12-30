@@ -140,7 +140,8 @@ Login keys that you added count as yours. After two replacements the answer also
 The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.
 With a replacement open, versions 0.2.1 and 0.2.2 can retire the source while it still holds the only copy.
 Finish the replacement on the initiating PC before using an older version to end either lease.
-After handover, downgrading to 0.2.2, 0.2.1 or 0.2.0 warns that its timer can keep paying for `NAME-old` indefinitely.
+Use the current version while you rely on the timer to check `NAME-old`.
+A downgrade can warn about indefinite renewal on machines retained by a previous version.
 
 ## Notes for users
 
@@ -172,4 +173,4 @@ After handover, downgrading to 0.2.2, 0.2.1 or 0.2.0 warns that its timer can ke
 - To replace the same name again after a successful handover, run `compute measure NAME` first.
 - If the source does not answer the initial check, it keeps its name and the report shows the lease deadline when known.
 - A direct service tailnet binding keeps its original lease.
-- The way back stops while a `NAME-old` lives, because an older timer renews it without an end, and it names two commands for that.
+- A requested keep moves to the winner. The previous machine follows the inspection schedule unless you request a new keep there.

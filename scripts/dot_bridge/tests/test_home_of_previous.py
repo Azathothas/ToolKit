@@ -164,24 +164,19 @@ def test_the_previous_release_goes_on_after_this_one(released, returned):
         assert (conv.response, conv.route.account) == ("back-0", "acct-a")
 
 
-def test_the_timer_of_the_previous_release_lets_a_kept_machine_end_only_without_the_guard(released, returned):
-    """The updater refuses the way back as long as the guard is there. `compute keep NAME-old --off` takes it away."""
-    from dot_bridge import compute_lifecycle
+def test_retention_on_upgrade_honors_only_an_explicit_keep(returned):
+    from dot_bridge import compute_lifecycle as life
 
     cloud, _, old, _ = returned
-    code = """
-from pathlib import Path
-from dot_bridge import compute_lifecycle as life
-from dot_bridge.env_access import Environments
-row = Environments(Path(sys.argv[1]), None, None).record(sys.argv[2])
-grant = row["compute"]["grant"]
-print(life.is_kept(row, grant), life.renewal_due(row, grant, grant - 300))
-"""
-    assert home_021.run_older(released[0], code, cloud.home, old).split() == ["True", "True"]
     row = cloud.manager.record(old)
-    row["compute"]["keep"] = compute_lifecycle.keep_request(off=True)
-    cloud.manager._store(old, row)
-    assert home_021.run_older(released[0], code, cloud.home, old).split() == ["False", "False"]
+    grant = row["compute"]["grant"]
+    assert "keep" not in row["compute"]
+    for off in (False, True):
+        row["compute"]["keep"] = life.keep_request(off=off)
+        cloud.manager._store(old, row)
+        restored = cloud.manager.record(old)
+        assert life.is_kept(restored, grant) == (not off)
+        assert life.renewal_due(restored, grant, grant - 300) == (not off)
 
 
 def test_the_command_line_of_the_previous_release_lists_the_home(released, returned):

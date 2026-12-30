@@ -57,10 +57,8 @@ def retain(rows, item, source):
     grant = source.get("grant")
     if grant is not None and grant - compute_draft.service_time() < 5400:
         source["replacement_old"].update(pending="grace", from_grant=grant)
-    # Older timers know keep but cannot inspect the retained manifest. Favor
-    # an extra grant over unattended expiry until the new timer takes over.
-    guard = "v2-" + item["id"] if item.get("renew_until_verified") is True else item["id"]
-    source["keep"] = {"until": None, "replacement_guard": guard}
+    # The winner inherited the user's keep. Only the inspection policy applies here.
+    source.pop("keep", None)
     source.pop("quiet_until", None)
     source.pop("replacement_lifetime", None)
     source["ttl_seconds"] = 1
