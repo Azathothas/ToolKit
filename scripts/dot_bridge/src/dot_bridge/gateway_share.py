@@ -294,12 +294,14 @@ class Shares:
 
     def pause(self, name, until, credits="both", *, pools=(), allow_last=False, preview=False):
         with self.transaction(preview=preview) as db:
+            now = time.time()
+            if until is not None and until <= now:
+                raise ValidationError("Use a future ISO 8601 time with a UTC offset for --until.")
             warning = self._last_warning(db, name, credits, pools) if pools else None
             if preview:
                 return warning
             if warning and not allow_last:
                 raise ValidationError(warning + " Use --allow-last to confirm.")
-            now = time.time()
             if credits in ("both", "codex"):
                 db.execute(
                     "INSERT INTO codex_pauses VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET until=excluded.until",

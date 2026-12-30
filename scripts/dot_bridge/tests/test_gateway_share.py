@@ -784,3 +784,29 @@ def test_paused_gateway_mcp_usage_reads_stay_local(tmp_path, tool, args):
     finally:
         gateway.server_close()
         d.close()
+
+
+def test_pause_that_expires_while_waiting_preserves_the_existing_pause(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from dot_bridge import gateway_share
+    from dot_bridge.errors import ValidationError
+
+    shares = Shares(tmp_path)
+    shares.pause("member", None)
+    now = 100
+    monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=lambda: now))
+    until = gateway_share.expiry(gateway_share.timestamp(101))
+    transaction = shares.transaction
+
+    @contextmanager
+    def after_wait(**kwargs):
+        nonlocal now
+        now = 102
+        with transaction(**kwargs) as db:
+            yield db
+
+    monkeypatch.setattr(shares, "transaction", after_wait)
+    with pytest.raises(ValidationError, match="future"):
+        shares.pause("member", until)
+    assert shares.paused("member") and shares.paused("member", "codex")
