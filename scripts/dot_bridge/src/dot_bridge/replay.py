@@ -2112,6 +2112,9 @@ def stop(home, ref, asb, *, yes=False):
             or not found.turn_id
         ):
             raise ValueError("Cannot verify this turn as running. Check replay status.")
+        watched = saved.get("running_activity")
+        if watched and watched.get("identity") != _digest([saved.get("generation"), thread, found.turn_id]):
+            raise ValueError("The verified turn changed. Check replay status before stopping any work.")
         if not yes:
             return dict(
                 status="confirmation_required",

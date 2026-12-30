@@ -262,3 +262,15 @@ def test_mcp_guidance_distinguishes_stop_preview_from_confirmation():
 
     help_text = error_text("upstream_unavailable")
     assert "replay stop REF" in help_text and "--yes" in help_text
+
+
+def test_stop_refuses_a_changed_remote_turn(h, monkeypatch, tmp_path):
+    work = stale_work(h, monkeypatch, tmp_path, True, "responses")
+    assert work.post(work.next("check the work")).status_code == 503
+    ref = replay.Receipt(work.prior).reference()
+    assert replay.stop(work.home, ref, h.asb)["status"] == "confirmation_required"
+    (old,) = h.service.running()
+    old["row"]["id"] = "different-turn"
+    with pytest.raises(ValueError, match="turn changed"):
+        replay.stop(work.home, ref, h.asb, yes=True)
+    assert not h.asb.interrupts
