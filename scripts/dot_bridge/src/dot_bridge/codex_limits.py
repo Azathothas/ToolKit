@@ -120,11 +120,11 @@ def _deadline(row, check):
 
 
 @contextmanager
-def _checks(*, recording=False):
+def _checks(*, recording=False, timeout=3):
     """Keep scheduling data beside the old store, under the same lock."""
     path = _path()
     checks = path.with_name("codex_checks.json")
-    with FileLock(str(path) + ".lock", timeout=3):
+    with FileLock(str(path) + ".lock", timeout=timeout):
         rows = _read(strict=True)
         try:
             data = _schedule(strict=True)
@@ -144,10 +144,10 @@ def _checks(*, recording=False):
 def reserve(homes):
     """One background lookup per user. Prefer the least recently read refusal."""
     with suppress(*_STORE_ERRORS):
-        if not _read():
+        if not _read() or 0 <= time.monotonic() - _schedule(strict=True).get("probe", -CHECK_S) < CHECK_S:
             return
         keys = {key: home for home in homes if (key := scope(home))}
-        with _checks() as (rows, data):
+        with _checks(timeout=0) as (rows, data):
             now = time.monotonic()
             if 0 <= now - data.get("probe", -CHECK_S) < CHECK_S:
                 return

@@ -171,3 +171,14 @@ def test_typed_retry_is_not_a_reset(closed):
     limits.remember(home, retry_at=due)
     evidence = limits.health(home)
     assert evidence["retry_after"] == due and evidence["reset_at"] is None
+
+
+def test_optional_probe_does_not_wait_for_writer(closed, monkeypatch):
+    home, _ = closed
+    original = limits.FileLock
+    lock = Mock(wraps=original)
+    monkeypatch.setattr(limits, "FileLock", lock)
+    with original(str(limits._path()) + ".lock"):
+        assert limits.reserve([home]) is None
+    assert lock.call_args.kwargs["timeout"] == 0
+    assert limits.reserve([home]) == home
