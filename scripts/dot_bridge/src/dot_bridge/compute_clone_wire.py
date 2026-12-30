@@ -128,12 +128,17 @@ def stage(root, folder, request):
         raise files.Conflict("The disks must be distinct.")
     roads = routes.ssh_roads(body["config"], body["aliases"], jump=body.get("jump"), disk=target)
 
+    interpreter = "python3 -IB -"
+    if body.get("privileged"):
+        roads = {key: [*argv[:-1], "sudo -n -H -- " + argv[-1]] for key, argv in roads.items()}
+        interpreter = "sudo -n -H -- " + interpreter
+
     def remote(verb, data):
         # The data goes by the measured route. Each control word needs one confirmed receiver.
         for road in roads.values():
             try:
                 return call(
-                    [*road[:-1], "python3 -IB -"], dict(target, id=request["id"], verb=verb, body=data), timeout=None
+                    [*road[:-1], interpreter], dict(target, id=request["id"], verb=verb, body=data), timeout=None
                 )
             except RemoteError as exc:
                 if exc.code != "clone_response_unconfirmed":

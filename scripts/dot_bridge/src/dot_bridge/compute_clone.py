@@ -10,6 +10,13 @@ from .errors import BridgeError
 OFFERED = False
 
 
+def require_offered():
+    if not OFFERED:
+        raise BridgeError(
+            "Clone is waiting for live checks. Use compute status to inspect the lease.", code="not_in_this_version"
+        )
+
+
 def inventory_receipt(result):
     if not isinstance(result, dict) or result.get("schema") != "compute-clone-inventory/1":
         return False
@@ -260,7 +267,9 @@ def display(report):
     return "\n".join(lines)
 
 
-def stage_reserved(manager, item, config, aliases, *, jump=None, with_secrets=False):
+def stage_reserved(
+    manager, item, config, aliases, *, jump=None, with_secrets=False, control_login=None, activate=False
+):
     """Stage on a replacement-owned winner. The caller holds the reservation and supplies pinned source-side SSH aliases."""
     import hashlib
     import re
@@ -286,9 +295,21 @@ def stage_reserved(manager, item, config, aliases, *, jump=None, with_secrets=Fa
     _, target = checked(new)
     if old == new or identity == target:
         raise BridgeError("Both endpoints identify the same disk. Check the destination reservation.", code="conflict")
-    control, env = ssh_invocation(manager, old, source, "auto", ["python3", "-IB", "-"])
+    privileged = "guest_options" in source.get("compute", {})
+    interpreter = [*(["sudo", "-n", "-H", "--"] if privileged else []), "python3", "-IB", "-"]
+    if control_login:
+        control, env = control_login(manager, old, source, interpreter)
+    else:
+        control, env = ssh_invocation(manager, old, source, "auto", interpreter)
     body = dict(
-        config=config, aliases=aliases, jump=jump, target=target, with_secrets=with_secrets, host_pins=host_pins(source)
+        config=config,
+        aliases=aliases,
+        jump=jump,
+        target=target,
+        with_secrets=with_secrets,
+        host_pins=host_pins(source),
+        privileged=privileged,
+        activate=activate,
     )
     try:
         return wire.call(control, dict(identity, id=item["id"], verb="stage", body=body), env=env, timeout=None)
