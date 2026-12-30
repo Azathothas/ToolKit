@@ -809,6 +809,50 @@ def verified_locator(row):
     return None
 
 
+def recover_worker_locators(home, workers):
+    """Reconnect orphaned workers to the dispatch checkpoint before cleanup can claim them."""
+    from .worker_plane import key_hash, short_hash
+
+    for path in (home / ".dot_bridge" / "bindings").glob("*.json"):
+        if path.is_symlink():
+            continue
+        try:
+            binding = json.loads(read_shared(path))
+        except (FileNotFoundError, ValueError, RecursionError):
+            continue
+        if not isinstance(binding, dict):
+            continue
+        ref = binding.get("lost_submission") or binding.get("suspected_submission")
+        if not isinstance(ref, str) or not re.fullmatch("[a-f0-9]{64}", ref):
+            continue
+        key = binding.get("worker_key")
+        row = workers.get(key_hash(key)[:40] if isinstance(key, str) else path.stem)
+        if not row:
+            continue
+        try:
+            prior = Receipt(home / ".dot_bridge" / "replay" / (ref + ".json"))
+        except BridgeError as exc:
+            if exc.code != "invalid_binding":
+                raise
+            row["running_receipt"] = ref
+            continue
+        saved = prior.data
+        if not saved:
+            row["running_receipt"] = ref
+            continue
+        if (
+            (saved.get("state") in ("submitting", "active") or saved.get("phase") == "expired")
+            and not undispatched(saved)
+            and isinstance(saved.get("key"), str)
+            and key_hash(saved["key"])[:40] == path.stem
+            and saved.get("generation") == row.get("generation")
+            and saved.get("thread_hash") == short_hash(row["thread_id"], 32)
+        ):
+            row["running_receipt"] = ref
+            if saved.get("phase") != "expired":
+                row["uncertain_dispatch"] = prior.locator()
+
+
 def _locator_receipt(home, ref):
     """Read the worker registry only when a known receipt is missing or damaged."""
     from .worker_plane import _parse_registry

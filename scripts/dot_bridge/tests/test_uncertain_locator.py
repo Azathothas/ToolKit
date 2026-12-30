@@ -179,7 +179,8 @@ def test_cleanup_releases_a_locator_after_verified_nonadmission(tmp_path, monkey
     assert not worker_plane.WorkerPool._running_receipt(pool, key, "old")
 
 
-def test_disconnected_before_locator_publication(two):
+@pytest.mark.parametrize("cleanup", [False, True])
+def test_disconnected_before_locator_publication(two, monkeypatch, cleanup):
     gateways = two(managed=True, pooled=False)
     service = gateways.service
     service.steps = 0
@@ -193,6 +194,18 @@ def test_disconnected_before_locator_publication(two):
     gateways.proc.wait(10)
     (old,) = service.running()
     container = gateways.remote.asb.container_of[old["thread"]]
+    if cleanup:
+        from dot_bridge import worker_plane
+        from test_worker_plane import FakeBackend, make_pool
+
+        monkeypatch.setattr(worker_plane, "_registry_directory", lambda: gateways.root / "registries")
+        pool = make_pool(gateways.home, FakeBackend(), gateways.remote.asb)
+        try:
+            preview = pool.gc(older_than_s=0, dry_run=True)
+            assert not preview["would_archive"] and not preview["would_release"]
+            assert pool.gc(older_than_s=0)["kept"] == 1
+        finally:
+            pool.close()
     gateways.start()
     service.silent = False
     one.say("check")

@@ -2730,6 +2730,7 @@ class WorkerPool:
     def _reconcile_rows(self, rows):
         now = self.clock()
         counts = {"orphaned": 0, "pruned": 0}
+        orphan_environments = {}
         for khash in list(rows):
             row = rows[khash]
             if row.get("status") in ("archived", "released"):
@@ -2745,6 +2746,14 @@ class WorkerPool:
                 if row.get("status") == "active":
                     row["status"] = "idle"
                 counts["orphaned"] += 1
+                if (row.get("environment") or {}).get("mode") in ("managed", "pc_readonly") and not self._receipt_key(
+                    row
+                ):
+                    orphan_environments[khash[:40]] = row
+        if orphan_environments:
+            from . import replay
+
+            replay.recover_worker_locators(self.home, orphan_environments)
         return counts
 
     def reconcile(self, *, dry_run=False) -> dict[str, int]:
