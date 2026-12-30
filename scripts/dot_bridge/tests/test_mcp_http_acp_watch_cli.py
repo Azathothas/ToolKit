@@ -223,8 +223,10 @@ def test_http_gateway_security_mcp_and_openai_endpoints(two_profiles_env: dict[s
     )
 
     # Refuses to start with zero tokens by default.
-    with pytest.raises(ValidationError, match="without bearer tokens"):
+    with pytest.raises(ValidationError, match="without bearer tokens") as refusal:
         create_http_server(dispatcher, HttpGatewayConfig(host="127.0.0.1", port=0, principals=()))
+
+    assert "<redacted>" not in str(refusal.value)
 
     raw_alpha_tok = "tok_alpha_secret_12345"
     raw_beta_tok = "tok_beta_secret_67890"
