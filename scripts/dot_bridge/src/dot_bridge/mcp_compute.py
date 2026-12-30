@@ -1142,6 +1142,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
         def h_clone(args, ctx):
             manager, lease = target(args, ctx)
+            via = _authorize(dispatcher, ctx, manager, args["via"]) if args.get("via") else None
             reference = _authorize(dispatcher, ctx, manager, args["compare_to"]) if args.get("compare_to") else None
             report, _ = compute_clone.command(
                 manager,
@@ -1150,6 +1151,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 dry_run=bool(args.get("dry_run")),
                 with_secrets=args.get("with_secrets") is True,
                 compare_to=reference,
+                via=via,
             )
             return report
 
@@ -1160,6 +1162,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 {
                     "lease": LEASE,
                     "compare_to": LEASE,
+                    "via": LEASE,
                     "name": {"type": "string"},
                     "dry_run": {"type": "boolean"},
                     "with_secrets": {"type": "boolean"},

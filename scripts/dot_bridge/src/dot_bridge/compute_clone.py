@@ -147,7 +147,7 @@ def compare_machines(manager, old, reference, with_secrets):
     return found
 
 
-def command(manager, old, *, name=None, dry_run=False, with_secrets=False, compare_to=None):
+def command(manager, old, *, name=None, dry_run=False, with_secrets=False, compare_to=None, via=None):
     from .compute_session import lease_name
 
     if not OFFERED:
@@ -157,7 +157,21 @@ def command(manager, old, *, name=None, dry_run=False, with_secrets=False, compa
     destination = lease_name(name) if name is not None else None
     if destination == old.removesuffix(".dbr"):
         raise BridgeError("Source and destination have the same name. Choose a new name.", code="invalid_input")
+    if via:
+        from .compute_fleet_look import running
+
+        old_handle, _ = running(manager, old)
+        via, _ = running(manager, via)
+        if via == old_handle:
+            raise BridgeError("The extra path uses the source as its hop. Choose a third lease.", code="invalid_input")
+    transfer = dict(
+        routes=["direct", "tailnet", "relay"],
+        via=via,
+        measurements=[],
+        detail="Transfer rates can be measured once the destination has its own disk.",
+    )
     report = dict(
+        transfer=transfer,
         schema="compute-clone/1",
         state="preview",
         source=old,

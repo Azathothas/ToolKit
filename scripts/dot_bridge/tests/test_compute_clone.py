@@ -95,6 +95,24 @@ def test_mcp_authorizes_each_lease_and_returns_cli_inventory(monkeypatch):
     assert report["inventory"] == dict(old="old-handle", reference="fresh-handle", opt_in=True)
 
 
+def test_optional_third_lease_is_named_before_measurement(monkeypatch):
+    from dot_bridge import compute_fleet_look
+
+    monkeypatch.setattr(compute_clone, "OFFERED", True)
+    args = cli._build_parser().parse_args(["compute", "clone", "old", "--via", "middle", "--dry-run"])
+    calls = []
+
+    def running(m, name):
+        calls.append(name)
+        return name + "-handle", {}
+
+    monkeypatch.setattr(compute_fleet_look, "running", running)
+    monkeypatch.setattr(compute_clone, "inspect", lambda *args: {"files": [], "unknown": []})
+    report, code = compute_clone.command(None, args.handle, dry_run=args.dry_run, via=args.via)
+    assert code == 0 and report["transfer"]["via"] == "middle-handle"
+    assert report["transfer"]["measurements"] == [] and report["purchases"] == 0
+
+
 def test_mcp_unprepared_clone_is_an_error_with_the_inventory(monkeypatch):
     from dot_bridge.mcp_stdio import _reports_failure
 

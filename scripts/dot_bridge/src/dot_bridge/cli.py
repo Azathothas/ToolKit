@@ -859,6 +859,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
             action="store_true",
             help="Include credential files in the preview. Machine identity stays behind.",
         )
+        clone.add_argument("--via", metavar="LEASE", help="Also compare the path through this lease after allocation.")
         clone.add_argument(
             "--compare-to", metavar="FRESH", help="Compare with a fresh lease of the same publication and kind."
         )
@@ -4606,6 +4607,7 @@ def main(argv: list[str] | None = None) -> int:
                         dry_run=args.dry_run,
                         with_secrets=args.with_secrets,
                         compare_to=args.compare_to,
+                        via=args.via,
                     )
                     if not args.as_json:
                         report = compute_clone.display(report)
