@@ -420,8 +420,6 @@ def restrict_to_owner(path: Path) -> bool:
     not support it (FAT, some network shares); the caller reports that, never ignores it.
     """
     directory = path.is_dir()
-    if directory and creation_mode(path, None, directory=True) is not None:
-        return (path.stat().st_mode & 0o777) == 0o700
     if os.name != "nt":
         try:
             os.chmod(path, 0o700 if directory else 0o600)

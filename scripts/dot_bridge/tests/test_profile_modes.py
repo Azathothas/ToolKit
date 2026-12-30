@@ -7,6 +7,8 @@ import subprocess
 import sys
 
 import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_save_pc import pc  # noqa: F401
 
 from dot_bridge import compute_autostart, doctor, fileio
 
@@ -220,3 +222,61 @@ def test_a_profile_works_under_the_usual_umasks(tmp_path, mask):
     use("a")
     use("b")
     assert {mode(folder) for folder in between} == {0o777 & ~int(mask, 8)}
+
+
+def opened(folder):
+    """As `git clone`, an unpacked zip file or `chmod -R` leaves a folder that the bridge had made private."""
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o755)
+    return folder
+
+
+@pytest.mark.parametrize("verb", ["checkpoint", "down"])
+def test_an_opened_output_folder_stops_neither_the_copy_nor_the_end(lease, ordinary_umask, verb):  # noqa: F811
+    """The lease lived on without a way to end it: each try stopped at a folder that chmod could repair."""
+    from unittest.mock import Mock
+
+    from test_compute_lifecycle import collection, zip_bytes
+
+    from dot_bridge import compute_lifecycle
+
+    collection(lease, zip_bytes())
+    lease.m._wait = Mock(return_value={"phase": "deleted"})
+    generation = lease.m.record(HANDLE)["compute"]["generation"]
+    folder = opened(lease.m.home / ".dot_bridge/compute-output" / HANDLE / generation)
+    report, code = compute_lifecycle.command(lease.m, verb, HANDLE)
+    assert code == 0, report
+    assert mode(folder) == 0o700 and list(folder.glob("checkpoint-*.zip"))
+
+
+def test_an_opened_output_folder_takes_the_receipt_of_a_lost_machine(lease, monkeypatch, ordinary_umask):  # noqa: F811
+    from dot_bridge import compute_checkpoint
+
+    monkeypatch.setattr(compute_checkpoint, "local", lambda *args, **kwargs: None)
+    row = lease.m.record(HANDLE)
+    folder = opened(lease.m.home / ".dot_bridge/compute-output" / HANDLE / row["compute"]["generation"])
+    compute_checkpoint.incomplete_final_copy(lease.m, HANDLE, row)
+    assert mode(folder) == 0o700 and (folder / "retirement.json").is_file()
+
+
+def test_an_opened_key_folder_takes_a_new_login(tmp_path, ordinary_umask):
+    from dot_bridge import compute_keys
+
+    public = compute_keys.identity(tmp_path, HANDLE)
+    folder = opened(tmp_path / ".dot_bridge/compute-ssh" / f"{HANDLE}.dbr")
+    (folder / "client").chmod(0o644)
+    assert compute_keys.identity(tmp_path, HANDLE) == public
+    assert [mode(folder), mode(folder / "client")] == [0o700, 0o600]
+
+
+def test_an_opened_save_folder_takes_a_save(pc, ordinary_umask):  # noqa: F811
+    from dot_bridge import compute_save
+
+    folder = opened(pc.manager.home / ".dot_bridge/saves" / HANDLE)
+    report, code = compute_save.save(pc.manager, HANDLE)
+    assert code == 0, report
+    assert mode(folder) == 0o700
+    opened(folder)
+    report, code = compute_save.save(pc.manager, HANDLE, credentials=True)
+    assert code == 0, report
+    assert mode(folder) == 0o700
