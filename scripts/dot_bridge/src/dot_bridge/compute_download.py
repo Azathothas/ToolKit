@@ -15,7 +15,7 @@ SIZE = 1_000_000
 # The child has a wall-clock deadline even when the server continues to send one byte at a time.
 # Only the body time measures throughput. A failure before response headers has no speed.
 GET = r"""
-import http.client, json, os, signal, sys, time, urllib.error, urllib.request
+import http.client, json, os, re, signal, sys, time, urllib.error, urllib.request
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
@@ -36,7 +36,12 @@ def fetch(url, size):
         with opener.open(request, timeout=8) as reply:
             code = str(reply.status)
             length = reply.headers.get("Content-Length")
-            if length is not None and 0 < int(length) <= size:
+            if reply.status == 206:
+                span = re.fullmatch(r"bytes 0-([0-9]+)/(\*|[0-9]+)", reply.headers.get("Content-Range", ""), re.I)
+                if not span or int(span[1]) >= size or (span[2] != "*" and int(span[1]) >= int(span[2])):
+                    return dict(code=code, bytes=0, sample_bytes=size, seconds=0, state="wrong_size")
+                expected = int(span[1]) + 1
+            elif length is not None and 0 < int(length) <= size:
                 expected = int(length)
             if reply.status not in (200, 206) or (length is not None and int(length) != expected):
                 state = "wrong_size"
@@ -49,7 +54,7 @@ def fetch(url, size):
                     if not block:
                         break
                     count += len(block)
-                if length is None and count:
+                if reply.status == 200 and length is None and count:
                     expected = count
                 state = "complete" if count == expected else "short"
     except TimeoutError:

@@ -419,3 +419,67 @@ def test_default_samples_a_locked_package_and_upgrades_saved_default():
     assert download.target(old) == download.DEFAULT_URL
     sample = dict(at=100, boot="b", target=download.compute_network.target_id(download.DEFAULT_URL), mb_s=5)
     assert download.latest({"download_url": old, "download_history": [sample]}, 101, "b")["mb_s"] == 5
+
+
+def test_proxy_range_and_mirror_evidence():
+    import http.server
+    import subprocess
+    import sys
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import pytest
+    from dot_bridge import compute_download as download
+
+    if sys.platform != "linux":
+        pytest.skip("lease-side program")
+    ranges = []
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        def do_CONNECT(self):
+            self.send_error(403)
+
+        def do_GET(self):
+            ranges.append(self.headers.get("Range"))
+            if self.path.endswith("/refused"):
+                self.send_error(416)
+                return
+            self.send_response(206)
+            start = 1 if self.path.endswith("/shifted") else 0
+            size = download.SIZE
+            self.send_header("Content-Range", f"bytes {start}-{start + size - 1}/{2 * size}")
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            try:
+                self.wfile.write(bytes(size))
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as server:
+        proxy = f"http://127.0.0.1:{server.server_port}"
+
+        def fetch(path, scheme="http"):
+            raw = subprocess.check_output(
+                [sys.executable, "-IB", "-c", download.GET, f"{scheme}://mirror.invalid/{path}", str(download.SIZE)],
+                env={"http_proxy": proxy, "https_proxy": proxy},
+                timeout=12,
+            )
+            return download.observation([0, json.loads(raw)], download.DEFAULT_URL, 10)
+
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            with ThreadPoolExecutor(18) as pool:
+                samples = list(pool.map(fetch, ["sample"] * 18))
+            assert ranges == ["bytes=0-999999"] * 18
+            assert sum(sample["bytes"] for sample in samples) == 18_000_000
+            assert fetch("refused")["code"] == "416"
+            assert fetch("sample", "https")["mb_s"] is None
+            bad = fetch("shifted")
+            assert bad["state"] == "wrong_size" and bad["mb_s"] is None
+        finally:
+            server.shutdown()
+            thread.join()
+    assert fetch("offline")["mb_s"] is None
