@@ -703,3 +703,36 @@ def test_a_target_without_compute_lists_guests_before_refusing_the_switch(update
     assert "error" in result and not (root / VERSIONS / "current").exists()
     assert result["guest_kits"] == [{"name": "earlier", "home": str(home), "kit": "incompatible"}]
     assert {r["name"] for r in result["leased_machines"]} == {"earlier", "plain"}
+
+
+@pytest.mark.parametrize("when", ["preflight", "installation"])
+def test_a_guest_created_during_the_update_is_reported_before_selection(update, monkeypatch, when):
+    args, root, home, _ = update
+    target = TAG + "0.2.2"
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "release", lambda _: target)
+
+    def another_program():
+        leases(home).write_text(
+            json.dumps({HANDLE: draft("config", "new", compute={"guest_options": {}, "alias": "new"})})
+        )
+
+    if when == "preflight":
+
+        def preflight(*a, **kw):
+            another_program()
+            return {}
+
+        monkeypatch.setattr(updater, "clients", preflight)
+    else:
+        install = updater.install_version
+
+        def publish(folder, command):
+            install(folder, command)
+            another_program()
+
+        monkeypatch.setattr(updater, "install_version", publish)
+    report = updater.update_release(args)
+    assert "error" in report and not (root / VERSIONS / "current").exists()
+    assert report["guest_kits"] == [{"name": "new", "home": str(home), "kit": "unconfirmed"}]
+    assert not (root / VERSIONS / target).exists()

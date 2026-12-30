@@ -1308,26 +1308,52 @@ def update_release(args, *, ask=None):
                     f"Or let it run to its end without a renewal: {'; '.join(m['let_end'] for m in kept)}",
                 )
             )
-        if guests := guests_after_downgrade(
-            tag, checked_homes, launcher, previous=active or base_tag, development=not active and base_commit
-        ):
+        other_warning = report.get("warning")
+
+        def scan_guests():
+            return guests_after_downgrade(
+                tag, checked_homes, launcher, previous=active or base_tag, development=not active and base_commit
+            )
+
+        def guest_confirmation(guests):
             report["guest_kits"] = guests
             names = ", ".join(row["name"] + " (" + row["kit"] + ")" for row in guests)
             restore = command_line([launcher, "update", "--to", "dot-bridge-v0.2.3"])
             text = (
-                f"Guest kits before switching to {tag}: {names}. "
+                f"Guest kits in local profile records before switching to {tag}: {names}. "
                 "This target cannot check, repair or restart a guest with an incompatible kit. "
                 "An unconfirmed kit may also need the newer version. "
-                f"To manage these guests after switching, run {restore}."
+                f"To return to the release that made this check, run {restore}."
             )
-            report["warning"] = " ".join(filter(None, (report.get("warning"), text)))
+            report["warning"] = " ".join(filter(None, (other_warning, text)))
+            return (
+                f"{text} Switch anyway?",
+                f"{text} The version was not switched. To accept this warning, repeat with --yes.",
+            )
+
+        guests = scan_guests()
+        if guests:
+            confirmation = guest_confirmation(guests)
             if not getattr(args, "yes", False):
-                confirmations.append(
-                    (
-                        f"{text} Switch anyway?",
-                        f"{text} The version was not switched. To accept the guest kit warning, repeat with --yes.",
-                    )
-                )
+                confirmations.append(confirmation)
+
+        def recheck_guests():
+            nonlocal guests
+            current = scan_guests()
+            if current == guests:
+                return
+            if current:
+                question, refusal = guest_confirmation(current)
+                if any(row not in guests for row in current) and not getattr(args, "yes", False):
+                    if not (ask and ask(question)):
+                        raise ValueError(refusal)
+            else:
+                report.pop("guest_kits", None)
+                report.pop("warning", None)
+                if other_warning:
+                    report["warning"] = other_warning
+            guests = current
+
         if not args.dry_run:
             for question, refusal in confirmations:
                 if not (ask and ask(question)):
@@ -1422,6 +1448,9 @@ def update_release(args, *, ask=None):
         with writer(root):
             if install_root() != root:
                 raise ValueError("Another update replaced the first installation. Retry dot_bridge update.")
+            if selected(versions) != active:
+                raise ValueError("Another update changed the selected release. Repeat the update to check its guests.")
+            recheck_guests()
             check_recovery(versions)
             versions.mkdir(exist_ok=True)
             candidate_python = python_for(folder / "tools/dot-bridge" if target else root)
@@ -1465,6 +1494,13 @@ def update_release(args, *, ask=None):
                             f"The scheduled check could not be redirected ({exc}). Run {report['old_base']['command']}"
                         ) from exc
                 gateways = preflight(candidate_python)
+                try:
+                    recheck_guests()
+                except ValueError:
+                    if report["install_required"]:
+                        # This candidate was never selected. Let normal cleanup check active users and open handles.
+                        atomic_write_text(folder / "inactive-since", "0")
+                    raise
                 atomic_write_text(journal, json.dumps(record))
                 point(versions, target)
                 verify(on_path, tag)
