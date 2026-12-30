@@ -999,3 +999,18 @@ def test_canary_refused_by_pause_does_not_add_a_health_failure(reserve, monkeypa
     monkeypatch.setattr(router, "_probe", Mock(side_effect=AccountPaused(member.profile.name, None, time.time())))
     assert not router._check_locked(member, time.monotonic() + 5, threading.Event())
     note.assert_not_called()
+
+
+def test_paused_refused_owner_still_requires_its_history(reserve):
+    assert reserve.ask("thread", DOT_MODEL).status_code == 200
+    [(name, _)] = reserve.turns
+    router = reserve.h.server.state.dot_pool
+    owner = next(m for m in router.config.members if m.profile.name == name)
+    # A prior quota refusal can leave the route marked refused and the owner unavailable.
+    with router._store.transaction() as db:
+        db.execute("UPDATE routes SET data=json_set(data,'$.refused',json('true'))")
+    router._store.note(owner.account, code="reauth_required")
+    reserve.shares.pause(name, None)
+    response = reserve.ask("thread", DOT_MODEL, items=("edited first message",))
+    assert response.status_code == 429 and "history" in response.json()["error"]["message"]
+    assert len(reserve.turns) == 1

@@ -912,12 +912,13 @@ class DotPool:
 
             if not route.account and not route.intent and outputs and (not complete or not _portable(req)):
                 raise PoolError("pool_replay_required")
-            if (
-                route.refused
-                and not route.intent
-                and self._check(next(m for m in self.config.members if m.account == route.account), deadline)
-            ):
-                route = replace(route, refused=False)
+            if route.refused and not route.intent:
+                prior = next(m for m in self.config.members if m.account == route.account)
+                refusal = self._closed_member(prior)
+                if isinstance(refusal, AccountPaused):
+                    check_pause(refusal)
+                elif self._check(prior, deadline):
+                    route = replace(route, refused=False)
             if route.refused and not route.intent and (not can_move or not _portable(req)):
                 raise PoolError("pool_replay_required")
             owner = route.intent.account if route.intent else route.account
