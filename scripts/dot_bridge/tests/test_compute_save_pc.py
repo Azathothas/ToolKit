@@ -753,3 +753,29 @@ def test_ssh_retry_after_save_commit_continues_the_existing_save(pc, monkeypatch
     retry = cli._build_parser().parse_args(words[words.index("compute") :])
     assert retry.compute_action == "down" and retry.handle == HANDLE and retry.yes
     assert retry.save is None and not retry.include_credentials
+
+
+def test_distant_fallback_groups_four_mebibytes(tmp_path):
+    from dot_bridge.guest_kit import save_collect
+
+    source = {}
+    manifest = {"files": [], "repositories": [], "packed": True, "pack_version": 2}
+    for i in range(64):
+        data = bytes([i]) * 65536
+        digest = hashlib.sha256(data).hexdigest()
+        source[digest] = data
+        manifest["files"].append(
+            dict(path=f"workspace/{i}", mode=0o600, bytes=len(data), sha256=digest, blocks=[digest])
+        )
+    for i, group in enumerate(save_collect.small_groups(manifest)):
+        source[f"pack-{i}"] = b"".join(source[digest] for digest, _, _ in group)
+    requests = []
+
+    def read(name, size):
+        requests.append(name)
+        return source[name]
+
+    compute_save.download(manifest, tmp_path, read, None)
+    assert len(requests) == 8  # At two seconds per request, 16 seconds of latency for the payload.
+    for item in manifest["files"]:
+        assert (tmp_path / item["sha256"]).read_bytes() == source[item["sha256"]]

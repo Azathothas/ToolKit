@@ -1214,10 +1214,11 @@ class Collection:
 
 
 def small_groups(manifest):
+    limit = BLOCK // 2 if manifest.get("pack_version") == 2 else 4096
     sizes = {
         row["sha256"]: row["bytes"]
         for row in manifest["files"]
-        if type(row["bytes"]) is int and 0 < row["bytes"] <= 4096
+        if type(row["bytes"]) is int and 0 < row["bytes"] <= limit
     }
     if len(sizes) < 32:
         return
@@ -1260,6 +1261,7 @@ def prepare(directory, scanner, credentials):
     (directory / "observed").write_text(
         json.dumps([scope["observations"], scope["directory_entries"], scope["looks"], scope["calm"]])
     )
+    manifest["pack_version"] = 2
     for i, group in enumerate(small_groups(manifest)):
         with (directory / ("pack-" + str(i))).open("wb") as pack:
             for digest, _, _ in group:
