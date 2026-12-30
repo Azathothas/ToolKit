@@ -217,3 +217,11 @@ def test_an_expired_winner_cannot_pass_the_final_comparison(monkeypatch):
     with pytest.raises(BridgeError) as caught:
         work.verify(manager, item)
     assert caught.value.code == "lease_expired"
+
+
+def test_report_distinguishes_newlines_from_literal_filename_characters():
+    from dot_bridge import compute_replace_work as work
+
+    report = work.named_entries(["a\nb", "a?b", "a\\nb"])
+    assert report.splitlines() == [report]
+    assert len(set(report.split(", "))) == 3

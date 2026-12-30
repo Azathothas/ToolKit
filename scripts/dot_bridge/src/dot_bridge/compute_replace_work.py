@@ -99,10 +99,9 @@ def on_source(item, *names):
 
 
 def named_entries(names):
-    from .compute_errors import printable
-
+    paths = ["/workspace/" + name for name in names[:5]]
     more = f" and {len(names) - 5} more" if len(names) > 5 else ""
-    return ", ".join("/workspace/" + printable(n) for n in names[:5]) + more
+    return ", ".join(path if path.isprintable() and "\\" not in path else json.dumps(path) for path in paths) + more
 
 
 def go_on(item):
