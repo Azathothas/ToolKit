@@ -1362,3 +1362,27 @@ def test_existing_guest_disk_is_inspected_even_before_first_admission(cloud, mon
         assert answer["cancel_argv"][-1] == ident
         answer, code = cloud.up("--cancel", ident)
     assert answer["kept"] == ["work-1"] and cloud.looked == ["work-1"]
+
+
+@pytest.mark.parametrize("sample", ["unreachable", "processor missing"])
+def test_unusable_sample_releases_the_empty_host_even_on_a_shortfall(cloud, monkeypatch, sample):
+    from dot_bridge import compute_guest
+
+    def allocate(manager, args):
+        assert not args.resume
+        handle = cloud.lease(args.lease_name, args.fleet, admitted=False)
+        look.change(manager, handle, lambda member: member.update(guest_options={}, admission="incomplete"))
+        return {"state": "allocated", "handle": handle}, 0
+
+    def measure(manager, worker, **kwargs):
+        if sample == "unreachable":
+            raise BridgeError("No usable observation.", code="env_bad_response")
+        return worker, dict(at=time.time(), cpu=None, seconds=1.0)
+
+    monkeypatch.setattr(compute_admission, "launch", allocate)
+    monkeypatch.setattr(compute_guest, "stage_candidate", lambda *a: None)
+    monkeypatch.setattr(look, "measure", measure)
+    report, code = cloud.up("work", "--count", "1", "--over", "1", "--cpu", "wanted")
+    assert code and not report["given_out"]
+    assert not cloud.names() and cloud.ended == ["work-1"] and cloud.leases == 1
+    assert report["continue_argv"] and not report.get("cancel_argv")

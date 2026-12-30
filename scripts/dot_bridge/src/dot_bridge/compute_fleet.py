@@ -690,6 +690,8 @@ class Call:
                     rejected.append(name)
                     continue
                 if not self.speeds.get(name):
+                    if before_first_guest(row["compute"]):
+                        rejected.append(name)
                     continue
             # Without a measurement the last look of the lease timer can have the name, too.
             stored = (rows[name][1]["compute"].get("machine") or {}).get("cpu_model")
@@ -701,7 +703,9 @@ class Call:
                 self.no_use.append(name)
                 if not was_admitted(row):
                     rejected.append(name)
-            else:  # Nobody knows, so it is not given out, and that is no reason to end it.
+            else:
+                if before_first_guest(row["compute"]):
+                    rejected.append(name)
                 self.why[name] = "its processor is not known. " + self.why.get(name, "")
 
         rejecting = {name: rows[name][0] for name in rejected}
