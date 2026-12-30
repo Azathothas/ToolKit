@@ -7,17 +7,23 @@ from test_two_gateways import client, two as two
 
 
 @pytest.mark.parametrize("pooled", [False, True])
-def test_uncertain_turn_survives_killed_gateway(two, pooled):
+@pytest.mark.parametrize("loss", ["reply", "stream"])
+def test_uncertain_turn_survives_killed_gateway(two, pooled, loss):
     gateways = two(managed=True, pooled=pooled)
     service = gateways.service
     service.steps = 0
     service.silent = True
     service.unlisted = "lost"
-    service.lose["ADD_USER_MESSAGE"] = 1
+    if loss == "reply":
+        service.lose["ADD_USER_MESSAGE"] = 1
+    else:
+        (gateways.root / "lose-stream").touch()
     one = client(gateways, 1).say()
     one.patience = 12
     one.body["stream"] = False
     assert one.post() is None
+    if loss == "stream":
+        assert one.failures[-1][1] == "stream_lost", one.failures
     (old,) = service.running()
     container = gateways.remote.asb.container_of[old["thread"]]
     (worker,) = gateways.workers()
@@ -26,6 +32,10 @@ def test_uncertain_turn_survives_killed_gateway(two, pooled):
     gateways.proc.wait(10)
     gateways.start()
     service.silent = False
+    service.unlisted = True
+    if loss == "reply":
+        assert one.post() is None and len(gateways.remote.asb.added) == 1
+        assert container not in gateways.remote.asb.stopped
     one.say("check")
     service.connect = Mock(wraps=service.connect)
     for hidden in (True, False, True, False):
@@ -88,6 +98,8 @@ def test_recovery_locator_ends_after_terminal_evidence(h, monkeypatch, tmp_path,
     msg = work.next("continue")
     h.service.unlisted = True
     assert work.post(msg).status_code in (503, 409)
+    work.time.seconds = 3700
+    assert work.post(msg).status_code == 409
     assert len(h.asb.added) == 1 and h.asb.container_of[old["thread"]] not in h.asb.stopped
     h.service.unlisted = False
     h.service.finish(old, "finished")

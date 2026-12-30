@@ -195,6 +195,16 @@ def install(root: Path, port: int):
 
     if (root / "managed").exists():
         worker_plane._registry_directory = lambda: root / "registries"
+        pump = worker_plane.AsbTurnDriver._run_pump
+
+        def read_events(driver):
+            try:
+                (root / "lose-stream").unlink()
+            except FileNotFoundError:
+                return pump(driver)
+            driver.detach()  # Local stream loss leaves the remote turn running.
+
+        worker_plane.AsbTurnDriver._run_pump = read_events
     for name in CALLS + (["unary"] if (root / "managed").exists() else []):
 
         def call(self, *args, _name=name, **kwargs):

@@ -2301,6 +2301,7 @@ class Exchange:
         """Return a known refusal before headers, preserving any buffered output for streaming."""
         if self.handle.status not in ("failed", "interrupted") or self._output_seen:
             return None
+        self._protect_lost_stream(self.handle.error_code)
         # A terminal may race the configuration signal that ended prime().
         if not self._buffer or not self._buffer[-1].terminal:
             self._buffer.extend(self.handle.events(timeout=0))
@@ -2434,6 +2435,17 @@ class Exchange:
         phase = status.get("phase") or "unknown"
         return self._progress(f"Container {phase} ({status.get('status')}).\n")
 
+    def _protect_lost_stream(self, code):
+        receipt = self.req.receipt
+        if not self.environment.own_tools or not receipt or receipt.data.get("state") not in ("submitting", "active"):
+            return
+        if code in ("stream_lost", "turn_stalled") or replay.transport_failure(
+            getattr(self.handle, "upstream_error", None)
+        ):
+            with self.binding.owner_guard:
+                if not self.binding.fenced:
+                    self.bridge._remember_running(self.state, self.binding, receipt, self.session.thread_id)
+
     def abandon(self, elapsed=0):
         if self.handle.status in TERMINAL_TURN_STATES:
             return
@@ -2442,8 +2454,7 @@ class Exchange:
         if receipt and receipt.data:
             # A repeat needs a fresh replay from the beginning, including already consumed events.
             receipt.leave_reader(self.req.account_scope, elapsed)
-            if self.environment.own_tools:
-                self.bridge._remember_running(self.state, self.binding, receipt, self.session.thread_id)
+            self._protect_lost_stream("stream_lost")
             self.handle._driver.detach()
             self._left = True
         else:
@@ -2515,6 +2526,7 @@ class Exchange:
                         yield Out("end", status="completed", usage=dict(self.response_usage))
                     else:
                         self.error_code = ev.code or ev.type
+                        self._protect_lost_stream(self.error_code)
                         yield Out(
                             "end",
                             status="failed",
