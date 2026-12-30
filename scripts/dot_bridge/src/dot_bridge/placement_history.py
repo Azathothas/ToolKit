@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Process-local index of the complete analytics lines used for pool placement."""
+"""Process-local index of the complete analytics records used for pool placement."""
 
 import hashlib
 import json
@@ -126,12 +126,18 @@ class LedgerIndex:
         self.full = False
         self.total = 0
 
-    def _scan(self, stream, file, stop, end, last_size=0, last_hash=b""):
+    def _scan(self, stream, file, stop, end, last_size=0, last_hash=b"", *, skip=0, sealed=False):
         while stream.tell() < stop:
             line = stream.readline(stop - end)
-            if not line.endswith(b"\n"):
+            partial = not line.endswith(b"\n")
+            # Replay accepts a complete final JSON object without a delimiter.
+            # Leave a torn active append pending until the writer finishes it.
+            pending = partial and not sealed
+            if (partial and end < skip) or (pending and not line.rstrip().endswith(b"}")):
                 break
-            record = _record(file, end, line)
+            record = _record(file, end, line) if end >= skip else None
+            if pending and record and record[4]:  # Malformed JSON.
+                break
             if record:
                 self.db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", record)
             end += len(line)
@@ -159,7 +165,9 @@ class LedgerIndex:
             )
             if append and prior.last_size:
                 stream.seek(prior.end - prior.last_size)
-                append = _digest(stream.read(prior.last_size)) == prior.last_hash
+                boundary = stream.read(prior.last_size)
+                # More bytes can invalidate an object previously accepted at EOF.
+                append = _digest(boundary) == prior.last_hash and (meta == prior.metadata or boundary.endswith(b"\n"))
             if append and meta == prior.metadata and skip == prior.skip:
                 return prior, False
             file = prior.file if prior else self.next_file
@@ -173,7 +181,7 @@ class LedgerIndex:
                     append = False
                 else:
                     begin = self._start(stream, skip, first)
-                    self._scan(stream, file, first, begin)
+                    self._scan(stream, file, first, begin, skip=skip)
             if append:
                 end, last_size, last_hash = prior.end, prior.last_size, prior.last_hash
                 stream.seek(end)
@@ -184,7 +192,9 @@ class LedgerIndex:
             else:
                 self.db.execute("DELETE FROM events WHERE file=?", (file,))
                 end, last_size, last_hash = self._start(stream, skip, meta[2]), 0, b""
-            end, last_size, last_hash = self._scan(stream, file, meta[2], end, last_size, last_hash)
+            end, last_size, last_hash = self._scan(
+                stream, file, meta[2], end, last_size, last_hash, skip=skip, sealed=path != self.ledger.ledger_path
+            )
             after = _metadata(stream)
             if after != meta:
                 # Appends beyond our original EOF belong to the next snapshot. A

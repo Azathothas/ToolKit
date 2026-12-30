@@ -60,10 +60,10 @@ def test_append_rewrite_and_time_boundaries(base, monkeypatch, limits, plane):  
     assert read() == [123] and len(parsed) == 1
     second = row(now - 10, 456, plane=plane)
     with path.open("ab") as out:
-        out.write(second[:-1])
+        out.write(second[:-2])
     assert read() == [123] and len(parsed) == 1
     with path.open("ab") as out:
-        out.write(b"\n")
+        out.write(second[-2:])
     assert read() == [123, 456] and len(parsed) == 2
     stamp = path.stat()
     path.write_bytes(first + row(now - 10, 789, plane=plane))
