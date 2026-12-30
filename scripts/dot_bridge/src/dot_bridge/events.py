@@ -286,7 +286,7 @@ def _ending_argv(home, row):
 
 
 def _ending_amount(row):
-    from .compute_unsaved import amount
+    from .compute_warning import amount
 
     return amount(row["unsaved"]) if row.get("unsaved") else "Unsaved work has not been measured."
 

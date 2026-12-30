@@ -937,7 +937,7 @@ def needs_warning(row, deadline):
 def expiry_warning(row, deadline, now, worker="LEASE"):
     if not 0 < deadline - service_time(now) <= WARN_LEAD_S:
         return None
-    from .compute_unsaved import amount, measurement
+    from .compute_warning import amount, measurement
 
     if not needs_warning(row, deadline):
         return None
@@ -1278,9 +1278,10 @@ def maintain(manager, worker, row, *, now=None):
         member["checkpoint"] = checkpoint
         manager._store(worker, row)
     from .compute_maintenance import _in_timer
-    from .compute_unsaved import measure
 
     if _in_timer and not away and deadline - service_time(clock()) > checkpoint_margin(row) + 3:
+        from .compute_unsaved import measure
+
         measure(manager, worker, row, clock())
     tick = time.time()
     next_copy = checkpoint["verified_at"] + 300 if checkpoint else tick
@@ -1433,7 +1434,7 @@ def projection(home, worker, row):
         if "deadline_warnings" in member:
             out["deadline_warnings"] = member["deadline_warnings"]
         now = time.time()
-        from .compute_unsaved import measurement
+        from .compute_warning import measurement
 
         if seen := measurement(member, now):
             out["unsaved"] = seen

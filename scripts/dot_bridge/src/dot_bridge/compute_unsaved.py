@@ -16,6 +16,7 @@ import time
 
 from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, local, other_build, require
 from .compute_errors import Outcome, printable
+from .compute_warning import plural
 from .compute_record import clock_text
 from .errors import BridgeError
 from .guest_kit.save_rules import OWN_HOME, search_source
@@ -383,10 +384,6 @@ def size_text(count):
     return None
 
 
-def plural(count, word):
-    return f"{count} {word}{'' if count == 1 else 's'}"
-
-
 def repository_line(repo):
     parts = []
     if repo.get("uncommitted"):
@@ -670,16 +667,3 @@ def measure(manager, worker, row, now):
             member["unsaved"] = dict(at=now, **{k: counts[k] for k in ("files", "bytes", "complete", "other")})
     except (NoAnswer, KeyError, TypeError, ValueError, ArithmeticError, RecursionError):
         pass  # A missed look never clears the last good count.
-
-
-def measurement(member, now):
-    if seen := member.get("unsaved"):
-        return dict(
-            age_seconds=max(0, int(now - seen["at"])), **{k: seen[k] for k in ("files", "bytes", "complete", "other")}
-        )
-
-
-def amount(seen):
-    scope = "complete" if seen["complete"] else "partial"
-    more = " Additional Git work or jobs." if seen["other"] else ""
-    return f"Unsaved: {seen['bytes']} bytes in {plural(seen['files'], 'file')} ({seen['age_seconds']} s ago, {scope}) in the folders checked.{more}"

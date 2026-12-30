@@ -247,3 +247,14 @@ def test_failed_first_scan_notifies_with_the_profile_and_handle(tmp_path, monkey
     (saved,) = events.read(tmp_path, None)
     assert saved["handle"] == HANDLE and "unsaved" not in saved
     assert not lease_changes(HANDLE, m, m.copy(), 1001)
+
+
+def test_printing_a_cached_warning_does_not_build_the_guest_scanner():
+    program = """
+import sys
+from dot_bridge.compute_lifecycle import expiry_warning
+member = dict(grant=2100, unsaved=dict(at=1000, bytes=2, files=1, complete=True, other=False))
+assert "2 bytes" in expiry_warning({"compute": member}, 2100, 1000, "dev")
+assert "dot_bridge.compute_unsaved" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-I", "-c", program], check=True)

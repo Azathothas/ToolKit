@@ -90,7 +90,7 @@ def lease_changes(worker, old, new, now):
     ending = "ending_measured" if new.get("unsaved") else "ending"
     if grant and 0 < grant - now <= 1800 and state.get(ending) != grant:
         from .compute_lifecycle import needs_warning
-        from .compute_unsaved import measurement
+        from .compute_warning import measurement
 
         if needs_warning({"compute": new}, grant):
             state["ending"] = state[ending] = grant
