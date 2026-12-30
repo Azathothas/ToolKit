@@ -82,6 +82,11 @@ def run() -> None:
     try:
         # The local overview does not need the HTTP server or MCP runtime.
         args = sys.argv[1:]
+        if "mcp" in args and Path(sys.argv[0]).stem.lower() not in ("dot_executor", "dot-executor"):
+            from .mcp_front import quick
+
+            if (result := quick(args)) is not None:
+                raise SystemExit(result)
         if "events" in args and Path(sys.argv[0]).stem.lower() not in ("dot_executor", "dot-executor"):
             from .events import quick
 

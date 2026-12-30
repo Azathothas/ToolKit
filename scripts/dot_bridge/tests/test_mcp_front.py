@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: 0BSD
+"""A session that calls nothing does not load the program, and one that calls something notices no difference."""
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+HELLO = {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "method": "initialize",
+    "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "codex", "version": "1"}},
+}
+READY = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+LIST = {"jsonrpc": "2.0", "id": "one", "method": "tools/list"}
+CALL = {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "tools/call",
+    "params": {"name": "worker_list", "arguments": {}},
+}
+
+
+@pytest.fixture
+def session(tmp_path):
+    (tmp_path / "codex" / ".dot_bridge").mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DOT_BRIDGE_", "CG_PROFILE", "CODEX_"))}
+    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+
+    def run(*messages, options=(), wire=False, code=0, **more):
+        """The answers, and whether the program was loaded."""
+        done = subprocess.run(
+            [sys.executable, "-X", "importtime", "-P", "-m", "dot_bridge", "--codex-home", str(tmp_path / "codex")]
+            + ["mcp", *options],
+            input="".join((m if isinstance(m, str) else json.dumps(m)) + "\n" for m in messages),
+            env=env | more,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        assert done.returncode == code, done.stderr[-2000:]
+        if wire:
+            return done.stdout.encode("utf-8")
+        return [json.loads(line) for line in done.stdout.splitlines()], "dot_bridge.agents\n" in done.stderr
+
+    return run
+
+
+def test_the_second_session_answers_without_the_program(session):
+    first, loaded = session(HELLO, READY, LIST)
+    assert loaded and [m["id"] for m in first] == [0, "one"]
+    again, loaded = session(HELLO, READY, LIST)
+    assert again == first and not loaded
+    # Another number for the same question, and a session that ends at once.
+    assert session(dict(HELLO, id="x"))[0][0] == dict(first[0], id="x")
+    assert session() == ([], False)
+
+
+def test_a_call_gets_the_whole_handshake_and_one_answer_for_each_message(session):
+    whole, _ = session(HELLO, READY, LIST, CALL)
+    late, loaded = session(HELLO, READY, LIST, CALL, dict(LIST, id=3))
+    assert loaded
+    assert [m["id"] for m in late if m["id"] != 2] == [0, "one", 3]
+    assert next(m for m in late if m["id"] == 2)["result"] == next(m for m in whole if m["id"] == 2)["result"]
+    assert next(m for m in late if m["id"] == 3)["result"] == whole[1]["result"]
+
+
+def test_the_client_is_asked_for_its_folders_before_any_call(session):
+    hello = json.loads(json.dumps(HELLO))
+    hello["params"]["capabilities"] = {"roots": {}}
+    session(hello, READY, LIST)
+    messages, loaded = session(hello, READY, LIST)
+    assert loaded and [m["method"] for m in messages if "method" in m] == ["roots/list"]
+
+
+@pytest.mark.parametrize("message", ["{broken", {"jsonrpc": "2.0", "id": 5, "method": "no/such"}, [1], {"id": 6}])
+def test_what_it_does_not_know_goes_to_the_server(session, message):
+    session(HELLO, LIST)
+    answers, loaded = session(HELLO, message)
+    assert loaded and len(answers) == 2 and answers[1]["error"]
+
+
+def test_other_options_and_settings_have_their_own_listing(session):
+    session(HELLO, LIST)
+    full, loaded = session(HELLO, LIST, options=("--tool-set", "full"))
+    assert loaded and len(full[1]["result"]["tools"]) > 20
+    assert session(HELLO, LIST, options=("--tool-set", "full")) == (full, False)
+    assert session(HELLO, LIST, DOT_BRIDGE_DEFAULT_EFFORT="high")[1]
+
+
+def test_a_damaged_listing_is_made_again(session, tmp_path):
+    first, _ = session(HELLO, LIST)
+    (listing,) = (tmp_path / "codex" / ".dot_bridge" / "mcp-front").iterdir()
+    listing.write_text("{", encoding="utf-8")
+    assert session(HELLO, LIST) == (first, True)
+    assert session(HELLO, LIST) == (first, False)
+
+
+def test_cached_listing_is_byte_exact_and_two_calls_are_answered(session):
+    first = session(HELLO, READY, LIST, wire=True)
+    assert session(HELLO, READY, LIST, wire=True) == first
+    replies, loaded = session(HELLO, LIST, CALL, dict(CALL, id=3))
+    assert loaded and sorted(r["id"] for r in replies if isinstance(r["id"], int)) == [0, 2, 3]
+
+
+def test_invalid_profile_configuration_is_reported_before_any_call(session, tmp_path):
+    session(HELLO, LIST)
+    (tmp_path / ".cg_profiles.json").write_text("{", encoding="utf-8")
+    # A broken profile file follows the real server's discovery and warning path.
+    answers, loaded = session(HELLO, LIST, code=1)
+    assert loaded and answers == []
