@@ -55,7 +55,9 @@ def destination(verb, body, stage, received, inspect):
             save(receipt, dict(previous=plan["current"]))
             return
         if verb == "inspect" and previous is not None:
-            return dict(manifest=files.manifest(stage, previous), inventory=inspect())
+            # matches() just checked every path and digest under this lock,
+            # including recovery of a pending publication.
+            return dict(manifest=previous, inventory=inspect())
         raise ValueError("Invalid staging operation.")
 
 

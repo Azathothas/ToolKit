@@ -358,3 +358,31 @@ def test_busy_first_pass_rescans_and_excludes_new_sign_in(tmp_path, monkeypatch)
     assert len(attempts) == 2 and len(result["passes"]) == 2
     assert result["proof"]["equal"] == ["/workspace/data"]
     assert not (stage / "workspace/ordinary").exists()
+
+
+def test_final_inspection_reads_stage_once_and_rejects_stale_receipt(tmp_path, monkeypatch):
+    import pytest
+    from dot_bridge import compute_clone_prepared as prepared
+
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    data = stage / "work"
+    data.write_text("first")
+    receipt = prepared.files.manifest(stage, ["/work"])
+    prepared.save(tmp_path / "stage.receipt", dict(previous=receipt))
+    read = prepared.files.manifest
+    checks = []
+
+    def count(*args, **kwargs):
+        checks.append(True)
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(prepared.files, "manifest", count)
+
+    def check():
+        return prepared.destination("inspect", {}, stage, tmp_path, lambda: inventory([]))
+
+    assert check()["manifest"] == receipt and len(checks) == 1
+    data.write_text("other")
+    with pytest.raises(prepared.files.Conflict):
+        check()
