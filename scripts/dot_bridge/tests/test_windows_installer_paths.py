@@ -484,7 +484,8 @@ def test_update_fits_sixty_character_profile(layout, tmp_path, monkeypatch):
     from pathlib import Path, PureWindowsPath
 
     account = "ü " + "x" * 58
-    profile = tmp_path / account
+    # Only the modeled Windows path should include the full account name.
+    profile = tmp_path / "ü"
     data = profile / "AppData/Local"
     data.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: profile))
