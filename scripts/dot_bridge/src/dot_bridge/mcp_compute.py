@@ -117,6 +117,7 @@ HTTP_FIELDS = (
     "short_grant",
     "retry_after_s",
     "timer",
+    "setup",
     "checkpoint",
     "retirement",
     "detail",
@@ -131,6 +132,7 @@ HTTP_FIELDS = (
 HTTP_NESTED = {
     "network_day": ("since", "at", "asked", "failed", "slow", "worst_ms", "codes", "http_bytes", "byte_samples"),
     "capacity": ("profile", "recorded_leases", "partial"),
+    "setup": ("state", "exit_code", "timeout_s", "reason", "signal"),
     "timer": ("last_tick", "next_due", "live"),
     "checkpoint": ("sha256", "bytes", "files", "copied_at"),
     "retirement": ("phase", "lease_absent"),
@@ -693,6 +695,22 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
     def h_up(args, ctx):
         m, resume = target(args, ctx, "resume")
+        setup = None
+        timeout = args.get("setup_timeout")
+        if timeout is not None:
+            if "setup" not in args:
+                raise ValidationError("setup_timeout needs a setup file.")
+            compute_job.seconds_of(timeout)
+        if "setup" in args:
+            if resume and ctx.http_client is None:
+                visible_target(m, resume, visible_leases(dispatcher, ctx))
+            path = _local(dispatcher, ctx, "compute_up", args["setup"])
+            try:
+                setup = compute_job.setup_script(path)
+            except ValidationError:
+                raise ValidationError(
+                    "Choose a readable, nonblank setup script of at most 1 MiB without NUL bytes."
+                ) from None
         if group := args.get("group"):
             from .compute_group import only_own
 
@@ -718,6 +736,31 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             group=group,
             group_by=by if group else None,
         )
+        if setup is not None and not code and report.get("state") == "ready":
+            handle = report["handle"]
+            from .compute_admission import prefix
+            from .compute_fleet_mark import take
+
+            if resume:
+                take(m, [handle])
+            else:
+                _remember(dispatcher, ctx, report, handle)
+            try:
+                job = compute_job.setup(m, handle, path.name, setup, timeout=timeout)
+            except BridgeError as exc:
+                job = {"state": "unknown", "reason": exc.code}
+            report["setup"] = {key: job[key] for key in HTTP_NESTED["setup"] if key in job}
+            if job.get("exit_code") != 0:
+                code = 1
+                ended = "exit_code" in job
+                detail = f"Setup exited {job['exit_code']}." if ended else "The setup result was not confirmed."
+                report.update(
+                    reason=job.get("reason", "job_failed"),
+                    detail=detail,
+                    next_argv=[*prefix(m), "job", "log" if ended else "list", handle],
+                )
+                if ended:
+                    report["next_argv"].append("setup")
         if report.get("reason") in ("compute_slot_held", "compute_name_taken"):
             scope_slot_refusal(dispatcher, ctx, m, report)
         if report.get("reason") in ("compute_slot_held", "cloud_env_capacity") or (
@@ -909,6 +952,11 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 "route": {**route, "enum": ["auto", "portal", "tailnet"]},
                 "group": {"type": "string", "description": "ssh NAME among its leases."},
                 "resume": LEASE,
+                "setup": {**LOCAL, "description": "Setup script below the server file root."},
+                "setup_timeout": {
+                    "type": "string",
+                    "description": "Limit the setup job on the lease, for example 10m. The default has no limit.",
+                },
                 "verbose": VERBOSE,
             },
             (),

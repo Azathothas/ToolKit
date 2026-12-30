@@ -751,24 +751,14 @@ def test_moved_receipts_fence_a_delayed_first_setup(cloud, machine, cut_before_s
     assert not (machine.home / "count").exists()
 
 
-@LINUX
-def test_released_client_cannot_replay_an_unconfirmed_setup_after_history_moves(cloud, machine, setup_transport):
+def released_setup(tag):
+    """Use the previous release's dispatch decision with the fixture's upload and process transport."""
     import ast
     import subprocess
 
-    script = b"echo once >> count"
-    handle = cloud.lease("box")
-    setup_transport.lose_ack = True
-    assert setup(cloud.manager, handle, "script", script)["reason"] == "start_unconfirmed"
-    jobs = machine.folder("setup").parent
-    jobs.rename(jobs.with_name("previous-jobs"))
-
-    # Run the released setup decision against the same profile and guest. The
-    # fixture supplies just the short requests, uploads and output transport.
-    tag = "dot-bridge-v0.2.1"
     project = Path(__file__).resolve().parents[3]
     if subprocess.run(["git", "cat-file", "-e", tag], cwd=project, capture_output=True).returncode:
-        pytest.skip("The 0.2.1 tag is unavailable.")
+        pytest.skip(f"The reference {tag} is unavailable.")
     source = subprocess.run(
         ["git", "show", tag + ":scripts/dot_bridge/src/dot_bridge/compute_job.py"],
         cwd=project,
@@ -780,7 +770,19 @@ def test_released_client_cannot_replay_an_unconfirmed_setup_after_history_moves(
     assert len(tree.body) == 1
     namespace = vars(compute_job).copy()
     exec(compile(tree, tag, "exec"), namespace)
-    answer = namespace["setup"](cloud.manager, handle, "script", script)
+    return namespace["setup"]
+
+
+@LINUX
+def test_released_client_cannot_replay_an_unconfirmed_setup_after_history_moves(cloud, machine, setup_transport):
+    script = b"echo once >> count"
+    handle = cloud.lease("box")
+    setup_transport.lose_ack = True
+    assert setup(cloud.manager, handle, "script", script)["reason"] == "start_unconfirmed"
+    jobs = machine.folder("setup").parent
+    jobs.rename(jobs.with_name("previous-jobs"))
+
+    answer = released_setup("dot-bridge-v0.2.1")(cloud.manager, handle, "script", script)
     assert (machine.home / "count").read_text() == "once\n"
     assert answer["state"] == "unknown" and answer["reason"] == "setup_request_missing"
 
@@ -821,3 +823,48 @@ def test_cached_success_does_not_certify_a_different_disk(cloud, machine, setup_
     change(cloud.manager, replacement, lambda member: member.update(workspace_id="replacement"))
     assert setup(cloud.manager, replacement, "script", data)["exit_code"] == 0
     assert (machine.home / "count").read_text() == "run\nrun\n"
+
+
+@LINUX
+def test_setup_deadline_applies_on_the_machine(cloud, machine, setup_transport):
+    from dot_bridge.cli import _build_parser
+
+    args = _build_parser().parse_args(["compute", "up", "box", "--setup", "script", "--setup-timeout", "1s"])
+    handle = cloud.lease("box")
+    result = setup(cloud.manager, handle, "script", b"sleep 5\necho late > late\n", timeout=args.setup_timeout)
+    assert result["exit_code"] == 124 and result["timeout_s"] == 1
+    assert not (machine.home / "late").exists()
+
+
+@LINUX
+def test_bounded_setup_recovery_keeps_its_limit_after_a_lost_dispatch(cloud, machine, setup_transport, monkeypatch):
+    handle = cloud.lease("box")
+    ask = compute_job.ask
+    script = b"sleep 5\necho late > late\n"
+
+    def lost(manager, lease, verb, **spec):
+        if verb == "start":
+            return {"state": "unknown", "reason": "start_unconfirmed"}, 1
+        return ask(manager, lease, verb, **spec)
+
+    monkeypatch.setattr(compute_job, "ask", lost)
+    assert setup(cloud.manager, handle, "script", script, timeout="1s")["reason"] == "start_unconfirmed"
+    attempts = cloud.manager.record(handle)["compute"]["setup_requests"]
+    (attempt,) = attempts.values()
+    assert attempt["phase"] not in ("prepared", "sent", "sent_with_history")
+    monkeypatch.setattr(compute_job, "ask", ask)
+    for ref in ("dot-bridge-v0.2.1", "c83ea62b10d3"):
+        older = released_setup(ref)(cloud.manager, handle, "script", script)
+        assert older["state"] == "unknown" and not (machine.home / "late").exists()
+    end = setup(cloud.manager, handle, "script", script)
+    assert end["exit_code"] == 124 and end["timeout_s"] == 1
+    assert not (machine.home / "late").exists()
+
+
+@LINUX
+def test_setup_can_limit_one_step_and_continue_with_the_next(cloud, machine, setup_transport):
+    handle = cloud.lease("box")
+    data = b'timeout --kill-after=5s 1s sh -c "sleep 5; touch late"\n[ "$?" = 124 ] && touch next-step\n'
+    result = setup(cloud.manager, handle, "script", data)
+    assert result["exit_code"] == 0
+    assert (machine.home / "next-step").exists() and not (machine.home / "late").exists()

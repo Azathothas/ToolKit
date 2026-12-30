@@ -1257,3 +1257,27 @@ def test_http_connections_warning_refers_to_operator():
     message = mcp_compute.compact(report, 0, http=True)["warning"]
     assert "operator" in message and "dot_bridge" not in message
     assert TEXT in mcp_compute.compact(report, 0)["warning"]
+
+
+def test_mcp_setup_timeout_uses_the_file_root_and_reports_the_job(lease, monkeypatch):  # noqa: F811
+    ready_lease(lease, monkeypatch)
+    dispatcher = server(lease.m.home)
+    calls = []
+
+    def setup(manager, handle, name, data, *, timeout):
+        calls.append((handle, name, data, timeout))
+        return {"state": "ended", "exit_code": 124, "timeout_s": 1}
+
+    monkeypatch.setattr(mcp_compute.compute_job, "setup", setup)
+    (lease.m.home / "files" / "init.sh").write_bytes(b"sleep 9\n")
+    try:
+        result, failed = call(dispatcher, "compute_up", plain=True, setup="init.sh", setup_timeout="1s")
+        assert failed and result["handle"] == HANDLE
+        assert calls == [(HANDLE, "init.sh", b"sleep 9\n", "1s")]
+        assert result["setup"]["exit_code"] == 124 and result["setup"]["timeout_s"] == 1
+        assert result["next"] == {
+            "tool": "compute_job",
+            "arguments": {"action": "log", "lease": HANDLE, "name": "setup"},
+        }
+    finally:
+        dispatcher.close()

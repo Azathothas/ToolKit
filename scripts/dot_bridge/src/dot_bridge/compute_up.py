@@ -29,7 +29,8 @@ def start(manager, args, script):
         repeat = True  # The same command goes on with the same run, also after a break before its start.
 
         try:
-            done = compute_job.setup(manager, report["handle"], args.setup_file.name, script, show)
+            options = {"timeout": args.setup_timeout} if getattr(args, "setup_timeout", None) else {}
+            done = compute_job.setup(manager, report["handle"], args.setup_file.name, script, show, **options)
             repeat = done.get("reason") == "start_unconfirmed" or "next_argv" not in done
         except KeyboardInterrupt:
             done = {
@@ -48,6 +49,8 @@ def start(manager, args, script):
             show(b"", 0)
         if repeat and done.get("exit_code") != 0:
             words = ["up", "--resume", report["handle"], "--setup", str(args.setup_file.resolve())]
+            if getattr(args, "setup_timeout", None):
+                words += ["--setup-timeout", args.setup_timeout]
             line = compute_job._compute_command(manager, *words)
             done = {**done, "next_argv": [*prefix(manager), *words]}
             if done.get("reason") == "start_unconfirmed":
@@ -120,6 +123,10 @@ def command(manager, args):
 
 
 def _command(manager, args):
+    if getattr(args, "setup_timeout", None) is not None:
+        if not args.setup_file or args.continue_fleet or args.cancel_fleet:
+            raise ValidationError("--setup-timeout needs --setup FILE on a new start or a lease resume.")
+        compute_job.seconds_of(args.setup_timeout)
     if args.count is not None or args.continue_fleet or args.cancel_fleet:
         from .compute_fleet import command as fleet_command
 

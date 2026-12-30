@@ -387,7 +387,8 @@ def finish(manager, fleet, name, handle, script, note):
         from . import compute_job
 
         note(name, "setup")
-        done = compute_job.setup(manager, handle, Path(fleet.data["setup"]).name, script, fleet=fleet)
+        options = {"timeout": fleet.data["setup_timeout"]} if fleet.data.get("setup_timeout") else {}
+        done = compute_job.setup(manager, handle, Path(fleet.data["setup"]).name, script, fleet=fleet, **options)
         fleet.record_setup(handle, done.get("exit_code"))
         if done.get("exit_code") != 0:
             why = f"exit {done['exit_code']}" if "exit_code" in done else done.get("detail") or done.get("state")
@@ -877,6 +878,8 @@ class Call:
         from .compute_admission import prefix
 
         argv = [*prefix(self.manager), "up", "--resume", name, "--setup", setup]
+        if limit := self.fleet.data.get("setup_timeout"):
+            argv += ["--setup-timeout", limit]
         return f". Its setup is not confirmed. To run it or see its end, run {command_text(argv)}"
 
     def report(self):
@@ -1167,6 +1170,7 @@ def begin(manager, args, say):
             "download_url": download_url if getattr(args, "download_url", None) else None,
             "tools": tools,
             "setup": str(args.setup_file.expanduser().resolve()) if args.setup_file else None,
+            "setup_timeout": getattr(args, "setup_timeout", None),
             "setup_done": {},
             "setup_requests": {},
             "giving": {},

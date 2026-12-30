@@ -2904,6 +2904,8 @@ If another program holds the file, the bridge tries for about two seconds after 
 
 For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
+Use `--setup-timeout 10m` to bound each machine's setup script. The default has no limit.
+For separate limits inside the script, prefix individual commands with `timeout --kill-after=5s 2m`.
 
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
 a running job and its descendants, including processes that create a new session. When the job ends on its own,

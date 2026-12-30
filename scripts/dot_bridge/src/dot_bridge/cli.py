@@ -804,6 +804,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         help="Run a nonblank script of at most 1 MiB without NUL bytes. When the lease is ready, start job setup and wait for it.",
     )
     up.add_argument(
+        "--setup-timeout",
+        metavar="DURATION",
+        help="Limit each setup script on its lease, for example 10m. The default has no limit.",
+    )
+    up.add_argument(
         "--count",
         type=int,
         metavar="N",

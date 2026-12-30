@@ -704,7 +704,7 @@ def same_disk(member, seen):
     return before == now if before and now else None
 
 
-def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=None):
+def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=None, timeout=None):
     """Run it as the job `setup` and stay to its end: what the report of `compute up` says of it.
 
     The PC records the request ID and history identity before dispatch. A missing acknowledgement leaves the
@@ -714,6 +714,14 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
     from .compute_fleet_look import change
 
     digest = hashlib.sha256(data).hexdigest()
+
+    limit = seconds_of(timeout) if timeout is not None else None
+
+    def limited(argv):
+        seconds = attempt.get("timeout_s")
+        if seconds is not None and (type(seconds) is not int or seconds < 1):
+            raise ValidationError("This setup has an invalid saved time limit. Inspect the lease's setup record.")
+        return ["timeout", "--kill-after=5s", str(seconds), *argv] if seconds else argv
 
     saved = fleet.data["setup_requests"].get(lease, {}) if fleet else {}
     saved_id = saved.get("request_id") if saved.get("digest") == digest else None
@@ -738,7 +746,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
                 then = f"The script could not be sent again ({printable(sent['detail'])}). To look at the lease, run"
             else:
                 options = ["--request-id", request_id] if request_id else []
-                command = [*base, "job", "start", lease, "--name", "setup", *options, "--", *sent]
+                command = [*base, "job", "start", lease, "--name", "setup", *options, "--", *limited(sent)]
                 then = "It can have run in part. To run it again on this lease, run"
         detail = f"{detail} {then} {_display_command(command)['action']}"
         return {"state": "unknown", "reason": reason, "detail": detail, "next_argv": command}
@@ -765,6 +773,8 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
             attempts[digest] = {"request_id": first, "phase": "prepared"}
         elif prior.get("failed") and not pending and once_on is None:
             attempts[digest] = {"request_id": secrets.token_hex(16), "phase": "prepared"}
+        if limit and attempts[digest]["phase"] == "prepared":
+            attempts[digest].update(phase="prepared_with_timeout", timeout_s=limit)
 
     def update(edit):
         return change(manager, lease, edit)["compute"]["setup_requests"][digest]
@@ -777,7 +787,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
     request = attempt["request_id"]
     if fleet:
         fleet.bind_setup(lease, digest, request)
-    if attempt["phase"] == "prepared":
+    if attempt["phase"] in ("prepared", "prepared_with_timeout"):
         sent = upload_setup(manager, lease, name, data, digest)
         if isinstance(sent, dict):
             return sent
@@ -789,12 +799,14 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
         def claim(member):
             nonlocal starting
             current = member["setup_requests"][digest]
-            starting = current["request_id"] == request and current["phase"] == "prepared"
+            starting = current["request_id"] == request and current["phase"] == attempt["phase"]
             if starting:
                 # The released client automatically repeats a missing "sent"
                 # request on the same disk. Only a client that understands the
                 # history check may automatically repeat this dispatch.
-                current.update(phase="sent_with_history", history=history["history"])
+                # A client predating deadlines may recover this job, but must not redispatch it unbounded.
+                phase = "sent_with_timeout" if current.get("timeout_s") else "sent_with_history"
+                current.update(phase=phase, history=history["history"])
 
         starting = False
         attempt = update(claim)
@@ -827,7 +839,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
             except BridgeError as exc:
                 may_retry = (
                     exc.code == "setup_request_missing"
-                    and attempt["phase"] in ("sent_with_history", "sent")
+                    and attempt["phase"] in ("sent_with_history", "sent_with_timeout", "sent")
                     and "result" not in attempt
                 )
                 member = (manager.record(lease) or {}).get("compute") or {}
@@ -846,7 +858,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
                 again["expected_disk"] = {key: mark}
         if starting:
             try:
-                job, code = ask(manager, lease, "start", argv=sent, name="setup", request_id=request, **again)
+                job, code = ask(manager, lease, "start", argv=limited(sent), name="setup", request_id=request, **again)
             except BridgeError as exc:
                 if exc.code != "request_used":
                     raise
@@ -874,6 +886,13 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
             why = uncertain("job_lost", printable(job["reason"]), still_runs=bool(job.get("still_runs")))
             return {**why, "state": "lost", "id": job["id"]}
         result = {"state": job["state"], "exit_code": code_of(job)}
+        if seconds := attempt.get("timeout_s"):
+            result["timeout_s"] = seconds
+            if result["exit_code"] in (124, 137):
+                result["detail"] = (
+                    f"Setup exited {result['exit_code']} with a {seconds} s limit. "
+                    f"Inspect its output with compute job log {lease} setup."
+                )
         if "signal" in job:
             result["signal"] = job["signal"]
         if pruned:
@@ -911,6 +930,10 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
         detail = "The machine has no record of this setup, and nothing proves that its disk is still the same one."
         return uncertain(exc.code, detail, request_id=request)
     update(remember)
+    if result.get("timeout_s") and result.get("exit_code") in (124, 137):
+        from .compute_admission import prefix
+
+        return {**result, "next_argv": [*prefix(manager), "job", "log", lease, "setup"]}
     return result
 
 
