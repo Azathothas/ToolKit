@@ -7,6 +7,8 @@ import math
 import os
 import sqlite3
 import threading
+from bisect import bisect_right
+from copy import copy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from weakref import WeakValueDictionary, finalize
@@ -260,6 +262,54 @@ class LedgerIndex:
         return complete
 
 
+# Keep checkpoints strictly before an opening time. Turns tied at that time
+# must still be ordered by completion, file and byte offset after an append.
+class WorkerCounter(dot_limits.WorkerUsage):
+    def __init__(self, now):
+        super().__init__()
+        self.as_of = now
+        self.visited = -math.inf
+        self.steps = 0
+        self.checkpoints = []
+
+    def reset(self):
+        super().reset()
+        self.first_charge = None
+
+    def add(self, at, row, finished, now):
+        if self.steps >= 32 and max(self.through, self.visited) < at:
+            state = copy(self)
+            # Samples are append-only up to this point. Keep their length once,
+            # even when a history contains many refusal windows.
+            state.samples = state.checkpoints = ()
+            self.checkpoints.append((at, state, len(self.samples)))
+            self.steps = 0
+        super().add(at, row, finished, now)
+        if self.start is not None and self.first_charge is None:
+            self.first_charge = at, finished, row["ord"], row["pos"]
+        self.visited = at
+        self.steps += 1
+
+    def rewind(self, opened, now):
+        stop = bisect_right(self.checkpoints, opened, key=lambda item: item[0])
+        if not stop:
+            return -math.inf, WorkerCounter(now)
+        del self.checkpoints[stop:]
+        lower, saved, samples = self.checkpoints[-1]
+        counter = copy(saved)
+        counter.steps = 0
+        counter.samples = self.samples if samples == len(self.samples) else self.samples[:samples]
+        counter.checkpoints = self.checkpoints
+        return lower, counter
+
+
+MARKER_FIELDS = ("first_hit_at", "last_recovery_first_hit_at", "last_named_reset_at", "reset_at")
+_WORKER_PLANES = "(" + ",".join(repr(p) for p in dot_limits.WORKER_PLANES) + ")"
+_WORKER_HIT = f"(error_code='{dot_limits.WORKER}' OR server_notice='{dot_limits.WORKER}') AND NOT probe"
+_WORKER_SUCCESS = f"""plane IN {_WORKER_PLANES} AND status='completed'
+                     AND NOT probe AND coalesce(server_notice,'')='' AND coalesce(error_code,'')=''"""
+
+
 class History:
     """The worker and capped views reconcile the same physical records with different coverage."""
 
@@ -267,6 +317,7 @@ class History:
         self.index = index
         self.db = index.db
         self.table = "capped_turns" if capped else "worker_turns"
+        self.future = math.inf
         self.built = None
         self.high_water = 0
         self.counter = None
@@ -280,7 +331,7 @@ class History:
         # The capped reader applies its byte and time limits before reconciling attempts.
         # The Dot reader needs the first terminal and first start across the retained files.
         if self.built == self.index.revision and (not capped or self.last_time <= now < self.border):
-            return
+            return self.high_water
         incremental = not capped and self.built is not None and self.built >= self.index.rebuilt
         after = self.high_water if incremental else None
         with self.db:
@@ -325,7 +376,8 @@ class History:
                 )
                 SELECT seq,identity,ord,pos,at,plane,status,error_code,server_notice,probe,usage_known,
                        estimated_tokens,total_tokens,model,client,client_scope,bad, conflict,
-                       CASE WHEN error_code IS ? THEN at ELSE min(at,coalesce(started,opened,at)) END AS began
+                       CASE WHEN error_code IS ? THEN at ELSE min(at,coalesce(
+                           CASE WHEN status IS NOT 'started' THEN started END,opened,at)) END AS began
                 FROM ranked WHERE priority=1""",
                 (*args, dot_limits.WORKER),
             )
@@ -337,6 +389,11 @@ class History:
                     f"CREATE INDEX {self.table}_attempt ON {self.table}(identity) WHERE identity IS NOT NULL"
                 )
                 self.db.execute(f"CREATE INDEX {self.table}_gaps ON {self.table}(seq) WHERE bad OR conflict")
+                if not capped:
+                    for name, predicate in (("hits", _WORKER_HIT), ("success", _WORKER_SUCCESS)):
+                        self.db.execute(
+                            f"CREATE INDEX {self.table}_{name} ON {self.table}(at,ord,pos) WHERE {predicate}"
+                        )
             self.incomplete = bool(
                 self.db.execute(f"SELECT 1 FROM {self.table} WHERE bad OR conflict LIMIT 1").fetchone()
             )
@@ -345,29 +402,117 @@ class History:
         self.sample_key = None
         return after
 
-    def can_extend(self, after, now):
-        # Late turns must be charged where they opened; new refusals can change the
-        # synthetic recovery markers. Replay the indexed projection in those cases.
-        return not self.db.execute(
-            f"""SELECT 1 FROM {self.table} INDEXED BY {self.table}_seq
-            WHERE seq>? AND at<=? AND (began<=? OR error_code=? OR server_notice=?) LIMIT 1""",
-            (after, now, self.counter.through, dot_limits.WORKER, dot_limits.WORKER),
-        ).fetchone()
+    def evidence_rows(self, now):
+        """The first hit of the last refusal streak, its last hit, and the successes bracketing them."""
+
+        def select(predicate, bounds="", args=(), reverse=True):
+            order = "at DESC,ord DESC,pos DESC" if reverse else "at,ord,pos"
+            record = self.db.execute(
+                f"""SELECT at,ord,pos,status,error_code,server_notice,plane FROM {self.table}
+                    WHERE {predicate} AND at BETWEEN ? AND ? {bounds} ORDER BY {order} LIMIT 1""",
+                (now - 7 * 86400, now, *args),
+            ).fetchone()
+            return dict(record) if record else None
+
+        def position(row):
+            return row["at"], row["ord"], row["pos"]
+
+        if now <= 7 * 86400:
+            # The legacy plane initializes its timestamps to zero.
+            return self.timeline(now, since=now - 7 * 86400)
+        last = select(_WORKER_HIT)
+        success = select(_WORKER_SUCCESS)
+        if last is None:
+            return [(success["at"], success)] if success else []
+        before = select(_WORKER_SUCCESS, "AND (at,ord,pos)<(?,?,?)", position(last))
+        # A hit at the same timestamp as a success does not keep the next
+        # later hit in that streak (_plane compares timestamps inclusively).
+        first = select(_WORKER_HIT, "AND at>?", (before["at"] if before else -math.inf,), reverse=False)
+        rows = {position(r): r for r in (before, first, last, success) if r}
+        return [(key[0], rows[key]) for key in sorted(rows)]
+
+    def earliest_append(self, after, now):
+        return self.db.execute(
+            f"""SELECT min(began) FROM {self.table} INDEXED BY {self.table}_seq
+                WHERE seq>? AND at<=? AND plane IN {_WORKER_PLANES}""",
+            (after, now),
+        ).fetchone()[0]
+
+    def worker_usage(self, after, markers, now):
+        if after is None:
+            self.counter = WorkerCounter(now)
+            return dot_limits.worker_estimate(
+                self.index.ledger.codex_home,
+                timed_rows=self.evidence_rows(now),
+                ordered_turns=self.timeline(now, since=-math.inf, worker_turns=True),
+                counter=self.counter,
+            )
+
+        counter = self.counter
+        opened = self.earliest_append(after, now)
+        opened = math.inf if opened is None else opened
+        # Markers precede all real turns at their opening time. Rewind past
+        # removed markers too when a refusal streak or named reset changes.
+        changed = [_stamp(t) for old, new in zip(self.usage_key, markers) if old != new for t in (old, new) if t]
+        if counter.next_marker <= now:
+            changed.append(counter.next_marker)
+        if changed or opened <= max(counter.through, counter.visited):
+            lower, self.counter = counter.rewind(min([opened, *changed]), now)
+            self.advance_hour(self.counter, now, lower, after)
+            self.counter.next_marker = math.inf
+            remaining = {field: t for field, t in zip(MARKER_FIELDS, markers) if t and _stamp(t) >= lower}
+            return dot_limits._worker_usage(
+                (),
+                remaining,
+                now,
+                counter=self.counter,
+                ordered_turns=self.timeline(now, since=-math.inf, worker_turns=True, opened_since=lower),
+            )
+
+        self.advance_hour(counter, now, math.inf, after)
+        for at, row, finished in self.timeline(now, since=-math.inf, worker_turns=True, after=after):
+            counter.add(at, row, finished, now)
+        return counter.summary(now)
+
+    def advance_hour(self, counter, now, lower, after):
+        # A checkpoint's recent total belongs to its active window and opening
+        # prefix. Subtract only completions that have since left the last hour.
+        if now - 3600 >= counter.as_of:
+            counter.recent = 0
+        elif counter.recent and now > counter.as_of:
+            expired = self.db.execute(
+                f"""SELECT * FROM {self.table} INDEXED BY {self.table}_time WHERE at>? AND at<=?
+                    AND seq<=? AND (began,at,ord,pos)>=(?,?,?,?) AND began<?
+                    AND plane IN {_WORKER_PLANES}""",
+                (counter.as_of - 3600, now - 3600, after, *counter.first_charge, lower),
+            )
+            charge = dot_limits.WorkerUsage()
+            for row in expired:
+                charge.reset()
+                row = dict(row)
+                if isinstance(row["total_tokens"], str):
+                    row["total_tokens"] = int(row["total_tokens"])
+                charge.add(row["began"], row, row["at"], now)
+                counter.recent -= charge.tokens
+        counter.as_of = now
 
     def time_border(self, now, spans, *, capped=False):
         # The cutoff precedes deduplication in capped ledgers: an older duplicate
         # aging out can expose its successor, including one with an earlier timestamp.
         table = "events" if capped else self.table
         future = self.db.execute(f"SELECT min(at) FROM {table} WHERE at>?", (now,)).fetchone()[0]
-        borders = [future or math.inf]
+        self.future = math.inf if future is None else future
+        borders = [self.future]
         for seconds in spans:
             first = self.db.execute(f"SELECT min(at) FROM {table} WHERE at>=?", (now - seconds,)).fetchone()[0]
             if first is not None:
-                borders.append(math.nextafter(first + seconds, math.inf))
+                end = first + seconds
+                # Samples include the exact hour boundary. Recent tokens do not.
+                borders.append(end if not capped and seconds == 3600 and end > now else math.nextafter(end, math.inf))
         return min(borders)
 
-    def timeline(self, now, *, since, worker_turns=False, after=0):
-        columns = "at,began,plane,status,error_code,server_notice,probe,usage_known,estimated_tokens,total_tokens,model"
+    def timeline(self, now, *, since, worker_turns=False, after=0, opened_since=None):
+        columns = "at,began,ord,pos,plane,status,error_code,server_notice,probe,usage_known,estimated_tokens,total_tokens,model"
         plane = ""
         order = "at,ord,pos"
         args = [since, now, after]
@@ -376,6 +521,10 @@ class History:
             args.extend(dot_limits.WORKER_PLANES)
             order = "began,at,ord,pos"
         index_hint = f"INDEXED BY {self.table}_seq" if after else ""
+        if opened_since is not None:
+            plane += " AND began>=?"
+            args.append(opened_since)
+            index_hint = f"INDEXED BY {self.table}_open"
         for record in self.db.execute(
             f"SELECT {columns} FROM {self.table} {index_hint} WHERE at BETWEEN ? AND ? AND seq>?{plane} ORDER BY {order}",
             args,

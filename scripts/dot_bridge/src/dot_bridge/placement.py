@@ -17,7 +17,7 @@ from filelock import Timeout
 
 from . import analytics, dot_limits, quota_cache, replay
 from .affinity import digest
-from .placement_history import local_history
+from .placement_history import MARKER_FIELDS, local_history
 
 log = logging.getLogger(__name__)
 
@@ -120,16 +120,14 @@ class Observations:
             cached = quota_cache.load_preflight(history.index.ledger.codex_home)
             key = model, cached
         else:
-            key = self._quota_revision(history)
+            key = self._quota_revision(history, now)
         if due or changed or key != history.usage_key:
             if capped:
                 windows, border = self._capped_windows(history, cached, model, now)
             else:
-                incremental = not due and history.usage_key == key and delta is not None
-                # Without a scoped login, a new success can supersede a legacy reset hint.
-                if not key[0] and key[1]:
-                    incremental = False
-                windows, border = self._dot_windows(history, now, delta if incremental else None)
+                if history.usage_key is None or now < history.last_time or now >= history.future:
+                    delta = None
+                windows, border = self._dot_windows(history, now, delta, key)
             history.windows = windows
             history.border = min(border, *(w.end for w in windows if w.end > now), math.inf)
             history.usage_key = key
@@ -139,32 +137,22 @@ class Observations:
         return history.windows.copy(), history.sample(now, planes, model, analytics.current_client(), scope)
 
     @staticmethod
-    def _quota_revision(history):
+    def _quota_revision(history, now):
         # Scoped recovery evidence may change in a sibling without a local ledger append.
         home = history.index.ledger.codex_home
         evidence = dot_limits.member_evidence(home)
         if not evidence:
             # A legacy file can contain a future or expired observation. Its effective
             # markers depend on wall time even when its mtime stays the same.
-            evidence = dot_limits._plane(home, (), "worker", dot_limits.WORKER, time.time(), verify_login=False)
-        fields = ("member", "first_hit_at", "last_recovery_first_hit_at", "last_named_reset_at", "reset_at")
-        return tuple(evidence.get(k) for k in fields)
+            evidence = dot_limits._plane(
+                home, history.evidence_rows(now), "worker", dot_limits.WORKER, now, verify_login=False
+            )
+        return tuple(evidence.get(k) for k in MARKER_FIELDS)
 
     @staticmethod
-    def _dot_windows(history, now, delta):
+    def _dot_windows(history, now, delta, key):
         border = history.time_border(now, (3600, 7 * 86400))
-        if delta is not None and history.can_extend(delta, now):
-            for at, row, finished in history.timeline(now, since=-math.inf, worker_turns=True, after=delta):
-                history.counter.add(at, row, finished, now)
-            usage = history.counter.summary(now)
-        else:
-            history.counter = dot_limits.WorkerUsage()
-            usage = dot_limits.worker_estimate(
-                history.index.ledger.codex_home,
-                timed_rows=history.timeline(now, since=now - 7 * 86400),
-                ordered_turns=history.timeline(now, since=-math.inf, worker_turns=True),
-                counter=history.counter,
-            )
+        usage = history.worker_usage(delta, key, now)
         capacity = usage["estimated_limit_tokens"]
         window = Window(
             _timestamp(usage["estimated_end_at"]) or math.inf,
