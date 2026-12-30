@@ -118,7 +118,6 @@ test_capability_cache.py	86	test_expired_snapshot_has_one_background_refresh_and
 test_capability_cache.py	96	test_expired_snapshot_has_one_background_refresh_and_bounded_staleness	time.sleep	0.01
 test_change_feed.py	273	test_gateway_limit_returns_with_a_faulty_journal	time.monotonic() - start	1.0
 test_change_feed.py	374	test_ten_writers_and_reader_retry_windows_sharing	REPLACE_BACKOFF_SECONDS	0.0
-test_change_feed.py	428	test_http_refusal_returns_with_a_faulty_journal	time.monotonic() - start	1.0
 test_ci_shards.py	28	test_a_shard_that_is_red_or_silent_makes_the_result_red	summary.update(seconds)	1.0
 test_cloud_env.py	357	test_wait_stopped_reports_still_running_and_unverified	wait_stopped(timeout_s)	0.0
 test_cloud_env.py	369	test_gc_archives_idle_managed_workers	pool.gc(older_than_s)	0.0

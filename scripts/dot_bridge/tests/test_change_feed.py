@@ -419,13 +419,29 @@ def test_early_gateway_refusal_belongs_to_selected_home(limited_gateway, tmp_pat
 
 
 @pytest.mark.parametrize("journal_fault", ["locked", "broken", "slow", "full"], indirect=True)
-def test_http_refusal_returns_with_a_faulty_journal(limited_gateway, journal_fault):
+def test_http_refusal_returns_with_a_faulty_journal(limited_gateway, journal_fault, monkeypatch):
+    import threading
+
+    started, release, expired = threading.Event(), threading.Event(), threading.Event()
+    append = events._append
+
+    def append_after_reply(*args, **kwargs):
+        started.set()
+        if not release.wait(30):
+            expired.set()
+        return append(*args, **kwargs)
+
+    monkeypatch.setattr(events, "_append", append_after_reply)
     with journal_fault(limited_gateway.home):
-        reply = limited_request(limited_gateway)
-        assert reply.status_code == 429
-        # Time the whole HTTP exchange without the client's one-time setup.
-        assert reply.elapsed.total_seconds() < 1
-        assert limited_gateway.home in limited_gateway.server.state.limited_homes
+        try:
+            reply = limited_request(limited_gateway)
+            assert reply.status_code == 429
+            assert reply.elapsed.total_seconds() < 1
+            assert limited_gateway.home in limited_gateway.server.state.limited_homes
+            assert started.wait(30), "the gateway never published the refusal"
+            assert not expired.is_set(), "the HTTP reply waited for the journal"
+        finally:
+            release.set()
 
 
 def test_gateway_event_names_the_bound_port(limited_gateway):
