@@ -6,6 +6,8 @@ turn when the next check is due. The waiting requests send nothing.
 """
 
 import itertools
+import json
+import os
 import logging
 import threading
 import time
@@ -97,6 +99,7 @@ class LimitWaits:
         self._closed_home = closed
         self._codex_open = codex_open
         self.refresh_members = None
+        self.report = None
         self._changed = threading.Lock()
         self._waiting = []
         self._order = itertools.count()
@@ -164,7 +167,7 @@ class LimitWaits:
     def snapshot(self):
         """For `gateway status`: how many wait, since when, and the next check. None if nobody waits."""
         with self._changed:
-            if not self._waiting:
+            if self._closed or not self._waiting:
                 return None
             since = min(w.since for w in self._waiting)
             # Quota probes run on the account clock. Share rechecks use a monotonic deadline.
@@ -210,9 +213,13 @@ class LimitWaits:
     def _run(self):
         while True:
             with self._changed:
-                if self._closed or not self._waiting:
+                finished = self._closed or not self._waiting
+                if finished:
                     self._thread = self._next = None
-                    return
+            if finished:
+                if self.report:
+                    self.report()
+                return
             try:
                 if self.refresh_members:
                     self.refresh_members()
@@ -227,7 +234,9 @@ class LimitWaits:
                 pause = POLL_S
             with self._changed:
                 self._poll_at = time.monotonic() + pause
-            time.sleep(pause)
+            if self.report:
+                self.report()
+            time.sleep(max(0, self._poll_at - time.monotonic()))
 
     def _step(self, homes: dict[Path, Any]) -> bool:
         """Test one due account, then let the first request go that an account can take."""
@@ -291,6 +300,40 @@ class LimitWaits:
                     wait.go.set()
                     return True
         return False
+
+
+def local_report(waits, root, port):
+    """Publish only changed wait counts and deadlines for the offline status command."""
+    from .fileio import atomic_write_text
+    from .runtime_env import windows_start
+
+    pid = os.getpid()
+    path = root / f"pool-wait-{pid}-{port}.json"
+    saved = started = None
+    guard = threading.Lock()
+
+    def publish():
+        nonlocal saved, started
+        with guard:
+            report = waits.snapshot()
+            summary = (report["waiting"], report["next_try"]) if report else None
+            if summary == saved:
+                return
+            try:
+                if summary:
+                    if started is None:
+                        started = windows_start(pid)
+                        if started is None:
+                            return
+                    record = dict(pid=pid, started=started, waiting=summary[0], next_try=summary[1])
+                    atomic_write_text(path, json.dumps(record), private=True)
+                else:
+                    path.unlink(missing_ok=True)
+                saved = summary
+            except OSError:
+                pass  # Reporting cannot interrupt admission.
+
+    return publish
 
 
 def probe(pool, model):

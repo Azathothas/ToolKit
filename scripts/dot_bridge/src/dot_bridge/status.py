@@ -105,11 +105,42 @@ def lease_active(path: Path) -> bool:
         return False
 
 
+def _pool_waits(root):
+    """Count only summaries owned by the same live gateway process that wrote them."""
+    from datetime import UTC, datetime
+
+    count, checks = 0, []
+    for path in root.glob("pool-wait-*.json"):
+        import psutil
+
+        try:
+            row = _local_record(path)
+            pid, waiting = row["pid"], row["waiting"]
+            if type(pid) is not int or pid <= 0 or type(waiting) is not int or waiting <= 0:
+                continue
+            if psutil.Process(pid).create_time() != row["started"]:
+                continue
+            if row.get("next_try"):
+                stamp = datetime.fromisoformat(row["next_try"])
+                if not stamp.tzinfo:
+                    continue
+                checks.append(stamp.astimezone(UTC))
+            count += waiting
+        except (psutil.Error, OSError, ValueError, KeyError, TypeError, OverflowError):
+            continue
+    return dict(limit_wait=dict(waiting=count, next_try=min(checks).isoformat() if checks else None)) if count else {}
+
+
 def _gateway_summary(root, live):
     record = _local_record(root / "managed.json")
     running = gateway_lease_active(root)
     if not record:
-        return {"state": "unknown" if running else "no record", "running": running, "healthy": None}
+        return {
+            "state": "unknown" if running else "no record",
+            "running": running,
+            "healthy": None,
+            **_pool_waits(root),
+        }
     port = record["port"]
     if type(port) is not int or not 0 < port < 65536:
         raise ValueError
@@ -127,7 +158,7 @@ def _gateway_summary(root, live):
             result.update(state="stale", listening=False)
         except OSError:
             result["listening"] = None
-    return result
+    return result | _pool_waits(root)
 
 
 def _codex_summary(home):
@@ -433,6 +464,11 @@ def status_text(screen):
             )
             + (f" listening {gateway['listening']}" if "listening" in gateway else "")
             + f"  upstream {screen.get('upstream_reachable')}, TCP ms {screen.get('connect_ms', {})}  [gateway status]",
+            *(
+                [f"Pool wait      {waits['waiting']} waiting, next check {waits['next_try'] or 'unknown'}"]
+                if (waits := gateway.get("limit_wait"))
+                else []
+            ),
             f"Dot quota      {dot['state']}, {turns if turns is not None else '?'}"
             " worker completions in 24h, balance unknown  [quota]",
             f"Codex quota    {codex['state']}{age}, {codex_text(windows)}  [quota]",

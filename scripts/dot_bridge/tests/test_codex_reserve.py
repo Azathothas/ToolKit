@@ -1103,6 +1103,10 @@ def test_held_stream_updates_an_earlier_pool_deadline(reserve, tmp_path, monkeyp
         until(lambda: notices[-1]["retry_at"] == first, 3)
         assert notices[-1]["waiting_for_credits"] == "codex"
         assert waits(reserve.h)["next_try"] == first
+        from dot_bridge.status import status_screen, status_text
+
+        until(lambda: status_screen(reserve.h.home)["gateway"].get("limit_wait", {}).get("next_try") == first, 3)
+        assert first in status_text(status_screen(reserve.h.home))
         assert not reserve.turns
         codex_limits.served(codex_limits.ticket(tmp_path / "b"))
         assert completed(reply.result(3))["output_text"] == "OK"

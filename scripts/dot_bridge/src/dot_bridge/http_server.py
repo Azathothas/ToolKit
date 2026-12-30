@@ -6776,6 +6776,10 @@ def create_http_server(
     server.RequestHandlerClass = GatewayHandler
     stream_log = StreamLog(config.log_file) if config.log_file is not None else None
     state.bound_port = server.server_port
+    if pool_config:
+        state.limit_waits.report = limit_wait.local_report(
+            state.limit_waits, dispatcher.profile_ctx.codex_home / ".dot_bridge", state.bound_port
+        )
     server.gateway_activity = activity if instance else None
     if instance:
         server.drain_requested = activity.begin_drain
