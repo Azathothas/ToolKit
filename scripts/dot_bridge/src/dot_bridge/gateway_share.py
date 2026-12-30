@@ -449,17 +449,18 @@ class Shares:
         """A synchronous room turn or project batch has no worker handle."""
         from contextlib import ExitStack
 
-        planes = {kwargs.get("plane", kwargs.get("mode", "room")), kwargs.get("fallback_plane")}
+        from functools import partial
+
+        planes = {kwargs.get("plane", kwargs.get("mode", "room"))}
+        room_fallback = kwargs.get("fallback_plane") == "room"
         if "default_plane" in kwargs:
-            planes = {
-                plane
-                for task in args[0]
-                if isinstance(task, dict)
-                for plane in (
-                    task.get("plane") or kwargs["default_plane"],
-                    task.get("fallback_plane") or kwargs.get("default_fallback_plane"),
-                )
-            }
+            tasks = [task for task in args[0] if isinstance(task, dict)]
+            planes = {task.get("plane") or kwargs["default_plane"] for task in tasks}
+            room_fallback = any(
+                (task.get("fallback_plane") or kwargs.get("default_fallback_plane")) == "room" for task in tasks
+            )
+        if "subagent" in planes and room_fallback:
+            kwargs["room_fallback"] = partial(self.call, profile, kind)
         with ExitStack() as claims:
             if "subagent" in planes:
                 claims.enter_context(self.use(profile, "codex"))

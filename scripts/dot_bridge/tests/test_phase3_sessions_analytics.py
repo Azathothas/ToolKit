@@ -1555,3 +1555,22 @@ def test_review_correctness_concurrency_regressions(tmp_path: Path) -> None:
     qt.join(timeout=2.0)
     assert queued_err and isinstance(queued_err[0], DelegationError)
     mgr_q.cancel(first_res["id"])
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_project_checks_a_paused_fallback_only_when_needed(tmp_path, exhausted):
+    from dot_bridge.gateway_share import AccountPaused, Shares
+
+    home = _make_auth_home(tmp_path, "member")
+    auth = AuthManager(home)
+    backend = _make_mock_backend(auth, usage_exhausted=exhausted)
+    asb = _FakeBroadcastAsbState().make_client(auth)
+    manager = ProjectSessionManager(backend, asb, profile_name="member", allow_codex_credits=True)
+    shares = Shares(home)
+    shares.pause("member", None, "dot")
+    args = ("member", "project", manager.run, "project", "ask")
+    if exhausted:
+        with pytest.raises(AccountPaused):
+            shares.call(*args, plane="subagent", fallback_plane="room")
+    else:
+        assert shares.call(*args, plane="subagent", fallback_plane="room")["plane"] == "subagent"

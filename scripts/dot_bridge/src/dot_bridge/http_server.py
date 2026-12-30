@@ -4560,7 +4560,7 @@ def create_http_server(
 
         def _open_attempt(self, log, reason, pctx, bundle, req, *, exchanges, queue_ms=None, **kwargs):
             def open_worker():
-                credits = "codex" if self._plane_for(req) == "subagent" or self._codex_route() else "dot"
+                credits = billing_of(kwargs["plane"])
                 req.account_use = lambda kind: shares.use(
                     pctx.name,
                     kind if credits == "dot" and kind in ("hedge", "compact", "title", "summary") else credits,

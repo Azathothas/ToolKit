@@ -546,6 +546,7 @@ class ProjectSessionManager:
         workspace_base: Path | None = None,
         workspace: str = "off",
         fallback_plane: str = "none",
+        room_fallback=None,
         allow_cross_profile: bool = False,
         response_id: str | None = None,
         room_accounting: RoomAccounting | None = None,
@@ -648,12 +649,17 @@ class ProjectSessionManager:
                     on_progress=on_progress,
                 )
 
+            def run_fallback(**options):
+                if room_fallback:
+                    return room_fallback(self._run_room_turn, **options)
+                return self._run_room_turn(**options)
+
             # Preflight check when room failover is configured: avoids a round-trip on depleted Codex credits.
             if fallback_plane == "room":
                 preflight = self.quota.preflight(use_cache=True)
                 if preflight.get("allowed") is False:
                     check_dot_tier(effective_tier)
-                    return self._run_room_turn(
+                    return run_fallback(
                         room_accounting=room_accounting,
                         idempotency_key=room_key,
                         protocol=protocol,
@@ -760,7 +766,7 @@ class ProjectSessionManager:
                 )
                 if to_room:
                     check_dot_tier(effective_tier)
-                    return self._run_room_turn(
+                    return run_fallback(
                         room_accounting=room_accounting,
                         idempotency_key=room_key,
                         protocol=protocol,
@@ -858,6 +864,7 @@ class ProjectSessionManager:
         default_model: str | None = None,
         default_effort: str | None = None,
         default_fallback_plane: str = "none",
+        room_fallback=None,
         workspace_base: Path | None = None,
         workspace: str = "off",
         allow_cross_profile: bool = False,
@@ -965,6 +972,7 @@ class ProjectSessionManager:
                     workspace_base=workspace_base,
                     workspace=workspace,
                     fallback_plane=str(item.get("fallback_plane") or default_fallback_plane),
+                    **({"room_fallback": room_fallback} if room_fallback else {}),
                     allow_cross_profile=allow_cross_profile,
                     timeout=item_timeout,
                     allow_danger_sandbox=allow_danger_sandbox,
