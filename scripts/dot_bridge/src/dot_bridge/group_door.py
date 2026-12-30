@@ -240,7 +240,9 @@ def run():
                         live.remove(one)
                         door.clear(one[1])
                     elif (who := accepted(one[1])) and who not in known:
-                        door.end(lambda pid=one[0].pid: door.descendants([pid]))
+                        # Each sshd owns exactly one transport, including all its multiplexed channels.
+                        # A detached job can still be its descendant. Revoke the login alone.
+                        one[0].terminate()
 
 
 def unit(program):

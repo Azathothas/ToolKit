@@ -394,3 +394,33 @@ def test_lead_connects_through_the_group_door(team, monkeypatch):
     # Keep the real SSH client, door and server. A tiny responder consumes the normal request frame.
     monkeypatch.setattr(machine_crew, "BOOT", """cat >/dev/null && echo 'DOT-BRIDGE-MACHINE {"result": "ok"}'""")
     assert machine_crew.ask("b", "list") == "ok"
+
+
+def test_removing_an_unreachable_member_keeps_other_logins_and_detached_work(team):
+    lost = team.join("a")
+    team.join("b")
+    team.join("c")
+    jobs, foreground = [], []
+    sessions = []
+    try:
+        for name in ("a", "a", "c"):
+            session = team.ssh(
+                name, "b", "setsid sleep 120 </dev/null >/dev/null 2>&1 & echo $!; echo $$; exec sleep 120", popen=True
+            )
+            sessions.append(session)
+            jobs.append(int(session.stdout.readline()))
+            foreground.append(int(session.stdout.readline()))
+        team.rows[lost]["state"] = "cleanup_pending"
+        compute_group.spread(team.manager, "team")
+        assert until(lambda: all(s.poll() is not None for s in sessions[:2]), seconds=5)
+        assert sessions[2].poll() is None
+        assert all(alive(pid) for pid in jobs)
+        assert team.ssh("a", "b", "true").returncode == 255
+    finally:
+        for child in sessions:
+            if child.poll() is None:
+                child.terminate()
+            child.wait(timeout=5)
+        for pid in jobs + foreground:
+            if alive(pid):
+                os.kill(pid, signal.SIGTERM)
