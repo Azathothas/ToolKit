@@ -259,6 +259,7 @@ class Turn:
     reduced: tuple[int, int] | None = None
     placement_reason: str = ""
     _track_work: bool = False
+    wait_exclusions: Callable | None = None
 
     @property
     def member(self) -> Member:
@@ -1017,6 +1018,9 @@ class DotPool:
                     raise _Restart(None, "dropped")
                 return True
 
+            def wait_exclusions():
+                return frozenset(m.profile.codex_home for m in incompatible if not signed_out or not signed_out(m))
+
             def earliest_refusal(closures):
                 share = _all_full(closures, digest(conv.scope, conv.key)) if closures else None
                 if limited:
@@ -1027,9 +1031,7 @@ class DotPool:
                 if share and error is not share:
                     error.policies = share.policies
                 # A signed-out member can rejoin. An incompatible catalog cannot serve this request.
-                error.incompatible_homes = {
-                    m.profile.codex_home for m in incompatible if not signed_out or not signed_out(m)
-                }
+                error.incompatible_homes = wait_exclusions()
                 return error
 
             def nowhere(refusal):
@@ -1458,6 +1460,7 @@ class DotPool:
                         limited[0] if limited else None,
                         placement_reason=plan.reason if plan else "",
                         _track_work=len(config.members) > 1,
+                        wait_exclusions=wait_exclusions if incompatible else None,
                     )
                     return
 

@@ -1293,3 +1293,37 @@ def test_mixed_wait_remembers_closed_places_beside_a_window(reserve, tmp_path, c
         reserve.shares.set(*CODEX, 2, None)
         assert completed(reply.result(5))["output_text"] == "OK"
     assert reserve.turns == [("a", "codex")]
+
+
+@pytest.mark.parametrize("first_credits", ["dot", "codex"])
+def test_empty_refusal_moves_only_to_an_assigned_payer(reserve, first_credits):
+    from test_provider_bridge import completed
+
+    reserve.h.stop()
+    dot = "a" if first_credits == "dot" else "b"
+    reserve.h.config["dot_model_members"] = (CODEX_MODEL + "=" + dot,)
+    reserve.h.start()
+    reserve.shares.set(*CODEX, 1, None)
+    if first_credits == "dot":
+        reserve.limited["a"] = True
+    else:
+        reserve.full.add("a")
+    assert completed(machine_stream(reserve, "one"))["output_text"] == "OK"
+    assert reserve.turns == [("a", first_credits), ("b", "codex" if first_credits == "dot" else "dot")]
+
+
+def test_refusing_member_excludes_incompatible_peers_from_429(reserve, tmp_path, monkeypatch):
+    reserve.shares.set(*CODEX, 2, None)
+    reserve.full.add("b")
+    router = reserve.h.server.state.codex_pool
+    original = router.dispatch
+
+    def dispatch(*args, compatible, **kw):
+        return original(
+            *args, compatible=lambda member, req: member.profile.name == "b" and compatible(member, req), **kw
+        )
+
+    monkeypatch.setattr(router, "dispatch", dispatch)
+    reply = reserve.ask("waiting")
+    assert reply.status_code == 429 and reserve.turns == [("b", "codex")]
+    assert reply.json()["error"]["retry_at"] == codex_limits.member_evidence(tmp_path / "b")["retry_after"]

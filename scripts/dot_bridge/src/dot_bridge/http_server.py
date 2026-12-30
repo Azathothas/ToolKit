@@ -1728,6 +1728,7 @@ def create_http_server(
         _producer = False
         _slot = None
         _limit: limit_wait.Wait | None = None
+        _turn_exclusions = None
         _incompatible_homes = frozenset()
         _pinned_home = None
         _codex_member: Path | None = None  # The account whose Codex window this request uses.
@@ -2000,6 +2001,8 @@ def create_http_server(
                 snapshot, code, retry_after=getattr(cause, "retry_after", None), pool=pooled
             )
             due = fields["retry_after"]
+            if self._turn_exclusions:
+                self._incompatible_homes = self._turn_exclusions()
             if self._codex_member:
                 recorded = codex_limits.remember(self._codex_member, fields["reset_at"], retry_at=due)
                 if recorded:
@@ -3802,7 +3805,10 @@ def create_http_server(
             if not self._limit_request or dot_limits.forced() or isinstance(exc, gateway_share.AccountPaused):
                 return
             req, contexts, _ = self._limit_request
-            self._incompatible_homes = getattr(exc, "incompatible_homes", frozenset())
+            if admitted and self._turn_exclusions:
+                self._incompatible_homes = self._turn_exclusions()
+            else:
+                self._incompatible_homes = getattr(exc, "incompatible_homes", self._incompatible_homes)
             self._pinned_home = getattr(exc, "pinned_home", self._pinned_home)
             policies = getattr(exc, "policies", {})
             mixed = self._router and self._router.member_credits
@@ -4149,7 +4155,7 @@ def create_http_server(
         def _generate(self, principal, body, *, wire):
             # A resumed stream may be refused locally before it selects its next account.
             self._codex_quota = self._codex_member = self._codex_ticket = None
-            self._incompatible_homes, self._pinned_home = frozenset(), None
+            self._turn_exclusions, self._incompatible_homes, self._pinned_home = None, frozenset(), None
             started = time.monotonic()
             # Generation owns the log from here, including errors sent before its finalizer.
             self._local_wire = None
@@ -5161,6 +5167,7 @@ def create_http_server(
                     deadline=deadline,
                 ) as turn:
                     ex = turn.exchange
+                    self._turn_exclusions = turn.wait_exclusions
                     if turn.placement_reason:
                         log["placement_reason"] = turn.placement_reason
                         if instance:
