@@ -34,6 +34,7 @@ ENVIRONMENT = {
     "DOT_BRIDGE_LOG_FILE": Environment(
         "rpc_log", "Rotating log path, - for stderr or inherit for the existing Python logging configuration"
     ),
+    "MALLOC_ARENA_MAX": Environment("gateway_restart", "Linux gateway allocator arena limit (default 2)"),
     "XDG_CONFIG_HOME": Environment("user_scheduler", "systemd user unit directory"),
     "UV_TOOL_DIR": Environment("updater", "Version-specific uv tool environment"),
     "UV_TOOL_BIN_DIR": Environment("updater", "Version-specific uv launchers"),
