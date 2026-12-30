@@ -166,3 +166,19 @@ def test_cleaning_old_listings_preserves_unrelated_files(tmp_path, monkeypatch):
     mcp_front._save(new, {"second": {}})
     assert settings.exists() and settings.read_text(encoding="utf-8") == "{}"
     assert new.exists() and not old.exists()
+
+
+def test_blank_home_option_checks_agent_state_in_the_environment_profile(tmp_path, monkeypatch):
+    from dot_bridge import mcp_front
+
+    default = tmp_path / ".codex"
+    default.mkdir()
+    chosen = tmp_path / "chosen"
+    agents = chosen / ".dot_bridge" / "agents"
+    agents.mkdir(parents=True)
+    (agents / ("a" * 32 + ".owner")).touch()
+    monkeypatch.setenv("CODEX_HOME", str(chosen))
+    monkeypatch.delenv("DOT_BRIDGE_WORKSPACE_ROOT", raising=False)
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    monkeypatch.delenv("DOT_BRIDGE_MSYS_ARGS", raising=False)
+    assert mcp_front._place(["--codex-home", "", "mcp"]) is None

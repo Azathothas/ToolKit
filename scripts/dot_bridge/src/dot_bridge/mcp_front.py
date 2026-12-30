@@ -33,15 +33,15 @@ def _place(args):
     words = list(args)
     home = bridge_env.get("CODEX_HOME")
     if words[:1] == ["--codex-home"] and len(words) >= 2:
-        home = words[1]
+        home = words[1].strip() or home
         del words[:2]
     if words != ["mcp"] and not (len(words) == 3 and words[:2] == ["mcp", "--tool-set"]):
         return None
     if any(bridge_env.get(k) for k in ("MSYSTEM", "DOT_BRIDGE_MSYS_ARGS", "DOT_BRIDGE_WORKSPACE_ROOT")):
         return None
-    from .profiles import cg_profiles_config_path
+    from .profiles import _expand_path, cg_profiles_config_path, default_codex_home
 
-    state = Path(os.path.expandvars(home) if home else Path.home() / ".codex").expanduser().resolve() / ".dot_bridge"
+    state = (_expand_path(home) if home and home.strip() else default_codex_home()) / ".dot_bridge"
     if not state.parent.is_dir() or (state.exists() and not state.is_dir()):
         return None
     package = Path(__file__).parent
