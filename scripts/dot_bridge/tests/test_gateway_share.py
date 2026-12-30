@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 import json
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -941,3 +942,16 @@ with replay.submitting(receipt), Shares(home).use("member", "dot"):
         assert not shares.list()[0]["running"]
     finally:
         shares.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file creation modes")
+def test_first_pause_creates_a_private_share_database(tmp_path):
+    from stat import S_IMODE
+
+    shares = Shares(tmp_path)
+    previous = os.umask(0o022)
+    try:
+        shares.pause("member", None)
+    finally:
+        os.umask(previous)
+    assert S_IMODE(shares.path.stat().st_mode) == 0o600

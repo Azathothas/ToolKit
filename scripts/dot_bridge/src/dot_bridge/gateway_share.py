@@ -110,14 +110,18 @@ class Shares:
         # Looked up when a limit is read or set. A gateway needs no home to start.
         return self.home / ".dot_bridge" / "gateway-shares.sqlite3"
 
+    def _ensure_file(self):
+        if not self.path.exists():
+            make_directory(self.path.parent, parents=True, exist_ok=True)
+            with suppress(FileExistsError):
+                self.path.touch(mode=0o600, exist_ok=False)
+
     def _available(self):
         """False when this home has no limits and cannot store any. A turn needs no limit file."""
-        if not self.path.exists():
-            try:
-                make_directory(self.path.parent, parents=True, exist_ok=True)
-                self.path.touch(mode=0o600)
-            except OSError:
-                return False
+        try:
+            self._ensure_file()
+        except OSError:
+            return False
         return True
 
     @contextmanager
@@ -129,7 +133,7 @@ class Shares:
             )
         try:
             if not preview:
-                make_directory(self.path.parent, parents=True, exist_ok=True)
+                self._ensure_file()
             path = ":memory:" if preview and not self.path.exists() else self.path
             with closing(sqlite3.connect(path, timeout=LOCK_S)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
