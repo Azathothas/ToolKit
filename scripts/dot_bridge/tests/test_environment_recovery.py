@@ -19,13 +19,39 @@ def test_ordinary_environment_io(h, monkeypatch, tmp_path, pooled):
         (replay, "read_shared"),
         (replay, "atomic_write_text"),
         (replay, "owned"),
-        (h.service, "connect"),
+        *(
+            (h.asb, name)
+            for name in (
+                "add_user_message",
+                "attach",
+                "list_turns",
+                "list_items",
+                "read_thread",
+                "fork_thread",
+                "update_config",
+                "interrupt_turn",
+                "archive_thread",
+            )
+        ),
     ]:
         calls[name] = Mock(wraps=getattr(obj, name))
         monkeypatch.setattr(obj, name, calls[name])
     assert client.post()
     counts = {k: v.call_count for k, v in calls.items()}
-    assert counts == dict(read_shared=1 if pooled else 2, atomic_write_text=5, owned=3 if pooled else 1, connect=9)
+    assert counts == dict(
+        read_shared=1 if pooled else 2,
+        atomic_write_text=5,
+        owned=3 if pooled else 1,
+        add_user_message=1,
+        attach=1,
+        list_turns=4,
+        list_items=1,
+        read_thread=4,
+        fork_thread=1,
+        update_config=1,
+        interrupt_turn=0,
+        archive_thread=0,
+    )
 
 
 @pytest.mark.parametrize("pooled", [True, False])
