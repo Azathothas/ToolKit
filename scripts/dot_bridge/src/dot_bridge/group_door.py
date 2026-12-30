@@ -86,8 +86,13 @@ def node(pair):
     return [str(PODNET), "relay", "node", pair["name"], "--to", f"unix:{SOCKET}", "--resume", "--json", "-q"]
 
 
-def way_in(pair, token_file):
-    # An interrupted group update can leave the preceding router installed. Probe the parser without a peer or input.
+def router_identity():
+    info = PODNET.stat()
+    return [info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size]
+
+
+def accepts_wait():
+    # Probe the installed parser without connecting to a peer or reading user input.
     help_result = subprocess.run(
         [str(PODNET), "relay", "connect", "--wait", "0", "--help"],
         stdin=subprocess.DEVNULL,
@@ -95,7 +100,15 @@ def way_in(pair, token_file):
         stderr=subprocess.DEVNULL,
         timeout=5,
     )
-    wait = [] if help_result.returncode == 64 else ["--wait", str(TRY_S)]
+    return help_result.returncode != 64
+
+
+def way_in(pair, token_file):
+    # An interrupted update may leave the pairs and the installed binary from different revisions.
+    supported = pair.get("wait_supported")
+    if type(supported) is not bool or pair.get("router") != router_identity():
+        supported = accepts_wait()
+    wait = ["--wait", str(TRY_S)] if supported else []
     return [
         str(PODNET),
         "relay",
@@ -363,7 +376,12 @@ def apply(spec):
             door.write(TOP / name, spec[name])
         door.write(TOP / "sshd_config", RESTRICTED + door.CONFIG.format(folder=TOP))
         (TOP / "tokens").mkdir(exist_ok=True)
+        capability = {}
+        if spec["pairs"]:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                capability = dict(router=router_identity(), wait_supported=accepts_wait())
         for name, pair in spec["pairs"].items():
+            pair.update(capability)
             door.write(TOP / "tokens" / name, pair.pop("token"))
         door.write(TOP / "pairs", json.dumps(spec["pairs"]))
         for old in (TOP / "tokens").iterdir():

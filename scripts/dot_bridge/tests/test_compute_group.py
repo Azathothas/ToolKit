@@ -595,3 +595,44 @@ def test_a_cut_router_download_keeps_the_last_working_group(tmp_path, monkeypatc
         group_door.apply(spec)
     assert {name: (tmp_path / name).read_text() for name in previous} == previous
     assert binary.read_bytes() == b"previous router" and not binary.with_suffix(".new").exists()
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="the group helper runs on Linux")
+def test_published_pairs_need_no_parser_process_at_login(tmp_path, monkeypatch):
+    import hashlib
+    from dot_bridge import group_door
+
+    program = tmp_path / "podnet"
+    program.write_bytes(b"router")
+    monkeypatch.setattr(group_door, "TOP", tmp_path)
+    monkeypatch.setattr(group_door, "PODNET", program)
+    monkeypatch.setattr(group_door, "alone", contextlib.nullcontext)
+    monkeypatch.setattr(group_door, "ssh_config", lambda text: None)
+    monkeypatch.setattr(group_door, "state", lambda: {})
+    probes = []
+
+    def help_result(*args, **kwargs):
+        probes.append(1)
+        return SimpleNamespace(returncode=0 if program.read_bytes() == b"router" else 64)
+
+    monkeypatch.setattr(group_door.subprocess, "run", help_result)
+    group_door.apply(
+        dict(
+            revision=2,
+            name="example",
+            authorized_keys="",
+            known_hosts="",
+            ssh_config="",
+            pairs={"peer": {"name": "pair", "token": "fixture"}},
+            podnet={"sha256": hashlib.sha256(program.read_bytes()).hexdigest(), "sources": []},
+        )
+    )
+    pair = group_door.stored("pairs")["peer"]
+    probes.clear()
+    for _ in range(2):
+        assert "--wait" in group_door.way_in(pair, tmp_path / "token")
+    assert probes == []
+    # A replacement between group updates needs its own capability check.
+    program.write_bytes(b"previous router")
+    assert "--wait" not in group_door.way_in(pair, tmp_path / "token")
+    assert probes == [1]
