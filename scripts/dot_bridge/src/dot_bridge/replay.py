@@ -2092,16 +2092,32 @@ class WorkerQueue:
                 self.changed.notify_all()
 
 
+def _registry_rows(home):
+    from .worker_plane import _parse_registry
+
+    return _parse_registry(read_shared(home / ".dot_bridge" / "workers" / "registry.json"))
+
+
+def _worker_index(rows):
+    from .worker_plane import short_hash
+
+    index = {}
+    for row in rows.values():
+        thread, generation = row.get("thread_id"), row.get("generation")
+        if isinstance(thread, str) and thread and (generation is None or type(generation) is int):
+            key = generation, short_hash(thread, 32)
+            index[key] = None if key in index else row
+    return index
+
+
 def saved_worker(home, saved):
     """The thread of a receipt, from the worker registry. The receipt itself keeps only a hash."""
-    from .worker_plane import _parse_registry, short_hash
+    from .worker_plane import short_hash
 
     try:
-        registry = home / ".dot_bridge" / "workers" / "registry.json"
-        rows = _parse_registry(read_shared(registry))
         matches = [
             row
-            for row in rows.values()
+            for row in _registry_rows(home).values()
             if row.get("generation") == saved.get("generation")
             and row.get("thread_id")
             and short_hash(row["thread_id"], 32) == saved.get("thread_hash")
@@ -2133,6 +2149,10 @@ def status(home, asb):
     """Return only redacted references and bounded, public evidence."""
     entries = []
     retired = 0
+    try:
+        workers = _worker_index(_registry_rows(home))
+    except (BridgeError, OSError, ValueError):
+        workers = {}
     for path in _pending_paths(home):
         receipt = Receipt(path)
         saved = receipt.data
@@ -2143,7 +2163,15 @@ def status(home, asb):
             created = saved.get("created_at") or saved.get("first_seen") or path.stat().st_mtime
         except FileNotFoundError:
             continue
-        result = _operator_lookup(home, asb, saved) if asb is not None else Lookup()
+        generation, tag = saved.get("generation"), saved.get("thread_hash")
+        worker = workers.get((generation, tag)) if type(generation) is int and isinstance(tag, str) else None
+        thread = worker and worker["thread_id"]
+        result = Lookup()
+        if asb is not None:
+            if undispatched(saved):
+                result = Lookup("not_admitted")
+            elif thread:
+                result = lookup(asb, thread, saved)
         # Preserve the short identity-resolution window for a lost dispatch reply.
         terminal = result.outcome == "admitted" and result.status in TERMINAL_STATUSES
         if time.time() - created >= PENDING_TTL or (
@@ -2154,7 +2182,7 @@ def status(home, asb):
                     current = Receipt(path)
                     if current.reference() != receipt.reference():
                         continue
-                    if current.retire(result, asb=asb, thread=saved_thread(home, saved)):
+                    if current.retire(result, asb=asb, thread=thread):
                         retired += 1
                         continue
             except Timeout:

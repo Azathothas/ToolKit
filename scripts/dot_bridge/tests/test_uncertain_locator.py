@@ -212,3 +212,44 @@ def test_disconnected_before_locator_publication(two, monkeypatch, cleanup):
     reply = one.post()
     assert container not in gateways.remote.asb.stopped, "unlisted work lost its environment"
     assert reply is None and len(gateways.remote.asb.added) == 1
+
+
+def test_status_reads_the_registry_once_for_a_thousand_workers(tmp_path, monkeypatch):
+    import json
+    import time
+    from dot_bridge import replay
+    from dot_bridge.worker_plane import REGISTRY_SCHEMA_VERSION, short_hash
+
+    folder = tmp_path / ".dot_bridge"
+    (folder / "workers").mkdir(parents=True)
+    (folder / "replay").mkdir()
+    registry = folder / "workers" / "registry.json"
+    workers = {}
+    for number in range(1000):
+        thread = f"thread-{number}"
+        key = f"{number:064x}"
+        workers[key] = dict(generation=1, thread_id=thread)
+        saved = dict(
+            state="active",
+            phase="admitted",
+            created_at=time.time(),
+            turn_id="turn",
+            generation=1,
+            thread_hash=short_hash(thread, 32),
+        )
+        (folder / "replay" / (key + ".json")).write_text(json.dumps(saved))
+    registry.write_text(json.dumps(dict(schema_version=REGISTRY_SCHEMA_VERSION, workers=workers)))
+    reads = []
+    read = replay.read_shared
+
+    def counted(path):
+        if path == registry:
+            reads.append(path)
+            assert len(reads) == 1
+        return read(path)
+
+    monkeypatch.setattr(replay, "read_shared", counted)
+    service = Mock()
+    service.list_turns.return_value = {"turns": [{"id": "turn", "status": "TURN_STATUS_IN_PROGRESS"}]}
+    assert len(replay.status(tmp_path, service)["pending"]) == 1000
+    assert service.list_turns.call_count == 1000 and len(reads) == 1
