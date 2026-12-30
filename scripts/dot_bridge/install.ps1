@@ -1781,6 +1781,31 @@ if __name__ == "__main__":
 '@ | & $externalPython -IB -c 'import sys; STANDALONE_SOURCE=sys.stdin.buffer.read().decode(''utf-8-sig''); exec(STANDALONE_SOURCE)' $uv $toolDir $bin $InstallSource $env:LOCALAPPDATA $Ref
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
+function Open-BridgeWriter([string]$Path, [IO.FileMode]$Mode) {
+    $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $access = if ($Mode -eq [IO.FileMode]::Open) { [IO.FileAccess]::Read } else { [IO.FileAccess]::ReadWrite }
+    $stream = [IO.FileStream]::new($Path, $Mode, $access, $share)
+    try {
+        $stream.Lock(0x40000000, 1)
+        return $stream
+    } catch {
+        $stream.Dispose()
+        if (($_.Exception.GetBaseException().HResult -band 0xffff) -in 32, 33) {
+            throw 'Another installer or update runs. Retry after it finishes.'
+        }
+        throw
+    }
+}
+$publicWriter = $null
+$receiptWriter = $null
+try {
+    if (!$DryRun -and (!$Uninstall -or [IO.Directory]::Exists($bin))) {
+        [void][IO.Directory]::CreateDirectory($bin)
+        $publicWriter = Open-BridgeWriter (Join-Path $bin '.dot-bridge-public.lock') OpenOrCreate
+        # An updater from 0.2.2 holds the receipt. Its public command predates the lock in the bin directory.
+        $installedReceipt = Join-Path (Get-BridgeRoot) 'uv-receipt.toml'
+        if ([IO.File]::Exists($installedReceipt)) { $receiptWriter = Open-BridgeWriter $installedReceipt Open }
+    }
 if (Test-BridgeRollback) {
     if ($DryRun) { Write-Output 'Interrupted update: the next install restores or cleans its rollback directory.'; exit 0 }
     Invoke-BridgeReplacement '--recover'
@@ -1898,3 +1923,7 @@ if ($code -eq 15) {
     if ($code -ne 10 -and $code -ne 11) { $code = 13 }
 }
 exit $code
+} finally {
+    if ($receiptWriter) { $receiptWriter.Dispose() }
+    if ($publicWriter) { $publicWriter.Dispose() }
+}

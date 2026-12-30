@@ -289,6 +289,25 @@ def verify(launcher, tag):
 
 
 @contextmanager
+def public_writer(bins):
+    """Serialize the CLI switch with both bootstrap install and uninstall on Windows."""
+    if os.name != "nt":
+        yield
+        return
+    import msvcrt
+
+    with (bins / ".dot-bridge-public.lock").open("a+b") as lock:
+        lock.seek(0x40000000)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                raise
+            raise BlockingIOError("Another installer or update runs. Retry after it finishes.") from exc
+        yield
+
+
+@contextmanager
 def writer(root, *, wait=False, diagnose=True):
     anchor = publication_anchor(root) if os.name == "posix" else root
     with _receipt_writer(anchor, wait, diagnose):
@@ -1524,7 +1543,7 @@ def update_release(args, *, ask=None):
             summarize()
             return report
         preflight(python_for(versions / active / "tools/dot-bridge" if active else root))
-        with writer(root):
+        with public_writer(launcher.parent), writer(root):
             if install_root() != root:
                 raise ValueError("Another update replaced the first installation. Retry dot_bridge update.")
             if selected(versions) != active:

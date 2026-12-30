@@ -1260,3 +1260,16 @@ def test_release_lookup_reports_retry_without_using_invalid_metadata(update, mon
     assert expected in result["error"].lower()
     assert "retry" in result["error"].lower()
     assert not (root / VERSIONS).exists()
+
+
+def test_update_refuses_an_active_bootstrap_before_staging(update, monkeypatch):
+    args, root, _, launcher = update
+
+    def busy(bins):
+        assert bins == launcher.parent
+        raise BlockingIOError("Another installer runs. Retry after it finishes.")
+
+    monkeypatch.setattr(updater, "public_writer", busy, raising=False)
+    result = updater.update_release(args)
+    assert "Another installer runs" in result.get("error", "")
+    assert not (root / VERSIONS).exists()

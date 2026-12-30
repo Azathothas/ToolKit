@@ -545,3 +545,23 @@ def test_bootstrap_can_publish_beside_an_open_package(layout, tmp_path, monkeypa
         upgrade_install.main("uv", root.parent, bins, source, data, revision)
         assert old.read() == b"working"
         assert all((bins / name).read_bytes() == b"new" for name in upgrade_install.NAMES)
+
+
+@windows
+@pytest.mark.parametrize("locked", ["receipt", "public"])
+def test_bootstrap_and_cli_use_the_same_writer_range(layout, tmp_path, locked):
+    root, bins = layout
+    lock = updater.writer(root) if locked == "receipt" else updater.public_writer(bins)
+    path = root / "uv-receipt.toml" if locked == "receipt" else bins / ".dot-bridge-public.lock"
+    script = (ROOT / "install.ps1").read_text().split("function Open-BridgeWriter", 1)[1].split("\n}\n", 1)[0]
+    probe = tmp_path / "lock.ps1"
+    probe.write_text(
+        "function Open-BridgeWriter"
+        + script
+        + "\n}\n$ErrorActionPreference='Stop'\n(Open-BridgeWriter $args[0] Open).Dispose()"
+    )
+    args = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", probe, path]
+    with lock:
+        done = subprocess.run(args, capture_output=True, text=True, timeout=30)
+        assert done.returncode != 0 and "Another installer or update runs" in done.stderr
+    subprocess.run(args, check=True, timeout=30)
