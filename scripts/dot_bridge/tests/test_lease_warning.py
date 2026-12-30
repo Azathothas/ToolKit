@@ -38,11 +38,9 @@ def test_warning_and_event(tmp_path, monkeypatch):
     assert not lease_changes("dev", m, m.copy(), 1001)
 
 
-@pytest.mark.parametrize("kept", [False, True])
-def test_clean_or_renewing(kept):
-    m = member(2 if kept else 0)
-    if kept:
-        m["keep"] = life.keep_request()
+def test_renewing():
+    m = member()
+    m["keep"] = life.keep_request()
     assert not life.expiry_warning(dict(compute=m), 2500, 1000, "dev")
     assert not lease_changes("dev", {}, m, 1000)
 
@@ -179,3 +177,13 @@ def test_malformed_count_is_not_a_clean_look():
     )
     compute_unsaved.measure(manager, "dev", row, 1000)
     assert row["compute"]["unsaved"] == member()["unsaved"]
+
+
+@pytest.mark.parametrize("complete,attempt", [(True, 900), (True, 999), (False, 999)])
+def test_zero_cannot_rule_out_later_or_unseen_work(complete, attempt):
+    m = dict(member(0, complete=complete), unsaved_attempt=attempt)
+    warning = life.expiry_warning({"compute": m}, m["grant"], 1000, "dev")
+    assert warning and "compute save dev" in warning
+    (change,) = lease_changes("dev", {}, m, 1000)
+    assert change[2]["files"] == 0
+    assert not lease_changes("dev", m, m.copy(), 1001)

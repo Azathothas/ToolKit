@@ -3469,7 +3469,8 @@ The service grant alone ends a lease; the requested `--ttl` never does. Status a
 The timer checks for unsaved work outside declared outputs at most once every 15 minutes.
 Each check has three seconds. A missed check leaves the previous measurement in place.
 Warnings show bytes, files, the age of the measurement and whether the check finished.
-A complete check that found nothing suppresses the warning.
+The count covers the checked folders. Later writes, other folders, and container storage can hold additional work.
+A zero count still warns before the lease ends.
 Before an unrenewed lease ends, look for `lease.ending` in `dot_bridge events` or a desktop notification.
 Run `dot_bridge compute save NAME` to save the work on this PC.
 

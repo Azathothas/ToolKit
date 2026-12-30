@@ -925,8 +925,6 @@ def needs_warning(row, deadline):
     seen = member.get("unsaved")
     if not seen:
         return True  # Keep the earlier advice for an unknown machine.
-    if seen["complete"] and not (seen["files"] or seen["other"]):
-        return False
     renewing = is_kept(row, deadline) or max(renewal_target(row), quiet_deadline(member)) > deadline
     renewal = member.get("renewal") or {}
     return not renewing or bool(

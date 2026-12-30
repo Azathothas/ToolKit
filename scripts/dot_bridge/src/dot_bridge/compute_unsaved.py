@@ -671,4 +671,4 @@ def measurement(member, now):
 def amount(seen):
     scope = "complete" if seen["complete"] else "partial"
     more = " Additional Git work or jobs." if seen["other"] else ""
-    return f"Unsaved: {seen['bytes']} bytes in {plural(seen['files'], 'file')} ({seen['age_seconds']} s ago, {scope}).{more}"
+    return f"Unsaved: {seen['bytes']} bytes in {plural(seen['files'], 'file')} ({seen['age_seconds']} s ago, {scope}) in the folders checked.{more}"
