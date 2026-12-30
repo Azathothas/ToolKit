@@ -2280,11 +2280,17 @@ def pool_status(base):
 def _verified_receipt(home, ref):
     if not re.fullmatch("[a-f0-9]{12}-[a-f0-9]{16}", ref):
         raise ValueError("Invalid reference. Run dot_bridge replay status.")
-    try:
-        locators = _located_submissions(_registry_rows(home), ref[:12])
-    except FileNotFoundError:
-        locators = {}
-    matches = list(_pending_paths(home, ref[:12], locators))
+    matches = list(_pending_paths(home, ref[:12]))
+    if not matches:
+        try:
+            locators = _located_submissions(_registry_rows(home), ref[:12])
+        except FileNotFoundError:
+            locators = {}
+        except (OSError, ValueError) as exc:
+            raise BridgeError(
+                "Cannot read the worker locator. Restore the worker registry before continuing.", code="invalid_binding"
+            ) from exc
+        matches = list(_pending_paths(home, ref[:12], locators))
     if len(matches) == 1:
         with claim(home, matches[0].stem, expire=False, recover_missing=True, persist_restored=False) as receipt:
             if (

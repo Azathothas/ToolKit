@@ -363,3 +363,22 @@ def test_two_writers_cannot_replace_an_unsettled_locator(tmp_path, monkeypatch):
     (winner,) = [ref for ref in results if ref]
     assert replay.verified_locator(registry.load()[key])["receipt"] == winner
     assert provider_bridge.BindingStore(folder / "bindings").get(worker).lost_submission == winner
+
+
+def test_local_nonadmission_survives_an_unreadable_worker_index(tmp_path):
+    from dot_bridge import replay
+
+    with replay.claim(tmp_path, "a" * 64, expire=False) as prior:
+        prior.save(
+            state="submitting",
+            phase="prepared",
+            key="binding",
+            generation=1,
+            created_at=replay.time.time(),
+            thread_hash="b" * 32,
+        )
+        ref = prior.reference()
+    folder = tmp_path / ".dot_bridge/workers"
+    folder.mkdir()
+    (folder / "registry.json").write_text("{")
+    assert replay.resolve(tmp_path, ref, confirm_not_admitted=True)["status"] == "cleared"
