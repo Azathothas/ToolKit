@@ -626,12 +626,45 @@ def test_gateway_status_leads_with_paused_credits(tmp_path, capsys):
     assert report["gateway_pauses"][0]["credits"] == "codex"
 
 
-def test_warn_before_pausing_the_last_member_per_credit_type(tmp_path, capsys):
+@pytest.fixture
+def two_member_pause(tmp_path):
+    from conftest import write_auth_json
+
+    config = tmp_path / "profiles.json"
+    config.write_text(
+        json.dumps({"profiles": {name: {"codexHomeDir": str(tmp_path / name)} for name in ("primary", "a", "b")}})
+    )
+    for name in ("a", "b"):
+        write_auth_json(tmp_path / name, account_id=name)
     home = tmp_path / "primary"
     root = home / ".dot_bridge"
     root.mkdir(parents=True)
     (root / "dot-pools.json").write_text(json.dumps([{"id": "sample", "members": ["a", "b"]}]))
-    args = ["--codex-home", str(home), "--json", "gateway", "share", "pause", "--credits", "dot", "--account"]
+    return home, [
+        "--config",
+        str(config),
+        "--profile",
+        "primary",
+        "--json",
+        "gateway",
+        "share",
+        "pause",
+        "--credits",
+        "dot",
+        "--account",
+    ]
+
+
+def test_last_account_guard_excludes_signed_out_members(two_member_pause, tmp_path, capsys):
+    home, args = two_member_pause
+    (tmp_path / "b" / "auth.json").unlink()
+    assert cli.main(args + ["a"]) != 0
+    assert "last" in capsys.readouterr().out
+    assert not Shares(home).paused("a")
+
+
+def test_warn_before_pausing_the_last_member_per_credit_type(two_member_pause, capsys):
+    home, args = two_member_pause
     assert cli.main(args + ["a"]) == 0
     capsys.readouterr()
     before = Shares(home).list()

@@ -709,8 +709,8 @@ def pause_report(home):
 
 
 def member_pools(profile, account):
-    """Read saved pool membership without looking up a member's sign-in or contacting a gateway."""
-    from .profiles import _index_profiles, _labels, _pool_entries
+    """Use the saved pool and local sign-in state without contacting a gateway."""
+    from .profiles import _index_profiles, _labels, _pool_entries, signed_out
 
     index = _index_profiles(profile.discovered)
     groups = []
@@ -721,7 +721,13 @@ def member_pools(profile, account):
             member.name if (member := index.get(label.casefold())) else label for label in _labels(entry.get("members"))
         }
         if account in group:
-            groups.append(group)
+            groups.append(
+                {
+                    name
+                    for name in group
+                    if name == account or ((member := index.get(name.casefold())) and not signed_out(member.codex_home))
+                }
+            )
     if not groups and account == profile.name:
         groups.append({account})
     return groups
