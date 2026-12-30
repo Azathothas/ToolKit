@@ -105,3 +105,41 @@ def test_existing_text_on_both_sides_and_concurrent_edit(setup, monkeypatch):
 
     monkeypatch.setattr(fileio, "atomic_replace", changed)
     assert cli.main(argv) != 0 and config.read_bytes() == b"# new"
+
+
+def test_concurrent_commands_take_the_lease_snapshot_in_write_order(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+    from dot_bridge import compute_ssh_profiles as config
+
+    older_read, newer_started, newer_read, release = (Event() for _ in range(4))
+    path = tmp_path / "config"
+    path.write_bytes(b"Host custom\n    User local\n")
+    args = SimpleNamespace(name=None, route="auto", output=path, as_json=True)
+
+    def snapshot(home, route):
+        if home.name == "older":
+            older_read.set()
+            assert release.wait(10)
+        else:
+            newer_read.set()
+        return f"{config.BEGIN.decode()}\nHost {home.name}\n{config.END.decode()}\n", []
+
+    def newer():
+        newer_started.set()
+        return config.combined(tmp_path / "newer", args)
+
+    monkeypatch.setattr(config, "config_for", snapshot)
+    with ThreadPoolExecutor(2) as pool:
+        older = pool.submit(config.combined, tmp_path / "older", args)
+        assert older_read.wait(10)
+        later = pool.submit(newer)
+        try:
+            assert newer_started.wait(10)
+            assert not newer_read.wait(0.5)
+        finally:
+            release.set()
+        older.result()
+        later.result()
+    assert b"Host newer" in path.read_bytes() and path.read_bytes().endswith(b"Host custom\n    User local\n")

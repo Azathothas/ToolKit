@@ -6,7 +6,9 @@ from collections import Counter
 
 from .compute_session import SUFFIX, alias_of, guest_ssh_name, handle_of, include_line, ssh_config, valid_alias
 from .errors import ValidationError
-from .fileio import atomic_write_bytes
+from filelock import Timeout
+
+from .fileio import SettingsFile, atomic_write_bytes
 
 BEGIN = b"# BEGIN dot_bridge compute ssh-config --all-profiles"
 END = b"# END dot_bridge compute ssh-config --all-profiles"
@@ -81,10 +83,14 @@ def combined(home, args):
     if args.name is not None:
         raise ValidationError("NAME selects one lease. Omit NAME to use --all-profiles.")
     try:
-        config, hosts = config_for(home, args.route)
         if args.output is None:
+            config, hosts = config_for(home, args.route)
             return dict(hosts=hosts, config=config) if args.as_json else config.rstrip("\n")
-        update(args.output, config)
+        with SettingsFile(args.output).writer():
+            config, hosts = config_for(home, args.route)
+            update(args.output, config)
+    except Timeout as exc:
+        raise ValidationError("Another command is writing the SSH file. Repeat the command when it finishes.") from exc
     except OSError as exc:
         raise ValidationError(
             "Could not read the profiles or write the private SSH file. Check file permissions."
