@@ -51,8 +51,6 @@ MACHINE_NAMES = {
     ".dtn",
     ".dtn-k",
     ".dtn-tailbridge",
-    "authorized_keys",
-    "authorized_keys2",
     "compute-guest-in",
     ".dot-bridge-lease",
     ".dot-bridge-inputs",
@@ -100,7 +98,7 @@ def machine_state(path):
             )
         ):
             return True
-        if i and parts[i - 1] == ".ssh" and part == "dot-bridge-group.conf":
+        if i and parts[i - 1] == ".ssh" and part in {"dot-bridge-group.conf", "authorized_keys", "authorized_keys2"}:
             return True
         if i and parts[i - 1] == "relay" and part.startswith("pair-") and part.endswith(".json"):
             return True

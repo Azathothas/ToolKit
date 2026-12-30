@@ -1436,3 +1436,21 @@ def test_tree_keeps_links_modes_and_times_without_machine_state(folders):
         "etc/ssh/ssh_host_ed25519_key",
     ):
         assert not (dst / path).exists()
+
+
+def test_project_state_and_authorized_keys_are_work(folders):
+    from dot_bridge import copy_peer
+
+    src, dst = folders
+    work = src / ".local/state/project"
+    work.mkdir(parents=True)
+    (work / "authorized_keys").write_bytes(b"fixture")
+    (src / ".ssh").mkdir()
+    (src / ".ssh/authorized_keys").touch()
+    _, manifest = copy_peer.listed(src)
+    names = [parts for parts, _ in manifest["entries"]]
+    assert [".local", "state", "project", "authorized_keys"] in names
+    assert [".ssh", "authorized_keys"] not in names
+    with relay() as (_, grant):
+        run_pair(src, dst, grant)
+    assert (dst / work.relative_to(src) / "authorized_keys").read_bytes() == b"fixture"
