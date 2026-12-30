@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import pytest
-from test_fix_f import server, tool, wait_ready
+from test_fix_f import finish_batch, server, tool, wait_ready
 from test_qa_blind_fixes import answer_script, make_bundle, write_catalog
 from test_worker_plane import ROOT, SRC_A, FakeAsb, FakeBackend, done, notif
 
@@ -90,6 +90,8 @@ def test_live_model_maxima_beat_cache_and_follow_each_assignment(tmp_path):
         assert "context_window" not in result
         assert result["helper_settings"]["large"]["context_window"] == 1200000
         assert result["helper_settings"]["tiny"]["context_window"] == 128000
+        # The first ready helper can finish before the second one has started.
+        finish_batch(d, "test")
         assert wait_ready(d, ["test"])[0]["status"] == "completed"
         for calls in (asb.forks, asb.added):
             assert sorted(
