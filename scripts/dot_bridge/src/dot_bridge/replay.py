@@ -2207,7 +2207,11 @@ def status(home, asb):
         if phase not in ("prepared", "dispatching", "admitted", "tool_delivery", "pause_verification"):
             phase = saved["state"]
         blocked = receipt.delivery_blocked(result)
-        action = receipt.command("stop") if watched and result.status == "in_progress" else receipt.command()
+        action = (
+            receipt.command("stop")
+            if watched and result.status == "in_progress" and _can_stop(worker)
+            else receipt.command()
+        )
         entries.append(
             dict(
                 ref=receipt.reference(),
@@ -2291,13 +2295,21 @@ def _verified_receipt(home, ref):
     raise ValueError("Submission missing, ambiguous or changed. Run dot_bridge replay status.")
 
 
+def _can_stop(worker):
+    return (
+        worker
+        and worker.get("status") not in ("archiving", "archived", "released")
+        and (worker.get("environment") or {}).get("mode") in ("managed", "pc_readonly")
+    )
+
+
 def stop(home, ref, asb, *, yes=False):
     """Interrupt only the exact turn verified under the original receipt lock."""
     from .upstream import request_deadline
 
     with _verified_receipt(home, ref) as prior:
         worker = saved_worker(home, prior.data)
-        if not worker or (worker.get("environment") or {}).get("mode") not in ("managed", "pc_readonly"):
+        if not _can_stop(worker):
             raise ValueError("Cannot verify the original worker environment. Check replay status.")
         thread = worker["thread_id"]
         saved = prior.data.copy()

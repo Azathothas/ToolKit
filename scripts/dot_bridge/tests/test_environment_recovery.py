@@ -396,3 +396,23 @@ def test_observing_more_progress_preserves_the_stop_preview(h, monkeypatch, tmp_
     work.post(request)
     assert replay.stop(work.home, ref, h.asb, yes=True)["status"] == "stop_unconfirmed"
     assert len(h.asb.interrupts) == 1
+
+
+@pytest.mark.parametrize("retirement", ["archived", "released", "missing"])
+def test_stop_requires_the_original_worker_to_remain_available(h, monkeypatch, tmp_path, retirement):
+    import json
+
+    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+    work.post(work.next("check"))
+    ref = replay.Receipt(work.prior).reference()
+    registry = work.home / ".dot_bridge/workers/registry.json"
+    data = json.loads(registry.read_bytes())
+    (key,) = [key for key, row in data["workers"].items() if row.get("running_receipt") == work.prior.stem]
+    if retirement == "missing":
+        del data["workers"][key]
+    else:
+        data["workers"][key]["status"] = retirement
+    registry.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="original worker"):
+        replay.stop(work.home, ref, h.asb, yes=True)
+    assert not h.asb.interrupts
