@@ -52,7 +52,16 @@ def test_a_plain_gateway_has_a_small_watcher_and_restarts(start, tmp_path):
     port = free_port()
     watcher = start("serve", "--port", str(port), "--token", "test-bearer")
     healthy(port)
-    supervisor = psutil.Process(watcher.pid)
+    # A virtual environment may launch the supervisor through a redirector.
+    marker = tmp_path / "codex" / ".dot_bridge" / f"restart-{port}.json"
+    deadline = time.monotonic() + 15
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    record = json.loads(marker.read_bytes())
+    supervisor = psutil.Process(record["pid"])
+    assert supervisor.create_time() == record["started"]
+    launcher = psutil.Process(watcher.pid)
+    assert supervisor == launcher or launcher in supervisor.parents()
     (first,) = supervisor.children()
     # -X importtime counts for the watcher alone: its worker gets a command line of its own.
     loaded = (tmp_path / "err").read_text(encoding="utf-8", errors="replace")
@@ -64,8 +73,9 @@ def test_a_plain_gateway_has_a_small_watcher_and_restarts(start, tmp_path):
     assert "started_at" in healthy(port)
     assert any(child != first for child in supervisor.children())
     assert watcher.poll() is None
-    children = psutil.Process(watcher.pid).children(recursive=True)
-    watcher.kill()
+    children = supervisor.children(recursive=True)
+    supervisor.kill()
+    watcher.wait(timeout=30)
     psutil.wait_procs(children, timeout=30)
     assert not any(p.is_running() and p.status() != psutil.STATUS_ZOMBIE for p in children)
 
