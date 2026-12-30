@@ -795,6 +795,8 @@ def test_close_reports_the_stop_when_cleanup_finishes_during_admission(managed_c
     d = managed_client
     team = d.team
     monkeypatch.setattr(team, "_start_cleaner", lambda: None)
+    # The idle watcher can independently retry the same release before the scheduled cleanup.
+    monkeypatch.setattr(team, "_keep_slot", lambda row: None)
     stuck_container(d, managed)
     managed.asb.stopped.update(managed.asb.container_of.values())
     team._pool.gc(older_than_s=0, managed_older_than_s=0)
