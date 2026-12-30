@@ -478,3 +478,18 @@ def test_uninstall_retires_only_idle_generations_before_detach(earlier, monkeypa
         < script.index("Invoke-BridgeReplacement '--uninstall'")
         < script.index("& $bridge post-install --uninstall\n")
     )
+
+
+def test_store_migration_leaves_unrelated_rollback_and_retirement_files(layout, tmp_path):
+    root, bins = layout
+    data = tmp_path / "local"
+    data.mkdir()
+    personal = root.parent / ".dot-bridge-rollback-notes"
+    personal.write_text("user notes")
+    folder = root.parent / ".dot-bridge-retire-personal"
+    folder.mkdir()
+    (folder / "settings").write_bytes(b"keep")
+    upgrade_install.open_store(root, bins, data)
+    upgrade_install.retire(root, bins, uninstall=True)
+    assert personal.read_text() == "user notes"
+    assert (folder / "settings").read_bytes() == b"keep"

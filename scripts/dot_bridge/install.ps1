@@ -467,6 +467,11 @@ def store_parent(root, data):
     return base / "db"
 
 
+def transaction_dirs(base, kind):
+    prefix = ".dot-bridge-" + kind + "-"
+    return (p for p in base.glob(prefix + "*") if GENERATION_ID.fullmatch(p.name[len(prefix) :]) and p.is_dir())
+
+
 def open_store(root, bins, data, *, installing=False):
     """Select the store once, then move the transactions of an earlier installer into it."""
     folder = store(root)
@@ -486,8 +491,13 @@ def open_store(root, bins, data, *, installing=False):
             for prefix in (current(root)[1], generation(root, plan["new"]) / "tools/dot-bridge"):
                 install_guard(prefix, root, bins)
             (stage / "publishing").touch()
-    for pattern in (".dot-bridge-rollback*", ".dot-bridge-retire-*", ".dot-bridge-discard-*"):
-        for path in root.parent.glob(pattern):
+    for path in (
+        stage,
+        stage.with_suffix(".verified"),
+        *transaction_dirs(root.parent, "retire"),
+        *transaction_dirs(root.parent, "discard"),
+    ):
+        if path.is_dir() and check_stage(path, root, bins):
             rename(path, folder / path.name)
 
 
@@ -756,14 +766,19 @@ def retire(root, bins, *, uninstall=False):
         # Removals that an earlier installer could not finish. They hold no working installation.
         for pattern in (EARLIER + "*.retired-*", "dot-bridge.retired-*"):
             for tomb in root.parent.glob(pattern):
+                original, _, transaction = tomb.name.removeprefix(EARLIER).partition(".retired-")
+                if not GENERATION_ID.fullmatch(transaction) or not (
+                    original == root.name or GENERATION_ID.fullmatch(original)
+                ):
+                    continue
                 try:
                     tomb.rename(base / tomb.name.removeprefix(EARLIER))
                 except OSError:
                     pass
-    for done in base.glob(".dot-bridge-discard-*"):
+    for done in transaction_dirs(base, "discard"):
         if check_stage(done, root, bins):
             discard(done)
-    for stage in base.glob(".dot-bridge-retire-*"):
+    for stage in transaction_dirs(base, "retire"):
         if not check_stage(stage, root, bins):
             continue
         plan = json.loads((stage / "plan.json").read_bytes())
@@ -868,7 +883,7 @@ def adopt(root, bins):
     if not pointer.exists() or current(root)[0]:
         return
     base = store(root)
-    for stage in base.glob(".dot-bridge-retire-*"):
+    for stage in transaction_dirs(base, "retire"):
         if check_stage(stage, root, bins) and not json.loads((stage / "plan.json").read_bytes())["old"]:
             # It waits to delete uv's own folder, which holds the new installation. Its generation goes instead.
             (stage / "committed").unlink(missing_ok=True)
@@ -1517,10 +1532,10 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
         Confirm-BridgeAction 'Detach this home and uninstall dot-bridge for all clients?'
         Assert-BridgeTool
         if ((Test-Path -LiteralPath (Join-Path $toolDir '.dot-bridge-active')) -or
-            (Get-ChildItem -LiteralPath $toolDir, (Get-BridgeStore) -Filter '.dot-bridge-retire-*')) {
+            (Get-ChildItem -LiteralPath $toolDir, (Get-BridgeStore) -Directory -Filter '.dot-bridge-retire-*' | Where-Object { $_.Name -cmatch '^\.dot-bridge-retire-[0-9a-f]{16}([0-9a-f]{16})?$' })) {
             Invoke-BridgeReplacement '--uninstall'
         }
-        if (Get-ChildItem -LiteralPath (Get-BridgeStore) -Filter '.dot-bridge-retire-*') {
+        if (Get-ChildItem -LiteralPath (Get-BridgeStore) -Directory -Filter '.dot-bridge-retire-*' | Where-Object { $_.Name -cmatch '^\.dot-bridge-retire-[0-9a-f]{16}([0-9a-f]{16})?$' }) {
             Write-Output 'A previous version could not be removed. This home is still attached. Resolve the issue above and rerun uninstall.'
             exit 12
         }
