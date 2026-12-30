@@ -492,3 +492,21 @@ def test_voluntary_move_needs_no_catalog_fetch(h, clock, monkeypatch, tmp_path, 
     assert completed(h.post(PATH, follow, headers))["output_text"] == "DONE"
     assert tmp_path / "b" not in fetches
     assert [name for name, kind, _ in served if kind == "turn"] == ["a", "b" if warm and not closing else "a"]
+
+
+def test_pause_finishes_pending_tool_on_original_account(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    _, served = pooled(h, monkeypatch, tmp_path)
+    shares, answer = Shares(h.home), h.asb.script
+
+    def script(thread, turn, text):
+        answer(thread, turn, text)
+        return [tool_req(thread, turn, f"r-{turn}", "exec", {"input": EXEC_INPUT}, ns="local__functions")]
+
+    h.asb.script = script
+    call = completed(h.post(PATH, CAP["body"], person(1)))["output"][-1]
+    shares.pause(served[0][0], None)
+    assert shares.list()[0]["running"] == {"dot": 1}
+    h.asb.script = answer
+    assert completed(h.post(PATH, follow_up(CAP["body"], call, "result"), person(1)))["output_text"] == "DONE"
+    assert len(served) == 1 and h.service.count("tool") == 1
+    assert not shares.list()[0]["running"] and shares.list()[0]["last_use_at"]

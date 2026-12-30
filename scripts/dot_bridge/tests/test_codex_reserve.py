@@ -933,3 +933,20 @@ def test_pause_one_credit_type_on_one_account(reserve, closed, other):
     reserve.shares.resume("a", credit)
     assert reserve.ask("resumed", closed).status_code == 200
     assert reserve.turns[-1] == ("a", credit)
+
+
+@pytest.mark.parametrize("model", [DOT_MODEL, CODEX_MODEL])
+def test_pause_requires_verified_history(reserve, model):
+    reserve.shares.set(*CODEX, 3, None)
+    first = reserve.ask("thread", model)
+    original = reserve.turns[0][0]
+    reserve.shares.pause(original, None)
+    for items in [("hello", "continue"), ("continue",)]:
+        reply = reserve.ask("thread", model, items)
+        assert reply.status_code == 429 and "history" in reply.json()["error"]["message"]
+        assert len(reserve.turns) == 1
+    history = ("hello", first.json()["output"][-1], "continue")
+    assert reserve.ask("thread", model, history).status_code == 200
+    assert len(reserve.turns) == 2 and reserve.turns[1][0] != original
+    text = str(reserve.h.asb.added[-1])
+    assert "hello" in text and "OK" in text and "continue" in text

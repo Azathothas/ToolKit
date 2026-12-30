@@ -708,6 +708,7 @@ class DotPool:
         refusal_history=None,
         admit_member=None,
         admit_incoming=None,
+        admit_continuation=None,
         leave: Callable[[Attempt, str], None] | None = None,
         starts_anew: Callable[[Attempt], bool] | None = None,
         signed_out: Callable[[Member], bool] | None = None,
@@ -888,6 +889,23 @@ class DotPool:
                 replayable = complete or (matched and route.replayable)
             pinned = bool(advancing or route.pending or environment != "none" or artifact_account is not None)
             can_move = not pinned and complete
+            continuing = bool(route.pending and set(outputs).intersection(route.pending))
+
+            def check_pause(refusal):
+                # A rewritten input can be enough to start over locally but cannot prove a complete handoff.
+                if route.intent or continuing:
+                    return
+                if environment != "none" or artifact_account is not None or route.pending:
+                    refusal.args = (
+                        "The paused account owns the environment, files or pending tool call. Ask the gateway operator to resume it.",
+                    )
+                    raise refusal
+                if not (matched and can_move and _portable(req)):
+                    refusal.args = (
+                        "The account is paused and the full history could not be verified. Resend the complete conversation including answers and tool results.",
+                    )
+                    raise refusal
+
             if not route.account and not route.intent and outputs and (not complete or not _portable(req)):
                 raise PoolError("pool_replay_required")
             if (
@@ -990,7 +1008,13 @@ class DotPool:
                     evidence = self._limits.health(current.profile.codex_home)
                     testable = evidence.get("probe_due") or evidence.get("probe_owner")
                     # The operator closed this account, and nobody tests whether its limit is over.
-                    refusal = self._closed_member(current) if testable else None
+                    refusal = self._closed_member(current)
+                    if isinstance(refusal, AccountPaused):
+                        check_pause(refusal)
+                        if continuing:
+                            refusal = None
+                    elif not testable:
+                        refusal = None
                     if refusal or self._limits.blocked(evidence):
                         waiting = leave_open_call()
                     if refusal:
@@ -1118,6 +1142,8 @@ class DotPool:
 
                 def admit(member):
                     callback = admit_member
+                    if admit_continuation and (route.intent or continuing and member.account == route.account):
+                        callback = admit_continuation
                     if admit_incoming and not route.intent and member.account != route.account:
                         callback = admit_incoming
                     callback(member, conversation=digest(conv.scope, conv.key))
@@ -1197,6 +1223,8 @@ class DotPool:
                     )
                     member = place.__enter__()
                 except ShareLimit as exc:
+                    if isinstance(exc, AccountPaused) and owner and owner not in skipped:
+                        check_pause(exc)
                     if exc.kind != "account":
                         exc.conversation = digest(conv.scope, conv.key)
                         raise
@@ -1309,12 +1337,11 @@ class DotPool:
                                 )
                             elif _refused(exc):
                                 conv.save(route)
-                                if (
-                                    isinstance(exc, AccountPaused)
-                                    and closed_turn(exc) == "unsent"
-                                    and not route.account
-                                ):
-                                    if member.account in skipped:
+                                if isinstance(exc, AccountPaused) and closed_turn(exc) == "unsent":
+                                    # The pause won after reservation but before the first submission.
+                                    if route.account:
+                                        check_pause(exc)
+                                    if continuing or member.account in skipped:
                                         raise
                                     shut.append(exc)
                                     skipped.add(member.account)

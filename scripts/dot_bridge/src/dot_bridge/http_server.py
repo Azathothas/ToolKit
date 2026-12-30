@@ -4927,6 +4927,17 @@ def create_http_server(
                         account=member.profile.name,
                     )
 
+                def admit_continuation(member, conversation):
+                    try:
+                        admit_member(member, conversation)
+                    except gateway_share.AccountPaused:
+                        # Only a pending result or reconciliation can enter here. A fresh submission
+                        # still needs a separate claim at start_turn, including a rebuilt worker.
+                        subjects = [("client", principal.client_name)] if principal.client_name else []
+                        if codex:
+                            subjects.append(gateway_share.CODEX)
+                        shares.admit(subjects, conversation, run=run)
+
                 def leave(attempt, conversation):
                     ctx = attempt.member.profile
                     bundle = dispatcher._get_clients(ctx)
@@ -4980,6 +4991,7 @@ def create_http_server(
                 with router.dispatch(
                     req,
                     admit_member=admit_member,
+                    admit_continuation=admit_continuation,
                     admit_incoming=partial(admit_member, require_open_account=True),
                     move_compatible=partial(compatible, cached_only=True),
                     waited=bool(self._limit and self._limit.all_accounts),
