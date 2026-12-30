@@ -3823,6 +3823,8 @@ class WorkerBridge:
                 raise receipt.blocked()
             return True
         if replay.undispatched(saved):
+            if st.pool.gateway_recover:
+                st.pool.gateway_recover(None, receipt)
             receipt.rejected()
             return
         for last_check in (False, True):

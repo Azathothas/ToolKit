@@ -389,7 +389,13 @@ class Shares:
         if not self._available():
             yield lambda handle: None
             return
+        from .replay import current_receipt
+
+        receipt = current_receipt.get()
         run = secrets.token_hex(16)
+        if receipt:
+            # Recovery must identify the claim even if this process never gets the submission reply.
+            run = self._pending(name, receipt) + "." + run
         with self.transaction() as db:
             if error := self._paused(db, name, kind):
                 raise error
@@ -405,9 +411,7 @@ class Shares:
             yield attach
         except (BridgeError, OSError) as exc:
             from .asb import rejected_before_commit
-            from .replay import current_receipt
 
-            receipt = current_receipt.get()
             if (
                 not attached
                 and receipt
@@ -419,10 +423,7 @@ class Shares:
                 attached = True
                 try:
                     with self.transaction() as db:
-                        db.execute(
-                            "UPDATE OR REPLACE account_runs SET run=?, holder=NULL WHERE run=?",
-                            (self._pending(name, receipt), run),
-                        )
+                        db.execute("UPDATE account_runs SET holder=NULL WHERE run=?", (run,))
                 except BridgeError:
                     log.warning("Could not mark a gateway submission unconfirmed. Check gateway share list.")
             raise
@@ -434,10 +435,17 @@ class Shares:
     def _pending(name, receipt):
         return hashlib.sha256(repr(("pending", name, receipt.path.stem)).encode()).hexdigest()
 
+    @staticmethod
+    def _forget_readers(db, identity):
+        # Include the unsuffixed registration written by earlier gateways.
+        db.execute("DELETE FROM account_runs WHERE run=? OR run GLOB ?", (identity, identity + ".*"))
+
     def recover(self, name, handle, receipt):
         reservation = self._pending(name, receipt) if receipt else None
         if handle is None:
-            self.end(reservation, False)
+            if reservation:
+                with self.transaction() as db:
+                    self._forget_readers(db, reservation)
         else:
             self.track(name, "recovered", handle, reservation)
 
@@ -451,10 +459,10 @@ class Shares:
                 with self.transaction() as db:
                     # Replace the prior reader atomically, including the original unsuffixed format.
                     # A late callback names only its own registration.
-                    db.execute("DELETE FROM account_runs WHERE run=? OR run GLOB ?", (identity, identity + ".*"))
+                    self._forget_readers(db, identity)
                     db.execute("INSERT INTO account_runs VALUES(?,?,?,?)", (reader, name, kind, self._holder()))
                     if reservation:
-                        db.execute("DELETE FROM account_runs WHERE run=?", (reservation,))
+                        self._forget_readers(db, reservation)
                 run = reader
             except BridgeError:
                 # The submission already happened. Retain the original reservation.

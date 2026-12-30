@@ -897,3 +897,47 @@ def test_combined_pause_expires_on_one_clock_read(tmp_path, monkeypatch):
     clock.time = lambda: next(readings, 99)
     assert shares.list() == []
     assert not shares.paused("member") and not shares.paused("member", "codex")
+
+
+@pytest.mark.parametrize("admitted", [False, True])
+def test_reconcile_claim_after_crash_before_reader_registration(tmp_path, admitted):
+    import subprocess
+    import sys
+    from types import SimpleNamespace
+
+    child = """import os, sys
+from pathlib import Path
+from dot_bridge import replay
+from dot_bridge.gateway_share import Shares
+home = Path(sys.argv[1])
+receipt = replay.Receipt(home / "receipt.json")
+receipt.save(state="submitting", phase="prepared")
+with replay.submitting(receipt), Shares(home).use("member", "dot"):
+    receipt.dispatch()
+    os._exit(27)
+"""
+    assert subprocess.run([sys.executable, "-c", child, str(tmp_path)], timeout=30).returncode == 27
+    from dot_bridge import replay
+
+    shares = Shares(tmp_path)
+    receipt = replay.Receipt(tmp_path / "receipt.json")
+    shares.pause("member", None)
+    assert shares.list()[0]["unconfirmed"] == 1
+    callbacks = []
+    handle = SimpleNamespace(
+        turn_id="turn",
+        session=SimpleNamespace(thread_id="thread"),
+        when_over=callbacks.append,
+        error_code=None,
+        closed_by_service=True,
+    )
+    try:
+        shares.recover("member", handle if admitted else None, receipt)
+        [row] = shares.list()
+        assert row["unconfirmed"] == 0
+        assert row["running"] == ({"recovered": 1} if admitted else {})
+        for finish in callbacks:
+            finish()
+        assert not shares.list()[0]["running"]
+    finally:
+        shares.close()
