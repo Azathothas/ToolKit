@@ -234,7 +234,8 @@ def cut_the_line(hub, blocks):
         time.sleep(0.01)
     for line in Path("/proc").glob("[0-9]*/cmdline"):
         with copy.contextlib.suppress(OSError):
-            if line.read_bytes().split(b"\0")[1:3] == [b"-c", DEAF.encode()]:
+            words = line.read_bytes().split(b"\0")
+            if words[1:3] == [b"-c", DEAF.encode()] and words[-2:] == [os.fsencode(hub.place), b""]:
                 os.kill(int(line.parent.name), signal.SIGKILL)
 
 
@@ -250,7 +251,7 @@ def test_a_line_that_breaks_unnoticed_there_does_not_leave_two_copies(hub):
         (hub.place / "slow").unlink()
 
     threading.Thread(target=cut, daemon=True).start()
-    result, code = between(hub, [sys.executable, "-c", DEAF, sys.executable, "-IB", "-c", copy.BOOT])
+    result, code = between(hub, [sys.executable, "-c", DEAF, sys.executable, "-IB", "-c", copy.BOOT, str(hub.place)])
     assert code == 0 and result["interruptions"] == 1 and result["sent"] < 150 * PIECE
     assert snapshot(hub.dst) == snapshot(hub.src) and hub.clean()  # Also nothing of the old try.
     assert old and not any(Path(f"/proc/{pid}").exists() and pid in hub.processes("node", "connect") for pid in old)
@@ -789,3 +790,26 @@ def test_relay_child_that_ignores_termination_is_reaped(monkeypatch):
         assert link.child.stdout.readline() == b"ready\n"
         link.close()
         assert link.child.returncode == -signal.SIGKILL
+
+
+def test_a_cut_targets_only_the_ssh_processes_of_this_copy(hub, monkeypatch):
+    # Model two simultaneous runs without signalling a real process.
+    proc = hub.place / "proc"
+    for pid, owner in ((101, hub.place), (102, hub.place.parent / "other-hub")):
+        folder = proc / str(pid)
+        folder.mkdir(parents=True)
+        (folder / "cmdline").write_bytes(
+            b"\0".join(
+                os.fsencode(arg)
+                for arg in [sys.executable, "-c", DEAF, sys.executable, "-IB", "-c", copy.BOOT, str(owner), ""]
+            )
+        )
+    directory = hub.dst / ".dot-bridge-copy-test"
+    directory.mkdir()
+    (directory / "data").touch()
+    glob = Path.glob
+    monkeypatch.setattr(Path, "glob", lambda path, pattern: glob(proc if path == Path("/proc") else path, pattern))
+    killed = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append(pid))
+    cut_the_line(hub, 0)
+    assert killed == [101]
