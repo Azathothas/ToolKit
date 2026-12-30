@@ -3728,7 +3728,7 @@ def create_http_server(
 
         def _hold_limit(self, exc, *, response_id=None, admitted=False):
             """Raise Held if this refusal can wait here for the end of the limit. Otherwise the caller answers."""
-            if not self._limit_request or dot_limits.forced():
+            if not self._limit_request or dot_limits.forced() or isinstance(exc, gateway_share.AccountPaused):
                 return
             req, contexts, _ = self._limit_request
             codex = self._codex_route()
@@ -3876,6 +3876,9 @@ def create_http_server(
             """Wait without a lock or a slot. True: send the request again. False: the request is answered."""
             wait, (req, contexts, log) = self._limit, self._limit_request
             check_at = time.monotonic() + limit_wait.WINDOW_CHECK_S
+            accounts = [ctx.name for ctx in contexts]
+            credits = "codex" if self._codex_route() else "dot"
+            next_pause_check = time.monotonic()
             self._holding = False
             began = time.monotonic()
             interval = min(state.keepalive_seconds(), replay.HEARTBEAT_S)
@@ -3885,6 +3888,11 @@ def create_http_server(
             try:
                 beat = self._open_held(wait, req, wire, exc)
                 while outcome is None:
+                    if time.monotonic() >= next_pause_check:
+                        next_pause_check = time.monotonic() + gateway_share.BEAT
+                        if shares.all_paused_indefinitely(accounts, credits):
+                            # Ask the router for the account refusal instead of waiting for an unrelated quota reset.
+                            wait.go.set()
                     self._note_wait(exc)
                     if isinstance(exc, codex_limits.RecordedLimit) and time.monotonic() >= check_at:
                         check_at = time.monotonic() + limit_wait.WINDOW_CHECK_S
@@ -6539,8 +6547,15 @@ def create_http_server(
         if pool_config:
             member = next(m for m in pool_config.members if m.profile == ctx)
             member.verify_account(_account_id(bundle, member))
-        with shares.use(ctx.name, "limit_test"):
-            code = limit_wait.probe(state.bridge.state(ctx, bundle).pool, "gpt-6.2-sol")
+        try:
+            with shares.use(ctx.name, "limit_test"):
+                code = limit_wait.probe(state.bridge.state(ctx, bundle).pool, "gpt-6.2-sol")
+        except gateway_share.AccountPaused:
+            # The scheduler reserved this due time before dispatch. No test used it.
+            waits = state.limit_waits
+            with waits._changed:
+                waits._tested.pop(ctx.codex_home, None)
+            return
         if code == "skipped":
             return
         row = {"event": "limit_test", "outcome": "completed" if code == "completed" else "failed"}

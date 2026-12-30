@@ -510,3 +510,17 @@ def test_pause_finishes_pending_tool_on_original_account(h, clock, monkeypatch, 
     assert completed(h.post(PATH, follow_up(CAP["body"], call, "result"), person(1)))["output_text"] == "DONE"
     assert len(served) == 1 and h.service.count("tool") == 1
     assert not shares.list()[0]["running"] and shares.list()[0]["last_use_at"]
+
+
+def test_indefinite_pause_of_every_account_ends_limit_wait(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    limited.update(a=True, b=True)
+    with clients(h) as workers:
+        reply = workers.submit(h.post, PATH, CAP["body"], person(1))
+        held(h, reply)
+        before = list(served)
+        for name in ("a", "b"):
+            Shares(h.home).pause(name, None)
+        until(reply.done, 5)
+        assert "paused" in reply.result().text
+        assert served == before

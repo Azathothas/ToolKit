@@ -662,3 +662,24 @@ def test_two_gateways_cannot_pause_each_others_last_member(tmp_path):
 
     with ThreadPoolExecutor(2) as workers:
         assert sorted(workers.map(pause, ("a", "b"))) == [False, True]
+
+
+def test_paused_probe_is_still_due_after_resume(tmp_path, monkeypatch):
+    from dot_bridge import limit_wait
+
+    h = Harness(tmp_path)
+    calls = []
+    monkeypatch.setattr(limit_wait.dot_limits, "member_evidence", lambda _: dict(probe_due=True, retry_after=123))
+    monkeypatch.setattr(limit_wait, "probe", lambda *_: calls.append(1) or "completed")
+    try:
+        shares = Shares(h.home)
+        ctx = h.dispatcher.profile_ctx
+        waits = h.server.state.limit_waits
+        shares.pause(ctx.name, None)
+        assert waits.test(ctx, 5)
+        assert not calls
+        shares.resume(ctx.name)
+        assert waits.test(ctx, 5)
+        assert calls == [1]
+    finally:
+        h.stop()

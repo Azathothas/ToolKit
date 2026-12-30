@@ -354,6 +354,14 @@ class Shares:
             with self.transaction() as db:
                 return self._paused(db, name, credits)
 
+    def all_paused_indefinitely(self, names, credits):
+        if not names or not self.path.exists():
+            return False
+        with self.transaction() as db:
+            table = "codex_pauses" if credits == "codex" else "pauses"
+            closed = {row[0] for row in db.execute(f"SELECT name FROM {table} WHERE until IS NULL")}
+            return closed.issuperset(names)
+
     @contextmanager
     def use(self, name, kind):
         """Serialize admission with pause. A detached worker holds its claim through the last tool result."""
