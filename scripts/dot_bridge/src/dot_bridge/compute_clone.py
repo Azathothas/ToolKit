@@ -233,3 +233,39 @@ def display(report):
     if report.get("detail"):
         lines.append(report["detail"])
     return "\n".join(lines)
+
+
+def stage_reserved(manager, item, config, aliases, *, jump=None, with_secrets=False):
+    """Stage on a replacement-owned winner. The caller holds the reservation and supplies pinned source-side SSH aliases."""
+    import hashlib
+    import re
+    from . import compute_clone_wire as wire
+    from . import compute_replace_work as work
+    from .compute_session import ssh_invocation
+
+    if not OFFERED:
+        raise BridgeError(
+            "Clone is waiting for live checks. Use compute status to inspect the lease.", code="not_in_this_version"
+        )
+    if item.get("stage") != "copy" or not re.fullmatch("[0-9a-f]{24}", item.get("id", "")):
+        raise BridgeError("The destination has no copy reservation. Inspect the replacement.", code="conflict")
+    old = item["handle"]
+    new = work.candidate(item)
+
+    def checked(worker):
+        row, evidence = work.recorded_disk(manager, item, worker)
+        ((kind, mark),) = evidence.items()
+        return row, dict(kind=kind, disk_hash=hashlib.sha256(mark.encode()).hexdigest())
+
+    source, identity = checked(old)
+    _, target = checked(new)
+    if old == new or identity == target:
+        raise BridgeError("Both endpoints identify the same disk. Check the destination reservation.", code="conflict")
+    control, env = ssh_invocation(manager, old, source, "auto", ["python3", "-IB", "-"])
+    body = dict(config=config, aliases=aliases, jump=jump, target=target, with_secrets=with_secrets)
+    try:
+        return wire.call(control, dict(identity, id=item["id"], verb="stage", body=body), env=env, timeout=None)
+    except wire.RemoteError as exc:
+        raise BridgeError(
+            "Staging stopped. The original keeps its name. Inspect the two reserved disks.", code=exc.code
+        ) from None

@@ -95,6 +95,27 @@ def test_mcp_authorizes_each_lease_and_returns_cli_inventory(monkeypatch):
     assert report["inventory"] == dict(old="old-handle", reference="fresh-handle", opt_in=True)
 
 
+def test_reserved_source_and_destination_fence_before_guest_dispatch(monkeypatch):
+    import hashlib
+    from dot_bridge import compute_clone_wire, compute_replace_work, compute_session
+
+    monkeypatch.setattr(compute_clone, "OFFERED", True)
+    item = dict(id="a" * 24, stage="copy", handle="old", winner="winner", candidates={"winner": {"handle": "new"}})
+    checked = []
+
+    def disk(m, plan, handle):
+        checked.append(handle)
+        return {}, {"workspace": handle}
+
+    monkeypatch.setattr(compute_replace_work, "recorded_disk", disk)
+    monkeypatch.setattr(compute_session, "ssh_invocation", lambda *args: (["fake"], None))
+    monkeypatch.setattr(compute_clone_wire, "call", lambda argv, request, **kw: request)
+    request = compute_clone.stage_reserved(None, item, "config", {"direct": "dest"})
+    assert checked == ["old", "new"] and request["verb"] == "stage"
+    assert request["disk_hash"] == hashlib.sha256(b"old").hexdigest()
+    assert request["body"]["target"]["disk_hash"] == hashlib.sha256(b"new").hexdigest()
+
+
 def test_optional_third_lease_is_named_before_measurement(monkeypatch):
     from dot_bridge import compute_fleet_look
 

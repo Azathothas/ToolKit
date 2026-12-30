@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: 0BSD
+from dot_bridge import compute_clone_proof as proof
+
+
+def inventory(files, **extra):
+    return dict(
+        files=files,
+        unknown=[],
+        packages={},
+        users=[],
+        groups=[],
+        units=[],
+        crontabs=[],
+        containers={},
+        processes=[],
+        **extra,
+    )
+
+
+def test_proof_lists_intentional_differences_and_blocks_stale_source():
+    rows = [
+        dict(path="/workspace/work", bytes=3, reason="present on source"),
+        dict(path="/workspace/.env", bytes=7, reason="secret excluded"),
+        dict(path="/etc/machine-id", bytes=32, reason="machine identity excluded"),
+    ]
+    report = proof.compare(
+        inventory(rows),
+        {"/workspace/work": "before"},
+        {"/workspace/work": "after"},
+        {"/workspace/work": "before"},
+        inventory([]),
+    )
+    assert report["state"] == "unverified" and report["differ"] == [
+        {"path": "/workspace/work", "reason": "source changed after copy"}
+    ]
+    assert {row["path"] for row in report["intentional"]} == {"/workspace/.env", "/etc/machine-id"}
+    assert "after" not in str(report["intentional"])
+    assert "next" not in report
+
+
+def test_matching_bytes_do_not_hide_unreadable_areas_or_packaging_misses():
+    source = inventory([dict(path="/workspace/file", bytes=4, reason="present on source")])
+    source["packages"] = {"pip": [dict(name="pkg", version="1")]}
+    source["unknown"] = ["/home/user/unreadable"]
+    receipt = {"/workspace/file": "match"}
+    report = proof.compare(source, receipt, receipt, receipt, inventory([]))
+    assert report["equal"] == ["/workspace/file"]
+    assert report["missing_packages"] == [{"manager": "pip", "name": "pkg", "version": "1"}]
+    assert report["unknown"] == source["unknown"] and report["state"] == "unverified"
+
+
+def test_verified_copy_stops_before_name_handover():
+    source = inventory([dict(path="/workspace/file", bytes=4, reason="present on source")])
+    receipt = {"/workspace/file": "match"}
+    report = proof.compare(source, receipt, receipt, receipt, inventory([]))
+    assert report["state"] == "verified" and report["name_moved"] is False
+
+
+def test_copy_a_prepared_pair_refreshes_source_and_checks_both_disks(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import pytest
+    from dot_bridge import compute_clone_guest as guest, compute_clone_routes as routes
+    from dot_bridge import compute_clone_prepared as prepared
+
+    if os.name != "posix" or not shutil.which("tar") or b"GNU tar" not in subprocess.check_output(["tar", "--version"]):
+        pytest.skip("requires GNU tar on the lease")
+    source = tmp_path / "source"
+    work = source / "workspace"
+    work.mkdir(parents=True)
+    data = work / "data"
+    data.write_text("before")
+    (work / ".env").write_text("private fixture")
+    sink = tmp_path / "receiver"
+    sink.mkdir(mode=0o700)
+    stage = tmp_path / "stage"
+    scans = 0
+
+    def scan():
+        nonlocal scans
+        scans += 1
+        if scans == 2:
+            data.write_text("after")
+        return guest.inventory(source, run=lambda *args: None, privileged=True)
+
+    def send(path):
+        return routes.transfer(
+            path,
+            {"direct": [sys.executable, "-IB", routes.__file__, "receive", str(sink)]},
+            sample_seconds=0.01,
+            streams=(1,),
+        )
+
+    def destination(verb, body):
+        return prepared.destination(verb, body, stage, sink, lambda: guest.inventory(stage, run=lambda *args: None))
+
+    result = prepared.stage(source, tmp_path, scan, send, destination)
+    assert scans >= 3 and (stage / "workspace/data").read_text() == "after"
+    assert result["proof"]["equal"] == ["/workspace/data"]
+    assert result["proof"]["state"] == "unverified"
+    assert not (stage / "workspace/.env").exists()
+    assert result["name_moved"] is False and result["state"] == "staged"
+
+
+def test_guest_program_checks_disk_before_any_mutation(tmp_path):
+    import hashlib
+    import json
+    import subprocess
+    import sys
+    from dot_bridge import compute_clone_wire as wire
+
+    marker = tmp_path / "workspace/.dot-bridge-lease"
+    marker.parent.mkdir()
+    marker.write_text("first")
+    private = tmp_path / "private"
+    request = dict(
+        id="a" * 24, kind="workspace", disk_hash=hashlib.sha256(b"second").hexdigest(), verb="previous", body={}
+    )
+
+    def call():
+        program = wire.program(request, root=tmp_path, private=private)
+        answer = subprocess.run([sys.executable, "-IB", "-"], input=program, capture_output=True, check=True)
+        return json.loads(answer.stdout)
+
+    assert call() == {"error": "clone_disk_changed"}
+    assert not private.exists()
+    request["disk_hash"] = hashlib.sha256(b"first").hexdigest()
+    assert call() == {"value": None}
+
+
+def test_excluded_entry_in_staging_blocks_proof_even_if_bytes_match():
+    source = inventory([dict(path="/etc/machine-id", bytes=32, reason="machine identity excluded")])
+    receipt = {"/etc/machine-id": "equal"}
+    report = proof.compare(source, receipt, receipt, receipt, inventory([]))
+    assert report["state"] == "unverified"
+    assert not report["equal"]
+    assert report["differ"] == [dict(path="/etc/machine-id", reason="excluded file present in staging")]
