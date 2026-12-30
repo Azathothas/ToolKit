@@ -107,3 +107,19 @@ def test_admission_uses_the_verified_refusal_under_the_lock(tmp_path, monkeypatc
     with pytest.raises(codex_limits.RecordedLimit):
         codex_limits.admit(tmp_path)
     assert len(primary_reads) == 2
+
+
+def test_a_failed_refusal_replacement_is_blocked_while_the_reference_is_current(tmp_path, monkeypatch):
+    path = tmp_path / "codex_limit.json"
+    monkeypatch.setattr(codex_limits, "_path", lambda: path)
+    monkeypatch.setattr(codex_limits, "scope", lambda _: "a" * 64)
+    codex_limits.remember(tmp_path)
+    ref = codex_limits.refusals()[0]["ref"]
+
+    def cannot_replace(*args, **kwargs):
+        raise FileNotFoundError()
+
+    monkeypatch.setattr(codex_limits, "atomic_write_text", cannot_replace)
+    result = codex_limits.clear(ref, True)
+    assert result["status"] == "blocked" and result["next_command"] == "dot_bridge recovery status"
+    assert codex_limits.refusals()[0]["ref"] == ref

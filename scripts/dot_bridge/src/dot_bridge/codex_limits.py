@@ -365,8 +365,12 @@ def refusals(*, problems=None):
 
 def clear(ref, apply):
     path = _path()
+    stale = dict(status="stale", next_command="dot_bridge recovery status")
     try:
-        path.stat()  # Avoid creating a store just to preview an absent refusal.
+        try:
+            path.stat()  # Avoid creating a store just to preview an absent refusal.
+        except FileNotFoundError:
+            return stale
         with FileLock(str(path) + ".lock", timeout=3):
             rows = _read(strict=True)
             accounts = _schedule()["accounts"] if rows else {}
@@ -379,12 +383,10 @@ def clear(ref, apply):
                 del rows[key]
                 atomic_write_text(path, json.dumps(rows), private=True)
                 return dict(item, status="cleared")
-    except FileNotFoundError:
-        pass
     except _STORE_ERRORS:
         return dict(
             status="blocked",
             message="The pool could not clear the recorded limit. Check the current refusal.",
             next_command="dot_bridge recovery status",
         )
-    return dict(status="stale", next_command="dot_bridge recovery status")
+    return stale
