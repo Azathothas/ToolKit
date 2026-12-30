@@ -448,6 +448,8 @@ def configured(stack):
         "dot_bridge.runtime_env.clock_skew_report": lambda: {"status": "ok"},
         "dot_bridge.cli.resolve_iana_timezone": lambda: "UTC",
         "dot_bridge.contract.default_checks": lambda: checks,
+        # A check of the stand-in takes a millisecond now and then.
+        "dot_bridge.contract.run_checks": partial(contract.run_checks, clock=lambda: 1.0),
         "dot_bridge.worker_plane.WorkerPool.janitor_pass": lambda self: None,
         # Pin build inputs before formatting, including MCP's text and structured copies.
         "dot_bridge.__version__": "1.2.3",
