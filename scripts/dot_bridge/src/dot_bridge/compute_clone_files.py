@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
+import shutil
 import stat
 import subprocess
 import tarfile
@@ -12,7 +13,7 @@ import tempfile
 
 from . import compute_clone_guest as guest
 from .replace_files import publish
-from .compute_clone_sparse import file_checksum, sparse_checksum
+from .compute_clone_sparse import data_extents, file_checksum, sparse_checksum
 
 TAKE = {"present on source", "unowned by dpkg", "differs from installed package", "secret included by request"}
 # Account databases are rebuilt through account management on the reserved destination.
@@ -184,9 +185,84 @@ def pack(root, archive, current, *, previous=None):
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         plan = dict(current=current, **delta, sha256=digest)
-        inspect_archive(path, plan, contents=True)
+        spans = []
+        inspect_archive(path, plan, contents=True, spans=spans)
+        compact(path, plan, previous, spans)
         os.link(path, archive)
     return plan
+
+
+def copy_bytes(source, target, count):
+    while count > 0:
+        data = source.read(min(count, 1 << 20))
+        if not data:
+            raise Conflict("A reused range ended early. Repeat the transfer.")
+        target.write(data)
+        count -= len(data)
+    if count:
+        raise Conflict("Archive ranges overlap. Repeat the transfer.")
+
+
+def content_id(record):
+    return record["sha256"], record.get("checksum_format", "sha256")
+
+
+def compact(path, plan, previous, spans):
+    """Remove only payload ranges. Leave every tar header, ACL and link intact."""
+    available = {content_id(row): name for name, row in (previous or {}).items() if stat.S_ISREG(row["mode"])}
+    reuse = []
+    for name, offset, length in spans:
+        key = content_id(plan["current"][name])
+        if key in available:
+            reuse.append((offset, length, available[key]))
+        else:
+            available[key] = offset
+    if not reuse:
+        return
+    with path.open("rb") as source, path.open("r+b") as target:
+        # The write cursor only trails the read cursor. No second source archive.
+        source.seek(reuse[0][0])
+        target.seek(source.tell())
+        for offset, length, _ in reuse:
+            copy_bytes(source, target, offset - source.tell())
+            source.seek(length, os.SEEK_CUR)
+        shutil.copyfileobj(source, target, 1 << 20)
+        target.truncate()
+    with path.open("rb") as stream:
+        plan.update(
+            reuse=reuse, archive_sha256=plan["sha256"], sha256=hashlib.file_digest(stream, "sha256").hexdigest()
+        )
+
+
+def expand(archive, target, plan, stage, previous):
+    """Rebuild the exact verified tar from earlier ranges or the fenced previous tree."""
+    with archive.open("rb") as source, target.open("xb") as out:
+        if hashlib.file_digest(source, "sha256").hexdigest() != plan["sha256"]:
+            raise Conflict("Transfer checksum differs. Repeat the transfer.")
+        source.seek(0)
+        for offset, length, ref in plan["reuse"]:
+            copy_bytes(source, out, offset - out.tell())
+            if type(ref) is int and 0 <= ref <= offset - length:
+                out.flush()
+                with target.open("rb") as earlier:
+                    earlier.seek(ref)
+                    copy_bytes(earlier, out, length)
+            elif isinstance(ref, str) and previous and ref in previous and stat.S_ISREG(previous[ref]["mode"]):
+                path = stage / relative(ref)
+                info = path.lstat()
+                with guest.regular_stream(path, info) as stream:
+                    if previous[ref].get("checksum_format") == "sha256-sparse-extents/1":
+                        extents = data_extents(stream, info.st_size)
+                        if extents is None or sum(n for _, n in extents) != length:
+                            raise Conflict("Sparse data changed. Check the previous stage.")
+                        for start, n in extents:
+                            stream.seek(start)
+                            copy_bytes(stream, out, n)
+                    else:
+                        copy_bytes(stream, out, length)
+            else:
+                raise Conflict("Invalid archive range. Repeat the transfer.")
+        shutil.copyfileobj(source, out, 1 << 20)
 
 
 def names_in(root):
@@ -213,7 +289,7 @@ def matches(root, expected):
         return False
 
 
-def inspect_archive(path, plan, *, contents=False):
+def inspect_archive(path, plan, *, contents=False, spans=None):
     with path.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != plan["sha256"]:
             raise Conflict("Archive checksum differs. Repeat the transfer.")
@@ -238,6 +314,10 @@ def inspect_archive(path, plan, *, contents=False):
             sparse = member.isreg() and row.get("checksum_format") == "sha256-sparse-extents/1"
             if sparse and (member.sparse is None or member.size != row["logical_bytes"]):
                 raise Conflict("Archive lost its sparse layout. Repeat the transfer.")
+            if spans is not None and member.isreg():
+                length = member.size if member.sparse is None else sum(n for _, n in member.sparse)
+                if length and (member.sparse is None or sparse):
+                    spans.append((name, member.offset_data, length))
             if contents and member.isreg():
                 with tar.extractfile(member) as stream:
                     actual = (
@@ -295,13 +375,19 @@ def apply(stage, archive, plan, *, previous=None):
     expected = plan["current"]
     if any(plan.get(key) != value for key, value in changes(expected, previous).items()):
         raise Conflict("The delta differs from the previous manifest. Repeat the transfer.")
-    inspect_archive(archive, plan)
     with stage_lock(stage):
         if matches(stage, expected):
             return
         if (previous is None and os.path.lexists(stage)) or (previous is not None and not matches(stage, previous)):
             raise Conflict("The staging tree differs from the previous copy. Inspect both copies.")
         with tempfile.TemporaryDirectory(dir=stage.parent) as folder:
+            if plan.get("reuse"):
+                expanded = Path(folder) / "expanded.tar"
+                expand(archive, expanded, plan, stage, previous)
+                archive = expanded
+                inspect_archive(archive, dict(plan, sha256=plan["archive_sha256"]))
+            else:
+                inspect_archive(archive, plan)
             if any(row.get("sparse") for row in expected.values()):
                 require_sparse_files(folder)
             work = Path(folder) / "tree"

@@ -270,3 +270,65 @@ def test_partially_inflated_hole_fails_proof_even_when_all_bytes_are_zero(tmp_pa
         stream.write(bytes(1 << 20))
     os.utime(path, ns=(mtime, mtime))
     assert not files.matches(tmp_path, observed)
+
+
+def test_send_each_digest_once_and_reuse_previous_disk_after_rename(source, tmp_path):
+    requires_gnu_tar()
+    work = source / "workspace"
+    blob = os.urandom(1 << 20)
+    (work / "one").write_bytes(blob)
+    (work / "two").write_bytes(blob)
+    (work / "two").chmod(0o750)
+    os.link(work / "two", work / "third")
+    if hasattr(os, "setxattr"):
+        os.setxattr(work / "one", "user.test", b"private fixture")
+    stage = tmp_path / "stage"
+    initial = files.snapshot(source, inventory(source))
+    first = tmp_path / "first"
+    plan = files.pack(source, first, initial)
+    assert first.stat().st_size < len(blob) + 65536
+    files.apply(stage, first, plan)
+    assert files.matches(stage, initial)
+    dest = stage / "workspace"
+    assert not (dest / "one").samefile(dest / "two")
+    assert (dest / "two").samefile(dest / "third")
+    (work / "one").rename(work / "renamed")
+    (work / "third").unlink()
+    (work / "two").unlink()
+    current = files.snapshot(source, inventory(source))
+    delta = tmp_path / "delta"
+    plan = files.pack(source, delta, current, previous=initial)
+    assert delta.stat().st_size < 65536
+    files.apply(stage, delta, plan, previous=initial)
+    assert files.matches(stage, current)
+    assert (dest / "renamed").read_bytes() == blob
+
+
+def test_reuse_sparse_extents_and_reject_an_invalid_range(source, tmp_path):
+    requires_gnu_tar()
+    if not hasattr(os, "SEEK_DATA"):
+        pytest.skip("requires sparse extent reporting")
+    work = source / "workspace"
+    data = os.urandom(1 << 18)
+    for name in ("alpha", "beta"):
+        with (work / name).open("wb") as stream:
+            stream.seek(1 << 24)
+            stream.write(data)
+    before = files.snapshot(source, inventory(source))
+    if "checksum_format" not in before["/workspace/alpha"]:
+        pytest.skip("filesystem allocates the hole")
+    archive = tmp_path / "first"
+    target = tmp_path / "stage"
+    plan = files.pack(source, archive, before)
+    assert archive.stat().st_size < len(data) + 65536
+    with pytest.raises(files.Conflict):
+        files.apply(target, archive, dict(plan, reuse=[(0, 1, "/outside")]))
+    assert not target.exists()
+    files.apply(target, archive, plan)
+    (work / "alpha").rename(work / "gamma")
+    after = files.snapshot(source, inventory(source))
+    delta = tmp_path / "delta"
+    change = files.pack(source, delta, after, previous=before)
+    assert delta.stat().st_size < 65536
+    files.apply(target, delta, change, previous=before)
+    assert files.matches(target, after)
