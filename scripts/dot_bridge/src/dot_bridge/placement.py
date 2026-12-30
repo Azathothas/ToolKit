@@ -263,7 +263,7 @@ def worker_usage(home):
     with history.index.lock:
         try:
             _worker_histories._read(history, False, None, None)
-            return history.counter.summary(time.time())
+            return history.counter.summary(history.last_time)
         except (OSError, sqlite3.Error):
             history.usage_key = history.sample_key = None
             raise

@@ -458,9 +458,10 @@ class History:
     def worker_usage(self, after, markers, now):
         if after is None:
             self.counter = WorkerCounter(now)
-            return dot_limits.worker_estimate(
-                self.index.ledger.codex_home,
-                timed_rows=self.evidence_rows(now),
+            return dot_limits._worker_usage(
+                (),
+                dict(zip(MARKER_FIELDS, markers)),
+                now,
                 ordered_turns=self.timeline(now, since=-math.inf, worker_turns=True),
                 counter=self.counter,
             )

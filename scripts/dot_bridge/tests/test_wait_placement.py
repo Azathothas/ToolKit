@@ -15,15 +15,14 @@ def test_waited_start_accounts_for_the_input_and_window(base, monkeypatch, limit
     seen = []
     monkeypatch.setattr(limits, "health", lambda home: dict(state="unknown", count=0))
     if limits is dot_limits:
-        monkeypatch.setattr(
-            dot_limits,
-            "worker_estimate",
-            lambda home, *, timed_rows, ordered_turns, counter: dict(
-                tokens=995 if home.name == "one" else 0,
-                estimated_limit_tokens=1000,
-                estimated_end_at="2040-01-01T00:00:00+00:00" if home.name == "one" else "2040-01-02T00:00:00+00:00",
-            ),
-        )
+        import time
+
+        from dot_bridge.analytics import AnalyticsLedger
+        from test_placement_history import row
+
+        ledger = AnalyticsLedger(config.members[0].profile.codex_home)
+        ledger.state_dir.mkdir(exist_ok=True)
+        ledger.ledger_path.write_bytes(row(time.time(), dot_limits.FALLBACK_TOKENS - 5))
     else:
         from datetime import UTC, datetime, timedelta
 
