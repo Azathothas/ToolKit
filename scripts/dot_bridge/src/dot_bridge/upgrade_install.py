@@ -504,6 +504,65 @@ def retire(root, bins):
     return kept
 
 
+def retire_orphans(root, bins, data):
+    """Collect detached stores after uv removed both pointers with its last tool. Caller holds the install lock."""
+    selected = store(root)
+    if selected == root.parent and (root.parent / ".dot-bridge-active").exists():
+        return
+    owner = [str(root), str(bins)]
+    guard_end = f"__import__('pathlib').Path({str(root)!r}), __import__('pathlib').Path({str(bins)!r}))"
+    active_name, active_prefix = current(root)
+    inspector = active_prefix / "Scripts/python.exe"
+    parents = {store_parent(root, data)}
+    for base in {Path(data).resolve(), root.parent.parent}:
+        parents.update((base / "db", base / "DotBridge/installs"))
+    for parent in parents:
+        for folder in parent.glob("????????"):
+            if folder == selected or folder != folder.resolve() or not re.fullmatch("[0-9a-f]{8}", folder.name):
+                continue
+            if not folder.is_dir() or any(folder.glob(".dot-bridge-rollback*")):
+                continue  # A pending transaction can still own public launchers.
+            names = {entry.name.removesuffix(".orphan") for entry in folder.glob("*")}
+            for name in names:
+                generation_dir = folder / name
+                if (
+                    name == active_name
+                    or not re.fullmatch("[0-9a-f]{32}", name)
+                    or generation_dir != generation_dir.resolve()
+                ):
+                    continue
+                hook = generation_dir / "tools/dot-bridge/Lib/site-packages/_dot_bridge_publication.pth"
+                stage = folder / (".dot-bridge-retire-" + generation_dir.name)
+                stamp = stage / "owner.json"
+                try:
+                    record = folder / (name + ".orphan")
+                    if record.is_file():
+                        if record != record.resolve() or json.loads(record.read_bytes()) != owner:
+                            continue
+                    elif stamp.is_file():
+                        if stamp != stamp.resolve() or json.loads(stamp.read_bytes()) != owner:
+                            continue
+                    elif (
+                        hook != hook.resolve()
+                        or not hook.is_file()
+                        or not hook.read_text(encoding="utf-8").rstrip().endswith(guard_end)
+                    ):
+                        continue
+                    if folder_busy(generation_dir, inspector):
+                        continue
+                    check_handles(generation_dir)
+                    aside = aside_dir(bins, generation_dir.name)
+                    check_handles(aside)
+                    atomic_text(record, json.dumps(owner))
+                    remove_environment(aside, aside.with_name(aside.name + ".retired-" + name))
+                    remove_environment(generation_dir, folder / (generation_dir.name + ".retired"))
+                    if stage.exists() and check_stage(stage, root, bins):
+                        discard(stage)
+                    record.unlink()
+                except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                    print(f"The previous installation in {generation_dir} stays ({exc}). Run the installer again.")
+
+
 def adopt(root, bins):
     """Go on from uv's own folder after a direct uv installation, and let the generations before it retire."""
     pointer = root.parent / ".dot-bridge-active"
@@ -949,7 +1008,11 @@ def replace_posix(root, bins, install, verify):
 def main(uv, tools, bin_dir, source, data, *, expected=None, environment=None):
     root, bins = Path(tools).resolve() / "dot-bridge", Path(bin_dir).resolve()
     with install_lock(root):
-        open_store(root, bins, data, installing=source != "--recover")
+        if source != "--orphans":
+            open_store(root, bins, data, installing=source != "--recover")
+        retire_orphans(root, bins, data)
+        if source == "--orphans":
+            return
         recover(root, bins)
         adopt(root, bins)
         if source == "--recover":

@@ -220,3 +220,39 @@ def test_windows_checks_native_library_path_in_utf16_before_install(tmp_path):
     upgrade_install.check_windows_target(prefix)
     with pytest.raises(ValueError, match="252.*shorter"):
         upgrade_install.check_windows_target(prefix.with_name(prefix.name[:-1] + "\U0001f600"))
+
+
+@pytest.mark.parametrize("with_plan", [False, True])
+def test_reinstall_retires_only_owned_orphans_after_uv_removes_tools(layout, tmp_path, monkeypatch, with_plan):
+    root, bins = layout
+    data = tmp_path / "local"
+    old_store = data / "DotBridge/installs/1234abcd"
+    old_store.mkdir(parents=True)
+    (root.parent / upgrade_install.STORE_POINTER).write_text(str(old_store))
+    upgrade_install.replace(root, bins, install, lambda *_: None)
+    name, active = upgrade_install.current(root)
+    site = active / "Lib/site-packages"
+    site.mkdir(parents=True)
+    upgrade_install.install_guard(active, root, bins)
+    if not with_plan:
+        shutil.rmtree(old_store / (".dot-bridge-retire-" + name))
+    foreign = old_store.with_name("abcdef12") / name
+    foreign.mkdir(parents=True)
+    # Losing only the store pointer does not deselect a working public launcher.
+    (root.parent / upgrade_install.STORE_POINTER).unlink()
+    upgrade_install.open_store(root, bins, data)
+    monkeypatch.setattr(upgrade_install, "folder_busy", lambda *_: [])
+    upgrade_install.retire_orphans(root, bins, data)
+    assert active.is_dir()
+    shutil.rmtree(root.parent)
+    root.mkdir(parents=True)
+    uv_installs(root, bins, b"fresh")
+    busy = [42]
+    monkeypatch.setattr(upgrade_install, "folder_busy", lambda *_: busy)
+    upgrade_install.retire_orphans(root, bins, data)
+    assert active.is_dir()
+    busy.clear()
+    upgrade_install.retire_orphans(root, bins, data)
+    upgrade_install.retire_orphans(root, bins, data)
+    assert not active.exists() and foreign.is_dir()
+    assert (root / "Scripts/dot_bridge.exe").read_bytes() == b"fresh"
