@@ -737,7 +737,7 @@ def test_the_only_copy_is_never_ended_without_a_word(tmp_path, monkeypatch, case
     monkeypatch.setattr(swap, "answers", lambda m, row: case not in ("silent", "forced"))
 
     def inventory(m, i, h):
-        found = dict(i["copied"])
+        found = dict(i.get("copied", {}))
         if case == "emptied":
             return {}
         if case == "partly lost":
@@ -998,3 +998,21 @@ def test_read_only_workspace_root_refuses_notice_before_purchase(tmp_path, monke
     with pytest.raises(BridgeError, match="Nothing was leased"):
         work.require_movable(None, {"handle": "old", "renew_until_verified": True})
     work.require_movable(None, {"handle": "old", "renew_until_verified": True, "end_old": True})
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_unjournalled_winner_contents_guard_first_copy_shutdown(tmp_path, monkeypatch, saved):
+    from dot_bridge import compute_lifecycle, compute_session, compute_unsaved
+
+    s = broken_swap(tmp_path, monkeypatch)
+    s.rows.pop("old")
+    monkeypatch.setattr(compute_session, "resolve_handle", lambda *a: "n1")
+    monkeypatch.setattr(work, "inventory", lambda *a: {"new-work": "a" * 64})
+    monkeypatch.setattr(
+        compute_lifecycle, "command", lambda *a, **kw: pytest.fail("ended a winner holding unique work")
+    )
+    monkeypatch.setattr(compute_unsaved, "refusal", lambda m, r, w, reason, text, step: ({"detail": text}, 1))
+    report, code = compute_lifecycle.down(
+        s.manager, "slot", lambda _: None, saved_source={"token": "saved"} if saved else None
+    )
+    assert code and "compute ssh slot" in report["detail"]

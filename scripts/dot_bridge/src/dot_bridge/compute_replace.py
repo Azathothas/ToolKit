@@ -248,15 +248,14 @@ def only_copy(manager, worker):
             return unknown_receipt(worker)
         data, item = found
         won = item["candidates"].get(item.get("winner")) or {}
-        if (
-            data.get("finished")
-            or won.get("handle") != worker
-            or not any(
-                item.get(k)
-                for k in ("copied", "files", "trial_inputs", "transferring", "trial_outputs", "trial_receipt")
-            )
-        ):
+        if data.get("finished") or won.get("handle") != worker:
             return None
+        if not any(
+            item.get(k) for k in ("copied", "files", "trial_inputs", "transferring", "trial_outputs", "trial_receipt")
+        ):
+            # Even before the first copy receipt, the candidate can hold independent work.
+            if not work.inventory(manager, dict(item, trial_additions=[]), worker):
+                return None
         lost = work.source_lost(manager, item)
         if not lost and has_files(manager, item):
             return None
