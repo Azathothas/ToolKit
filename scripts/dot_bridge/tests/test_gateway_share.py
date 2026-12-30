@@ -417,7 +417,8 @@ def test_pause_preserves_limit_and_expires_once(tmp_path, capsys, monkeypatch):
     row = json.loads(capsys.readouterr().out)["shares"][0]
     assert row["paused"] and row["max"] == 0
     with shares.transaction() as db:
-        assert db.execute("SELECT maximum FROM limits WHERE kind='account'").fetchone() == (0,)
+        # A previous release must keep this indefinite cap even if no updated gateway sees the expiry.
+        assert db.execute("SELECT maximum FROM limits WHERE kind='account'").fetchone() == (4,)
     now -= 30
     assert shares.paused("a")
     now += 50
@@ -716,3 +717,22 @@ def test_paused_probe_is_still_due_after_resume(tmp_path, monkeypatch):
         assert calls == [1]
     finally:
         h.stop()
+
+
+@pytest.mark.parametrize("existing, visible", [(None, None), (4, 4)])
+def test_old_gateway_reads_the_original_cap_after_pause_expiry(tmp_path, existing, visible):
+    import sqlite3
+    from contextlib import closing
+
+    shares = Shares(tmp_path)
+    if existing is not None:
+        shares.set("account", "member", existing, None)
+    shares.pause("member", time.time() + 60)
+    assert shares.paused("member")
+    # Only an old reader remains. Its SELECT cannot run cleanup from the new release.
+    with closing(sqlite3.connect(shares.path)) as old:
+        query = "SELECT maximum FROM limits WHERE kind='account' AND name='member' AND (until IS NULL OR until>?)"
+        value = old.execute(query, (time.time() + 61,)).fetchone()
+        assert value == (None if visible is None else (visible,))
+        if existing is None:
+            assert old.execute(query, (time.time(),)).fetchone() == (0,)

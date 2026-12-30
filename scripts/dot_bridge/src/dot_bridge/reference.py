@@ -1832,7 +1832,8 @@ For account-bound environments and files, resume the original account.
 Check `dot_bridge gateway status` for paused credits, running turns and unconfirmed work after a reader disconnects.
 Run `dot_bridge gateway share resume --account PROFILE` to reopen both credits or select one with `--credits`.
 Gateways using this version share the setting across restarts and graceful handoffs.
-Earlier versions see the ordinary zero limit for new Dot conversations only.
+Earlier versions can close new Dot conversations through their ordinary zero limit.
+A temporary pause preserves any older cap that must outlast it. Use updated gateways for full pause enforcement.
 Direct MCP connections and separately signed-in apps use their own settings.
 
 A full client share returns HTTP 429 `gateway_share_limit`. At a full Codex share, machine worker streams can queue.

@@ -311,18 +311,19 @@ class Shares:
             previous = db.execute(
                 "SELECT maximum,until FROM limits WHERE kind='account' AND name=?", (name,)
             ).fetchone()
-            saved = db.execute("SELECT until FROM pauses WHERE name=?", (name,)).fetchone()
-            if saved and previous != (0, saved[0]):
-                # A previous release changed or removed the account limit during the pause.
-                db.execute(
-                    "UPDATE pauses SET previous_max=?,previous_until=? WHERE name=?",
-                    (*(previous or (None, None)), name),
-                )
+            saved = db.execute("SELECT until,previous_max,previous_until FROM pauses WHERE name=?", (name,)).fetchone()
+            if saved and previous == (0, saved[0]):
+                previous = (saved[1], saved[2]) if saved[1] is not None else None
             db.execute(
-                "INSERT INTO pauses VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET until=excluded.until",
+                "INSERT INTO pauses VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET "
+                "until=excluded.until,previous_max=excluded.previous_max,previous_until=excluded.previous_until",
                 (name, now, until, *(previous or (None, None))),
             )
-            db.execute("INSERT OR REPLACE INTO limits VALUES('account',?,0,?)", (name, until))
+            # An older gateway cannot restore a cap when a temporary zero expires.
+            # Keep any cap that must still apply after expiry, even if every updated gateway has stopped.
+            keep_cap = until is not None and previous and (previous[1] is None or previous[1] > until)
+            legacy = previous if keep_cap else (0, until)
+            db.execute("INSERT OR REPLACE INTO limits VALUES('account',?,?,?)", (name, *legacy))
             return warning
 
     @staticmethod
@@ -780,7 +781,7 @@ def command(home, args):
     result["shares"] = shares.list()
     if op == "pause":
         result["message"] = (
-            "This pause covers updated gateways sharing this gateway profile. "
+            "This pause covers updated gateways sharing this gateway profile. Older gateways can still serve work. "
             "Check direct users separately, including an MCP connection using the account home and apps signed in with the account."
         )
     if op == "set" and args.codex and args.maximum == 0:
