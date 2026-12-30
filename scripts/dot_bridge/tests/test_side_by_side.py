@@ -620,14 +620,15 @@ def test_downgrade_reads_each_profile_once_and_lists_only_surviving_guests(updat
     [("publication", ["invalid-field-content"]), ("publication", {"recipe": []}), ("alias", ["invalid-field-content"])],
 )
 def test_a_damaged_guest_field_is_safe_to_report(update, monkeypatch, field, value):
-    args, root, home, _ = update
+    args, root, home, launcher = update
     monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
     monkeypatch.setattr(updater, "release", lambda _: TAG + "0.2.2")
     leases(home).write_text(json.dumps({HANDLE: draft("config", "one", compute={"guest_options": {}, field: value})}))
     report = updater.update_release(args)
     assert "error" in report and not (root / VERSIONS / "current").exists()
     assert "invalid-field-content" not in report["error"]
-    assert "compute list" in report["error"] or report["guest_kits"] == [
+    look = updater.command_line([launcher, "--codex-home", home, "compute", "list"])
+    assert look in report["error"] or report.get("guest_kits") == [
         {"name": HANDLE, "home": str(home), "kit": "unconfirmed"}
     ]
 
