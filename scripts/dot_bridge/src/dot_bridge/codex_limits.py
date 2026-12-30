@@ -82,6 +82,8 @@ def remember(home, reset_at=None, *, retry_at=None):
             rows[key] = dict(
                 at=now, until=max(until, now + LEAST_S), named=bool(reset_at), generation=secrets.token_hex(16)
             )
+            if reset_at:
+                rows[key]["reset"] = until
             atomic_write_text(path, json.dumps(rows), private=True)
             accounts[key] = dict(row=rows[key], start=time.monotonic())
         return _stamp(rows[key]["until"])
@@ -264,14 +266,20 @@ def member_evidence(home):
         return dict(member=key[:16], state="unknown", count=0, early_retry=True)
     if not row or (deadline := _deadline(row, check)) <= time.time():
         return dict(member=key[:16], state="unknown", count=0)
-    until = _stamp(deadline)
+    reset = None
+    if row.get("named"):
+        # A 0.2.2 record retained only the scheduled deadline.
+        try:
+            reset = _stamp(row.get("reset", row["until"]))
+        except (ValueError, TypeError, OverflowError, OSError):
+            reset = None
     return dict(
         member=key[:16],
         state="refused",
         count=1,
         observed_at=_stamp(row["at"]),
-        retry_after=until,
-        reset_at=until if row.get("named") else None,
+        retry_after=_stamp(deadline),
+        reset_at=reset,
     )
 
 

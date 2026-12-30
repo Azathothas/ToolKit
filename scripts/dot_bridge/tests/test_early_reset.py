@@ -208,3 +208,13 @@ def test_consume_current_retry_when_selection_races_replacement(closed, monkeypa
     monkeypatch.setattr(limits, "ticket", replace_before_lock)
     assert limits.admit(home) == original(home)
     assert limits.blocked(limits.health(home))
+
+
+def test_short_service_reset_keeps_its_time_after_pool_scheduling(closed):
+    home, clock = closed
+    reset = limits._stamp(clock.time() + 15)
+    retry = limits._stamp(clock.time() + limits.LEAST_S)
+    assert limits.remember(home, reset) == retry
+    evidence = limits.member_evidence(home)
+    assert evidence["retry_after"] == retry
+    assert evidence["reset_at"] == reset
