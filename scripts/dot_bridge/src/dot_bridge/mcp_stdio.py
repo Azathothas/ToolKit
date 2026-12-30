@@ -2066,17 +2066,31 @@ class McpDispatcher:
             from .mcp_compute import visible_leases
             from .slot_holders import scoped_quota
 
+            import httpx
+
+            from . import dot_limits, network
+
             require_usage_read(args, ctx)
-            b = _bundle(args, ctx)
-            assert b.quota is not None
-            report = b.quota.snapshot(
-                include_history=bool(args.get("include_history", False)),
-                include_breakdown=bool(args.get("include_breakdown", False)),
-                include_flags=bool(args.get("include_flags", False)),
-            )
+            home = ctx.profile_ctx.resolve_target(args.get("profile")).codex_home
+            try:
+                b = _bundle(args, ctx)
+                assert b.quota is not None
+                report = b.quota.snapshot(
+                    include_history=bool(args.get("include_history", False)),
+                    include_breakdown=bool(args.get("include_breakdown", False)),
+                    include_flags=bool(args.get("include_flags", False)),
+                )
+            except (httpx.TransportError, OSError, BridgeError) as exc:
+                fault = network.failure(exc)
+                if not fault or isinstance(exc, BridgeError) and exc.code == "reauth_required":
+                    raise
+                report = {
+                    "dot": dot_limits.snapshot(home, redact_members=ctx.http_client is not None),
+                    "codex_error": fault["fault_code"],
+                    "message": "Live Codex quota is unavailable. Check the connection and call dot_quota again.",
+                }
             if "dot" not in report:
                 return report
-            home = ctx.profile_ctx.resolve_target(args.get("profile")).codex_home
             owned = visible_leases(self, ctx, home=home)
             return dict(report, dot=scoped_quota(report["dot"], owned, http=ctx.http_client is not None))
 

@@ -411,3 +411,10 @@ def test_managed_missing_source_explains_acquisition(tmp_path, managed, monkeypa
         assert not managed.asb.added
     finally:
         d.close()
+
+
+def test_quota_returns_local_evidence_when_disconnected(full):
+    dispatcher, bundle = full
+    bundle.backend.get_usage.side_effect = httpx.ConnectError("unavailable")
+    report = invoke(dispatcher, "dot_quota")["structuredContent"]
+    assert "worker_usage" in report["dot"] and report["codex_error"] == "upstream_unreachable"
