@@ -1311,8 +1311,10 @@ def update_release(args, *, ask=None):
                 f"To manage these guests after switching, run {restore}."
             )
             report["warning"] = " ".join(filter(None, (report.get("warning"), text)))
-            if not args.dry_run and not (ask and ask(f"{text} Switch anyway?")):
-                raise ValueError(f"{text} The version was not switched.")
+            if not args.dry_run and not getattr(args, "yes", False) and not (ask and ask(f"{text} Switch anyway?")):
+                raise ValueError(
+                    f"{text} The version was not switched. To accept the guest kit warning, repeat with --yes."
+                )
         if len(root.parts) > 3 and root.parts[-3].startswith(EARLIER):
             # A running installation cannot move its own folder.
             report["install_folder"] = (

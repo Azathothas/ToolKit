@@ -655,3 +655,19 @@ def test_an_inaccessible_discovered_home_stops_a_downgrade(update, monkeypatch):
         parent.chmod(0o700)
     assert str(other) in result["error"] and "compute list" in result["error"]
     assert not (root / VERSIONS / "current").exists()
+
+
+@pytest.mark.parametrize("options,goes", [([], False), (["--force"], False), (["--dry-run"], False), (["--yes"], True)])
+def test_downgrade_consent_without_a_terminal(update, monkeypatch, capsys, options, goes):
+    from dot_bridge.cli import main
+
+    _, root, home, _ = update
+    target = TAG + "0.2.2"
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "release", lambda _: target)
+    leases(home).write_text(json.dumps({HANDLE: draft("config", "one", compute={"guest_options": {}})}))
+    code = main(["--codex-home", str(home), "update", "--to", target, "--json", *options])
+    report = json.loads(capsys.readouterr().out)
+    assert report["guest_kits"] == [{"name": HANDLE, "home": str(home), "kit": "unconfirmed"}]
+    assert code == (0 if goes or "--dry-run" in options else 1)
+    assert (root / VERSIONS / "current").exists() == goes

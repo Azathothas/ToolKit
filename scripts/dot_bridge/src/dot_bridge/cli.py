@@ -462,6 +462,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         help="Leave gateways running and list profiles still using an older version.",
     )
     update.add_argument("--unattended", action="store_true", help="Require idle workers, gateways and unedited skills.")
+    update.add_argument(
+        "--yes", action="store_true", help="Accept the guest kit warning when selecting an older release."
+    )
     update.add_argument("--force", action="store_true", help="Back up and refresh edited documents.")
     post = _add("post-install", "Set up MCP for one CLI home, then run local doctor.")
     post.add_argument(

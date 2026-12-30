@@ -540,7 +540,10 @@ def cli_text(spec, owner=None):
                 "Run `dot_bridge doctor` for the reason a saved entry cannot start.\n\n"
                 "Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. "
                 "The checks cover worker, lease and checkpoint records. "
-                "To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.1`."
+                "To select an older release, use `dot_bridge update --to dot-bridge-v0.2.1`.\n\n"
+                "Preview a downgrade with `--dry-run --json`. The `guest_kits` list names incompatible or unconfirmed guests in configured profiles. "
+                "Answer yes at the terminal or add `--yes` to accept this warning. Scripts and JSON mode require the flag. "
+                "Run the update on the PC where the bridge is installed."
             )
         if key == "events":
             out.append(
