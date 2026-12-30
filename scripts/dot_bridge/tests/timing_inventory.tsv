@@ -1402,6 +1402,7 @@ test_managed_gateway.py	910	test_managed_listener_starts_while_event_marker_disk
 test_managed_gateway.py	917	test_managed_listener_starts_while_event_marker_disk_stalls	time.monotonic() - start	1.0
 test_managed_gateway.py	918	test_managed_listener_starts_while_event_marker_disk_stalls	entered.wait	1.0
 test_managed_gateway.py	958	test_managed_restart_watcher_memory	time.sleep	0.05
+test_managed_gateway.py	975	test_status_keeps_pauses_placement_and_wait_deadline_together	dict(idle_seconds)	0.0
 test_many_configurations.py	61	Cloud.baked	time.sleep	0.02
 test_many_configurations.py	222	test_a_slow_build_says_where_its_time_went	EVERY_S	0.05
 test_many_configurations.py	296	test_an_interrupt_finishes_what_runs_and_begins_nothing_more.wait	real(timeout)	0.02
