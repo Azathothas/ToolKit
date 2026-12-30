@@ -10,7 +10,7 @@ import sys
 
 import psutil
 import pytest
-from test_mcp_front import HELLO, READY, LIST
+from test_mcp_front import HELLO, READY, LIST, plain_environment
 
 
 def test_gateway_peak_with_history_and_thirty_turns(tmp_path):
@@ -34,8 +34,7 @@ def test_gateway_peak_with_history_and_thirty_turns(tmp_path):
 def test_idle_mcp_after_tools_list(tmp_path, cached):
     home = tmp_path / "codex"
     (home / ".dot_bridge").mkdir(parents=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("DOT_BRIDGE_", "CG_PROFILE", "CODEX_"))}
-    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    env = plain_environment(tmp_path)
     command = [sys.executable, "-P", "-m", "dot_bridge", "--codex-home", str(home), "mcp"]
     handshake = "".join(json.dumps(message) + "\n" for message in (HELLO, READY, LIST))
     if cached:
@@ -59,8 +58,12 @@ def test_idle_mcp_after_tools_list(tmp_path, cached):
                     child.kill()
                     raise
             process = psutil.Process(child.pid)
-            rss = sum(p.memory_info().rss for p in [process, *process.children(recursive=True)]) / 1024**2
-            print(f"Idle MCP RSS {rss:.1f} MiB")
-            assert rss < 36, rss
+            # The Windows launcher and interpreter share mapped images. Budget 32 MiB of private
+            # allocations across both, excluding shared pages counted in each working set.
+            metric, limit = ("private", 32) if sys.platform == "win32" else ("rss", 36)
+            processes = [process, *process.children(recursive=True)]
+            mib = sum(getattr(p.memory_info(), metric) for p in processes) / 1024**2
+            print(f"Idle MCP {metric} {mib:.1f} MiB")
+            assert mib < limit, mib
         finally:
             child.kill()

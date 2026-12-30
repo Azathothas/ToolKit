@@ -24,11 +24,17 @@ CALL = {
 }
 
 
+def plain_environment(tmp_path):
+    # An inherited MSYSTEM routes even native arguments through the full parser.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DOT_BRIDGE_", "CG_PROFILE", "CODEX_", "MSYSTEM"))}
+    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    return env
+
+
 @pytest.fixture
 def session(tmp_path):
     (tmp_path / "codex" / ".dot_bridge").mkdir(parents=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("DOT_BRIDGE_", "CG_PROFILE", "CODEX_"))}
-    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    env = plain_environment(tmp_path)
 
     def run(*messages, options=(), prefix=(), wire=False, code=0, **more):
         """The answers, and whether the program was loaded."""
