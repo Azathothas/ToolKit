@@ -105,3 +105,47 @@ def test_disconnect_inside_one_block_resumes_at_exact_byte(tmp_path):
         second.begin(digest, len(payload), 65536)
         assert second.put(0, payload) == len(payload) - 5
         assert second.finish() == digest
+
+
+def test_sixteen_streams_keep_working_past_a_slow_range(tmp_path, monkeypatch):
+    from threading import Event
+
+    source = tmp_path / "large"
+    source.write_bytes(bytes(range(67)))
+    monkeypatch.setattr(routes, "BLOCK", 2)
+    measured = []
+
+    def rate(start, road, count, seconds):
+        measured.append(count)
+        return count
+
+    monkeypatch.setattr(routes, "measure", rate)
+    advanced = Event()
+    received = {}
+
+    class Sink:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def begin(self, digest, size, block):
+            self.digest = digest
+
+        def put(self, offset, data):
+            if offset == 0:
+                assert advanced.wait(2)
+            if offset >= 32:
+                advanced.set()
+            received[offset] = data
+            return len(data)
+
+        def finish(self):
+            assert b"".join(received[k] for k in sorted(received)) == source.read_bytes()
+            return self.digest
+
+    report = routes.transfer(source, {"relay": []}, start=lambda _: Sink())
+    assert {1, 4, 16} <= set(measured)
+    assert report["decisions"][0]["streams"] == 16
+    assert report["sent_bytes"] == 67

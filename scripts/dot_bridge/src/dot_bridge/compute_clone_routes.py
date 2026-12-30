@@ -6,7 +6,7 @@ destination over a pinned login. argv belongs to the caller, never to a peer.
 The receiver has only its own staging directory and never unpacks the archive.
 """
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 import base64
 import hashlib
@@ -71,7 +71,7 @@ def header(stream, value):
 class Peer:
     def __init__(self, argv, proc=subprocess.Popen):
         self.child = proc(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        self.deadline = time.monotonic() + TIMEOUT
+        self.deadline = math.inf
         self.closed = threading.Event()
         self.watcher = threading.Thread(target=self.watch, daemon=True)
         self.watcher.start()
@@ -105,6 +105,7 @@ class Peer:
                 result = line(self.child.stdout)
         except (BrokenPipeError, ConnectionError, EOFError, OSError):
             raise TransportError("The transfer connection ended. Resume with the same archive.") from None
+        self.deadline = math.inf
         if result == "integrity":
             raise IntegrityError("The staged archive differs. Inspect the destination staging folder.")
         if result == "storage":
@@ -364,7 +365,7 @@ def ssh_roads(config, aliases, *, jump=None, disk=None):
     return roads
 
 
-def transfer(source, roads, *, start=None, sample_seconds=3, streams=(1, 4)):
+def transfer(source, roads, *, start=None, sample_seconds=3, streams=(1, 4, 16)):
     """roads maps labels to pre-authorized receiver invocations on the same disk."""
     if sample_seconds <= 0 or any(type(n) != int or not 1 <= n <= 16 for n in streams):
         raise ValueError("Invalid transfer measurement.")
@@ -398,23 +399,30 @@ def transfer(source, roads, *, start=None, sample_seconds=3, streams=(1, 4)):
                     stream.seek(offset)
                     began = time.monotonic()
                     window = 0
-                    while offset < size:
-                        jobs = []
-                        next_offset = offset
-                        for peer in peers:
-                            if next_offset == size:
-                                break
-                            data = stream.read(min(BLOCK, size - next_offset))
-                            if len(data) != min(BLOCK, size - next_offset):
+                    idle = peers.copy()
+                    jobs = {}
+                    next_offset = offset
+                    switching = False
+                    while jobs or (not switching and next_offset < size):
+                        while idle and not switching and next_offset < size:
+                            peer = idle.pop()
+                            length = min(BLOCK, size - next_offset)
+                            data = stream.read(length)
+                            if len(data) != length:
                                 raise IntegrityError("Source archive changed.")
-                            jobs.append(pool.submit(peer.put, next_offset, data))
-                            next_offset += len(data)
-                        moved = sum(job.result() for job in jobs)
-                        sent += moved
-                        offset = next_offset
-                        window += moved
+                            jobs[pool.submit(peer.put, next_offset, data)] = (peer, next_offset)
+                            next_offset += length
+                        done, _ = wait(jobs, return_when=FIRST_COMPLETED)
+                        for job in done:
+                            moved = job.result()
+                            sent += moved
+                            window += moved
+                            idle.append(jobs.pop(job)[0])
+                        # On reconnect, start at the earliest gap. Later blocks are
+                        # queried by digest so an out-of-order receipt costs no data.
+                        offset = min((pos for _, pos in jobs.values()), default=next_offset)
                         elapsed = time.monotonic() - began
-                        if elapsed >= sample_seconds:
+                        if not switching and elapsed >= sample_seconds:
                             if (
                                 window
                                 and degraded(window / elapsed, samples[road, count])
@@ -422,7 +430,7 @@ def transfer(source, roads, *, start=None, sample_seconds=3, streams=(1, 4)):
                             ):
                                 choices = [key for key in choices if key[0] != road]
                                 reason = "below half the measured rate"
-                                break
+                                switching = True
                             began = time.monotonic()
                             window = 0
                 if offset == size:
