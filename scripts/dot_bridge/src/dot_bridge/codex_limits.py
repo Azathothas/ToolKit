@@ -180,14 +180,22 @@ def _open(raw):
     return True
 
 
-def ticket(home):
-    if isinstance(home, Path) and (rows := _read()) and (key := scope(home)) and key in rows:
+def ticket(home, *, strict=False):
+    if isinstance(home, Path) and (rows := _read(strict=strict)) and (key := scope(home)) and key in rows:
         return key, rows[key]
 
 
 def admit(home):
     """Consume one early retry under the shared lock, after pool selection."""
-    before = ticket(home)
+    try:
+        before = ticket(home, strict=not forced())
+    except (OSError, ValueError) as exc:
+        error = BridgeError(
+            "The pool could not read recorded Codex limits. No turn was sent. Run dot_bridge recovery status.",
+            code="server_busy",
+        )
+        error.before_dispatch = True
+        raise error from exc
     if not before or forced():
         return before
     key, row = before
@@ -309,7 +317,11 @@ def _public(key, row):
 
 
 def refusals():
-    return [item for key, row in _read().items() if re.fullmatch("[a-f0-9]{64}", key) and (item := _public(key, row))]
+    return [
+        item
+        for key, row in _read(strict=True).items()
+        if re.fullmatch("[a-f0-9]{64}", key) and (item := _public(key, row))
+    ]
 
 
 def clear(ref, apply):
@@ -328,5 +340,9 @@ def clear(ref, apply):
                     atomic_write_text(path, json.dumps(rows), private=True)
                     return dict(item, status="cleared")
         except _STORE_ERRORS:
-            return dict(status="blocked", next_command="dot_bridge recovery status")
+            return dict(
+                status="blocked",
+                message="The pool could not clear the recorded limit. Check the current refusal.",
+                next_command="dot_bridge recovery status",
+            )
     return dict(status="stale", next_command="dot_bridge recovery status")

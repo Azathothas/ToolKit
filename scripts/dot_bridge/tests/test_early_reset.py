@@ -197,8 +197,8 @@ def test_consume_current_retry_when_selection_races_replacement(closed, monkeypa
     home, clock = closed
     original = limits.ticket
 
-    def replace_before_lock(profile):
-        before = original(profile)
+    def replace_before_lock(profile, **kwargs):
+        before = original(profile, **kwargs)
         limits.remember(profile)
         for _ in range(2):
             limits.observe(original(profile), usage(0))

@@ -287,8 +287,15 @@ def status(home):
     from .model_health import refused_models
 
     result = {"items": [item.public(home) for item in _items(home)]}
-    if limits := codex_limits.refusals():
-        result["codex_limits"] = limits
+    try:
+        if limits := codex_limits.refusals():
+            result["codex_limits"] = limits
+    except (OSError, ValueError):
+        result.update(
+            status="blocked",
+            codex_limits_error="Recorded Codex limits could not be read. Check access to codex_limit.json.",
+            next_command="dot_bridge recovery status",
+        )
     if refused := refused_models(home):
         result["refused_models"] = refused
     managed = {}

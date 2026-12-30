@@ -20,3 +20,32 @@ def test_damaged_account_does_not_break_other_refusals(tmp_path, monkeypatch, ba
     codex_limits.remember("new")
     assert codex_limits.member_evidence("existing")["state"] == "refused"
     assert codex_limits.member_evidence("new")["state"] == "refused"
+
+
+def test_open_store_does_not_look_empty(tmp_path, monkeypatch):
+    from dot_bridge import recovery
+    from dot_bridge.errors import BridgeError
+
+    path = tmp_path / "codex_limit.json"
+    monkeypatch.setattr(codex_limits, "_path", lambda: path)
+    monkeypatch.setattr(codex_limits, "scope", lambda home: "a" * 64)
+    codex_limits.remember(tmp_path)
+    ref = codex_limits.refusals()[0]["ref"]
+    original = codex_limits.read_shared
+
+    def read(file):
+        if file == path:
+            raise PermissionError("private detail")
+        return original(file)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(codex_limits, "read_shared", read)
+        with pytest.raises(BridgeError) as caught:
+            codex_limits.admit(tmp_path)
+        assert caught.value.before_dispatch and caught.value.code == "server_busy"
+        status = recovery.status(tmp_path)
+        assert status["status"] == "blocked" and status["codex_limits_error"]
+        assert "private detail" not in str(status)
+        result = codex_limits.clear(ref, True)
+        assert result["status"] == "blocked" and result["next_command"]
+    assert codex_limits.refusals()[0]["ref"] == ref
