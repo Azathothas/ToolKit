@@ -332,3 +332,26 @@ def test_reuse_sparse_extents_and_reject_an_invalid_range(source, tmp_path):
     assert delta.stat().st_size < 65536
     files.apply(target, delta, change, previous=before)
     assert files.matches(target, after)
+
+
+def test_manifest_reads_each_linked_content_once_per_scan(source, monkeypatch):
+    work = source / "workspace"
+    try:
+        for index in range(12):
+            os.link(work / "hello", work / str(index))
+    except OSError:
+        pytest.skip("requires hard links")
+    checks = []
+    checksum = files.file_checksum
+
+    def count(stream, info):
+        checks.append(info.st_ino)
+        return checksum(stream, info)
+
+    monkeypatch.setattr(files, "file_checksum", count)
+    before = files.snapshot(source, inventory(source))
+    assert len(before) == 13 and len(checks) == 1
+    (work / "hello").write_bytes(b"other")
+    after = files.snapshot(source, inventory(source))
+    assert len(checks) == 2 and after != before
+    assert {row["link_group"] for row in after.values()} == {"/workspace/0"}

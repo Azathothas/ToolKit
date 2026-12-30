@@ -53,7 +53,7 @@ def relative(name):
     return value.relative_to("/").as_posix()
 
 
-def entry(root, name, *, check_credential=None):
+def entry(root, name, *, check_credential=None, linked_content=None):
     path = root / relative(name)
     if any(parent.is_symlink() for parent in path.parents if parent.is_relative_to(root)):
         raise Changed("A parent became a link. Repeat the inventory.")
@@ -68,7 +68,13 @@ def entry(root, name, *, check_credential=None):
                 if check_credential and guest.credential_prefix(prefix):
                     raise Changed("An entry now contains credential data. Repeat the inventory.")
                 stream.seek(0)
-            content, algorithm = file_checksum(stream, info)
+            if info.st_nlink > 1 and linked_content is not None:
+                key = info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
+                if key not in linked_content:
+                    linked_content[key] = file_checksum(stream, info)
+                content, algorithm = linked_content[key]
+            else:
+                content, algorithm = file_checksum(stream, info)
     elif stat.S_ISLNK(mode):
         content = hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
     elif stat.S_ISDIR(mode):
@@ -98,9 +104,13 @@ def entry(root, name, *, check_credential=None):
 
 def manifest(root, names, *, check_credentials=None):
     files, hardlinks, observed = {}, {}, {}
+    linked_content = {}
     for name in sorted(names):
         info, record = entry(
-            root, name, check_credential=None if check_credentials is None else name in check_credentials
+            root,
+            name,
+            linked_content=linked_content,
+            check_credential=None if check_credentials is None else name in check_credentials,
         )
         files[name] = record
         observed[name] = info
