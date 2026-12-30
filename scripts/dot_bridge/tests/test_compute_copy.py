@@ -1347,3 +1347,11 @@ def test_copy_errors_scrub_the_entire_url_login(many, receivers):
     text = json.dumps(report) + err
     assert code == 1 and host in text
     assert "part%25" not in text and "continued" not in text
+
+
+def test_a_bare_exit_69_does_not_prove_the_relay_never_opened(folders):
+    ends = [copy.Endpoint("ssh", str(path)) for path in folders]
+    gone = [sys.executable, "-c", "raise SystemExit(69)"]
+    with pytest.raises(copy.TransferError) as caught:
+        copy.transfer(ends, [gone, gone], None, {"via": copy.RELAY, "podnet": {}}, 1)
+    assert not caught.value.unreached and not caught.value.retryable

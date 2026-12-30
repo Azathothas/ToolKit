@@ -225,14 +225,17 @@ class TransferError(OSError):
     right. A lost SSH connection (255) is then a break, and no refused login. The code None is an end that still runs.
     It has refused nothing."""
 
-    def __init__(self, reason, codes, moved=False, worked=False):
+    def __init__(self, reason, codes, moved=False, worked=False, *, unreached=False):
         super().__init__(reason)
         self.moved = moved
         self.worked = worked or moved
-        self.cut = all(code is None or code < 0 or code in (0, 75, 255) for code in codes) and any(codes)
+        self.cut = all(code is None or code < 0 or code in (0, UNREACHED, 75, 255) for code in codes) and any(codes)
         self.away = codes == [255]  # Only SSH said something. It did not reach the machine, or was not let in.
-        self.retryable = (75 in codes and all(code in (None, 0, 75) for code in codes)) or (self.worked and self.cut)
-        self.unreached = UNREACHED in codes and not moved
+        # Only the peer's setup refusal proves the relay carried no file data. The same process exit can follow a cut.
+        self.unreached = unreached and not moved and self.cut
+        self.retryable = not self.unreached and (
+            (75 in codes and all(code in (None, 0, 75) for code in codes)) or (self.worked and self.cut)
+        )
 
 
 IDLE_TIMEOUT = 180
@@ -380,7 +383,7 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
             if word is None:
                 raise TransferError(no_start(end), [proc.wait()])
             if "error" in word:
-                raise TransferError(reason_of(word, end), [word["exit"]])
+                raise TransferError(reason_of(word, end), [word["exit"]], unreached=word["exit"] == UNREACHED)
             ready.append(word)
         seen["ready"] = True
         for i, proc in enumerate(processes):
@@ -390,7 +393,9 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
                 # The peer may already have reported the reason on its output.
                 while (word := heard(proc, progress)) is not None:
                     if "error" in word:
-                        raise TransferError(reason_of(word, ends[i]), [word["exit"]], worked=True) from None
+                        raise TransferError(
+                            reason_of(word, ends[i]), [word["exit"]], worked=True, unreached=word["exit"] == UNREACHED
+                        ) from None
                 raise TransferError(
                     "The endpoint closed its control pipe before the copy started. Repeat the copy.",
                     [proc.wait()],
@@ -455,6 +460,7 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
                 codes,
                 moved=bool(last and last.get("sent")),
                 worked=True,
+                unreached=not opened and first is not None and first.get("exit") == UNREACHED,
             )
         monitor.join()
         # The receiver published only what the source had confirmed. A connection that broke after that changes nothing.

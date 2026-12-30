@@ -821,3 +821,37 @@ def test_a_shared_cache_cannot_select_another_architectures_router(hub, monkeypa
     monkeypatch.setattr(relay.os, "uname", lambda: SimpleNamespace(machine="aarch64"))
     with pytest.raises(relay.Unreached, match="x86_64.*aarch64"):
         relay.podnet(hub.podnet["sha256"], [], lambda: None)
+
+
+@pytest.mark.parametrize("status", [69, 255])
+def test_a_stalled_receiver_reconnects_without_publishing_partial_bytes(hub, monkeypatch, status):
+    source = fill(hub.src / "payload", 12 * PIECE)
+    target = hub.dst / source.name
+    target.write_bytes(b"earlier")
+    (hub.place / "slow").touch()
+    # End this established receiver after one progress acknowledgement. The second try runs normally.
+    cut = f"""
+from pathlib import Path
+import time
+send_event = copy_peer.files.message
+slow = Path(os.environ['RELAY_HUB']) / 'slow'
+def event(word):
+    send_event(word)
+    if word.get('sent') and not word.get('published') and slow.exists():
+        slow.unlink()
+        time.sleep(2)
+        os._exit({status})
+copy_peer.files.message = event
+"""
+    monkeypatch.setattr(copy, "BOOT", copy.BOOT.replace("copy_peer.main()", cut + "\ncopy_peer.main()"))
+    notices = []
+
+    def say(message):
+        notices.append(message)
+        if "reconnecting" in message:
+            assert target.read_bytes() == b"earlier"
+
+    result, code = hub.run(source, target, streams=1, via="relay", say=say)
+    assert code == 0 and result["interruptions"] == 1
+    assert notices.count("connection lost, reconnecting") == 1
+    assert snapshot(hub.src) == snapshot(hub.dst) and hub.clean()
