@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 358  open 22  blocked 0  done 336
+total 359  open 22  blocked 0  done 337
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 5 | 0 | 131 | 136 |
+| P1 | 5 | 0 | 132 | 137 |
 | P2 | 10 | 0 | 154 | 164 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **22** | **0** | **336** | **358** |
+| **all** | **22** | **0** | **337** | **359** |
 
 ---
 
@@ -184,6 +184,7 @@ total 358  open 22  blocked 0  done 336
 | TOOL-110 | P1 | S | done | Send a tool result again that the service did not take, and never answer a call again whose result it has | [`tooling.md`](tooling.md) |
 | TOOL-111 | P1 | XL | done | Stamp 0.2.0: leased machines, workers on own machines, a safe sign-in and the final names (issues #153 to #174, #179, #180, #188 to #192) | [`tooling.md`](tooling.md) |
 | TOOL-112 | P1 | XL | done | Stamp 0.2.1: jobs, copy and save on leased machines, pooled profiles and workers on own hosts | [`tooling.md`](tooling.md) |
+| TOOL-113 | P1 | XL | done | Stamp 0.2.2: notices of weak machines, steadier pooled conversations, and updates that finish by themselves | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

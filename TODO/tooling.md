@@ -8667,3 +8667,57 @@ pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=375 passed=3
 - MEASURED with the full suite on Linux: 726d7bd9, whole suite on 26 machines: 19790 tests, 19595 passed, 195 skipped, 0 failed. ShellCheck and the Go tests passed on the same tree.
 - MEASURED with the full suite on Windows: 726d7bd9, whole suite in six parts: 17749 passed, 1753 skipped, 3 failed, and all three passed alone. Their causes: a wait of 2 s in a test, a keep-alive sign every 0.2 s that a test did not expect, and a host whose disk stood still for more than 15 s. For the last one the queue file was locked on purpose for 6 and 12 s during and after a gateway restart, 72 times on both systems: all twelve clients kept their place and their order. 23 of 25 rules passed, 0 failed; the other two, go and shellcheck, passed on Linux.
 - Not tried live: A night with two renewals by exactly this commit (the renewals on time were by earlier states of the line), the way back to 0.2.0 with a job in the record, leaving a tailnet, a guest whose disk was replaced, a sign-in revoked in the middle of a real turn, Windows remote MCP programs of 0.1.x, a company proxy, the printed lines pasted into cmd.exe. The release notes name them, except the night by exactly this commit.
+
+## TOOL-113. Stamp 0.2.2: notices of weak machines, steadier pooled conversations, and updates that finish by themselves
+
+**Source** The operator and the issues #96, #125, #126, #127, #131, #165, #172 and #186.
+**Category** tooling, **Priority** P1, **Effort** XL, **Status** done
+
+---
+
+## Problem
+
+With 0.2.1 nobody was told that a leased machine was slow or lost connections. A conversation could stay locked after a lost answer. A gateway read all usage records after every turn and grew to several GB. An update left an old first installation in charge of the scheduled gateway check.
+
+## Approach
+
+- Measurement of processor and network, and notices that name the cause and the way to another machine by hand.
+- `compute replace` is in the program and closed at one place, `compute_replace_gate.py`. A later version opens it.
+- Leases stay open while a copy, an upload or a command uses them, and renewals use the clock of the service.
+- Bounded waits for repeated requests, answers that are kept for a repeat, and placement of waiting conversations over the accounts.
+- A usage index that reads only new records.
+- An updater that replaces the first installation and names each gateway that it restarts.
+- `usage --by client`, `env docker start`, and podssh as an option.
+
+## Consumers
+
+Everybody who updates from 0.2.1. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py inventory --tree rel020
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree rel020
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_names_020.py tests/test_setup_recipe.py tests/test_lease_names.py tests/test_lease_repair.py tests/test_release_homes.py tests/test_distribution.py tests/test_release_notes.py
+```
+
+Require exit zero from every command.
+
+## Closing
+
+**Closed 2026-12-30 08:34 UTC.** Joined, reviewed and tried live. The live trials found ten faults in `compute replace`, so this version keeps that command closed and prints the steps by hand. The other trials named above showed no fault of the program.
+
+```text
+-m dot_bridge.docs --check: exit 0. Bridge coverage 100%: 177 commands, 356 options, 29 profile verbs, 70 tools, 158 variants, 25 routes, 188 inputs, 330 files, 274 codes, 1539 examples
+-I -B tools/naming_check.py inventory --tree rel020: exit 0. verdict: PASS
+-I -B tools/naming_check.py fixtures --tree rel020: exit 0. 133 fixtures verified
+pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=364 passed=359 failed=0 errors=0 skipped=5
+```
+
+- MEASURED live: On Windows with leased machines: the update from the public 0.2.1 with two living machines and a login open on each, one renewal of each by the timer of 0.2.2, the way back to 0.2.1 with both alive, the move by hand between two guests and between two plain machines (300 MB, content, modes, times and links equal; its log says RED for one check of the test, which compares the marks of the disks wrongly), a job over podssh that keeps its machine, and a graceful restart of a gateway with --pool-profiles on two profiles in the middle of a turn. These first two renewals, the way back and the podssh job ran on an earlier build of 0.2.2 (d19aa1fd), the update, the move and the restart on the program of d59e44d1. This commit differs from it in two lines of src/dot_bridge/fileio.py: a profile folder that somebody opened gets mode 0700 again, as in 0.2.1. These lines run on Linux only. All the trials named so far, and the night, were driven from Windows, and the file is not sent to a leased machine, so they count for this commit. Without the service, on d59e44d1: installed 0.1.15 alone and with 0.1.20, 0.2.0 or 0.2.1 on top were updated and brought back on Linux and Windows, and install.sh ran on an empty Linux account, over 0.1.15 and over 0.2.1. All of the Linux part was repeated with the program of this commit (c83ea62b) with umask 022 and 002, and passed. So did the end of a lease, the timer entry, a new login key and a save in homes whose folders had been opened (755, 775, git clone, zip). The commit was served there from a local copy: the public tag, the answers of GitHub and the public download are checked only after publishing. The night: eight hours, 30 December 00:30Z to 08:30Z, five leased machines and one timer, on 6036dd4a, whose program is that of d59e44d1. The timer renewed each machine two or three times, eleven renewals in all. All 282 logins worked, and three jobs ran through both renewals, with a longest pause of 6 seconds. The timer stayed one process and used 52.9 MB at the start, 52.5 MB at the end and 56.3 MB at the most. Four single visits failed on the side of the service, and each next one was good.
+- MEASURED with the full suite on Linux: b2150aad: whole suite with umask 022 and again with 077, each on 24 of 24 machines: 21,210 tests, 20,999 passed, 211 skipped, 0 failed. ShellCheck and the Go tests passed on the same tree. These are the second runs. Each first run had one red test, another one each time, green when it ran alone: test_hold_expires_as_one_typed_stream (umask 022) shortens a hold of 15 minutes to 0.35 s, and test_a_late_repeat_leaves_the_newer_turn_of_another_gateway_alone (umask 077) shortens an uncertain time of 20 s to 1 s. A pause of the machine uses that up. Both causes were forced and give exactly these errors, and the program did the right thing. GitHub: all 12 parts and ci are green on this commit, two of them (ubuntu 6/6 and windows 2/6) at the second try, and ubuntu 5/6 twice. The two red tests of the first try: test_real_signal_and_loss, where podssh could not start, so nothing was sent and OpenSSH took the command (forced; a lost session is never reported as good), and test_waiting_conversations_survive_a_restart on Windows, where the stand-in very probably could not delete a file that the test still had open (both halves checked, not forced as a whole).
+- MEASURED with the full suite on Windows: b2150aad: two whole runs in 6 parts, each 19,013 passed, 1,895 skipped, 1 failed. The red test was another one each time and passed alone at the end of the same run. First run: test_running_work_is_refused_once_after_the_deadline; a slow disk uses up the 1 s to which the test shortens 20 s, so the one warning comes a request earlier. Second run: test_routing_and_network; it allows one request at a time, and the place of the request before was not free yet. Both causes were forced and give exactly these errors, and the program did the right thing. 23 of 25 rules passed, 0 failed; go and shellcheck did not run there.
+- Not tried live: podssh on macOS, on ARM, from a Linux PC, over a tailnet or for a whole night. A PC that sleeps while a request waits for its earlier turn. An update on Windows beside a running `job wait` or more than thirty open connections. The way back to 0.2.1 with a running job or behind a company proxy, and the lines that it prints in cmd.exe.
