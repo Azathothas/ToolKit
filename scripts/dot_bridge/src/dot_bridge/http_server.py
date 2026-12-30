@@ -2580,7 +2580,7 @@ def create_http_server(
             self._pool_error = None
             self._rpc = None
             self._output_items = None
-            self._codex_quota = self._codex_member = None
+            self._codex_quota = self._codex_member = self._codex_ticket = None
             self._responses_wire = False
             self._artifact_account = None
             self._stream_started = False
@@ -4710,6 +4710,7 @@ def create_http_server(
                 request.account_scope = _account_id(bundle, member)
                 member.verify_account(request.account_scope)
                 if codex:
+                    self._codex_ticket = codex_limits.ticket(ctx.codex_home)
                     self._codex_quota, self._codex_member = getattr(bundle, "quota", None), ctx.codex_home
                 window = windows.get((member.account, request.model), request.context_window)
                 first, room = request.first_window, largest.get((member.account, request.model))
@@ -5652,6 +5653,8 @@ def create_http_server(
                     refusal = BridgeError(out.message or "Dot usage limit reached.", code=dot_limits.WORKER)
                     refusal.__cause__ = getattr(ex.handle, "upstream_error", None)
                     self._hold_limit(refusal, response_id=ex.response_id, admitted=True)
+                if out.kind == "end" and out.status == "completed" and self._codex_ticket:
+                    codex_limits.served(self._codex_ticket)
                 yield out
                 delivered |= out.kind in ("text", "reasoning", "progress", "image_generation", "tool_call")
                 if out.kind == "end":

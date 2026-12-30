@@ -142,6 +142,17 @@ def ticket(home):
         return key, rows[key]
 
 
+def served(before):
+    """A completed turn supersedes the refusal seen before dispatch."""
+    if before:
+        key, row = before
+        with suppress(*_STORE_ERRORS), FileLock(str(_path()) + ".lock", timeout=3):
+            rows = _read(strict=True)
+            if rows.get(key) == row:
+                del rows[key]
+                atomic_write_text(_path(), json.dumps(rows), private=True)
+
+
 def observe(before, raw):
     if not before:
         return

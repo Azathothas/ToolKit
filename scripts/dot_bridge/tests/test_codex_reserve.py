@@ -621,3 +621,15 @@ def test_a_full_window_sends_a_machine_stream_to_the_account_that_has_room(reser
     assert completed(reply)["output_text"] == "OK"
     asked = [account for account, _ in reserve.turns]
     assert asked[0] != asked[1] and len(asked) == (2 if full == "a" else 3) and asked[-1] == asked[1]
+
+
+def test_served_turn_reopens_only_its_account(reserve, monkeypatch, tmp_path):
+    reserve.shares.set(*CODEX, 2, None)
+    for name in "ab":
+        codex_limits.remember(tmp_path / name)
+    # Let one real request through while the refusal is still recorded.
+    monkeypatch.setattr(codex_limits, "health", lambda home: dict(state="unknown", count=0))
+    assert reserve.ask("served").status_code == 200
+    owner = reserve.turns[0][0]
+    for name in "ab":
+        assert codex_limits.blocked(codex_limits.member_evidence(tmp_path / name)) == (name != owner)
