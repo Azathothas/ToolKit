@@ -365,6 +365,11 @@ class Shares:
     def paused(self, name, credits="dot"):
         if self.path.exists():
             with self.transaction() as db:
+                if credits == "both":
+                    dot = self._paused(db, name)
+                    if dot and (codex := self._paused(db, name, "codex")):
+                        return min((dot, codex), key=ShareLimit.next_opening)
+                    return None
                 return self._paused(db, name, credits)
 
     def require_usage_read(self, name):

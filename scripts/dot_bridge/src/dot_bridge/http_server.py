@@ -1699,6 +1699,14 @@ def create_http_server(
 
         return state.catalog.rows(bundle.backend, pctx.codex_home, version, refused, fresh)
 
+    def picker_rows(ctx, bundle, version):
+        if shares.paused(ctx.name, "both"):
+            if state.dot_pool:
+                return [], "none"
+            rows = state.catalog.fresh_rows(ctx.codex_home, version) or cached_models(ctx.codex_home)
+            return rows, "local_cache" if rows else "none"
+        return catalog_rows(ctx, bundle, version, surface="unknown")
+
     class GatewayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         _access_path: str | None = None
@@ -3235,14 +3243,14 @@ def create_http_server(
                 if raw_cv and _CLIENT_VERSION_RE.fullmatch(raw_cv):
                     with state.usage_lock:
                         state.seen_client_versions[principal.principal_id] = raw_cv
-                rows, source = catalog_rows(pctx, bundle, client_ver, surface="unknown")
+                rows, source = picker_rows(pctx, bundle, client_ver)
                 if state.dot_pool and not rows:
                     # A pool home can have no catalog, and different members can offer different models.
                     member_catalogs = []
                     for member in state.dot_pool.config.members:
                         with suppress(BridgeError):
                             own = dispatcher._get_clients(member.profile)
-                            offered, origin = catalog_rows(member.profile, own, client_ver, surface="unknown")
+                            offered, origin = picker_rows(member.profile, own, client_ver)
                             if offered:
                                 member_catalogs.append(offered)
                                 if len(member_catalogs) == 1 or source == "live":
@@ -6645,7 +6653,7 @@ def create_http_server(
         def run() -> None:
             try:
                 bundle = dispatcher._get_clients(pctx)
-                catalog_rows(pctx, bundle, state.client_version(), surface="unknown")
+                picker_rows(pctx, bundle, state.client_version())
             except Exception:  # noqa: BLE001 - a failed priming leaves the previous file in place
                 log.debug("catalog priming failed", exc_info=True)
 

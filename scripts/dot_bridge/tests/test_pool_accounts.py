@@ -539,3 +539,17 @@ def test_signed_out_member_cannot_strand_a_waiter_when_last_member_pauses(h, clo
         Shares(h.home).pause("a", None)
         until(reply.done, 6)
         assert "paused" in reply.result().text and served == before
+
+
+def test_picker_fetches_from_open_members_only(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    models = h.bundle.backend.get_wham_models.return_value
+    h.bundle.backend.get_wham_models.return_value = {"models": []}
+    pooled(h, monkeypatch, tmp_path)
+    backends = [h.dispatcher._get_clients(SimpleNamespace(codex_home=tmp_path / name)).backend for name in "ab"]
+    for backend in backends:
+        backend.get_wham_models = Mock(return_value=models)
+    Shares(h.home).pause("a", None)
+    response = h.get("/v1/codex/models")
+    assert response.status_code == 200 and response.json()["models"]
+    backends[0].get_wham_models.assert_not_called()
+    backends[1].get_wham_models.assert_called_once()
