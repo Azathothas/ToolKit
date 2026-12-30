@@ -50,6 +50,7 @@ class Wait:
         self.released = 0.0
         self.attempts = 0
         self.not_before = 0.0
+        self.dot_members = None
         self.codex_homes = None
         self.check_codex_share = False
         self.retry_at = None
@@ -95,6 +96,7 @@ class LimitWaits:
         # The refusal of an account that the operator closed. It serves nobody, and it gets no test turn.
         self._closed_home = closed
         self._codex_open = codex_open
+        self.refresh_members = None
         self._changed = threading.Lock()
         self._waiting = []
         self._order = itertools.count()
@@ -211,8 +213,14 @@ class LimitWaits:
                 if self._closed or not self._waiting:
                     self._thread = self._next = None
                     return
-                homes = {home: ctx for w in self._waiting for home, ctx in w.homes.items()}
             try:
+                if self.refresh_members:
+                    self.refresh_members()
+                with self._changed:
+                    for wait in self._waiting:
+                        if wait.dot_members:
+                            wait.homes = {ctx.codex_home: ctx for ctx in wait.dot_members()}
+                    homes = {home: ctx for w in self._waiting for home, ctx in w.homes.items()}
                 pause = SPACING_S if self._step(homes) else POLL_S
             except Exception as exc:  # noqa: BLE001 - one unreadable account file must not strand the others
                 _log.warning("limit wait check failed: %s", type(exc).__name__)

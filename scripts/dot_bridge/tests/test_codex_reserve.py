@@ -1198,3 +1198,42 @@ def test_closed_codex_places_do_not_end_a_timed_dot_wait(reserve, tmp_path, chan
             expected = ("b", "dot")
         assert completed(reply.result(8))["output_text"] == "OK"
     assert reserve.turns == [expected]
+
+
+@pytest.mark.parametrize("credits", ["dot", "codex"])
+def test_newly_granted_member_serves_an_already_held_request(reserve, tmp_path, monkeypatch, credits):
+    from dataclasses import replace
+    from dot_bridge import http_server
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+
+    server = reserve.h
+    original = server.server.state.dot_pool.config
+    grant = server.home / ".dot_bridge" / "dot-pools.json"
+    active = replace(original, revision="first", members=original.members[:1])
+    server.stop()
+    grant.parent.mkdir(exist_ok=True)
+    grant.write_text("[]")
+    monkeypatch.setattr(http_server, "load_dot_pool", lambda *args, **kw: active)
+    server.start()
+    if credits == "codex":
+        reserve.shares.set(*CODEX, 1, None)
+        codex_limits.remember(tmp_path / "a")
+        model = CODEX_MODEL
+    else:
+        reserve.limited["a"] = True
+        model = DOT_MODEL
+    body = dict(model=model, stream=True, input="hello")
+    headers = {"thread-id": "waiting", "turn-id": "one", "x-dot-bridge-limit-wait": "1"}
+    with clients(server) as pool:
+        reply = pool.submit(server.post, PATH, body, headers)
+        held(server, reply)
+        # A new member with another principal's grant cannot serve the held request.
+        active = replace(original, principals=frozenset(["different"]))
+        grant.write_text("[{}]")
+        time.sleep(0.2)
+        assert not reply.done()
+        active = original
+        grant.write_text("[{}, {}]")
+        assert completed(reply.result(4))["output_text"] == "OK"
+    assert reserve.turns[-1] == ("b", credits)

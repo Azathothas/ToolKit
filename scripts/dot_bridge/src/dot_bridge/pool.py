@@ -570,6 +570,23 @@ class DotPool:
         finally:
             guard.release()
 
+    def add_members(self, members, revision, labels, *, owners=None):
+        """Publish an additive grant after preparing capacity and routing storage for its members."""
+        self._store.remember_members(members)
+        if len(self.config.members) == 1 and len(members) > 1:
+            placement.prepare(self._store)
+        with self._condition:
+            for member in members:
+                if member.account not in self._load:
+                    if owners:
+                        self._load[member.account] = owners[self.limits_for(member.profile.codex_home)]._load[
+                            member.account
+                        ]
+                    else:
+                        self._load[member.account] = _Load()
+            self.config = replace(self.config, members=members, revision=revision, labels=labels)
+            self._condition.notify_all()
+
     def share_capacity(self, dot, codex):
         """A route using either payer draws from the same member slots as the single-payer routes."""
         self._condition = dot._condition
@@ -733,18 +750,19 @@ class DotPool:
         signed_out: Callable[[Member], bool] | None = None,
         windows: Windows | None = None,
     ) -> Iterator[Turn]:
+        config = self.config  # One dispatch and its receipts use a single pool revision.
         self._validate(req, principal_id, pinned_profile, environment)
         if self._closed or (deadline is not None and time.monotonic() >= deadline):
             raise PoolError()
-        if len(self.config.members) > 1 and time.time() < self._forecast_since:
+        if len(config.members) > 1 and time.time() < self._forecast_since:
             # The wall clock went behind startup. Remove forecasts from the former clock
             # before allowing conversations finished on this clock to move.
             with self._store.transaction() as db:
                 now = time.time()
                 placement.expire_work(db, now)
             self._forecast_since = min(self._forecast_since, now)
-        scope = digest(principal_id, self.config.id, req.agent_name, req.lane)
-        seed = digest(scope, self.config.revision)
+        scope = digest(principal_id, config.id, req.agent_name, req.lane)
+        seed = digest(scope, config.revision)
         previous = digest(req.previous_response_id) if req.previous_response_id else ""
         explicit = digest(req.conv_id) if req.conv_id and req.conv_source != "cache_key" else ""
         tips = _prefixes(seed, req.items)
@@ -780,16 +798,16 @@ class DotPool:
         outputs = [digest(i.get("call_id")) for i in req.items if i.get("type") in OUTPUT_TYPES]
         whole = full_history is True and _whole_history(req)
         with (
-            self._store.connected() if waited and len(self.config.members) > 1 else nullcontext(),
+            self._store.connected() if waited and len(config.members) > 1 else nullcontext(),
             self._store.lock(
                 scope=scope,
                 fingerprint=fingerprint if identity else None,
                 owner_receipts=lambda: (
                     (m, digest(seed, m.account, explicit, fingerprint))
-                    for m in self.config.members
+                    for m in config.members
                     if artifact_account in (None, m.account)
                 ),
-                revision=self.config.revision,
+                revision=config.revision,
                 explicit=explicit,
                 previous=previous,
                 prefixes=tips,
@@ -802,7 +820,7 @@ class DotPool:
         ):
             # Check and publish the decision while this request still owns the conversation.
             if isinstance(conv, Intent):
-                owner = next((m for m in self.config.members if m.account == conv.account), None)
+                owner = next((m for m in config.members if m.account == conv.account), None)
                 if (
                     owner is None
                     or artifact_account not in (None, owner.account)
@@ -825,7 +843,7 @@ class DotPool:
             anew = whole and not previous and environment == "none"
             if dropped and anew and not route.intent and conv.prefix in tips:
                 # Only the history is left of this request, so any member can take it.
-                route, conv.response, conv.prefix = Route(self.config.revision), "", ""
+                route, conv.response, conv.prefix = Route(config.revision), "", ""
             if route.account and route.environment != environment:
                 raise ProfileIsolationError("A pooled conversation cannot change its worker environment.")
             if route.account and artifact_account is not None and route.account != artifact_account:
@@ -851,7 +869,7 @@ class DotPool:
                     self._reopen(conv, route, closed, anew, environment, advancing=True)
                 except BridgeError as exc:
                     self._still_open(conv, route, exc, anew, environment, advancing=True)
-                if how != "ended" or route.revision != self.config.revision:
+                if how != "ended" or route.revision != config.revision:
                     self._reopen(conv, route, _Restart(None, how), anew, environment, advancing=True)
                 route = _after(route, environment)
                 conv.save(route, response="", completed=prior if prior.keyed else None)
@@ -873,7 +891,7 @@ class DotPool:
                 and not route.intent
                 and (not req.received or req.received >= conv.newest)
             ):
-                holder = next(m for m in self.config.members if m.account == route.account)
+                holder = next(m for m in config.members if m.account == route.account)
                 old = Intent(route.account, route.binding, "", "", False, False, False)
                 with suppress(
                     BridgeError, OSError
@@ -884,7 +902,7 @@ class DotPool:
                 and not previous
                 and (not conv.prefix or rewritten or (matched and route.replayable))
             )
-            revision_changed = route.revision != self.config.revision
+            revision_changed = route.revision != config.revision
             if revision_changed:
                 old_tips = _prefixes(digest(scope, route.revision), req.items)
                 if (
@@ -895,7 +913,7 @@ class DotPool:
                     or not _portable(req)
                 ):
                     raise PoolError("pool_replay_required")
-                route = Route(self.config.revision)
+                route = Route(config.revision)
                 # Clear obsolete aliases with the first intent in the new revision.
                 conv.response = conv.prefix = ""
                 complete = True
@@ -928,7 +946,7 @@ class DotPool:
             if not route.account and not route.intent and outputs and (not complete or not _portable(req)):
                 raise PoolError("pool_replay_required")
             if route.refused and not route.intent:
-                prior = next(m for m in self.config.members if m.account == route.account)
+                prior = next(m for m in config.members if m.account == route.account)
                 refusal = self._closed_member(prior)
                 if isinstance(refusal, AccountPaused):
                     check_pause(refusal)
@@ -942,7 +960,7 @@ class DotPool:
             first = req.context_window or conv.window
             if windows and not first and route.account and not route.intent:
                 # A conversation from before this was kept. Its worker knows, as long as its account is the owner.
-                held = next(m for m in self.config.members if m.account == route.account)
+                held = next(m for m in config.members if m.account == route.account)
                 old = Intent(route.account, route.binding, "", "", False, False, False)
                 try:
                     first = windows.first(_attempt(held, req, seed, old)) or 0
@@ -985,10 +1003,10 @@ class DotPool:
                 ):
                     # Without its own name a rewritten history could be a late copy of an older request.
                     return False
-                others = [m for m in self.config.members if m.account != owner]
+                others = [m for m in config.members if m.account != owner]
                 if any(self._open_now(m) and takes(m) for m in others):
                     if leave:
-                        held = next(m for m in self.config.members if m.account == owner)
+                        held = next(m for m in config.members if m.account == owner)
                         old = Intent(owner, route.binding, "", "", False, False, False)
                         try:
                             leave(_attempt(held, req, seed, old), digest(conv.scope, conv.key))
@@ -996,13 +1014,13 @@ class DotPool:
                             raise self._owner_signed_out(held) from None
                     if rewritten:
                         # Nothing of the old history is in this request, so nothing of the old route applies to it.
-                        conv.save(Route(self.config.revision), response="", prefix="")
+                        conv.save(Route(config.revision), response="", prefix="")
                     raise _Restart(None, "dropped")
                 return True
 
             def nowhere(refusal):
                 """It could go to another account, but all are closed or limited. Wait for the first that opens."""
-                for m in self.config.members:
+                for m in config.members:
                     if m.account == owner:
                         continue
                     if found := self._closed_member(m):
@@ -1013,7 +1031,7 @@ class DotPool:
                     return self._limits.refusal(min(limited, key=lambda r: r["retry_after"]))
                 return _all_full([refusal, *shut], digest(conv.scope, conv.key))
 
-            rule = self.config.model_routes.get(req.model)
+            rule = config.model_routes.get(req.model)
             limited = []
             shut = []
             rejected_models = set()
@@ -1022,7 +1040,7 @@ class DotPool:
             considered = False
             while True:
                 if owner and owner not in skipped and not route.intent:
-                    current = next(m for m in self.config.members if m.account == owner)
+                    current = next(m for m in config.members if m.account == owner)
                     if can_move and req.model in self._refused_models(current.profile.codex_home) and _portable(req):
                         owner = ""
                     evidence = self._limits.health(current.profile.codex_home)
@@ -1058,7 +1076,7 @@ class DotPool:
                         failover = True
                 candidates = [
                     m
-                    for m in self.config.members
+                    for m in config.members
                     if m.account not in skipped
                     and (not owner or owner in skipped or m.account == owner)
                     and (artifact_account is None or m.account == artifact_account)
@@ -1104,12 +1122,12 @@ class DotPool:
                     if not ready and owner and owner not in skipped and can_move and _portable(req):
                         # The bound member failed compatibility, including verification of its sign-in.
                         # A complete idle conversation can still go to another eligible member.
-                        if any(m.account != owner for m in self.config.members):
+                        if any(m.account != owner for m in config.members):
                             skipped.add(owner)
                             failover = True
                             continue
                     if not ready and owner and owner not in skipped and signed_out:
-                        held = next(m for m in self.config.members if m.account == owner)
+                        held = next(m for m in config.members if m.account == owner)
                         if signed_out(held):
                             # A person has to act. "Retry shortly" would only let the client use up its tries.
                             raise self._owner_signed_out(held)
@@ -1139,7 +1157,7 @@ class DotPool:
                     if crowded and not ready and not shorten:
                         # Those with room do not offer the model now, and nobody knows until when.
                         shorten = True
-                        skipped -= {m.account for m in self.config.members}
+                        skipped -= {m.account for m in config.members}
                         continue
                     if tight and not ready:
                         raise BridgeError(
@@ -1170,7 +1188,7 @@ class DotPool:
 
                 plan = None
                 new_waiter = (
-                    waited and len(self.config.members) > 1 and not (route.account or route.intent or revision_changed)
+                    waited and len(config.members) > 1 and not (route.account or route.intent or revision_changed)
                 )
                 reconsider = (
                     route.placed_at
@@ -1199,7 +1217,7 @@ class DotPool:
                 )
                 if reconsider:
                     considered = True
-                    candidates += [m for m in self.config.members if m.account != owner and self._move_ready(m)]
+                    candidates += [m for m in config.members if m.account != owner and self._move_ready(m)]
                 if new_waiter or reconsider and len(candidates) > 1:
                     placement.discard_abandoned(conv.store)
                     readings = {
@@ -1300,14 +1318,14 @@ class DotPool:
                             # A member with a larger window takes the whole history, now or after its limit.
                             holders = [
                                 m
-                                for m in self.config.members
+                                for m in config.members
                                 if m.account not in crowded
                                 and windows
                                 and (size := windows.largest(m, req))
                                 and windows.fits(req, size)
                             ]
                             if holders and can_move and _portable(req):
-                                skipped.update(m.account for m in self.config.members if m not in holders)
+                                skipped.update(m.account for m in config.members if m not in holders)
                                 failover = True
                             else:
                                 shorten = True
@@ -1334,7 +1352,7 @@ class DotPool:
                                 route = replace(route, refused=True)
                             conv.save(route)
                             skipped.add(member.account)
-                            if pinned or len(skipped) == len(self.config.members):
+                            if pinned or len(skipped) == len(config.members):
                                 if limited:
                                     raise self._limits.refusal(min(limited, key=lambda r: r["retry_after"])) from exc
                                 delay = self._store.health(member.account).until - time.time()
@@ -1392,7 +1410,7 @@ class DotPool:
                         raise PoolError("pool_uncertain")
                     try:
                         forecast = None
-                        if len(self.config.members) > 1 and not plan:
+                        if len(config.members) > 1 and not plan:
                             # Its owner stays bound. Count its work when another conversation needs placement.
                             forecast = digest(conv.scope, attempt.request.model), placement.input_tokens(req)
                         conv.save(
@@ -1424,7 +1442,7 @@ class DotPool:
                         replayable,
                         limited[0] if limited else None,
                         placement_reason=plan.reason if plan else "",
-                        _track_work=len(self.config.members) > 1,
+                        _track_work=len(config.members) > 1,
                     )
                     return
 

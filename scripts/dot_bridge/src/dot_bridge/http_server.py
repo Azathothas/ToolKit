@@ -1659,6 +1659,7 @@ def create_http_server(
         )
     else:
         pool_config = load_dot_pool(dispatcher.profile_ctx, config.dot_pool) if config.dot_pool is not None else None
+    saved_grant = pool_config
     if pool_config and instance and managed:
         from .gateway import _reusable_token
         from .profiles import MANAGED_PRINCIPAL
@@ -1676,9 +1677,10 @@ def create_http_server(
 
     # --pool-slots allows this many requests at once for each member. The gateway needs places for all of them.
     places = config.places(len(pool_config.members) if pool_config else 0)
-    state.concurrency_sem = threading.BoundedSemaphore(places)
+    semaphore = threading.Semaphore if config.dot_pool else threading.BoundedSemaphore
+    state.concurrency_sem = semaphore(places)
     # Bound parsing and followers independently of the producer limit. Allow eight extra readers.
-    generation_slots = threading.BoundedSemaphore(places + 8)
+    generation_slots = semaphore(places + 8)
 
     def record_turn(pctx, bundle, *, request_id=None, **fields):
         try:
@@ -3769,13 +3771,16 @@ def create_http_server(
 
             threading.Thread(target=check, name="dot-bridge-windows", daemon=True).start()
 
-        def _codex_homes(self):
+        def _credit_members(self, limits):
             return tuple(
-                m.profile.codex_home
+                m.profile
                 for m in self._router.config.members
                 if self._artifact_account in (None, m.account)
-                and self._router.limits_for(m.profile.codex_home) is codex_limits
+                and self._router.limits_for(m.profile.codex_home) is limits
             )
+
+        def _codex_homes(self):
+            return tuple(ctx.codex_home for ctx in self._credit_members(codex_limits))
 
         def _pool_retry(self, fallback):
             states = [codex_limits.member_evidence(home) for home in self._codex_homes()]
@@ -3863,6 +3868,8 @@ def create_http_server(
             if (admitted or getattr(exc, "submission", None) == "started") and not self._continuable(req):
                 return
             wait = self._limit or limit_wait.Wait(contexts, config.limit_wait_seconds)
+            if config.dot_pool and self._router and self._router is not state.codex_pool:
+                wait.dot_members = partial(self._credit_members, dot_limits)
             watch_windows = recorded or (mixed and (exc.code == dot_limits.WORKER or full and not client_share))
             wait.check_codex_share = bool(
                 mixed and full and (exc.kind == "codex" or getattr(exc, "waits_for_codex", False))
@@ -3963,13 +3970,22 @@ def create_http_server(
                 while outcome is None:
                     if time.monotonic() >= next_pause_check:
                         next_pause_check = time.monotonic() + gateway_share.BEAT
-                        if shares.all_paused_indefinitely(contexts, credits):
+                        profiles = (
+                            [
+                                (ctx, kind)
+                                for kind, limits in (("dot", dot_limits), ("codex", codex_limits))
+                                for ctx in self._credit_members(limits)
+                            ]
+                            if self._router
+                            else [(ctx, credits) for ctx in contexts]
+                        )
+                        if shares.all_paused_indefinitely(profiles):
                             # Ask the router for the account refusal instead of waiting for an unrelated quota reset.
                             wait.go.set()
                     self._note_wait(exc)
                     if isinstance(exc, codex_limits.RecordedLimit) and time.monotonic() >= check_at:
                         check_at = time.monotonic() + limit_wait.WINDOW_CHECK_S
-                        self._check_windows(contexts)
+                        self._check_windows(self._credit_members(codex_limits))
                     if wait.codex_homes and (retry := wait.retry_at) and retry != last_retry:
                         last_retry = retry
                         if isinstance(exc, codex_limits.RecordedLimit):
@@ -6704,6 +6720,57 @@ def create_http_server(
         closed=lambda home: shares.closed("account", members[home]) if home in members else None,
         codex_open=lambda: any(row.get("codex") and row["max"] > 0 for row in shares.list()),
     )
+    if config.dot_pool:
+        grant_path = dispatcher.profile_ctx.codex_home / ".dot_bridge" / "dot-pools.json"
+        observed = None
+
+        def refresh_members():
+            nonlocal observed, pool_config, saved_grant
+            try:
+                stat = grant_path.stat()
+                stamp = stat.st_mtime_ns, stat.st_size, stat.st_ino
+                if stamp == observed:
+                    return
+                from .profiles import discover_profiles
+
+                base = dispatcher.profile_ctx
+                if base.config_path:
+                    base = replace(base, discovered=discover_profiles(base.config_path))
+                grant = load_dot_pool(base, config.dot_pool)
+            except (BridgeError, OSError):
+                return  # A partially written grant or an unavailable sign-in can be read on a later tick.
+            old, new = saved_grant.members, grant.members
+            by_name = {m.profile.name: m for m in new}
+            if (
+                len(new) <= len(old)
+                or any(by_name.get(m.profile.name) != m for m in old)
+                or replace(grant, members=old, labels=saved_grant.labels, revision=saved_grant.revision) != saved_grant
+            ):
+                observed = stamp
+                return
+            names = {m.profile.name for m in old}
+            new = (*pool_config.members, *(m for m in new if m.profile.name not in names))
+            # Each router keeps its original grant, including the resolved managed bearer.
+            state.dot_pool.add_members(new, grant.revision, grant.labels)
+            if state.codex_pool:
+                state.codex_pool.add_members(new, hash_token("codex:" + grant.revision), grant.labels)
+            for router in state.credit_pools.values():
+                key = router.config.root.name
+                router.add_members(
+                    new,
+                    hash_token(key + grant.revision),
+                    grant.labels,
+                    owners={dot_limits: state.dot_pool, codex_limits: state.codex_pool},
+                )
+            members.update((m.profile.codex_home, m.profile.name) for m in new)
+            state.reader_profiles = {m.profile.codex_home: (m.profile, m) for m in new}
+            pool_config = state.dot_pool.config
+            if extra := config.places(len(new)) - config.places(len(old)):
+                state.concurrency_sem.release(extra)
+                generation_slots.release(extra)
+            saved_grant, observed = grant, stamp
+
+        state.limit_waits.refresh_members = refresh_members
     state.shares = shares
     server = listener or GatewayServer((config.host, config.port), GatewayHandler)
     server.RequestHandlerClass = GatewayHandler

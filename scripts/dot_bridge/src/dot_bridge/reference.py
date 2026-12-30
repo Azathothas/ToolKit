@@ -2212,6 +2212,9 @@ At a full cap, machine worker streams wait in arrival order up to `--limit-wait`
 member with room. If all credit windows are full, it can wait for one to open.
 
 The pool reports its earliest eligible retry. A refusing member can have a later reset.
+During a wait, a named pool picks up added members from its existing grant.
+Changing the principals, removing members or changing a routing rule requires restarting the listener.
+A listener started with `--pool-profiles` uses the list supplied at startup.
 Machine status shows the credits and updates the recheck time while the stream waits.
 
 Other requests receive HTTP 429
