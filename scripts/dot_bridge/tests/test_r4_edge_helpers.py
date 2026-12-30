@@ -37,17 +37,18 @@ def test_normalized_previews(tmp_path, capsys, as_json):
 
 
 def test_dotted_preview_scaling():
-    """Eight times the text takes about eight times the work, and 64 times if each piece looks at all the others.
+    """Eight times the text takes about eight times the time, and 64 times if each piece looks at all the others.
 
-    Processor time, and the best of several: a machine can stop a process in the middle of one measurement."""
+    The best of many: a machine can stop a process in the middle of a measurement, but not in all of them. Not the
+    processor time: on Windows it goes on in steps of 16 ms, longer than the short text takes."""
 
-    def work(size):
-        start = time.process_time()
+    def spent(size):
+        start = time.perf_counter()
         watch_codex._short("a." * size)
-        return time.process_time() - start
+        return time.perf_counter() - start
 
-    short, long = (min(times) for times in zip(*((work(2000), work(16000)) for _ in range(7)), strict=True))
-    assert long < 24 * short
+    short, long = (min(times) for times in zip(*((spent(500), spent(4000)) for _ in range(30)), strict=True))
+    assert long < 40 * short  # Measured on busy machines: at most 25, and at least 71 with the fault.
 
 
 def test_log_labels(tmp_path):
