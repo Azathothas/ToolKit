@@ -6721,7 +6721,7 @@ def create_http_server(
                     closed=lambda member, policy=policy: (
                         shares.closed("account", member.profile.name)
                         if member.profile.codex_home in policy.dot_homes
-                        else None
+                        else shares.paused(member.profile.name, "codex")
                     ),
                 )
                 router.share_capacity(state.dot_pool, state.codex_pool)

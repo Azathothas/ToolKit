@@ -1355,3 +1355,16 @@ def test_restored_sign_in_rechecks_an_excluded_member(reserve, tmp_path, monkeyp
         write_auth_json(tmp_path / "a", account_id="acct-a", user_id="user-a")
         assert completed(reply.result(4))["output_text"] == "OK"
     assert reserve.turns == [("a", "codex")]
+
+
+def test_mixed_pool_skips_paused_login_check(reserve, monkeypatch):
+    reserve.h.stop()
+    reserve.h.config["dot_model_members"] = (CODEX_MODEL + "=b",)
+    reserve.h.start()
+    router = reserve.h.server.state.credit_pools[CODEX_MODEL]
+    member = next(m for m in router.config.members if m.profile.name == "a")
+    bundle = reserve.h.dispatcher._get_clients(member.profile)
+    router._store.note(member.account, code="reauth_required")
+    reserve.shares.pause("a", None, "codex")
+    assert not router._check(member, time.monotonic() + 5)
+    bundle.backend.list_dots.assert_not_called()
