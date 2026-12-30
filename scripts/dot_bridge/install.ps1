@@ -100,7 +100,9 @@ if ($DryRun) {
         Write-Output "Fetching pinned uv $pin for $arch"
         Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/astral-sh/uv/releases/download/$pin/uv-$arch-pc-windows-msvc.zip" -OutFile $archive
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $pinnedSha256) { throw 'hash mismatch' }
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            [void][Reflection.Assembly]::Load('System.IO.Compression.FileSystem, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
+        }
         $zip = [IO.Compression.ZipFile]::OpenRead($archive)
         try {
             $exe = Join-Path $stage 'uv.exe'
@@ -454,17 +456,16 @@ function Set-BridgeUserPath([switch]$Remove) {
             }
             if ($Remove -and !$next -and $owner.GetValue($bin) -eq 1) { $key.DeleteValue('Path') }
             else { $key.SetValue('Path', $next, $kind) }
-            if (!('DotBridge.BridgeEnvironmentNotice' -as [type])) {
-                Add-Type -Name BridgeEnvironmentNotice -Namespace DotBridge -MemberDefinition @'
-[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
-public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint message, System.UIntPtr wParam,
-    string lParam, uint flags, uint timeout, out System.UIntPtr result);
-'@
+            # Request the user environment broadcast without rewriting PATH or touching an existing variable.
+            try {
+                $notice = 'DotBridgePathNotice_' + [guid]::NewGuid().ToString('N')
+                [Environment]::SetEnvironmentVariable($notice, [NullString]::Value, 'User')
+                if ($Remove) { Write-Output "Removed $bin from your user PATH." }
+                else { Write-Output "Added $bin to your user PATH. Open a new terminal to use dot_bridge." }
+            } catch {
+                $reason = $_.Exception.GetBaseException().Message
+                Write-Warning -WarningAction Continue "Your user PATH changed, but Windows notification failed: $reason Sign out and back in to refresh it."
             }
-            $result = [UIntPtr]::Zero
-            [void][DotBridge.BridgeEnvironmentNotice]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 250, [ref]$result)
-            if ($Remove) { Write-Output "Removed $bin from your user PATH." }
-            else { Write-Output "Added $bin to your user PATH. Open a new terminal to use dot_bridge." }
         }
         if ($Remove) {
             $owner.DeleteValue($bin)
@@ -475,7 +476,8 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint m
             }
         }
     } catch {
-        throw "Could not finish the user PATH change for $bin. Check your user environment permissions and rerun this installer."
+        $reason = $_.Exception.GetBaseException().Message
+        throw "Could not finish the user PATH change for $bin. $reason Check your user environment settings and rerun this installer."
     } finally {
         if ($owner) { $owner.Dispose() }
         if ($key) { $key.Dispose() }

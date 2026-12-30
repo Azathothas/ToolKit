@@ -600,3 +600,66 @@ def test_uninstall_restores_the_callers_tool_directory(tmp_path, old):
         [shell, "-NoProfile", "-NonInteractive", "-File", probe], capture_output=True, text=True, timeout=30
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_bootstrap_needs_no_compiler_for_zip_or_path():
+    source = (ROOT / "install.ps1").read_text(encoding="utf-8").lower()
+    assert "add-type" not in source and "csc.exe" not in source
+    assert "[environment]::setenvironmentvariable(" in source
+
+
+def test_path_notice_failure_keeps_registration_and_removal(tmp_path):
+    shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
+    if not shell:
+        pytest.skip("needs PowerShell")
+    source = (ROOT / "install.ps1").read_text(encoding="utf-8")
+    body = source[source.index("function Get-BridgePathEdit") : source.index("function Get-BridgeStore")]
+    # Replace both system calls before running the installer functions, even on Windows.
+    registry = "[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')"
+    assert body.count(registry) == 1
+    body = body.replace(registry, "$(if ($fail) { throw 'registry unavailable' }; $store)")
+    body = "\n".join(
+        "throw 'notice_failure'" if "[Environment]::SetEnvironmentVariable(" in line else line
+        for line in body.splitlines()
+    )
+    script = tmp_path / "notice.ps1"
+    script.write_text(
+        body
+        + r"""
+$ErrorActionPreference = 'Stop'
+$WarningPreference = 'Stop'
+$bin = 'C:\public'
+class TestKey {
+    [hashtable]$values = @{}
+    [int]$ValueCount = 1
+    [object] OpenSubKey($name, $write) { return $this }
+    [string] GetValueKind($name) { return "ExpandString" }
+    [object] GetValue($name) { return $this.values[$name] }
+    [object] GetValue($name, $default, $options) { return $this.values[$name] }
+    [void] SetValue($name, $value) { $this.values[$name] = $value }
+    [void] SetValue($name, $value, $kind) { $this.values[$name] = $value }
+    [void] DeleteValue($name) { $this.values.Remove($name) }
+    [void] Dispose() {}
+}
+$store = [TestKey]::new()
+Set-BridgeUserPath
+if ($store.values.Path -ne $bin -or $store.values[$bin] -ne 1) { throw 'Registration lost' }
+Set-BridgeUserPath -Remove
+if ($store.values.Count) { throw 'Removal incomplete' }
+$fail = $true
+try { Set-BridgeUserPath } catch {
+    if ($_.Exception.Message -notmatch 'registry unavailable') { throw }
+    exit 0
+}
+throw 'Ignored a write failure'
+""",
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.count("notice_failure") == 2
