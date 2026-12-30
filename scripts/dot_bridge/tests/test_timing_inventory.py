@@ -77,3 +77,18 @@ def test_login(monkeypatch, delay, timeout_ms):
         ("time.sleep", "delay"),
         ("embedded time.sleep", 0.1),
     }
+
+
+def test_imported_constructor_and_function_resolve_positional_seconds(tmp_path):
+    lib = tmp_path / "helpers.py"
+    lib.write_text("class Budget:\n    def __init__(self, timeout, cancel): pass\ndef fetch(port, timeout_ms): pass\n")
+    source = """
+import helpers as h
+from helpers import Budget as Window
+def test_read():
+    Window(.2, None)
+    h.fetch(1, 500)
+    h.fetch(1, 3500)
+"""
+    sites = list(findings("test_client.py", source, root=tmp_path))
+    assert [(site.subject, site.seconds) for site in sites] == [("Window(timeout)", 0.2), ("h.fetch(timeout_ms)", 0.5)]

@@ -1,3 +1,4 @@
+bench_compute_copy.py	32	main	relay(delay)	0.05
 bench_copy_portal.py	66	helper	time.sleep	float(sys.argv[4])
 bench_copy_portal.py	125	Portal.frames.deliver	time.sleep	max(0, arrival - time.monotonic())
 bench_copy_portal.py	155	Portal.handle	time.sleep	self.login
@@ -94,6 +95,7 @@ test_attach_circuit_cancel.py	165	test_a_stream_probe_outliving_the_probe_window
 test_attach_circuit_cancel.py	178	test_a_stream_probe_outliving_the_probe_window_never_reopens_the_circuit	time.monotonic() - began	0.25
 test_attach_circuit_cancel.py	180	test_a_stream_probe_outliving_the_probe_window_never_reopens_the_circuit	time.sleep	0.6
 test_attach_circuit_cancel.py	180	test_a_stream_probe_outliving_the_probe_window_never_reopens_the_circuit	time.sleep	1.3
+test_attach_circuit_cancel.py	192	test_our_own_deadline_is_not_an_upstream_fault	upstream.RetryBudget(timeout)	0.01
 test_attach_circuit_cancel.py	193	test_our_own_deadline_is_not_an_upstream_fault	time.sleep	0.03
 test_attach_circuit_cancel.py	204	test_a_follow_up_start_waits_out_a_briefly_open_circuit	time.monotonic() + offset	0.8
 test_attach_circuit_cancel.py	211	test_a_follow_up_start_waits_out_a_briefly_open_circuit	time.monotonic() - began	0.6
@@ -137,6 +139,8 @@ test_build_limit.py	64	test_the_wait_has_its_own_limit_and_says_what_to_do	LINE_
 test_build_line.py	23	until	time.sleep	0.01
 test_build_line.py	82	test_somebody_who_comes_later_does_not_pass_the_first_one.first	time.sleep	0.5
 test_build_line.py	86	test_somebody_who_comes_later_does_not_pass_the_first_one.later	time.sleep	0.001
+test_build_line.py	130	test_the_end_of_the_wait_leaves_no_ticket	compute_repeat.take(timeout_s)	0.2
+test_build_line.py	132	test_the_end_of_the_wait_leaves_no_ticket	compute_repeat.take(timeout_s)	0.0
 test_capability_cache.py	96	test_expired_snapshot_has_one_background_refresh_and_bounded_staleness	entered.wait	1.0
 test_capability_cache.py	104	test_expired_snapshot_has_one_background_refresh_and_bounded_staleness	time.monotonic() + offset	2.0
 test_capability_cache.py	106	test_expired_snapshot_has_one_background_refresh_and_bounded_staleness	time.sleep	0.01
@@ -249,6 +253,7 @@ test_compute_fleet_look.py	576	test_side_by_side_keeps_every_result_and_its_limi
 test_compute_fleet_look.py	596	test_speed_comparison_preserves_measured_precision	seconds	0.0
 test_compute_group.py	224	test_a_look_starts_what_ended_and_learns_a_new_pair	time.time() + offset	1.0
 test_compute_grow.py	325	test_the_scripts_for_the_guest	time.monotonic() - started	1.0
+test_compute_guest_review.py	416	test_guest_failure_keeps_cause_and_scrubs_credentials	compute_guest.execute(timeout)	1.0
 test_compute_guide.py	21	test_upload_guide_explains_what_happens_after_waiting	upload_slots.upload_slot(wait_s)	0.0
 test_compute_job.py	29	until	time.sleep	0.05
 test_compute_job.py	102	test_a_job_goes_on_after_the_login_and_keeps_its_output_and_exit_code	time.monotonic() - began	1.0
@@ -271,9 +276,11 @@ test_compute_job.py	1240	test_list_reads_the_exit_and_output_from_one_run	embedd
 test_compute_job.py	1306	test_silent_transport_respects_the_wait_deadline	compute_job.tool(timeout_s)	2.0
 test_compute_lifecycle.py	57	test_invalid_deadline	seconds	1.0
 test_compute_network.py	116	test_remote_visit_collects_last_probe_without_waiting_for_the_next	time.sleep	0.05
+test_compute_network.py	239	test_status_list_top_check_doctor_and_event_share_the_verdict	events._flush(timeout)	1.0
 test_compute_network.py	268	test_fleet_leaves_out_the_fast_candidate_with_repeated_proxy_failures	cloud.seconds	0.1
 test_compute_network.py	268	test_fleet_leaves_out_the_fast_candidate_with_repeated_proxy_failures	cloud.seconds	1.0
 test_compute_network.py	268	test_fleet_leaves_out_the_fast_candidate_with_repeated_proxy_failures	cloud.seconds	1.1
+test_compute_network.py	422	test_event_check_still_identifies_the_same_lease_after_alias_reuse	events._flush(timeout)	1.0
 test_compute_network.py	442	test_staggered_fast_proxy_errors_exclude_the_candidate	cloud.seconds	0.1
 test_compute_network.py	442	test_staggered_fast_proxy_errors_exclude_the_candidate	cloud.seconds	1.0
 test_compute_network.py	442	test_staggered_fast_proxy_errors_exclude_the_candidate	cloud.seconds	1.1
@@ -375,6 +382,7 @@ test_compute_top.py	93	facts	dict(answer_s)	0.6
 test_compute_top.py	179	test_thirty_machines_on_three_profiles_and_one_that_cannot_be_read	dot_bridge.env_access.REGISTRY_READ_WAIT_S	0.0
 test_compute_top.py	444	test_the_growth_of_the_disk_is_never_that_of_a_moment	dict(answer_s)	1.0
 test_compute_top.py	530	test_fleet_capture_deadline_includes_ssh_helpers	embedded time.sleep	3.0
+test_compute_top.py	536	test_fleet_capture_deadline_includes_ssh_helpers	Capture(timeout_s)	0.6
 test_compute_top.py	537	test_fleet_capture_deadline_includes_ssh_helpers	time.monotonic() - started	2.5
 test_compute_top.py	656	test_machine_warning_command_selects_the_affected_lease	dict(observed_seconds_ago)	0.0
 test_concurrency_lifecycle.py	58	test_interrupt_reserves_idle_assignment	started.wait	2.0
@@ -399,7 +407,7 @@ test_concurrency_lifecycle.py	338	test_t01_failed_enqueue_is_invisible	tool(time
 test_concurrency_lifecycle.py	376	test_t02_terminal_retry_once	started.wait	2.0
 test_concurrency_lifecycle.py	407	test_t03_upload_retires_without_close	tool(timeout)	2.0
 test_concurrency_lifecycle.py	411	test_t03_upload_retires_without_close	time.sleep	0.02
-test_concurrency_lifecycle.py	439	test_t04_failed_http_delivery	test_mcp_concurrency.tool(timeout)	0.0
+test_concurrency_lifecycle.py	439	test_t04_failed_http_delivery	request(timeout)	0.0
 test_concurrency_lifecycle.py	456	test_t04_failed_http_delivery	failed.wait	2.0
 test_concurrency_lifecycle.py	457	test_t04_failed_http_delivery	call(timeout)	0.0
 test_concurrency_lifecycle.py	458	test_t04_failed_http_delivery	call(timeout)	0.0
@@ -408,7 +416,7 @@ test_concurrency_lifecycle.py	488	test_t07_replace_before_managed_admission	tool
 test_concurrency_lifecycle.py	527	test_t08_interrupt_only_one_member	tool(timeout)	2.0
 test_concurrency_lifecycle.py	543	test_g01_update_waits_for_accepted_job	UPDATE_IDLE_SECONDS	0.0
 test_concurrency_lifecycle.py	544	test_g01_update_waits_for_accepted_job	retry_after_s	1.0
-test_concurrency_lifecycle.py	551	test_g01_update_waits_for_accepted_job	test_mcp_concurrency.tool(timeout)	2.0
+test_concurrency_lifecycle.py	551	test_g01_update_waits_for_accepted_job	request(timeout)	2.0
 test_concurrency_lifecycle.py	643	test_t06_peer_sees_broadcast_queued_behind_sibling	tool(timeout)	0.0
 test_concurrency_lifecycle.py	648	test_t06_peer_sees_broadcast_queued_behind_sibling	tool(timeout)	0.0
 test_concurrency_lifecycle.py	670	test_t09_unknown_helper_keeps_measured_usage	tool(timeout)	2.0
@@ -447,8 +455,8 @@ test_env_docker.py	177	test_failed_start_reaps_new_daemon.launch	embedded time.s
 test_env_docker.py	379	test_killed_starter_reaps_unready_daemon	time.sleep	0.02
 test_env_docker.py	386	test_killed_starter_reaps_unready_daemon	time.sleep	0.05
 test_env_round_trips.py	26	test_fork_command_round_trips.delay.request	time.sleep	0.3
-test_ephemeral_history.py	57	test_default_codex_history	test_agent_tools.call(timeout)	2.0
-test_ephemeral_history.py	245	test_worker_history_loss_yields_no_answer	test_agent_tools.call(timeout)	2.0
+test_ephemeral_history.py	57	test_default_codex_history	agent_call(timeout)	2.0
+test_ephemeral_history.py	245	test_worker_history_loss_yields_no_answer	agent_call(timeout)	2.0
 test_exec_plane3_hardening.py	273	FakeUpstream._run	asyncio.sleep	0.05
 test_exec_plane3_hardening.py	418	test_protocol_kill_injects_terminate_and_swallows_reply._harness	_recv_json(timeout)	0.1
 test_exec_plane3_hardening.py	449	test_protocol_kill_injects_terminate_and_swallows_reply	_time.sleep	0.05
@@ -604,6 +612,7 @@ test_fix21_k3.py	232	test_fork_queue_deadline	tool(queue_timeout_s)	1.0
 test_fix21_k3.py	294	test_cloudloss_close_rechecks_reservation	tool(queue_timeout_s)	1.0
 test_fix21_k4.py	64	test_receipt_fields	tool(timeout)	1.0
 test_fix21_k4.py	97	test_interrupt_outcome	tool(timeout)	2.0
+test_fix21_k4.py	187	test_timeout_wording	spec.turn_timeout_text(seconds)	2.0
 test_fix22_g1.py	162	test_draft_advice	call(timeout)	0.0
 test_fix22_g1.py	322	test_ack_sources	call(timeout)	0.0
 test_fix22_g1.py	408	test_ledger_coverage_and_replay	dict(wall_ms)	0.019
@@ -703,7 +712,9 @@ test_fix23_h3.py	692	test_terminal_hook_gap	ex.stream(keepalive_s)	0.01
 test_fix23_h4.py	248	test_deadline	parametrize(timeout)	0.0
 test_fix23_h4.py	505	test_timeout_covers_poll	cloud.bootstrap(timeout_s)	2.0
 test_fix23_h4.py	509	test_timeout_covers_poll	elapsed[0]	2.0
+test_fix23_h5.py	283	test_truncated_client	acceptance._wire_client(timeout)	1.0
 test_fix23_h5.py	445	test_partial_room	tool(timeout)	2.0
+test_fix23_h5.py	711	test_wire_marker_delivered	acceptance._wire_client(timeout)	1.0
 test_fix24_turns.py	254	gateway	Harness(confirm_wait_seconds)	0.0
 test_fix24_turns.py	311	test_live_join	ready.wait	2.0
 test_fix25_instructions.py	183	test_hedge_spare_gets_full_rules	time.sleep	0.01
@@ -1114,6 +1125,7 @@ test_machine_review2.py	198	test_nothing_starts_beside_processes_that_do_not_end
 test_machine_review2.py	218	test_a_message_that_was_given_up_cannot_start_late	time.sleep	1.0
 test_machine_review2.py	245	test_a_copied_profile_never_gets_the_requests_of_the_first	time.sleep	3.0
 test_machine_review2.py	295	quick	original(wait)	1.0
+test_machine_review2.py	345	test_a_cut_handshake_is_no_certificate_problem	agent.reach(seconds)	0.0
 test_machine_tunnel.py	35	place	dict(BEAT_S)	0.3
 test_machine_tunnel.py	35	place	dict(SILENCE_S)	2.0
 test_machine_tunnel.py	35	place	dict(START_GAP_S)	0.0
@@ -1124,6 +1136,7 @@ test_machine_tunnel.py	276	test_a_list_that_is_missing_for_a_moment_ends_no_tunn
 test_machine_tunnel.py	338	test_check_reads_the_ssh_server_and_logind_settings	dict(client_alive_interval)	0.0
 test_machine_tunnel.py	582	test_no_answer_of_a_machine_gets_through_unchecked	facts.update(client_alive_interval)	0.0
 test_machine_tunnel.py	685	test_a_forward_in_the_users_config_never_opens	machines.check(wait)	1.0
+test_machine_tunnel.py	793	test_ssh_timeout_is_bounded_when_a_helper_inherits_its_pipes	machines._by_ssh(timeout)	0.5
 test_machine_tunnel.py	794	test_ssh_timeout_is_bounded_when_a_helper_inherits_its_pipes	time.monotonic() - started	2.0
 test_machine_tunnel.py	874	test_check_names_a_gateway_without_the_service_at_once	CATALOG_S	1.0
 test_machine_tunnel.py	902	test_departure_after_upload_closes_the_gateway_connection.leave	asyncio.sleep	0.0
@@ -1140,6 +1153,8 @@ test_machine_workers.py	205	test_activity_and_capabilities	farm.good(timeout)	1.
 test_machine_workers.py	239	test_wait_returns_when_any_worker_ends	farm.good(timeout)	2.0
 test_machine_workers.py	396	test_worker_finishes_with_a_faulty_journal	time.monotonic() - start	1.0
 test_managed_gateway.py	304	_wait_activity	time.sleep	0.1
+test_managed_gateway.py	368	test_wait_inactive_retries_pending_lease_deletion	gw._wait_inactive(seconds)	0.0
+test_managed_gateway.py	403	test_busy_update_preserves_mcp_and_exits_only_after_idle	gw._wait_inactive(seconds)	2.0
 test_managed_gateway.py	454	test_request_wins_race_with_idle_probe	UPDATE_IDLE_SECONDS	0.0
 test_managed_gateway.py	910	test_managed_listener_starts_while_event_marker_disk_stalls.stall	release.wait	2.0
 test_managed_gateway.py	917	test_managed_listener_starts_while_event_marker_disk_stalls	time.monotonic() - start	1.0
@@ -1214,6 +1229,7 @@ test_model_return.py	174	test_a_check_never_waits_behind_the_work_of_the_user	CH
 test_model_return.py	176	test_a_check_never_waits_behind_the_work_of_the_user	slot.acquire(timeout)	0.0
 test_native_exe.py	95	test_acceptance_rejects_bad_header_before_any_launch	dict(timeout)	1.0
 test_native_exe.py	147	test_failed_cli_version_preserves_independent_checks	acceptance._codex_cli(timeout)	1.0
+test_network_json.py	23	test_network_failure_json.fail	network.connect(timeout)	1.0
 test_outage_rules.py	837	test_a_machine_that_its_owner_ends_is_closing_and_raises_no_alarm	time.time() + offset	1.0
 test_outage_rules.py	936	test_top_shows_the_work_the_measured_speed_and_what_is_not_given_out	seconds	0.834
 test_outage_wave.py	167	Machine.works	self.wave.clock.sleep	seconds
@@ -1262,9 +1278,11 @@ test_platform_portability.py	531	test_exec_kill_counts_a_match_that_ended_with_a
 test_podssh_login.py	75	daemon	time.sleep	0.02
 test_podssh_login.py	114	shared	time.sleep	0.05
 test_podssh_login.py	510	test_terminal_resize_interrupt	time.sleep	0.2
+test_podssh_login.py	569	test_keep_file_transfer_on_stock	Capture(timeout_s)	1.0
 test_podssh_pool.py	68	wait_until	time.sleep	0.1
 test_podssh_pool.py	128	test_real_cleanup	embedded time.sleep	30.0
 test_podssh_pool.py	301	test_capture_deadline	embedded time.sleep	30.0
+test_podssh_pool.py	319	test_login_consumes_command_budget	Capture(timeout_s)	1.0
 test_podssh_pool.py	324	test_login_consumes_command_budget.slow_start	time.sleep	1.1
 test_podssh_pool.py	517	test_queue_ends_while_an_installation_holds_the_lock	time.monotonic() - started	4.0
 test_podssh_pool.py	563	silent	embedded time.sleep	0.005
@@ -1420,6 +1438,9 @@ test_r17_p5.py	354	test_detach_stale_local_tool_pause_leaves_remote_running	driv
 test_r17_p5.py	377	test_t2_scope_conflict_in_nested_history	driver.events(timeout)	1.0
 test_r17_p6.py	130	test_p07_image_first	prepare(seconds)	0.0
 test_r17_p6.py	130	test_p07_image_first	prepare(seconds)	0.05
+test_r17_p6.py	179	test_p09_unverified_account_is_unknown	hedge.degraded(seconds)	1.0
+test_r17_p6.py	182	test_p09_unverified_account_is_unknown	hedge.degraded(seconds)	1.0
+test_r17_p6.py	183	test_p09_unverified_account_is_unknown	hedge.degraded(seconds)	1.0
 test_r17_p6.py	198	test_p10_same_account_verified_after_restart	DotPool(queue_s)	0.0
 test_r17_p6.py	216	test_p11_bad_probe_configuration_not_health	DotPool(queue_s)	0.0
 test_r17_p6.py	236	test_canary_policy_stops_before_another_member	DotPool(queue_s)	0.0
@@ -1569,8 +1590,11 @@ test_room_transport.py	446	test_attaching_view_is_not_a_baseline	_later(delay)	0
 test_room_transport.py	474	test_settle_waits_for_turn_after_abandoned_send	_later(delay)	0.2
 test_room_transport.py	586	test_background_fails_fast_while_interactive_holds_room	mgr.delegate(lock_timeout)	0.2
 test_room_transport.py	587	test_background_fails_fast_while_interactive_holds_room	time.monotonic() - started	1.5
+test_room_transport.py	598	test_background_busy_across_processes_via_file_lock	room_turn_lock(timeout)	0.2
 test_room_transport.py	610	test_cancelled_wait_releases_room_lock	_later(delay)	0.2
+test_room_transport.py	618	test_cancelled_wait_releases_room_lock	room_turn_lock(timeout)	0.2
 test_room_transport.py	625	test_cancel_while_waiting_for_lock_raises_and_holds_nothing	_later(delay)	0.1
+test_room_transport.py	631	test_cancel_while_waiting_for_lock_raises_and_holds_nothing	room_turn_lock(timeout)	0.2
 test_round10.py	130	test_direct_refresh_keeps_rotation_on_partial_reply	AuthManager(desktop_wait_seconds)	0.0
 test_round10.py	155	test_retry_budget	time.monotonic() + offset	0.4
 test_round10_review.py	126	direct	AuthManager(desktop_wait_seconds)	0.0
@@ -1768,6 +1792,8 @@ test_two_gateways.py	494	test_open_calls_leave_a_closed_account_when_another_ope
 test_two_gateways.py	668	test_a_request_that_does_not_wait_overtakes_nobody	time.sleep	0.05
 test_upload_slots.py	47	Line.unary	time.sleep	self.takes
 test_upload_slots.py	66	<module>	embedded time.sleep	600.0
+test_upload_slots.py	84	test_the_limit_holds_over_processes_and_a_killed_one_frees_its_place	upload_slots.upload_slot(wait_s)	0.3
+test_upload_slots.py	90	test_the_limit_holds_over_processes_and_a_killed_one_frees_its_place	upload_slots.upload_slot(wait_s)	0.0
 test_upload_slots.py	144	test_an_upload_without_a_place_waits_once	WAIT_S	0.3
 test_upstream_errors.py	239	full	McpDispatcher(max_wait_seconds)	2.0
 test_usage_report.py	1065	test_u01_duplicate_terminal_counts_once_across_reports	ledger.record_turn(wall_ms)	0.027
@@ -1799,6 +1825,7 @@ test_w3_g.py	48	test_attempt_cost_grouping_and_probe_exclusion	ledger.record_tur
 test_w3_g.py	57	test_attempt_cost_grouping_and_probe_exclusion	ledger.record_turn(first_output_ms)	0.0
 test_w3_g.py	76	test_attempt_cost_grouping_and_probe_exclusion	p50_ms	0.0
 test_w3_g.py	76	test_attempt_cost_grouping_and_probe_exclusion	p95_ms	0.04
+test_w3_g.py	180	test_seed_only_recent_typed_member_signals	hedge.degraded(seconds)	1.0
 test_w3_g.py	161	test_seed_only_recent_typed_member_signals	first_output_ms	0.999
 test_w3_g.py	162	test_seed_only_recent_typed_member_signals	first_output_ms	1.0
 test_w3_g.py	167	test_seed_only_recent_typed_member_signals	first_output_ms	2.0
@@ -1912,7 +1939,7 @@ test_worker_completion.py	100	test_room_ledger_failure	entered.wait	2.0
 test_worker_completion.py	101	test_room_ledger_failure	wait_any(timeout)	0.0
 test_worker_completion.py	104	test_room_ledger_failure	wait_any(timeout)	2.0
 test_worker_completion.py	109	test_room_ledger_failure	manager.status(timeout)	2.0
-test_worker_durability.py	35	ready	test_agent_tools.call(timeout)	2.0
+test_worker_durability.py	35	ready	agent_call(timeout)	2.0
 test_worker_durability.py	94	until	time.sleep	0.02
 test_worker_durability.py	104	durable	SETTLE_RETRY_S	0.05
 test_worker_durability.py	104	durable	SETTLE_RETRY_S	0.05

@@ -42,7 +42,7 @@ def cases(root=ROOT):
     for path, module in modules.items():
         tree = ast.parse(path.read_text(encoding="utf-8"))
         relative = path.relative_to(root).as_posix()
-        scan = Visitor(relative, tree)
+        scan = Visitor(relative, tree, root)
         scan.visit(tree)
         by_scope = defaultdict(list)
         for row in scan.rows:

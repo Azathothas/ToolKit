@@ -4,6 +4,7 @@ import ast
 import operator
 import re
 from collections import Counter, namedtuple
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -26,8 +27,42 @@ def name(node):
     return ""
 
 
+def positional(fn):
+    params = [arg.arg for arg in fn.args.posonlyargs + fn.args.args]
+    if params and params[0] in {"self", "cls"}:
+        params.pop(0)
+    return tuple(params)
+
+
+@cache
+def module_signatures(path):
+    signatures = {}
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            signatures[node.name] = positional(node)
+        elif isinstance(node, ast.ClassDef):
+            for method in node.body:
+                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    key = node.name if method.name == "__init__" else f"{node.name}.{method.name}"
+                    signatures[key] = positional(method)
+    return signatures
+
+
+@cache
+def imported_params(root, qualified):
+    parts = qualified.split(".")
+    base = root.parent / "src" if parts[0] == "dot_bridge" else root
+    for end in range(len(parts) - 1, 0, -1):
+        path = base.joinpath(*parts[:end]).with_suffix(".py")
+        if path.is_file():
+            return module_signatures(path).get(".".join(parts[end:]))
+    return None
+
+
 class Visitor(ast.NodeVisitor):
-    def __init__(self, path, tree):
+    def __init__(self, path, tree, root=ROOT):
+        self.root = root
+        self.imports = {}
         self.path = path
         self.scope = []
         self.values = {}
@@ -36,10 +71,7 @@ class Visitor(ast.NodeVisitor):
         self.arguments = {}
         for fn in ast.walk(tree):
             if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                params = [arg.arg for arg in fn.args.posonlyargs + fn.args.args]
-                if params and params[0] in {"self", "cls"}:
-                    params.pop(0)
-                self.arguments.setdefault(fn.name, set()).add(tuple(params))
+                self.arguments.setdefault(fn.name, set()).add(positional(fn))
 
     def number(self, expr):
         if isinstance(expr, (ast.Name, ast.Attribute)):
@@ -81,9 +113,14 @@ class Visitor(ast.NodeVisitor):
     def add(self, line, subject, seconds):
         self.rows.append(Row(self.path, line, ".".join(self.scope) or "<module>", subject, seconds))
 
+    def visit_Import(self, node):
+        for item in node.names:
+            self.imports[item.asname or item.name.split(".")[0]] = item.name if item.asname else item.name.split(".")[0]
+
     def visit_ImportFrom(self, node):
         for item in node.names:
-            if item.asname or node.module in {"time", "asyncio"}:
+            self.imports[item.asname or item.name] = f"{node.module}.{item.name}"
+            if node.module in {"time", "asyncio"}:
                 self.aliases[item.asname or item.name] = f"{node.module}.{item.name}"
 
     def visit_BinOp(self, node):
@@ -183,8 +220,12 @@ class Visitor(ast.NodeVisitor):
             self.record(node.args[-1], target, float("inf") if verb == "sleep" else 3)
         else:
             signatures = self.arguments.get(verb, set())
-            if len(signatures) == 1:
-                for key, value in zip(next(iter(signatures)), node.args):
+            params = next(iter(signatures)) if len(signatures) == 1 else None
+            head, dot, tail = target.partition(".")
+            if head in self.imports and node.args:
+                params = imported_params(self.root, self.imports[head] + dot + tail) or params
+            if params:
+                for key, value in zip(params, node.args):
                     if TIMING.search(key):
                         self.record(value, f"{target}({key})", milliseconds=key.lower().endswith("_ms"))
         for kw in node.keywords:
@@ -203,9 +244,9 @@ class Visitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def findings(path, source):
+def findings(path, source, root=ROOT):
     tree = ast.parse(source)
-    visitor = Visitor(path, tree)
+    visitor = Visitor(path, tree, root)
     visitor.visit(tree)
     return visitor.rows
 
