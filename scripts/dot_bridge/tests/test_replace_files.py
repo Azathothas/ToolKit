@@ -3,6 +3,7 @@ import sys
 
 import pytest
 from guest_files import guest_files  # noqa: F401
+from dot_bridge.replace_files import publish as guest_publish
 
 
 def test_recover_dirty_tree_and_keep_competing_destination(tmp_path):
@@ -273,8 +274,8 @@ def test_move_notice_survives_retry_and_preserves_an_occupied_name(tmp_path):
     assert target.read_text() == "personal note"
 
 
-@pytest.mark.parametrize("failure", ["missing", "ENOSYS", "EOPNOTSUPP", "EXDEV", "ENOSPC"])
-def test_publication_refusal_keeps_both_public_entries(tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize("number", [None, 38, 95, 18, 28], ids=["missing", "ENOSYS", "EOPNOTSUPP", "EXDEV", "ENOSPC"])
+def test_publication_refusal_keeps_both_public_entries(tmp_path, monkeypatch, number):
     import errno
     from types import SimpleNamespace
     from dot_bridge import replace_files as files
@@ -284,14 +285,15 @@ def test_publication_refusal_keeps_both_public_entries(tmp_path, monkeypatch, fa
     target.write_bytes(b"previous")
 
     def refused(*args):
-        files.ctypes.set_errno(getattr(errno, failure))
+        files.ctypes.set_errno(number)
         return -1
 
-    library = SimpleNamespace() if failure == "missing" else SimpleNamespace(renameat2=refused)
+    library = SimpleNamespace() if number is None else SimpleNamespace(renameat2=refused)
     monkeypatch.setattr(files.ctypes, "CDLL", lambda *a, **kw: library)
     with pytest.raises(files.PublishRefused) as caught:
-        files.publish(incoming, target, exchange=True)
-    assert caught.value.errno == getattr(errno, "ENOSYS" if failure == "missing" else failure)
+        # The Windows guest fixture replaces files.publish with os.rename for transfer tests.
+        guest_publish(incoming, target, exchange=True)
+    assert caught.value.errno == (errno.ENOSYS if number is None else number)
     assert incoming.read_bytes() == b"new" and target.read_bytes() == b"previous"
 
 
