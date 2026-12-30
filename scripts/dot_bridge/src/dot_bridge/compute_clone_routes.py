@@ -187,6 +187,9 @@ def receive(root, source, sink):
             folder = root / digest
             folder.mkdir(mode=0o700, exist_ok=True)
             valid_place(folder)
+            partial = folder / "partial"
+            partial.mkdir(mode=0o700, exist_ok=True)
+            valid_place(partial)
             result = "ready"
         elif folder is None:
             raise IntegrityError
@@ -214,7 +217,7 @@ def receive(root, source, sink):
             pending = None
             if result == "send":
                 prefix = b""
-                for saved in folder.glob(part.name + "." + want + ".part-*"):
+                for saved in partial.glob(part.name + "." + want + ".part-*"):
                     if saved.is_symlink() or not saved.is_file():
                         raise IntegrityError
                     with saved.open("rb") as stream:
@@ -226,7 +229,9 @@ def receive(root, source, sink):
                 pending = part, length, want, prefix
         elif action == "data" and pending:
             part, length, want, prefix = pending
-            with tempfile.NamedTemporaryFile(dir=folder, prefix=part.name + "." + want + ".part-", delete=False) as out:
+            with tempfile.NamedTemporaryFile(
+                dir=partial, prefix=part.name + "." + want + ".part-", delete=False
+            ) as out:
                 temp = Path(out.name)
                 out.write(prefix)
                 proof = hashlib.sha256(prefix)
@@ -384,7 +389,8 @@ def transfer(source, roads, *, start=None, sample_seconds=3, streams=(1, 4, 16))
         size = os.fstat(stream.fileno()).st_size
         digest = checksum(stream)
     offset = sent = 0
-    retries = {}
+    last_gap = None
+    failures = 0
     decisions = []
     reason = "highest acknowledged bytes per second"
     while choices:
@@ -444,10 +450,18 @@ def transfer(source, roads, *, start=None, sample_seconds=3, streams=(1, 4, 16))
                         measurements=[dict(road=r, streams=n, bytes_per_second=v) for (r, n), v in samples.items()],
                     )
         except (ConnectionError, TimeoutError):
-            key = choices.pop(0)
-            if retries.get(key) != offset:
-                choices.append(key)
-                retries[key] = offset
+            if last_gap != offset:
+                last_gap = offset
+                failures = 0
+            failures += 1
+            choices.append(choices.pop(0))
+            # Try every measured path before waiting. Bound a permanent outage
+            # while allowing a new retry budget once verified progress resumes.
+            rounds, remaining = divmod(failures, len(choices))
+            if rounds >= 6:
+                break
+            if not remaining:
+                time.sleep(2 ** (rounds - 1))
             reason = "connection ended"
     raise TransportError("All measured paths ended. Repeat the transfer to resume verified blocks.")
 

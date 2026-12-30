@@ -149,3 +149,53 @@ def test_sixteen_streams_keep_working_past_a_slow_range(tmp_path, monkeypatch):
     assert {1, 4, 16} <= set(measured)
     assert report["decisions"][0]["streams"] == 16
     assert report["sent_bytes"] == 67
+
+
+def test_repeated_breaks_resume_only_missing_bytes(tmp_path, monkeypatch):
+    source = tmp_path / "archive"
+    source.write_bytes(b"abcdefghij")
+    sink = tmp_path / "sink"
+    attempts = []
+    sleeps = []
+    monkeypatch.setattr(routes, "BLOCK", 4)
+    monkeypatch.setattr(routes, "measure", lambda *args: 1)
+    monkeypatch.setattr(routes.time, "sleep", sleeps.append)
+
+    class Interrupted(routes.Peer):
+        def put(self, offset, data):
+            if offset == 4 and len(attempts) < 3:
+                attempts.append(offset)
+                raise routes.TransportError()
+            return super().put(offset, data)
+
+    def start(road):
+        return Interrupted([sys.executable, "-IB", routes.__file__, "receive", str(sink)])
+
+    result = routes.transfer(source, {"relay": []}, streams=(1,), start=start)
+    assert result["sent_bytes"] == 10
+    assert len(attempts) == 3 and sleeps and all(0 < s <= 30 for s in sleeps)
+    assert (sink / result["sha256"] / "archive").read_bytes() == source.read_bytes()
+
+
+def test_resume_search_does_not_scan_completed_blocks(tmp_path, monkeypatch):
+    import io
+    from pathlib import Path
+
+    digest = hashlib.sha256(b"ab").hexdigest()
+    calls = []
+    original = Path.glob
+
+    def checked(folder, *args):
+        calls.append(folder)
+        return original(folder, *args)
+
+    monkeypatch.setattr(Path, "glob", checked)
+    stream = io.BytesIO()
+    routes.header(stream, ["begin", digest, 2, 1])
+    for offset, byte in enumerate((b"a", b"b")):
+        routes.header(stream, ["need", offset, 1, hashlib.sha256(byte).hexdigest()])
+        routes.header(stream, ["data"])
+        stream.write(byte)
+    stream.seek(0)
+    routes.receive(tmp_path / "sink", stream, io.BytesIO())
+    assert tmp_path / "sink" / digest not in calls
