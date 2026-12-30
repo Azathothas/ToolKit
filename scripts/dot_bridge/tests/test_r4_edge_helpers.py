@@ -37,13 +37,17 @@ def test_normalized_previews(tmp_path, capsys, as_json):
 
 
 def test_dotted_preview_scaling():
-    def duration(size):
-        start = time.perf_counter()
-        for _ in range(3):
-            watch_codex._short("a." * size)
-        return time.perf_counter() - start
+    """Eight times the text takes about eight times the work, and 64 times if each piece looks at all the others.
 
-    assert duration(8000) < 12 * duration(2000) + 0.04
+    Processor time, and the best of several: a machine can stop a process in the middle of one measurement."""
+
+    def work(size):
+        start = time.process_time()
+        watch_codex._short("a." * size)
+        return time.process_time() - start
+
+    short, long = (min(times) for times in zip(*((work(2000), work(16000)) for _ in range(7)), strict=True))
+    assert long < 24 * short
 
 
 def test_log_labels(tmp_path):

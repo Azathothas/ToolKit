@@ -54,7 +54,16 @@ def test_a_killed_run_still_names_what_failed():
 @pytest.mark.skipif(os.name == "nt", reason="taskkill says nothing about a process that has ended")
 def test_a_pass_over_its_limit_that_ends_by_itself_still_gets_its_summary(tmp_path):
     ready = tmp_path / "ready"
-    program = f"try: open({str(ready)!r}, 'w').close(); __import__('time').sleep(60)\nexcept KeyboardInterrupt: pass\n"
+    # Short sleeps: Python sleeps on to the end if the interrupt comes just before the system call of a sleep.
+    program = f"""
+import time
+try:
+    open({str(ready)!r}, "w").close()
+    while True:
+        time.sleep(0.05)
+except KeyboardInterrupt:
+    pass
+"""
     process = subprocess.Popen([sys.executable, "-c", program], start_new_session=True)
     while not ready.exists():
         assert process.poll() is None

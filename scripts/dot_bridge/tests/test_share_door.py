@@ -351,8 +351,9 @@ def test_a_job_that_does_not_end_is_told_and_the_next_look_tries_again(tmp_path,
     job = subprocess.Popen(["sleep", "300"])
     monkeypatch.setattr(share_door, "root", lambda: tmp_path)
     monkeypatch.setattr(share_door, "members", lambda ident: {job.pid})
-    monkeypatch.setattr(share_door.time, "sleep", lambda seconds: None)
     with monkeypatch.context() as patch, pytest.raises(OSError, match="1 of its programs did not end"):
+        # Only here, where nothing can end. The next look needs its waits: a killed job takes a moment to go.
+        patch.setattr(share_door.time, "sleep", lambda seconds: None)
         patch.setattr(share_door.os, "pidfd_open", lambda pid: (_ for _ in ()).throw(PermissionError))
         patch.setattr(share_door.subprocess, "run", lambda *a, **k: None)
         share_door.close(folder)
