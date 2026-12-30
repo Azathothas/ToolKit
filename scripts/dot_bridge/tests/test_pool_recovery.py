@@ -2555,3 +2555,64 @@ def test_backward_clock_step_does_not_retire_an_admitted_turn(tmp_path, monkeypa
     with pytest.raises(BridgeError) as expired, replay.claim(tmp_path, key):
         pytest.fail("an expired receipt was admitted")
     assert expired.value.reason == "receipt_closed"
+
+
+def test_pause_keeps_environment_bound(h, monkeypatch, tmp_path):
+    from dot_bridge.gateway_share import Shares
+
+    client = managed_client(h, monkeypatch, tmp_path)
+    assert client.post() is not None
+    shares = Shares(h.home)
+    shares.pause(h.where()[0], None)
+    assert client.say().post() is None and "environment" in client.message
+    assert len(h.asb.added) == 1
+    shares.resume(h.where()[0])
+    assert client.post() is not None
+    assert len(h.asb.added) == 2 and len(set(h.where())) == 1
+
+
+def test_paused_account_tracks_tool_across_restart(h):
+    from dot_bridge.gateway_share import Shares
+
+    client = paused(h)
+    shares = Shares(h.home)
+    shares.pause(h.where()[0], None)
+    assert shares.list()[0]["running"] == {"dot": 1}
+    h.server.state.bridge.hand_over()
+    h.restart()
+    [row] = shares.list()
+    assert row["unconfirmed"] or row["running"]
+    assert client.work(10) == "finished after 1"
+    [row] = shares.list()
+    assert not row["unconfirmed"] and not row["running"] and row["last_use_at"]
+    assert len(h.asb.added) == 1
+
+
+def test_pause_counts_submission_after_lost_ack(h):
+    from dot_bridge.gateway_share import Shares
+
+    client = Client(h).say()
+    lose_submission(client)
+    reply = h.service.reply
+
+    def offline(name, value):
+        if name == "ADD_USER_MESSAGE":
+            h.service.down = True
+        return reply(name, value)
+
+    h.service.reply = offline
+    h.service.silent = True
+    client.patience = 1.0
+    assert client.post() is None
+    assert len(h.service.running()) == 1
+    shares = Shares(h.home)
+    shares.pause(h.where()[0], None)
+    [row] = shares.list()
+    assert row["unconfirmed"] or row["running"]
+    h.service.down = False
+    h.service.wake(old=True)
+    client.patience = ANSWER_S
+    assert client.work(12) == "finished after 1"
+    [row] = shares.list()
+    assert not row["running"] and not row["unconfirmed"] and row["last_use_at"]
+    assert len(h.asb.added) == 1

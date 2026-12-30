@@ -299,10 +299,11 @@ class Shares:
                 return warning
             if warning and not allow_last:
                 raise ValidationError(warning + " Use --allow-last to confirm.")
+            now = time.time()
             if credits in ("both", "codex"):
                 db.execute(
                     "INSERT INTO codex_pauses VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET until=excluded.until",
-                    (name, time.time(), until),
+                    (name, now, until),
                 )
             if credits == "codex":
                 return warning
@@ -319,7 +320,7 @@ class Shares:
                 )
             db.execute(
                 "INSERT INTO pauses VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET until=excluded.until",
-                (name, time.time(), until, *(previous or (None, None))),
+                (name, now, until, *(previous or (None, None))),
             )
             db.execute("INSERT OR REPLACE INTO limits VALUES('account',?,0,?)", (name, until))
             return warning
@@ -480,7 +481,7 @@ class Shares:
                 raise ValidationError("Account is paused. Resume it before removing its limit.")
             db.execute("DELETE FROM limits WHERE kind=? AND name=?", (kind, name))
 
-    def _activity(self, db, name, since):
+    def _activity(self, db, name, since, credits):
         running = {}
         unknown = 0
         for kind, holder, count in db.execute(
@@ -496,19 +497,25 @@ class Shares:
         work = ", ".join(f"{count} {kind}" for kind, count in sorted(running.items())) or "none"
         if unknown:
             work += f", {unknown} unconfirmed after reader loss"
+        label = {"both": "Dot and Codex", "dot": "Dot", "codex": "Codex"}[credits]
         return dict(
+            credits=credits,
             paused=True,
             since=timestamp(since),
             running=running,
             unconfirmed=unknown,
             last_use_at=finished,
-            summary=f"{name} paused since {timestamp(since)}. Running: {work}. Last observed end: {finished or 'unknown'}.",
+            summary=f"{name} paused for {label} credits since {timestamp(since)}. Running: {work}. Last observed end: {finished or 'unknown'}.",
         )
 
     def list(self):
         with self.transaction() as db:
             # An older writer can remove the compatibility limit. Always show the actual pause.
             pauses = dict(db.execute("SELECT name,since FROM pauses"))
+            codex = {
+                name: (since, end)
+                for name, since, end in db.execute("SELECT name,since,until FROM codex_pauses ORDER BY name")
+            }
             rows = db.execute(
                 "SELECT * FROM limits WHERE (until IS NULL OR until>?) AND (kind!='account' OR name NOT IN (SELECT name FROM pauses)) "
                 "UNION ALL SELECT 'account',name,0,until FROM pauses ORDER BY kind,name",
@@ -518,16 +525,19 @@ class Shares:
             for kind, name, n, end in rows:
                 item = {kind: name, "max": n, "until": timestamp(end) if end else None}
                 if kind == "account" and name in pauses:
-                    item.update(self._activity(db, name, pauses[name]), credits="dot")
+                    credits = "dot"
+                    if codex.get(name) == (pauses[name], end):
+                        credits = "both"
+                        del codex[name]
+                    item.update(self._activity(db, name, pauses[name], credits))
                 result.append(item)
-            for name, since, end in db.execute("SELECT * FROM codex_pauses ORDER BY name"):
+            for name, (since, end) in codex.items():
                 result.append(
                     dict(
                         account=name,
                         max=0,
-                        credits="codex",
                         until=timestamp(end) if end else None,
-                        **self._activity(db, name, since),
+                        **self._activity(db, name, since, "codex"),
                     )
                 )
             return result
