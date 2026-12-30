@@ -144,6 +144,58 @@ if __name__ == "__main__":
     asyncio.run(tunnel(Path(sys.argv[1]), "hold"))
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux parent-death signal and subreaper")
+def test_overlapping_ssh_attempts_share_a_keeper():
+    from dot_bridge import ssh_family
+
+    if hasattr(ssh_family, "_keeper") and not ssh_family._keeper():
+        pytest.skip("Kernel lacks shared keeper support")
+    script = """
+import ctypes, os, sys
+sig = ctypes.c_int()
+assert ctypes.CDLL(None).prctl(2, ctypes.byref(sig), 0, 0, 0) == 0
+print(os.getppid(), os.getpid() == os.getpgrp(), sig.value, flush=True)
+sys.stdin.buffer.read()
+"""
+    with contextlib.ExitStack() as stack:
+        parents = set()
+        for _ in range(4):
+            proc = stack.enter_context(
+                ssh_family.open_ssh(
+                    [sys.executable, "-IS", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+                )
+            )
+            parent, leader, death = proc.stdout.readline().split()
+            parents.add(parent)
+            assert leader == b"True"
+            assert int(death) != 0
+        assert len(parents) == 1
+
+        async def interrupt_one():
+            async with ssh_family.connect(
+                [sys.executable, "-IS", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            ) as other:
+                assert (await other.stdout.readline()).split()[0] in parents
+
+        asyncio.run(interrupt_one())
+        assert proc.poll() is None
+        proc.stdin.close()
+        assert proc.wait(timeout=5) == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux kernel feature detection")
+def test_kernel_without_pidfd_still_owns_ssh():
+    script = """
+import os, sys
+def unsupported(pid, flags=0):
+    raise OSError("pidfd_open unavailable")
+os.pidfd_open = unsupported
+from dot_bridge import ssh_family
+assert ssh_family.run([sys.executable, "-IS", "-c", "pass"]).returncode == 0
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
+
+
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_windows_context_releases_the_process_handle(monkeypatch, asynchronous):
     """Holding a finished result must not hold a Windows process handle."""

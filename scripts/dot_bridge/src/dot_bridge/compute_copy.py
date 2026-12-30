@@ -142,6 +142,7 @@ def bundle(way):
             "relay_copy.py",
             "ssh_family.py",
             "ssh_guard.py",
+            "ssh_keeper.py",
         ):
             archive.write(Path(__file__).with_name(name), name)
         if way == RENDEZVOUS:

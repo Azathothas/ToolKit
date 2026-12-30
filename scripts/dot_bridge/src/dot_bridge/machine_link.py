@@ -64,7 +64,7 @@ def tools():
     """What `machine check` and every start keep on a machine, so that a worker there can lead workers elsewhere."""
     found = {
         name: Path(__file__).with_name(name).read_bytes()
-        for name in ("machine_crew.py", "machine_rules.py", "ssh_family.py", "ssh_guard.py")
+        for name in ("machine_crew.py", "machine_rules.py", "ssh_family.py", "ssh_guard.py", "ssh_keeper.py")
     }
     return {name: text.replace(b"\r\n", b"\n").decode("utf8") for name, text in found.items()}
 

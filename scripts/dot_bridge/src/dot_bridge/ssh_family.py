@@ -2,11 +2,31 @@
 """Own an SSH attempt, including wrappers and proxies holding inherited pipes."""
 
 import contextlib
+import functools
 import os
 import subprocess
 import sys
 import threading
 from pathlib import Path
+
+
+_native_popen = subprocess.Popen
+
+
+@functools.lru_cache(maxsize=1)
+def _linux_keeper():
+    if os.path.exists("/proc/thread-self/status"):
+        if __package__:
+            from . import ssh_keeper
+        else:
+            import ssh_keeper
+        if ssh_keeper.supported():
+            return ssh_keeper
+
+
+def _keeper():
+    if sys.platform == "linux":
+        return _linux_keeper()
 
 
 def _command(argv, options):
@@ -67,7 +87,10 @@ def stop(proc):
 
 @contextlib.contextmanager
 def open_ssh(argv, *, launch=subprocess, **options):
-    proc = launch.Popen(_command(argv, options), **options)
+    if launch.Popen is _native_popen and (keeper := _keeper()):
+        proc = keeper.Process(argv, **options)
+    else:
+        proc = launch.Popen(_command(argv, options), **options)
     watcher = _job(proc) if os.name == "nt" else None
     try:
         yield proc
@@ -101,7 +124,11 @@ def run(argv, *, input=None, timeout=None, capture_output=False, check=False, **
 async def connect(argv, **options):
     import asyncio
 
-    start = asyncio.create_task(asyncio.create_subprocess_exec(*_command(argv, options), **options))
+    if keeper := _keeper():
+        task = keeper.connect(argv, limit=options.pop("limit", 65536), **options)
+    else:
+        task = asyncio.create_subprocess_exec(*_command(argv, options), **options)
+    start = asyncio.create_task(task)
     watcher = None
     try:
         proc = await asyncio.shield(start)
