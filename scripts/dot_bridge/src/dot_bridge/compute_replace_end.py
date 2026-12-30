@@ -92,8 +92,32 @@ def transfer(rows, item):
     slot = item["candidates"][item["winner"]]
     source = identity(rows[old], old, item["disk"])
     dest = identity(rows[new], new, slot["disk"], source=False)
-    if dest.get("replacement_receipt") == item["id"] and source.get("replacement_retire") == item["id"]:
+    clone = item.get("operation") == "clone"
+    fork = item.get("destination") if clone else None
+    if clone and (item.get("activation") != {"state": "verified", "name_moved": False} or item.get("end_old")):
+        refuse(
+            "clone_activation_unverified",
+            "The clone has no verified activation. Repeat the clone before moving its name.",
+        )
+    if dest.get("replacement_receipt") == item["id"] and (
+        source.get("replacement_retire") == item["id"]
+        or fork
+        and compute_session.alias_of(dest) == fork
+        and compute_session.alias_of(source) == item["alias"]
+    ):
         return False
+    if clone and source.get("replacement_source_claim") != item["id"]:
+        refuse("conflict", "The source reservation changed. Check compute list.")
+    if clone and (
+        not isinstance(item.get("keep_source"), dict)
+        or item["keep_source"].get("until", 1) is not None
+        or not isinstance(item["keep_source"].get("set_at"), (int, float))
+        or source.get("keep") != item.get("previous_keep")
+        or source.get("clone_source_receipt") != item.get("previous_clone")
+    ):
+        refuse("conflict", "The source keep setting changed. Repeat the clone before moving its name.")
+    if fork and (fork in rows or any(fork in compute_session.lease_names(row) for row in rows.values())):
+        refuse("conflict", "Another lease has the requested clone name. Inspect compute list.")
     require_fit(dest)
     if item.get("target") == "--unfit":
         fault = compute_fitness.verdict(source, time.time())
@@ -132,6 +156,14 @@ def transfer(rows, item):
     deadline = compute_lifecycle.renewal_target(rows[old])
     duration = max(1, math.floor(deadline - compute_lifecycle.allocation_time(rows[new])))
     dest["replacement_lifetime"] = {"until": deadline, "ttl_seconds": duration}
+    if clone:
+        dest["clone_receipt"] = item["id"]
+    if fork:
+        dest.update(alias=fork, replacement_receipt=item["id"], ttl_seconds=duration)
+        dest.pop("fleet")
+        source.pop("replacement_source_claim")
+        source.update(keep=item["keep_source"], clone_source_receipt=item["id"])
+        return True
     # Every write until this point was only to the journal. These two rows enter one atomic registry replacement.
     if note := source.pop("group", None):
         dest["group"] = group_intent(note)
@@ -156,7 +188,11 @@ def transfer(rows, item):
     source.pop("replacement_source_claim", None)
     source.update(alias=item["winner"], replacement_retire=item["id"])
     dest.update(alias=item["alias"] or item["winner"], ttl_seconds=duration, replacement_receipt=item["id"])
-    if not item.get("end_old"):
+    if clone:
+        from .compute_replace_old import old_name
+
+        source.update(alias=old_name(rows, item), keep=item["keep_source"], clone_source_receipt=item["id"])
+    elif not item.get("end_old"):
         from .compute_replace_old import retain
 
         retain(rows, item, source)

@@ -62,7 +62,12 @@ def snapshot(manager, target, visible=None):
             if named:
                 raise BridgeError(detail, code="replacement_pending")
             continue
-        if named and target != handle and (receipt := member.get("replacement_receipt")):
+        if (
+            named
+            and target != handle
+            and (receipt := member.get("replacement_receipt"))
+            and receipt != member.get("clone_receipt")
+        ):
             if Plan.by_id(manager.path.parent, receipt) is None:
                 raise BridgeError(
                     f"{handle} already received this name in a replacement. This PC lacks its receipt. "

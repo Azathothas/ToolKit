@@ -149,7 +149,8 @@ def previous(manager, target, visible=None):
             "from dot_bridge compute list.",
             code="conflict",
         )
-    if worker and (kept or member.get("replacement_receipt")):
+    receipt = member.get("replacement_receipt")
+    if worker and (kept or receipt and receipt != member.get("clone_receipt")):
         return worker, next(iter(kept), None)
     return None
 

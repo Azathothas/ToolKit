@@ -41,3 +41,46 @@ def reserve_batch(manager, item, save, say):
             replace.release_source_claim(manager, item)
         item["stage"] = following
         save()
+
+
+def committed(manager, item):
+    from .compute_replace_work import candidate
+
+    if not item.get("winner"):
+        return False
+    return ((manager.record(candidate(item)) or {}).get("compute") or {}).get("replacement_receipt") == item["id"]
+
+
+def publish(manager, item, save):
+    from . import compute_draft, compute_fleet_look, compute_replace_end as end, compute_replace_tailnet as tailnet
+    from .compute_session import write_ssh_names
+
+    if item["stage"] == "handover":
+        with end.exclusion(manager, item):
+            if not committed(manager, item):
+                tailnet.prepare(manager, item)
+                save()
+                end.handover(manager, item)
+        item["stage"] = "publish"
+        save()
+    if item["stage"] == "publish":
+        write_ssh_names(manager.home, manager.records)
+        if not item.get("destination"):
+            tailnet.move(manager, item, park=True)
+            tailnet.move(manager, item, park=False)
+            tailnet.verify(manager, item)
+            end.confirm_group(manager, item, publish=True)
+            if item.get("group"):
+                end.withdraw(manager, item)
+            end.release_target(manager, item)
+
+            def finish(source):
+                if source.get("replacement_retire") not in (None, item["id"]):
+                    raise BridgeError("The source handover changed. Inspect compute list.", code="conflict")
+                for key in ("replacement_retire", "replacement_access", "replacement_door"):
+                    source.pop(key, None)
+                source["schema"] = compute_draft.SCHEMA
+
+            compute_fleet_look.change(manager, item["handle"], finish)
+        item["stage"] = "complete"
+        save()
