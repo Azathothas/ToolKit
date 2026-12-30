@@ -4160,13 +4160,9 @@ def create_http_server(
                     )
                     if not families and (preset or (automatic and not resolve_model(aliases, base, None, None)[3])):
                         read_rows = partial(self._catalog_rows, live_only=True) if automatic else self._catalog_rows
-                        row_sets = read_rows(
-                            principal,
-                            pctx,
-                            state.dispatcher._get_clients(pctx),
-                            req.model,
-                            cached_only=bool(shares.paused(pctx.name, "both")),
-                        )
+                        if shares.paused(pctx.name, "both"):
+                            read_rows = partial(read_rows, cached_only=True)
+                        row_sets = read_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
                         if automatic and state.dot_pool and not any(row_sets):
                             row_sets = self._pool_family_rows(principal, req.model)
                             family_home = None  # Each offer was checked against its own profile's refusals.
