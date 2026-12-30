@@ -1998,6 +1998,7 @@ def create_http_server(
         ) -> None:
             if (
                 exc.code in _CODEX_QUOTA_CODES
+                and not isinstance(exc, codex_limits.RecordedLimit)
                 and self._codex_quota is not None
                 and (not self._held_writer or empty_response)
             ):
@@ -4721,7 +4722,9 @@ def create_http_server(
                 request.account_scope = _account_id(bundle, member)
                 member.verify_account(request.account_scope)
                 if codex:
-                    self._codex_ticket = codex_limits.ticket(ctx.codex_home)
+                    self._codex_ticket = (
+                        codex_limits.ticket(ctx.codex_home) if resume else codex_limits.admit(ctx.codex_home)
+                    )
                     self._codex_quota, self._codex_member = getattr(bundle, "quota", None), ctx.codex_home
                 window = windows.get((member.account, request.model), request.context_window)
                 first, room = request.first_window, largest.get((member.account, request.model))

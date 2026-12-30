@@ -142,3 +142,24 @@ def test_overlapping_requests_cannot_confirm_each_other(closed):
 
     read(home, delayed)
     assert limits.blocked(limits.health(home))
+
+
+def test_fifty_waiters_share_one_early_retry(closed):
+    from concurrent.futures import ThreadPoolExecutor
+
+    home, clock = closed
+    for _ in range(2):
+        read(home, Mock(return_value=usage(0)))
+        clock.monotonic.return_value += 10
+
+    def dispatch(_):
+        try:
+            return limits.admit(home)
+        except limits.RecordedLimit:
+            return None
+
+    with ThreadPoolExecutor(50) as pool:
+        tickets = list(filter(None, pool.map(dispatch, range(50))))
+    assert len(tickets) == 1
+    limits.served(tickets[0])
+    assert not limits.ticket(home)

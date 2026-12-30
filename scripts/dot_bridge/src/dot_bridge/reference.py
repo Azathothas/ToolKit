@@ -2191,7 +2191,9 @@ A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen
 
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
 The pool skips that account until reset, with a minimum scheduled delay of one minute or fifteen minutes without a reset.
-A successful turn clears the refusal early. Two consecutive open usage readings at least five seconds apart also clear it.
+A successful turn clears the refusal early.
+Two consecutive open usage readings at least five seconds apart let one real request try early.
+The pool keeps the refusal until a turn succeeds or the deadline passes.
 While requests wait or receive this refusal, gateways sharing a home can check usage once every five minutes.
 The gateway sends no Codex test turn.
 Send `x-dot-bridge-force: 1` for one try through the recorded limit. The operator's cap still applies.

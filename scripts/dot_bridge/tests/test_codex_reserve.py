@@ -735,3 +735,44 @@ def test_background_reads_share_budget_and_resume_stream(reserve, tmp_path, monk
         assert completed(stream.result(8))["output_text"] == "OK"
         assert reads[-1] == (1600, "a") and len(reads) == 3
         assert reserve.turns == [("a", "codex")]
+
+
+def test_false_zeros_allow_only_one_turn_before_refusal(reserve, tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from test_early_reset import read, usage
+    from test_limit_wait import clients
+
+    reserve.shares.set(*CODEX, 10, None)
+    reserve.full.update("ab")
+    now = Mock(return_value=1000)
+    monkeypatch.setattr(codex_limits, "time", SimpleNamespace(monotonic=now, time=time.time))
+    home = tmp_path / "a"
+    weekly = (datetime.now(UTC) + timedelta(days=2)).replace(microsecond=0).isoformat()
+    bundle = reserve.h.dispatcher._get_clients(SimpleNamespace(codex_home=home))
+    bundle.quota.after_refusal.return_value = dict(weekly_window=dict(used_percent=100, reset_at=weekly))
+    codex_limits.remember(tmp_path / "b")
+    codex_limits.remember(home, weekly)
+    for _ in range(2):
+        read(home, Mock(return_value=usage(0)))
+        now.return_value += 10
+    entered, release = threading.Event(), threading.Event()
+    original = reserve.h.asb.script
+
+    def slow(*args):
+        if not entered.is_set():
+            entered.set()
+            release.wait(10)
+        return original(*args)
+
+    reserve.h.asb.script = slow
+    with clients(reserve.h) as pool:
+        first = pool.submit(reserve.ask, "one")
+        try:
+            assert entered.wait(5)
+            assert reserve.ask("two").status_code == 429
+            assert not reserve.turns
+        finally:
+            release.set()
+        assert first.result(5).status_code == 429
+    assert len(reserve.turns) == 1
+    assert codex_limits.health(home)["retry_after"] == weekly

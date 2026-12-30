@@ -183,6 +183,29 @@ def ticket(home):
         return key, rows[key]
 
 
+def admit(home):
+    """Consume one early retry under the shared lock, after pool selection."""
+    before = ticket(home)
+    if not before or forced():
+        return before
+    key, row = before
+    try:
+        with _checks() as (rows, data):
+            if key not in rows:
+                return None
+            # Selection may have raced another gateway taking the retry or recording a 429.
+            evidence = health(home)
+            if blocked(evidence):
+                raise refusal(evidence)
+            check = data["accounts"].get(key, {})
+            if rows[key] == row == check.get("row") and check.pop("ready", False):
+                check.pop("first", None)
+                check["trial"] = time.monotonic()
+            return key, rows[key]
+    except _STORE_ERRORS as exc:
+        raise refusal(dict(retry_after=_stamp(row["until"]))) from exc
+
+
 def served(before):
     """A completed turn supersedes the refusal seen before dispatch."""
     if before:
@@ -206,13 +229,16 @@ def observe(before, raw, *, started=None):
         first = check.get("first")
         if not _open(raw):
             check.pop("first", None)
+            check.pop("ready", None)
         elif check.get("row") != row:
             data["accounts"][key] = dict(row=row, first=now, read=now)
+        elif 0 <= now - check.get("trial", -CHECK_S) < CHECK_S:
+            return
         elif first is None or now < first:
             check["first"] = now
         elif (now if started is None else started) - first >= CONFIRM_S:
-            del rows[key]
-            atomic_write_text(_path(), json.dumps(rows), private=True)
+            # Keep the old row visible to gateways that do not know about early retries.
+            check["ready"] = True
 
 
 def member_evidence(home):
@@ -220,7 +246,10 @@ def member_evidence(home):
     if not (key := scope(home)):
         return {}
     row = _read().get(key, {})
-    if not row or (deadline := _deadline(row, _schedule()["accounts"].get(key))) <= time.time():
+    check = _schedule()["accounts"].get(key) if row else None
+    if isinstance(check, dict) and check.get("row") == row and check.get("ready"):
+        return dict(member=key[:16], state="unknown", count=0, early_retry=True)
+    if not row or (deadline := _deadline(row, check)) <= time.time():
         return dict(member=key[:16], state="unknown", count=0)
     until = _stamp(deadline)
     return dict(
@@ -258,7 +287,8 @@ def refusal(evidence):
 
 
 def _public(key, row):
-    deadline = _deadline(row, _schedule()["accounts"].get(key))
+    check = _schedule()["accounts"].get(key)
+    deadline = _deadline(row, check)
     if deadline <= time.time():
         return None
     ref = "codex-" + hashlib.sha256(json.dumps([key, row], sort_keys=True).encode()).hexdigest()[:32]
@@ -269,6 +299,7 @@ def _public(key, row):
         why="Recorded Codex usage limit" if row.get("named") else "Recorded Codex usage limit without a reset time",
         ref=ref,
         command=f"dot_bridge recovery clear {ref}",
+        **({"early_retry": True} if isinstance(check, dict) and check.get("row") == row and check.get("ready") else {}),
     )
 
 

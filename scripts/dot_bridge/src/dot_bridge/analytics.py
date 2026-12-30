@@ -2331,7 +2331,10 @@ def codex_text(summary):
     text = f"5h {window('window_5h')}, weekly {window('window_week')}, limit reached {reached}"
     text += ". " + workspace_text(summary)
     if limit := summary.get("recorded_limit"):
-        text += f" Pool retry at {limit['until']}. Preview removal with {limit['command']}."
+        if limit.get("early_retry"):
+            text += " One early pool retry is available."
+        else:
+            text += f" Pool retry at {limit['until']}. Preview removal with {limit['command']}."
     if summary["asb_nulls"]:
         text += " ASB returned null usage or duration fields."
     return text
