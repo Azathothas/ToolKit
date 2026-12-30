@@ -989,15 +989,20 @@ def left_behind(tag, homes, launcher):
     return found
 
 
-def guests_after_downgrade(tag, homes, launcher):
+def guests_after_downgrade(tag, homes, launcher, *, previous, development):
     """Read local receipts. The two releases before beta.31 accept the same whole guest kits."""
     from .compute_guest import known_kits
     from .env_access import Environments
 
-    if number(tag) not in {(0, 2, 1), (0, 2, 2)}:
+    target = number(tag)
+    if target > number(previous) or (tag == previous and not development):
+        return []
+    if not MACHINES_SINCE <= target <= (0, 2, 2):
         return []
     # These releases know this kit and the ones before it, including the lease-specific recipe.
     last_known = "e0e55406060d05e4a6411d4bc44004cb2ea703909ad1a716358a76aac8ee4984"  # PinnedSha256
+    if target == MACHINES_SINCE:
+        last_known = "139a00beeac4f0a99bf4712d59beb48d8210e3ba5d021b92079e95abf0efc184"  # PinnedSha256
     found = []
     for home in homes:
         errors = {}
@@ -1291,7 +1296,9 @@ def update_release(args, *, ask=None):
                     f"{text} Nothing was changed. End each one now: {'; '.join(m['end'] for m in kept)}. "
                     f"Or let it run to its end without a renewal: {'; '.join(m['let_end'] for m in kept)}"
                 )
-        if guests := guests_after_downgrade(tag, homes, launcher):
+        if guests := guests_after_downgrade(
+            tag, homes, launcher, previous=active or base_tag, development=not active and base_commit
+        ):
             report["guest_kits"] = guests
             names = ", ".join(row["name"] + " (" + row["kit"] + ")" for row in guests)
             restore = command_line([launcher, "update", "--to", "dot-bridge-v0.2.3"])

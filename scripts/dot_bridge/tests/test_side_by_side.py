@@ -551,3 +551,29 @@ def test_downgrade_names_guests_with_incompatible_or_unconfirmed_kits(update, mo
     assert bool(asked) == bool(consent)
     assert ("error" in report) == (not dry_run and not consent)
     assert (root / VERSIONS / "current").exists() == bool(consent)
+
+
+@pytest.mark.parametrize(
+    "base,target,expected",
+    [("0.2.3", "0.2.0", True), ("0.2.1", "0.2.2", False), ("0.2.2", "0.2.2", False)],
+)
+def test_only_a_downgrade_checks_the_target_guest_kit(update, monkeypatch, base, target, expected):
+    from dot_bridge import compute_guest
+
+    args, _, home, _ = update
+    monkeypatch.setattr(updater, "base_version", lambda *_: (base, None))
+    monkeypatch.setattr(updater, "release", lambda _: TAG + target)
+    records = {
+        HANDLE: draft(
+            "asenvcfg_one",
+            "one",
+            compute=dict(alias="earlier", guest_options={}, guest_kit=compute_guest.PREVIOUS_KITS[0]),
+        ),
+        NEIGHBOUR: draft("asenvcfg_two", "two", compute=dict(alias="pending", guest_options={})),
+    }
+    leases(home).write_text(json.dumps(records))
+    report = updater.update_release(args)
+    assert ("error" in report) == expected, report.get("error")
+    assert {r["name"]: r["kit"] for r in report.get("guest_kits", [])} == (
+        {"earlier": "incompatible", "pending": "unconfirmed"} if expected else {}
+    )
