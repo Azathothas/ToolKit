@@ -119,6 +119,7 @@ class LedgerIndex:
             CREATE INDEX by_identity ON events(identity) WHERE identity IS NOT NULL;
         """)
         self.cursors = {}
+        self.segment_order = None
         self.next_file = 0
         self.revision = 0
         self.rebuilt = self.rewritten = 0
@@ -192,10 +193,27 @@ class LedgerIndex:
                         raise OSError("Analytics boundary changed while reading")
         return Cursor(file, meta, skip, end, last_size, last_hash), not append
 
+    def _paths(self):
+        # Numbered segments keep their order. Deferred files sort by mtime,
+        # so always let the ledger order those. Publish the cache as one pair:
+        # unread() may run concurrently with refresh().
+        order = self.segment_order
+        if order is not None and self.ledger.ledger_path.exists():
+            names = {
+                n for n in os.listdir(self.ledger.state_dir) if n.startswith("analytics.") and n.endswith(".jsonl")
+            }
+            if names == order[0]:
+                return order[1]
+        segments, paths = self.ledger._paths()
+        if len(paths) == len(segments) + 1 and paths[-1] == self.ledger.ledger_path and paths[:-1] == segments:
+            self.segment_order = frozenset(p.name for p in paths), tuple(paths)
+        else:
+            self.segment_order = None
+        return paths
+
     def _manifest(self):
-        _, paths = self.ledger._paths()
         manifest = []
-        for path in paths:
+        for path in self._paths():
             with path.open("rb") as stream:
                 manifest.append((path, _metadata(stream)))
         return manifest
@@ -204,8 +222,7 @@ class LedgerIndex:
         """The bytes that the next refresh has to parse."""
         cursors = self.cursors
         return sum(
-            max(0, path.stat().st_size - (cursors[path].end if path in cursors else 0))
-            for path in self.ledger._paths()[1]
+            max(0, path.stat().st_size - (cursors[path].end if path in cursors else 0)) for path in self._paths()
         )
 
     def refresh(self, capped):
