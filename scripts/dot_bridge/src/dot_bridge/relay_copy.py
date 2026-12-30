@@ -74,11 +74,11 @@ def podnet(sha256, sources, busy):
         with contextlib.suppress(OSError), path.open("rb") as file:
             return digest_of(file) == sha256
 
+    if (machine := os.uname().machine) != "x86_64":
+        raise Unreached(f"podnet is built for x86_64, and this machine is {machine}")
     path = cache() / f"podnet-{sha256}"
     if right(path):
         return path
-    if (machine := os.uname().machine) != "x86_64":
-        raise Unreached(f"podnet is built for x86_64, and this machine is {machine}")
     with one_download(busy) as lock:
         new, why = path.with_suffix(".part"), "no source"
         # The one before can have brought it, also one whose helper was killed: curl goes on alone and holds the lock.

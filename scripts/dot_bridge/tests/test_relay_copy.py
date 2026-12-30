@@ -813,3 +813,11 @@ def test_a_cut_targets_only_the_ssh_processes_of_this_copy(hub, monkeypatch):
     monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append(pid))
     cut_the_line(hub, 0)
     assert killed == [101]
+
+
+def test_a_shared_cache_cannot_select_another_architectures_router(hub, monkeypatch):
+    from dot_bridge import relay_copy as relay
+
+    monkeypatch.setattr(relay.os, "uname", lambda: SimpleNamespace(machine="aarch64"))
+    with pytest.raises(relay.Unreached, match="x86_64.*aarch64"):
+        relay.podnet(hub.podnet["sha256"], [], lambda: None)
