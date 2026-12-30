@@ -41,10 +41,6 @@ class Cursor:
     last_hash: bytes
 
 
-def _same_prefix(before, after):
-    return before == after or (before[:2] == after[:2] and before[2] < after[2])
-
-
 def _digest(value):
     return hashlib.sha256(value).digest()
 
@@ -154,15 +150,16 @@ class LedgerIndex:
         # Keep discarding the partial first line until its terminating newline arrives.
         return stream.tell() if skipped.endswith(b"\n") else skip - 1
 
+    def _same_prefix(self, path, before, after):
+        # Only the active ledger grows by append. A changed retained segment
+        # may have been repaired anywhere, including during the current scan.
+        return before == after or (path == self.ledger.ledger_path and before[:2] == after[:2] and before[2] < after[2])
+
     def _read_file(self, path, meta, prior, skip):
         with path.open("rb") as stream:
-            if not _same_prefix(meta, _metadata(stream)):
+            if not self._same_prefix(path, meta, _metadata(stream)):
                 raise OSError("Analytics file changed while opening")
-            # Only the active ledger grows by append. A changed retained
-            # segment may have been repaired anywhere before its old end.
-            append = prior and (
-                prior.metadata == meta or path == self.ledger.ledger_path and _same_prefix(prior.metadata, meta)
-            )
+            append = prior and self._same_prefix(path, prior.metadata, meta)
             if append and prior.last_size:
                 stream.seek(prior.end - prior.last_size)
                 boundary = stream.read(prior.last_size)
@@ -199,7 +196,7 @@ class LedgerIndex:
             if after != meta:
                 # Appends beyond our original EOF belong to the next snapshot. A
                 # replacement, truncation or changed boundary invalidates this scan.
-                if not _same_prefix(meta, after):
+                if not self._same_prefix(path, meta, after):
                     raise OSError("Analytics file changed while reading")
                 if last_size:
                     stream.seek(end - last_size)
@@ -279,7 +276,7 @@ class LedgerIndex:
             if metadata_changed or reordered:
                 after = self._manifest()
                 complete = len(manifest) == len(after) and all(
-                    path == other and _same_prefix(meta, current)
+                    path == other and self._same_prefix(path, meta, current)
                     for (path, meta), (other, current) in zip(manifest, after)
                 )
         self.cursors = cursors

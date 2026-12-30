@@ -39,3 +39,30 @@ def test_complete_object_at_eof_matches_replay_through_repair(tmp_path, monkeypa
             stream.write(b"\n" + row(now - 5, 10))
         assert placement.worker_usage(tmp_path) == dot_limits.worker_estimate(tmp_path)
         path.unlink()
+
+
+def test_segment_repaired_during_a_cold_scan_matches_a_complete_snapshot(tmp_path, monkeypatch):
+    from dot_bridge.placement_history import LedgerIndex
+
+    now = 2_000_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    path = ledger.state_dir / "analytics.000000000001.jsonl"
+    boundary = row(now - 2, 20)
+    path.write_bytes(row(now - 3, 10) + boundary)
+    manifest = LedgerIndex._manifest
+    repaired = False
+
+    def change_after_listing(index):
+        nonlocal repaired
+        files = manifest(index)
+        if not repaired:
+            repaired = True
+            path.write_bytes(row(now - 3, 11) + boundary + row(now - 1, 40))
+        return files
+
+    monkeypatch.setattr(LedgerIndex, "_manifest", change_after_listing)
+    # The complete snapshots have 30 and 71 tokens. Neither has 31.
+    assert dot_limits.repeated_estimate(tmp_path)["tokens"] in (30, 71)
+    assert placement.worker_usage(tmp_path) == dot_limits.worker_estimate(tmp_path)
