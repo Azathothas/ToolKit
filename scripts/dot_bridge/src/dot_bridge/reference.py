@@ -3212,6 +3212,7 @@ If the bridge cannot count them, the copy can still succeed. Check `extra_files_
 A file that a program writes at the moment can arrive in a mixed state, for example a database. Stop the program first.
 
 Use a fresh destination directory when you need a separate copy. Tree copies preserve access and modification times and ordinary POSIX permission bits.
+Existing destination directories keep their POSIX permissions.
 A standalone file is published privately on POSIX. Quote paths with spaces in the shell, prefix a local
 name that starts with a dash with `./`, and use `%0A` for a newline in an SSH URL.
 

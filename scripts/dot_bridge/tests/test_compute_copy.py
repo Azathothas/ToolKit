@@ -1471,3 +1471,20 @@ def test_copy_reports_excluded_machine_entries(folders):
         result = run_pair(src, dst, grant)
     assert sorted(result["omitted_state"]) == sorted(names)
     assert all(repr(name) in copy.told_end(dict(result, seconds=1, via=copy.RELAY)) for name in names)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
+def test_merge_keeps_private_destination_directories(folders):
+    src, dst = folders
+    for base, mode in [(src, 0o755), (dst, 0o700)]:
+        (base / "sub").mkdir()
+        base.chmod(mode)
+        (base / "sub").chmod(mode)
+        (base / "sub/file").write_bytes(base.name.encode())
+    (dst / "sub/extra").write_bytes(b"private")
+    with relay() as (_, grant):
+        result = run_pair(src, dst, grant)
+    assert result["extra_files"] == 1
+    assert (dst / "sub/file").read_bytes() == src.name.encode()
+    assert (dst / "sub/extra").read_bytes() == b"private"
+    assert [path.stat().st_mode & 0o777 for path in (dst, dst / "sub")] == [0o700, 0o700]

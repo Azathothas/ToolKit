@@ -979,10 +979,12 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
             small.append(index)
         else:
             large.append(index)
+    existing_folders = set()
     for index in folders:
         with entry(rows[index][0]) as (parent, leaf):
             distinct(parent.existing(leaf))
-            parent.mkdir(leaf)
+            if not parent.mkdir(leaf) and (index or existing_tree):
+                existing_folders.add(index)
             with parent.subdir(leaf) as directory:
                 publish(index, os.fstat(directory.fd))
 
@@ -1138,7 +1140,11 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                     else:
                         fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=directory.fd)
                         try:
-                            apply_metadata(fd, directory.path, detail)
+                            if index in existing_folders:
+                                # A merge must not expose unrelated files or remove the sticky bit.
+                                os.utime(fd, ns=tuple(detail["times"]))
+                            else:
+                                apply_metadata(fd, directory.path, detail)
                         finally:
                             os.close(fd)
     for channel in channels:
