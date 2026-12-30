@@ -1317,7 +1317,8 @@ class Receipt:
         error.details["operator_action"] = self.command("stop")
         error.args = (
             f"The earlier work was submitted at {stamp(start)} and still runs in its worker environment. "
-            f"Its last sign of progress {last}. Commands can change files. Check them first. Preview stopping this turn with {self.command('stop')}.",
+            f"Its last sign of progress {last}. Commands can change files. Check them first. Preview stopping this turn with {self.command('stop')}. "
+            "For independent work, start a new conversation without a worker environment.",
         )
         return error
 
@@ -2228,7 +2229,10 @@ def stop(home, ref, asb, *, yes=False):
             return dict(
                 status="stop_confirmed", remote_status=result.status, suggested_action="Send a new message to continue."
             )
-        return dict(status="stop_unconfirmed", suggested_action="Check the original turn with " + prior.command() + ".")
+        return dict(
+            status="stop_unconfirmed",
+            suggested_action="The service did not confirm the stop. Start a new conversation without a worker environment for independent work.",
+        )
 
 
 def resolve(home, ref, asb=None, *, confirm_not_admitted=False):

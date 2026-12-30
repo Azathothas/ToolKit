@@ -2083,6 +2083,7 @@ The gateway keeps the receipt while earlier environment work is known to be runn
 A warning shows when the work was submitted and when the gateway last observed progress.
 Even after an hour of silence, use `dot_bridge replay stop REF` to preview an explicit stop.
 Repeat with `--yes` to request the stop. Check the original result if the service cannot confirm it.
+For independent work, start a new conversation without a worker environment. Use a regular model and the header `x-dot-bridge-environment: none`.
 Retrying a warning leaves the running turn alone.
 
 The gateway reserves eight reader slots beyond producer capacity. A full reader pool can still refuse joins.

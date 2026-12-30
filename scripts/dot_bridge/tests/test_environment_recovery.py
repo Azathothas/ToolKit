@@ -360,3 +360,24 @@ def test_status_finds_stop_after_client_hides_warning(h, monkeypatch, tmp_path, 
     (entry,) = replay.status(work.home, h.asb)["pending"]
     assert entry["suggested_action"].endswith("replay stop " + entry["ref"])
     assert replay.stop(work.home, entry["ref"], h.asb)["status"] == "confirmation_required"
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_unconfirmed_stop_leaves_a_fresh_conversation_available(h, monkeypatch, tmp_path, pooled):
+    from test_pool_recovery import Client
+
+    work = stale_work(h, monkeypatch, tmp_path, pooled, "responses")
+    (old,) = h.service.running()
+    work.time.seconds = 3 * replay.PENDING_TTL
+    refused = work.post(work.next("check"))
+    ref = replay.Receipt(work.prior).reference()
+    report = replay.stop(work.home, ref, h.asb, yes=True)
+    assert report["status"] == "stop_unconfirmed"
+    assert "new conversation" in report["suggested_action"]
+    assert "new conversation" in refused.text
+    h.service.silent = False
+    fresh = Client(h, 2).say("independent question")
+    fresh.headers["x-dot-bridge-environment"] = "none"
+    assert fresh.post(), fresh.failures
+    assert h.service.running() == [old]
+    assert len(h.asb.added) == 2 and h.asb.added[-1]["thread"] != old["thread"]

@@ -293,7 +293,8 @@ ERROR_CODES: dict[str, str] = {
     "Follow next_call. If retry_after_ms applies, wait that long before retrying. "
     "For an unknown provider submission, wait reconcile_after seconds and check dot_bridge replay status. "
     "If the gateway says earlier environment work still runs, preview the interruption with dot_bridge replay stop REF. "
-    "Use the profile and reference from the warning. Add --yes to request the interruption.",
+    "Use the profile and reference from the warning. Add --yes to request the interruption. "
+    "If the service cannot confirm the stop, start a new conversation without a worker environment for independent work.",
     "tool_not_advertised": "The worker called a tool it was not given; the call was refused.",
     # Dot room fallback (route dot_coordinator)
     "room_busy": "Another Dot room turn is running. Retry shortly.",
