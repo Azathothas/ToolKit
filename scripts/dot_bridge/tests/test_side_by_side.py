@@ -735,3 +735,35 @@ def test_a_guest_created_during_the_update_is_reported_before_selection(update, 
     assert "error" in report and not (root / VERSIONS / "current").exists()
     assert report["guest_kits"] == [{"name": "new", "home": str(home), "kit": "unconfirmed"}]
     assert not (root / VERSIONS / target).exists()
+
+
+@pytest.mark.parametrize("ref", ["dot-bridge-v0.2.1", "b2150aad"], ids=["0.2.1", "0.2.2"])
+def test_an_older_writer_preserves_its_refusal_after_an_early_retry(tmp_path, monkeypatch, ref):
+    from dot_bridge import codex_limits
+    from test_early_reset import usage
+
+    home = tmp_path / "profile"
+    folder = tmp_path / "release"
+    folder.mkdir()
+    history.unpack(folder, ref, "src/dot_bridge")
+    monkeypatch.setattr(codex_limits, "scope", lambda _: "a" * 64)
+    monkeypatch.setattr(codex_limits, "CONFIRM_S", 0)
+    codex_limits.remember(home)
+    before = codex_limits.ticket(home)
+    for _ in range(2):
+        codex_limits.observe(before, usage(0))
+    assert not codex_limits.blocked(codex_limits.health(home))
+
+    old_writer = """
+import sys, json
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from dot_bridge import codex_limits as limits
+limits.scope = lambda _: "a" * 64
+home = Path(sys.argv[2])
+print(json.dumps(limits.blocked(limits.health(home))))
+limits.remember(home)
+"""
+    assert answer(process(folder, old_writer, folder / "src", home)) is True
+    codex_limits.served(before)
+    assert codex_limits.blocked(codex_limits.health(home))
