@@ -1967,19 +1967,26 @@ def create_http_server(
             code, message, fields = quota_cache.codex_limit(
                 snapshot, code, retry_after=getattr(cause, "retry_after", None)
             )
+            due = fields["retry_after"]
             if self._codex_member:
-                codex_limits.remember(self._codex_member, fields["reset_at"])
+                recorded = codex_limits.remember(self._codex_member, fields["reset_at"], retry_at=due)
+                if recorded and recorded != due:
+                    due = recorded
+                    fields.update(machine_rules.limit_times(dict(retry_at=due)))
+                    if fields["retry_after"]:
+                        fields["retry_after"] = due
+                    message += f" The next scheduled pool retry is at {due}."
             if (
                 empty_response
-                and fields["retry_after"]
+                and due
                 and self._codex_route()
                 and not getattr(cause, "details", {}).get("unkeyed_submission")
             ):
                 # A confirmed quota rejection before any output. The existing receipt and
                 # portability checks still decide whether this request can continue.
-                self._hold_limit(codex_limits.refusal(fields), response_id=empty_response, admitted=True)
-            if headers is not None and fields["retry_after"]:
-                left = dt.datetime.fromisoformat(fields["retry_after"]).timestamp() - time.time()
+                self._hold_limit(codex_limits.refusal(dict(retry_after=due)), response_id=empty_response, admitted=True)
+            if headers is not None and due:
+                left = dt.datetime.fromisoformat(due).timestamp() - time.time()
                 headers["Retry-After"] = str(max(1, math.ceil(left)))
             return code, message, fields
 
@@ -2115,6 +2122,9 @@ def create_http_server(
                     err_type="rate_limit_error",
                     err_code=exc.code,
                     extra_headers=extra or None,
+                    limit_fields=machine_rules.limit_times(dict(retry_at=exc.retry_at))
+                    if isinstance(exc, codex_limits.RecordedLimit)
+                    else None,
                     retryable=False,
                 )
             elif status == 429:

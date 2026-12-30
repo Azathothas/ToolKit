@@ -163,3 +163,11 @@ def test_fifty_waiters_share_one_early_retry(closed):
     assert len(tickets) == 1
     limits.served(tickets[0])
     assert not limits.ticket(home)
+
+
+def test_typed_retry_is_not_a_reset(closed):
+    home, clock = closed
+    due = limits._stamp(clock.time() + 120)
+    limits.remember(home, retry_at=due)
+    evidence = limits.health(home)
+    assert evidence["retry_after"] == due and evidence["reset_at"] is None

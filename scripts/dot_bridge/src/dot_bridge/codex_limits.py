@@ -63,12 +63,13 @@ def _stamp(at):
     return datetime.fromtimestamp(at, UTC).isoformat()
 
 
-def remember(home, reset_at=None):
+def remember(home, reset_at=None, *, retry_at=None):
     """The service refused this account. `reset_at`: ISO time at which its full windows open again."""
     if not (key := scope(home)):
         return
     now = time.time()
-    until = datetime.fromisoformat(reset_at).timestamp() if reset_at else now + UNKNOWN_S
+    due = reset_at or retry_at
+    until = datetime.fromisoformat(due).timestamp() if due else now + UNKNOWN_S
     path = _path()
     try:
         _ensure_store(path.parent)
@@ -83,6 +84,7 @@ def remember(home, reset_at=None):
             )
             atomic_write_text(path, json.dumps(rows), private=True)
             accounts[key] = dict(row=rows[key], start=time.monotonic())
+        return _stamp(rows[key]["until"])
     except (OSError, Timeout, ValueError):
         pass  # The account refuses the next request again, without any cost.
 

@@ -776,3 +776,15 @@ def test_false_zeros_allow_only_one_turn_before_refusal(reserve, tmp_path, monke
         assert first.result(5).status_code == 429
     assert len(reserve.turns) == 1
     assert codex_limits.health(home)["retry_after"] == weekly
+
+
+def test_pool_reports_its_delay_without_inventing_a_reset(reserve, tmp_path):
+    reserve.shares.set(*CODEX, 2, None)
+    reserve.full.update("ab")
+    for n in range(3):
+        reply = reserve.ask(f"turn-{n}")
+        assert reply.status_code == 429
+        error = reply.json()["error"]
+        assert error.get("reset_at") is None
+        assert 0 < int(reply.headers["retry-after"]) <= codex_limits.UNKNOWN_S
+        assert error["retry_at"] in {row["until"] for row in codex_limits.refusals()}
