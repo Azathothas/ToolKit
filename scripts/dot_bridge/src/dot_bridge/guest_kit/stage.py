@@ -145,10 +145,14 @@ def stage(handle, public, payload, net, known, *, report_kit=False):
                     "it, or a file changed. Nothing was changed. Use that version, or shut the guest down first"
                 )
         pins = {}
+        digests = {}
         for name, data in () if running else payload.items():
             if not re.fullmatch("[a-z][a-z0-9_.-]{0,40}", name):
                 raise ValueError("invalid guest kit filename")
-            put(kit, name, io.BytesIO(data), hashlib.sha256(data).hexdigest(), 0o700)
+            digest = hashlib.sha256(data).hexdigest()
+            put(kit, name, io.BytesIO(data), digest, 0o700)
+            if report_kit:
+                digests[name] = digest
             if name == "pins.env":
                 pins = dict(
                     line.split()[0].split("=", 1)
@@ -195,7 +199,6 @@ def stage(handle, public, payload, net, known, *, report_kit=False):
         put(inbox, "authorized_keys", io.BytesIO(data), hashlib.sha256(data).hexdigest(), 0o600)
         if report_kit:
             if not running:
-                digests = {name: hashlib.sha256(body).hexdigest() for name, body in payload.items()}
                 digest_on_disk = hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
             return f"{fingerprint} {digest_on_disk}"
         return fingerprint

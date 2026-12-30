@@ -395,8 +395,9 @@ def container(tmp_path, monkeypatch):
     whole = lambda pins, program: guest.kit_digest({"pins.env": sha(pins), "guest_up.py": sha(program)})  # noqa: E731
     known = [whole(text, b"newer"), whole(b"earlier pins", b"earlier")]
 
-    def run():
-        assert stage.stage(HANDLE, "ssh-ed25519 " + "A" * 68, kit, "podnet", known) == "c" * 64
+    def run(*, report_kit=False):
+        result = stage.stage(HANDLE, "ssh-ed25519 " + "A" * 68, kit, "podnet", known, report_kit=report_kit)
+        assert result == "c" * 64 + (" " + known[0] if report_kit else "")
         return workspace / HANDLE
 
     return run
@@ -803,10 +804,10 @@ def test_status_identifies_the_verified_fallback_router(tmp_path, monkeypatch, l
 
 @pytest.mark.parametrize("manifest", [None, "podnet=bad private-detail"])
 def test_verified_guest_status_survives_a_missing_or_damaged_local_manifest(
-    lease,
+    lease,  # noqa: F811
     tmp_path,
     monkeypatch,
-    manifest,  # noqa: F811
+    manifest,
 ):
     observed = {"state": "running", "podnet_sha256": "a" * 64}
     monkeypatch.setattr(guest, "KIT", tmp_path)
@@ -819,3 +820,18 @@ def test_verified_guest_status_survives_a_missing_or_damaged_local_manifest(
     assert result["state"] == "running" and result["podnet_sha256"] == observed["podnet_sha256"]
     assert "podnet_version" not in result and "kit.pin" in result["podnet_version_error"]
     assert "private-detail" not in str(result)
+
+
+@posix
+def test_guest_stage_reuses_verified_payload_digests_in_the_receipt(container, monkeypatch):
+    sha = hashlib.sha256
+    digested = []
+
+    def counted(data=b"", **kwargs):
+        if data == b"newer":
+            digested.append(1)
+        return sha(data, **kwargs)
+
+    monkeypatch.setattr(hashlib, "sha256", counted)
+    container(report_kit=True)
+    assert digested == [1]
