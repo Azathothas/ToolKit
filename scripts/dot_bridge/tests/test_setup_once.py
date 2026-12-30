@@ -924,3 +924,14 @@ def test_explicit_bounded_setup_recovery_collects_detached_children(cloud, machi
     assert code == 0 and machine.ended(job["name"])["exit_code"] == 124
     with pytest.raises(ProcessLookupError):
         os.kill(int((machine.home / "pid").read_text()), 0)
+
+
+@LINUX
+def test_bounded_setup_needs_kernel_support_for_collecting_children(cloud, machine, setup_transport):
+    handle = cloud.lease("box")
+    machine.change += [("ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)", "-1")]
+    with pytest.raises(BridgeError) as refusal:
+        setup(cloud.manager, handle, "script", b"touch started", timeout="1s")
+    assert refusal.value.code == "not_started" and "kernel refused child collection" in str(refusal.value)
+    assert not (machine.home / "started").exists()
+    assert setup(cloud.manager, handle, "script", b"touch ordinary")["exit_code"] == 0

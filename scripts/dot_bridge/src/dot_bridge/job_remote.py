@@ -265,8 +265,12 @@ def adopted_children():
 
 def keep(job, meta, ready, lock, setup_limit=None):
     """Run the job to its end. `ready` tells the starter that the job runs, or why it does not."""
+    collects_children = False
     with suppress(OSError, AttributeError):
-        ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)
+        collects_children = ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0) == 0
+    if setup_limit is not None and not collects_children:
+        os.write(ready, b"no_subreaper")
+        return
     for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
         signal.signal(number, signal.SIG_IGN)
     os.chdir(job)  # Not the folder of the login: it can go away.
@@ -554,6 +558,12 @@ def start(spec):
             return record  # Published, but the keeper died before acknowledging the start.
         if said != "ok":
             shutil.rmtree(job, ignore_errors=True)
+            if said == "no_subreaper":
+                raise Refused(
+                    "not_started",
+                    "Timed setup did not start because the kernel refused child collection. "
+                    "Use a lease that permits child collection.",
+                )
             raise Refused(
                 "not_started",
                 (said or "The keeper ended before confirming startup.")
