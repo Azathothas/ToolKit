@@ -2616,9 +2616,12 @@ OpenSSH is the default. To try a shared login for commands, run
 `dot_bridge compute ssh LEASE --ssh-backend podssh -- id -un`.
 For CLI and MCP commands, set `ssh_backend = "podssh"` under `[dot_bridge.compute]` in the profile's config.toml.
 
-The first use downloads the pinned client, 34 to 59 MB, checks its checksum and says how large it is.
+The first use downloads the pinned client, 35 to 61 MB, checks its checksum and says how large it is.
 A version that no command used for a day is removed.
+A short command can wait behind a large upload on the same shared login.
 Set `podssh_reuse = false` in the same section for a fresh login per command.
+The client waits up to 20 seconds to send a command through a shared login.
+If the connection breaks after dispatch, the bridge never repeats the command automatically.
 
 Each command checks the lease and host key again.
 A command leaves only after the machine has answered. That costs one round trip more, 0.27 s at 285 ms. A command that
@@ -3204,8 +3207,11 @@ command running there. The first line says which way the copy takes, and the las
 | `rendezvous` | The rendezvous Worker. It is the next way if the relay does not start. | The configured operator store on the PC |
 | `pc` | Through this PC, with at most two streams. It is slow and never chosen by itself. | SSH forwarding on both machines |
 
-For the relay, the source machine makes the pairs. Their secrets go to the target inside your SSH session. TLS between the two
-machines hides the content from the relay. When the copy ends or an end is killed, the machines give the pairs back and
+For the relay, the source machine makes the pairs.
+A new pair can use both the relay and a public DERP server.
+The transfer can continue over either one if the other goes away.
+The target receives the pair secrets inside your SSH session. TLS between the two machines hides the content from the relay.
+When the copy ends or an end is killed, the machines give the pairs back and
 delete everything of the copy. Only the podnet program stays, in `~/.cache/dot-bridge` under its SHA-256. The first copy
 downloads it.
 
@@ -3631,7 +3637,10 @@ Then the guest alone keeps the end, and whoever has a guest can change that.
 that an agent starts, and `--group none` leaves one out. The name counts for all profiles on this PC, so leases of two
 profiles can be in one group.
 
-The connection goes over a public relay with the program podnet, which each lease downloads by its pinned SHA-256.
+Each lease downloads podnet and checks its pinned SHA-256.
+New pairs use a public relay and, when available, a public DERP server.
+A connection can move between them. Sealing a session with both ways costs one extra round trip at login.
+Existing pairs keep their original way until renewal.
 Inside it is SSH, with keys that each lease made for itself and never gives away, and with pinned host keys. So the
 relay sees no content, and this PC is in no connection. A lease outside of the group has no key and no name. The group
 never uses your tailnet.
@@ -3645,9 +3654,11 @@ What works while this PC is off or asleep, and what waits for it:
   after the PC is back.
 - Each lease still ends with its last service grant, and only this PC renews that (`compute keep`).
 
-A lease keeps its name and its keys over a restart. A new lease with the name of an ended one takes its place. A lease
-that ends or leaves is taken out of the lists of the others, and its sessions there end. While this PC is off, nobody is
-taken out.
+A lease keeps its name and its keys over a restart. A new lease with the name of an ended one takes its place.
+When a lease ends or leaves, each other lease closes its sessions within seconds of receiving the new list.
+Other members stay connected. Updated group doors leave detached jobs running.
+A former member may still know the relay token. It reaches only the SSH server, which refuses the removed key.
+While this PC is off, nobody is taken out.
 
 On the lease, the bridge adds `Include dot-bridge-group.conf` at the start of `~/.ssh/config`.
 An existing host name with its own `HostName` or proxy keeps its route.
@@ -3838,7 +3849,9 @@ every program that reaches the network of the container gets a shell in it. On a
 of a nested container, for example of Docker or rootbox: run no image there that you do not trust.
 
 A guest is kept away from it. Both of its networks close all private, shared, link-local and loopback addresses, and
-podnet gets a rule for any other address of the container. The admission asks the guest whether that holds. If not,
+podnet gets a rule for any other address of the container.
+The new router also blocks the host's own addresses by default.
+The admission asks the guest whether that holds. If not,
 `advice` has a line `container`. Containers inside the guest use the network of the guest, so the same holds for them.
 
 This closes the network. It is no wall against somebody who attacks the guest kernel: that kernel is a program of the

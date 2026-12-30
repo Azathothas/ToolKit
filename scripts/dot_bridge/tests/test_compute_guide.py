@@ -107,3 +107,10 @@ def test_fleet_guide_sizes_one_measurement_for_eighteen_hosts():
     assert f"{18 * MEASURE_REQUESTS:,} HEAD requests" in reference.COMPUTE
     assert f"{18 * SIZE:,} measured download body bytes" in reference.COMPUTE
     assert "before staging guest inputs" in reference.COMPUTE
+
+
+def test_relay_guide_explains_both_ways_and_limits():
+    assert "public DERP server" in reference.COMPUTE
+    assert "one extra round trip" in reference.COMPUTE
+    assert "large upload" in reference.COMPUTE
+    assert "detached jobs" in reference.COMPUTE
