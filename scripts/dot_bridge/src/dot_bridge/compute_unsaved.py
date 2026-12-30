@@ -363,6 +363,7 @@ def look(manager, row, outputs, limit=None):
     except Exception as exc:  # noqa: BLE001
         raise Undecided("search_failed", "its list of files could not be read") from exc
     found.pop("verified_copies", None)
+    found.pop("copy_warning", None)
     paths = [PurePosixPath(item["path"]) for item in [*found["data"], *found["repositories"]]]
     copies = []
     for entry in row["compute"].get("verified_copies", []):
@@ -371,14 +372,18 @@ def look(manager, row, outputs, limit=None):
             copies.append(entry)
     if copies:
         found["verified_copies"] = copies
+        found["copy_warning"] = (
+            "Earlier copies were not rechecked. They may cover only part of this work, have changed or be gone. Check them before stopping."
+        )
     return found
 
 
 def copy_history(found):
+    warning = found.get("copy_warning")
     return [
         f"Copy previously verified: {entry['source']} to {entry['destination']}."
         for entry in found.get("verified_copies", [])
-    ]
+    ] + ([warning] if warning else [])
 
 
 def sane(value):

@@ -860,3 +860,22 @@ def test_down_reports_verified_copy_and_still_requires_confirmation(box, monkeyp
     assert code == 1
     assert str(destination) not in json.dumps(remote["unsaved"]["verified_copies"])
     assert all(str(destination) not in line for line in box.said)
+
+
+@pytest.mark.parametrize("destination", ["removed", "edited", "ended:/workspace/archive"])
+def test_copy_history_warns_about_partial_or_stale_copies(box, capsys, tmp_path, destination):
+    if ":" not in destination:
+        path = tmp_path / destination
+        path.write_bytes(b"original")
+        if destination == "removed":
+            path.unlink()
+        else:
+            path.write_bytes(b"different")
+        destination = str(path)
+    change(box.m, {"verified_copies": [{"source": "/workspace/data/one", "destination": destination}]})
+    assert box.main() == 1 and not box.stopped
+    out, err = capsys.readouterr()
+    found = json.loads(out)["unsaved"]
+    assert "not rechecked" in err and "only part" in err
+    assert found["copy_warning"] in err and destination in err
+    assert found["copy_warning"] in compute_unsaved.copy_history(found)
