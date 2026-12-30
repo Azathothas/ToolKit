@@ -277,3 +277,17 @@ def test_uninstall_keeps_the_editors_added_final_newline(tmp_path, no_claude_cli
     _cycle(tmp_path, edit={"b": 2})
     assert json.loads(path.read_text()) == {"mcpServers": {"keep": {}}, "b": 2}
     assert path.read_bytes().endswith(b"\n")  # The intervening edit added it.
+
+
+def test_reinstall_keeps_existing_mcp_options(tmp_path, no_claude_cli):
+    ctx = _ctx(tmp_path)
+    install = lambda tool_set: install_claude(ctx, "claude-code", tmp_path, "user", tool_set, False, False)
+    install("full")
+    path = tmp_path / ".claude.json"
+    doc = json.loads(path.read_text())
+    doc["mcpServers"]["dot_bridge"]["args"].extend(["--allow-codex-credits", "--default-effort=high"])
+    path.write_text(json.dumps(doc))
+    args = install("compute")["entry"]["args"]
+    assert args.count("--allow-codex-credits") == 1 and "--default-effort=high" in args
+    assert args[args.index("--tool-set") + 1] == "compute" and "full" not in args
+    assert not install("compute")["changed"]

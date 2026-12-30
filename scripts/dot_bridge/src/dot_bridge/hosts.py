@@ -374,7 +374,30 @@ def install_claude(
         if current and entry is not None:
             # Host settings belong to the user even on an explicit reinstall.
             entry = {**current, **entry}
-            if existing_only:
+            if target == "claude-code" and not existing_only:
+                generated = entry["args"]
+                split = args.index("mcp")
+                end = generated.index("mcp") + 1
+                # Replace only the options supplied by this install. Keep the user's
+                # global switches before mcp and server switches after it.
+                replaced = {"--tool-set"}
+                if default_effort is not None:
+                    replaced.add("--default-effort")
+                if default_model is not None:
+                    replaced.add("--default-model")
+                if profiles is not None:
+                    replaced.update(("--profiles", "--config"))
+                retained = []
+                words = iter(args[split + 1 :])
+                for word in words:
+                    key, sep, _ = word.partition("=")
+                    if key in replaced:
+                        if not sep:
+                            next(words, None)
+                    else:
+                        retained.append(word)
+                entry["args"] = [*generated[: end - 1], *args[2:split], "mcp", *generated[end:], *retained]
+            elif existing_only:
                 entry["args"] = without_old_tool_set(args)
         out["entry"] = entry
         out["changed"] = entry != current
