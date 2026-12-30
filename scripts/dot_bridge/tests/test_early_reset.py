@@ -107,3 +107,16 @@ def test_unreadable_schedule_never_grants_an_extra_probe(closed, monkeypatch):
 
     monkeypatch.setattr(limits, "read_shared", read_schedule)
     assert limits.reserve([home]) is None
+
+
+def test_recreated_refusal_rejects_old_preview_and_turn(closed, monkeypatch):
+    home, _ = closed
+    monkeypatch.setattr(limits, "scope", lambda home: "a" * 64)
+    limits.remember(home)
+    before = limits.ticket(home)
+    ref = limits.refusals()[0]["ref"]
+    assert limits.clear(ref, True)["status"] == "cleared"
+    limits.remember(home)
+    assert limits.clear(ref, True)["status"] == "stale"
+    limits.served(before)
+    assert limits.blocked(limits.health(home))

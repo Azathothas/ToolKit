@@ -7,7 +7,7 @@ Fresh usage reads can reopen an account early without a test turn.
 
 import hashlib
 import json
-import math
+import secrets
 import re
 import time
 from contextlib import contextmanager, suppress
@@ -77,10 +77,10 @@ def remember(home, reset_at=None):
             for name, row in list(rows.items()):
                 if _deadline(row, accounts.get(name, {})) <= now:
                     del rows[name]
-            # Distinguish successive refusals even on a coarse or frozen wall clock.
-            old = rows.get(key, {}).get("at")
-            at = math.nextafter(old, math.inf) if old is not None and now <= old < now + 1 else now
-            rows[key] = dict(at=at, until=max(until, now + LEAST_S), named=bool(reset_at))
+            # A clear followed by a new refusal can reproduce both timestamps.
+            rows[key] = dict(
+                at=now, until=max(until, now + LEAST_S), named=bool(reset_at), generation=secrets.token_hex(16)
+            )
             atomic_write_text(path, json.dumps(rows), private=True)
             accounts[key] = dict(row=rows[key], start=time.monotonic())
     except (OSError, Timeout, ValueError):
