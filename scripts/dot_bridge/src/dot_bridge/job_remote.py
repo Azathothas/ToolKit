@@ -471,9 +471,11 @@ def start(spec):
             "invalid_command",
             "Put the program and its arguments after -- (MCP: pass a nonempty argv array of strings without NUL).",
         )
-    setup_limit = spec.get("setup_limit")
-    if setup_limit is not None and (type(setup_limit) is not int or setup_limit < 1):
-        raise Refused("invalid_command", "Supply a positive setup time limit in seconds.")
+    # The saved recovery command carries the same timeout argv as an automatic dispatch.
+    setup_limit = None
+    if spec.get("name") == "setup" and argv[:2] == ["timeout", "--kill-after=5s"] and len(argv) >= 4:
+        if re.fullmatch(r"[1-9][0-9]{0,11}", argv[2]):
+            setup_limit = int(argv[2])
     workspace = Path("/workspace")
     place = Path(spec.get("dir") or (workspace if workspace.is_dir() else Path.home())).expanduser().resolve()
     if not place.is_dir():

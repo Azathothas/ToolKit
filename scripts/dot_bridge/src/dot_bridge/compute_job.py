@@ -830,8 +830,6 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
             current.update(result=result, failed=result.get("exit_code", 0) != 0 or result["state"] == "not_started")
 
     again = {"expected_history": attempt.get("history")}
-    if seconds := attempt.get("timeout_s"):
-        again["setup_limit"] = seconds
     if once_on is not None:
         again.update(expected_disk=once_on, require_disk=True)
     try:

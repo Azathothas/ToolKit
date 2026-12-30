@@ -908,3 +908,19 @@ def test_previous_fleet_reader_cannot_drop_setup_deadline(cloud, tmp_path, relea
     recovered = compute_fleet.Fleet.read(cloud.home, fleet.ident)
     assert recovered.data["setup_timeout"] == "1s" and recovered.data["setup"] == str(script)
     assert cloud.up("--cancel", fleet.ident)[1] == 0
+
+
+@LINUX
+def test_explicit_bounded_setup_recovery_collects_detached_children(cloud, machine, cut_before_start, setup_transport):
+    handle = cloud.lease("box")
+    script = b"setsid sleep 30 </dev/null >/dev/null 2>&1 &\necho $! > pid\nsleep 30\n"
+    with pytest.raises(Gone):
+        setup(cloud.manager, handle, "script", script, timeout="1s")
+    setup_transport.mark.unlink()
+    advice = setup(cloud.manager, handle, "script", script)
+    assert advice["reason"] == "setup_request_missing"
+    assert not (machine.home / "pid").exists()
+    job, code = follow_advice(cloud, advice)
+    assert code == 0 and machine.ended(job["name"])["exit_code"] == 124
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((machine.home / "pid").read_text()), 0)
