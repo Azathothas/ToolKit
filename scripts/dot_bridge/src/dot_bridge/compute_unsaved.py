@@ -492,6 +492,8 @@ def guard(
 
     from .compute_replace_finish import anything, before_end
 
+    if skip_copy:
+        say("Skipping the final copy of the outputs. Files that no checkpoint holds are lost.")
     if yes:
         before_end(manager, lease, say, quick=True, seen=seen)
         if until_end is not None:

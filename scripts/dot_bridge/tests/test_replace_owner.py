@@ -881,14 +881,11 @@ def test_a_workspace_that_cannot_fit_is_refused_with_numbers(monkeypatch, size, 
     assert work.require_movable(None, {"handle": "old", "winner": "slot"}) is None  # Paid already: the disk decides.
 
 
-def test_the_tool_names_the_command_line_for_what_it_cannot_do(monkeypatch):
+def test_down_preserves_the_recovery_detail_for_skip_copy(monkeypatch):
     from dot_bridge import compute_calls, compute_unsaved
 
     monkeypatch.setattr(compute_unsaved, "guard", lambda *a, **k: None)
-    for detail, said in (
-        ("To end it: dot_bridge compute down slot --yes --skip-copy", True),
-        ("Not confirmed.", False),
-    ):
+    for detail in ("To end it: dot_bridge compute down slot --yes --skip-copy", "Not confirmed."):
         monkeypatch.setattr(compute_calls.compute_lifecycle, "down", lambda *a, d=detail: (dict(detail=d), 1))
         report, code = compute_calls.down(None, "slot", lambda text: None, yes=True)
-        assert code == 1 and ("This tool has no such switch" in report["detail"]) == said
+        assert code == 1 and report["detail"] == detail

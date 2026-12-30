@@ -1311,3 +1311,23 @@ def test_known_setup_refusal_agrees_with_the_cli_json(lease, monkeypatch):  # no
         assert "did not start" in tool["detail"]
     finally:
         dispatcher.close()
+
+
+def test_down_skip_copy_reaches_guard_and_retirement(monkeypatch, tmp_path):
+    from dot_bridge import compute_unsaved
+
+    seen = []
+    manager = SimpleNamespace(home=tmp_path, record=lambda _: None)
+    monkeypatch.setattr(mcp_compute, "environments", lambda *args: manager)
+    monkeypatch.setattr(compute_unsaved, "guard", lambda *a, **kw: seen.append(("guard", kw["skip_copy"], kw["yes"])))
+    monkeypatch.setattr(
+        compute_lifecycle, "down", lambda *a, **kw: seen.append(("down", kw["skip_copy"])) or ({"state": "released"}, 0)
+    )
+    d = server(tmp_path)
+    try:
+        _, failed = call(d, "compute_down", lease=HANDLE, skip_copy=True)
+        assert not failed
+        assert seen == [("guard", True, False), ("down", True)]
+        assert mcp_compute.next_call(["dot_bridge", "compute", "down", HANDLE, "--skip-copy"])["arguments"]["skip_copy"]
+    finally:
+        d.close()

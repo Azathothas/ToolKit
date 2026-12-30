@@ -260,16 +260,16 @@ def test_duplicate_env_handles_adopt_and_stop_only_in_named_account(tmp_path, mo
 @pytest.mark.parametrize(
     "offered, compute, full",
     [
-        # compute_replace is not listed. With its gate open the lists are byte for byte those from before the gate.
+        # Pin both tool listings, including the skip_copy option on compute_down.
         (
             False,
-            "44ba777d94eeb5ce42de0df555cbb5b8b6e6f7fd474abcad18ac8d9fce0319bd",  # PinnedSha256
-            "d474c242798661ca8371f2d9d7f80e4111f6096c2353f125331c7311d2aabdda",  # PinnedSha256
+            "4303a8be5d21afafec8ed1b1724ed4d4d2b731fe97b41b1a0eb9d0a3f5e862eb",  # PinnedSha256
+            "a07fedc32958b94e90750d546fcafb993f0d185648a62feb0f676a89043916d8",  # PinnedSha256
         ),
         (
             True,
-            "238367409eb68544ad46eddab156e22e55c8fba47fffe8049cf1eef23e875e6d",  # PinnedSha256
-            "7f43163775a17c6fd0fe031c598882f79e1c804e7fe8b5f28c8c01630310b7a2",  # PinnedSha256
+            "e1f1f37469724199628254d5424df0b80de44db2ac94461ced97e60e9fdb68ae",  # PinnedSha256
+            "19262b6f12439a704f820c5cc4e9a1d67a46406c825d9ec49efac5c7af3eb318",  # PinnedSha256
         ),
     ],
 )

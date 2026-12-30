@@ -314,6 +314,7 @@ def test_skip_copy_names_the_outputs_that_it_leaves_behind(box, capsys):
     assert "4 files that --skip-copy leaves behind" in json.loads(out)["detail"]
     assert "/workspace/outputs: 4 files, 2.0 kB, not copied because of --skip-copy" in err
     assert box.main("--skip-copy", "--yes") == 0 and box.stopped == [(HANDLE, {"skip_copy": True})]
+    assert "Skipping the final copy of the outputs." in capsys.readouterr().err
 
 
 def test_env_stop_asks_by_the_same_rule(box, monkeypatch, capsys):

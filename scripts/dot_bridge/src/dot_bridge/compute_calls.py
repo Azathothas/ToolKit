@@ -327,19 +327,15 @@ def status(manager, lease):
     return compute_lifecycle.command(manager, "status", lease)
 
 
-def down(manager, lease, progress, *, yes=False):
+def down(manager, lease, progress, *, yes=False, skip_copy=False):
     """`compute down LEASE [--yes]`: work that only exists on the machine refuses the stop without `yes`."""
     from .compute_unsaved import guard
 
     seen = {}  # The look takes up to a minute. Only the lease that it was about ends.
     with ExitStack() as until_end:
-        refused = guard(manager, lease, yes=yes, say=progress, seen=seen, until_end=until_end)
-        done = refused or compute_lifecycle.down(manager, seen.get("handle") or lease, progress)
-        if done and done[1] and "--skip-copy" in str(done[0].get("detail")):
-            done[0]["detail"] += (
-                " This tool has no such switch. Only that command line on the PC of the bridge ends it."
-            )
-        return done
+        options = {"skip_copy": True} if skip_copy else {}
+        refused = guard(manager, lease, yes=yes, say=progress, seen=seen, until_end=until_end, **options)
+        return refused or compute_lifecycle.down(manager, seen.get("handle") or lease, progress, **options)
 
 
 def extend(manager, lease, ttl):

@@ -377,6 +377,8 @@ def next_call(argv):
                 step["missing"] = ["ttl"]
             if tool == "compute_down" and "--yes" in rest:
                 step["arguments"]["yes"] = True
+            if tool == "compute_down" and "--skip-copy" in rest:
+                step["arguments"]["skip_copy"] = True
             if tool == "compute_reap" and "--dry-run" in rest:
                 step["arguments"]["dry_run"] = True
             if tool == "compute_reap" and step["arguments"]["lease"] is None:
@@ -942,7 +944,9 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             message = message if ctx.http_client is None else without_profile(message)
             ctx.emit_progress(steps[0], None, compute_calls.scrub(message))
 
-        report, code = compute_calls.down(m, lease, progress, yes=bool(args.get("yes")))
+        report, code = compute_calls.down(
+            m, lease, progress, yes=bool(args.get("yes")), skip_copy=bool(args.get("skip_copy"))
+        )
         return finish("compute_down", args, ctx, report, code, lease)
 
     route = {"type": "string", "enum": list(compute_calls.ROUTES), "default": "auto"}
@@ -1095,7 +1099,15 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         tool_spec(
             "compute_down",
             "Copy the outputs and end the lease. Unsaved work needs yes.",
-            {"lease": LEASE, "yes": {"type": "boolean", "description": "Stop anyway."}, "verbose": VERBOSE},
+            {
+                "lease": LEASE,
+                "yes": {"type": "boolean", "description": "Stop anyway."},
+                "skip_copy": {
+                    "type": "boolean",
+                    "description": "End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.",
+                },
+                "verbose": VERBOSE,
+            },
             ("lease",),
             destructive,
             draft_hint(h_down, "env_stop"),
