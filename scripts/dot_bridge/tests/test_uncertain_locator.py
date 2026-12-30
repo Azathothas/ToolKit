@@ -177,3 +177,25 @@ def test_cleanup_releases_a_locator_after_verified_nonadmission(tmp_path, monkey
 
     monkeypatch.setattr(replay, "lookup", refused)
     assert not worker_plane.WorkerPool._running_receipt(pool, key, "old")
+
+
+def test_disconnected_before_locator_publication(two):
+    gateways = two(managed=True, pooled=False)
+    service = gateways.service
+    service.steps = 0
+    service.silent = True
+    service.unlisted = True
+    (gateways.root / "die").write_text("after the submission")
+    one = client(gateways, 1).say()
+    one.patience = 15
+    assert one.post() is None
+    assert (gateways.root / "died").exists()
+    gateways.proc.wait(10)
+    (old,) = service.running()
+    container = gateways.remote.asb.container_of[old["thread"]]
+    gateways.start()
+    service.silent = False
+    one.say("check")
+    reply = one.post()
+    assert container not in gateways.remote.asb.stopped, "unlisted work lost its environment"
+    assert reply is None and len(gateways.remote.asb.added) == 1

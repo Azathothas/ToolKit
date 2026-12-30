@@ -1549,6 +1549,7 @@ class Binding:
             "kind": self.kind,
             "paused": self.paused,
             "answered": self.answered,
+            **({"suspected_submission": self.suspected_submission} if self.suspected_submission else {}),
             **({"lost_submission": self.lost_submission} if self.lost_submission else {}),
             "refused_input": self.refused_input,
             "failed": min(self.failed, BROKEN_THREAD_TURNS),
@@ -1629,6 +1630,7 @@ class Binding:
         ):
             raise BridgeError("Malformed binding failure record.", code="invalid_binding")
         return cls(
+            suspected_submission=data.get("suspected_submission"),
             lost_submission=data.get("lost_submission"),
             refused_input=data.get("refused_input"),
             failed=failed,
@@ -2667,6 +2669,12 @@ class Exchange:
                 if evidence != "unverified"
                 else None
             )
+            if (
+                self.req.receipt
+                and self.binding.suspected_submission == self.req.receipt.path.stem
+                and not self.error_code
+            ):
+                self.binding.suspected_submission = None
             self.binding.last_response_id = self.response_id if self.req.store else None
             if self.req.store:
                 self.state.store.note_response(self.response_id, self.binding)
@@ -4744,6 +4752,9 @@ class WorkerBridge:
                 raise
             if checkpoint.data.get("state") == "frontier":
                 checkpoint.rejected()
+            if environment.own_tools:
+                # A crash can follow admission before the dispatching process sees a reply.
+                binding.suspected_submission = checkpoint.path.stem
             st.store.save(binding, required=True)
             checkpoint.save(
                 state="submitting",
