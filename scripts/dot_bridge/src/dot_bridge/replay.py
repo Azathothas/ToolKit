@@ -853,33 +853,32 @@ def recover_worker_locators(home, workers):
                 row["uncertain_dispatch"] = prior.locator()
 
 
+def _located_submissions(rows, prefix=""):
+    submissions = {}
+    for row in rows.values():
+        record = row.get("uncertain_dispatch")
+        ref = record.get("receipt") if isinstance(record, dict) else None
+        if isinstance(ref, str) and ref.startswith(prefix) and re.fullmatch("[a-f0-9]{64}", ref):
+            submissions[ref] = record["submission"] if ref not in submissions and verified_locator(row) else None
+    return submissions
+
+
 def _locator_receipt(home, ref):
     """Read the worker registry only when a known receipt is missing or damaged."""
-    from .worker_plane import _parse_registry
-
     try:
-        rows = _parse_registry(read_shared(home / ".dot_bridge" / "workers" / "registry.json"))
+        submissions = _located_submissions(_registry_rows(home), ref)
     except FileNotFoundError:
         return None
     except (OSError, ValueError, RecursionError) as exc:
         raise BridgeError(
             "Cannot read the worker locator. Restore the original receipt before continuing.", code="invalid_binding"
         ) from exc
-    matches = []
-    for row in rows.values():
-        record = row.get("uncertain_dispatch")
-        if not isinstance(record, dict) or record.get("receipt") != ref:
-            continue
-        if not verified_locator(row):
-            raise BridgeError(
-                "Damaged submission locator. Restore the original receipt before continuing.", code="invalid_binding"
-            )
-        matches.append(record["submission"])
-    if len(matches) > 1:
+    if ref in submissions and submissions[ref] is None:
         raise BridgeError(
-            "Ambiguous submission locator. Restore the original receipt before continuing.", code="invalid_binding"
+            "Damaged or ambiguous submission locator. Restore the original receipt before continuing.",
+            code="invalid_binding",
         )
-    return matches[0] if matches else None
+    return submissions.get(ref)
 
 
 class Receipt:
@@ -921,10 +920,13 @@ class Receipt:
         saved = _locator_receipt(self.path.parents[2], self.path.stem)
         if saved and (binding_key is None or saved.get("key") == binding_key):
             # A reconstructed receipt may be verified and settled, never used to deliver input again.
-            self.data = saved | {"state": "retired", "phase": "expired", "prior_phase": saved["phase"]}
-            self.restored = True
+            self.restore_submission(saved)
             return True
         return False
+
+    def restore_submission(self, saved):
+        self.data = saved | {"state": "retired", "phase": "expired", "prior_phase": saved["phase"]}
+        self.restored = True
 
     def locator(self):
         # Replay and lookup need identities and history hashes. Keep content and wire options out.
@@ -2139,8 +2141,11 @@ def _operator_lookup(home, asb, saved):
     return lookup(asb, thread, saved) if thread else Lookup()
 
 
-def _pending_paths(home, prefix=""):
-    for path in sorted((home / ".dot_bridge" / "replay").glob(prefix + "*.json")):
+def _pending_paths(home, prefix="", locators=()):
+    folder = home / ".dot_bridge" / "replay"
+    paths = set(folder.glob(prefix + "*.json"))
+    paths.update(folder / (ref + ".json") for ref in locators)
+    for path in sorted(paths):
         if re.fullmatch("[a-f0-9]{64}", path.stem) and not path.is_symlink():
             yield path
 
@@ -2150,13 +2155,18 @@ def status(home, asb):
     entries = []
     retired = 0
     try:
-        workers = _worker_index(_registry_rows(home))
+        rows = _registry_rows(home)
     except (BridgeError, OSError, ValueError):
-        workers = {}
-    for path in _pending_paths(home):
-        receipt = Receipt(path)
+        rows = {}
+    workers = _worker_index(rows)
+    locators = _located_submissions(rows)
+    for path in _pending_paths(home, locators=locators):
+        located = locators.get(path.stem)
+        receipt = Receipt(path, recover_damaged=bool(located))
+        if not receipt.data and located:
+            receipt.restore_submission(located)
         saved = receipt.data
-        watched = bool(saved.get("running_activity"))
+        watched = bool(saved.get("running_activity") or located and located.get("key") == saved.get("key"))
         if saved.get("state") not in ("submitting", "active") and not (watched and saved.get("phase") == "expired"):
             continue
         try:
@@ -2174,8 +2184,14 @@ def status(home, asb):
                 result = lookup(asb, thread, saved)
         # Preserve the short identity-resolution window for a lost dispatch reply.
         terminal = result.outcome == "admitted" and result.status in TERMINAL_STATUSES
-        if time.time() - created >= PENDING_TTL or (
-            terminal and (saved.get("turn_id") or time.time() - created >= TTL)
+        if (
+            not receipt.restored
+            and (
+                time.time() - created >= PENDING_TTL
+                or terminal
+                and (saved.get("turn_id") or time.time() - created >= TTL)
+            )
+            and not (watched and result.status == "in_progress")
         ):
             try:
                 with owned(path.parent, path.stem):
@@ -2252,9 +2268,15 @@ def pool_status(base):
 def _verified_receipt(home, ref):
     if not re.fullmatch("[a-f0-9]{12}-[a-f0-9]{16}", ref):
         raise ValueError("Invalid reference. Run dot_bridge replay status.")
-    matches = list(_pending_paths(home, ref[:12]))
+    try:
+        locators = _located_submissions(_registry_rows(home), ref[:12])
+    except FileNotFoundError:
+        locators = {}
+    matches = list(_pending_paths(home, ref[:12], locators))
     if len(matches) == 1:
         with claim(home, matches[0].stem, expire=False) as receipt:
+            if not receipt.data:
+                receipt.restore_locator()
             if (
                 receipt.data.get("state") in ("submitting", "active") or receipt.data.get("phase") == "expired"
             ) and receipt.reference() == ref:

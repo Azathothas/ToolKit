@@ -253,3 +253,16 @@ def test_status_reads_the_registry_once_for_a_thousand_workers(tmp_path, monkeyp
     service.list_turns.return_value = {"turns": [{"id": "turn", "status": "TURN_STATUS_IN_PROGRESS"}]}
     assert len(replay.status(tmp_path, service)["pending"]) == 1000
     assert service.list_turns.call_count == 1000 and len(reads) == 1
+
+
+def test_status_lists_a_missing_receipt_without_another_client_retry(h, monkeypatch, tmp_path):
+    from test_running_way_out import stale_work
+    from dot_bridge import replay
+
+    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+    work.post(work.next("check"))
+    work.prior.unlink()
+    (entry,) = replay.status(work.home, h.asb)["pending"]
+    assert entry["suggested_action"].endswith("replay stop " + entry["ref"])
+    assert replay.stop(work.home, entry["ref"], h.asb)["status"] == "confirmation_required"
+    assert not work.prior.exists() and not h.asb.interrupts
