@@ -1231,7 +1231,7 @@ def update_release(args, *, ask=None):
             config_path=args.cg_config,
             require_existing_codex_home=False,
         )
-        homes = client_homes(ctx)
+        checked_homes = profile_folders(ctx)
         versions = root / VERSIONS
         if versions.resolve() != root.resolve() / VERSIONS:
             raise ValueError(f"Refusing linked version directory {versions}")
@@ -1275,7 +1275,7 @@ def update_release(args, *, ask=None):
                 "target": tag,
                 "message": "The update will replace the first installation while its open programs keep running.",
             }
-        if machines := left_behind(tag, homes, launcher):
+        if machines := left_behind(tag, checked_homes, launcher):
             report["leased_machines"] = machines
             names = ", ".join(row["name"] for row in machines)
             text = (
@@ -1285,7 +1285,7 @@ def update_release(args, *, ask=None):
             report["warning"] = text
             if not args.dry_run and not (ask and ask(f"{text} Go back all the same?")):
                 raise ValueError(f"{text} Nothing was changed. End them first: {'; '.join(m['end'] for m in machines)}")
-        if kept := renewed_for_ever(tag, homes, launcher):
+        if kept := renewed_for_ever(tag, checked_homes, launcher):
             report["kept_machines"] = kept
             names = ", ".join(row["name"] + (f" (ends {row['ends_at']})" if row["ends_at"] else "") for row in kept)
             text = (
@@ -1299,7 +1299,7 @@ def update_release(args, *, ask=None):
                     f"Or let it run to its end without a renewal: {'; '.join(m['let_end'] for m in kept)}"
                 )
         if guests := guests_after_downgrade(
-            tag, profile_folders(ctx), launcher, previous=active or base_tag, development=not active and base_commit
+            tag, checked_homes, launcher, previous=active or base_tag, development=not active and base_commit
         ):
             report["guest_kits"] = guests
             names = ", ".join(row["name"] + " (" + row["kit"] + ")" for row in guests)
@@ -1315,6 +1315,7 @@ def update_release(args, *, ask=None):
                 raise ValueError(
                     f"{text} The version was not switched. To accept the guest kit warning, repeat with --yes."
                 )
+        homes = client_homes(ctx)
         if len(root.parts) > 3 and root.parts[-3].startswith(EARLIER):
             # A running installation cannot move its own folder.
             report["install_folder"] = (
