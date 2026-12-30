@@ -2,7 +2,7 @@
 
 import ast
 import re
-from collections import namedtuple
+from collections import Counter, namedtuple
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -119,6 +119,19 @@ def inventory():
     for path in sorted(ROOT.rglob("*.py")):
         if path.name != Path(__file__).name:
             yield from findings(path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8"))
+
+
+def changes(rows, baseline):
+    """Allow each recorded occurrence once, even if unrelated edits moved its line."""
+    remaining = Counter((r.path, r.scope, r.subject, r.seconds) for r in baseline)
+    added = []
+    for row in rows:
+        key = (row.path, row.scope, row.subject, row.seconds)
+        if remaining[key]:
+            remaining[key] -= 1
+        else:
+            added.append(row)
+    return added
 
 
 if __name__ == "__main__":
