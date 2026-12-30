@@ -985,3 +985,17 @@ def test_pause_after_scheduling_login_probe_preserves_quarantine(reserve, credit
     reserve.shares.resume(member.profile.name, credit)
     assert router._check(member, time.monotonic() + 5)
     backend.list_dots.assert_called_once()
+
+
+def test_canary_refused_by_pause_does_not_add_a_health_failure(reserve, monkeypatch):
+    from dot_bridge.affinity import Health
+    from dot_bridge.gateway_share import AccountPaused
+
+    router = reserve.h.server.state.dot_pool
+    member = router.config.members[0]
+    monkeypatch.setattr(router._store, "health", lambda account: Health(failures=1))
+    note = Mock()
+    monkeypatch.setattr(router._store, "note", note)
+    monkeypatch.setattr(router, "_probe", Mock(side_effect=AccountPaused(member.profile.name, None, time.time())))
+    assert not router._check_locked(member, time.monotonic() + 5, threading.Event())
+    note.assert_not_called()

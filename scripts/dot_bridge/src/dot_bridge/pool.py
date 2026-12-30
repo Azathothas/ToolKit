@@ -544,6 +544,8 @@ class DotPool:
             check_budget()
             try:
                 result = self._probe(member, request)
+            except AccountPaused:
+                return False
             except (PolicyRefusal, ValidationError):
                 raise
             except (BridgeError, OSError) as exc:
