@@ -1220,13 +1220,25 @@ def finish_publication(root, bins, stage, plan):
     except FileNotFoundError:
         previous = {}
     blocked = {}
+    private = generation(root, plan["new"]) / "bin"
     for name in sorted(NAMES):
-        source = aside / ("new-" + name)
-        if source.exists():  # A successful atomic rename consumes the staged file.
-            try:
-                publish(source, bins / name, timeout=0)
-            except PermissionError:
-                blocked[name] = previous[name] if name in previous else holders(bins / name)
+        source, target = aside / ("new-" + name), bins / name
+        backup, verified = aside / name, private / name
+        if target.is_symlink():
+            raise ValueError(f"Public launcher {target} changed. Inspect it before retrying the update.")
+        if target.exists() and not (backup.is_file() and target.samefile(backup)):
+            if filecmp.cmp(target, verified, shallow=False):
+                continue  # An earlier atomic rename published this exact executable.
+            raise ValueError(f"Public launcher {target} changed. Inspect it before retrying the update.")
+        if not source.is_file() or not filecmp.cmp(source, verified, shallow=False):
+            # A missing staged file alone cannot prove the public name was switched.
+            tmp = aside / ("retry-" + name)
+            shutil.copy2(verified, tmp)
+            rename(tmp, source)
+        try:
+            publish(source, target, timeout=0)
+        except PermissionError:
+            blocked[name] = previous[name] if name in previous else holders(target)
     if blocked:
         error = PublicationDeferred(blocked, automatic=True)
         if blocked != previous:

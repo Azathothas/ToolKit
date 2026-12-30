@@ -492,3 +492,31 @@ def test_update_fits_sixty_character_profile(layout, tmp_path, monkeypatch):
     relative = upgrade_install.current(root)[1].relative_to(profile)
     nested = PureWindowsPath("C:/Users") / account / relative / ".bridge-versions/dot-bridge-v0.2.3/tools/dot-bridge"
     upgrade_install.check_windows_target(nested)
+
+
+@pytest.mark.parametrize("staged", [None, b"partial"])
+def test_recover_before_committing_a_lost_or_partial_launcher(layout, monkeypatch, staged):
+    root, bins = layout
+    original = upgrade_install.publish
+
+    def hold(source, target, timeout=30):
+        if target.name == "dot_bridge.exe":
+            raise PermissionError("open")
+        original(source, target)
+
+    monkeypatch.setattr(upgrade_install, "publish", hold)
+    monkeypatch.setattr(upgrade_install, "holders", lambda _: [])
+    monkeypatch.setattr(upgrade_install, "start_publication_retry", lambda *_: None)
+    with pytest.raises(upgrade_install.PublicationDeferred):
+        upgrade_install.replace(root, bins, install, lambda *_: None, finish=True)
+    stage = root.parent / ".dot-bridge-rollback"
+    name = json.loads((stage / "plan.json").read_bytes())["new"]
+    copy = upgrade_install.aside_dir(bins, name) / "new-dot_bridge.exe"
+    if staged is None:
+        copy.unlink()
+    else:
+        copy.write_bytes(staged)
+    monkeypatch.setattr(upgrade_install, "publish", original)
+    upgrade_install.recover(root, bins)
+    assert all((bins / entry).read_bytes() == b"new" for entry in upgrade_install.NAMES)
+    assert upgrade_install.current(root)[0] == name
