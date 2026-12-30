@@ -64,6 +64,10 @@ def measure(folder):
             import psutil
 
             peak = psutil.Process().memory_info().peak_wset / 1024**2
+        elif sys.platform == "linux" and Path("/proc/self/status").is_file():
+            # ru_maxrss carries the launching process's RSS across exec. VmHWM starts with this interpreter.
+            status = Path("/proc/self/status").read_text().splitlines()
+            peak = int(next(line.split()[1] for line in status if line.startswith("VmHWM:"))) / 1024
         else:
             import resource
 
