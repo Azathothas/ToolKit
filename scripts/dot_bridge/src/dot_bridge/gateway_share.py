@@ -148,7 +148,7 @@ class Shares:
             path = ":memory:" if preview and not self.exists() else self.path
             with closing(sqlite3.connect(path, timeout=LOCK_S)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                if db.execute("PRAGMA user_version").fetchone()[0] < 2:
                     self._initialize(db)
                 now = time.time()
                 db.execute("DELETE FROM codex_pauses WHERE until<=?", (now,))
@@ -198,7 +198,13 @@ class Shares:
         db.execute("CREATE TABLE IF NOT EXISTS account_runs (run TEXT PRIMARY KEY, name TEXT, kind TEXT, holder TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS account_last (name TEXT PRIMARY KEY, finished REAL)")
         db.execute("CREATE TABLE IF NOT EXISTS codex_pauses (name TEXT PRIMARY KEY, since REAL, until REAL)")
-        db.execute("PRAGMA user_version=1")
+        # Supported older writers use INSERT OR REPLACE for set. An identical zero is still an operator edit.
+        db.execute(
+            "CREATE TRIGGER IF NOT EXISTS remember_zero_limit AFTER INSERT ON limits "
+            "WHEN NEW.kind='account' AND NEW.maximum=0 BEGIN "
+            "UPDATE pauses SET previous_max=0,previous_until=NEW.until WHERE name=NEW.name AND until IS NEW.until; END"
+        )
+        db.execute("PRAGMA user_version=2")
 
     def _holder(self):
         """The name of this process in the table. Its file stays locked until the process ends, in any way."""
@@ -336,16 +342,17 @@ class Shares:
             saved = db.execute("SELECT until,previous_max,previous_until FROM pauses WHERE name=?", (name,)).fetchone()
             if saved and previous == (0, saved[0]):
                 previous = (saved[1], saved[2]) if saved[1] is not None else None
-            db.execute(
-                "INSERT INTO pauses VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET "
-                "until=excluded.until,previous_max=excluded.previous_max,previous_until=excluded.previous_until",
-                (name, now, until, *(previous or (None, None))),
-            )
             # An older gateway cannot restore a cap when a temporary zero expires.
             # Keep any cap that must still apply after expiry, even if every updated gateway has stopped.
             keep_cap = until is not None and previous and (previous[1] is None or previous[1] > until)
             legacy = previous if keep_cap else (0, until)
             db.execute("INSERT OR REPLACE INTO limits VALUES('account',?,?,?)", (name, *legacy))
+            # Save the intended restoration after installing our own zero, in the same transaction.
+            db.execute(
+                "INSERT INTO pauses VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET "
+                "until=excluded.until,previous_max=excluded.previous_max,previous_until=excluded.previous_until",
+                (name, now, until, *(previous or (None, None))),
+            )
             return warning
 
     @staticmethod

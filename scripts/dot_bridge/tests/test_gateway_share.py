@@ -573,7 +573,7 @@ def test_pause_before_background_seed(tmp_path, monkeypatch, strategy):
         h.stop()
 
 
-@pytest.mark.parametrize("replacement", [7, None])
+@pytest.mark.parametrize("replacement", [7, 0, None])
 def test_resume_keeps_a_limit_changed_by_an_older_gateway(tmp_path, replacement):
     import sqlite3
     from contextlib import closing
@@ -1004,3 +1004,12 @@ def test_paused_gateway_mcp_model_discovery_makes_no_service_calls(tmp_path):
     finally:
         gateway.server_close()
         d.close()
+
+
+def test_repeating_a_pause_keeps_its_original_restoration(tmp_path):
+    shares = Shares(tmp_path)
+    shares.set("account", "member", 2, None)
+    for _ in range(2):
+        shares.pause("member", None)
+    shares.resume("member")
+    assert shares.list() == [dict(account="member", max=2, until=None)]
