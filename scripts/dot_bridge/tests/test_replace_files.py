@@ -360,3 +360,26 @@ def test_resume_partial_cleanup_of_a_verified_displaced_directory(tmp_path, monk
     files.install(target, archive, expected, before)
     assert target.read_text() == "new file"
     assert not list(tmp_path.glob("dot-bridge-incoming-*"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux exchange operation")
+def test_same_public_bytes_do_not_authorize_deleting_displaced_work(tmp_path, monkeypatch):
+    from dot_bridge import replace_files as files
+
+    src, target, archive = (tmp_path / n for n in ("source", "work", "copy.tar"))
+    src.write_text("incoming")
+    target.write_text("before")
+    previous, expected = files.digest(target), files.digest(src)
+    files.pack(src, archive, expected)
+    publish = files.publish
+
+    def writes_on_both_inodes(tree, dest, exchange):
+        dest.write_text("winner save")
+        publish(tree, dest, exchange)
+        dest.write_text("before")
+
+    monkeypatch.setattr(files, "publish", writes_on_both_inodes)
+    with pytest.raises(files.DisplacedChanged) as conflict:
+        files.install(target, archive, expected, previous)
+    assert conflict.value.path.read_text() == "winner save"
+    assert target.read_text() == "before"

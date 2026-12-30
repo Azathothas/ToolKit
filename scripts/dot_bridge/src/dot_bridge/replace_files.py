@@ -331,6 +331,10 @@ def clear_incoming(target, archive):
                     raise DisplacedChanged(tree)
                 # A restart must distinguish partial deletion from a changed displaced entry.
                 tree.rename(folder / "discard")
+            elif ready and os.path.lexists(tree) and ready != list(stamp(tree)[:2]):
+                # The incoming inode already moved. Matching old public bytes
+                # cannot authorize removal of the entry displaced by the exchange.
+                raise DisplacedChanged(tree)
             if actual not in (previous, expected):
                 if os.path.lexists(tree) and ready == list(stamp(tree)[:2]):
                     raise DisplacedChanged(target)
