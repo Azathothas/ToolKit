@@ -973,3 +973,34 @@ def test_an_unreadable_share_directory_never_admits(tmp_path, monkeypatch):
     with pytest.raises(BridgeError, match="access"):
         with shares.use("member", "dot"):
             pytest.fail("paused turn was admitted")
+
+
+def test_paused_model_discovery_makes_no_service_calls(tmp_path):
+    h = Harness(tmp_path)
+    try:
+        Shares(h.home).pause("default", None)
+        response = h.get("/v1/models")
+        assert response.status_code == 429 and response.json()["error"]["code"] == "gateway_share_limit"
+        h.bundle.backend.list_dots.assert_not_called()
+        h.bundle.backend.get_wham_models.assert_not_called()
+    finally:
+        h.stop()
+
+
+def test_paused_gateway_mcp_model_discovery_makes_no_service_calls(tmp_path):
+    from test_mcp_compute import server, call, scope
+    from unittest.mock import MagicMock
+
+    bundle = MagicMock()
+    d = server(tmp_path, tool_set="legacy", bundle=bundle)
+    gateway = http_server.create_http_server(
+        d, http_server.HttpGatewayConfig(port=0, principals=http_server.parse_token_specs([TOKEN]))
+    )
+    try:
+        Shares(tmp_path).pause(d.profile_ctx.name, None)
+        result, failed = call(d, "dot_models", http=True, scope=scope("session"))
+        assert failed and "gateway_share_limit" in str(result)
+        bundle.backend.get_wham_models.assert_not_called()
+    finally:
+        gateway.server_close()
+        d.close()

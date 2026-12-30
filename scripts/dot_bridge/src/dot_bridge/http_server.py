@@ -3135,6 +3135,8 @@ def create_http_server(
         def _handle_v1_models(self, principal: TokenPrincipal, query: dict[str, str]) -> None:
             try:
                 pctx = self._resolve_principal_profile(principal)
+                if refusal := shares.paused(pctx.name, "both"):
+                    raise refusal
                 bundle = state.dispatcher._get_clients(pctx)
                 now_ts = int(time.time())
                 include_hidden = self._query_bool(query, "include_hidden")

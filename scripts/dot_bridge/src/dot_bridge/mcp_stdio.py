@@ -1740,6 +1740,10 @@ class McpDispatcher:
             return out
 
         def h_dot_models(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            if ctx.http_client is not None and (shares := getattr(self, "gateway_shares", None)):
+                profile = ctx.profile_ctx.resolve_target(args.get("profile"))
+                if refusal := shares.paused(profile.name, "both"):
+                    raise refusal
             b = _bundle(args, ctx)
             out = discover_unified_models(
                 b.backend,
