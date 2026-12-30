@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: 0BSD
 """What a pool knows about the Codex windows of its accounts. The counterpart of dot_limits for its second router.
 
-Only a refusal of the service is recorded, with the reset time that the windows then showed. Nothing here asks an account,
-and there is no test turn: after the time is over, the next real request tries it.
+Only a refusal of the service is recorded, with the reset time that the windows then showed. Fresh usage reads can reopen it early without a test turn.
 """
 
 import json
+from contextlib import contextmanager, suppress
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -73,6 +73,92 @@ def remember(home, reset_at=None):
             atomic_write_text(path, json.dumps(rows), private=True)
     except (OSError, Timeout, ValueError):
         pass  # The account refuses the next request again, without any cost.
+
+
+CHECK_S = 300
+CONFIRM_S = 5
+_STORE_ERRORS = (OSError, Timeout, ValueError, TypeError, AttributeError)
+
+
+@contextmanager
+def _checks():
+    """Keep scheduling data beside the old store, under the same lock."""
+    path = _path()
+    checks = path.with_name("codex_checks.json")
+    with FileLock(str(path) + ".lock", timeout=1):
+        rows = _read(strict=True)
+        try:
+            data = json.loads(read_shared(checks))
+        except FileNotFoundError:
+            data = {}
+        before = json.dumps(data)
+        yield rows, data
+        if json.dumps(data) != before:
+            data["accounts"] = {k: v for k, v in data.get("accounts", {}).items() if k in rows}
+            atomic_write_text(checks, json.dumps(data), private=True)
+
+
+def reserve(homes):
+    """One background lookup per user. Prefer the least recently read refusal."""
+    with suppress(*_STORE_ERRORS):
+        if not _read():
+            return
+        keys = {key: home for home in homes if (key := scope(home))}
+        with _checks() as (rows, data):
+            now = time.monotonic()
+            if 0 <= now - data.get("probe", -CHECK_S) < CHECK_S:
+                return
+            accounts = data.setdefault("accounts", {})
+            due = {}
+            for key in keys:
+                if rows.get(key, {}).get("until", 0) <= time.time():
+                    continue
+                last = accounts.get(key, {}).get("read", -CHECK_S)
+                if last > now or now - last >= CHECK_S:
+                    due[key] = last if last <= now else -CHECK_S
+            if due:
+                key = min(due, key=due.get)
+                data["probe"] = now
+                accounts.setdefault(key, {})["read"] = now
+                return keys[key]
+
+
+def _open(raw):
+    if not isinstance(raw, dict) or raw.get("error") or raw.get("rate_limit_reached_type"):
+        return False
+    rate = raw.get("rate_limit")
+    if not isinstance(rate, dict) or rate.get("allowed") is not True or rate.get("limit_reached"):
+        return False
+    for name in ("primary_window", "secondary_window"):
+        window = rate.get(name)
+        used = window.get("used_percent") if isinstance(window, dict) else None
+        if type(used) not in (int, float) or not 0 <= used < 100:
+            return False
+    return True
+
+
+def ticket(home):
+    if isinstance(home, Path) and (rows := _read()) and (key := scope(home)) and key in rows:
+        return key, rows[key]
+
+
+def observe(before, raw):
+    if not before:
+        return
+    key, row = before
+    with suppress(*_STORE_ERRORS), _checks() as (rows, data):
+        if rows.get(key) != row:
+            return
+        check = data.setdefault("accounts", {}).setdefault(key, {})
+        now = check["read"] = time.monotonic()
+        first = check.get("first")
+        if not _open(raw):
+            check.pop("first", None)
+        elif check.get("row") != row or first is None or now < first:
+            check.update(row=row, first=now)
+        elif now - first >= CONFIRM_S:
+            del rows[key]
+            atomic_write_text(_path(), json.dumps(rows), private=True)
 
 
 def member_evidence(home):

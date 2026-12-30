@@ -3677,6 +3677,25 @@ def create_http_server(
         def _codex_route(self):
             return self._router is not None and self._router is state.codex_pool
 
+        def _check_windows(self, contexts):
+            profiles = {ctx.codex_home: ctx for ctx in contexts}
+            home = codex_limits.reserve(profiles)
+            if home is None:
+                return
+
+            def check():
+                try:
+                    with ask_once(), request_deadline(time.monotonic() + CODEX_WINDOWS_S):
+                        ctx = profiles[home]
+                        bundle = dispatcher._get_clients(ctx)
+                        member = next(m for m in pool_config.members if m.profile == ctx)
+                        member.verify_account(_account_id(bundle, member))
+                        bundle.backend.get_usage()
+                except Exception:
+                    pass  # No evidence. Keep the refusal and the shared cooldown.
+
+            threading.Thread(target=check, name="dot-bridge-windows", daemon=True).start()
+
         def _hold_limit(self, exc, *, response_id=None, admitted=False):
             """Raise Held if this refusal can wait here for the end of the limit. Otherwise the caller answers."""
             if not self._limit_request or dot_limits.forced():
@@ -3693,6 +3712,8 @@ def create_http_server(
             opens = 0
             all_limited = False
             if codex:
+                if recorded and not admitted:
+                    self._check_windows(contexts)
                 if self.headers.get("X-Dot-Bridge-Limit-Wait") != "1":
                     return
                 share = isinstance(exc, gateway_share.ShareLimit) and exc.kind == "codex"
