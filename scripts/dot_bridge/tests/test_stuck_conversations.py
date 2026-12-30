@@ -1058,9 +1058,26 @@ def test_late_copy_of_a_lost_request_leaves_the_conversation_alone(env, monkeypa
     codex_turn_script(h.asb)
     advance(monkeypatch, h, replay.MAX_UNCERTAIN_S + 1)
     message = dict(CAP["body"], input=[*CAP["body"]["input"], user("go on")])
+    if environment == "managed":
+        # The service alone can distinguish refusal from a lost reply to an accepted submission.
+        assert h.post(PATH, message, turn_headers("next", "none")).status_code in (409, 503)
+        assert not h.asb.added and not h.asb.interrupts
+        (prior,) = [
+            replay.Receipt(path)
+            for path in replay._pending_paths(h.home)
+            if replay.Receipt(path).data.get("client_message_id")
+        ]
+        original = replay.saved_thread(h.home, prior.data)
+        h.asb.listed_turns[original] = [
+            dict(
+                clientUserMessageId=prior.data["client_message_id"],
+                admissionOutcome="ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_DENIED",
+            )
+        ]
     follow, thread = pause(h, turn_headers("next", "none"), message)
     replies = [h.post(PATH, CAP["body"], old) for _ in range(replay.MAX_CHECKS + 1)]
-    assert replies[-1].status_code == 409 and h.log(6)[-1]["reason"] == "receipt_mismatch"
+    expected_reason = "plane_changed" if environment == "managed" else "receipt_mismatch"
+    assert replies[-1].status_code == 409 and h.log(6)[-1]["reason"] == expected_reason
     reply = h.post(PATH, follow, turn_headers("next", "none"))
     assert completed(reply)["output_text"] == "Done: CAPTURE-OK"
     assert [a["thread"] for a in h.asb.added] == [thread] and not h.asb.interrupts
