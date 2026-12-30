@@ -27,6 +27,32 @@ close.argtypes = (wintypes.HANDLE,)
 close.restype = wintypes.BOOL
 
 
+set_file_time = kernel.SetFileTime
+set_file_time.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 3
+set_file_time.restype = wintypes.BOOL
+
+
+def set_link_times(path, times):
+    """Open the reparse point itself, including when it names a directory."""
+
+    def filetime(ns):
+        ticks = ns // 100 + 116444736000000000  # 100 ns intervals since 1601.
+        if not 0 <= ticks < 1 << 63:
+            raise OverflowError("Time outside Windows file time range")
+        return wintypes.FILETIME(ticks & 0xFFFFFFFF, ticks >> 32)
+
+    access, modified = map(filetime, times)
+    # FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, OPEN_REPARSE_POINT | BACKUP_SEMANTICS.
+    handle = create(str(path), 0x100, 3, None, 3, 0x00200000 | 0x02000000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not set_file_time(handle, None, ctypes.byref(access), ctypes.byref(modified)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        close(handle)
+
+
 control = kernel.DeviceIoControl
 control.argtypes = (
     wintypes.HANDLE,

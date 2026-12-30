@@ -1543,3 +1543,91 @@ def test_omissions_are_not_announced_as_complete(many, monkeypatch, more):
     report, code, err = many.run("./src", "lease:/dst", *more, "--json")
     assert code == 0 and "complete." not in err and "with omissions" in err
     assert all(row["omitted_links"] == ["outside"] for row in report.get("receivers", [report]))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="simulate Windows copy operations on POSIX")
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "time_denied"])
+def test_windows_link_operations_without_posix_options(tmp_path, monkeypatch, kind):
+    from types import SimpleNamespace
+    from dot_bridge import copy_files
+
+    import ntpath
+
+    # Model the Windows os module without changing the platform for pathlib or pytest.
+    native = SimpleNamespace(**vars(os))
+    native.name = "nt"
+    monkeypatch.setattr(copy_files, "windows_reserved", ntpath.isreserved)
+    native.supports_dir_fd = set()
+    native.supports_follow_symlinks = {os.stat}
+
+    def restricted(fn):
+        def call(*args, **kwargs):
+            if fn not in native.supports_dir_fd and any(
+                k.endswith("dir_fd") and v is not None for k, v in kwargs.items()
+            ):
+                raise NotImplementedError("dir_fd unavailable")
+            if fn not in native.supports_follow_symlinks and not kwargs.get("follow_symlinks", True):
+                raise NotImplementedError(f"{fn.__name__}: follow_symlinks unavailable")
+            return fn(*args, **kwargs)
+
+        return call
+
+    for fn in (os.link, os.symlink, os.utime, os.stat, os.replace, os.mkdir, os.unlink, os.rmdir):
+        setattr(native, fn.__name__, restricted(fn))
+    monkeypatch.setattr(copy_files, "os", native)
+    monkeypatch.setattr(copy_files, "stamp", lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
+    monkeypatch.setattr(copy_files, "lock", lambda file: None)
+    calls = []
+
+    def set_link_times(path, times):
+        assert path.is_symlink()
+        calls.append(tuple(times))
+        if kind == "time_denied":
+            raise PermissionError
+        os.utime(path, ns=tuple(times), follow_symlinks=False)
+
+    handles = SimpleNamespace(
+        open_fd=lambda path, flags, **kw: os.open(path, flags, 0o600),
+        check_path=lambda fd, path: None,
+        set_link_times=set_link_times,
+    )
+    monkeypatch.setattr(copy_files, "copy_windows", handles, raising=False)
+    times = [1_700_000_000_000_000_000, 1_700_000_000_123_456_700]
+    detail = {"hardlink": 1} if kind == "hardlink" else {"symlink": ["file"], "times": times}
+    manifest = {"entries": [([], None), (["file"], 0), (["link"], 0)], "metadata": {"2": detail}}
+    events = []
+    channel = SimpleNamespace(send=lambda request: None, recv=lambda: b"verified")
+    copy_files.receive([channel], tmp_path, manifest, events.append)
+    link = tmp_path / "link"
+    assert events[-1]["published"] and link.samefile(tmp_path / "file")
+    assert (tmp_path / "file").stat().st_mtime_ns != times[1]
+    if kind == "hardlink":
+        assert not link.is_symlink() and not calls
+    else:
+        assert link.is_symlink() and calls == [tuple(times)]
+        if kind == "symlink":
+            assert link.lstat().st_mtime_ns == times[1]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reparse point handles")
+@pytest.mark.parametrize("directory", [True, False])
+def test_windows_sets_link_time_without_changing_target(tmp_path, directory):
+    from dot_bridge import copy_windows
+
+    target = tmp_path / "target"
+    if directory:
+        target.mkdir()
+    else:
+        target.touch()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(target.name, target_is_directory=directory)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symbolic link privilege required")
+        raise
+    before = target.stat().st_mtime_ns
+    when = 1_700_000_000_123_456_700
+    copy_windows.set_link_times(link, (when, when))
+    assert link.lstat().st_mtime_ns == when
+    assert target.stat().st_mtime_ns == before

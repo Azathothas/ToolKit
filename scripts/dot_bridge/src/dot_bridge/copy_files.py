@@ -1088,13 +1088,10 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                 with entry(rows[source][0]) as (origin, original):
                     if receipt(origin.stat(original)) != receipts[source]:
                         raise OSError("Hard link source changed during copy")
-                    os.link(
-                        origin.at(original),
-                        parent.at(temp),
-                        src_dir_fd=origin.dir_fd,
-                        dst_dir_fd=parent.dir_fd,
-                        follow_symlinks=False,
-                    )
+                    if os.name == "nt":
+                        os.link(origin.at(original), parent.at(temp))
+                    else:
+                        os.link(original, temp, src_dir_fd=origin.fd, dst_dir_fd=parent.fd, follow_symlinks=False)
             try:
                 after = parent.existing(leaf)
                 if (after and stamp(after)) != (current and stamp(current)):
@@ -1102,7 +1099,12 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                 if "hardlink" in detail and stamp(parent.stat(temp))[:-1] != receipts[source][:-1]:
                     raise OSError("Hard link source changed during copy")
                 if "symlink" in detail:
-                    os.utime(parent.at(temp), ns=tuple(detail["times"]), dir_fd=parent.dir_fd, follow_symlinks=False)
+                    if os.name == "nt":
+                        # Some volumes allow creating a link but deny changes to its attributes.
+                        with contextlib.suppress(OSError, OverflowError):
+                            copy_windows.set_link_times(parent.at(temp), detail["times"])
+                    else:
+                        os.utime(temp, ns=tuple(detail["times"]), dir_fd=parent.fd, follow_symlinks=False)
                 os.replace(parent.at(temp), parent.at(leaf), src_dir_fd=parent.dir_fd, dst_dir_fd=parent.dir_fd)
                 info = parent.stat(leaf)
                 publish(index, info)
