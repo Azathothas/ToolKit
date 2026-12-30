@@ -3423,7 +3423,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(raw_args)
         # The process that a supervised gateway starts gets the same words again.
-        if parser.old_names and (args.command != "serve" or _SUPERVISED.get()):
+        alone = getattr(sys.modules.get("dot_bridge.gateway_restart"), "answers_alone", False)
+        if parser.old_names and (args.command != "serve" or _SUPERVISED.get() or alone):
             sys.stderr.write(f"dot_bridge: {'. '.join(parser.old_names)}. The old name still works.\n")
             sys.stderr.flush()
     except NotOffered as exc:
@@ -4173,12 +4174,11 @@ def main(argv: list[str] | None = None) -> int:
                 if plane == "subagent":
                     require_codex_credits(args.allow_codex_credits, f"{flag} subagent")
             if _SUPERVISED.get():
+                from .clean_stop import clean_stop
                 from .gateway_restart import supervise
 
-                from .gateway import clean_stop
-
                 with clean_stop():
-                    return supervise(raw_args, pctx.codex_home)
+                    return supervise(raw_args)
             env_token = bridge_env.get("DOT_BRIDGE_HTTP_TOKEN")
             raw_tokens = list(args.token)
             if env_token and env_token.strip():

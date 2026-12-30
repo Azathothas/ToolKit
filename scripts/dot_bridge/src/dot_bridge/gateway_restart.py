@@ -18,6 +18,7 @@ import psutil
 from .profile_locks import FileLock
 from .errors import BridgeError, ValidationError
 from .fileio import atomic_write_text, read_shared
+from .registry import process as bridge_env
 from .release_layout import VERSIONS, install_root, newest_build, reader, selected
 
 # For the new process to start and get ready. The old one serves meanwhile, and one that fails ends at once, so only a
@@ -30,6 +31,8 @@ DRAIN_LIMITS = (0, 86400)
 _control = None
 _listener = None
 _controller_pid = None
+# The supervisor did not read the options, so this first worker tells what is wrong or old in them.
+answers_alone = False
 
 
 class Drain(Exception):
@@ -54,12 +57,14 @@ def _receive_socket(control):
 
 
 def _worker(handle):
-    global _control, _listener, _controller_pid
+    global _control, _listener, _controller_pid, answers_alone
     from . import gateway
     from .cli import main
 
     _control = connection.PipeConnection(handle) if os.name == "nt" else connection.Connection(handle)
-    args, gateway._crashes, replacing, _controller_pid = json.loads(_control.recv_bytes())
+    # Only a first worker, which has the version of its supervisor, gets the last word.
+    args, gateway._crashes, replacing, _controller_pid, *alone = json.loads(_control.recv_bytes())
+    answers_alone = bool(alone)
     if replacing:
         _control.send_bytes(str(os.getpid()).encode())
         _listener = _receive_socket(_control)
@@ -99,7 +104,9 @@ def ready(server):
         from .gateway import _code_version
 
         server.gateway_activity.code_version = _code_version()
-    _control.send_bytes(str(server.server_port).encode())
+    # A first generation has the version of its supervisor. The supervisor of a later one ignores the text.
+    home = server.state.dispatcher.profile_ctx.codex_home
+    _control.send_bytes(f"{server.server_port} {home}".encode())
     if _control.recv_bytes() != b"start":
         raise KeyboardInterrupt
 
@@ -126,6 +133,7 @@ def serve(server):
     if _control.recv_bytes() != b"accept":
         return
     try:
+        # Only the messages of the supervisor wait for this. A connection ends the wait at once.
         server.serve_forever(poll_interval=0.05)
     except Drain as drain:
         server.retiring.set()
@@ -158,9 +166,9 @@ def _wait(control, deadline):
 
 
 class Generation:
-    def __init__(self, args, listener, deadline=None):
-        from .gateway import _crashes
-
+    def __init__(self, args, listener, deadline=None, *, alone=False):
+        # Only the supervisor of a managed gateway counts, and it has loaded that module.
+        crashes = getattr(sys.modules.get("dot_bridge.gateway"), "_crashes", 0)
         self.resources = ExitStack()
         try:
             python = _python(self.resources, listener is not None)
@@ -187,7 +195,9 @@ class Generation:
                     **options,
                 )
             self.resources.callback(self._end)
-            self.control.send_bytes(json.dumps([args, _crashes, listener is not None, os.getpid()]).encode())
+            self.control.send_bytes(
+                json.dumps([args, crashes, listener is not None, os.getpid(), *([True] if alone else [])]).encode()
+            )
             if listener is not None:
                 _wait(self.control, deadline)
                 _send_socket(self.control, listener, int(self.control.recv_bytes()))
@@ -234,17 +244,37 @@ class Generation:
         return self.proc.poll() is not None
 
 
-def supervise(args, home):
-    active = Generation(args, None)
+def quick(args):
+    """Watch a plain `serve` without loading the program: its first worker checks the options and answers for them.
+
+    None: the whole command line has to decide."""
+    at = 0
+    while at < len(args) and args[at].startswith("--"):
+        name, given, _ = args[at].partition("=")
+        if name not in ("--codex-home", "--profile", "--cg-config", "--json"):
+            return None
+        at += 1 if given or name == "--json" else 2
+    if args[at : at + 1] != ["serve"] or bridge_env.get("MSYSTEM") or bridge_env.get("DOT_BRIDGE_MSYS_ARGS"):
+        return None
+    if any(a in ("-h", "--help") or "echo" in a or a.startswith("--test") for a in args):
+        return None
+    from .clean_stop import clean_stop
+
+    with clean_stop():
+        return supervise(args, alone=True)
+
+
+def supervise(args, *, alone=False):
+    active = Generation(args, None, alone=alone)
     draining = []
     marker = request = None
     try:
         try:
-            port = int(active.control.recv_bytes())
+            port, _, home = active.control.recv_bytes().decode().partition(" ")
             active.start()
         except EOFError:
             return active.proc.wait()
-        root = home / ".dot_bridge"
+        root = Path(home) / ".dot_bridge"
         marker = root / f"restart-{port}.json"
         record = dict(pid=os.getpid(), started=psutil.Process().create_time(), generation=secrets.token_hex(16))
         atomic_write_text(marker, json.dumps(record), private=True)
