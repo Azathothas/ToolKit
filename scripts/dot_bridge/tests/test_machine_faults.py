@@ -231,15 +231,20 @@ def test_frozen_connection_moves_to_another_port(farm):
 
 def test_work_outlives_a_long_outage_of_the_pc(farm):
     host = farm.add("m1")
-    farm.spawn(prompt="SLEEP 3\nMODEL late")
+    # A late spawn reply can arrive after a fixed sleep has already ended.
+    go = farm.folder / "go"
+    farm.spawn(prompt=farm.count("w") + f"UNTIL {go}\n" + farm.count("calling") + "MODEL late")
+    until(lambda: farm.runs("w"))
     (host / "down").touch()
     farm.supervisor.close()
     farm.supervisor = None
+    go.touch()
+    until(lambda: farm.runs("calling"))
     time.sleep(6)  # longer than the client's own patience in the stand-in
     assert stand_ins(farm, "exec")
     (host / "down").unlink()
     farm.supervisor = LocalSupervisor(farm.home)
-    assert "model says late" in farm.one()["text"]
+    assert "model says late" in farm.one()["text"] and farm.runs("w") == 1
 
 
 def test_close_before_a_late_start_arrives(farm):
