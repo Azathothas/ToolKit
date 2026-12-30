@@ -476,3 +476,19 @@ def test_path_registration_leaves_a_directory_with_a_separator_usable_by_its_ful
         text=True,
     )
     assert "semicolon" in result.stdout and r"C:\a;b\dot_bridge.exe" in result.stdout
+
+
+def test_update_fits_sixty_character_profile(layout, tmp_path, monkeypatch):
+    from pathlib import Path, PureWindowsPath
+
+    account = "ü " + "x" * 58
+    profile = tmp_path / account
+    data = profile / "AppData/Local"
+    data.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: profile))
+    root, bins = layout
+    upgrade_install.open_store(root, bins, data)
+    upgrade_install.replace(root, bins, install, lambda *_: None)
+    relative = upgrade_install.current(root)[1].relative_to(profile)
+    nested = PureWindowsPath("C:/Users") / account / relative / ".bridge-versions/dot-bridge-v0.2.3/tools/dot-bridge"
+    upgrade_install.check_windows_target(nested)

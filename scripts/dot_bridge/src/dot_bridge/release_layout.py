@@ -13,7 +13,7 @@ from pathlib import Path
 TAG = re.compile(r"dot-bridge-v([0-9]+\.[0-9]+\.[0-9]+)")
 VERSIONS = ".bridge-versions"
 # <store>/<id>/tools/dot-bridge. An earlier installer put the folder in uv's tools folder with the prefix.
-GENERATION = re.compile(r"(?:\.dot-bridge-install-)?[0-9a-f]{32}")
+GENERATION = re.compile(r"(?:\.dot-bridge-install-[0-9a-f]{32}|[0-9a-f]{16}(?:[0-9a-f]{16})?)")
 
 
 def publication_anchor(root):

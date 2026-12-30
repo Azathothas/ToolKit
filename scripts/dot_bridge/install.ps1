@@ -226,7 +226,7 @@ function Get-BridgeRoot {
             if ($launchers[0] -ceq $launchers[1]) { return Join-Path $toolDir 'dot-bridge' }
         }
         $generation = [IO.File]::ReadAllText($pointer)
-        if ($generation -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid bootstrap generation.' }
+        if ($generation -cnotmatch '^[0-9a-f]{16}([0-9a-f]{16})?$') { throw 'Invalid bootstrap generation.' }
         $folder = Join-Path (Get-BridgeStore) $generation
         if (!(Test-Path -LiteralPath $folder)) { $folder = Join-Path $toolDir ".dot-bridge-install-$generation" }
         return Join-Path $folder 'tools/dot-bridge'
@@ -315,6 +315,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 NAMES = {"dot_bridge.exe", "dot-bridge.exe", "cg_profile.exe"}
+GENERATION_ID = re.compile(r"[0-9a-f]{16}(?:[0-9a-f]{16})?")
 STORE_POINTER = ".dot-bridge-store"
 EARLIER = ".dot-bridge-install-"  # Generation folders that earlier installers made in uv's tools folder.
 
@@ -472,7 +473,7 @@ def open_store(root, bins, data, *, installing=False):
     if folder == root.parent:
         folder = store_parent(root, data) / uuid.uuid4().hex[:8]
     if installing and os.name == "nt":
-        check_windows_target(folder / ("0" * 32) / "tools/dot-bridge")
+        check_windows_target(folder / ("0" * 16) / "tools/dot-bridge")
     if not (root.parent / STORE_POINTER).exists():
         folder.mkdir(parents=True)
         atomic_text(root.parent / STORE_POINTER, str(folder))
@@ -491,7 +492,7 @@ def open_store(root, bins, data, *, installing=False):
 
 
 def generation(root, name):
-    if not re.fullmatch(r"[0-9a-f]{32}", name):
+    if not GENERATION_ID.fullmatch(name):
         raise ValueError("Invalid bootstrap generation")
     path = store(root) / name
     earlier = root.with_name(EARLIER + name)
@@ -825,7 +826,7 @@ def retire_orphans(root, bins, data):
                 generation_dir = folder / name
                 if (
                     name == active_name
-                    or not re.fullmatch("[0-9a-f]{32}", name)
+                    or not GENERATION_ID.fullmatch(name)
                     or generation_dir != generation_dir.resolve()
                 ):
                     continue
@@ -1279,8 +1280,15 @@ def replace(root, bins, install, verify, *, finish=False):
         raise ValueError("Cannot verify the uv receipt's launcher paths.")
     if not finish:
         check_handles(active / "Lib", packages_only=True)
-    name = uuid.uuid4().hex
-    folder = generation(root, name)
+    while True:
+        name = uuid.uuid4().hex[:16]
+        folder = generation(root, name)
+        if (
+            not folder.exists()
+            and not aside_dir(bins, name).exists()
+            and not (store(root) / (".dot-bridge-retire-" + name)).exists()
+        ):
+            break
     candidate = folder / "tools/dot-bridge"
     private_bin = folder / "bin"
     aside = aside_dir(bins, name)
