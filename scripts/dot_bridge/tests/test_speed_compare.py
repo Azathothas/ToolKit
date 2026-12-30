@@ -170,3 +170,23 @@ def test_cpu_intervals_keep_the_precision_of_process_counters(monkeypatch, tmp_p
     monkeypatch.setattr(speed_workloads, "processes", lambda pid: [SimpleNamespace(cpu_times=lambda: next(times))])
     before = speed_workloads.cpu_nanoseconds(1)
     assert speed_workloads.cpu_nanoseconds(1) - before == 30_000_000
+
+
+def test_login_measures_live_lease_checks(tmp_path, monkeypatch):
+    import speed_compute
+    from dot_bridge import compute_admission
+
+    monkeypatch.chdir(tmp_path)
+    for key in ("HOME", "USERPROFILE", "CODEX_HOME"):
+        monkeypatch.setenv(key, str(tmp_path))
+    observed = []
+    prove = compute_admission.live_proof
+
+    def check(*args):
+        result = prove(*args)
+        observed.append(result)
+        return result
+
+    monkeypatch.setattr(compute_admission, "live_proof", check)
+    assert speed_compute.compute()["compute login ms"] > 0
+    assert observed

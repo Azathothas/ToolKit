@@ -3,6 +3,7 @@
 
 import contextlib
 import hashlib
+import json
 import os
 import random
 import shutil
@@ -125,7 +126,40 @@ def compute():
         fixture = lease.__wrapped__(Path(os.environ["CODEX_HOME"]), mp)
         manager = fixture.m
         row = admitted_row(fixture)
-        mp.setattr(compute_admission, "live_proof", lambda *a: (dict(boot_id="boot-1"), row["compute"]["grant"]))
+        member = row["compute"]
+        identity = dict(
+            boot_id=member["ssh"]["boot_id"],
+            port=member["ssh"]["port"],
+            daemon=True,
+            complete_tables=True,
+            lease_listening=True,
+            lease_loopback_only=True,
+            lease_socket_owned=True,
+            penalty_exempt=["127.0.0.1/32,::1/128"],
+        )
+        execute_fixture = manager.service.execute.side_effect
+
+        def execute(env_id, argv, **options):
+            if compute_session.GUEST_IDENTITY in argv:
+                return {"exit_code": 0, "stdout": json.dumps(identity)}
+            return execute_fixture(env_id, argv, **options)
+
+        manager.service.execute.side_effect = execute
+        portal = dict(
+            container_port=8080,
+            protocol="PORTAL_PROTOCOL_HTTP",
+            access=dict(scope="PORTAL_SCOPE_OWNER"),
+            url=member["ssh"]["origin"],
+        )
+        replies = {
+            "EnvironmentService/ListPortals": dict(portals=dict(values=[portal])),
+            "EnvironmentService/ReadEnvironmentSpec": dict(
+                spec=dict(
+                    install_script=fixture.cfg["install_script"], lease_expires_at=dict(seconds=int(member["grant"]))
+                )
+            ),
+        }
+        manager.asb.unary.side_effect = lambda name, request, **options: replies[name]
 
         def ssh(*args, **kwargs):
             return subprocess.run([sys.executable, "-I", "-c", "pass"], check=True)
