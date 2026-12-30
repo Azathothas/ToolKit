@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=531efd1d76bdd07efa4b1872f88417c3eee4f55149ea627daa3e756348acba55 -->
+<!-- bridge-sha256: PinnedSha256=dc34c22302b59650bcffb4466c3a39e88ead040405eda4add934af5a526a2b51 -->
 
 # dot-bridge-operator
 
@@ -11,27 +11,11 @@ Use dot-bridge for worker_spawn. Choose dot-bridge-operator for gateways. Choose
 
 Before delegation, check tools/list and bridge_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script and run `install.ps1 -Ref dot-bridge-v0.2.3`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
 
-On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.3`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Upgrading from 0.2.2 requires Git or the verified release ZIP. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
 
-0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
-
-On Windows, `install.ps1` prepares the new version alongside the old one. It leaves open programs running. Restart clients to load the new version. 
-
-Cleanup waits at least 24 hours. It can leave files in use. Close the listed programs. Then run the installer again to retry cleanup.
-
-When install.ps1 reports `publication_deferred`, a launcher is in use. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
-
-An update can replace the first installation in the background. On Linux and macOS, a second update waits for it. On Windows, the second update changes nothing. Repeat the printed command after a minute. Close any programs that it names.
-
-For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients and stop gateways. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
-
-A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation's executable. Match its final argument to the full profile directory.
-
-Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
-
-Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
+For a busy launcher or a damaged installation, follow the [installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/dot-bridge-v0.2.3/scripts/dot_bridge/README.md#install).
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -871,7 +855,7 @@ dot_bridge recovery status --json
 
 ### recovery clear
 
-`Preview removal of one recorded Codex limit.`
+`Review a recorded Codex refusal before clearing it.`
 
 ```sh
 dot_bridge recovery clear REF
@@ -902,19 +886,11 @@ dot_bridge recovery reconcile REF
 dot_bridge replay status
 ```
 
-A stream can be cut. Then repeat the identical keyed request. That recovers the original worker turn. 
+Retry a broken stream with its original key and profile. Use `dot_bridge replay status` to inspect pending work. Wait `reconcile_after` seconds before retrying. Run `dot_bridge replay resolve REF` to recover admitted work or lost tool replies. Only use `--confirm-not-admitted` when the service proves the request never started.
 
-An unfinished turn can have no reader for 5 minutes. The gateway then tries to stop it. This also holds across restarts. A new message in that conversation stops the disconnected turn sooner. An answer completed before cleanup remains available on retry.
+Outside worker environments, the gateway tries to stop unread turns after five minutes or when a new message arrives. The timer survives restarts. Retry to recover completed answers. After HTTP 410 `reader_timeout`, send a new message.
 
-HTTP 410 `reader_timeout` means the gateway stopped the turn. Send a new message in the same conversation.
-
-The gateway automatically checks uncertain submissions on retry. Use the original provider profile. Run `dot_bridge replay status` to see pending submissions.
-
-Check `ref`, `age_s`, `phase`, `lookup` and `remote_status`. Read `reconcile_after` in seconds. Wait for the retry interval. Repeat the same request on the same owner.
-
-Run `dot_bridge replay resolve REF` to check one submission. The bridge clears verified non-admission. It rejects stale or ambiguous references. For admitted work or lost tool replies, request recovery. Retry the identical request.
-
-Use `--confirm-not-admitted` to require proof of non-admission. This option cannot override uncertain evidence. The gateway retires unattended receipts after 24 hours. It blocks accidental resubmission.
+If the gateway crashes, recovery checks the original worker before resubmission. Running environment turns retain their receipts beyond the usual 24 hours. An hour of silence does not prove completion. Inspect the warning and preview interruption with `dot_bridge replay stop REF`. Repeat that command with `--yes` to confirm.
 
 ### replay status
 
@@ -936,6 +912,19 @@ dot_bridge replay resolve REF
 | --- | --- | --- |
 | `REF` | `required` | `Redacted reference from dot_bridge replay status.` |
 | `--confirm-not-admitted` | `optional` | `Require verified non-admission. This flag cannot override uncertain evidence.` |
+
+### replay stop
+
+`Check which environment turn would stop before confirming.`
+
+```sh
+dot_bridge replay stop REF
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `REF` | `required` | `Reference from the warning or replay status.` |
+| `--yes` | `optional` | `Ask the service to stop this turn.` |
 
 ### renew-sign-in
 
@@ -1704,7 +1693,10 @@ dot_bridge gateway status --owner-only
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `{start,status,stop,restart,share,token,configure,autostart}` | `required` | `Profile gateway operation, including token management and autostart registration.` |
-| `[{enable,disable,status,check,set,list,remove}]` | `optional` | `Autostart registration or share operation.` |
+| `[{enable,disable,status,check,set,list,remove,pause,resume,grant}]` | `optional` | `Autostart registration or share operation. Pause an account to stop new turns on both credit types. Resume to restore its limit.` |
+| `--credits {dot,codex,both}` | `optional` | `Credits to pause or resume for this account (default both).` |
+| `--allow-last` | `optional` | `Confirm pausing the last account for the selected credits.` |
+| `--token-file FILE` | `at most one in group 1, repeatable` | `Show pool principal IDs for this file with gateway share grant. Repeat for more files.` |
 | `--client CLIENT` | `at most one in group 1` | `Name of a bearer token for gateway share.` |
 | `--account ACCOUNT` | `at most one in group 1` | `Pool member profile name for gateway share.` |
 | `--codex` | `at most one in group 1` | `For gateway share: the models of serve --codex-model, over all accounts. Closed until you set --max.` |
@@ -1712,7 +1704,7 @@ dot_bridge gateway status --owner-only
 | `--until UNTIL` | `optional` | `Expire the share limit at this ISO 8601 time with UTC offset.` |
 | `--graceful` | `optional` | `Restart on the same listening socket and drain active requests.` |
 | `--drain-seconds SECONDS` | `optional` | `For restart --graceful: end requests that still run on the old process after this time (default 14400). The new process serves all new requests at once.` |
-| `--dry-run` | `optional` | `Preview autostart registration changes.` |
+| `--dry-run` | `optional` | `Preview autostart registration or an account pause or resume.` |
 | `--if-unused` | `at most one in group 2` | `Stop only an unused, unchanged managed gateway.` |
 | `--if-idle SECONDS` | `at most one in group 2` | `Stop only after this many idle seconds and zero requests in flight. Exit 1 on refusal.` |
 | `--owner-only` | `optional` | `For status, check only the managed child lease.` |
@@ -2973,7 +2965,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway-listening.port` | `Local changes` | `gateway` | `Port of the supervised listener` |
 | `D/gateway-release.json` | `Managed gateway, remote plan and logs` | `gateway` | `Release and start time of the last gateway on this home` |
 | `D/gateway-restart.lock` | `Managed gateway, remote plan and logs` | `gateway_restart` | `Serialize graceful restart requests` |
-| `D/gateway-run-{process}.lock` | `Managed gateway, remote plan and logs` | `gateway_share` | `Shows that a gateway with turns on Codex credits still runs` |
+| `D/gateway-run-{process}.activity` | `Managed gateway, remote plan and logs` | `gateway_share` | `Active account claims and last observed finishes before a pause or recovery` |
+| `D/gateway-run-{process}.lock` | `Managed gateway, remote plan and logs` | `gateway_share` | `Shows that a gateway tracking account activity or Codex turns still runs` |
 | `D/gateway-settings.good.json` | `Managed gateway, remote plan and logs` | `gateway` | `Checksummed settings for verified repair` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |
 | `D/gateway-shares.sqlite3` | `Managed gateway, remote plan and logs` | `gateway_share` | `Operator limits, recent visits, running turns and waiting order` |
@@ -3006,6 +2999,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/podssh/missing.warned` | `Workers and cloud` | `podssh_login` | `Suppress repeated missing-client notices` |
 | `D/podssh/{generation}/` | `Workers and cloud` | `podssh_pool` | `Private mux state and temporary command results` |
 | `D/podssh/{version-digest}/` | `Workers and cloud` | `podssh_package` | `Verified client and installation marker` |
+| `D/pool-waits/{pid}-{port}.json` | `Managed gateway, remote plan and logs` | `limit_wait` | `Live process identity, number of waiting requests and earliest pool retry` |
 | `D/pools/*/*.lock` | `Gateway` | `pool` | `Conversation, retry and probe locks` |
 | `D/pools/*/*.wait` | `Gateway` | `replay` | `Since when an equal request waits for the one that owns its key` |
 | `D/pools/*/affinity.sqlite3*` | `Gateway` | `affinity` | `Private routing state and journals. Codex routes use the codex subdirectory.` |
@@ -3203,7 +3197,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json.` |
 | `~/dot-bridge-shares/{receiver}/` | `Workers and cloud` | `share_folder` | `ssh_config, known_hosts, key and README.md for a receiver of compute share` |
 
-The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals. The adjacent `codex_checks.json` stores usage check times and early retry evidence. `codex_limit.json.lock` serializes writes to both files. Pool routing files for these models live under `D/pools/*/codex/`.
+Check refusals in `~/.dot_bridge/accounts/codex_limit.json`. See `codex_checks.json` beside it for usage check times and evidence of an early reset. Both writers use `codex_limit.json.lock`. Look in `D/pools/*/codex/` for routing records.
 
 On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. Another installer can hold it. Then wait for that run to finish. Retry after that.
 
@@ -3470,7 +3464,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `unsupported_service_tier` | `agent_spec` | `Dot routes cannot confirm Fast. Omit service_tier or use default.` |
 | `unsupported_transfer_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
 | `update_config_unavailable` | `agent_spec` | `The server refused the worker configuration (UpdateConfig). Retry; report it if it repeats.` |
-| `upstream_unavailable` | `agent_spec` | `The service was unavailable. If remote_turn_created is true, check worker_result first. Follow next_call. If retry_after_ms applies, wait that long before retrying. For an unknown provider submission, wait reconcile_after seconds and check dot_bridge replay status.` |
+| `upstream_unavailable` | `agent_spec` | `The service was unavailable. If remote_turn_created is true, check worker_result first. Follow next_call. If retry_after_ms applies, wait that long before retrying. For an unknown provider submission, wait reconcile_after seconds and check dot_bridge replay status. If the gateway says earlier environment work still runs, preview the interruption with dot_bridge replay stop REF. Use the profile and reference from the warning. Add --yes to request the interruption. If the service cannot confirm the stop, start a new conversation without a worker environment for independent work.` |
 | `upstream_unreachable` | `agent_spec` | `Attach fault_code beside error_code. Run dot_bridge doctor --network.` |
 | `usage_limit_exceeded` | `agent_spec` | `The Codex quota refused the turn. Use backend=dots or wait for the reset.` |
 | `validation_error` | `agent_spec` | `An argument or combination is invalid. Check the named fields and retry.` |

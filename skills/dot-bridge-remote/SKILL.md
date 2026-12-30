@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=c01f460b660f27fbbe4535bf45def3c0dd81416aefbfafaa0549cede15d2fac2 -->
+<!-- bridge-sha256: PinnedSha256=b9f512b7338752cde516b10dde5b2195a594273184dca2a4173adf8f5532c183 -->
 
 # dot-bridge-remote
 
@@ -11,27 +11,11 @@ Use dot-bridge for worker_spawn. Choose dot-bridge-operator for gateways. Choose
 
 Before delegation, check tools/list and bridge_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script and run `install.ps1 -Ref dot-bridge-v0.2.3`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
 
-On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.3`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Upgrading from 0.2.2 requires Git or the verified release ZIP. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
 
-0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
-
-On Windows, `install.ps1` prepares the new version alongside the old one. It leaves open programs running. Restart clients to load the new version. 
-
-Cleanup waits at least 24 hours. It can leave files in use. Close the listed programs. Then run the installer again to retry cleanup.
-
-When install.ps1 reports `publication_deferred`, a launcher is in use. Close the programs listed and rerun the installer or `dot_bridge update`. `dot_bridge version --json` reports any mixed launchers during rollback.
-
-An update can replace the first installation in the background. On Linux and macOS, a second update waits for it. On Windows, the second update changes nothing. Repeat the printed command after a minute. Close any programs that it names.
-
-For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients and stop gateways. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
-
-A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation's executable. Match its final argument to the full profile directory.
-
-Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
-
-Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
+For a busy launcher or a damaged installation, follow the [installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/dot-bridge-v0.2.3/scripts/dot_bridge/README.md#install).
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -226,9 +210,9 @@ A permissions change can happen during the edit. Then review the file and retry.
 
 The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 
-Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. The checks cover worker, lease and checkpoint records. To select an older release, use `dot_bridge update --to dot-bridge-v0.2.1`.
+Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. The checks cover worker, lease and checkpoint records. Choose the earlier version on the installation PC with `dot_bridge update --to dot-bridge-v0.2.1`.
 
-Preview a downgrade with `--dry-run --json`. The `guest_kits` list names incompatible or unconfirmed guests in configured profiles. Answer yes at the terminal or add `--yes` to accept this warning. Scripts and JSON mode require the flag. Run the update on the PC where the bridge is installed.
+First add `--dry-run --json` and inspect `guest_kits` for incompatible or unconfirmed guests across configured profiles. Accept the warning interactively or pass `--yes`. Include `--yes` in scripts and JSON mode.
 
 ### post-install
 
@@ -449,7 +433,8 @@ dot_bridge serve --token-file FILE
 | `--dot-pool DOT_POOL` | `at most one in group 2` | `Profile pool this gateway may use to create Dot workers.` |
 | `--pool-profiles A,B` | `at most one in group 2` | `Serve these profiles with --share-history and one unbound bearer. For separate client bearers use --dot-pool NAME.` |
 | `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
-| `--codex-model MODEL` | `optional, repeatable` | `In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed until gateway share set --codex --max N. Every other model uses Dot credits, and neither replaces the other.` |
+| `--codex-model MODEL` | `optional, repeatable` | `In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed until gateway share set --codex --max N. Use --dot-model-member to assign Dot credits on specific members.` |
+| `--dot-model-member MODEL=PROFILE` | `optional, repeatable` | `For a --codex-model, allow this member to serve the same model on Dot credits. Other members use Codex credits.` |
 | `--hedge-first-output N` | `optional` | `Reserve a spare after N silent seconds. Submit only after a confirmed terminal overload.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
 | `--host HOST` | `optional, default 127.0.0.1` | `host` |
@@ -495,9 +480,9 @@ dot_bridge serve --token-file FILE
 | `--log-file, --access-log-file LOG_FILE` | `optional` | `Append zero-PII JSONL logs here (default: CODEX_HOME/.dot_bridge/gateway-access.jsonl).` |
 | `--test-faults` | `optional` | `Test-only loopback outage drill. Enable private process-local fault controls. Off by default.` |
 
-Pools use Dot credits by default. Pair `--allow-codex-credits` with repeatable `--codex-model MODEL`. Only those models spend the selected member's Codex credits. There is no automatic switch.
+Select `--allow-codex-credits` and repeat `--codex-model MODEL` for models that should use Codex credits. The remaining models draw on Dot credits. To keep a specific member on Dot credits, pass `--dot-model-member MODEL=PROFILE`.
 
-Open places across those models with `dot_bridge gateway share set --codex --max 3`. Use 0 to 9223372036854775807. Zero, expiry or `dot_bridge gateway share remove --codex` closes new admissions. Running turns keep their places through tool calls. A place also stays one minute after completion.
+Set a shared cap with `dot_bridge gateway share set --codex --max 3` (0 to 9223372036854775807). A zero or expired cap blocks new Codex admissions, as does `dot_bridge gateway share remove --codex`. Running turns keep their places through tool calls. A place also stays one minute after completion.
 
 At a full cap, machine worker streams can queue. They wait in arrival order up to `--limit-wait`. Other requests receive HTTP 429 `gateway_share_limit`. Follow `Retry-After` when present (at most 60 seconds). 
 
