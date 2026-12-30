@@ -2,7 +2,7 @@
 """G2a. Exercise recovery through the offline MCP dispatcher."""
 
 import pytest
-from test_fix_f import tool, wait_ready
+from test_fix_f import finish_batch, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
 
@@ -203,6 +203,8 @@ def test_wait_does_not_repeat_itself(dispatcher):
         notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="draft")
     ]
     tool(d, "spawn", name="slow", prompt="task", timeout_s=1)
+    # The turn timeout precedes publication. A wait that expires before publication correctly returns no draft.
+    finish_batch(d, "slow")
     wait = tool(d, "wait", names=["slow"], timeout=2, include_text=False)
     page = wait["structuredContent"]["ready"][0]
     assert page["outcome"] == wait["structuredContent"]["outcome"] == "usable_draft"
