@@ -129,3 +129,19 @@ def test_peer(delay):
         ("time.sleep", "delay"),
         ("embedded time.sleep", "computed"),
     ]
+
+
+def test_inventory_names_replaced_sleeps_and_deadlines_from_saved_timestamps():
+    source = """
+def test_setup(monkeypatch):
+    monkeypatch.setattr(worker.time, 'sleep', lambda _: None)
+    monkeypatch.setattr('worker.poll.sleep', move_clock)
+    start = time.monotonic()
+    ready_by = start + 0.25
+"""
+    rows = findings("test_setup.py", source)
+    assert [(r.subject, r.seconds) for r in rows] == [
+        ("worker.time.sleep", 0),
+        ("worker.poll.sleep", "replacement"),
+        ("start + offset", 0.25),
+    ]

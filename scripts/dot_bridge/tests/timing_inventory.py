@@ -155,10 +155,8 @@ class Visitor(ast.NodeVisitor):
                 self.aliases[item.asname or item.name] = f"{node.module}.{item.name}"
 
     def visit_BinOp(self, node):
-        if isinstance(node.op, ast.Add) and isinstance(node.left, ast.Call):
-            clock = name(node.left.func)
-            if clock.split(".")[-1] in {"perf_counter", "monotonic", "time"}:
-                self.record(node.right, f"{clock}() + offset")
+        if isinstance(node.op, ast.Add) and (unit := self.clock_unit(node.left)):
+            self.record(node.right, f"{ast.unparse(node.left)} + offset", scale=unit)
         self.generic_visit(node)
 
     def visit_Constant(self, node):
@@ -258,8 +256,17 @@ class Visitor(ast.NodeVisitor):
             self.parametrized(node)
         elif verb in {"setenv", "setattr", "setitem"} and len(node.args) >= 2:
             key, value = node.args[-2:]
-            if isinstance(key, ast.Constant) and isinstance(key.value, str) and TIMING.search(key.value):
-                self.record(value, key.value, scale=scale_of(key.value))
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                if verb == "setattr" and key.value.split(".")[-1] == "sleep":
+                    subject = key.value if len(node.args) == 2 else f"{name(node.args[0])}.sleep"
+                    noop = (
+                        isinstance(value, ast.Lambda)
+                        and isinstance(value.body, ast.Constant)
+                        and value.body.value is None
+                    )
+                    self.add(value.lineno, subject, 0.0 if noop else "replacement")
+                elif TIMING.search(key.value):
+                    self.record(value, key.value, scale=scale_of(key.value))
         elif verb in WAITS and node.args:
             self.record(node.args[-1], target, float("inf") if verb == "sleep" else 3)
         else:
