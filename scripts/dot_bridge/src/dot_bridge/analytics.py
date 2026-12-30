@@ -987,7 +987,9 @@ def segment_digest(handle, skip=0):
 
 def _save_window(path, identity, proof, newest, malformed):
     try:
-        atomic_write_text(path, f"{identity}|{proof}|{newest}|{malformed}", private=True)
+        fields = f"{identity}|{proof}|{newest}|{malformed}"
+        checksum = hashlib.sha256(fields.encode("ascii")).hexdigest()
+        atomic_write_text(path, f"{fields}|{checksum}", private=True)
     except OSError:
         pass
 
@@ -995,7 +997,10 @@ def _save_window(path, identity, proof, newest, malformed):
 def _outside_window(handle, bounds, identity, recent, cutoff):
     """Return the damaged line count if the entire segment can be skipped."""
     try:
-        saved, proof, latest, malformed = bounds.read_text(encoding="ascii").rsplit("|", 3)
+        fields, checksum = bounds.read_text(encoding="ascii").rsplit("|", 1)
+        if hashlib.sha256(fields.encode("ascii")).hexdigest() != checksum:
+            return None
+        saved, proof, latest, malformed = fields.rsplit("|", 3)
         if saved == identity and float(latest) < cutoff.timestamp():
             count = int(malformed)
             if proof == "-":
@@ -1312,7 +1317,7 @@ class AnalyticsLedger:
                             bounds = path.with_suffix(".window")
                     if bounds:
                         # Older bounds have no proof that an edit in the same tick was visible.
-                        identity = f"v2 {device} {inode} {changed} {modified} {size}"
+                        identity = f"v3 {device} {inode} {changed} {modified} {size}"
                         recent = recent_change(changed)
                         if cutoff is not None:
                             count = _outside_window(handle, bounds, identity, recent, cutoff)

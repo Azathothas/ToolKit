@@ -145,3 +145,18 @@ def test_verified_bound_survives_a_read_only_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(analytics, "segment_digest", lambda _: pytest.fail("read a stable segment again"))
     monkeypatch.setattr(json, "loads", lambda _: pytest.fail("parsed a stable segment again"))
     assert not ledger.read_records(since="2025-02-01")
+
+
+def test_damaged_cutoff_cannot_hide_a_retained_record(tmp_path):
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    path = ledger.state_dir / "analytics.000000000001.jsonl"
+    path.write_bytes(b'{"ts":"2025-03-01","total_tokens":10}\n')
+    assert len(ledger.read_records()) == 1
+    bounds = path.with_suffix(".window")
+    saved = bounds.read_bytes()
+    # A single changed digit still describes a valid timestamp a year earlier.
+    newest = b"1740787200.0"
+    assert newest in saved
+    bounds.write_bytes(saved.replace(newest, b"1700787200.0"))
+    assert [r["total_tokens"] for r in ledger.read_records(since="2025-02-01")] == [10]
