@@ -278,3 +278,41 @@ def test_bootstrap_resolves_inbox_modules_with_an_inherited_module_path(tmp_path
     )
     result = subprocess.run([shell, "-NoProfile", "-File", script], capture_output=True, text=True)
     assert result.returncode == 0 and len(result.stdout.strip()) == 64, result.stderr
+
+
+def test_publication_names_windows_without_exposing_holder_numbers(monkeypatch):
+    monkeypatch.setattr(upgrade_install, "owner_names", lambda _: ["editor.exe"], raising=False)
+    payload = json.loads(str(upgrade_install.PublicationDeferred({"dot_bridge.exe": [314159]}, automatic=True)))
+    assert "editor.exe" in payload["message"] and "dot_bridge.exe" in payload["message"]
+    assert "314159" not in json.dumps(payload)
+
+
+def test_standalone_installer_names_the_application_that_started_a_launcher(monkeypatch):
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    processes = '"ProcessId","ParentProcessId","Name"\n"21","22","dot_bridge.exe"\n"22","23","editor.exe"'
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, processes))
+    assert upgrade_install.owner_names({21}) == ["editor.exe"]
+
+
+def test_version_report_identifies_the_window_while_publication_is_pending(layout, monkeypatch, capsys):
+    from contextlib import nullcontext
+    from dot_bridge import __main__ as entry
+
+    root, bins = layout
+    stage = root.parent / ".dot-bridge-rollback"
+    stage.mkdir()
+    (stage / "plan.json").write_text(json.dumps({"old": "", "new": "1" * 32, "finish": True}))
+    (stage / "publishing").touch()
+    (stage / "pending.json").write_text(json.dumps({"blocked": {"dot_bridge.exe": [4182]}}))
+    monkeypatch.setattr(entry, "run", entry.run)
+    monkeypatch.setattr(entry, "cg_profile", entry.cg_profile)
+    monkeypatch.setattr(sys, "argv", [str(bins / "dot_bridge.exe"), "version", "--json"])
+    monkeypatch.setattr(upgrade_install, "install_lock", lambda _: nullcontext())
+    monkeypatch.setattr(upgrade_install, "recover", lambda *_, **__: None)
+    monkeypatch.setattr(upgrade_install, "owner_names", lambda _: ["editor.exe"])
+    monkeypatch.setattr(subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], 0, '{"version":"0.2.3"}'))
+    upgrade_install.publication_guard(root, bins)
+    assert entry.run() == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["publication_state"] == "publication_deferred"
+    assert "editor.exe" in report["publication_message"] and "dot_bridge.exe" in report["publication_message"]

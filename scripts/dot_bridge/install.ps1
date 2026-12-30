@@ -796,11 +796,60 @@ def adopt(root, bins):
     pointer.unlink()
 
 
-def programs(pids):
-    """The names that a person sees in the Task Manager."""
-    listed = subprocess.run(["tasklist.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace")
-    names = {row[1]: row[0] for row in csv.reader(listed.stdout.splitlines()) if len(row) > 1}
-    return ", ".join(f"{names.get(str(pid), 'unknown program')} (process {pid})" for pid in pids if pid)
+def owner_names(pids):
+    """Identify the application that started a held launcher, without reading window titles or command lines."""
+    if not pids:
+        return []
+    launchers = NAMES | {name.removesuffix(".exe") for name in NAMES}
+    names = set()
+    try:
+        import psutil
+    except ImportError:
+        # The standalone installer's interpreter need not have psutil.
+        command = (
+            "[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; "
+            "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name | "
+            "Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Csv -NoTypeInformation"
+        )
+        try:
+            listed = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                check=True,
+                timeout=8,
+            )
+            rows = {row["ProcessId"]: row for row in csv.DictReader(listed.stdout.splitlines())}
+            for pid in pids:
+                key = str(pid)
+                seen = set()
+                while key in rows and key not in seen:
+                    seen.add(key)
+                    name = rows[key]["Name"]
+                    if name.lower() not in launchers and not name.lower().startswith("python"):
+                        names.add(name)
+                        break
+                    key = rows[key]["ParentProcessId"]
+        except (OSError, KeyError, subprocess.SubprocessError):
+            pass
+        return sorted(names)
+    try:
+        own = {proc.pid for proc in [psutil.Process(), *psutil.Process().parents()]}
+    except psutil.Error:
+        return []
+    for pid in set(pids) - own:
+        try:
+            process = psutil.Process(pid)
+            if any(parent.pid in own and parent.name().lower() in launchers for parent in process.parents()):
+                continue
+            while process and (process.name().lower() in launchers or process.name().lower().startswith("python")):
+                process = process.parent()
+            if process:
+                names.add(process.name())
+        except psutil.Error:
+            continue
+    return sorted(names)
 
 
 def holders(target):
@@ -865,8 +914,14 @@ def holders(target):
 class PublicationDeferred(OSError):
     def __init__(self, blocked, *, automatic=False):
         self.blocked = blocked
-        message = "An open launcher is in use. Publication will resume automatically." if automatic else RETRY_MESSAGE
-        super().__init__(json.dumps(dict(status="publication_deferred", message=message, blocked=blocked)))
+        names = owner_names({pid for pids in blocked.values() for pid in pids})
+        windows = ", ".join(sorted(blocked)) or "dot_bridge"
+        self.message = f"Close the windows running {windows}"
+        if names:
+            self.message += f" in {', '.join(names)}"
+        self.message += ". Publication will resume automatically." if automatic else f". Then {RETRY_MESSAGE}."
+        self.record = json.dumps(dict(status="publication_deferred", message=self.message, blocked=blocked))
+        super().__init__(json.dumps(dict(status="publication_deferred", message=self.message, blocked=sorted(blocked))))
 
 
 def resume_publication(root, bins, name):
@@ -946,6 +1001,13 @@ def publication_guard(anchor, bins):
             mixed = bool(changed) and (len(changed) < len(NAMES) or current(anchor)[0] != plan["new"])
         except FileNotFoundError:
             mixed = pending = False
+        message = "Launcher replacement is in progress." if plan.get("finish") else RETRY_MESSAGE
+        if pending and (not plan.get("finish") or args[:1] in (["update"], ["version"])):
+            try:
+                blocked = json.loads((stage / "pending.json").read_bytes())["blocked"]
+                message = PublicationDeferred(blocked, automatic=plan.get("finish")).message
+            except FileNotFoundError:
+                pass
         selected = current(anchor)[1]
         if stage.is_dir() and plan.get("finish") and (stage / "publishing").exists():
             # Every public name uses the same verified candidate while any images are held.
@@ -954,14 +1016,22 @@ def publication_guard(anchor, bins):
             if args[:1] == ["version"] and "--json" in args:
                 result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8")
                 if not result.returncode:
-                    print(json.dumps(dict(json.loads(result.stdout), publication_state="publication_deferred")))
+                    print(
+                        json.dumps(
+                            dict(
+                                json.loads(result.stdout),
+                                publication_state="publication_deferred",
+                                publication_message=message,
+                            )
+                        )
+                    )
                 return result.returncode
             if args[:1] == ["update"] and pending:
                 print(
                     json.dumps(
                         {
                             "status": "publication_deferred",
-                            "message": "Launcher replacement is pending and will resume automatically. Retry this update after it finishes.",
+                            "message": message,
                         }
                     )
                 )
@@ -972,13 +1042,17 @@ def publication_guard(anchor, bins):
             return subprocess.call(command)  # Recovery finished while this public launcher was starting.
         if pending or mixed:
             state = "mixed" if mixed else "publication_deferred"
-            print(f"dot_bridge: {state}: {RETRY_MESSAGE}", file=sys.stderr)
+            print(f"dot_bridge: {state}: {message}", file=sys.stderr)
             if args[:1] == ["version"] and exe != "cg_profile.exe":
                 result = subprocess.run(command, capture_output=True, text=True)
                 if result.returncode:
                     sys.stderr.write(result.stderr)
                 elif "--json" in args:
-                    print(json.dumps(dict(json.loads(result.stdout), publication_state=state)))
+                    print(
+                        json.dumps(
+                            dict(json.loads(result.stdout), publication_state=state, publication_message=message)
+                        )
+                    )
                 else:
                     print(f"{result.stdout.rstrip()} [{state}]")
                 return result.returncode
@@ -988,7 +1062,7 @@ def publication_guard(anchor, bins):
                     json.dumps(
                         dict(
                             status="publication_deferred" if deferred else "rolled_back",
-                            message=RETRY_MESSAGE if deferred else "Previous launchers restored.",
+                            message=message if deferred else "Previous launchers restored.",
                         )
                     )
                 )
@@ -1035,7 +1109,7 @@ def finish_publication(root, bins, stage, plan):
     if blocked:
         error = PublicationDeferred(blocked, automatic=True)
         if blocked != previous:
-            atomic_text(stage / "pending.json", str(error))
+            atomic_text(stage / "pending.json", error.record)
         raise error
     atomic_text(root.parent / ".dot-bridge-active", plan["new"])
     (stage / "committed").touch()
@@ -1082,7 +1156,7 @@ def recover(root, bins, immediate=False):
         if remaining:
             blocked.update(remaining)
             error = PublicationDeferred(blocked)
-            atomic_text(pending_file, str(error))
+            atomic_text(pending_file, error.record)
             raise error
     atomic_text(stage / "inactive-since", str(time.time()))
     rename(stage, stage.with_name(".dot-bridge-retire-" + plan["new"]))
@@ -1133,7 +1207,7 @@ def replace(root, bins, install, verify, *, finish=False):
                 publish(aside / ("new-" + entry), bins / entry)
             except PermissionError as exc:
                 error = PublicationDeferred({entry: holders(bins / entry)})
-                atomic_text(stage / "pending.json", str(error))
+                atomic_text(stage / "pending.json", error.record)
                 raise error from exc
         atomic_text(root.parent / ".dot-bridge-active", name)
     finally:
@@ -1229,7 +1303,7 @@ def main(uv, tools, bin_dir, source, data, *, expected=None, environment=None):
         adopt(root, bins)
         if source == "--recover":
             for reason, users, file in retire(root, bins):
-                found = programs(users or (holders(file) if file else []))
+                found = ", ".join(owner_names(users or (holders(file) if file else [])))
                 print(reason + (f" Close {found}." if found else ""))
             return
 

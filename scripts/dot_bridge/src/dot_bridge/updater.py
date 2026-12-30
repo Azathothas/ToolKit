@@ -41,6 +41,7 @@ from .upgrade_install import (
     NAMES,
     check_handles,
     check_windows_target,
+    owner_names,
     process_users,
     remove_environment,
     remove_tree,
@@ -1128,29 +1129,11 @@ def still_replacing(retry, owners=()):
 
 def blocking_owners(root):
     """The programs that hold a launcher which the replacement needs, by the name that a person knows."""
-    import psutil
-
     try:
-        pids = {
-            pid
-            for held in json.loads(read_shared_bytes(replacement_stage(root) / "pending.json"))["blocked"].values()
-            for pid in held
-        }
-        own = {process.pid for process in [psutil.Process(), *psutil.Process().parents()]}
-    except (OSError, ValueError, KeyError, AttributeError, TypeError, psutil.Error):
+        blocked = json.loads(read_shared_bytes(replacement_stage(root) / "pending.json"))["blocked"]
+        return owner_names({pid for owners in blocked.values() for pid in owners})
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
         return []
-    owners = set()
-    for pid in pids - own:
-        try:
-            process = psutil.Process(pid)
-            if own & {parent.pid for parent in process.parents() if parent.name() in LAUNCHERS}:
-                continue  # A part of this command.
-            while process and (process.name() in LAUNCHERS or process.name().lower().startswith("python")):
-                process = process.parent()
-            owners.add(f"{process.name()} (process {process.pid})" if process else f"process {pid}")
-        except psutil.Error:
-            continue  # It has ended since.
-    return sorted(owners)
 
 
 def update_release(args, *, ask=None):
@@ -1541,7 +1524,7 @@ def update_release(args, *, ask=None):
                     report["first_installation"].update(
                         status="publication_deferred",
                         blocked=sorted(exc.blocked),
-                        message="A launcher is in use. Publication will resume automatically.",
+                        message=exc.message,
                     )
                 except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     message = publication_error(tag, exc, report["retry"])
