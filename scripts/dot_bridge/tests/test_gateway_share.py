@@ -468,3 +468,104 @@ def test_preview_pause_and_resume_without_changing_the_share(tmp_path, capsys):
         plan = json.loads(capsys.readouterr().out)
         assert plan["dry_run"] and plan["operation"] == op and plan["account"] == "a"
         assert not Shares(tmp_path).path.exists()
+
+
+def test_pause_blocks_eight_waiters_across_gateways(tmp_path):
+    from dot_bridge.gateway_share import ShareLimit, CODEX
+    from threading import Barrier, Event
+
+    admin, serving = Shares(tmp_path), Shares(tmp_path)
+    ready, release = Barrier(9), Event()
+    admin.set(*CODEX, 10, None)
+
+    def wait(i):
+        serving.wait([CODEX], str(i), time.monotonic())
+        ready.wait(10)
+        release.wait(10)
+        with pytest.raises(ShareLimit):
+            serving.admit([CODEX], str(i), account="a")
+
+    with ThreadPoolExecutor(8) as workers:
+        requests = [workers.submit(wait, i) for i in range(8)]
+        ready.wait(10)
+        try:
+            admin.pause("a", None)
+        finally:
+            release.set()
+        for request in requests:
+            request.result()
+
+
+def test_expiry_during_turn_preserves_last_use(tmp_path, monkeypatch):
+    from dot_bridge import gateway_share
+    from types import SimpleNamespace
+
+    now = 100
+    monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=lambda: now))
+    admin, serving = Shares(tmp_path), Shares(tmp_path)
+    with serving.use("a", "dot"):
+        admin.pause("a", 105)
+        now = 106
+        assert not admin.list()
+        with admin.use("a", "codex"):
+            admin.pause("a", None)
+            assert admin.list()[0]["running"] == {"dot": 1, "codex": 1}
+        now = 80
+        assert admin.list()[0]["running"] == {"dot": 1}
+    assert admin.list()[0]["last_use_at"] == gateway_share.timestamp(now)
+    admin.close()
+    serving.close()
+
+
+@pytest.mark.parametrize("project", [False, True])
+def test_pause_blocks_room_and_project(tmp_path, project):
+    h = Harness(tmp_path, force_plane="room")
+    try:
+        Shares(h.home).pause("default", None)
+        h.bundle.sessions.fanout.return_value = {}
+        response = (
+            h.post("/v1/projects/fanout", {"tasks": [{"project_id": "test", "prompt": "go"}]})
+            if project
+            else h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "go"})
+        )
+        assert response.status_code == 429
+        h.bundle.sessions.fanout.assert_not_called()
+        h.bundle.delegates.delegate.assert_not_called()
+    finally:
+        h.stop()
+
+
+def test_pause_stops_gateway_mcp_worker(tmp_path):
+    from test_mcp_compute import server, call, scope
+    from unittest.mock import Mock
+
+    d = server(tmp_path, tool_set="workers", bundle=Mock())
+    gateway = http_server.create_http_server(
+        d, http_server.HttpGatewayConfig(port=0, principals=http_server.parse_token_specs([TOKEN]))
+    )
+    try:
+        Shares(tmp_path).pause(d.profile_ctx.name, None)
+        result, failed = call(d, "worker_spawn", http=True, scope=scope("first"), name="sample", prompt="go")
+        assert failed and "gateway_share_limit" in str(result) and "resume" in str(result)
+    finally:
+        gateway.server_close()
+        d.close()
+
+
+@pytest.mark.parametrize("strategy", ["prewarm", "room"])
+def test_pause_before_background_seed(tmp_path, monkeypatch, strategy):
+    from dot_bridge.gateway_share import AccountPaused
+
+    h = Harness(tmp_path)
+    try:
+        state = h.server.state
+        pool = state.bridge.state(h.dispatcher.profile_ctx, h.bundle).pool
+        pool.fork_seed = strategy
+        monkeypatch.setattr(pool, "discover_sources", lambda **_: [])
+        monkeypatch.setattr(pool, "_prewarm_seed", lambda *_: pytest.fail("prewarm seed ran"))
+        monkeypatch.setattr(pool, "_room_seed", lambda *_: pytest.fail("room seed ran"))
+        Shares(h.home).pause("default", None)
+        with pytest.raises(AccountPaused):
+            pool._seed_locked("model", time.monotonic() + 10, [])
+    finally:
+        h.stop()

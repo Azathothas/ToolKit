@@ -695,6 +695,8 @@ class McpDispatcher:
                 team = AgentTeam(profile.codex_home, lambda: self._get_clients(profile), **options)
                 team.pool_factory = self.team.pool_factory
                 team.http = True
+                if shares := getattr(self, "gateway_shares", None):
+                    team.gateway_use = lambda credits="dot": shares.use(profile.name, credits)
                 team.http_principal = hashlib.sha256(principal.encode()).hexdigest()
                 if principal != "loopback-anon":
                     team.http_peer = self._http_peer
@@ -1479,6 +1481,10 @@ class McpDispatcher:
 
     def _build_tools(self) -> dict[str, ToolSpec]:
         def agent_call(action, args, ctx):
+            if ctx.http_client is not None and action == "spawn":
+                shares = getattr(self, "gateway_shares", None)
+                if shares and (error := shares.paused(ctx.profile_ctx.name, args.get("backend", "dots"))):
+                    raise error
             team = self._agent_team(ctx, inspect_only=action == "capabilities")
             commands = ctx.http_client is None or self.enable_destructive_tools
             if commands and action == "spawn" and args.get("environment") == "machine" and args.get("assignments"):
@@ -1741,6 +1747,19 @@ class McpDispatcher:
                 out["worker_unsupported_efforts"] = dict(WORKER_UNSUPPORTED_EFFORTS)
             return out
 
+        def gateway_call(ctx, args, fn, *pos, background=False, **kwargs):
+            shares = getattr(self, "gateway_shares", None)
+            if shares and ctx.http_client is not None:
+                profile = ctx.profile_ctx.resolve_target(args.get("profile"))
+                if background:
+                    credits = "codex" if kwargs.get("mode") == "subagent" else "dot"
+                    if error := shares.paused(profile.name, credits):
+                        raise error
+                    kwargs["gateway_use"] = lambda: shares.use(profile.name, credits)
+                else:
+                    return shares.call(profile.name, "mcp", fn, *pos, **kwargs)
+            return fn(*pos, **kwargs)
+
         def h_dot_delegate(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
             timeout = _as_float(args.get("timeout"), "timeout", default=DEFAULT_DELEGATE_TIMEOUT, minimum=1.0)
@@ -1753,8 +1772,12 @@ class McpDispatcher:
                 step[0] += 1.0
                 ctx.emit_progress(step[0], None, msg)
 
-            return b.delegates.delegate(
+            return gateway_call(
+                ctx,
+                args,
+                b.delegates.delegate,
                 str(args["task"]),
+                background=True,
                 name=args.get("name"),
                 queue_timeout=args.get("queue_timeout"),
                 dot=args.get("dot"),
@@ -1831,7 +1854,10 @@ class McpDispatcher:
                 step[0] += 1.0
                 ctx.emit_progress(step[0], None, msg)
 
-            return b.sessions.run(
+            return gateway_call(
+                ctx,
+                args,
+                b.sessions.run,
                 str(args["project_id"]),
                 str(args["prompt"]),
                 workspace_base=workspace_base,
@@ -1956,7 +1982,10 @@ class McpDispatcher:
                 minimum=1.0,
                 maximum=MAX_PROJECT_TIMEOUT,
             )
-            return b.sessions.fanout(
+            return gateway_call(
+                ctx,
+                args,
+                b.sessions.fanout,
                 tasks,
                 workspace_base=workspace_base,
                 workspace=workspace,

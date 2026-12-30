@@ -15,7 +15,7 @@ import time
 import uuid
 from collections import Counter, deque
 from concurrent.futures import CancelledError
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1342,6 +1342,8 @@ PERSIST_TIMEOUT_S = 5.0
 
 
 class AgentTeam:
+    gateway_use = None  # Only teams created by an HTTP gateway use its account shares.
+
     def __init__(
         self,
         home,
@@ -2902,6 +2904,8 @@ class AgentTeam:
                         **pool_options_from_env(),
                     )
                     self._start_cleaner()
+                if self.gateway_use:
+                    self._pool.gateway_seed = self.gateway_use
             return self._pool
 
     def _run_dots(self, bundle, row, prompt, assignments, stop, progress, files=None):
@@ -5634,8 +5638,14 @@ class AgentTeam:
         client = current_client()
 
         def run():
+            nonlocal admission_error
             try:
-                with client_context(client):
+                with client_context(client), ExitStack() as uses:
+                    if self.gateway_use and not recover and admission_error is None:
+                        try:
+                            uses.enter_context(self.gateway_use("dot" if dots else "codex"))
+                        except BridgeError as exc:
+                            admission_error = exc
                     work()
             except BridgeError as exc:
                 if exc.code != "registry_unavailable":

@@ -35,7 +35,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from itertools import islice
 from pathlib import Path
@@ -848,8 +848,15 @@ class ProviderRequest:
     shorten: bool | None = None
     admit_binding: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
 
+    account_use: Callable | None = field(default=None, repr=False, compare=False)
+
     # A pool member must confirm an automatically selected model in its service catalog.
     builtin_family: bool = False
+
+    def turn_use(self, kind=None):
+        if self.account_use:
+            return self.account_use(kind or self.request_kind)
+        return nullcontext(lambda handle: None)
 
     @property
     def helper(self) -> bool:
@@ -2122,16 +2129,18 @@ class Exchange:
                 or (self.prior_hedge_refusal and self.prior_hedge_refusal())
             ):
                 return None
-            self.spare_submitted = True
-            handle = session.start_turn(
-                self._input,
-                model=self.req.model,
-                effort=self.req.effort,
-                client_policy=self.req.client_policy,
-                deadline=deadline,
-                cancel_event=cancel,
-                **_file_options(self.req),
-            )
+            with self.req.turn_use("hedge") as attach:
+                self.spare_submitted = True
+                handle = session.start_turn(
+                    self._input,
+                    model=self.req.model,
+                    effort=self.req.effort,
+                    client_policy=self.req.client_policy,
+                    deadline=deadline,
+                    cancel_event=cancel,
+                    **_file_options(self.req),
+                )
+                attach(handle)
             other = Exchange(
                 self.bridge,
                 self.state,
@@ -3306,7 +3315,9 @@ class WorkerBridge:
             if saved:
                 if short_hash(session.thread_id, 32) != saved["thread_hash"]:
                     raise _conflict("Worker changed. Check the original thread.", "worker_changed")
-                binding.handle = session.recover_existing(saved["turn_id"], binding.answered, **_file_options(req))
+                binding.handle = session.recover_existing(
+                    saved["turn_id"], binding.answered, **_file_options(req), receipt=receipt
+                )
                 if detached:
                     if not binding.handle._driver.wait_for_turn(replay.POLL_S):
                         binding.handle._driver.detach()
@@ -3856,6 +3867,8 @@ class WorkerBridge:
         submitted = saved.get("submitted", [])
         if result.outcome == "not_admitted" and not submitted and not saved.get("turn_id"):
             # Only the original request, under its receipt and binding locks, may retry this mutation.
+            if session.pool.gateway_recover:
+                session.pool.gateway_recover(None, receipt)
             receipt.rejected()
             return
         turn = result.turn_id or saved.get("turn_id")
@@ -4550,10 +4563,15 @@ class WorkerBridge:
                 response_id=checkpoint.response_id,
             )
         try:
-            with replay.submitting(checkpoint):
+            with replay.submitting(checkpoint), req.turn_use() as attach:
                 handle = session.start_turn(
-                    text, model=req.model, effort=req.effort, client_policy=req.client_policy, **_file_options(req)
+                    text,
+                    model=req.model,
+                    effort=req.effort,
+                    client_policy=req.client_policy,
+                    **_file_options(req),
                 )
+                attach(handle)
         except PolicyRefusal:
             raise
         except BridgeError as exc:

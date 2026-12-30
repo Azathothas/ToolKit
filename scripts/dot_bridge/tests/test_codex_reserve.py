@@ -880,3 +880,56 @@ def test_worker_estimate_does_not_clear_a_recorded_pool_limit(reserve, tmp_path)
     assert reply.status_code == 429
     assert reply.json()["error"]["code"] == codex_limits.WORKER
     assert not reserve.turns
+
+
+@pytest.mark.parametrize("model", [DOT_MODEL, CODEX_MODEL])
+def test_pause_all_then_resume_one(reserve, model):
+    reserve.shares.set(*CODEX, 12, None)
+    for name in ("a", "b"):
+        reserve.shares.pause(name, None)
+    assert reserve.ask("blocked", model).status_code == 429
+    assert not reserve.turns
+    reserve.shares.resume("b")
+    assert reserve.ask("open", model).status_code == 200
+    assert [name for name, _ in reserve.turns] == ["b"]
+
+
+@pytest.mark.parametrize("model", [DOT_MODEL, CODEX_MODEL])
+def test_pause_between_choice_and_submission(reserve, model, monkeypatch):
+    reserve.shares.set(*CODEX, 3, None)
+    shares = reserve.h.server.state.shares
+    use = shares.use
+    chosen = []
+
+    def pause(name, kind):
+        if not chosen:
+            chosen.append(name)
+            reserve.shares.pause(name, None)
+        return use(name, kind)
+
+    monkeypatch.setattr(shares, "use", pause)
+    response = reserve.ask("thread", model)
+    assert response.status_code == 200, response.text[:320]
+    assert len(reserve.turns) == 1 and reserve.turns[0][0] != chosen[0]
+
+
+@pytest.mark.parametrize("kind", ["compaction", "thread_title"])
+def test_helpers_use_only_open_accounts(reserve, kind):
+    reserve.shares.pause("a", None)
+    headers = {"thread-id": "thread", "x-codex-turn-metadata": json.dumps(dict(request_kind=kind))}
+    response = reserve.h.post(PATH, dict(model=DOT_MODEL, input="go"), headers)
+    assert response.status_code == 200
+    assert reserve.turns == [("b", "dot")]
+
+
+@pytest.mark.parametrize("closed,other", [(DOT_MODEL, CODEX_MODEL), (CODEX_MODEL, DOT_MODEL)])
+def test_pause_one_credit_type_on_one_account(reserve, closed, other):
+    reserve.shares.set(*CODEX, 4, None)
+    credit = "codex" if closed == CODEX_MODEL else "dot"
+    reserve.shares.pause("a", None, credit)
+    reserve.shares.pause("b", None, credit)
+    assert reserve.ask("paused", closed).status_code == 429
+    assert reserve.ask("open", other).status_code == 200
+    reserve.shares.resume("a", credit)
+    assert reserve.ask("resumed", closed).status_code == 200
+    assert reserve.turns[-1] == ("a", credit)

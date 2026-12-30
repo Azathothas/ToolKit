@@ -21,7 +21,7 @@ from filelock import Timeout
 
 from .profile_locks import FileLock
 from . import dot_limits, model_health, placement, replay
-from .gateway_share import ShareLimit
+from .gateway_share import AccountPaused, ShareLimit
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
 from .errors import (
@@ -1309,6 +1309,17 @@ class DotPool:
                                 )
                             elif _refused(exc):
                                 conv.save(route)
+                                if (
+                                    isinstance(exc, AccountPaused)
+                                    and closed_turn(exc) == "unsent"
+                                    and not route.account
+                                ):
+                                    if member.account in skipped:
+                                        raise
+                                    shut.append(exc)
+                                    skipped.add(member.account)
+                                    failover = True
+                                    continue
                                 if (
                                     plan
                                     and plan.owner

@@ -152,6 +152,8 @@ class Shares:
                     "CREATE TABLE IF NOT EXISTS account_runs (run TEXT PRIMARY KEY, name TEXT, kind TEXT, holder TEXT)"
                 )
                 db.execute("CREATE TABLE IF NOT EXISTS account_last (name TEXT PRIMARY KEY, finished REAL)")
+                db.execute("CREATE TABLE IF NOT EXISTS codex_pauses (name TEXT PRIMARY KEY, since REAL, until REAL)")
+                db.execute("DELETE FROM codex_pauses WHERE until<=?", (time.time(),))
                 for (name,) in db.execute("SELECT name FROM pauses WHERE until<=?", (time.time(),)).fetchall():
                     self._resume(db, name)
                 yield db
@@ -266,8 +268,15 @@ class Shares:
             return
         self._over.pop(run, None)
 
-    def pause(self, name, until):
+    def pause(self, name, until, credits="both"):
         with self.transaction() as db:
+            if credits in ("both", "codex"):
+                db.execute(
+                    "INSERT INTO codex_pauses VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET until=excluded.until",
+                    (name, time.time(), until),
+                )
+            if credits == "codex":
+                return
             # Keep an ordinary zero limit for earlier gateways. A repeated pause keeps the original limit.
             previous = db.execute(
                 "SELECT maximum,until FROM limits WHERE kind='account' AND name=?", (name,)
@@ -287,20 +296,24 @@ class Shares:
             if row[0] is not None:
                 db.execute("INSERT INTO limits VALUES('account',?,?,?)", (name, *row))
 
-    def resume(self, name):
+    def resume(self, name, credits="both"):
         with self.transaction() as db:
-            self._resume(db, name)
+            if credits in ("both", "codex"):
+                db.execute("DELETE FROM codex_pauses WHERE name=?", (name,))
+            if credits in ("both", "dot"):
+                self._resume(db, name)
 
     @staticmethod
-    def _paused(db, name):
-        row = db.execute("SELECT until FROM pauses WHERE name=?", (name,)).fetchone()
+    def _paused(db, name, credits="dot"):
+        table = "codex_pauses" if credits == "codex" else "pauses"
+        row = db.execute(f"SELECT until FROM {table} WHERE name=?", (name,)).fetchone()
         if row:
             return AccountPaused(name, row[0], time.time())
 
-    def paused(self, name):
+    def paused(self, name, credits="dot"):
         if self.path.exists():
             with self.transaction() as db:
-                return self._paused(db, name)
+                return self._paused(db, name, credits)
 
     @contextmanager
     def use(self, name, kind):
@@ -310,7 +323,7 @@ class Shares:
             return
         run = secrets.token_hex(16)
         with self.transaction() as db:
-            if error := self._paused(db, name):
+            if error := self._paused(db, name, kind):
                 raise error
             db.execute("INSERT INTO account_runs VALUES(?,?,?,?)", (run, name, kind, self._holder()))
         attached = False
@@ -386,7 +399,24 @@ class Shares:
 
     def call(self, profile, kind, function, /, *args, **kwargs):
         """A synchronous room turn or project batch has no worker handle."""
-        with self.use(profile, kind):
+        from contextlib import ExitStack
+
+        planes = {kwargs.get("plane", kwargs.get("mode", "room")), kwargs.get("fallback_plane")}
+        if "default_plane" in kwargs:
+            planes = {
+                plane
+                for task in args[0]
+                if isinstance(task, dict)
+                for plane in (
+                    task.get("plane") or kwargs["default_plane"],
+                    task.get("fallback_plane") or kwargs.get("default_fallback_plane"),
+                )
+            }
+        with ExitStack() as claims:
+            if "subagent" in planes:
+                claims.enter_context(self.use(profile, "codex"))
+            if "subagent" not in planes or "room" in planes:
+                claims.enter_context(self.use(profile, kind))
             return function(*args, **kwargs)
 
     def set(self, kind, name, maximum, until):
@@ -441,8 +471,18 @@ class Shares:
             for kind, name, n, end in rows:
                 item = {kind: name, "max": n, "until": timestamp(end) if end else None}
                 if kind == "account" and name in pauses:
-                    item.update(self._activity(db, name, pauses[name]))
+                    item.update(self._activity(db, name, pauses[name]), credits="dot")
                 result.append(item)
+            for name, since, end in db.execute("SELECT * FROM codex_pauses ORDER BY name"):
+                result.append(
+                    dict(
+                        account=name,
+                        max=0,
+                        credits="codex",
+                        until=timestamp(end) if end else None,
+                        **self._activity(db, name, since),
+                    )
+                )
             return result
 
     def closed(self, kind, name):
@@ -526,7 +566,7 @@ class Shares:
                 if account:
                     names.add(account)
                 for name in names:
-                    if error := self._paused(db, name):
+                    if error := self._paused(db, name, "codex" if CODEX in subjects else "dot"):
                         raise error
                 self._take(db, subjects, conversations, now, require_open_account)
                 if run:
@@ -627,13 +667,16 @@ def command(home, args):
         if op in ("pause", "resume"):
             if kind != "account" or args.maximum is not None or (op == "resume" and args.until is not None):
                 raise ValidationError("Use gateway share pause --account NAME [--until TIME] or resume --account NAME.")
+            credits = getattr(args, "credits", None) or "both"
             until = expiry(args.until)
             if getattr(args, "dry_run", False):
-                return dict(dry_run=True, operation=op, account=name, until=timestamp(until) if until else None)
+                return dict(
+                    dry_run=True, operation=op, account=name, credits=credits, until=timestamp(until) if until else None
+                )
             if op == "pause":
-                shares.pause(name, until)
+                shares.pause(name, until, credits)
             else:
-                shares.resume(name)
+                shares.resume(name, credits)
         elif op == "set":
             shares.set(kind, name, args.maximum, expiry(args.until))
         else:

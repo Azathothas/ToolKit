@@ -29,7 +29,7 @@ import uuid
 import weakref
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -1417,6 +1417,7 @@ class DelegationManager:
         room_uploads: RoomUploads | None = None,
         priority: str = "interactive",
         lock_timeout: float | None = None,
+        gateway_use=None,
     ) -> dict[str, Any]:
         """Run one delegation.
 
@@ -1553,14 +1554,16 @@ class DelegationManager:
         def _worker() -> None:
             from .recovery import track
 
-            with track(getattr(self.ledger, "codex_home", None), "delegation"):
-                execute()
+            with track(getattr(self.ledger, "codex_home", None), "delegation"), ExitStack() as uses:
+                execute(uses)
 
-        def execute() -> None:
+        def execute(uses) -> None:
             outcome = "failed"
             try:
                 if rec.cancel_event.is_set():
                     return
+                if gateway_use:
+                    uses.enter_context(gateway_use())
                 if mode == "subagent":
                     asb_cw: int | str = "default" if effective_cw is None else effective_cw
                     outcome = self._run_subagent(

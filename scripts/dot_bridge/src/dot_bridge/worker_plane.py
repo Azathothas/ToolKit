@@ -42,6 +42,7 @@ from filelock import Timeout
 from websockets.exceptions import WebSocketException
 
 from .profile_locks import FileLock
+from .gateway_share import AccountPaused
 from . import dot_limits, network
 from .analytics import _ensure_private_dir, estimate_tokens
 from .artifacts import FileScope
@@ -1509,7 +1510,7 @@ class WorkerSession:
         row = self.pool._row(self.key_hash) or {}
         return bool(turn_id and row.get("tool_timeout_turn") == turn_id)
 
-    def recover_existing(self, turn_id, answered=(), *, files: FileScope | None = None):
+    def recover_existing(self, turn_id, answered=(), *, files: FileScope | None = None, receipt=None):
         with self._lock:
             if self._turn is not None and self._turn.status not in TERMINAL_TURN_STATES:
                 if self._turn.turn_id == turn_id:
@@ -1535,6 +1536,8 @@ class WorkerSession:
             driver.signals["instructions"] = "unverified"
             self._turn = handle = TurnHandle(self, driver)
         driver.recover_existing(turn_id, answered)
+        if self.pool.gateway_recover:
+            self.pool.gateway_recover(handle, receipt)
         return handle
 
     @_measure("attach_ms")
@@ -2463,6 +2466,9 @@ class ForkTicket:
 
 class WorkerPool:
     """Binds caller keys to worker threads; see module docstring."""
+
+    gateway_seed = None
+    gateway_recover = None
 
     def __init__(
         self,
@@ -3458,10 +3464,11 @@ class WorkerPool:
         if self.fork_seed != "room":
             if self.fork_seed == "auto":
                 attempts.append("prewarm")
-            self._note_strategy("fork_seed", "starting", None, attempts, **kept)
             try:
-                return self._prewarm_seed(model, deadline)
-            except (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
+                with self.gateway_seed() if self.gateway_seed else nullcontext():
+                    self._note_strategy("fork_seed", "starting", None, attempts, **kept)
+                    return self._prewarm_seed(model, deadline)
+            except (AccountPaused, AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
                 raise
             except CancelledError:
                 raise
@@ -3480,8 +3487,9 @@ class WorkerPool:
                     attempts.append("existing")
                     return sources
                 attempts.append("room")
-        self._note_strategy("fork_seed", "starting", None, attempts, **kept)
-        return self._room_seed(deadline)
+        with self.gateway_seed() if self.gateway_seed else nullcontext():
+            self._note_strategy("fork_seed", "starting", None, attempts, **kept)
+            return self._room_seed(deadline)
 
     def _seed_sources(self, model: str, *, clean=False) -> list[WorkerSource]:
         # The caller's bound includes the lock and discovery RPCs. A late RPC keeps the file lock
@@ -3507,7 +3515,8 @@ class WorkerPool:
                             self._note_strategy("fork_seed", "ok", None, attempts)
                     except Exception as exc:
                         failures.append(exc)
-                        self._note_seed_failure(exc, attempts or [self.fork_seed], budget)
+                        if not isinstance(exc, AccountPaused):
+                            self._note_seed_failure(exc, attempts or [self.fork_seed], budget)
             except Timeout:
                 return  # The active seeder owns the outcome.
             except (CancelledError, BridgeError) as exc:
@@ -3530,7 +3539,8 @@ class WorkerPool:
         if failures and (
             getattr(failures[0], "code", None) == "worker_unavailable"
             or isinstance(
-                failures[0], (CancelledError, AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal)
+                failures[0],
+                (AccountPaused, CancelledError, AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal),
             )
         ):
             raise failures[0]

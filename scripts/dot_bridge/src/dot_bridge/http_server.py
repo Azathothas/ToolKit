@@ -1607,6 +1607,18 @@ def create_http_server(
     if config.host and config.host not in ("0.0.0.0", "::"):
         allowed_hosts.add(_strip_host_port(config.host))
 
+    shares = gateway_share.Shares(dispatcher.profile_ctx.codex_home)
+    build_pool = config.worker_pool_factory or default_pool_factory(config)
+
+    def gateway_pool(ctx, bundle):
+        from .worker_plane import WorkerPool
+
+        workers = build_pool(ctx, bundle)
+        if isinstance(workers, WorkerPool):
+            workers.gateway_seed = lambda: shares.use(ctx.name, "seed")
+            workers.gateway_recover = lambda handle, receipt=None: shares.recover(ctx.name, handle, receipt)
+        return workers
+
     state = _ServerState(
         dispatcher=dispatcher,
         config=config,
@@ -1615,7 +1627,7 @@ def create_http_server(
         concurrency_sem=threading.BoundedSemaphore(1),  # Replaced below, when the pool is known.
         allowed_host_set=frozenset(allowed_hosts),
         bridge=WorkerBridge(
-            config.worker_pool_factory or default_pool_factory(config),
+            gateway_pool,
             environment=config.worker_environment,
             allow_environment_header=config.allow_environment_header,
             allow_writes=config.environment_allow_writes,
@@ -1627,7 +1639,8 @@ def create_http_server(
         ),
     )
 
-    shares = gateway_share.Shares(dispatcher.profile_ctx.codex_home)
+    if isinstance(dispatcher, McpDispatcher):
+        dispatcher.gateway_shares = shares
 
     if config.pool_profiles:
         from .profiles import foreground_pool
@@ -3398,7 +3411,10 @@ def create_http_server(
                     key = "gw:" + hash_token(json.dumps(scope, sort_keys=True, separators=(",", ":")))
                 self.server.check_admission()
                 self._admit_projects(principal, [pid])
-                res = bundle.sessions.run(
+                res = shares.call(
+                    pctx.name,
+                    "project",
+                    bundle.sessions.run,
                     pid,
                     str(body["prompt"]),
                     idempotency_key=key,
@@ -3436,7 +3452,10 @@ def create_http_server(
                 timeout_val = clamp_timeout(body.get("timeout"))
                 self.server.check_admission()
                 self._admit_projects(principal, (t.get("project_id") for t in body["tasks"] if isinstance(t, dict)))
-                res = bundle.sessions.fanout(
+                res = shares.call(
+                    pctx.name,
+                    "project",
+                    bundle.sessions.fanout,
                     body["tasks"],
                     max_workers=mw_val,
                     default_plane=str(body.get("default_plane") or "room"),
@@ -4533,6 +4552,11 @@ def create_http_server(
 
         def _open_attempt(self, log, reason, pctx, bundle, req, *, exchanges, queue_ms=None, **kwargs):
             def open_worker():
+                credits = "codex" if self._plane_for(req) == "subagent" or self._codex_route() else "dot"
+                req.account_use = lambda kind: shares.use(
+                    pctx.name,
+                    kind if credits == "dot" and kind in ("hedge", "compact", "title", "summary") else credits,
+                )
                 ex = state.bridge.open(pctx, bundle, req, **kwargs)
                 try:
                     exchanges.callback(ex.close)
@@ -4895,7 +4919,13 @@ def create_http_server(
                 def admit_member(member, conversation, *, require_open_account=False):
                     subjects = [("client", principal.client_name)] if principal.client_name else []
                     subjects.append(gateway_share.CODEX if codex else ("account", member.profile.name))
-                    shares.admit(subjects, conversation, run=run, require_open_account=require_open_account)
+                    shares.admit(
+                        subjects,
+                        conversation,
+                        run=run,
+                        require_open_account=require_open_account,
+                        account=member.profile.name,
+                    )
 
                 def leave(attempt, conversation):
                     ctx = attempt.member.profile
@@ -5991,7 +6021,10 @@ def create_http_server(
             if req.model.startswith("dot:"):
                 dot_target = req.model[4:].strip() or dot_target
             if project_id:
-                res = bundle.sessions.run(
+                res = shares.call(
+                    pctx.name,
+                    "project",
+                    bundle.sessions.run,
                     project_id,
                     prompt,
                     response_id=response_id,
@@ -6025,7 +6058,10 @@ def create_http_server(
                 _check_room_policy(res)
                 _require_completed(res.get("status"), res.get("error"))
                 return str(res.get("text") or ""), model, dict(res.get("usage") or {})
-            res = bundle.delegates.delegate(
+            res = shares.call(
+                pctx.name,
+                "room",
+                bundle.delegates.delegate,
                 prompt,
                 dot=dot_target,
                 mode="room",
@@ -6391,7 +6427,8 @@ def create_http_server(
     def probe(member, settings):
         with request_deadline(settings["deadline"], cancel=settings["cancel"]):
             check_probe(settings)
-            return run_probe(member, settings)
+            with shares.use(member.profile.name, "canary"):
+                return run_probe(member, settings)
 
     def run_probe(member, settings):
         ctx = member.profile
@@ -6481,6 +6518,7 @@ def create_http_server(
                 capacity=config.pool_slots,
                 verify_login=verify_login,
                 limits=codex_limits,
+                closed=lambda member: shares.paused(member.profile.name, "codex"),
             )
 
     def test_limit(ctx):
@@ -6489,7 +6527,8 @@ def create_http_server(
         if pool_config:
             member = next(m for m in pool_config.members if m.profile == ctx)
             member.verify_account(_account_id(bundle, member))
-        code = limit_wait.probe(state.bridge.state(ctx, bundle).pool, "gpt-6.2-sol")
+        with shares.use(ctx.name, "limit_test"):
+            code = limit_wait.probe(state.bridge.state(ctx, bundle).pool, "gpt-6.2-sol")
         if code == "skipped":
             return
         row = {"event": "limit_test", "outcome": "completed" if code == "completed" else "failed"}
