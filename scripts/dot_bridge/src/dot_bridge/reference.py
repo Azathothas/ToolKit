@@ -1832,6 +1832,7 @@ For account-bound environments and files, resume the original account.
 Check `dot_bridge gateway status` for paused credits, running turns and unconfirmed work after a reader disconnects.
 Run `dot_bridge gateway share resume --account PROFILE` to reopen both credits or select one with `--credits`.
 Gateways using this version share the setting across restarts and graceful handoffs.
+
 Earlier versions can close new Dot conversations through their ordinary zero limit.
 A temporary pause preserves any older cap that must outlast it. Use updated gateways for full pause enforcement.
 Direct MCP connections and separately signed-in apps use their own settings.
@@ -2081,8 +2082,10 @@ If resolution reports `blocked`, check the original turn and tool results. Never
 If the gateway crashes after recording an uncertain submission, it checks the original turn before continuing.
 The gateway keeps the receipt while earlier environment work is known to be running. Other unattended submissions keep their 24-hour recovery window.
 A warning shows when the work was submitted and when the gateway last observed progress.
+
 Even after an hour of silence, use `dot_bridge replay stop REF` to preview an explicit stop.
 Repeat with `--yes` to request the stop. Check the original result if the service cannot confirm it.
+
 For independent work, start a new conversation without a worker environment. Use a regular model and the header `x-dot-bridge-environment: none`.
 Retrying a warning leaves the running turn alone.
 
@@ -2904,6 +2907,7 @@ If another program holds the file, the bridge tries for about two seconds after 
 
 For `compute up --setup FILE`, the PC stages a private copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
+
 Use `--setup-timeout 10m` to bound each machine's setup script. The default has no limit.
 After a timeout, the job keeper collects detached child processes before recording the result.
 Continue or cancel a timed fleet with a version that supports setup deadlines.
@@ -2931,10 +2935,12 @@ A gateway identity check waits briefly for a concurrent check to finish and retr
 One look across 18 machines sends up to 3,888 HEAD requests and reads up to 18,000,000 measured download body bytes.
 Retries, proxy headers and TLS add traffic.
 Only selected hosts proceed to guest admission.
+
 The fleet records rejected hosts before release. Its lease timer can continue their retirement after an interruption.
 Use `compute up --cancel LIST` to release outstanding spares. A service outage can delay confirmation.
-They compare fast proxy refusals with probes on the same endpoint from peers on the same account.
+Fleet checks compare fast proxy refusals with probes on the same endpoint from peers on the same account.
 A shared account failure alone leaves those candidates eligible. A separate fault can rule out a host while its peers are healthy.
+
 A capacity refusal counts identified leases in the checked profiles and names visible profiles with locally available configurations.
 In `compute list`, an external lease offers inspection. Its owning program manages its lifetime.
 

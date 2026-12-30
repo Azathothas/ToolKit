@@ -669,11 +669,17 @@ FILES = {
         "gateway_share",
         "Operator limits, recent visits, running turns and waiting order",
     ),
+    "D/gateway-run-{process}.activity": FileFamily(
+        "D/gateway-run-{process}.activity",
+        "Managed gateway, remote plan and logs",
+        "gateway_share",
+        "Active account claims and last observed finishes before a pause or recovery",
+    ),
     "D/gateway-run-{process}.lock": FileFamily(
         "D/gateway-run-{process}.lock",
         "Managed gateway, remote plan and logs",
         "gateway_share",
-        "Shows that a gateway with turns on Codex credits still runs",
+        "Shows that a gateway tracking account activity or Codex turns still runs",
     ),
     "D/restart-{port}.json": FileFamily(
         "D/restart-{port}.json",
