@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=a0d83c5206aea0408f95b891971e8c6d00762a997ac7bbd8cf4ede9d219f7fff -->
+<!-- bridge-sha256: PinnedSha256=531efd1d76bdd07efa4b1872f88417c3eee4f55149ea627daa3e756348acba55 -->
 
 # dot-bridge-operator
 
@@ -3203,7 +3203,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json.` |
 | `~/dot-bridge-shares/{receiver}/` | `Workers and cloud` | `share_folder` | `ssh_config, known_hosts, key and README.md for a receiver of compute share` |
 
-The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals and recheck times. `codex_limit.json.lock` serializes writes. Pool routing files for these models live under `D/pools/*/codex/`.
+The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals. The adjacent `codex_checks.json` stores usage check times and early retry evidence. `codex_limit.json.lock` serializes writes to both files. Pool routing files for these models live under `D/pools/*/codex/`.
 
 On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. Another installer can hold it. Then wait for that run to finish. Retry after that.
 

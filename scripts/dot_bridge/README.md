@@ -9667,7 +9667,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json.` |
 | `~/dot-bridge-shares/{receiver}/` | `Workers and cloud` | `share_folder` | `ssh_config, known_hosts, key and README.md for a receiver of compute share` |
 
-The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals and recheck times. `codex_limit.json.lock` serializes writes. Pool routing files for these models live under `D/pools/*/codex/`.
+The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals. The adjacent `codex_checks.json` stores usage check times and early retry evidence. `codex_limit.json.lock` serializes writes to both files. Pool routing files for these models live under `D/pools/*/codex/`.
 
 On Windows, `uv/.dot-bridge-update.lock` prevents simultaneous installations. Another installer can hold it. Then wait for that run to finish. Retry after that.
 
