@@ -2934,7 +2934,7 @@ Only selected hosts proceed to guest admission.
 The fleet records rejected hosts before release. Its lease timer can continue their retirement after an interruption.
 Use `compute up --cancel LIST` to release outstanding spares. A service outage can delay confirmation.
 They compare fast proxy refusals with probes on the same endpoint from peers on the same account.
-A shared account failure leaves those candidates eligible.
+A shared account failure alone leaves those candidates eligible. A separate fault can rule out a host while its peers are healthy.
 A capacity refusal names the selected profile, its account's recorded leases, and other visible profiles with locally available configurations.
 In `compute list`, an external lease offers inspection. Its owning program manages its lifetime.
 

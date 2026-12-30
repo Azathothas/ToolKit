@@ -483,3 +483,49 @@ def test_proxy_range_and_mirror_evidence():
             server.shutdown()
             thread.join()
     assert fetch("offline")["mb_s"] is None
+
+
+def test_shared_outage_does_not_erase_a_separate_host_fault(cloud):  # noqa: F811
+    import time
+    from dot_bridge import compute_fitness, compute_network
+
+    handles = [cloud.lease(f"work-{i}") for i in range(4)]
+    shared = set(range(48, 54))
+    for index, separate in enumerate((set(range(12, 24)), set(range(63, 75)), set())):
+        now = time.time()
+        boot = f"boot-{index}"
+        for handle in handles:
+            bad = shared | separate if handle == handles[0] else shared
+            rows = []
+            for i in range(108):
+                second = i * 80 / 107
+                rows.append({"at": now - 80 + second, "targets": {"a": ["503" if int(second) in bad else "200", 20]}})
+
+            def save(member):
+                member["speed"] = {"at": now, "boot": boot}
+                compute_network.remember(member, rows, boot, now)
+
+            look.change(cloud.manager, handle, save)
+        verdicts = compute_fitness.assess(cloud.manager, cloud.manager.records(), now=now)
+        assert bool(verdicts[handles[0]]) == bool(separate)
+        assert all(verdicts[h] is None for h in handles[1:])
+
+
+def test_separate_incident_needs_peer_samples_inside_the_clean_interval():
+    from dot_bridge import compute_network as net, compute_network_trials as trials
+
+    def sample(subject=False, missed_prefix=False):
+        rows = []
+        for i in range(108):
+            sec = i * 80 / 107
+            targets = {"other": ["200", 20]}
+            if not missed_prefix or sec > 45:
+                bad = 48 <= sec < 53 or subject and 12 <= sec < 24
+                targets["a"] = ["503" if bad else "200", 20]
+            rows.append(dict(at=1000 + sec, targets=targets))
+        record = {}
+        trials.remember(record, rows, "boot", 1080, measurement=True)
+        return trials.Series(record["network_measurements"], "boot", 1080, max_rounds=net.MEASURE_REQUESTS)
+
+    peers = [sample(), sample(missed_prefix=True), sample(missed_prefix=True)]
+    assert trials.evaluate(sample(subject=True), peers, 1080, measurement=True) is None

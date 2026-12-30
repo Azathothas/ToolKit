@@ -247,15 +247,19 @@ class Series:
         return None
 
 
+def exceeds_peer_rate(mask, controls):
+    peer_bad = sum(v.bad.bit_count() for v in controls)
+    peer_asked = sum(v.asked.bit_count() for v in controls)
+    return peer_asked and peer_bad * mask.asked.bit_count() * 2 < mask.bad.bit_count() * peer_asked
+
+
 def independent(look, target, mask, nearby):
     """Whether other batches on this endpoint allow attribution to the subject."""
     controls = [(peer, batch.masks[target]) for peer, batch in nearby if target in batch.masks]
-    peer_bad = sum(v.bad.bit_count() for _, v in controls)
-    peer_asked = sum(v.asked.bit_count() for _, v in controls)
     elevated = sum(p.elevated(target, look) for p, _ in controls)
     affected, asked = mask.bad.bit_count(), mask.asked.bit_count()
     shared = elevated and network.outage(1 + elevated, 1 + len(controls)) and affected < 0.25 * asked
-    return peer_asked and not shared and peer_bad * asked * 2 < affected * peer_asked
+    return not shared and exceeds_peer_rate(mask, [v for _, v in controls])
 
 
 def shared_intervals(subject, peers, since):
@@ -416,10 +420,70 @@ class Evidence:
         )
 
 
-def evaluate(subject, peers, now):
+def clean_segment(look, target, start, end, witnesses=()):
+    """One endpoint inside a common time interval, allowing for each observation's timing error."""
+    left = bisect_right(look.times, start + look.error)
+    right = bisect_left(look.times, end - look.error)
+    series = Series(None, None, 0)
+    if right - left >= 2:
+        keep = (1 << (right - left)) - 1
+        mask = Masks(*((bits >> left) & keep for bits in look.masks[target]))
+        times = look.times[left:right]
+        if witnesses:
+            confirmed = sum(
+                1 << i
+                for i, t in enumerate(times)
+                if mask.bad & (1 << i) and all(w.vote(t, look.error) is False for w in witnesses)
+            )
+            mask = Masks(mask.asked, mask.failed & confirmed, mask.slow & confirmed)
+        if mask.asked.bit_count() >= 2:
+            series.add(Look(times, look.error, {target: mask}))
+    return series
+
+
+def separate_incident(look, peers, now):
+    """A common outage later in the same manual look does not invalidate the earlier clean controls, or vice versa."""
+    nearby = [(peer, batch) for peer in peers if (batch := peer.nearest(look)) is not None]
+    for target, mask in look.masks.items():
+        controls = [(peer, batch) for peer, batch in nearby if target in batch.masks]
+        masks = [batch.masks[target] for _, batch in controls]
+        if len(controls) < 2 or not all(m.bad for m in masks) or not exceeds_peer_rate(mask, masks):
+            continue
+        # Require the subject and all these peers to have witnessed a common failure on this endpoint.
+        if not any(
+            mask.bad & (1 << i) and all(peer.witnesses[target].vote(stamp, look.error) is True for peer, _ in controls)
+            for i, stamp in enumerate(look.times)
+        ):
+            continue
+        bad = [
+            (stamp - batch.error, stamp + batch.error)
+            for _, batch in controls
+            for i, stamp in enumerate(batch.times)
+            if batch.masks[target].bad & (1 << i)
+        ]
+        batches = [look, *(batch for _, batch in controls)]
+        # The controls alone set the cuts. Keep only a common prefix or suffix clear of every peer failure.
+        for start, end in (
+            (max(b.times[0] for b in batches), min(lo for lo, _ in bad)),
+            (max(hi for _, hi in bad), min(b.times[-1] for b in batches)),
+        ):
+            if start < end:
+                rest = [clean_segment(b, target, start, end) for _, b in controls]
+                if all(peer.looks for peer in rest):
+                    witnesses = [peer.witnesses[target] for peer in rest]
+                    subject = clean_segment(look, target, start, end, witnesses)
+                    if fault := evaluate(subject, rest, now):
+                        return fault
+    return None
+
+
+def evaluate(subject, peers, now, *, measurement=False):
     if not subject.looks or now - subject.looks[-1].times[-1] >= STALE_S:
         return None
     evidence = Evidence()
     for look in subject.looks:
         evidence.observe(look, peers)
-    return evidence.fault(peers, now)
+    fault = evidence.fault(peers, now)
+    if fault is None and measurement:
+        return separate_incident(subject.looks[-1], peers, now)
+    return fault

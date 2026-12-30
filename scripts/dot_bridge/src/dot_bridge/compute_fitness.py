@@ -246,7 +246,9 @@ def assess(manager, records, *, measured=None, now=None):
         fault, evidence = compare_history(member, rows, [samples[k] for k in peers], now, excluded=excluded)
         if peers or len(members) == 1:
             for books in (series, measurement):
-                if timed := trials.evaluate(books[key], [books[k] for k in peers], now):
+                if timed := trials.evaluate(
+                    books[key], [books[k] for k in peers], now, measurement=books is measurement
+                ):
                     fault = dict(timed, boot=boot_of(member, now))
         previous = member.get("network_fault")
         if (
