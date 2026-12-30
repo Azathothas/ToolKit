@@ -980,6 +980,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "enough: later leases need no new stanza.",
     )
     ssh_config_parser.add_argument("name", nargs="?", metavar="NAME", help="Print only this lease's SSH stanza.")
+    ssh_config_parser.add_argument(
+        "--all-profiles",
+        action="store_true",
+        help="Write one Host block per running lease across profiles. Repeat after changing leases.",
+    )
     ssh_config_parser.add_argument("--route", choices=(*routes, "platform", "rendezvous"), default="auto")
     ssh_config_parser.add_argument("--output", type=Path, help="Write an owner-only OpenSSH config file.")
     inventory_parser = compute_actions.add_parser(
@@ -4497,6 +4502,12 @@ def main(argv: list[str] | None = None) -> int:
                 return code
             _emit(report, as_json=True)
             return NEW_DISK_EXIT if any(row.get("state") == "new disk" for row in report["machines"]) else code
+
+        if args.command == "compute" and args.compute_action == "ssh-config" and args.all_profiles:
+            from .compute_ssh_profiles import combined
+
+            _emit(combined(pctx.codex_home, args), as_json=args.as_json)
+            return 0
 
         if args.command == "compute" and args.compute_action == "top":
             from .compute_top import show

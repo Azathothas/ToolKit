@@ -1445,10 +1445,11 @@ def write_ssh_names(home, read):
             atomic_write_bytes(path, data, require_private=True)
 
 
-def ssh_config(home, route="auto", *, host=None, worker=None, replacement_copy=None):
+def ssh_config(home, route="auto", *, host=None, worker=None, replacement_copy=None, bind=False):
     """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr or NAME.dbr with the pinned key."""
     from .compute_rendezvous import selected
 
+    target = handle_of(worker) + SUFFIX if bind else "%n"
     base = installed_argv(home)
     proxy = [*base, "compute", "proxy"]
     if replacement_copy:
@@ -1464,6 +1465,7 @@ def ssh_config(home, route="auto", *, host=None, worker=None, replacement_copy=N
     return "\n".join(
         [
             f"Host {host or '*'}{SUFFIX}",
+            *([f"    HostName {target}"] if bind else []),
             "    User agent",
             # A lease has one key of this kind. Without the choice OpenSSH starts KnownHostsCommand twice.
             "    HostKeyAlgorithms ssh-ed25519",
@@ -1478,8 +1480,8 @@ def ssh_config(home, route="auto", *, host=None, worker=None, replacement_copy=N
             "    UserKnownHostsFile none",
             "    GlobalKnownHostsFile none",
             "    CheckHostIP no",
-            "    KnownHostsCommand " + command_text([*base, "compute", "known-host"]).replace("%", "%%") + " %n",
-            "    ProxyCommand " + command_text(proxy).replace("%", "%%") + " %n",
+            "    KnownHostsCommand " + command_text([*base, "compute", "known-host"]).replace("%", "%%") + " " + target,
+            "    ProxyCommand " + command_text(proxy).replace("%", "%%") + " " + target,
             # Forwardings are the user's choice, on the command line or in the user's own Host blocks.
             "    # Forward ports as usual: ssh -L 8080:127.0.0.1:80 NAME" + SUFFIX + ", also -R, -D and -W.",
             "    ControlMaster no",

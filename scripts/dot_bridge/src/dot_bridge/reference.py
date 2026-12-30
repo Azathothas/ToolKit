@@ -2640,8 +2640,13 @@ The KnownHostsCommand of a connection accepts the proof that its ProxyCommand us
 service cannot be reached, a proof of the last 300 s is used, but only if it matches this lease, portal, host key
 and boot.
 
-Two profiles in one SSH configuration do not work, because its first `Host *.dbr` takes every name. Give each
-profile its own file and use `ssh -F FILE`.
+For several profiles, run `dot_bridge compute ssh-config --all-profiles --output FILE`.
+The command lists each running lease and writes a separate Host block for it.
+If two leases share a name, the command adds the profile name and, when necessary, a number.
+Use the printed names with `ssh -F FILE NAME.dbr`, `scp -F FILE NAME.dbr:PATH .` or `rsync -e "ssh -F FILE" NAME.dbr:PATH .`.
+Quote paths with spaces. You can also put the printed Include line first in your SSH configuration.
+Repeat after adding, renaming or ending leases. Only the marked section changes when you update the file.
+Each entry uses the original lease handle, even if a new machine takes its name.
 
 Logins, status, extend and keep never wait for a repair, a checkpoint or a timer visit of the lease. A command that
 must wait, such as `compute down`, names the holder and since when. `compute up --resume` joins a running repair and
