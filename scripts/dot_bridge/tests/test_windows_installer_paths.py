@@ -114,15 +114,22 @@ def test_the_installer_goes_on_after_a_direct_uv_installation(user):
 
 
 @windows
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-another-tool"])
 @pytest.mark.parametrize("user", ["user"], indirect=True)
-def test_the_installer_goes_on_after_a_direct_uv_removal(user):
-    """uv knows only the first installation. It removed the public commands of the generation after it."""
+def test_the_installer_goes_on_after_a_direct_uv_removal(user, beside):
+    """uv knows only the first installation. It removed the public commands of the generation after it.
+
+    Some versions of uv also delete their whole tools folder with the last tool. Every version keeps it, and the
+    pointer to the generation in it, while the folder of another tool is there."""
     home, run = user
     run("uv", "tool", "install", "--python", sys.executable, ROOT)
     run(*installer("-Source", ROOT), expected=(0, 10))
+    if beside:
+        (home / "tools/another-tool").mkdir()
     run("uv", "tool", "uninstall", "dot-bridge")
     bridge = home / "bin/dot_bridge.exe"
-    assert not bridge.exists() and (home / "tools/.dot-bridge-active").is_file()
+    assert not bridge.exists()
+    assert not beside or (home / "tools/.dot-bridge-active").is_file()
     assert "Initial install planned" in run(*installer("-Source", ROOT, "-DryRun"))
     for _ in range(2):  # The second run retires the generation that uv left behind.
         run(*installer("-Source", ROOT), expected=(0, 10))
