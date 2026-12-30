@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 from test_pool_recovery import h as h, managed_client, without_pool
-from dot_bridge import affinity, pool, replay
+from dot_bridge import affinity, pool, provider_bridge, replay
 
 
 def stale_work(h, monkeypatch, tmp_path, pooled, wire):
@@ -29,36 +29,38 @@ def stale_work(h, monkeypatch, tmp_path, pooled, wire):
     h.asb.interrupt_turn = lambda thread, turn_id=None: h.asb.interrupts.append(turn_id) or {}
     # Lifecycle requests may be accepted without changing the stale service turn row.
     h.asb.archive_thread = h.service.archive
-    initial = h.post(path, body, headers)
-    assert initial.status_code >= 400
-    assert len(h.asb.added) == 1
-    candidates = list(tmp_path.glob("**/.dot_bridge/replay/*.json"))
-    prior = next(p for p in candidates if replay.Receipt(p).data.get("client_message_id"))
-    home = prior.parents[2]
-    h.service.unlisted = False
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 900)
     monkeypatch.setattr(replay, "PRIOR_WAIT_S", 0)
     clock = Mock(wraps=time)
     elapsed = SimpleNamespace(seconds=0, wall_step=0)
+    wall_start, mono_start = time.time(), time.monotonic()
     # The filesystem clock must follow simulated wall time on newly published receipts.
     # Otherwise a fresh answer appears older than its one-hour cache lifetime.
     write = replay.atomic_write_text
 
     def write_at(path, *args, **kwargs):
         write(path, *args, **kwargs)
-        wall = time.time() + elapsed.seconds + elapsed.wall_step
+        wall = clock.time()
         os.utime(path, (wall, wall))
 
     monkeypatch.setattr(replay, "atomic_write_text", write_at)
-    clock.time.side_effect = lambda: time.time() + elapsed.seconds + elapsed.wall_step
-    clock.monotonic.side_effect = lambda: time.monotonic() + elapsed.seconds
+    clock.time.side_effect = lambda: wall_start + elapsed.seconds + elapsed.wall_step
+    clock.monotonic.side_effect = lambda: mono_start + elapsed.seconds
     wall = Mock(wraps=time)
     wall.time.side_effect = clock.time.side_effect
-    for module in (pool, affinity):
+    # Keep I/O waits on real monotonic time. Only persisted recovery ages follow the test clock.
+    for module in (pool, affinity, provider_bridge, replay):
         monkeypatch.setattr(module, "time", wall)
-    monkeypatch.setattr(replay, "time", clock)
     wait_clock = replay.wait_clock
     monkeypatch.setattr(replay, "wait_clock", lambda since, stamp, source: wait_clock(since, stamp, clock))
+
+    initial = h.post(path, body, headers)
+    assert initial.status_code == 503, initial.status_code
+    assert len(h.asb.added) == 1
+    candidates = list(tmp_path.glob("**/.dot_bridge/replay/*.json"))
+    prior = next(p for p in candidates if replay.Receipt(p).data.get("client_message_id"))
+    home = prior.parents[2]
+    h.service.unlisted = False
 
     def next_message(label):
         client.turn_id(label)

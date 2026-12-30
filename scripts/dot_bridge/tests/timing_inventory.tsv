@@ -1822,8 +1822,8 @@ test_round6_core.py	538	test_dead_owner_managed_history	pool.release(verify_cont
 test_round9_cloud.py	49	test_wait_preview_and_early_export_validation	tool(timeout)	2.0
 test_round9_cloud.py	79	test_blocked_write_has_deadline_and_interrupt	STEP_S	0.6
 test_round9_cloud.py	90	test_blocked_write_has_deadline_and_interrupt	time.sleep	0.01
-test_running_way_out.py	40	stale_work	PRIOR_WAIT_S	0.0
-test_running_way_out.py	42	stale_work	SimpleNamespace(seconds)	0.0
+test_running_way_out.py	33	stale_work	PRIOR_WAIT_S	0.0
+test_running_way_out.py	35	stale_work	SimpleNamespace(seconds)	0.0
 test_runtime_hardening.py	93	test_transcript_of_a_6_mb_history_renders_in_linear_time	elapsed	1.0
 test_runtime_hardening.py	142	_until	time.sleep	0.01
 test_runtime_hardening.py	157	test_turn_cap_ignores_time_spent_in_client_tools	time.sleep	0.3
