@@ -284,7 +284,7 @@ function Test-BridgeRollback {
     return $false
 }
 function Invoke-BridgeReplacement([string]$InstallSource) {
-    if ($InstallSource -eq '--orphans') {
+    if ($InstallSource -in '--orphans', '--schedules', '--preview-schedules') {
         $externalPython = Join-Path (Get-BridgeRoot) 'Scripts/python.exe'
     } else {
         $externalPython = Read-Uv 'python find --system 3.13'
@@ -1406,8 +1406,46 @@ def replace_posix(root, bins, install, verify):
     return publish_generation(anchor_for(root), bins, install, verify, publish, expected=root)
 
 
+def uninstall_schedules(launcher, *, preview):
+    """Remove this user's scheduler entries that start this public launcher."""
+    from dot_bridge import user_scheduler as scheduler
+
+    plans = []
+    for receipt in scheduler.state_dir("").glob("dot-bridge-*/receipt.json"):
+        if receipt.is_symlink() or receipt.parent.is_symlink():
+            continue
+        saved = json.loads(receipt.read_bytes())
+        if Path(saved["launcher"]) != launcher:
+            continue
+        home = Path(saved["home"])
+        kind = saved.get("kind", scheduler.GATEWAY)
+        if (
+            kind not in (scheduler.GATEWAY, scheduler.LEASES)
+            or not home.is_absolute()
+            or scheduler.user_id(home, kind) != receipt.parent.name
+            or saved["name"] != receipt.parent.name
+            or Path(saved["helper"]) != receipt.with_name("check.py")
+        ):
+            raise ValueError(f"Cannot verify scheduler receipt {receipt}. Inspect it before retrying uninstall.")
+        registered, drift = scheduler.inspect(saved)
+        if registered and drift:
+            raise ValueError(f"Scheduler entry {saved['name']} changed. Inspect it before retrying uninstall.")
+        plans.append(saved)
+    for spec in plans:
+        print(
+            f"Removing scheduler entry {spec['name']}."
+            if not preview
+            else f"Would remove scheduler entry {spec['name']}."
+        )
+        if not preview:
+            scheduler.disable(spec)
+
+
 def main(uv, tools, bin_dir, source, data, revision=None, *, expected=None, environment=None):
     root, bins = Path(tools).resolve() / "dot-bridge", Path(bin_dir).resolve()
+    if source in ("--schedules", "--preview-schedules"):
+        uninstall_schedules(bins / "dot_bridge.exe", preview=source == "--preview-schedules")
+        return
     with install_lock(root):
         if source != "--orphans":
             open_store(root, bins, data, installing=source not in ("--recover", "--uninstall"))
@@ -1469,7 +1507,12 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
     if ($Uninstall) {
         Assert-BridgeTool
         & $bridge post-install --uninstall --dry-run
-        if ($LASTEXITCODE -ne 0 -or $DryRun) { exit $LASTEXITCODE }
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $schedules = Join-Path $env:USERPROFILE '.local/state/dot_bridge/autostart'
+        if ($DryRun) {
+            if (Test-Path -LiteralPath $schedules) { Invoke-BridgeReplacement '--preview-schedules' }
+            exit 0
+        }
         Assert-BridgeIdle
         Confirm-BridgeAction 'Detach this home and uninstall dot-bridge for all clients?'
         Assert-BridgeTool
@@ -1482,6 +1525,7 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
             exit 12
         }
         Assert-BridgeTool
+        if (Test-Path -LiteralPath $schedules) { Invoke-BridgeReplacement '--schedules' }
         & $bridge post-install --uninstall
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Assert-BridgeTool

@@ -832,9 +832,47 @@ receipt.write_bytes(tomli_w.dumps(data).encode())
     )
     return version
 
+def uninstall_schedules(launcher, *, preview):
+    """Remove this user's scheduler entries that start this public launcher."""
+    from dot_bridge import user_scheduler as scheduler
+
+    plans = []
+    for receipt in scheduler.state_dir("").glob("dot-bridge-*/receipt.json"):
+        if receipt.is_symlink() or receipt.parent.is_symlink():
+            continue
+        saved = json.loads(receipt.read_bytes())
+        if Path(saved["launcher"]) != launcher:
+            continue
+        home = Path(saved["home"])
+        kind = saved.get("kind", scheduler.GATEWAY)
+        if (
+            kind not in (scheduler.GATEWAY, scheduler.LEASES)
+            or not home.is_absolute()
+            or scheduler.user_id(home, kind) != receipt.parent.name
+            or saved["name"] != receipt.parent.name
+            or Path(saved["helper"]) != receipt.with_name("check.py")
+        ):
+            raise ValueError(f"Cannot verify scheduler receipt {receipt}. Inspect it before retrying uninstall.")
+        registered, drift = scheduler.inspect(saved)
+        if registered and drift:
+            raise ValueError(f"Scheduler entry {saved['name']} changed. Inspect it before retrying uninstall.")
+        plans.append(saved)
+    for spec in plans:
+        print(
+            f"Removing scheduler entry {spec['name']}."
+            if not preview
+            else f"Would remove scheduler entry {spec['name']}."
+        )
+        if not preview:
+            scheduler.disable(spec)
+
+
 if __name__ == "__main__":
     action, root, bins, pid, uv, source = sys.argv[1:]
     try:
+        if action in ("schedules", "preview-schedules"):
+            uninstall_schedules(Path(bins) / "dot_bridge", preview=action == "preview-schedules")
+            raise SystemExit(0)
         installer_action(action, Path(root), Path(bins), int(pid), uv, source, bind_candidate)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
@@ -994,6 +1032,7 @@ if [ -f "$tools/dot-bridge/uv-receipt.toml" ]; then
     verify_tool
     if [ "$remove" = yes ]; then
         if [ "$dry" = yes ]; then
+            if [ -d "$HOME/.local/state/dot_bridge/autostart" ]; then posix_action preview-schedules "$bin"; fi
             posix_action list "$bin"
             exec "$bridge" post-install --uninstall --dry-run
         fi
@@ -1010,6 +1049,7 @@ if [ -f "$tools/dot-bridge/uv-receipt.toml" ]; then
         fi
         posix_action claim "$bin"
         posix_action idle "$bin"
+        if [ -d "$HOME/.local/state/dot_bridge/autostart" ]; then posix_action schedules "$bin"; fi
         "$bridge" post-install --uninstall
         verify_tool
         posix_action idle "$bin"

@@ -266,6 +266,7 @@ def test_standalone_installer_embeds_the_publication_and_verification_code():
     payload = script.split("<<'POSIX_INSTALL_PYTHON'\n")[1].split("\nPOSIX_INSTALL_PYTHON\n")[0]
     assert Path(posix_install.__file__).read_text().rstrip() in payload
     assert inspect.getsource(upgrade_install.bind_candidate).rstrip() in payload
+    assert inspect.getsource(upgrade_install.uninstall_schedules).rstrip() in payload
 
 
 def test_uninstall_refuses_a_foreign_alias_without_detaching(published):
@@ -474,3 +475,40 @@ def test_an_older_pinned_doctor_receives_the_staging_diagnostic(tmp_path, monkey
         release_layout.forward("dot_bridge")
     assert result.value.code == 0
     assert capsys.readouterr().err.splitlines() == [posix_install.removal_advice(unknown)]
+
+
+def test_uninstall_removes_only_schedules_for_its_launcher(published, monkeypatch):
+    import json
+    from dot_bridge import user_scheduler as scheduler
+
+    anchor, _, bins, env = published
+    launcher = bins / "dot_bridge"
+    home = Path(env["HOME"])
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "config"))
+    env["XDG_CONFIG_HOME"] = str(home / "config")
+    for adapter in ("systemctl", "launchctl"):
+        executable(bins / adapter, "exit 0\n")
+    records = []
+    for profile, command, kind in (
+        (home / "personal", launcher, scheduler.GATEWAY),
+        (home / "work", launcher, scheduler.LEASES),
+        (home / "other", home / "another/bin/dot_bridge", scheduler.GATEWAY),
+    ):
+        profile.mkdir()
+        spec = scheduler.settings(profile, command, kind)
+        helper = Path(spec["helper"])
+        helper.parent.mkdir(parents=True)
+        helper.write_bytes(Path(scheduler.__file__).read_bytes())
+        receipt = helper.with_name("receipt.json")
+        receipt.write_text(json.dumps(spec))
+        units = scheduler.units(spec)
+        for path, contents in units.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents)
+        records.append([helper, receipt, *units])
+    for options in (["--dry-run"], ["--yes"]):
+        result = subprocess.run(["sh", PACKAGE / "install.sh", "--uninstall", *options], env=env, capture_output=True)
+        assert result.returncode == 0, result.stderr
+        assert all(p.exists() == ("--dry-run" in options) for group in records[:2] for p in group)
+        assert all(p.exists() for p in records[2])
