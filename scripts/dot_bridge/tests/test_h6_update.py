@@ -181,19 +181,23 @@ def test_installer_embeds_current_standalone_helper():
     assert source in (Path(__file__).parents[1] / "install.ps1").read_text()
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows sharing semantics")
-def test_public_update_refuses_locked_package_before_install(update, monkeypatch):
+def test_public_update_keeps_open_package_in_its_original_version(update, monkeypatch):
     args, root, _, _ = update
-    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.2", None))  # Ordinary side-by-side update.
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.2", None))
     held = root / "Lib/site-packages/held"
     held.parent.mkdir(parents=True)
-    held.write_text("original")
-    monkeypatch.setattr(updater, "install_version", lambda *_: pytest.fail("uv started"))
-    with held.open("rb"):
+    held.write_bytes(b"original")
+
+    def sharing_violation(_):
+        raise PermissionError("open library")
+
+    if os.name != "nt":
+        monkeypatch.setattr(updater, "check_windows_locks", sharing_violation)
+    with held.open("rb") as reader:
         result = updater.update_release(args)
-    assert "Close clients" in result["error"]
-    assert not (root / VERSIONS).exists()
-    assert held.read_text() == "original"
+        assert "error" not in result
+        assert selected(root / VERSIONS) == args.to
+        assert reader.read() == held.read_bytes() == b"original"
 
 
 def test_refresh_then_keep_or_back_up_a_local_edit(tmp_path, monkeypatch):

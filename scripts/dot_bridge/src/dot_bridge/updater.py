@@ -1516,8 +1516,7 @@ def update_release(args, *, ask=None):
                     raise ValueError("The target installation is still in use or incomplete. Retry dot_bridge update.")
                 report["install_required"] = target is not None and target != active and not folder.exists()
                 if report["install_required"]:
-                    if "first_installation" not in report:
-                        check_windows_locks(versions / active / "tools/dot-bridge" if active else root)
+                    # This install writes only into the new release. Retirement checks the old files later.
                     install_version(folder, command)
                 if target:
                     verify(folder / "bin" / launcher.name, tag)
