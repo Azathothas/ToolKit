@@ -72,6 +72,7 @@ def test_gc_rechecks_hold(team, loss):
     pool = object.__new__(wp.WorkerPool)
     pool.registry = NS(lock=threading.RLock(), load=lambda: rows, save=lambda _: None)
     pool.registry_directory = wp._registry_directory()
+    pool.home = a.root.parent.parent
     pool.root = a.root.parent / "workers"
     pool._lock = threading.RLock()
     pool._sessions = {}
