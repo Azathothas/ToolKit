@@ -940,3 +940,17 @@ def test_small_space_refusal_reports_fractional_gb():
     found = dict(size=gb, largest=["data", gb // 4], disk=[40 * gb, gb // 8])
     text = work.room(found)
     assert "0.25 GB" in text and "0.125 GB" in text
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_second_pc_without_journal_cannot_end_claimed_source(tmp_path, monkeypatch, saved):
+    from dot_bridge import compute_lifecycle as life, compute_session, compute_unsaved
+
+    s = broken_swap(tmp_path, monkeypatch)
+    s.rows["old"]["compute"]["replacement_source_claim"] = "op"
+    s.manager.path = tmp_path / "elsewhere" / "leases.json"
+    monkeypatch.setattr(compute_session, "resolve_handle", lambda *args: "old")
+    monkeypatch.setattr(life, "command", lambda *a, **kw: pytest.fail("dispatched shutdown"))
+    monkeypatch.setattr(compute_unsaved, "refusal", lambda m, r, w, reason, detail, step: ({"detail": detail}, 1))
+    report, code = life.down(s.manager, "dev", lambda _: None, saved_source={"token": "saved"} if saved else None)
+    assert code and "PC that started" in report["detail"]

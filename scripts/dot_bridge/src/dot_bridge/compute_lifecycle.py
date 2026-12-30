@@ -1915,6 +1915,10 @@ def _commit_retirement(manager, worker, skip_copy, saved_source):
         check_row(manager, worker, row)
         require_idle(manager, worker)
         member = row["compute"]
+        if not skip_copy and member.get("replacement_source_claim"):
+            from .compute_replace_plan import unknown_receipt
+
+            raise BridgeError(unknown_receipt(worker), code="replacement_pending")
         if member.get("replacement_access") and (
             (saved_source or member.get("saved_source") or {}).get("replacement") or {}
         ).get("id") != member.get("replacement_retire"):

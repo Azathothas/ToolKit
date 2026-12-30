@@ -135,6 +135,34 @@ def reserve(manager, item):
     elif member.get("guest_node"):
         item["tailnet"] = tailnet.preflight(manager, member, item["id"])
 
+    if not item.get("outcome"):
+
+        def claim(current):
+            if (
+                current.get("generation") != item["handle"]
+                or compute_job.disk_mark(current)[1] != item["disk"]
+                or compute_session.alias_of(current) != item.get("alias")
+                or current.get("replacement_retire")
+                or current.get("replacement_old")
+            ):
+                raise BridgeError("The source disk changed. Inspect compute list.", code="replacement_disk_changed")
+            if current.get("replacement_source_claim") not in (None, item["id"]):
+                raise BridgeError(unknown_receipt(item["handle"]), code="replacement_pending")
+            current["replacement_source_claim"] = item["id"]
+
+        work.compute_fleet_look.change(manager, item["handle"], claim)
+        item["source_claimed"] = True
+
+
+def release_source_claim(manager, item):
+    def release(member):
+        if member.get("replacement_source_claim") == item["id"]:
+            member.pop("replacement_source_claim")
+
+    row = manager.record(item["handle"])
+    if row and row.get("state") == "running" and row["compute"].get("replacement_source_claim") == item["id"]:
+        work.compute_fleet_look.change(manager, item["handle"], release)
+
 
 STEPS = {
     "reserve": "looking at its jobs, open files and what cannot be copied",
@@ -179,6 +207,10 @@ def only_copy(manager, worker):
     except (BridgeError, KeyError, TypeError, AttributeError):
         return None
     try:
+        if claim := member.get("replacement_source_claim"):
+            found = Plan.by_id(manager.path.parent, claim)
+            if not found or found[1].get("handle") != worker:
+                return unknown_receipt(worker)
         if not member.get("replacement_id") or member.get("fleet") != member["replacement_id"]:
             for plan in Plan.journals(manager.path.parent):
                 data = plan.read()
@@ -261,6 +293,7 @@ def give_up(manager, plan, *, beside=None):
         item["stage"] = "spares"
         plan.save(data)  # A repeat ends the others if this breaks off.
         candidates.spares(manager, item, lambda: plan.save(data))
+        release_source_claim(manager, item)
         item["stage"] = "complete"
         given.append(name)
     if given:
@@ -417,6 +450,8 @@ def advance(manager, plan, data, item, say):
         else:
             raise ValidationError("Unrecognized replacement stage. Preserve the replacement receipt.")
         if item.get("outcome") and stage in ("reserve", "spares"):
+            if item.get("source_claimed"):
+                release_source_claim(manager, item)
             item["stage"] = "complete"
             save()
         else:
@@ -473,6 +508,7 @@ def leave_the_new_one(manager, item):
 
     name = item["winner"]
     change(manager, work.candidate(item), edit)
+    release_source_claim(manager, item)
     item["candidates"][name]["kept"] = True
     text = (
         f"The machine to replace ended or lost its disk before its name moved. {name} is kept as an ordinary lease and "
@@ -842,6 +878,7 @@ def command(
                             without_the_new_one(manager, item)
                         else:
                             candidates.mark_gone(manager, item, item["candidates"][item["winner"]])
+                            release_source_claim(manager, item)
                             item.update(outcome="candidate_unconfirmed" if source else "source_gone", stage="complete")
                         plan.save(data)
                     elif (
@@ -891,6 +928,7 @@ def command(
                         name = (compute_session.alias_of(manager.records()[work.candidate(item)]["compute"])) or ""
                         text = f"Somebody logged in to the candidate {name}, so it is kept as an ordinary lease and still costs. "
                         text += f"The source kept its name. End the candidate with dot_bridge compute down {name}, then repeat."
+                        release_source_claim(manager, item)
                         item.update(outcome="conflict", detail=text, stage="complete")
                         plan.save(data)
                         machines.append(

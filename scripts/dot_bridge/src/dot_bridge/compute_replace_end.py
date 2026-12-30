@@ -108,6 +108,7 @@ def transfer(rows, item):
         or dest.get("fleet") != item["id"]
         or dest.get("replacement_id") != item["id"]
         or not same_kind(source, dest)
+        or source.get("replacement_source_claim") not in (None, item["id"])
         or source.get("fleet")
         or dest.get("fleet_ending")
         or dest.get("assigned_to")
@@ -152,6 +153,7 @@ def transfer(rows, item):
         source.update(
             schema=compute_draft.REPLACEMENT_SOURCE, replacement_access=item.get("target") or item["alias"] or old
         )
+    source.pop("replacement_source_claim", None)
     source.update(alias=item["winner"], replacement_retire=item["id"])
     dest.update(alias=item["alias"] or item["winner"], ttl_seconds=duration, replacement_receipt=item["id"])
     if not item.get("end_old"):
