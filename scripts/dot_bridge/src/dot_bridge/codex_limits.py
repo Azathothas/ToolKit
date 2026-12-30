@@ -307,6 +307,17 @@ def member_evidence(home):
     )
 
 
+def pool_retry(states, fallback):
+    """Absolute next retry, or None when a signed-in member may already serve."""
+    deadlines = []
+    for state in states:
+        if state:
+            if not blocked(state):
+                return None
+            deadlines.append(state["retry_after"])
+    return min(deadlines, key=lambda stamp: datetime.fromisoformat(stamp), default=fallback)
+
+
 health = member_evidence
 
 

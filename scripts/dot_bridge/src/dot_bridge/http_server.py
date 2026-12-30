@@ -1992,12 +1992,13 @@ def create_http_server(
             due = fields["retry_after"]
             if self._codex_member:
                 recorded = codex_limits.remember(self._codex_member, fields["reset_at"], retry_at=due)
-                if recorded and recorded != due:
-                    due = recorded
-                    fields.update(machine_rules.limit_times(dict(retry_at=due)))
-                    if fields["retry_after"]:
+                if recorded:
+                    due = self._pool_retry(recorded) if self._codex_route() else recorded
+                    due = due or codex_limits._stamp(time.time())
+                    if due != fields["retry_after"]:
+                        fields.update(machine_rules.limit_times(dict(retry_at=due)))
                         fields["retry_after"] = due
-                    message += f" The next scheduled pool retry is at {due}."
+                        message += f" The next scheduled pool retry is at {due}."
             if (
                 empty_response
                 and due
@@ -3761,6 +3762,16 @@ def create_http_server(
 
             threading.Thread(target=check, name="dot-bridge-windows", daemon=True).start()
 
+        def _codex_homes(self):
+            return tuple(
+                m.profile.codex_home for m in self._router.config.members if self._artifact_account in (None, m.account)
+            )
+
+        def _pool_retry(self, fallback):
+            return codex_limits.pool_retry(
+                (codex_limits.member_evidence(home) for home in self._codex_homes()), fallback
+            )
+
         def _hold_limit(self, exc, *, response_id=None, admitted=False):
             """Raise Held if this refusal can wait here for the end of the limit. Otherwise the caller answers."""
             if not self._limit_request or dot_limits.forced() or isinstance(exc, gateway_share.AccountPaused):
@@ -3777,7 +3788,7 @@ def create_http_server(
                 and exc.fields["max"] > 0
                 and self.headers.get("X-Dot-Bridge-Limit-Wait") == "1"
             )
-            opens = 0
+            retry_at = None
             all_limited = False
             if codex:
                 if recorded and not admitted:
@@ -3789,10 +3800,9 @@ def create_http_server(
                     return
                 if recorded:
                     # The refusal names the window of one account. Another one can have room now, or open earlier.
-                    seen = [found for ctx in contexts if (found := codex_limits.member_evidence(ctx.codex_home))]
-                    all_limited = bool(seen) and all(map(codex_limits.blocked, seen))
-                    if all(map(codex_limits.blocked, seen)):
-                        opens = min((_seconds_until(row["retry_after"]) for row in seen), default=exc.retry_after)
+                    retry_at = self._pool_retry(exc.retry_at)
+                    all_limited = retry_at is not None
+                    exc = codex_limits.refusal(dict(retry_after=retry_at or codex_limits._stamp(time.time())))
                 contexts = ()
             if (
                 admitted
@@ -3819,6 +3829,8 @@ def create_http_server(
             if self._limit and busy and not admitted:
                 # A busy catalog or occupied slot at wakeup should not end an existing wait.
                 if state.limit_waits.accepts(self._limit):
+                    self._limit.codex_homes = None
+                    self._limit.retry_at = None
                     self._limit.not_before = time.monotonic() + 2
                     self._limit.tried.clear()
                     self._holding = True
@@ -3838,10 +3850,13 @@ def create_http_server(
             if (admitted or getattr(exc, "submission", None) == "started") and not self._continuable(req):
                 return
             wait = self._limit or limit_wait.Wait(contexts, config.limit_wait_seconds)
+            wait.codex_homes = self._codex_homes if recorded else None
+            wait.retry_at = retry_at
             if recorded:
-                wait.not_before = time.monotonic() + opens
+                wait.not_before = 0
+                opens = _seconds_until(retry_at) if retry_at else 0
                 # An early release can still arrive before this stream expires.
-                if min(wait.not_before, time.monotonic() + limit_wait.WINDOW_CHECK_S) >= wait.end:
+                if time.monotonic() + min(opens, limit_wait.WINDOW_CHECK_S) >= wait.end:
                     return
             if not state.limit_waits.accepts(wait):
                 return
@@ -3920,6 +3935,7 @@ def create_http_server(
             state.limit_waits.join(wait)
             outcome = None
             try:
+                last_retry = wait.retry_at
                 beat = self._open_held(wait, req, wire, exc)
                 while outcome is None:
                     if time.monotonic() >= next_pause_check:
@@ -3930,12 +3946,11 @@ def create_http_server(
                     self._note_wait(exc)
                     if isinstance(exc, codex_limits.RecordedLimit) and time.monotonic() >= check_at:
                         check_at = time.monotonic() + limit_wait.WINDOW_CHECK_S
-                        states = [codex_limits.member_evidence(ctx.codex_home) for ctx in contexts]
-                        if any(row and not codex_limits.blocked(row) for row in states):
-                            # The scheduler still releases one request at a time, in arrival order.
-                            wait.not_before = 0
-                        else:
-                            self._check_windows(contexts)
+                        self._check_windows(contexts)
+                    if wait.codex_homes and (retry := wait.retry_at) and retry != last_retry:
+                        last_retry = retry
+                        exc = codex_limits.refusal(dict(retry_after=retry))
+                        self._wait_notice(exc)
                     if self.server.closing.is_set() or self._disconnected():
                         outcome = "client_disconnected"
                     elif wait.over():
@@ -3979,6 +3994,16 @@ def create_http_server(
                 self._log_generation(log, wait.started, status=499, outcome=outcome, reason="worker_limit_wait")
             return False
 
+        def _wait_notice(self, exc):
+            code = _client_error_code(exc.code)
+            if code in machine_rules.LIMITS:
+                facts = dot_limits.retry_fields(exc) or getattr(exc, "fields", {})
+                if retry := getattr(exc, "retry_at", None):
+                    facts = dict(facts, retry_at=retry)
+                if times := machine_rules.limit_times(facts, dot_limits.time.time()):
+                    notice = json.dumps(dict(code=code, **times)).encode("ascii")
+                    self._write_frame(b": dot-bridge limit " + notice + b"\n\n")
+
         def _open_held(self, wait, req, wire, exc):
             """Open the stream, or go on with the open one. Return the sign of life of this protocol."""
             self.server.answering.add(self.connection)
@@ -3991,14 +4016,7 @@ def create_http_server(
                 self._start_sse({"x-dot-bridge-limit": "waiting; next check " + str(check)})
             if self.headers.get("X-Dot-Bridge-Limit-Wait") == "1":
                 self._write_frame(b": dot-bridge waiting\n\n")
-                code = _client_error_code(exc.code)
-                if code in machine_rules.LIMITS:
-                    facts = dot_limits.retry_fields(exc) or getattr(exc, "fields", {})
-                    if retry := getattr(exc, "retry_at", None):
-                        facts = dict(facts, retry_at=retry)
-                    if times := machine_rules.limit_times(facts, dot_limits.time.time()):
-                        notice = json.dumps(dict(code=code, **times)).encode("ascii")
-                        self._write_frame(b": dot-bridge limit " + notice + b"\n\n")
+                self._wait_notice(exc)
             if wire == "responses":
                 if self._held_writer is None:
                     if self._opened:

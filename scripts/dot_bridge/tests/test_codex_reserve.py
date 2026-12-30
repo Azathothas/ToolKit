@@ -791,7 +791,12 @@ def test_pool_reports_its_delay_without_inventing_a_reset(reserve, tmp_path):
         error = reply.json()["error"]
         assert error.get("reset_at") is None
         assert 0 < int(reply.headers["retry-after"]) <= codex_limits.UNKNOWN_S
-        assert error["retry_at"] in {row["until"] for row in codex_limits.refusals()}
+        deadlines = [row["until"] for row in codex_limits.refusals()]
+        if len(deadlines) == 1:
+            # The other signed-in member may already serve a new request.
+            assert error["retry_in_s"] <= 1 and int(reply.headers["retry-after"]) == 1
+        else:
+            assert error["retry_at"] == min(deadlines)
 
 
 def test_wait_for_early_release_before_weekly_deadline(reserve, tmp_path, monkeypatch):
@@ -1048,3 +1053,55 @@ def test_late_window_evidence_cannot_end_an_operator_pause(reserve, tmp_path, mo
     assert reserve.turns == [("b", "codex")]
     assert reserve.shares.paused("a", "codex")
     assert codex_limits.member_evidence(home)["early_retry"]
+
+
+def test_last_refusal_reports_the_first_pool_retry(reserve, tmp_path):
+    from datetime import UTC, datetime
+
+    first = codex_limits._stamp(int(time.time()) + 600)
+    last = codex_limits._stamp(int(time.time()) + 18000)
+    codex_limits.remember(tmp_path / "a", first)
+    bundle = reserve.h.dispatcher._get_clients(SimpleNamespace(codex_home=tmp_path / "b"))
+    bundle.quota.after_refusal.return_value = dict(five_hour_window=dict(used_percent=100, reset_at=last))
+    reserve.shares.set(*CODEX, 2, None)
+    reserve.full.add("b")
+    reply = reserve.ask("waiting")
+    assert reply.status_code == 429
+    error = reply.json()["error"]
+    assert error["reset_at"] == last
+    assert error["retry_at"] == error["retry_after"] == first
+    assert first in error["message"]
+    assert (
+        abs(int(reply.headers["retry-after"]) - (datetime.fromisoformat(first) - datetime.now(UTC)).total_seconds()) < 2
+    )
+
+
+def test_held_stream_updates_an_earlier_pool_deadline(reserve, tmp_path, monkeypatch):
+    from test_limit_wait import clients, held, waits
+    from test_provider_bridge import completed
+
+    first = codex_limits._stamp(int(time.time()) + 600)
+    later = codex_limits._stamp(int(time.time()) + 18000)
+    reserve.shares.set(*CODEX, 2, None)
+    for name in "ab":
+        codex_limits.remember(tmp_path / name, later)
+    notices = []
+    handler = reserve.h.server.RequestHandlerClass
+    write = handler._write_frame
+
+    def capture(self, raw):
+        write(self, raw)
+        if raw.startswith(b": dot-bridge limit "):
+            notices.append(json.loads(raw.split(b" ", 3)[3]))
+
+    monkeypatch.setattr(handler, "_write_frame", capture)
+    with clients(reserve.h) as pool:
+        reply = pool.submit(machine_stream, reserve, "waiting")
+        held(reserve.h, reply)
+        until(lambda: notices and notices[-1]["retry_at"] == later)
+        codex_limits.remember(tmp_path / "b", first)
+        until(lambda: notices[-1]["retry_at"] == first, 3)
+        assert waits(reserve.h)["next_try"] == first
+        assert not reserve.turns
+        codex_limits.served(codex_limits.ticket(tmp_path / "b"))
+        assert completed(reply.result(3))["output_text"] == "OK"

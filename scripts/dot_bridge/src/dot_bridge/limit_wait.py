@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import dot_limits
+from . import codex_limits, dot_limits
 from .errors import BridgeError
 
 POLL_S = 2.0
@@ -50,6 +50,8 @@ class Wait:
         self.released = 0.0
         self.attempts = 0
         self.not_before = 0.0
+        self.codex_homes = None
+        self.retry_at = None
         self.reason = "limit"
         self.all_accounts = False
         self.noted, self.noted_at = None, 0.0  # The reason in the access log, and when it was written.
@@ -166,6 +168,7 @@ class LimitWaits:
             wall = dot_limits.time.time()
             poll = max(now, self._poll_at)
             checks = [wall + (max(w.not_before, poll) - now) for w in self._waiting if w.not_before]
+            checks.extend(_seconds(w.retry_at) for w in self._waiting if w.codex_homes and w.retry_at)
             if self._next:
                 checks.append(_seconds(self._next))
             return dict(
@@ -218,6 +221,12 @@ class LimitWaits:
 
     def _step(self, homes: dict[Path, Any]) -> bool:
         """Test one due account, then let the first request go that an account can take."""
+        with self._changed:
+            codex_waits = [(w, w.codex_homes()) for w in self._waiting if w.codex_homes]
+        # Read each member once per scheduler tick, however many requests are held.
+        evidence = {h: codex_limits.member_evidence(h) for h in {h for _, hs in codex_waits for h in hs}}
+        for wait, members in codex_waits:
+            wait.retry_at = codex_limits.pool_retry((evidence[h] for h in members), wait.retry_at)
         # A pool member without a login has no evidence. It serves nobody, so it ends no wait.
         states = {home: state for home in homes if (state := self._state(home))}
         ready = set()
@@ -237,7 +246,9 @@ class LimitWaits:
         with self._changed:
             self._next = min(due, default=None)
             for wait in self._waiting:
-                if now < wait.not_before:
+                if now < wait.not_before or (
+                    wait.codex_homes and wait.retry_at and _seconds(wait.retry_at) > time.time()
+                ):
                     continue
                 able = ready.intersection(wait.homes)
                 # The account can open between two looks, so that nobody sees it limited. Its test turn is the proof.
