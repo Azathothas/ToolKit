@@ -857,3 +857,22 @@ def test_woken_stream_keeps_waiting_when_pool_slots_are_taken(reserve, tmp_path,
             for load in router._load.values():
                 load.running = 0
         assert completed(stream.result(8))["output_text"] == "OK"
+
+
+def test_worker_estimate_does_not_clear_a_recorded_pool_limit(reserve, tmp_path):
+    from dot_bridge import placement
+    from dot_bridge.analytics import AnalyticsLedger
+    from test_placement_history import row
+
+    reserve.shares.set(*CODEX, 2, None)
+    for name in "ab":
+        home = tmp_path / name
+        codex_limits.remember(home)
+        ledger = AnalyticsLedger(home)
+        ledger.state_dir.mkdir(exist_ok=True)
+        ledger.ledger_path.write_bytes(row(time.time() - 1, 12))
+        assert placement.worker_usage(home)["tokens"] == 12
+    reply = reserve.ask("after-estimate")
+    assert reply.status_code == 429
+    assert reply.json()["error"]["code"] == codex_limits.WORKER
+    assert not reserve.turns
