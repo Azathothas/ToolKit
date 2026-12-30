@@ -185,10 +185,9 @@ REPOSITORY = "https://github.com/Azathothas/ToolKit"
 COMMIT_API = "https://api.github.com/repos/Azathothas/ToolKit/commits/"
 
 
-def release_metadata(url):
+def open_release(url, timeout):
     try:
-        with urllib.request.urlopen(url, timeout=20) as response:
-            return json.load(response)
+        return urllib.request.urlopen(url, timeout=timeout)
     except urllib.error.HTTPError as exc:
         headers = exc.headers or {}
         if exc.code == 429 or (exc.code == 403 and headers.get("X-RateLimit-Remaining") == "0"):
@@ -196,6 +195,19 @@ def release_metadata(url):
             when = f"in {delay} seconds" if delay.isascii() and delay.isdecimal() else "after the limit resets"
             raise ValueError(f"The release site rate limit was reached. Retry {when}.") from None
         raise ValueError(f"The release site returned HTTP {exc.code}. Check access, then retry.") from None
+    except IncompleteRead:
+        raise ValueError("The release site sent an incomplete reply. Retry the download.") from None
+    except (urllib.error.URLError, TimeoutError):
+        raise ValueError("Cannot reach the release site. Check the connection and retry.") from None
+
+
+def release_metadata(url):
+    response = open_release(url, timeout=20)
+    try:
+        with response:
+            if not getattr(response, "geturl", lambda: url)().startswith("https://api.github.com/"):
+                raise ValueError("Release metadata left the release site.")
+            return json.load(response)
     except IncompleteRead:
         raise ValueError("The release site sent an incomplete reply. Retry the download.") from None
     except (HTTPException, OSError, ValueError):
@@ -343,7 +355,7 @@ def _prepare(uv, source, expected, cache, revision):
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir=cache) as stage:
         scratch, output = Path(tmp), Path(tmp) / "wheel"
         archive_file = scratch / "release.zip"
-        stream = urllib.request.urlopen(source.partition("#")[0], timeout=60) if remote else open(source, "rb")
+        stream = open_release(source.partition("#")[0], timeout=60) if remote else open(source, "rb")
         with stream, archive_file.open("xb") as destination:
             size = 0
             digest = hashlib.sha256()

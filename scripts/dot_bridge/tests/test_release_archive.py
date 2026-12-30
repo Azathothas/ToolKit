@@ -60,3 +60,16 @@ def test_damage_is_reported_before_build(tmp_path, payload, monkeypatch):
     monkeypatch.setattr(release_archive.subprocess, "run", lambda *_a, **_kw: pytest.fail("build started"))
     with pytest.raises(ValueError, match="incomplete release ZIP"):
         release_archive.prepared_wheel("uv", str(archive), "tree-" + "a" * 40, tmp_path / "wheels")
+
+
+def test_release_archive_download_errors_identify_the_next_step(tmp_path, monkeypatch):
+    from urllib.error import HTTPError
+
+    source = release_archive.REPOSITORY + "/archive/" + "1" * 40 + ".zip"
+
+    def limited(url, timeout):
+        raise HTTPError(url, 429, "limited", {"Retry-After": "15"}, None)
+
+    monkeypatch.setattr(release_archive.urllib.request, "urlopen", limited)
+    with pytest.raises(ValueError, match="rate limit.*Retry in 15 seconds"):
+        release_archive.prepared_wheel("uv", source, "tree-" + "a" * 40, tmp_path / "wheels")
