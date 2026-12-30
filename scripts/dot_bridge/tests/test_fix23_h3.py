@@ -21,6 +21,7 @@ from test_worker_plane import done, notif
 
 from dot_bridge import analytics, asb, hedge, replay
 from dot_bridge import http_server as http
+from dot_bridge.cloud_env import NONE
 from dot_bridge.errors import BridgeError
 from dot_bridge.provider_bridge import Exchange, Out
 
@@ -680,6 +681,8 @@ def test_terminal_hook_gap(tmp_path, terminal):
 
     driver = asb.AsbTurnDriver(NS(), "thread", drift_home=tmp_path, on_finish=finish)
     ex = object.__new__(Exchange)
+    ex.req = NS(receipt=None)
+    ex.environment = NONE
     ex.handle = NS(_driver=driver, status=terminal)
     ex.announce = False
     ex._events = lambda timeout: driver.events(timeout=timeout)
