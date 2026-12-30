@@ -132,7 +132,9 @@ Before retirement, both machines are checked against the saved workspace digests
 Login keys that you added count as yours. After two replacements the answer also names an older `NAME-old`.
 
 The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.
-For new replacements, downgrading to 0.2.2, 0.2.1 or 0.2.0 warns that its timer can keep paying for `NAME-old` indefinitely.
+With a replacement open, versions 0.2.1 and 0.2.2 can retire the source while it still holds the only copy.
+Finish the replacement on the initiating PC before using an older version to end either lease.
+After handover, downgrading to 0.2.2, 0.2.1 or 0.2.0 warns that its timer can keep paying for `NAME-old` indefinitely.
 
 ## Notes for users
 

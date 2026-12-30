@@ -71,3 +71,9 @@ def test_replacement_notes_explain_copy_limits():
 def test_replacement_inventory_names_archive_receipts():
     family = registry.FILES["{remote-home}/.cache/dot-bridge/replace-{id}/*.tar"]
     assert "left.tar" in family.purpose and ".receipt" in family.purpose
+
+
+def test_guide_warns_about_older_shutdown_during_an_open_replacement():
+    guide = waiting("Guide")
+    assert "0.2.1 and 0.2.2 can retire the source" in guide
+    assert "Finish the replacement on the initiating PC" in guide
