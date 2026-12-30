@@ -552,3 +552,23 @@ def test_timer_checks_the_winner_before_discounting_home_files(previous, monkeyp
     )
     assert life.renew(s.manager, HANDLE, s.grant - 1800)
     assert s.resumes == 1
+
+
+def test_clean_early_scan_rechecks_each_grant_and_reports_late_path(previous, monkeypatch):
+    from dot_bridge import compute_replace_old as old
+
+    s = previous(renew_until_verified=True)
+    quiet_checks(monkeypatch)
+    assert not life.renew(s.manager, HANDLE, s.grant - 1800)
+    assert not life.timer_renewal_due(s.manager.record(HANDLE), s.grant - 901, 0)
+    monkeypatch.setattr(end.work, "inventory", lambda *args: {"late note": "c" * 64})
+    for count in (1, 2):
+        deadline = s.grant
+        assert life.renew(s.manager, HANDLE, deadline - 900)
+        view = old.status(s.manager.record(HANDLE)["compute"])
+        assert "/workspace/late note" in view["old_notice"]
+        assert view["old_renewals"] == count
+        assert view["old_paid_seconds"] == count * 18000
+    quiet_checks(monkeypatch)
+    assert not life.renew(s.manager, HANDLE, s.grant - 900)
+    assert not life.timer_renewal_due(s.manager.record(HANDLE), s.grant - 60, 0)

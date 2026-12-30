@@ -103,12 +103,14 @@ def inspection_due(row, now):
 
     member = row["compute"]
     note, grant = member["replacement_old"], member.get("grant")
+    remaining = grant - life.service_time(now) if grant else 0
+    final = note.get("renew_until_verified") is True and remaining <= 900
     return bool(
         grant
         and (not note.get("guard") or note.get("renew_until_verified") is True)
-        and note.get("clean") != grant
+        and note.get("final_clean" if final else "clean") != grant
         and not life.is_kept(row, life.service_time(now))
-        and 0 < grant - life.service_time(now) <= life.LAST_COPY_S
+        and 0 < remaining <= life.LAST_COPY_S
     )
 
 
@@ -122,6 +124,12 @@ def check(manager, worker, row, note):
         with compute_writers.activity(manager, worker, "inspection", exclusive=True):
             from . import compute_replace_left as left
 
+            current = work.inventory(manager, note, worker)
+            if current != note["files"]:
+                changed = sorted(
+                    n for n in current.keys() | note["files"].keys() if current.get(n) != note["files"].get(n)
+                )
+                return "workspace changed: " + work.named_entries(changed)
             end.holdings(manager, row, note["files"], kept=True)
             verified = left.has_copy(manager, note, through=row["compute"]["grant"])
             if note["files"] and not verified:
@@ -139,8 +147,6 @@ def check(manager, worker, row, note):
             # A tracked deletion has no file for the content comparison to see.
             if found["repositories"] or data or found.get("unfinished_jobs"):
                 return "additional work"
-            if work.inventory(manager, note, worker) != note["files"]:
-                return "workspace changed"
             if lost := left.missing(manager, note, list(note["files"])):
                 return "workspace files that the new machine does not have: " + ", ".join(map(printable, lost[:4]))
             work.workspace_idle(manager, note, sessions=True)
@@ -177,6 +183,8 @@ def inspect_before_expiry(manager, worker, row, note, now):
         note["finding"] = finding
     else:
         note["clean"] = grant
+        if left <= 900:
+            note["final_clean"] = grant
         for key in ("pending", "from_grant", "finding", "guard"):
             note.pop(key, None)
     manager._store(worker, row)
@@ -237,6 +245,8 @@ def protect(manager, worker, now):
         compute_draft.local(manager, worker, row)
         member["grant"] = observed
         note[reason] = observed
+        note["renewals"] = note.get("renewals", 0) + 1
+        note["paid_seconds"] = note.get("paid_seconds", 0) + observed - before
         note.pop("pending")
         note.pop("from_grant")
         manager._store(worker, row)
@@ -266,10 +276,18 @@ def status(member):
         message += f" It was renewed once because of {note['finding']}."
     elif note.get("grace"):
         message += " It was renewed once for recovery time."
+    if note.get("renewals"):
+        message += f" Recorded renewals: {note['renewals']}, adding {note['paid_seconds'] / 3600:g} paid lease hours. Monetary price unavailable."
     if not kept:
         message += f" compute keep {name} keeps it,"
     message += f" compute down {name} ends it now."
-    return dict(old_expires_at=deadline, old_notice=message, old_finding=note.get("finding"))
+    return dict(
+        old_expires_at=deadline,
+        old_notice=message,
+        old_finding=note.get("finding"),
+        old_renewals=note.get("renewals", 0),
+        old_paid_seconds=note.get("paid_seconds", 0),
+    )
 
 
 def forecast(item, member, rows):
