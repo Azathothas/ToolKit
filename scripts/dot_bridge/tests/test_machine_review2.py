@@ -394,3 +394,11 @@ def test_copied_registration_command_preserves_the_selected_ssh_program_and_argu
     assert parsed.ssh_program == str(program) and parsed.ssh_config == config
     assert parsed.machine_folder == directory and parsed.machine_client == "-client"
     assert machines.machine(original, "m")["owner"] == owner_mark(original)
+
+
+def test_a_simulated_pc_starts_outside_the_test_runners_turn(request, monkeypatch):
+    from dot_bridge.machine_agent import TURN_ENV
+
+    monkeypatch.setenv(TURN_ENV, "a" * 32)
+    request.getfixturevalue("farm")
+    assert os.environ.get(TURN_ENV) is None

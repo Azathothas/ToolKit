@@ -279,6 +279,10 @@ class Farm:
 
         from dot_bridge import machine_supervisor, machine_workers, machines
 
+        # The simulated PC is outside its workers, even when the test itself runs inside a worker.
+        from dot_bridge.machine_agent import TURN_ENV
+
+        monkeypatch.delenv(TURN_ENV, raising=False)
         self.folder, self.gateway = folder, Gateway()
         self.home = make_home(folder / "home", self.gateway)
         self.ssh = make_ssh(folder)
