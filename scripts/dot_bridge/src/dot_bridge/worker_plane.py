@@ -2620,7 +2620,7 @@ class WorkerPool:
             if keep_adoptable and (
                 session.environment.mode != "managed"
                 or session.key in self.pending_outputs
-                or self._running_receipt(session)
+                or self._running_receipt(session.running_receipt, session.thread_id)
             ):
                 self._record(session, status="idle", detach=True)
                 return "detached"
@@ -5733,8 +5733,7 @@ class WorkerPool:
             self.registry.save(rows)
             return claim
 
-    def _running_receipt(self, session):
-        key = session.running_receipt
+    def _running_receipt(self, key, thread):
         if not key:
             return False
         from . import replay
@@ -5750,7 +5749,7 @@ class WorkerPool:
         if not prior.data:
             return True
         if prior.data.get("state") in ("active", "submitting") or prior.data.get("phase") == "expired":
-            result = replay.lookup(self.asb, session.thread_id, prior.data.copy())
+            result = replay.lookup(self.asb, thread, prior.data.copy())
             return result.status not in replay.TERMINAL_STATUSES
         return False
 
@@ -5759,7 +5758,7 @@ class WorkerPool:
     ) -> tuple[str, str | None]:
         """Archive (or release) a session. Returns (remote_archive, container); container is None for
         workers without a managed container."""
-        if self._running_receipt(session):
+        if self._running_receipt(session.running_receipt, session.thread_id):
             raise BridgeError(
                 "Earlier environment work still needs its worker. Check replay status.", code="cleanup_pending"
             )
@@ -6252,6 +6251,9 @@ class WorkerPool:
             if not orphan_spare and (
                 owner_alive or (status not in ("archive_failed", "archiving") and age < threshold)
             ):
+                out["kept"] += 1
+                continue
+            if self._running_receipt(row.get("running_receipt"), row["thread_id"]):
                 out["kept"] += 1
                 continue
             session = live.get(khash)

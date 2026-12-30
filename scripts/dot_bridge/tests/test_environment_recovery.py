@@ -212,3 +212,46 @@ def test_missing_verified_receipt_keeps_the_worker(h, monkeypatch, tmp_path):
     h.service.silent = False
     assert work.post(message).status_code == 409
     assert len(h.asb.added) == 1
+
+
+def test_gc_keeps_a_disconnected_pc_turn(tmp_path):
+    from test_cloud_env import EnvAsb, computers_backend
+    from test_worker_plane import make_pool
+    from dot_bridge.cloud_env import EnvironmentSpec
+    from dot_bridge.worker_plane import short_hash
+
+    service = EnvAsb()
+    backend = computers_backend({"kind": "user", "status": "connected", "environment_id": "pc-env"})
+    project = tmp_path / "project"
+    project.mkdir()
+    pool = make_pool(tmp_path, backend, service)
+    try:
+        session = pool.acquire(
+            "case",
+            model="m",
+            tools=[],
+            context_window=None,
+            effort=None,
+            developer_instructions=None,
+            environment=EnvironmentSpec("pc_readonly", pc_cwd=str(project)),
+        )
+        service.listed_turns[session.thread_id] = [{"id": "turn", "status": "TURN_STATUS_IN_PROGRESS"}]
+        with replay.claim(tmp_path, "a" * 64, expire=False) as receipt:
+            receipt.save(
+                state="active",
+                phase="admitted",
+                generation=session.generation,
+                turn_id="turn",
+                thread_hash=short_hash(session.thread_id, 32),
+            )
+            session.running_receipt = receipt.path.stem
+        pool._record(session, status="idle", detach=True)
+        pool.hand_over([session.key])
+        preview = pool.gc(older_than_s=0, dry_run=True)
+        assert not preview["would_archive"] and not preview["would_release"]
+        assert pool.gc(older_than_s=0)["kept"] == 1
+        assert session.thread_id not in service.archived
+        service.listed_turns[session.thread_id][0]["status"] = "TURN_STATUS_INTERRUPTED"
+        assert pool.gc(older_than_s=0)["archived"] == 1
+    finally:
+        pool.close()
