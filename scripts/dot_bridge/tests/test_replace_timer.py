@@ -647,3 +647,19 @@ def test_list_names_newer_workspace_file_alongside_other_findings(previous, monk
     notice = old.status(s.manager.record(HANDLE)["compute"])["old_notice"]
     assert "/workspace/newer" in notice
     assert ("~/notes" if winner_verified else "no verified replacement disk") in notice
+
+
+def test_timer_names_a_late_non_utf8_workspace_entry(previous, monkeypatch):
+    from dot_bridge import compute_replace_old as old
+
+    s = previous(renew_until_verified=True)
+    inventory = end.work.inventory
+    quiet_checks(monkeypatch)
+    monkeypatch.setattr(end.work, "inventory", inventory)
+    raw = "late-" + chr(0xDCFF)
+    monkeypatch.setattr(
+        end.work, "remote", lambda m, note, h, *args: {**note["files"], raw: "b" * 64} if h == HANDLE else note["files"]
+    )
+    assert life.renew(s.manager, HANDLE, s.grant - 900)
+    notice = old.status(s.manager.record(HANDLE)["compute"])["old_notice"]
+    assert r"late-\udcff" in notice and raw not in notice

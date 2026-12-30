@@ -202,6 +202,9 @@ def check(manager, worker, row, note):
                 return finding
             work.workspace_idle(manager, note, sessions=True)
     except BridgeError as exc:
+        details = getattr(exc, "details", {})
+        if exc.code == "replacement_unverified" and details.get("unencodable_paths"):
+            return f"workspace names outside UTF-8 on {details['handle']}: {details['unencodable_paths']}"
         return {
             "job_runs": "running jobs",
             "lease_writer_active": "writers or sessions",
