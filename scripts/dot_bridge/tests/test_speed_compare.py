@@ -154,3 +154,19 @@ def test_gateway_turn_is_written_to_measured_profile(tmp_path):
         finally:
             server.stdin.close()
             server.wait(20)
+
+
+def test_change_equal_to_decimal_noise_is_same():
+    assert speed.compare([3.2, 3.8, 4.4], [4.4] * 3)["verdict"] == "same"
+
+
+def test_cpu_intervals_keep_the_precision_of_process_counters(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    import speed_workloads
+
+    times = iter([SimpleNamespace(user=2.1, system=1.2), SimpleNamespace(user=2.11, system=1.22)])
+    monkeypatch.setattr(speed_workloads, "processes", lambda pid: [SimpleNamespace(cpu_times=lambda: next(times))])
+    before = speed_workloads.cpu_nanoseconds(1)
+    assert speed_workloads.cpu_nanoseconds(1) - before == 30_000_000

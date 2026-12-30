@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from decimal import Decimal
 from pathlib import Path
 
 import psutil
@@ -47,25 +48,28 @@ def compare(a, b, higher=False):
     """Use the larger within-revision median absolute deviation, in the original units."""
 
     def summary(series):
-        middle = statistics.median(series)
+        values = [Decimal(str(x)) for x in series]
+        middle = statistics.median(values)
         return dict(
             samples=series,
             best=(max if higher else min)(series),
             median=middle,
-            mad=statistics.median(abs(x - middle) for x in series),
+            mad=statistics.median(abs(x - middle) for x in values),
         )
 
     baseline, candidate = summary(a), summary(b)
     noise = max(baseline["mad"], candidate["mad"])
     middle = baseline["median"]
-    threshold = max(noise, middle * 0.05)
+    threshold = max(noise, middle * Decimal("0.05"))
     if candidate["median"] > middle + threshold:
         verdict = "better" if higher else "WORSE"
     elif candidate["median"] < middle - threshold:
         verdict = "WORSE" if higher else "better"
     else:
         verdict = "same"
-    return dict(baseline=baseline, candidate=candidate, noise=noise, verdict=verdict)
+    for side in (baseline, candidate):
+        side.update(median=float(side["median"]), mad=float(side["mad"]))
+    return dict(baseline=baseline, candidate=candidate, noise=float(noise), verdict=verdict)
 
 
 def environment(folder, project):

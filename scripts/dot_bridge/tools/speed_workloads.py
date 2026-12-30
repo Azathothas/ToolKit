@@ -85,6 +85,11 @@ def rss(pid):
     return sum(proc.memory_info().rss for proc in processes(pid)) / MIB
 
 
+def cpu_nanoseconds(pid):
+    times = (p.cpu_times() for p in processes(pid))
+    return sum(round(t.user * 1_000_000_000) + round(t.system * 1_000_000_000) for t in times)
+
+
 def cli():
     rows = {}
     # Park at interpreter shutdown so the parent can read the resident set of short commands.
@@ -213,9 +218,6 @@ def gateway():
             rows["gateway idle MiB"] = rss(proc.pid)
             used = 0
 
-            def cpu():
-                return sum(t.user + t.system for t in (p.cpu_times() for p in processes(proc.pid)))
-
             def turn(number, barrier):
                 body = dict(model="gpt-6.3-astra", input=f"turn {number}", stream=True)
                 if barrier:
@@ -238,18 +240,18 @@ def gateway():
                     for _ in range(max(1, 50 // count)):
                         gate = threading.Barrier(count + 1)
                         pending = [pool.submit(turn, used + i, gate) for i in range(count)]
-                        before = cpu()
+                        before = cpu_nanoseconds(proc.pid)
                         begin = CLOCK()
                         gate.wait(timeout=60)
                         samples.extend(f.result() for f in pending)
                         wall += CLOCK() - begin
-                        cycles += cpu() - before
+                        cycles += cpu_nanoseconds(proc.pid) - before
                         used += count
                     label = f"gateway {count} "
                     rows[label + "first byte ms"] = statistics.median(x for x, _ in samples)
                     rows[label + "end ms"] = statistics.median(y for _, y in samples)
                     rows[label + "requests/s"] = len(samples) / wall
-                    rows[label + "CPU ms/turn"] = cycles * 1000 / len(samples)
+                    rows[label + "CPU ms/turn"] = cycles / (1_000_000 * len(samples))
                 while used < 500:
                     count = min(8, 500 - used)
                     list(pool.map(lambda n: turn(n, None), range(used, used + count)))
