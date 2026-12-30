@@ -120,8 +120,12 @@ class LimitWaits:
             if not refusal.fields["until"]:
                 return {}
             until = refusal.fields["until"]
-            if not usable(state) and state.get("retry_after") and _seconds(state["retry_after"]) > _seconds(until):
-                return state
+            if (
+                dot_limits.blocked(state)
+                and state.get("retry_after")
+                and _seconds(state["retry_after"]) > _seconds(until)
+            ):
+                until = state["retry_after"]
             return state | dict(state="refused", probe_due=False, retry_after=until, reset_at=until)
         return state
 
@@ -201,7 +205,7 @@ class LimitWaits:
     def test(self, ctx, wait, *, scheduled=False):
         """One test turn for each due time of an account. Wait for its end. True: it is over, or none is due."""
         home = ctx.codex_home
-        state = dot_limits.member_evidence(home)
+        state = self._state(home)
         with self._changed:
             running = self._testing.get(home)
             if running is None:
