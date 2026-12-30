@@ -1,4 +1,5 @@
 import os
+import sys
 
 import pytest
 from guest_files import guest_files  # noqa: F401
@@ -383,3 +384,33 @@ def test_same_public_bytes_do_not_authorize_deleting_displaced_work(tmp_path, mo
         files.install(target, archive, expected, previous)
     assert conflict.value.path.read_text() == "winner save"
     assert target.read_text() == "before"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Guest open file descriptions")
+def test_late_open_descriptor_keeps_its_public_name(tmp_path, monkeypatch):
+    from dot_bridge import replace_files as files
+
+    src, target, archive = (tmp_path / n for n in ("source", "work", "copy.tar"))
+    src.write_text("new")
+    target.write_text("old")
+    previous, expected = files.digest(target), files.digest(src)
+    files.pack(src, archive, expected)
+    publish = files.publish
+    opened = []
+
+    def open_during_exchange(tree, dest, exchange):
+        if not opened:
+            opened.append(dest.open("ab"))
+        publish(tree, dest, exchange)
+
+    monkeypatch.setattr(files, "publish", open_during_exchange)
+    try:
+        try:
+            files.install(target, archive, expected, previous)
+        except files.DisplacedChanged:
+            pass
+        opened[0].write(b" late write")
+    finally:
+        for stream in opened:
+            stream.close()
+    assert target.read_text() == "old late write" and src.read_text() == "new"

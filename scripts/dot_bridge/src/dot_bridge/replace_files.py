@@ -322,7 +322,7 @@ def clear_incoming(target, archive):
         if previous is not None:
             actual = digest(target) if os.path.lexists(target) else None
             if actual == expected and os.path.lexists(tree):
-                if digest(tree) != previous:
+                if in_use(tree) or digest(tree) != previous:
                     if ready == list(stamp(target)[:2]):
                         # The arriving inode still has the verified source content. Restore
                         # the displaced save to its public name and keep both inodes.
