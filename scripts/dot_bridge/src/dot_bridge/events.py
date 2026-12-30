@@ -124,15 +124,16 @@ def _fitness_fields(data):
 
 
 def _ending_fields(seen, handle):
+    fields = {}
+    if isinstance(handle, str) and re.fullmatch(r"env-[0-9a-f]{32}", handle):
+        fields["handle"] = handle
     if (
         not isinstance(seen, dict)
         or not all(type(seen.get(k)) is int and 0 <= seen[k] <= 2**63 for k in ("bytes", "files", "age_seconds"))
         or not all(type(seen.get(k)) is bool for k in ("complete", "other"))
     ):
-        return {}
-    fields = {"unsaved": {k: seen[k] for k in ("bytes", "files", "age_seconds", "complete", "other")}}
-    if isinstance(handle, str) and re.fullmatch(r"env-[0-9a-f]{32}", handle):
-        fields["handle"] = handle
+        return fields
+    fields["unsaved"] = {k: seen[k] for k in ("bytes", "files", "age_seconds", "complete", "other")}
     return fields
 
 
@@ -271,15 +272,23 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
                 atomic_write_text(marker, str(once))
     except (OSError, TypeError, ValueError):
         return False
-    if kind == "lease.ending" and "unsaved" in row:
-        from .compute_unsaved import amount
+    if kind == "lease.ending":
+        from .compute_copy import command_text
 
-        subject = row["subject"]
-        lease = row.get("handle", subject)
-        notify_ending(
-            subject, f"Lease ends within 30 minutes. {amount(row['unsaved'])} Run dot_bridge compute save {lease}."
-        )
+        action = command_text(_ending_argv(home, row))
+        notify_ending(row["subject"], f"Lease ends within 30 minutes. {_ending_amount(row)} Run {action}.")
     return True
+
+
+def _ending_argv(home, row):
+    verb = "save" if row.get("unsaved") else "status"
+    return ["dot_bridge", "--codex-home", str(home), "compute", verb, row.get("handle", row["subject"])]
+
+
+def _ending_amount(row):
+    from .compute_unsaved import amount
+
+    return amount(row["unsaved"]) if row.get("unsaved") else "Unsaved work has not been measured."
 
 
 def notify_ending(subject, message):
@@ -577,15 +586,8 @@ def _run(args):
                             else ["list"]
                         ),
                     ]
-                if row.get("unsaved"):
-                    row["next_argv"] = [
-                        "dot_bridge",
-                        "--codex-home",
-                        str(homes[key][1]),
-                        "compute",
-                        "save",
-                        row.get("handle", row["subject"]),
-                    ]
+                if row["kind"] == "lease.ending":
+                    row["next_argv"] = _ending_argv(homes[key][1], row)
                 if args.as_json:
                     print(json.dumps(dict(row, profile=profile, cursor=cursor)), flush=True)
                 else:
@@ -594,10 +596,8 @@ def _run(args):
                         from .compute_fitness import description
 
                         message = description({"since": min(v["since"] for v in causes.values()), "causes": causes})
-                    if row.get("unsaved"):
-                        from .compute_unsaved import amount
-
-                        message += ". " + amount(row["unsaved"]).rstrip(".")
+                    if row["kind"] == "lease.ending":
+                        message += ". " + _ending_amount(row).rstrip(".")
                     if "next_argv" in row:
                         from .compute_copy import command_text
 

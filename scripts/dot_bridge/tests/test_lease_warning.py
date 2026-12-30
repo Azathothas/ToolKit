@@ -232,3 +232,18 @@ totals=True
     )
     seen = json.loads(result)
     assert not seen["complete"] and 0 < seen["files"] <= 8
+
+
+def test_failed_first_scan_notifies_with_the_profile_and_handle(tmp_path, monkeypatch):
+    notify = Mock()
+    monkeypatch.setattr(events, "notify_ending", notify)
+    m = dict(member(), alias="dev", unsaved_attempt=999)
+    del m["unsaved"]
+    (change,) = lease_changes(HANDLE, {}, m, 1000)
+    assert events._append(tmp_path, *change)
+    notify.assert_called_once()
+    message = notify.call_args.args[-1]
+    assert "not been measured" in message and str(tmp_path) in message and HANDLE in message
+    (saved,) = events.read(tmp_path, None)
+    assert saved["handle"] == HANDLE and "unsaved" not in saved
+    assert not lease_changes(HANDLE, m, m.copy(), 1001)

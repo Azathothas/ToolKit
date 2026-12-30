@@ -95,7 +95,7 @@ def lease_changes(worker, old, new, now):
         if needs_warning({"compute": new}, grant):
             state["ending"] = state[ending] = grant
             seen = measurement(new, time.time())
-            add("lease.ending", dict(seen, handle=worker) if seen else None)
+            add("lease.ending", dict(seen or {}, handle=worker))
     facts = new.get("machine") or {}
     before = old.get("machine") or {}
     ticks = [(member.get("timer") or {}).get("last_tick") for member in (old, new)]
