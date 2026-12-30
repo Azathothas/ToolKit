@@ -199,7 +199,7 @@ def only_copy(manager, worker):
         )
     return (
         f"Nothing was ended. {name} is gone, and {new} can have the only copy of its workspace. Look at it first: "
-        f"dot_bridge compute ssh {new}.{work.also_there(item)} That makes it an ordinary lease, and then dot_bridge compute "
+        f"dot_bridge compute ssh {new}. That makes it an ordinary lease, and then dot_bridge compute "
         f"down {new} ends it."
     )
 
@@ -448,12 +448,11 @@ def leave_the_new_one(manager, item):
             unmark(member, "its source is gone")
 
     name = item["winner"]
-    work.put_back(manager, item)  # First: only the replacement can do it.
     change(manager, work.candidate(item), edit)
     item["candidates"][name]["kept"] = True
     text = (
         f"The machine to replace ended or lost its disk before its name moved. {name} is kept as an ordinary lease and "
-        f"still costs. It has what was copied until then: dot_bridge compute ssh {name}.{work.also_there(item)} End it "
+        f"still costs. It has what was copied until then: dot_bridge compute ssh {name}. End it "
         f"with dot_bridge compute down {name}."
     )
     item.update(outcome="source_gone", detail=text, stage="complete")

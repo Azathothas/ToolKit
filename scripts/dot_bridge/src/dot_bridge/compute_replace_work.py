@@ -8,7 +8,7 @@ import shlex
 import tempfile
 import time
 from contextlib import suppress
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from types import SimpleNamespace
 
 from . import compute_calls, compute_copy, compute_fleet_look, compute_job, replace_files
@@ -96,8 +96,6 @@ def remote(manager, item, handle, verb, *args):
     ((kind, mark),) = expected.items()
     script = Path(replace_files.__file__).read_text(encoding="utf-8")
     argv = ["python3", "-IB", "-c", script, verb, item["id"], kind, mark, *args]
-    if verb in ("aside", "forget", "back") and "guest_options" in row["compute"]:
-        argv = ["sudo", "-n", "--", *argv]
     reply = compute_fleet_look.on_machine(manager, row, argv, 300)
     if reply.get("exit_code") == replace_files.NESTED_MOUNT:
         raise BridgeError(
@@ -293,56 +291,6 @@ def inventory(manager, item, worker, names=()):
     return {n: d for n, d in found.items() if not names or n in names}
 
 
-def set_aside(manager, item, names, *, own=False, delete=False):
-    """The names among these whose entry the setup or the image of the new machine made, moved out of the way there.
-
-    Nobody can log in to that machine while the replacement is open, so no user made them. The source ran the same setup
-    and brings the entry with the work in it. What a program uses is never moved. `own`: the names are earlier copies of
-    this replacement, compared and unchanged since. `delete`: the source was just seen with something newer, and the
-    entry goes when that has arrived. Everything else is only moved to the private folder of the replacement there."""
-    from .compute_fleet_end import holdings
-
-    new = candidate(item)
-    if not names or not own and item.get("trial_receipt"):
-        return []
-    seen, why = holdings(manager, manager.record(new))
-    if why or not seen or seen["containers"] or seen["missed"]:
-        return []  # A container could use the folder and go on with the one that was moved.
-    remote(manager, item, new, "stage", names[0], "0" * 64)  # Makes the private folder.
-    done = []
-    for name in names:
-        with suppress(BridgeError):  # Some file systems refuse the rename. Then it is the conflict that it was.
-            if remote(manager, item, new, "aside", name, *(["own"] if delete else [])) is True:
-                done.append(name)
-    if own:
-        item["away"] = sorted({*item.get("away", ()), *done})
-    else:
-        item.setdefault("set_aside", []).extend(done)
-    return done
-
-
-def forget_older(manager, item, names):
-    """The newer entries have arrived and were compared, so the earlier copies of them are not needed any more."""
-    for name in names:
-        with suppress(BridgeError):  # It takes only room.
-            remote(manager, item, candidate(item), "forget", name)
-        item["away"].remove(name)
-
-
-def put_back(manager, item):
-    """The source is lost and the new machine goes to its user: what waited there lies in /workspace again."""
-    for name in list(item.get("away", ())):
-        with suppress(BridgeError, OSError, ValueError):  # Else it stays where also_there() says.
-            if isinstance(remote(manager, item, candidate(item), "back", name), str):
-                item["away"].remove(name)
-
-
-def also_there(item):
-    if not item.get("away"):
-        return ""
-    return f" Entries that were taken out of its /workspace lie there in ~/.cache/dot-bridge/replace-{item['id']}."
-
-
 def copy(manager, item, save, *, remaining=False):
     old, new = item["handle"], candidate(item)
     require_movable(manager, item)  # Once more: a container can have made a file since the first look.
@@ -351,10 +299,6 @@ def copy(manager, item, save, *, remaining=False):
         first.add(item["trial"].split("/")[0])
     selected = sorted(first) if not remaining else []
     current = inventory(manager, item, old, selected)
-    if item.get("setup") and not remaining:
-        # A folder that the setup made as root can be closed for the login user, who then cannot even list it.
-        made = {PurePosixPath(e["path"]).parts[2:3] for e in remote(manager, item, new, "survey")["entries"]}
-        set_aside(manager, item, sorted(name for name in current if (name,) in made))
     dest = inventory(manager, item, new, selected)
     if first - current.keys():
         raise BridgeError(
@@ -379,15 +323,20 @@ def copy(manager, item, save, *, remaining=False):
             f"back. {item['winner']} keeps its copy until dot_bridge compute down {item['winner']} --yes.",
             code="saved_source_changed",
         )
-    ours = [name for name in differs if dest[name] in (came.get(name), item.get("files", {}).get(name))]
-    others = [name for name in differs if name not in ours]
-    # The list of the source was read a moment ago from its own disk. What is gone there is moved here, never deleted.
-    for own, delete, names in ((True, True, ours), (True, False, gone), (False, False, others)):
-        for name in set_aside(manager, item, names, own=own, delete=delete):
-            del dest[name]
-            item.get("copied", {}).pop(name, None)
-            save()
-    other = [name for name, value in current.items() if name in dest and dest[name] != value]
+    exchange = {}
+    if differs:
+        from .compute_fleet_end import holdings
+
+        seen, why = holdings(manager, manager.record(new))
+        if seen and not why and not seen["containers"] and not seen["missed"]:
+            exchange = {
+                name: dest[name]
+                for name in differs
+                if dest[name] in (came.get(name), item.get("files", {}).get(name))
+                or name not in came
+                and not item.get("trial_receipt")
+            }
+    other = [name for name in current if name in dest and dest[name] != current[name] and name not in exchange]
     if other:
         raise BridgeError(
             f"Workspace conflict: the new machine already has {named_entries(other)} with other content, from its setup or "
@@ -398,9 +347,7 @@ def copy(manager, item, save, *, remaining=False):
     known = item.get(receipt, current)
     # Nothing that has arrived differs, that was settled above, and what has not arrived counts as it is now. A removed
     # entry that could not be taken away there must not come back.
-    if (known.keys() - current.keys()) & dest.keys() or any(
-        current.get(n) != d for n, d in item.get("trial_inputs", {}).items()
-    ):
+    if any(current.get(n) != d for n, d in item.get("trial_inputs", {}).items()):
         raise BridgeError(
             f"Files on {source_name(item)} that had arrived were removed or changed during the replacement. "
             f"{on_source(item)}. Put them back. {go_on(item)}",
@@ -416,7 +363,7 @@ def copy(manager, item, save, *, remaining=False):
     save()
     started = time.monotonic()
     for name, value in current.items():
-        if name not in dest:
+        if name not in dest or name in exchange:
             item["transferring"] = name
             save()
             left = remote(manager, item, old, "pack", name, value)
@@ -448,15 +395,13 @@ def copy(manager, item, save, *, remaining=False):
                     "The transfer did not finish. Resume the replacement to continue the copy.",
                     code="replacement_copy_incomplete",
                 )
-            remote(manager, item, new, "install", name, value)
+            remote(manager, item, new, "install", name, value, *([exchange[name]] if name in exchange else []))
         if item.get("transferring") == name:
             for worker in (old, new):
                 remote(manager, item, worker, "release", name, value)
             item.pop("transferring")
         item.setdefault("copied", {})[name] = value
         save()
-        forget_older(manager, item, [n for n in item.get("away", ()) if n == name])
-    forget_older(manager, item, [n for n in item.get("away", ()) if n in current])  # Of a try that broke off.
     item["copy_seconds"] = round(item.get("copy_seconds", 0) + time.monotonic() - started, 2)
 
 

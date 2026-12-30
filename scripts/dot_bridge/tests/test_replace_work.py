@@ -13,11 +13,13 @@ def test_conflict_stops_copy_before_write(monkeypatch):
         assert verb == "inventory"
         return {"file": ("a" if worker == "old" else "b") * 64}
 
-    monkeypatch.setattr(work, "set_aside", lambda *a, **k: [])
+    from dot_bridge import compute_fleet_end
+
+    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (None, "busy"))
     monkeypatch.setattr(work, "require_movable", lambda *a: None)
     monkeypatch.setattr(work, "remote", remote)
     with pytest.raises(Exception, match="conflict"):
-        work.copy(None, item, lambda: None)
+        work.copy(SimpleNamespace(record=lambda h: {}), item, lambda: None)
 
 
 def test_failed_setup_never_gets_a_fresh_request(tmp_path):

@@ -243,16 +243,17 @@ def test_the_same_command_goes_on_after_any_change_of_the_source(monkeypatch, ch
     source, dest, sent = {"app": a, "db": b}, {"app": a}, []
     monkeypatch.setattr(work, "require_movable", lambda *a: None)
     monkeypatch.setattr(work, "inventory", lambda m, i, worker, names=(): dict(source if worker == "old" else dest))
-    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (dict(containers=[], missed=[]), None))
+    monkeypatch.setattr(
+        compute_fleet_end,
+        "holdings",
+        lambda *a: (dict(containers=["active"] if change == "used" else [], missed=[]), None),
+    )
 
-    def remote(m, i, handle, verb, name, value=None):
+    def remote(m, i, handle, verb, name, value=None, *prior):
         sent.append((verb, handle, name, (value or "-")[0]))
         if verb == "install":
-            assert name not in dest
+            assert prior == ((dest[name],) if name in dest else ())
             dest[name] = value
-        if verb == "aside":
-            assert handle == "new"
-            return change != "used" and bool(dest.pop(name))
         return f"/home/user/.cache/dot-bridge/replace-op/{value}.tar"
 
     monkeypatch.setattr(work, "remote", remote)
@@ -272,15 +273,15 @@ def test_the_same_command_goes_on_after_any_change_of_the_source(monkeypatch, ch
     if change == "foreign":  # Not what was copied: a program on the new machine changed it.
         dest["app"] = "d" * 64
     manager = SimpleNamespace(record=lambda h: {"compute": {}})
-    if change in ("trial", "used"):
+    if change in ("trial", "used", "foreign"):
         with pytest.raises(BridgeError) as caught:
             work.copy(manager, item, lambda: None)
         assert caught.value.code == "replacement_conflict" and "compute down slot --yes" in str(caught.value)
         return
     work.copy(manager, item, lambda: None)
-    assert dest == source == item["files"] and "transferring" not in item
-    assert (("aside", "new", "app", "o") in sent) == (change == "arrived")  # Only what the source has newer is deleted.
-    assert (("aside", "new", "app", "-") in sent) == (change in ("foreign", "vanished"))
+    assert item["files"] == source and "transferring" not in item
+    assert dest == ({"app": a, **source} if change == "vanished" else source)
+    assert all(step[0] in ("pack", "stage", "install", "release") for step in sent)
 
 
 @pytest.mark.parametrize("changes", [1, 2, 3])
@@ -455,7 +456,10 @@ def test_no_message_sends_a_person_to_the_new_machine(monkeypatch, broken):
 
     monkeypatch.setattr(compute_fleet_look, "on_machine", on_machine)
     monkeypatch.setattr(work.compute_copy, "command", lambda *a: ({}, 0))
-    monkeypatch.setattr(work, "set_aside", lambda *a, **k: [])  # Something on the new machine uses it.
+    from dot_bridge import compute_fleet_end
+
+    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (None, "busy"))
+    manager = SimpleNamespace(record=lambda h: {})
     if broken == "conflict":
         dest["db"] = "c" * 64
     if broken == "removed":
@@ -463,7 +467,7 @@ def test_no_message_sends_a_person_to_the_new_machine(monkeypatch, broken):
     if broken == "late":
         dest["db"], item["files"], source["db"] = "b" * 64, {"db": "b" * 64}, "c" * 64
     with pytest.raises(BridgeError) as caught:
-        (work.verify if broken == "late" else work.copy)(None, item, *([] if broken == "late" else [lambda: None]))
+        (work.verify if broken == "late" else work.copy)(manager, item, *([] if broken == "late" else [lambda: None]))
     text = str(caught.value)
     assert "compute ssh dev -- ls -la /workspace" in text and "compute ssh swap-1" not in text and new not in text
     assert "swap-1" in text and "compute down swap-1" in text and len(text) < 500
@@ -492,52 +496,32 @@ def test_what_the_setup_made_gives_way_to_the_entry_of_the_source(monkeypatch, c
     def on_machine(manager, asked, argv, limit):
         sudo = argv[0] == "sudo"
         verb, args = (argv[7:] if sudo else argv[4:])[0], (argv[7:] if sudo else argv[4:])[4:]
-        assert sudo == (verb == "aside" and guest)
+        assert not sudo
         sent.append(verb)
         out = f"/home/user/.cache/dot-bridge/replace-op/{args[-1] if args else ''}.tar"
         if verb == "inventory":
             out = dest if sent.count("inventory") % 2 == 0 else source
-            if case == "closed" and out is dest and "app" in dest:
+            if case == "closed" and not guest and out is dest and "app" in dest:
                 return {"exit_code": 1}  # The login user cannot list it.
         if verb == "survey":
             out = dict(entries=[dict(path=f"/workspace/{name}/x") for name in ("app", "tools")])
-        if verb == "aside" and case == "refused":
-            return {"exit_code": 1}
-        if verb == "aside":
-            out = case != "used"
-            if out:
-                del dest[args[0]]
         if verb == "install":
+            assert args[2] == dest[args[0]]
+            if case in ("used", "refused"):
+                return {"exit_code": 1}
             dest[args[0]] = args[1]
         return {"exit_code": 0, "stdout": json.dumps(out)}
 
     monkeypatch.setattr(compute_fleet_look, "on_machine", on_machine)
     manager = SimpleNamespace(record=lambda h: row)
-    if case in ("root", "clone", "closed", "extra"):
+    if case in ("root", "clone", "extra") or case == "closed" and guest:
         work.copy(manager, item, lambda: None)
         assert dest == {**source, "app": source.get("app", "c" * 64), "tools": "d" * 64}  # The rest of the setup stays.
-        assert item.get("set_aside", []) == ([] if case == "extra" else ["app"])
         return
     with pytest.raises(BridgeError) as caught:
         work.copy(manager, item, lambda: None)
-    assert caught.value.code == "replacement_conflict" and dest["app"] == "c" * 64 and "install" not in sent
-
-
-@linux
-def test_a_rename_keeps_what_was_set_aside_and_waits_for_no_program(tmp_path):
-    import subprocess
-
-    for turn in (1, 2):
-        (tmp_path / "app").mkdir()
-        (tmp_path / "app/file").write_text(str(turn))
-        assert files.aside(tmp_path / "app", tmp_path)
-        assert (tmp_path / f"setup-{turn}/file").read_text() == str(turn) and not (tmp_path / "app").exists()
-    (tmp_path / "app").mkdir()
-    with subprocess.Popen(["sleep", "60"], cwd=tmp_path / "app") as child:
-        try:
-            assert not files.aside(tmp_path / "app", tmp_path) and (tmp_path / "app").is_dir()
-        finally:
-            child.kill()
+    assert caught.value.code == ("replacement_conflict" if case == "container" else "replacement_unverified")
+    assert dest["app"] == "c" * 64
 
 
 def broken_swap(tmp_path, monkeypatch, stage="copy", winner="slot"):
@@ -673,59 +657,6 @@ def test_a_paid_machine_is_free_when_its_source_is_lost(tmp_path, monkeypatch, l
     assert json.loads(plan.path.read_text())["finished"]  # Nothing holds back the next replacement.
 
 
-@linux
-@pytest.mark.parametrize("kind", ["folder", "file"])
-def test_an_earlier_copy_waits_until_the_newer_one_is_here(tmp_path, monkeypatch, kind):
-    """The source can end in the minutes between. With one folder in /workspace that was all the work there is."""
-    home, root = tmp_path / "home", tmp_path / "workspace"
-    folder = home / ".cache/dot-bridge" / ("replace-" + "a" * 24)
-    folder.mkdir(parents=True)
-    root.mkdir()
-    (tmp_path / "mark").write_text("d")
-
-    def make(text):
-        if kind == "folder":
-            (root / "app").mkdir()
-        (root / "app/file" if kind == "folder" else root / "app").write_text(text)
-
-    import pwd
-
-    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(home)))
-    paths = {"/workspace": root, "/etc/machine-id": tmp_path / "mark"}
-    monkeypatch.setattr(files, "Path", lambda path: paths.get(path) or Path(path))
-    monkeypatch.setattr(files, "in_use", lambda path: False)
-    run = lambda verb, *args: files.main(verb, "a" * 24, "machine_id", "d", "app", *args)  # noqa: E731
-    for text in ("first", "second"):
-        make(text)
-        assert run("aside", "own") and not (root / "app").exists()
-        waiting = files.older(folder, "app")
-        assert (waiting / "file" if kind == "folder" else waiting).read_text() == text
-        assert len(list(folder.iterdir())) == 1
-    assert run("forget") and not list(folder.iterdir())
-
-
-def test_a_source_that_ends_during_the_new_copy_leaves_the_earlier_one(monkeypatch):
-    new, sent = {"app": "a" * 64}, []
-    monkeypatch.setattr(work, "require_movable", lambda *a: None)
-    monkeypatch.setattr(work, "inventory", lambda m, i, w, names=(): {"app": "b" * 64} if w == "old" else dict(new))
-
-    def away(m, item, names, own=False, delete=False):
-        item["away"] = list(names) or item.get("away", [])
-        return list(names)
-
-    def remote(manager, item, worker, verb, *args):
-        sent.append(verb)
-        raise BridgeError("The machine is gone.", code="replacement_unverified")
-
-    monkeypatch.setattr(work, "set_aside", away)
-    monkeypatch.setattr(work, "remote", remote)
-    item = dict(id="op", handle="old", alias="dev", winner="slot", candidates={"slot": {"handle": "new"}})
-    item["copied"] = dict(new)
-    with pytest.raises(BridgeError):
-        work.copy(None, item, lambda: None)
-    assert sent == ["pack"] and item["away"] == ["app"] and "replace-op" in work.also_there(item)
-
-
 def test_a_source_that_lost_its_files_empties_nothing(monkeypatch):
     """The machine answers and its workspace is empty. The paid machine can have the only copy then."""
     monkeypatch.setattr(work, "require_movable", lambda *a: None)
@@ -799,38 +730,6 @@ def test_no_words_of_a_replacement_send_a_person_to_both_machines():
     text = Path(registry.__file__).read_text(encoding="utf-8")
     lines = [line for line in text.splitlines() if re.search(r'"(replacement|setup|trial)_\w+": Failure', line)]
     assert len(lines) > 5 and not [line for line in lines if bad.search(line)]
-
-
-def test_what_waited_lies_in_the_workspace_when_the_source_is_lost(tmp_path, monkeypatch):
-    """The only copy lay in a cache that no look counts, and the message named compute down."""
-    from dot_bridge import compute_fleet_look
-
-    folder, root = tmp_path / "cache", tmp_path / "workspace"
-    folder.mkdir()
-    root.mkdir()
-    for name in ("app", "db", "web"):
-        files.older(folder, name).mkdir()
-        (files.older(folder, name) / "file").write_text("old " + name)
-    for name in ("db", "web", "web.before-swap"):  # These names are taken by now.
-        (root / name).write_text("newer")
-    s = broken_swap(tmp_path, monkeypatch)
-    s.rows.pop("old")
-    item = json.loads(s.plan.path.read_text())["sources"][0]
-    item["away"] = ["app", "db", "gone", "web"]
-    monkeypatch.setattr(compute_fleet_look, "change", lambda m, h, edit: edit(s.rows[h]["compute"]))
-    asked = []
-
-    def remote(m, i, handle, verb, name):
-        assert (handle, verb) == ("n1", "back") and "fleet" in s.rows["n1"]["compute"]  # While it still may.
-        asked.append(name)
-        return files.back(root, folder, name)
-
-    monkeypatch.setattr(work, "remote", remote)
-    swap.leave_the_new_one(s.manager, item)
-    assert (root / "app/file").read_text() == "old app" and (root / "db.before-swap/file").read_text() == "old db"
-    assert (root / "web.before-swap-2/file").read_text() == "old web" and (root / "db").read_text() == "newer"
-    assert not list(folder.iterdir()) and item["away"] == ["gone"] and "fleet" not in s.rows["n1"]["compute"]
-    assert "replace-op" in item["detail"]  # An entry that could not come back is still named with its place.
 
 
 @linux

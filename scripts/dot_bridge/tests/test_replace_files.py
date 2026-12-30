@@ -149,3 +149,35 @@ def test_the_state_of_the_bridge_is_no_part_of_the_work(tmp_path, monkeypatch):
     monkeypatch.setattr(files.os, "listxattr", lambda *a, **k: [], raising=False)
     for kind in ("workspace", "machine_id"):
         assert set(files.main("inventory", "a" * 24, kind, "disk")) == {"work"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux renameat2 publication")
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_previous_tree_keeps_its_name_until_verified_exchange(tmp_path, monkeypatch, interrupt):
+    from dot_bridge import replace_files as files
+
+    src, target = tmp_path / "src", tmp_path / "work"
+    for path, content in ((src, "new"), (target, "old")):
+        path.mkdir()
+        (path / "file").write_text(content)
+    archive = tmp_path / "transfer.tar"
+    before, after = files.digest(target), files.digest(src)
+    files.pack(src, archive, after)
+    publish = files.publish
+
+    def exchange(tree, dest, *args):
+        assert (dest / "file").read_text() == "old"
+        assert files.digest(tree) == after
+        if interrupt:
+            raise InterruptedError()
+        publish(tree, dest, *args)
+        assert (tree / "file").read_text() == "old"
+
+    monkeypatch.setattr(files, "publish", exchange)
+    if interrupt:
+        with pytest.raises(InterruptedError):
+            files.install(target, archive, after, before)
+        assert files.digest(target) == before
+    else:
+        files.install(target, archive, after, before)
+        assert files.digest(target) == after

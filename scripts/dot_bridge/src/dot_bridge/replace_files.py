@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: 0BSD
-"""Run on a Linux lease. Stage a verified workspace tree and publish it without overwriting a competing tree."""
+"""Keep each user entry whole under its own name in /workspace on the source or the named winner.
+Verify the incoming tree beside the destination. Publish in one rename. Only then discard the superseded tree.
+"""
 
 import ctypes
 import hashlib
@@ -200,9 +202,9 @@ def pack(root, archive, expected):
         os.replace(staging, archive)
 
 
-def publish(tree, target):
+def publish(tree, target, exchange=False):
     rename = ctypes.CDLL(None, use_errno=True).renameat2
-    if rename(-100, os.fsencode(tree), -100, os.fsencode(target), 1):
+    if rename(-100, os.fsencode(tree), -100, os.fsencode(target), 2 if exchange else 1):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
 
@@ -211,12 +213,14 @@ def empty_outputs(path):
     return path.name == "outputs" and not path.is_symlink() and path.is_dir() and not any(path.iterdir())
 
 
-def install(target, archive, expected):
-    placeholder = empty_outputs(target)
+def install(target, archive, expected, previous=None):
+    placeholder = previous is None and empty_outputs(target)
     if not placeholder and os.path.lexists(target):
-        if digest(target) != expected:
+        existing = digest(target)
+        if existing == expected:
+            return
+        if existing != previous:
             raise ValueError("Destination conflict. Both trees were kept.")
-        return
     with tempfile.TemporaryDirectory(dir=target.parent) as folder:
         links = []
         with tarfile.open(archive, mode="r:") as tar:
@@ -254,7 +258,11 @@ def install(target, archive, expected):
         tree = Path(folder) / "tree"
         if digest(tree) != expected:
             raise ValueError("The copied content or permissions changed.")
-        if placeholder:
+        if previous is not None:
+            if digest(target) != previous or in_use(target):
+                raise ValueError("Destination conflict. Both trees were kept.")
+            publish(tree, target, True)
+        elif placeholder:
             # Admission creates this directory. Linux rename of a directory refuses
             # any nonempty destination, even a file created after our last check.
             if (
@@ -284,41 +292,6 @@ def in_use(path, proc=Path("/proc")):
             except OSError:
                 continue
     return False
-
-
-def older(folder, name):
-    """Where the earlier copy of an entry waits until the newer one has arrived."""
-    return folder / ("older-" + hashlib.sha256(os.fsencode(name)).hexdigest()[:24])
-
-
-def forget(path):
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path, ignore_errors=True)
-    else:
-        path.unlink(missing_ok=True)
-
-
-def back(root, folder, name):
-    """Put a waiting entry back into the workspace, beside one that has its name by now. Returns the name it has there."""
-    waiting = older(folder, name)
-    if not os.path.lexists(waiting):
-        return None
-    free, number = name, 1
-    while os.path.lexists(root / free):
-        free, number = name + ".before-swap" + (f"-{number}" if number > 1 else ""), number + 1
-    os.rename(waiting, root / free)
-    return free
-
-
-def aside(path, folder):
-    """Rename what the setup of a new machine made, so that the entry of the source can take its place."""
-    if in_use(path):
-        return False
-    number = 1
-    while os.path.lexists(target := folder / f"setup-{number}"):
-        number += 1
-    os.rename(path, target)
-    return True
 
 
 def batch_folder(ident):
@@ -491,29 +464,9 @@ def main(verb, ident, disk_kind, disk, *args):
         if len(paths) != 1 or paths[0].is_symlink() or not paths[0].is_file():
             raise ValueError("Cannot identify the original setup script.")
         return str(paths[0])
-    if verb in ("aside", "forget", "back"):
-        # With sudo on a guest: a setup can make folders as root, and only root moves those.
-        import pwd
-
-        home = Path(pwd.getpwuid(int(os.environ.get("SUDO_UID", os.getuid()))).pw_dir)
-        folder = home / ".cache" / "dot-bridge" / ("replace-" + ident)  # The step before made it, as the login user.
-        if Path(args[0]).name != args[0] or args[0] in ("", ".", "..", *OWN) or not folder.is_dir():
-            raise ValueError("Invalid workspace entry.")
-        waiting = older(folder, args[0])
-        if verb == "back":
-            return back(root, folder, args[0])
-        if verb == "forget":
-            forget(waiting)
-            return True
-        if args[1:] != ("own",):
-            return aside(root / args[0], folder)
-        # An earlier copy of the replacement itself. The source can end before the newer one is here, so it waits.
-        if in_use(root / args[0]):
-            return False
-        forget(waiting)  # Of a try before that. The entry itself is newer.
-        os.rename(root / args[0], waiting)
-        return True
-    name, expected = args
+    name, expected, *prior = args
+    if prior and (verb != "install" or len(prior) != 1 or not re.fullmatch("[a-f0-9]{64}", prior[0])):
+        raise ValueError("Invalid prior digest.")
     if Path(name).name != name or name in ("", ".", "..") or not re.fullmatch("[a-f0-9]{64}", expected):
         raise ValueError("Invalid workspace entry.")
     archive = batch_folder(ident) / (expected + ".tar")
@@ -522,7 +475,7 @@ def main(verb, ident, disk_kind, disk, *args):
         remember_archive(archive)
     elif verb == "install":
         remember_archive(archive)
-        install(root / name, archive, expected)
+        install(root / name, archive, expected, *prior)
     elif verb == "release":
         release_archive(archive)
     elif verb != "stage":
