@@ -883,7 +883,7 @@ FILES = {
         "D/usage-index-claude.json", "Sessions and reporting", "usage_sources usage_report", "Claude index"
     ),
     "D/mcp-front/*.json": FileFamily(
-        "D/mcp-front/*.json", "Setup and client", "mcp_front mcp_stdio", "Tool listing for the next MCP session"
+        "D/mcp-front/*.json", "Setup and client", "mcp_front", "Tool listing for the next MCP session"
     ),
     "H/{sessions,archived_sessions}/**/rollout-*.jsonl[.zst]": FileFamily(
         "H/{sessions,archived_sessions}/**/rollout-*.jsonl[.zst]",

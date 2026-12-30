@@ -133,3 +133,12 @@ def test_a_damaged_tool_description_is_never_advertised(session, tmp_path):
     assert b"worker_list" in raw
     listing.write_bytes(raw.replace(b"worker_list", b"worker_lost"))
     assert session(HELLO, LIST, wire=True) == first
+
+
+def test_unknown_protocol_version_is_negotiated_without_recording_client_input(session, tmp_path):
+    original, _ = session(HELLO, LIST)
+    (listing,) = (tmp_path / "codex" / ".dot_bridge" / "mcp-front").iterdir()
+    saved = listing.read_bytes()
+    hello = dict(HELLO, params={**HELLO["params"], "protocolVersion": "unrecognized-client-value"})
+    assert session(hello, LIST)[0] == original
+    assert listing.read_bytes() == saved

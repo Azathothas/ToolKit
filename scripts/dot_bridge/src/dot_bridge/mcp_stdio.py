@@ -3505,7 +3505,6 @@ def run_stdio_server(
                     delivered()
 
     # Only the stdio transport opts in. HTTP shares the dispatcher implementation.
-    from .mcp_front import remember
     from .registry import process as environ
 
     previous_supervise = dispatcher.stdio_supervise
@@ -3588,8 +3587,6 @@ def run_stdio_server(
                 reply = dispatcher.handle_message(parsed, emit_notification=_send)
                 if reply is not None:
                     _send(reply)
-                    if stdin is None:
-                        remember(parsed, reply)
     finally:
         # Allow normal piped requests to finish before cancelling any still-running work on EOF.
         _, unfinished = wait(pending[workers] | pending[waiters], timeout=5)

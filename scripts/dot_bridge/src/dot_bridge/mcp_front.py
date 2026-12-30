@@ -17,7 +17,6 @@ from .registry import process as bridge_env
 
 FOLDER = "mcp-front"
 KEPT = 64  # Listings of other folders, options and versions.
-_store = None
 
 
 def _stamp(path):
@@ -182,13 +181,12 @@ def _save(path, known):
 
 def quick(args):
     """The exit code of a session without a call. None: the caller starts the real server, which goes on from here."""
-    global _store
     try:
-        _store = _place(args)
-        known = _read_listing(_store) if _store else None
+        listing = _place(args)
+        known = _read_listing(listing) if listing else None
     except (OSError, ValueError):
         return None
-    if _store is None:
+    if listing is None:
         return None
     if not known:
         try:
@@ -198,11 +196,11 @@ def quick(args):
         if code is not None or not known:
             return code
         try:
-            _save(_store, known)
+            _save(listing, known)
         except OSError:
             pass
     try:
-        os.utime(_store)  # The listings that nobody uses go first.
+        os.utime(listing)  # The listings that nobody uses go first.
     except OSError:
         pass
     sys.stdout.reconfigure(newline="\n")
@@ -237,18 +235,3 @@ def quick(args):
             sys.stdin, sys.stdout = _Input(lines, sys.stdin), _Output(answered, sys.stdout)
             return None
     return 0
-
-
-def remember(message, reply):
-    """The real server keeps its answer for the next session with the same command line."""
-    question = _question(message)
-    if _store is None or question is None or not isinstance(reply, dict) or "result" not in reply:
-        return
-    try:
-        known = _read_listing(_store)
-        if known.get(question) == reply["result"]:
-            return
-        known[question] = reply["result"]
-        _save(_store, known)
-    except OSError:
-        pass  # The next session loads the program, as this one did.
