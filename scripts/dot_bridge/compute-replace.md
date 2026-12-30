@@ -90,7 +90,7 @@ Add `--json` for handles and timings. With MCP call `compute_replace` and review
 **When a replacement stops**
 
 It leases nothing when `/workspace` holds entries that a copy cannot carry over. It names them with their owner.
-On guests with passwordless sudo, the copy preserves numeric owners, groups, access lists and extended attributes. A workspace exceeding the space estimate blocks purchase.
+On guests with passwordless sudo, the copy preserves numeric owners, groups, access lists and extended attributes. The source archive directory and the estimated new disk must both have enough space before purchase.
 Leave the folder of a database as it is, because its container would not start with another owner.
 Save the data with its own tool, such as pg_dump, and move the folder out of `/workspace`.
 

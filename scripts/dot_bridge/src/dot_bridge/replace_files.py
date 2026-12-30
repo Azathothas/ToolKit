@@ -291,9 +291,10 @@ def install(target, archive, expected, previous=None):
             archive.with_suffix(".incoming"),
             [Path(folder).name, target.name, info.st_dev, info.st_ino, expected, previous],
         )
-        links, files, metadata, seen = [], [], [], set()
+        links, files, seen = [], [], set()
         with tarfile.open(archive, mode="r:") as tar:
-            for member in tar.getmembers():
+            members = tar.getmembers()
+            for member in members:
                 path = PurePosixPath(member.name)
                 if (
                     not path.parts
@@ -306,10 +307,8 @@ def install(target, archive, expected, previous=None):
                 ):
                     raise ValueError("Unsupported archive entry.")
                 seen.add(path)
-                if privileged():
-                    if not (0 <= member.uid < 2**32 - 1 and 0 <= member.gid < 2**32 - 1):
-                        raise ValueError("Unsupported numeric owner.")
-                    metadata.append(member)
+                if privileged() and not (0 <= member.uid < 2**32 - 1 and 0 <= member.gid < 2**32 - 1):
+                    raise ValueError("Unsupported numeric owner.")
                 (links if member.issym() else files).append(member)
 
             def checked(member, destination):
@@ -332,7 +331,7 @@ def install(target, archive, expected, previous=None):
             os.utime(place, (member.mtime, member.mtime), follow_symlinks=False)
             if place.parent != Path(folder):
                 os.utime(place.parent, ns=(times.st_atime_ns, times.st_mtime_ns))
-        for member in reversed(metadata):
+        for member in reversed(members if privileged() else ()):
             place = Path(folder) / member.name
             os.chown(place, member.uid, member.gid, follow_symlinks=False)
             if not member.issym():
@@ -382,14 +381,16 @@ def in_use(path, proc=Path("/proc")):
     return False
 
 
-def batch_folder(ident):
-    uid = login_uid()
+def batch_folder(ident, *, create=True):
     home = Path.home()
     if privileged():
         import pwd  # Only the sudo process on a Linux guest.
 
-        home = Path(pwd.getpwuid(uid).pw_dir)
+        home = Path(pwd.getpwuid(login_uid()).pw_dir)
     folder = home / ".cache" / "dot-bridge" / ("replace-" + ident)
+    if not create:
+        return folder
+    uid = login_uid()
     if privileged():
         os.seteuid(uid)
         try:
@@ -477,7 +478,9 @@ def main(verb, ident, disk_kind, disk, *args):
         if root.is_symlink() or any(line.split()[4].startswith(b"/workspace/") for line in mounts):
             raise NestedMount("A workspace mount or redirect can hide local files.")
     if verb == "survey":
-        return survey(root, OWN)
+        cache = batch_folder(ident, create=False)
+        volume = next(path for path in (cache, *cache.parents) if path.exists())
+        return dict(survey(root, OWN), archive_free=shutil.disk_usage(volume).free)
     if verb == "empty_outputs":
         return empty_outputs(root / "outputs")
     if verb == "repos":

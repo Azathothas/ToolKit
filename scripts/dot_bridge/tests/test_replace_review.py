@@ -278,15 +278,16 @@ def test_admission_creates_empty_outputs_before_copy(tmp_path, monkeypatch, comp
     def remote(m, i, h, verb, *args):
         root = tmp_path / h
         monkeypatch.setattr(files, "Path", lambda p: root if p == "/workspace" else Path(p))
-        monkeypatch.setattr(files, "batch_folder", lambda op: stage(h))
+        monkeypatch.setattr(files, "batch_folder", lambda op, *, create=True: stage(h, create=create))
         (root / ".dot-bridge-lease").write_text(h)
         if verb == "install" and compete:
             (root / "outputs" / "late").write_text("other")
         return files.main(verb, ident, "workspace", h, *args)
 
-    def stage(h):
+    def stage(h, *, create=True):
         p = tmp_path / h / "stage" / ".cache" / "dot-bridge" / ("replace-" + ident)
-        p.mkdir(parents=True, exist_ok=True)
+        if create:
+            p.mkdir(parents=True, exist_ok=True)
         return p
 
     def transfer(m, a):

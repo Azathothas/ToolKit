@@ -218,14 +218,15 @@ def room(found):
     if "disk" not in found:
         return None
     (name, largest), (total, free) = found["largest"], found["disk"]
+    free = found.get("archive_free", free)
     need = found["size"] + 2 * largest + SYSTEM
     if need <= total and largest <= free:
         return None
-    where = f"needs {need / GB:.0f} GB, and the new machine has {total / GB:.0f} GB" if need > total else ""
-    where = where or f"needs {largest / GB:.0f} GB more on this machine for an archive, and {free / GB:.0f} GB are free"
+    where = f"needs {need / GB:g} GB, and the new machine has {total / GB:g} GB" if need > total else ""
+    where = where or f"needs {largest / GB:g} GB for an archive on this machine, and {free / GB:g} GB are free"
     return (
-        f"/workspace is too large for this replacement. It has {found['size'] / GB:.0f} GB, and {name} in it has "
-        f"{largest / GB:.0f} GB. The copy {where}. Move large files out of it or divide that folder. Nothing was leased."
+        f"/workspace is too large for this replacement. It has {found['size'] / GB:g} GB, and {name} in it has "
+        f"{largest / GB:g} GB. The copy {where}. Move large files out of it or divide that folder. Nothing was leased."
     )
 
 

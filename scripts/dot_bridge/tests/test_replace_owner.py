@@ -193,7 +193,8 @@ def test_the_words_name_the_paths_and_what_to_do(monkeypatch, guest):
 
 
 @pytest.mark.parametrize("yes", [False, True])
-def test_preview_and_preflight_refuse_before_a_purchase(tmp_path, monkeypatch, yes):
+@pytest.mark.parametrize("space", [False, True])
+def test_preview_and_preflight_refuse_before_a_purchase(tmp_path, monkeypatch, yes, space):
     """Seen live: one file of agent:root. Four machines were bought and it failed after 13 minutes without a name."""
     from contextlib import nullcontext
 
@@ -207,14 +208,33 @@ def test_preview_and_preflight_refuse_before_a_purchase(tmp_path, monkeypatch, y
     monkeypatch.setattr(swap.end, "holdings", lambda *a: None)
     monkeypatch.setattr(swap.end.compute_writers, "activity", lambda *a, **k: nullcontext())
     monkeypatch.setattr(work, "workspace_idle", lambda *a: None)
-    monkeypatch.setattr(work, "remote", lambda m, i, h, verb: FOUND if len(i["id"]) == 24 else pytest.fail(verb))
+    survey = (
+        dict(
+            count=0,
+            size=12 * work.GB,
+            largest=["project", 8 * work.GB],
+            disk=[100 * work.GB, 80 * work.GB],
+            archive_free=2 * work.GB,
+        )
+        if space
+        else FOUND
+    )
+    monkeypatch.setattr(work, "remote", lambda m, i, h, verb: survey if len(i["id"]) == 24 else pytest.fail(verb))
     monkeypatch.setattr(swap.candidates, "admit", lambda *a: pytest.fail("bought a batch"))
     report, code = swap.command(manager, "dev", yes=yes)
     machine = report["machines"][0]
-    assert code == 1 and machine["reason"] == "replacement_unverified" and machine["unmovable"]["count"] == 7
+    assert (
+        code == 1
+        and machine["reason"] == "replacement_unverified"
+        and machine["unmovable"]["count"] == (0 if space else 7)
+    )
     assert machine["state"] == ("kept" if yes else "blocked")
     text = swap.display(report)
-    assert "7 entries in /workspace cannot be moved" in text and "Nothing was leased" in text and "sudo chown" in text
+    assert "Nothing was leased" in text
+    if space:
+        assert "8 GB" in text and "2 GB" in text
+    else:
+        assert "7 entries in /workspace cannot be moved" in text and "sudo chown" in text
     assert yes or "This buys 0 machines." in text
     json.dumps(report)
 
@@ -880,3 +900,43 @@ def test_second_pc_preserves_a_reserved_disk_without_its_receipt(tmp_path, monke
     assert "cost" in detail and "dot_bridge compute list" in detail
     assert "replace another machine" not in detail
     assert set(s.rows) == {"old", "n1"} and s.rows["n1"]["compute"]["fleet"] == "op"
+
+
+def test_archive_staging_volume_must_have_space_before_purchase(monkeypatch):
+    gb = work.GB
+    found = dict(count=0, size=12 * gb, largest=["project", 8 * gb], disk=[100 * gb, 80 * gb], archive_free=2 * gb)
+    monkeypatch.setattr(work, "remote", lambda *a: found)
+    with pytest.raises(BridgeError) as caught:
+        work.movable(None, {"handle": "old"})
+    assert "8 GB" in str(caught.value) and "2 GB" in str(caught.value) and "Nothing was leased" in str(caught.value)
+
+
+def test_guest_surveys_the_filesystem_that_will_hold_the_archive(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / ".dot-bridge-lease").write_text("disk")
+    cache = tmp_path / "home" / ".cache"
+    cache.mkdir(parents=True)
+    real_path = Path
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_bytes(b"1 2 0:1 / / rw")
+
+    def guest_path(name):
+        return {"/workspace": root, "/proc/self/mountinfo": mountinfo}.get(name, real_path(name))
+
+    guest_path.home = lambda: cache.parent
+    monkeypatch.setattr(files, "Path", guest_path)
+    monkeypatch.setattr(files, "privileged", lambda: False)
+    monkeypatch.setattr(files, "survey", lambda *a: {"disk": [100, 80]})
+    monkeypatch.setattr(
+        files.shutil, "disk_usage", lambda path: SimpleNamespace(free=2) if path == cache else pytest.fail(str(path))
+    )
+    assert files.main("survey", "a" * 24, "workspace", "disk")["archive_free"] == 2
+    assert not (cache / "dot-bridge").exists()
+
+
+def test_small_space_refusal_reports_fractional_gb():
+    gb = work.GB
+    found = dict(size=gb, largest=["data", gb // 4], disk=[40 * gb, gb // 8])
+    text = work.room(found)
+    assert "0.25 GB" in text and "0.125 GB" in text
