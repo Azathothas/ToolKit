@@ -148,3 +148,21 @@ def test_unknown_protocol_version_is_negotiated_without_recording_client_input(s
     hello = dict(HELLO, params={**HELLO["params"], "protocolVersion": "unrecognized-client-value"})
     assert session(hello, LIST)[0] == original
     assert listing.read_bytes() == saved
+
+
+def test_cleaning_old_listings_preserves_unrelated_files(tmp_path, monkeypatch):
+    from dot_bridge import mcp_front
+
+    folder = tmp_path / "mcp-front"
+    folder.mkdir()
+    settings = folder / "settings.json"
+    settings.write_text("{}", encoding="utf-8")
+    os.utime(settings, (1, 1))
+    monkeypatch.setattr(mcp_front, "KEPT", 1)
+    old = folder / ("0" * 64 + ".json")
+    new = folder / ("1" * 64 + ".json")
+    mcp_front._save(old, {"first": {}})
+    os.utime(old, (2, 2))
+    mcp_front._save(new, {"second": {}})
+    assert settings.exists() and settings.read_text(encoding="utf-8") == "{}"
+    assert new.exists() and not old.exists()

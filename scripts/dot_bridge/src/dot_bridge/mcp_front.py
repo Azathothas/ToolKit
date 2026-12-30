@@ -174,7 +174,12 @@ def _save(path, known):
 
     path.parent.mkdir(exist_ok=True)
     atomic_write_text(path, json.dumps({"answers": known, "checksum": _checksum(known)}), private=True)
-    listings = sorted(path.parent.glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    cached = (
+        p
+        for p in path.parent.glob("*.json")
+        if len(p.stem) == 64 and all(c in "0123456789abcdef" for c in p.stem) and not p.is_symlink() and p.is_file()
+    )
+    listings = sorted(cached, key=lambda p: p.stat().st_mtime_ns, reverse=True)
     for old in listings[KEPT:]:
         old.unlink(missing_ok=True)
 
