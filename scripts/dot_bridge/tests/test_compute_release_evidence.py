@@ -80,7 +80,7 @@ def test_tls_probe_subprocess_failure(lease, monkeypatch, error, expected):
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"], stderr=b"connect to 10.12.34.56 timed out")
         return subprocess.CompletedProcess(argv, error, b"", b"connection to 10.12.34.56 failed")
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(session.ssh_family, "run", run)
     verdict = admission.observe(
         lambda: admission.remote(lease.m, HANDLE, row, "portal", ["sh", "-s"]),
         on_failure=lambda exc: admission.record_failure(lease.m, HANDLE, row, exc),

@@ -18,9 +18,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 if __package__:
-    from . import copy_files as files
+    from . import copy_files as files, ssh_family
 else:
-    import copy_files as files
+    import copy_files as files, ssh_family
 
 TIMEOUT = 120
 UNREACHED = 69  # The way did not come up and no byte of the copy has moved.
@@ -174,7 +174,7 @@ def stop(process):
     try:
         process.wait(1)
     except subprocess.TimeoutExpired:
-        process.kill()
+        ssh_family.stop(process)
         process.wait()
 
 
@@ -355,7 +355,7 @@ def endpoint(cfg):
                 channel = Channel(sock.recv, sock.sendall)
             else:
                 argv = cfg["forward"] + ["-W", f"127.0.0.1:{peer['port']}", cfg["host"]]
-                proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                proc = stack.enter_context(ssh_family.open_ssh(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE))
                 stack.callback(stop, proc)
                 stack.enter_context(proc.stdout)
                 out = stack.enter_context(proc.stdin)

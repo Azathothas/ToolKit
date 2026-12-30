@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """remote-mcp reaches a machine on another SSH port, from a separate configuration, and that answers slowly."""
 
-import asyncio
+from dot_bridge import ssh_family
 import json
 import os
 import re
@@ -34,13 +34,13 @@ def relay_argv(monkeypatch, tmp_path, arguments):
     class Started(Exception):
         pass
 
-    async def start(*argv, **_):
+    def start(argv, **_):
         raise Started(argv)
 
     monkeypatch.setattr(sys, "argv", ["relay.py", *arguments])
     monkeypatch.setattr(remote_mcp, "__file__", str(tmp_path / "relay.py"))
     monkeypatch.setattr("ssl.SSLContext.load_cert_chain", lambda *_: None)
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    monkeypatch.setattr(ssh_family, "connect", start)
     with pytest.raises(Started) as started:
         remote_mcp._relay()
     return list(started.value.args[0])

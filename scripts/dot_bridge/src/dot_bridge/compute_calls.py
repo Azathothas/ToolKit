@@ -18,14 +18,14 @@ import hashlib
 import os
 import re
 import secrets
-import signal
 import subprocess
 import threading
 import time
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import ssh_family
 from . import compute_keys, compute_lifecycle
 from .compute_maintenance import ensure_for_leases
 from .env_access import DEFAULT_OUTPUT_CAP, DEFAULT_TIMEOUT_MS, MAX_OUTPUT_CAP, MAX_TIMEOUT_MS, PARTIAL_SUFFIX
@@ -102,30 +102,12 @@ def _check_windows_command(argv):
 
 @contextmanager
 def _spawn(argv, env, stdin):
-    from .runtime_env import _owned_windows_child
-
     pipes = dict(stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    windows = os.name == "nt"
-    if windows:
+    if os.name == "nt":
         _check_windows_command(argv)
-    group = {"creationflags": subprocess.CREATE_NO_WINDOW | 0x4} if windows else {"start_new_session": True}
-    with subprocess.Popen(argv, env=compute_keys.own_pipes(env), **pipes, **group) as proc, ExitStack() as family:
-        if windows:
-            family.enter_context(_owned_windows_child(proc))
-
-        def kill():
-            with suppress(ProcessLookupError):
-                if windows:
-                    family.close()
-                    proc.kill()
-                else:
-                    os.killpg(proc.pid, signal.SIGKILL)
-
-        try:
-            yield proc, kill
-        except BaseException:
-            kill()
-            raise
+        pipes["creationflags"] = subprocess.CREATE_NO_WINDOW
+    with ssh_family.open_ssh(argv, launch=subprocess, env=compute_keys.own_pipes(env), **pipes) as proc:
+        yield proc, lambda: ssh_family.stop(proc)
 
 
 class _Drain(threading.Thread):

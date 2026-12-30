@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: 0BSD
+"""Run unchanged on Windows and Linux. No server, credentials or shell needed."""
+
+import asyncio
+import contextlib
+import gc
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import psutil
+import pytest
+
+from dot_bridge import machine_supervisor as supervisor, machines
+from dot_bridge.errors import BridgeError
+
+pytestmark = pytest.mark.skipif(sys.platform not in ("win32", "linux"), reason="SSH tree ownership")
+STUB = """
+import os, subprocess, sys, time
+child = '''import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[1], "w") as f:
+    print(os.getppid(), os.getpid(), file=f)
+time.sleep(60)
+'''
+options = {"group": dict(process_group=0), "session": dict(start_new_session=True)}.get(sys.argv[2], {})
+subprocess.Popen([sys.executable, "-IS", "-c", child, sys.argv[1]], **options)
+while not os.path.exists(sys.argv[1]) or not os.stat(sys.argv[1]).st_size:
+    time.sleep(.005)
+if sys.argv[2] == 'hold':
+    time.sleep(60)
+sys.exit(255)
+"""
+
+
+def argv(path, mode):
+    return [sys.executable, "-IS", "-c", STUB, str(path), mode]
+
+
+def gone(path):
+    ids = list(map(int, path.read_text().split()))
+    assert len(ids) == 2
+    left = []
+    for pid in ids:
+        with contextlib.suppress(psutil.NoSuchProcess):
+            left.append(psutil.Process(pid))
+    _, alive = psutil.wait_procs(left, timeout=1)
+    for process in alive:
+        with contextlib.suppress(psutil.NoSuchProcess):
+            if str(path) in process.cmdline():
+                process.kill()
+    assert not alive
+
+
+def tunnel(path, mode):
+    supervisor.ssh_argv = lambda *_: argv(path, mode)
+    owner = supervisor.Supervisor(path.parent, "test", "test")
+    owner.ports["a"] = 1
+    owner.machines["a"] = dict(dir="work")
+    return owner.connection("a")
+
+
+def test_hundred_failed_connections(tmp_path, monkeypatch):
+    monkeypatch.setattr(supervisor, "CONNECT_S", 3)
+    monkeypatch.setattr(supervisor, "BEAT_S", 0.1)
+    monkeypatch.setattr(supervisor, "ssh_argv", None)
+    me = psutil.Process()
+    count = me.num_handles if os.name == "nt" else me.num_fds
+
+    async def run():
+        for i in range(101):
+            path = tmp_path / str(i)
+            result = await tunnel(path, "exit")
+            gone(path)
+            assert result == (None, "ssh exit 255")
+            await asyncio.sleep(0)
+            if i == 0:
+                gc.collect()
+                before = count()
+        gc.collect()
+        assert count() <= before
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="A group proxy starts a separate process group on Linux.")
+@pytest.mark.parametrize("mode", ["group", "session"])
+def test_proxy_group(tmp_path, monkeypatch, mode):
+    path = tmp_path / "ids"
+    monkeypatch.setattr(machines, "ssh_argv", lambda *_: argv(path, mode))
+    with pytest.raises(BridgeError):
+        machines._by_ssh("a", {}, {}, 5)
+    gone(path)
+
+
+def test_direct_failure(tmp_path, monkeypatch):
+    path = tmp_path / "ids"
+    monkeypatch.setattr(machines, "ssh_argv", lambda *_: argv(path, "exit"))
+    with pytest.raises(BridgeError):
+        machines._by_ssh("a", {}, {}, 5)
+    gone(path)
+
+
+@pytest.fixture
+def reap_orphans():
+    # A container init may leave a dead guard as a zombie until pytest exits.
+    # Adopt it here so wait_procs can prove every descendant was reaped.
+    if sys.platform != "linux":
+        yield
+        return
+    import ctypes
+
+    libc = ctypes.CDLL(None)
+    previous = ctypes.c_int()
+    assert libc.prctl(37, ctypes.byref(previous), 0, 0, 0) == 0  # PR_GET_CHILD_SUBREAPER
+    assert libc.prctl(36, 1, 0, 0, 0) == 0
+    try:
+        yield
+    finally:
+        assert libc.prctl(36, previous.value, 0, 0, 0) == 0
+
+
+def test_supervisor_killed(tmp_path, reap_orphans):
+    path = tmp_path / "ids"
+    with subprocess.Popen([sys.executable, __file__, str(path)]) as owner:
+        try:
+            for _ in range(500):
+                if path.exists() and path.stat().st_size:
+                    break
+                time.sleep(0.02)
+            assert path.exists()
+            descendants = psutil.Process(owner.pid).children(recursive=True)
+        finally:
+            owner.kill()
+            owner.wait()
+        gone(path)
+        _, alive = psutil.wait_procs(descendants, timeout=2)
+        assert not alive
+
+
+if __name__ == "__main__":
+    asyncio.run(tunnel(Path(sys.argv[1]), "hold"))

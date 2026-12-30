@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 from filelock import Timeout
 
+from . import ssh_family
 from . import (
     compute_draft,
     compute_keys,
@@ -478,13 +479,18 @@ CLOCK_PROGRAM = "printf 'ready\\n'; read x; date +%s.%N"
 
 def clock_sample(manager, worker, row, route, timeout=60):
     """One NTP-style sample: (t1 sent, guest time, t2 received), PC wall clock in seconds."""
-    import threading
 
     compute_session.require_no_platform_state(CLOCK_PROGRAM)
     argv, env = compute_session.ssh_invocation(manager, worker, row, route, ["sh", "-c", CLOCK_PROGRAM])
     pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    proc = subprocess.Popen(argv, env=compute_keys.own_pipes(env), **pipes)
-    timer = threading.Timer(timeout, proc.kill)
+    with ssh_family.open_ssh(argv, env=compute_keys.own_pipes(env), **pipes) as proc:
+        return _measure(proc, timeout)
+
+
+def _measure(proc, timeout):
+    import threading
+
+    timer = threading.Timer(timeout, ssh_family.stop, (proc,))
     timer.start()
     try:
         # A login file of the user can print lines of its own first.
@@ -500,8 +506,7 @@ def clock_sample(manager, worker, row, route, timeout=60):
         return t1, float(line), t2
     finally:
         timer.cancel()
-        if proc.poll() is None:
-            proc.kill()
+        timer.join()
 
 
 def clock_check(sample, tries=CLOCK_TRIES):

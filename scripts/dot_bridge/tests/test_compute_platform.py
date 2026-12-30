@@ -783,7 +783,7 @@ def test_a_login_into_a_pipe_of_ours_gets_no_such_note(lease, monkeypatch, token
         raise Started
 
     started.Popen = popen
-    monkeypatch.setattr(session, "subprocess", started)
+    monkeypatch.setattr(session.ssh_family, "run", started.run)
     monkeypatch.setattr(calls, "subprocess", started)
     row = lease.m.record(HANDLE)
     with session.ticket(token):

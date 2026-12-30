@@ -21,6 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import ssh_family
 from .fileio import read_shared
 
 # exec() on the machine: python3 reads the program and its request from standard input. No quoting, nothing in `ps`.
@@ -61,7 +62,10 @@ def program():
 
 def tools():
     """What `machine check` and every start keep on a machine, so that a worker there can lead workers elsewhere."""
-    found = {name: Path(__file__).with_name(name).read_bytes() for name in ("machine_crew.py", "machine_rules.py")}
+    found = {
+        name: Path(__file__).with_name(name).read_bytes()
+        for name in ("machine_crew.py", "machine_rules.py", "ssh_family.py", "ssh_guard.py")
+    }
     return {name: text.replace(b"\r\n", b"\n").decode("utf8") for name, text in found.items()}
 
 
@@ -156,6 +160,10 @@ def ssh_argv(row, remote, *options):
     return [*argv, *options, row["host"], remote]
 
 
+def config_argv(row):
+    return [*_base(row), "-G", "-o", "ClearAllForwardings=no", row["host"]]
+
+
 def config_conflicts(row):
     """Lines of the user's SSH config that the command line cannot switch off for this host.
 
@@ -165,13 +173,17 @@ def config_conflicts(row):
     from .compute_keys import own_pipes
 
     try:
-        argv = [*_base(row), "-G", "-o", "ClearAllForwardings=no", row["host"]]
+        argv = config_argv(row)
         pipes = dict(capture_output=True, stdin=subprocess.DEVNULL, env=own_pipes())
-        done = subprocess.run(argv, timeout=20, **pipes, **NO_WINDOW)
+        done = ssh_family.run(argv, timeout=20, **pipes, **NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return []
+    return conflicts(done.stdout)
+
+
+def conflicts(output):
     found = []
-    for line in done.stdout.decode("utf8", "replace").splitlines():
+    for line in output.decode("utf8", "replace").splitlines():
         key, _, value = line.strip().lower().partition(" ")
         if key in ("localforward", "remoteforward", "dynamicforward") or (key, value) in (
             ("sessiontype", "none"),

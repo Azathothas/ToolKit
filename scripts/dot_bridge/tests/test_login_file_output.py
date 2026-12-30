@@ -27,7 +27,7 @@ def test_output_of_a_login_file_is_not_the_output_of_a_command(monkeypatch):
     run = subprocess.run
     monkeypatch.setattr(session, "ssh_invocation", lambda *a, **k: (["ssh", "host", session.shlex.join(a[4])], None))
     monkeypatch.setattr(
-        session.subprocess, "run", lambda argv, **k: noisy_shell(argv, **k) if argv[0] == "ssh" else run(argv, **k)
+        session.ssh_family, "run", lambda argv, **k: noisy_shell(argv, **k) if argv[0] == "ssh" else run(argv, **k)
     )
     result = session.ssh(None, HANDLE, {}, "portal", ["printf", "%s", "a nonce"], capture_output=True)
     assert (result.returncode, result.stdout) == (0, b"a nonce")

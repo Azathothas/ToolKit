@@ -15,6 +15,7 @@ from contextlib import contextmanager, suppress
 
 from websockets.exceptions import InvalidProxy
 
+from . import ssh_family
 from .profile_locks import FileLock
 from . import compute_ask, compute_keys, compute_platform, compute_transport
 from .compute_draft import access, field, local, require
@@ -1536,10 +1537,10 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_
         kwargs.pop("input", None)
         kwargs["stdin"] = subprocess.DEVNULL
     if not kwargs.get("capture_output") or not command or tty:
-        return subprocess.run(argv, **kwargs)
+        return ssh_family.run(argv, **kwargs)
     mark = secrets.token_hex(16)
     argv[-1] = f"echo {mark}; {argv[-1]}"
-    result = subprocess.run(argv, **kwargs)
+    result = ssh_family.run(argv, **kwargs)
     result.stdout = after_mark(result.stdout, mark)
     return result
 

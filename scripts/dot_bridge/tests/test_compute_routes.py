@@ -328,7 +328,7 @@ def pinned(tmp_path):
 def test_remote_command_is_passed_verbatim_with_pinned_options(tmp_path, monkeypatch):
     host = pinned(tmp_path)
     run = Mock(return_value=subprocess.CompletedProcess([], 0, b"", b""))
-    monkeypatch.setattr(session.subprocess, "run", run)
+    monkeypatch.setattr(session.ssh_family, "run", run)
     session.ssh(
         SimpleNamespace(home=tmp_path), HANDLE, {"compute": {"ssh": {"host_key": host}}}, "portal", ["id", "-un"]
     )
@@ -712,7 +712,7 @@ def test_connect_hands_its_ticket_only_to_its_own_ssh(lease, monkeypatch):  # no
         seen["env"] = kw.get("env") or {}
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
-    monkeypatch.setattr(session.subprocess, "run", run)
+    monkeypatch.setattr(session.ssh_family, "run", run)
     monkeypatch.setattr(session.compute_keys, "read_pins", lambda directory: {HANDLE: None})
     monkeypatch.setattr(
         session.compute_keys, "directory", lambda *a, **k: nullcontext(SimpleNamespace(path=lease.m.home))
@@ -725,7 +725,7 @@ def test_connect_hands_its_ticket_only_to_its_own_ssh(lease, monkeypatch):  # no
 
 def test_reserved_routes_refused_before_any_process(monkeypatch):
     run = Mock()
-    monkeypatch.setattr(session.subprocess, "run", run)
+    monkeypatch.setattr(session.ssh_family, "run", run)
     for route in ("tailnet", "tunnel"):
         with pytest.raises(BridgeError) as caught:
             session.ssh(None, HANDLE, {"compute": {"ssh": {}}}, route, ["true"])
@@ -1037,7 +1037,7 @@ def test_clock_sample_brackets_only_the_request_and_response(monkeypatch):
             pass
 
     monkeypatch.setattr(session, "ssh_invocation", lambda *a, **k: (["ssh", session.shlex.join(a[4])], None))
-    monkeypatch.setattr(admission.subprocess, "Popen", Proc)
+    monkeypatch.setattr(admission.ssh_family, "open_ssh", lambda *a, **kw: nullcontext(Proc(*a, **kw)))
     t1, stamp, t2 = REAL_CLOCK_SAMPLE(None, HANDLE, {}, "portal")
     assert stamp == 1000.5 and 0 <= t2 - t1 < 1
 

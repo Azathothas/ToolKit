@@ -150,6 +150,8 @@ def _relay():
     import time
     from pathlib import Path
 
+    from dot_bridge import ssh_family
+
     directory = Path(__file__).parent
     target, port, *options = sys.argv[1:]
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -184,7 +186,7 @@ def _relay():
         async with server:
             while True:
                 start = time.monotonic()
-                proc = await asyncio.create_subprocess_exec(
+                argv = [
                     "ssh",
                     "-N",
                     "-R",
@@ -202,13 +204,9 @@ def _relay():
                     "-o",
                     "ConnectTimeout=60",
                     target,
-                )
-                try:
+                ]
+                async with ssh_family.connect(argv) as proc:
                     await proc.wait()
-                finally:
-                    if proc.returncode is None:
-                        proc.terminate()
-                        await proc.wait()
                 if time.monotonic() - start > 60:
                     delay = 1
                 print("Bridge unreachable, retrying in", delay, "seconds", file=sys.stderr)

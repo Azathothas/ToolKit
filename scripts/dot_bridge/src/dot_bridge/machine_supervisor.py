@@ -36,6 +36,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from . import ssh_family
 from . import machine_rules
 from .profile_locks import FileLock
 from .errors import BridgeError, PolicyRefusal, redact_text
@@ -45,7 +46,8 @@ from .machine_link import (
     CONNECT_S,
     LINE_LIMIT,
     NO_WINDOW,
-    config_conflicts,
+    config_argv,
+    conflicts,
     foreground_gateway,
     foreground_token,
     message,
@@ -64,7 +66,6 @@ from .machine_link import (
 # More often than any SSH server asks for a sign of life, so an idle tunnel is never cut.
 BEAT_S = 5
 SILENCE_S = 30
-KILL_WAIT_S = 2
 MAX_DELAY_S = 60
 MISSING_S = 5  # So long the list of machines has to be missing before the tunnels end.
 STEADY_S = 60
@@ -350,6 +351,18 @@ class Supervisor:
 
     # --- tunnels
 
+    async def config_conflicts(self, row):
+        # Cancellation on removal must also stop a stalled configuration probe.
+        from .compute_keys import own_pipes
+
+        pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            async with ssh_family.connect(config_argv(row), env=own_pipes(), **pipes, **quiet()) as child:
+                output, _ = await asyncio.wait_for(child.communicate(), 20)
+        except (TimeoutError, OSError, subprocess.SubprocessError):
+            return []
+        return conflicts(output)
+
     async def tunnel(self, name):
         delay = 1
         while True:
@@ -366,7 +379,7 @@ class Supervisor:
                     quiet_notice, self.home, self.machines[name]
                 ):
                     reason = "lease_quiet"
-                elif await asyncio.to_thread(config_conflicts, self.machines[name]):
+                elif await self.config_conflicts(self.machines[name]):
                     reason = "ssh_config_conflict"
                 else:
                     begun, reason = await self.connection(name)
@@ -392,7 +405,10 @@ class Supervisor:
         options = ("-o", "ExitOnForwardFailure=yes", "-o", "ClearAllForwardings=no", *forward)
         pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
         argv = ssh_argv(row, BOOT, *options)
-        child = await asyncio.create_subprocess_exec(*argv, limit=LINE_LIMIT, **pipes, **quiet())
+        async with ssh_family.connect(argv, limit=LINE_LIMIT, **pipes, **quiet()) as child:
+            return await self.exchange(name, row, port, child)
+
+    async def exchange(self, name, row, port, child):
         begun, last, detail = None, time.monotonic(), b""
         link = Link(child)
 
@@ -448,11 +464,7 @@ class Supervisor:
             link.end()
             for task in (listener, errors):
                 task.cancel()
-            if child.returncode is None:
-                child.kill()
-            # asyncio also waits for the pipes, and a proxy of the SSH program can hold them for a long time.
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(child.wait(), KILL_WAIT_S)
+            await asyncio.gather(listener, errors, return_exceptions=True)
             if reason := ssh_diagnostic(detail):
                 log.info("ssh machine=%s reason=%s", name, reason)
 

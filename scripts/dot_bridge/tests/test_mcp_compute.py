@@ -704,7 +704,7 @@ def test_noninteractive_ssh_never_reads_the_callers_stdin(lease, monkeypatch):  
     with monkeypatch.context() as m:
         m.setattr(session, "ssh_invocation", lambda *a, **kw: (["ssh"], None))
         done = SimpleNamespace(returncode=0, stdout=b"")
-        m.setattr(session.subprocess, "run", lambda argv, **kw: seen.append(kw) or done)
+        m.setattr(session.ssh_family, "run", lambda argv, **kw: seen.append(kw) or done)
         session.ssh(None, HANDLE, {}, "portal", ["true"], capture_output=True, timeout=5)
         session.ssh(None, HANDLE, {}, "portal", ["true"], capture_output=True, input=None)
         session.ssh(None, HANDLE, {}, "portal", ["cat"], capture_output=True, input=b"payload")

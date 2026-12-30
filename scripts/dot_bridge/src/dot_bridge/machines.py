@@ -18,6 +18,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from . import ssh_family
 from .profile_locks import FileLock
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
@@ -313,10 +314,13 @@ def _by_ssh(name, row, request, timeout):
     pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
     argv = ssh_argv(row, BOOT, "-o", "ClearAllForwardings=yes")
     try:
-        child = subprocess.Popen(argv, env=own_pipes(), bufsize=0, **pipes, **NO_WINDOW)
+        with ssh_family.open_ssh(argv, env=own_pipes(), bufsize=0, **pipes, **NO_WINDOW) as child:
+            return _exchange(child, name, request, timeout)
     except OSError as exc:
         raise BridgeError(f"Cannot start ssh: {exc}", code="machine_not_ready") from None
 
+
+def _exchange(child, name, request, timeout):
     def ready(stream, *, writing=False):
         # A proxy can inherit the SSH pipes. EOF then depends on the proxy's lifetime.
         if os.name == "nt":
@@ -341,7 +345,7 @@ def _by_ssh(name, row, request, timeout):
         with contextlib.suppress(OSError, ValueError), stream:
             while ready(stream) and (data := stream.read(1 << 16)):
                 if len(into) + len(data) > cap:
-                    child.kill()
+                    ssh_family.stop(child)
                     return
                 into.extend(data)
 
@@ -358,7 +362,7 @@ def _by_ssh(name, row, request, timeout):
     except subprocess.TimeoutExpired:
         raise _unreachable(name, "no answer in time") from None
     finally:
-        child.kill()
+        ssh_family.stop(child)
         child.wait()
         # Each thread owns its pipe. Closing a blocked reader from this thread can wait forever.
         end = time.monotonic() + 0.5

@@ -66,7 +66,7 @@ def test_lead_uses_the_group_route_for_a_member(tmp_path, monkeypatch):
         sent.append(argv)
         return SimpleNamespace(stdout=b'DOT-BRIDGE-MACHINE {"result": {}}\n', returncode=0)
 
-    monkeypatch.setattr(lead.subprocess, "run", capture)
+    monkeypatch.setattr(lead.ssh_family, "run", capture)
     assert lead.ask("m2", "list") == {}
     (argv,) = sent
     assert any("group_door.py" in word and "dial" in word for word in argv)
@@ -106,7 +106,7 @@ def test_group_ssh_retries_the_same_order_through_a_half_minute_cut(monkeypatch,
 
     monkeypatch.setattr(lead, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
     monkeypatch.setattr(lead.agent, "group", lambda: ("m1", ["m1", "m2"]))
-    monkeypatch.setattr(lead.subprocess, "run", deliver)
+    monkeypatch.setattr(lead.ssh_family, "run", deliver)
     args = dict(turn="a" * 32, prompt="go") if op == "start" else {}
     if op == "start" and back == 30:
         assert lead.ask("m2", op, **args) == {"ready": True}

@@ -24,6 +24,7 @@ from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import ssh_family
 from . import share_folder
 from .compute_draft import check_row, local, require, service_time, state
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, stderr_detail
@@ -609,17 +610,18 @@ def carry(manager, host, to):
     def run(argv, env):
         nonlocal read
         read = time.monotonic()
-        process, told = subprocess.Popen(argv, env=env), False
-        while True:
-            try:
-                return subprocess.CompletedProcess(argv, process.wait(WATCH_S))
-            except subprocess.TimeoutExpired:
-                if told:
-                    process.kill()
-                elif why := ended():
-                    print(why, file=sys.stderr)
-                    process.terminate()
-                    told = True
+        with ssh_family.open_ssh(argv, env=env) as process:
+            told = False
+            while True:
+                try:
+                    return subprocess.CompletedProcess(argv, process.wait(WATCH_S))
+                except subprocess.TimeoutExpired:
+                    if told:
+                        ssh_family.stop(process)
+                    elif why := ended():
+                        print(why, file=sys.stderr)
+                        process.terminate()
+                        told = True
 
     command = ["sh", "-c", SERVE, "_", entry["id"]]
     args = SimpleNamespace(handle=worker, compute_action="ssh", route="auto", as_json=False, remote_command=command)

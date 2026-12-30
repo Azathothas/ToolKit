@@ -19,7 +19,6 @@ import os
 import queue
 import random
 import re
-import signal
 import subprocess
 import sys
 import threading
@@ -29,6 +28,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from filelock import Timeout
 from websockets.exceptions import ConnectionClosedError
 
+from . import ssh_family
 from .profile_paths import make_directory
 from . import compute_keys, compute_transport
 from .auth import EXPIRY_SKEW_SECONDS
@@ -37,7 +37,6 @@ from .compute_errors import Outcome, classify_failure, reason_of, stderr_detail
 from .errors import AuthError, BridgeError
 from .fileio import atomic_write_bytes, atomic_write_text
 from .runtime_env import (
-    _owned_windows_child,
     codex_candidates,
     codex_child_env,
     run_subprocess_tree_safe,
@@ -190,14 +189,10 @@ class Stream:
     caller can still take another way."""
 
     def __init__(self, argv, env, limit, started=lambda stream: None):
-        windows = os.name == "nt"
-        # Suspended (0x4) until it is owned: the program that it starts must not outlive it, whoever ends first.
-        apart = {"creationflags": subprocess.CREATE_NO_WINDOW | 0x4} if windows else {"start_new_session": True}
+        apart = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
         self.said, self.writing, self.late, self.family = b"", threading.Lock(), False, ExitStack()
-        self.proc = subprocess.Popen(argv, env=env, **pipes, **apart)
-        if windows:
-            self.family.enter_context(_owned_windows_child(self.proc))
+        self.proc = self.family.enter_context(ssh_family.open_ssh(argv, env=env, **pipes, **apart))
         self.listener = threading.Thread(target=self._listen, daemon=True)
         self.listener.start()
         timer = threading.Timer(limit, self.abandon)
@@ -275,12 +270,7 @@ class Stream:
         return "the connection over the platform's tunnel broke"
 
     def _kill(self):
-        """OpenSSH and the program that it started."""
-        if os.name == "nt":
-            self.family.close()
-        else:
-            with suppress(ProcessLookupError, PermissionError):
-                os.killpg(self.proc.pid, signal.SIGKILL)
+        ssh_family.stop(self.proc)
 
     def stop(self):
         self.close()
@@ -290,6 +280,7 @@ class Stream:
         with suppress(subprocess.TimeoutExpired):
             self.proc.wait(END_S)
         self.listener.join(END_S)
+        self.family.close()
         for pipe in (self.proc.stdout, self.proc.stderr):
             with suppress(OSError, ValueError):
                 pipe.close()

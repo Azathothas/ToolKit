@@ -6,6 +6,7 @@ import json
 import secrets
 import subprocess
 
+from . import ssh_family
 from . import compute_keys, compute_session
 from .compute_admission import issue, withdraw
 from .compute_copy import progress_deadline
@@ -41,7 +42,7 @@ def reader(manager, worker, row, route, remote, requests):
             argv, env = compute_session.ssh_invocation(
                 manager, worker, row, route, ["python3", "-IB", "-c", SEND, remote, marker]
             )
-        with subprocess.Popen(
+        with ssh_family.open_ssh(
             argv, env=compute_keys.own_pipes(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as proc:
             try:
@@ -71,7 +72,7 @@ def reader(manager, worker, row, route, remote, requests):
                     require(not proc.stdout.read(1) and proc.wait() == 0, "Incomplete save stream.")
             finally:
                 if proc.poll() is None:
-                    proc.kill()
+                    ssh_family.stop(proc)
     finally:
         if token:
             local(manager, worker, row)

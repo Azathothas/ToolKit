@@ -3356,8 +3356,7 @@ def _run_tailnet(args: argparse.Namespace, pctx: ProfileContext | None, asb: Any
 
 
 def _tailnet_action(args, pctx, workers) -> int:
-    import subprocess
-
+    from . import ssh_family
     from .env_access import resolve_worker_row
 
     verb = args.tailnet_verb
@@ -3385,7 +3384,7 @@ def _tailnet_action(args, pctx, workers) -> int:
         if argv and argv[0] == "--":
             argv = argv[1:]
         # The resolved address stays in this process's memory; only the exit code is reported.
-        return subprocess.call(workers.ssh_argv(str(khash), argv, scp=verb == "scp"))
+        return ssh_family.run(workers.ssh_argv(str(khash), argv, scp=verb == "scp")).returncode
     else:
         raise ValidationError(f"Unknown tailnet verb {verb!r}.")
     _emit(res, as_json=args.as_json)

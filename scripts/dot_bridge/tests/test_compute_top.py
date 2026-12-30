@@ -532,8 +532,18 @@ def test_fleet_capture_deadline_includes_ssh_helpers(wait_for_helper):
     if wait_for_helper:
         program += "; child.wait()"
     started = time.monotonic()
-    with pytest.raises(subprocess.TimeoutExpired):
-        Capture(0.6)([sys.executable, "-c", program, helper], None)
+    if wait_for_helper:
+        with pytest.raises(subprocess.TimeoutExpired):
+            Capture(0.6)([sys.executable, "-c", program, helper], None)
+    else:
+        import contextlib
+        import psutil
+
+        # The wrapper succeeded. Its helper must neither keep the pipes open nor turn success into a timeout.
+        result = Capture(0.6)([sys.executable, "-c", program + "; print(child.pid)", helper], None)
+        assert result.returncode == 0
+        with contextlib.suppress(psutil.NoSuchProcess):
+            psutil.Process(int(result.stdout)).wait(timeout=1)
     assert time.monotonic() - started < 2.5
 
 

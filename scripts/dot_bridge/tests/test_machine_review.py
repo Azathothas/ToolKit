@@ -14,7 +14,7 @@ import pytest
 if sys.platform != "linux":
     pytest.skip("The machine side is a Linux program.", allow_module_level=True)
 
-from machine_harness import end_host, on_host, stand_ins, until
+from machine_harness import end_host, on_host, stand_ins, tunnel_pids, until
 from machine_harness import farm as farm
 
 from dot_bridge import machine_workers, machines
@@ -244,7 +244,9 @@ def test_a_flood_over_the_standing_connection_ends_it(farm, monkeypatch, caplog)
     farm.up("m2")
     links = farm.supervisor.value.links
     first, other = links["m1"], links["m2"]
-    with open(f"/proc/{first.child.pid}/fd/1", "wb", buffering=0) as output:
+    # The guard closes its copy. Write to the actual SSH stand-in.
+    (pid,) = tunnel_pids(farm.folder / "hosts" / "m1")
+    with open(f"/proc/{pid}/fd/1", "wb", buffering=0) as output:
         output.write(b'DOT-BRIDGE-MACHINE {"beat":true}\n' * 65)
 
     until(lambda: links.get("m1") not in (None, first))

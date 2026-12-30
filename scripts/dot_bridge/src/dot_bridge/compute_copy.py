@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from . import ssh_family
 from . import compute_keys, compute_session
 from .compute_errors import printable, said
 from .errors import BridgeError, ValidationError
@@ -134,7 +135,14 @@ def is_lease(name, manager):
 def bundle(way):
     result = io.BytesIO()
     with zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in ("copy_peer.py", "copy_files.py", "copy_windows.py", "relay_copy.py"):
+        for name in (
+            "copy_peer.py",
+            "copy_files.py",
+            "copy_windows.py",
+            "relay_copy.py",
+            "ssh_family.py",
+            "ssh_guard.py",
+        ):
             archive.write(Path(__file__).with_name(name), name)
         if way == RENDEZVOUS:
             from importlib.metadata import distribution
@@ -215,7 +223,7 @@ def shutdown(process):
     try:
         process.wait(3)
     except subprocess.TimeoutExpired:
-        process.kill()
+        ssh_family.stop(process)
         process.wait()
     process.stdout.close()
 
@@ -265,7 +273,7 @@ def progress_deadline(processes, stop=None, *, operation="Copy"):
             if expired or (stop is not None and stop.is_set()):
                 for process in processes.copy():
                     with contextlib.suppress(OSError):
-                        process.kill()
+                        ssh_family.stop(process)
                 return
 
     watcher = threading.Thread(target=watch, daemon=True)
@@ -350,7 +358,12 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
         # Both logins first. SSH reads its input only after the login, and the program for the machine is larger than a
         # pipe of Windows, so writing it to the first one would hold back the second login until the first is through.
         for argv in commands:
-            process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            # A directly launched Python peer owns its own cleanup. If its keeper
+            # dies, the worker must still release the relay pair. Only SSH and
+            # its proxies belong to the transport process group.
+            peer = argv[0] == sys.executable and argv[-1] in (BOOT, "dot_bridge.copy_peer")
+            launch = subprocess.Popen if peer else ssh_family.open_ssh
+            process = stack.enter_context(launch(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE))
             stack.callback(shutdown, process)
             processes.append(process)
             progress()
@@ -508,7 +521,7 @@ def carried(ends, forward, ready, streams, secret, processes):
             both = []
             for end, word in zip(ends, ready):
                 argv = [*reach(end, forward), "-W", f"127.0.0.1:{word['port']}", end.host]
-                process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                process = stack.enter_context(ssh_family.open_ssh(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE))
                 stack.callback(shutdown, process)
                 processes.append(process)
                 both.append(process)

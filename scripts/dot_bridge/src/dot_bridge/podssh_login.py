@@ -13,6 +13,7 @@ import tomllib
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from . import ssh_family
 from . import compute_keys, compute_switch
 from .compute_draft import local, require, state
 from .errors import BridgeError
@@ -297,7 +298,7 @@ def execute(mux, argv, capture, fence):
         with fence:
             if capture is None:
                 # In the caller's own console, as OpenSSH: a hidden one would swallow all three streams.
-                child = stack.enter_context(subprocess.Popen(argv, env=environment()))
+                child = stack.enter_context(ssh_family.open_ssh(argv, env=environment()))
             else:
                 from .compute_calls import _spawn
 
@@ -316,7 +317,7 @@ def execute(mux, argv, capture, fence):
         try:
             return subprocess.CompletedProcess(argv, child.wait())
         except KeyboardInterrupt:
-            child.kill()
+            ssh_family.stop(child)
             raise
 
 

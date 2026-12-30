@@ -43,6 +43,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 
 import machine_agent as agent  # noqa: E402
+import ssh_family  # noqa: E402
 import machine_rules as rules  # noqa: E402
 
 BOOT = "python3 -I -c 'import sys;b=sys.stdin.buffer;SOURCE=b.read(int(b.readline()));exec(SOURCE)'"
@@ -221,7 +222,7 @@ def ask(name, op, /, wait=0, **request):
                 ) from None
             raise
         try:
-            done = subprocess.run(argv, input=data, capture_output=True, timeout=wait + 90)
+            done = ssh_family.run(argv, input=data, capture_output=True, timeout=wait + 90)
         except subprocess.TimeoutExpired:
             said = "no answer in time"
             continue

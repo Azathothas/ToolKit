@@ -781,23 +781,16 @@ def test_ssh_program_diagnostics_keep_private_output_out_of_logs(place, caplog):
 
 @linux
 def test_ssh_timeout_is_bounded_when_a_helper_inherits_its_pipes(tmp_path):
-    from pathlib import Path
-
     program = tmp_path / "quiet ssh"
     helper = tmp_path / "helper"
     program.write_text(f'#!/bin/sh\nsleep 4 &\necho $! > "{helper}"\nwait\n')
     program.chmod(0o700)
     started = time.monotonic()
-    try:
-        with pytest.raises(BridgeError, match="no answer in time"):
-            machines._by_ssh("test", dict(host="test", ssh=str(program)), dict(op="check"), 0.5)
-        assert time.monotonic() - started < 2
-    finally:
-        if helper.exists():
-            pid = int(helper.read_text())
-            with contextlib.suppress(ProcessLookupError):
-                if Path(f"/proc/{pid}/cmdline").read_bytes() == b"sleep\x004\x00":
-                    os.kill(pid, 15)
+    with pytest.raises(BridgeError, match="no answer in time"):
+        machines._by_ssh("test", dict(host="test", ssh=str(program)), dict(op="check"), 0.5)
+    assert time.monotonic() - started < 2
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(helper.read_text()), 0)
 
 
 def test_refused_turn_survives_machine_note_pressure(place, monkeypatch):
@@ -833,7 +826,8 @@ def test_a_helper_that_keeps_the_pipes_holds_up_no_tunnel(place):
         began = time.monotonic()
         place.supervisor.close()
         assert time.monotonic() - began < 8
-        os.kill(pid, 0)  # It still lives, so its end was not what ended the wait.
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
     finally:
         for number in helper.read_text().split():
             with contextlib.suppress(OSError):
