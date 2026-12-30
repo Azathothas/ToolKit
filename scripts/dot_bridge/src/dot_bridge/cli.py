@@ -4114,6 +4114,10 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValidationError("Ambiguous account. Use a unique profile name from dot_bridge profiles.")
                 if matches:
                     args.account = matches[0]
+                if args.registration == "pause":
+                    from .gateway_share import member_pools
+
+                    args.member_pools = member_pools(pctx, args.account)
             result = run_gateway_command(pctx.codex_home, args)
             if args.action == "token":
                 _emit(result["token"], as_json=False)

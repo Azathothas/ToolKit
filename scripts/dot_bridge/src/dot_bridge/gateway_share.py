@@ -121,15 +121,17 @@ class Shares:
         return True
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, preview=False):
         # SQLite serves its waiters in no order. The threads of one gateway queue here, so only one of them competes.
         if not self._writer.acquire(timeout=LOCK_S):
             raise BridgeError(
                 "Another request on this gateway holds the conversation share lock. Retry after it finishes."
             )
         try:
-            make_directory(self.path.parent, parents=True, exist_ok=True)
-            with closing(sqlite3.connect(self.path, timeout=LOCK_S)) as db, db:
+            if not preview:
+                make_directory(self.path.parent, parents=True, exist_ok=True)
+            path = ":memory:" if preview and not self.path.exists() else self.path
+            with closing(sqlite3.connect(path, timeout=LOCK_S)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS limits (kind TEXT, name TEXT, maximum INTEGER, until REAL, PRIMARY KEY(kind,name))"
@@ -157,6 +159,8 @@ class Shares:
                 for (name,) in db.execute("SELECT name FROM pauses WHERE until<=?", (time.time(),)).fetchall():
                     self._resume(db, name)
                 yield db
+                if preview:
+                    db.rollback()
         except sqlite3.Error as exc:
             # Extended result codes carry the primary result in the low byte.
             primary = getattr(exc, "sqlite_errorcode", 0) & 0xFF
@@ -268,15 +272,40 @@ class Shares:
             return
         self._over.pop(run, None)
 
-    def pause(self, name, until, credits="both"):
-        with self.transaction() as db:
+    @staticmethod
+    def _last_warning(db, name, credits, pools):
+        selected = ("dot", "codex") if credits == "both" else (credits,)
+        affected = []
+        for credit in selected:
+            table = "codex_pauses" if credit == "codex" else "pauses"
+            closed = {row[0] for row in db.execute(f"SELECT name FROM {table}")}
+            if credit == "dot":
+                closed.update(
+                    row[0]
+                    for row in db.execute(
+                        "SELECT name FROM limits WHERE kind='account' AND maximum=0 AND (until IS NULL OR until>?)",
+                        (time.time(),),
+                    )
+                )
+            if any(name in pool and not (pool - closed - {name}) for pool in pools):
+                affected.append(credit)
+        if affected:
+            return f"This pauses the last account for {' and '.join(affected)} credits in a pool. New conversations on those credits will stop."
+
+    def pause(self, name, until, credits="both", *, pools=(), allow_last=False, preview=False):
+        with self.transaction(preview=preview) as db:
+            warning = self._last_warning(db, name, credits, pools) if pools else None
+            if preview:
+                return warning
+            if warning and not allow_last:
+                raise ValidationError(warning + " Use --allow-last to confirm.")
             if credits in ("both", "codex"):
                 db.execute(
                     "INSERT INTO codex_pauses VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET until=excluded.until",
                     (name, time.time(), until),
                 )
             if credits == "codex":
-                return
+                return warning
             # Keep an ordinary zero limit for earlier gateways. A repeated pause keeps the original limit.
             previous = db.execute(
                 "SELECT maximum,until FROM limits WHERE kind='account' AND name=?", (name,)
@@ -293,6 +322,7 @@ class Shares:
                 (name, time.time(), until, *(previous or (None, None))),
             )
             db.execute("INSERT OR REPLACE INTO limits VALUES('account',?,0,?)", (name, until))
+            return warning
 
     @staticmethod
     def _resume(db, name):
@@ -659,9 +689,29 @@ def pause_report(home):
     return {}
 
 
+def member_pools(profile, account):
+    """Read saved pool membership without looking up a member's sign-in or contacting a gateway."""
+    from .profiles import _index_profiles, _labels, _pool_entries
+
+    index = _index_profiles(profile.discovered)
+    groups = []
+    for entry in _pool_entries(profile.codex_home / ".dot_bridge" / "dot-pools.json", creating=True):
+        if not isinstance(entry, dict):
+            raise ValidationError("Expected a saved gateway pool.")
+        group = {
+            member.name if (member := index.get(label.casefold())) else label for label in _labels(entry.get("members"))
+        }
+        if account in group:
+            groups.append(group)
+    if not groups and account == profile.name:
+        groups.append({account})
+    return groups
+
+
 def command(home, args):
     shares = Shares(home)
     op = args.registration
+    warning = None
     if op not in ("list", "set", "remove", "pause", "resume"):
         raise ValidationError("Choose gateway share set, list, remove, pause or resume.")
     if op == "list":
@@ -678,21 +728,31 @@ def command(home, args):
                 raise ValidationError("Use gateway share pause --account NAME [--until TIME] or resume --account NAME.")
             credits = getattr(args, "credits", None) or "both"
             until = expiry(args.until)
-            if getattr(args, "dry_run", False):
-                return dict(
+            preview = getattr(args, "dry_run", False)
+            if op == "pause":
+                pools = getattr(args, "member_pools", ())
+                warning = shares.pause(
+                    name, until, credits, pools=pools, allow_last=getattr(args, "allow_last", False), preview=preview
+                )
+                if not pools:
+                    warning = "No saved pool lists this account. If it is the last serving account, new conversations on these credits will stop."
+            elif not preview:
+                shares.resume(name, credits)
+            if preview:
+                plan = dict(
                     dry_run=True, operation=op, account=name, credits=credits, until=timestamp(until) if until else None
                 )
-            if op == "pause":
-                shares.pause(name, until, credits)
-            else:
-                shares.resume(name, credits)
+                if warning:
+                    plan["warning"] = warning
+                return plan
         elif op == "set":
             shares.set(kind, name, args.maximum, expiry(args.until))
         else:
             if args.maximum is not None or args.until is not None:
                 raise ValidationError("--max and --until require gateway share set.")
             shares.remove(kind, name)
-    result = {"shares": shares.list()}
+    result = {"warning": warning} if warning else {}
+    result["shares"] = shares.list()
     if op == "pause":
         result["message"] = (
             "This pause covers updated gateways sharing this gateway profile. "

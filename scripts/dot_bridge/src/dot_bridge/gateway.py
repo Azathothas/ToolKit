@@ -2367,6 +2367,9 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
         choices=("dot", "codex", "both"),
         help="Credits to pause or resume for this account (default both).",
     )
+    parser.add_argument(
+        "--allow-last", action="store_true", help="Confirm pausing the last account for the selected credits."
+    )
     subject = parser.add_mutually_exclusive_group()
     subject.add_argument("--client", help="Name of a bearer token for gateway share.")
     subject.add_argument("--account", help="Pool member profile name for gateway share.")
@@ -2509,6 +2512,8 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    if getattr(args, "allow_last", False) and not (args.action == "share" and args.registration == "pause"):
+        raise ValidationError("--allow-last requires gateway share pause.")
     if getattr(args, "credits", None) and not (args.action == "share" and args.registration in ("pause", "resume")):
         raise ValidationError("--credits requires gateway share pause or resume.")
     if args.action in ("share", "restart") and any(

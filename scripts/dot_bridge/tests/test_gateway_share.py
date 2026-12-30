@@ -624,3 +624,41 @@ def test_gateway_status_leads_with_paused_credits(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert next(iter(report)) == "gateway_pauses"
     assert report["gateway_pauses"][0]["credits"] == "codex"
+
+
+def test_warn_before_pausing_the_last_member_per_credit_type(tmp_path, capsys):
+    home = tmp_path / "primary"
+    root = home / ".dot_bridge"
+    root.mkdir(parents=True)
+    (root / "dot-pools.json").write_text(json.dumps([{"id": "sample", "members": ["a", "b"]}]))
+    args = ["--codex-home", str(home), "--json", "gateway", "share", "pause", "--credits", "dot", "--account"]
+    assert cli.main(args + ["a"]) == 0
+    capsys.readouterr()
+    before = Shares(home).list()
+    assert cli.main(args + ["b", "--dry-run"]) == 0
+    assert "last" in json.loads(capsys.readouterr().out)["warning"]
+    assert cli.main(args + ["b"]) != 0
+    assert "last" in capsys.readouterr().out
+    assert Shares(home).list() == before
+    assert cli.main(args + ["b", "--allow-last"]) == 0
+    assert "last" in json.loads(capsys.readouterr().out)["warning"]
+    assert not Shares(home).paused("b", "codex")
+
+
+def test_two_gateways_cannot_pause_each_others_last_member(tmp_path):
+    from threading import Barrier
+    from dot_bridge.errors import ValidationError
+
+    barrier = Barrier(2)
+
+    def pause(name):
+        barrier.wait(5)
+        try:
+            Shares(tmp_path).pause(name, None, pools=[{"a", "b"}])
+            return True
+        except ValidationError as exc:
+            assert "last" in str(exc)
+            return False
+
+    with ThreadPoolExecutor(2) as workers:
+        assert sorted(workers.map(pause, ("a", "b"))) == [False, True]
