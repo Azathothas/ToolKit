@@ -524,3 +524,18 @@ def test_indefinite_pause_of_every_account_ends_limit_wait(h, clock, monkeypatch
         until(reply.done, 5)
         assert "paused" in reply.result().text
         assert served == before
+
+
+def test_signed_out_member_cannot_strand_a_waiter_when_last_member_pauses(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    limited.update(a=True, b=True)
+    with clients(h) as workers:
+        reply = workers.submit(h.post, PATH, CAP["body"], person(1))
+        held(h, reply)
+        before = list(served)
+        (tmp_path / "b" / "auth.json").unlink()
+        bundle = h.dispatcher._get_clients(SimpleNamespace(codex_home=tmp_path / "b"))
+        bundle.backend.auth.read.side_effect = auth.AuthError("No sign-in.")
+        Shares(h.home).pause("a", None)
+        until(reply.done, 6)
+        assert "paused" in reply.result().text and served == before

@@ -3880,7 +3880,6 @@ def create_http_server(
             """Wait without a lock or a slot. True: send the request again. False: the request is answered."""
             wait, (req, contexts, log) = self._limit, self._limit_request
             check_at = time.monotonic() + limit_wait.WINDOW_CHECK_S
-            accounts = [ctx.name for ctx in contexts]
             credits = "codex" if self._codex_route() else "dot"
             next_pause_check = time.monotonic()
             self._holding = False
@@ -3894,7 +3893,7 @@ def create_http_server(
                 while outcome is None:
                     if time.monotonic() >= next_pause_check:
                         next_pause_check = time.monotonic() + gateway_share.BEAT
-                        if shares.all_paused_indefinitely(accounts, credits):
+                        if shares.all_paused_indefinitely(contexts, credits):
                             # Ask the router for the account refusal instead of waiting for an unrelated quota reset.
                             wait.go.set()
                     self._note_wait(exc)

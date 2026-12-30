@@ -370,13 +370,17 @@ class Shares:
                     if refusal := self._paused(db, name, credit):
                         raise refusal
 
-    def all_paused_indefinitely(self, names, credits):
-        if not names or not self.path.exists():
+    def all_paused_indefinitely(self, profiles, credits):
+        from .profiles import signed_out
+
+        if not profiles or not self.path.exists():
             return False
         with self.transaction() as db:
             table = "codex_pauses" if credits == "codex" else "pauses"
             closed = {row[0] for row in db.execute(f"SELECT name FROM {table} WHERE until IS NULL")}
-            return closed.issuperset(names)
+        return any(ctx.name in closed for ctx in profiles) and all(
+            ctx.name in closed or signed_out(ctx.codex_home) for ctx in profiles
+        )
 
     @contextmanager
     def use(self, name, kind):
