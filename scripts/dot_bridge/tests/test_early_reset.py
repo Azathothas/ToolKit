@@ -232,3 +232,21 @@ def test_a_previous_boot_cannot_extend_a_pool_deadline(closed):
     clock.time.return_value += 86400
     clock.monotonic.return_value += 1
     assert not limits.blocked(limits.health(home))
+
+
+def test_damaged_readiness_flag_cannot_offer_a_trial(closed, monkeypatch):
+    import json
+
+    home, _ = closed
+    key = "a" * 64
+    monkeypatch.setattr(limits, "scope", lambda _: key)
+    limits.remember(home)
+    path = limits._path().with_name("codex_checks.json")
+    data = json.loads(path.read_bytes())
+    data["accounts"][key]["ready"] = "false"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert limits.blocked(limits.health(home))
+    assert "early_retry" not in limits.refusals()[0]
+    with pytest.raises(limits.RecordedLimit):
+        limits.admit(home)

@@ -203,6 +203,10 @@ def ticket(home, *, strict=False):
         return key, rows[key]
 
 
+def _ready(row, check):
+    return isinstance(check, dict) and check.get("row") == row and check.get("ready") is True
+
+
 def admit(home):
     """Consume one early retry under the shared lock, after pool selection."""
     try:
@@ -226,7 +230,8 @@ def admit(home):
             if blocked(evidence):
                 raise refusal(evidence)
             check = data["accounts"].get(key, {})
-            if isinstance(check, dict) and rows[key] == check.get("row") and check.pop("ready", False):
+            if _ready(rows[key], check):
+                del check["ready"]
                 check.pop("first", None)
                 check["trial"] = time.monotonic()
             return key, rows[key]
@@ -278,7 +283,7 @@ def member_evidence(home):
         return {}
     row = _read().get(key, {})
     check = _schedule()["accounts"].get(key) if row else None
-    if isinstance(check, dict) and check.get("row") == row and check.get("ready"):
+    if _ready(row, check):
         return dict(member=key[:16], state="unknown", count=0, early_retry=True)
     if not row or (deadline := _deadline(row, check)) <= time.time():
         return dict(member=key[:16], state="unknown", count=0)
@@ -336,7 +341,7 @@ def _public(key, row):
         why="Recorded Codex usage limit" if row.get("named") else "Recorded Codex usage limit without a reset time",
         ref=ref,
         command=f"dot_bridge recovery clear {ref}",
-        **({"early_retry": True} if isinstance(check, dict) and check.get("row") == row and check.get("ready") else {}),
+        **({"early_retry": True} if _ready(row, check) else {}),
     )
 
 
