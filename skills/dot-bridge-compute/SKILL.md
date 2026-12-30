@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=2d65bae2677daa8b625360a87762eba7861392fd9cc1766aba3d0ba4d802af15 -->
+<!-- bridge-sha256: PinnedSha256=3dd01c8d5ec71b97f807c80e3e2194ea44fbb3c2a02058ff68eaf5fdd68e593a -->
 
 # dot-bridge-compute
 
@@ -11,9 +11,9 @@ Use dot-bridge for worker_spawn. Choose dot-bridge-operator for gateways. Choose
 
 Before delegation, check tools/list and bridge_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.2#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.2`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.3`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
@@ -31,7 +31,7 @@ A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List 
 
 Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
 
-Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.2#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
+Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -461,16 +461,12 @@ For large builds, lease a guest with `dot_bridge compute up NAME`. It has a Dock
 MEASURED in one guest with `docker info`. The storage driver was `overlayfs`, which shares image layers.
 Build there with `dot_bridge compute ssh NAME -- docker build DIRECTORY`.
 
-`dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon in a container.
-It needs the rootless setup of Docker.
-The user also needs a runtime directory and subordinate IDs.
-Today's managed container has none of these.
-The command ends with an error there.
-
-Where the command works, add `--driver fuse-overlayfs` if the container supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
-`--data-dir DIR` selects an existing guest directory. To keep layers after the container ends, mount persistent storage there. Use that storage for nothing else.
-Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
-In the guest, build with `docker --context dot-bridge build .`.
+MEASURED in one managed container with RootlessKit and Podman 5.4.2.
+The account could create a user namespace and open both FUSE and TUN devices.
+It had no subordinate IDs. RootlessKit refused to start.
+Podman served a Docker socket using one mapped ID and fuse-overlayfs.
+A root-owned image ran with Compose. Plain `docker build` failed because BuildKit needed group 42 to unpack its image.
+A build using a non-root user also failed with the legacy builder.
 
 Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
 Use `--password-stdin` to pipe a short-lived token. The guest process environment carries the password to the login command.
@@ -1225,7 +1221,7 @@ dot_bridge env --help
 
 ### env docker
 
-`Start a separate rootless daemon or sign in to a registry.`
+`Configure registry access. For separate storage, lease a guest with dot_bridge compute up NAME.`
 
 ```sh
 dot_bridge env docker --help
@@ -1233,17 +1229,17 @@ dot_bridge env docker --help
 
 ### env docker start
 
-`Start a separate overlay daemon and create the dot-bridge Docker context.`
+`Start a separate daemon in a container prepared for rootless Docker. For separate storage, lease a guest with dot_bridge compute up NAME.`
 
 ```sh
-dot_bridge env docker start --worker HANDLE
+dot_bridge env docker start --help
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--worker WORKER` | `required` | `Lease handle or container Dot worker.` |
 | `--driver {overlay2,fuse-overlayfs}` | `optional, default overlay2` | `Storage driver for the separate rootless daemon.` |
-| `--data-dir DATA_DIR` | `optional` | `Existing guest directory on exclusive storage for this daemon.` |
+| `--data-dir DATA_DIR` | `optional` | `Existing directory on exclusive storage. To keep layers after the container ends, mount persistent storage there.` |
 | `--mirror-url MIRROR_URL` | `optional` | `HTTPS Docker Hub pull-through cache.` |
 
 ### env docker configure
@@ -1898,7 +1894,7 @@ Check availability for `limit, profile`.
 
 ### env_info
 
-`Shell, working directory and optional Docker storage.`
+`Shell, directory and Docker usage. For separate storage, lease a guest with compute_up.`
 
 `env_info({"worker": "review"})`
 

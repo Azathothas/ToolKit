@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=e7e2e39540a6dce3053d720b43c65856ebfb2a2c3f6bd88cc63fec22329ad16e -->
+<!-- bridge-sha256: PinnedSha256=3a184632ec1f128973d60910aa2a2e49f8548e2ea2924572ffbf67b4e3dbcd56 -->
 
 # dot-bridge-operator
 
@@ -11,9 +11,9 @@ Use dot-bridge for worker_spawn. Choose dot-bridge-operator for gateways. Choose
 
 Before delegation, check tools/list and bridge_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.2#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.2`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.3`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
@@ -31,7 +31,7 @@ A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List 
 
 Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
 
-Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.2#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
+Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -60,6 +60,8 @@ Compare health, settings and backend. A matching port alone cannot prove ownersh
 `dot_bridge gateway stop --if-idle 60` requires a full minute of inactivity. A refusal exits 1.
 
 Use `dot_bridge recovery status --json` to inspect local blockers and managed reservations for this profile.
+For a recorded Codex limit, preview removal with `dot_bridge recovery clear REF`. Add `--apply` to remove that refusal.
+Send `x-dot-bridge-force: 1` for one try without clearing it first.
 Use a refusal's `clear_ref` to clear that observation.
 Run `dot_bridge recovery reconcile REF` with the exact reference from that list.
 For managed references this runs the same verified recheck as `dot_bridge env gc --recheck REF`.
@@ -865,6 +867,19 @@ dot_bridge recovery status
 ```sh
 dot_bridge recovery status --json
 ```
+
+### recovery clear
+
+`Preview removal of one recorded Codex limit.`
+
+```sh
+dot_bridge recovery clear REF
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `REF` | `required` | `Codex limit reference from recovery status.` |
+| `--apply` | `optional` | `Remove this refusal if it has not changed.` |
 
 ### recovery reconcile
 
@@ -2800,6 +2815,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `LESS` | `env.sh` | `Pager settings` | `False` |
 | `LOCALAPPDATA` | `acceptance, hosts, log_review, runtime_env, PS` | `Packages, logs, executable lookup and protected paths / Clean mode session copy as LOCALAPPDATA` | `False` |
 | `LOGONSERVER` | `PS` | `Clean mode session copy as LOGONSERVER` | `False` |
+| `MALLOC_ARENA_MAX` | `gateway_restart` | `Linux gateway allocator arena limit (default 2)` | `False` |
 | `MSYSTEM` | `msys_paths, events` | `Git Bash environment for native launcher path conversion` | `False` |
 | `NO_COLOR` | `usage_table, PS` | `Output color` | `False` |
 | `NO_PROXY` | `rootbox` | `Proxy pass-through, literal case` | `False` |
@@ -2894,6 +2910,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
 | `D/analytics.pending-*.jsonl` | `Sessions and reporting` | `analytics` | `Pending analytics records` |
 | `D/analytics.{serial}.jsonl` | `Sessions and reporting` | `analytics` | `Rotated telemetry with a 12-digit serial` |
+| `D/analytics.{serial}.window` | `Sessions and reporting` | `analytics` | `Newest record time and damaged line count of a closed segment` |
 | `D/backup-index.good.json` | `Setup and client` | `install_mcp` | `Checksummed backup index for verified repair` |
 | `D/backup-index.json` | `Setup and client` | `install_mcp` | `Ownership of config and catalog backups` |
 | `D/bindings/links/{sha256}.json` | `Workers and cloud` | `provider_bridge` | `Private response and paused tool lookup` |
@@ -2978,6 +2995,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Slot and mutex` |
 | `D/managed-token.txt` | `Managed gateway, remote plan and logs` | `gateway` | `Private provider credential` |
 | `D/managed.json` | `Managed gateway, remote plan and logs` | `gateway` | `Active record` |
+| `D/mcp-front/*.json` | `Setup and client` | `mcp_front` | `Tool listing for the next MCP session` |
 | `D/model-aliases.json` | `Setup and client` | `model_aliases` | `Optional alias definitions` |
 | `D/network-health.json` | `Gateway` | `network_health` | `Latest credential-free TCP/TLS sample` |
 | `D/orbit_daily_limit.json` | `Setup and client` | `dot_limits` | `Per-account room outcomes and daily notices` |

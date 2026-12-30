@@ -54,7 +54,7 @@ For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an
 1. Install it.
 
    ```sh
-   uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.2#subdirectory=scripts/dot_bridge"
+   uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"
    ```
 
    To install this checkout instead, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the repository root.
@@ -199,9 +199,9 @@ The server cannot disable its own collaboration tools. The worker thread runs wi
 ## Install
 
 <!-- bridge-docs:begin requirements -->
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.2#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.2`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.3`. A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
@@ -219,7 +219,7 @@ A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List 
 
 Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
 
-Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.2#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
+Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
 Upgrading from 0.1.15? If its updater missed a profile, run `dot_bridge update` for that profile. Register older custom Claude profiles again with `install-mcp`. An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`.
 
@@ -227,7 +227,7 @@ Updating to this release replaces the older first installation and leaves its op
 
 If an installation was interrupted, update and doctor list unowned staging directories with a removal command. An earlier updater can report no change for client entries it repairs. From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version. Preview client repairs and automatic gateway restarts with `dot_bridge update --dry-run`. Use `dot_bridge update --keep-gateways` to leave gateways running and list profiles still using earlier versions. Run `dot_bridge gateway autostart enable` to re-enable a task disabled in Task Scheduler.
 
-For the bootstrap scripts below, use `--ref dot-bridge-v0.2.2` on Unix or `-Ref dot-bridge-v0.2.2` on Windows.
+For the bootstrap scripts below, use `--ref dot-bridge-v0.2.3` on Unix or `-Ref dot-bridge-v0.2.3` on Windows.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Repeat setup for each CLI home after an upgrade.
 
@@ -1334,16 +1334,12 @@ For large builds, lease a guest with `dot_bridge compute up NAME`. It has a Dock
 MEASURED in one guest with `docker info`. The storage driver was `overlayfs`, which shares image layers.
 Build there with `dot_bridge compute ssh NAME -- docker build DIRECTORY`.
 
-`dot_bridge env docker start --worker HANDLE` starts a separate overlay2 daemon in a container.
-It needs the rootless setup of Docker.
-The user also needs a runtime directory and subordinate IDs.
-Today's managed container has none of these.
-The command ends with an error there.
-
-Where the command works, add `--driver fuse-overlayfs` if the container supports FUSE. `--mirror-url URL` names a Docker Hub pull-through cache.
-`--data-dir DIR` selects an existing guest directory. To keep layers after the container ends, mount persistent storage there. Use that storage for nothing else.
-Inspect the daemon with `dot_bridge env info --worker HANDLE --docker-context dot-bridge`.
-In the guest, build with `docker --context dot-bridge build .`.
+MEASURED in one managed container with RootlessKit and Podman 5.4.2.
+The account could create a user namespace and open both FUSE and TUN devices.
+It had no subordinate IDs. RootlessKit refused to start.
+Podman served a Docker socket using one mapped ID and fuse-overlayfs.
+A root-owned image ran with Compose. Plain `docker build` failed because BuildKit needed group 42 to unpack its image.
+A build using a non-root user also failed with the legacy builder.
 
 Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
 Use `--password-stdin` to pipe a short-lived token. The guest process environment carries the password to the login command.
@@ -1954,11 +1950,11 @@ The bridge can translate them into a different process exit.
 
 | Helper code | Meaning |
 | --- | --- |
-| `20` | A separate rootless daemon needs docker, dockerd-rootless.sh and a user runtime directory. The managed container of today lacks them. For large builds, lease a guest with dot_bridge compute up NAME and use its own Docker. |
-| `21` | Another daemon start is in progress. Check docker --context dot-bridge info. |
-| `22` | The storage directory is missing or has different daemon settings. Select an existing exclusive directory for these settings. |
-| `23` | The Docker context could not be selected. Inspect docker context inspect dot-bridge inside the guest. |
-| `24` | The requested driver did not become ready. Inspect dot-bridge-docker/daemon.log in the guest runtime directory. |
+| `20` | Rootless setup is unavailable. A separate daemon needs a non-root user, docker, dockerd-rootless.sh, a runtime directory and subordinate IDs. For separate storage, lease a guest with dot_bridge compute up NAME. |
+| `21` | Another daemon start holds the lock. For separate storage, lease a guest with dot_bridge compute up NAME. |
+| `22` | The storage directory is missing or has different daemon settings. For separate storage, lease a guest with dot_bridge compute up NAME. |
+| `23` | Docker could not select the dot-bridge context. For separate storage, lease a guest with dot_bridge compute up NAME. |
+| `24` | The requested storage driver did not become ready. Details are in dot-bridge-docker/daemon.log under the runtime directory. For separate storage, lease a guest with dot_bridge compute up NAME. |
 | `76` | The guest kit changed. |
 | `86` | File checksum mismatch. |
 | `87` | The file destination is a directory. |
@@ -2313,6 +2309,19 @@ dot_bridge recovery status
 dot_bridge recovery status --json
 ```
 
+### recovery clear
+
+`Preview removal of one recorded Codex limit.`
+
+```sh
+dot_bridge recovery clear REF
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `REF` | `required` | `Codex limit reference from recovery status.` |
+| `--apply` | `optional` | `Remove this refusal if it has not changed.` |
+
 ### recovery reconcile
 
 `Recheck one blocker and preserve uncertain work.`
@@ -2390,6 +2399,7 @@ dot_bridge update --dry-run
 | `--dry-run` | `optional` | `Show the install and repair plan.` |
 | `--keep-gateways` | `optional` | `Leave gateways running and list profiles still using an older version.` |
 | `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
+| `--yes` | `optional` | `Accept the guest kit warning when selecting an older release.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 
 Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. Setup, update and uninstall edit their own entries. A settings link must point to a regular file. That file must be owned by you. 
@@ -2398,7 +2408,9 @@ A permissions change can happen during the edit. Then review the file and retry.
 
 The updater also checks saved MCP entries with custom names. It reads the known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
 
-Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. The checks cover worker, lease and checkpoint records. To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.1`.
+Offline upgrade checks read old homes. The oldest is from 0.1.20. The newest is from 0.2.1. The checks cover worker, lease and checkpoint records. To select an older release, use `dot_bridge update --to dot-bridge-v0.2.1`.
+
+Preview a downgrade with `--dry-run --json`. The `guest_kits` list names incompatible or unconfirmed guests in configured profiles. Answer yes at the terminal or add `--yes` to accept this warning. Scripts and JSON mode require the flag. Run the update on the PC where the bridge is installed.
 
 ### post-install
 
@@ -3746,7 +3758,7 @@ dot_bridge env --help
 
 ### env docker
 
-`Start a separate rootless daemon or sign in to a registry.`
+`Configure registry access. For separate storage, lease a guest with dot_bridge compute up NAME.`
 
 ```sh
 dot_bridge env docker --help
@@ -3754,17 +3766,17 @@ dot_bridge env docker --help
 
 ### env docker start
 
-`Start a separate overlay daemon and create the dot-bridge Docker context.`
+`Start a separate daemon in a container prepared for rootless Docker. For separate storage, lease a guest with dot_bridge compute up NAME.`
 
 ```sh
-dot_bridge env docker start --worker HANDLE
+dot_bridge env docker start --help
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--worker WORKER` | `required` | `Lease handle or container Dot worker.` |
 | `--driver {overlay2,fuse-overlayfs}` | `optional, default overlay2` | `Storage driver for the separate rootless daemon.` |
-| `--data-dir DATA_DIR` | `optional` | `Existing guest directory on exclusive storage for this daemon.` |
+| `--data-dir DATA_DIR` | `optional` | `Existing directory on exclusive storage. To keep layers after the container ends, mount persistent storage there.` |
 | `--mirror-url MIRROR_URL` | `optional` | `HTTPS Docker Hub pull-through cache.` |
 
 ### env docker configure
@@ -5989,7 +6001,7 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 ### env_info
 
-`Shell, working directory and optional Docker storage.`
+`Shell, directory and Docker usage. For separate storage, lease a guest with compute_up.`
 
 `env_info({"worker": "review"})`
 
@@ -5998,13 +6010,13 @@ Required inputs are `none`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Shell, working directory and optional Docker storage.","inputSchema":{"additionalProperties":false,"properties":{"docker":{"type":"boolean"},"docker_context":{"description":"Probe this daemon.","enum":["dot-bridge"],"type":"string"},"target":{"description":"Opt into the Dot cloud workspace or inspect the linked PC. Docker needs a guest.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_info"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Shell, directory and Docker usage. For separate storage, lease a guest with compute_up.","inputSchema":{"additionalProperties":false,"properties":{"docker":{"type":"boolean"},"docker_context":{"description":"Probe this daemon.","enum":["dot-bridge"],"type":"string"},"target":{"description":"Dot cloud workspace or linked PC.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_info"}
 ```
 
 Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Shell, working directory and optional Docker storage.","inputSchema":{"additionalProperties":false,"properties":{"docker":{"type":"boolean"},"docker_context":{"description":"Probe this daemon.","enum":["dot-bridge"],"type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_info"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Shell, directory and Docker usage. For separate storage, lease a guest with compute_up.","inputSchema":{"additionalProperties":false,"properties":{"docker":{"type":"boolean"},"docker_context":{"description":"Probe this daemon.","enum":["dot-bridge"],"type":"string"},"profile":{"description":"Required without a worker.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"Opt in to the Dot workspace. pc: status only.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle, or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_info"}
 ```
 
 ### env_ls
@@ -6991,11 +7003,21 @@ Other requests receive HTTP 429
 A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen admissions.
 
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
-The pool skips that account until reset, for at least one minute or fifteen minutes without a known reset.
-The next real request tests it. The gateway sends no Codex test turn.
+The pool skips that account until reset, with a minimum scheduled delay of one minute or fifteen minutes without a reset.
+A successful turn clears the refusal early.
+Two consecutive open usage readings at least five seconds apart let one real request try early.
+The pool keeps the refusal until a turn succeeds or the deadline passes.
+While requests wait or receive this refusal, gateways sharing a home can check usage once every five minutes.
+The gateway sends no Codex test turn.
+Send `x-dot-bridge-force: 1` for one try through the recorded limit. The operator's cap still applies.
+
+Run `dot_bridge recovery status --json` to find the account fingerprint, refusal time, deadline, reason and reference.
+Preview one removal with `dot_bridge recovery clear REF`. Add `--apply` to clear that same refusal.
+The MCP tool `dot_quota` shows the selected account's refusal under `codex.recorded_limit`.
 
 Local cap and recorded quota refusals before dispatch report `x-dot-bridge-billing: none`.
 The per-user file `~/.dot_bridge/accounts/codex_limit.json` stores account refusals. Its `.lock` file serializes updates.
+The adjacent `codex_checks.json` shares the lock and records usage check times.
 The pool stores separate routing records and locks under `D/pools/*/codex/`, inside the gateway profile's bridge directory.
 
 For Dot credits, a named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
@@ -8204,6 +8226,26 @@ finishes what Tailscale did not accept then.
 The exec-tunnel route remains reserved. Tailnet requires a verified enrolled guest. No session runs on the platform's
 own SSH server.
 
+### Update an existing guest configuration
+
+On Windows or Linux, check the named configuration with the same profile that created it.
+
+```sh
+dot_bridge configuration verify --compute-configuration "dot-bridge compute" --json
+```
+
+For a numbered configuration, use its full name. If you supplied a custom guest inbox, include `--guest-inbox DIR`.
+When verification offers an update, run its `next_call`. It uses the reported `upgrade_revision` in place of REVISION.
+
+```sh
+dot_bridge configuration update --compute-configuration "dot-bridge compute" --if-release REVISION
+```
+
+A running lease keeps its snapshot, guest kit and router. If its slot is occupied, the bake reports busy.
+After the lease ends, verify again and run the offered update. New leases use the published snapshot.
+
+### Guest bake inputs
+
 A waited create, update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer and
 release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet router. If both
 verified router downloads are unavailable, the bake still caches the VM and passt releases. The bake verifies
@@ -8291,8 +8333,8 @@ certificate fingerprint with `--ca-sha256 HEX` on first boot.
 The container needs Linux cgroup v2, taskset, Python 3.11+, OpenSSH and bubblewrap. The namespace gives the
 installer its own PID table and maps temporary files into the lease.
 
-UML defaults to podnet `unix-eth:` with v0.4.0-beta.30 (`5ccb7cf6`) and `via: out`, the host proxy with the guest CA.
-A snapshot baked with a build before it, such as `b59eb445`, still works.
+UML defaults to podnet `unix-eth:` with v0.4.0-beta.31 (`2ced99e8`) and `via: out`, the host proxy with the guest CA.
+A snapshot baked with a build before it, such as `5ccb7cf6`, still works.
 
 Under `via: out` a guest that is to join a tailnet
 gets a WARP session for Tailscale's names and for connections to bare addresses, because the proxy refuses them. Stock
@@ -9242,6 +9284,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `LESS` | `env.sh` | `Pager settings` | `False` |
 | `LOCALAPPDATA` | `acceptance, hosts, log_review, runtime_env, PS` | `Packages, logs, executable lookup and protected paths / Clean mode session copy as LOCALAPPDATA` | `False` |
 | `LOGONSERVER` | `PS` | `Clean mode session copy as LOGONSERVER` | `False` |
+| `MALLOC_ARENA_MAX` | `gateway_restart` | `Linux gateway allocator arena limit (default 2)` | `False` |
 | `MSYSTEM` | `msys_paths, events` | `Git Bash environment for native launcher path conversion` | `False` |
 | `NO_COLOR` | `usage_table, PS` | `Output color` | `False` |
 | `NO_PROXY` | `rootbox` | `Proxy pass-through, literal case` | `False` |
@@ -9336,6 +9379,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
 | `D/analytics.pending-*.jsonl` | `Sessions and reporting` | `analytics` | `Pending analytics records` |
 | `D/analytics.{serial}.jsonl` | `Sessions and reporting` | `analytics` | `Rotated telemetry with a 12-digit serial` |
+| `D/analytics.{serial}.window` | `Sessions and reporting` | `analytics` | `Newest record time and damaged line count of a closed segment` |
 | `D/backup-index.good.json` | `Setup and client` | `install_mcp` | `Checksummed backup index for verified repair` |
 | `D/backup-index.json` | `Setup and client` | `install_mcp` | `Ownership of config and catalog backups` |
 | `D/bindings/links/{sha256}.json` | `Workers and cloud` | `provider_bridge` | `Private response and paused tool lookup` |
@@ -9420,6 +9464,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Slot and mutex` |
 | `D/managed-token.txt` | `Managed gateway, remote plan and logs` | `gateway` | `Private provider credential` |
 | `D/managed.json` | `Managed gateway, remote plan and logs` | `gateway` | `Active record` |
+| `D/mcp-front/*.json` | `Setup and client` | `mcp_front` | `Tool listing for the next MCP session` |
 | `D/model-aliases.json` | `Setup and client` | `model_aliases` | `Optional alias definitions` |
 | `D/network-health.json` | `Gateway` | `network_health` | `Latest credential-free TCP/TLS sample` |
 | `D/orbit_daily_limit.json` | `Setup and client` | `dot_limits` | `Per-account room outcomes and daily notices` |
