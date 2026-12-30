@@ -1297,17 +1297,31 @@ def worker_estimate(home, *, timed_rows=None, ordered_turns=None, counter=None):
     return worker_window(home, timed_rows=timed_rows, ordered_turns=ordered_turns, counter=counter)[1]
 
 
-def repeated_estimate(home):
-    """worker_estimate for a process that asks again and again. Only the first call reads the whole ledger."""
+def _indexed_usage(home, read, *, wait):
     import sqlite3
 
+    with _turnstiles_lock:
+        gate = _turnstiles.setdefault(home, _Turnstile())
+    # A completed turn must not wait behind an estimate just to measure unread bytes.
+    if not gate.index_lock.acquire(blocking=wait):
+        return None
+    try:
+        if time.monotonic() >= gate.index_retry_at:
+            try:
+                return read(home)
+            except (OSError, sqlite3.Error):
+                gate.index_retry_at = time.monotonic() + 60
+        return None
+    finally:
+        gate.index_lock.release()
+
+
+def repeated_estimate(home):
+    """Prefer the gateway index and keep counting from the ledger if it is unavailable."""
     from .placement import worker_usage
 
-    try:
-        return worker_usage(home)
-    except (OSError, sqlite3.Error):
-        # No space for the index, or a rotation during the read. The plain read needs neither.
-        return worker_estimate(home)
+    usage = _indexed_usage(home, worker_usage, wait=True)
+    return worker_estimate(home) if usage is None else usage
 
 
 # About 0.1 s of reading. No answer waits for more than that.
@@ -1315,14 +1329,10 @@ BACKGROUND_BYTES = 2 * 2**20
 
 
 def _much_unread(home):
-    import sqlite3
-
     from .placement import unread_usage
 
-    try:
-        return unread_usage(home) > BACKGROUND_BYTES
-    except (OSError, sqlite3.Error):
-        return True  # The plain read reads everything.
+    size = _indexed_usage(home, unread_usage, wait=False)
+    return size is None or size > BACKGROUND_BYTES
 
 
 class _Turnstile:
@@ -1330,6 +1340,8 @@ class _Turnstile:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.index_lock = threading.Lock()
+        self.index_retry_at = -math.inf
         self.waiting = False
         self.slow = False  # A thread makes the index, which takes long after its reading is done, too.
 

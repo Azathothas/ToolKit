@@ -379,3 +379,26 @@ def test_recent_replay_does_not_hide_a_separate_policy_refusal(tmp_path):
     )
     assert expected["count"] == 1
     assert dot_limits.snapshot(tmp_path, records=rows)["policy_refusals"] == expected
+
+
+def test_full_index_retries_after_one_minute(tmp_path, monkeypatch):
+    import errno
+
+    clock = [12.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    attempts = []
+
+    def full(home, capped):
+        attempts.append((home, clock[0]))
+        raise OSError(errno.ENOSPC, "no space")
+
+    monkeypatch.setattr(placement, "local_history", full)
+    assert dot_limits._much_unread(tmp_path)
+    for elapsed in (0, 1, 59):
+        clock[0] = 12 + elapsed
+        assert dot_limits.repeated_estimate(tmp_path)["requests"] == 0
+        assert dot_limits._much_unread(tmp_path)
+    assert attempts == [(tmp_path, 12)]
+    clock[0] = 72
+    assert dot_limits.repeated_estimate(tmp_path)["requests"] == 0
+    assert attempts == [(tmp_path, 12), (tmp_path, 72)]
