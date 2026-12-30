@@ -109,7 +109,16 @@ def test_local_work_and_replay_guidance(spec):
         for term in ("opt-in", "codex login", "bwrap", "Windows", "--replace", "ChatGPT UI", "--allow-unsandboxed"):
             assert term in computer, path
         replay = text.split("### replay\n")[1].split("### ")[0]
-        for term in ("replay status", "replay resolve REF", "--confirm-not-admitted", "admitted", "reconcile_after"):
+        for term in (
+            "replay status",
+            "replay resolve REF",
+            "--confirm-not-admitted",
+            "admitted",
+            "reconcile_after",
+            "gateway crashes",
+            "replay stop REF",
+            "--yes",
+        ):
             assert term in replay, path
 
 

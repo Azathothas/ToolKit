@@ -2078,7 +2078,8 @@ Run `dot_bridge replay resolve REF --codex-home HOME` to clear verified non-admi
 Retry the original request after recovery_requested. `--confirm-not-admitted` requires verified non-admission.
 If resolution reports `blocked`, check the original turn and tool results. Never resend on missing evidence.
 
-The gateway keeps the receipt while earlier environment work is known to be running.
+If a single-account gateway crashes after losing a submission reply, check `dot_bridge replay status` before sending a follow-up.
+The gateway keeps the receipt while earlier environment work is known to be running. Other unattended submissions keep their 24-hour recovery window.
 A warning shows when the work was submitted and when the gateway last observed progress.
 Use the original profile and run `dot_bridge replay stop REF` to preview stopping that turn.
 Repeat with `--yes` to request the stop. Check the original result if the service cannot confirm it.

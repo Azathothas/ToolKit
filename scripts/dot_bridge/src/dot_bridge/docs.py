@@ -635,7 +635,8 @@ def cli_text(spec, owner=None):
                 "For admitted work or lost tool replies, request recovery. Retry the identical request.\n\n"
                 "Use `--confirm-not-admitted` to require proof of non-admission. "
                 "This option cannot override uncertain evidence. "
-                "The gateway retains receipts for verified running environment work. "
+                "If a single-account gateway crashes after losing a submission reply, check `dot_bridge replay status` before sending a follow-up. "
+                "The gateway retains receipts for verified running environment work. Other unattended submissions keep their 24-hour recovery window. "
                 "Preview stopping that turn with `dot_bridge replay stop REF`. Repeat with `--yes` to request the stop."
             )
         if key == "mcp":
