@@ -2760,7 +2760,8 @@ It never replaces or deletes a machine. `dot_bridge events` tells the wave as on
 `service.outage` and its end as `service.outage_ended`, beside the events of each machine. If the service refuses one
 renewal for the moment, the reason is `renewal_refused`. The lease goes on, and the timer asks again after 2 minutes.
 
-When several leases in a profile fail alike within three minutes, `compute ssh`, `compute check` and `compute list` report one service disturbance.
+For matching failures within three minutes, `compute ssh`, `compute check` and `compute list` report the problem once.
+Connection failures can come from the network of this PC or the service.
 The message gives the last good contact and a time to try again. A key refusal or an expired lease still gets its own explanation.
 
 Repeated portal checks reuse the existing portal keeper. They start one if it is missing.

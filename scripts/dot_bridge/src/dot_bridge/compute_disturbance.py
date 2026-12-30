@@ -101,7 +101,11 @@ def detect(records, current, *, offline=False):
     start = min(at for at, _ in group.values())
     last = max(good for _, good in group.values())
     since, good, retry = utc(start), utc(last) if last else "unknown", utc(now + 60)
-    message = f"The service has a disturbance since {since}, last good contact {good}. Your machines keep running. Please try again at {retry}."
+    if code in LEGACY:
+        cause = "Several leases lost contact. The cause could be this PC's network or the service."
+    else:
+        cause = "The service has a disturbance."
+    message = f"{cause} Failures since {since}, last good contact {good}. Current machine state is unknown. Please try again at {retry}."
     return {"disturbance": dict(kind=code, since=since, last_good=good, retry_at=retry, detail=message)}, set(group)
 
 

@@ -60,7 +60,7 @@ def test_check_once_and_refusal(manager, monkeypatch):
     monkeypatch.setattr(compute_calls, "run", run)
     args = SimpleNamespace(leases=[A, B, C], tools=None, as_json=False)
     text, code = look.check_command(manager, args)
-    assert code and text.count("service has a disturbance") == 1 and "key refused" in text
+    assert code and text.count("Several leases lost contact") == 1 and "key refused" in text
     args.as_json = True
     report, _ = look.check_command(manager, args)
     assert report["disturbance"]["last_good"] == "1970-01-01T00:13:20Z"
@@ -71,7 +71,7 @@ def test_offline_and_mcp(manager, monkeypatch):
     monkeypatch.setattr(owned_compute, "Environments", lambda *a: manager)
     report = owned_compute.inventory(manager.home, None, None, offline=True)
     text = compute_machine.table(report)
-    assert text.count("service has a disturbance") == 1
+    assert text.count("Several leases lost contact") == 1
     assert "since 1970-01-01T00:15:50Z" in text and "try again at 1970-01-01T00:17:40Z" in text
     assert (
         mcp_compute._listing(report, 1, verbose=False, http=True, owned={A, B})["disturbance"] == report["disturbance"]
@@ -97,7 +97,7 @@ def test_ssh(manager, monkeypatch, second, capsys):
 
     result = compute_session.helper("proxy", manager, A, stop)
     line = capsys.readouterr().err
-    assert ("service has a disturbance" in line) == (second == "same")
+    assert ("Several leases lost contact" in line) == (second == "same")
     if second == "refused":
         assert "key refused" in line and result == 77
     if second == "same":
@@ -171,7 +171,7 @@ def test_portal_transport(manager, capsys):
 
     for worker in (A, B):
         compute_session.helper("proxy", manager, worker, stop)
-    assert capsys.readouterr().err.count("service has a disturbance") == 1
+    assert capsys.readouterr().err.count("Several leases lost contact") == 1
 
 
 @pytest.mark.parametrize("http", [True, False])
@@ -198,7 +198,7 @@ def test_check_recognizes_a_failure_stored_by_its_proxy(manager, monkeypatch):
     monkeypatch.setattr(compute_calls, "run", run)
     args = SimpleNamespace(leases=[A, B, C], tools=None, as_json=False)
     text, code = look.check_command(manager, args)
-    assert code and text.count("service has a disturbance") == 1 and "key refused" in text
+    assert code and text.count("Several leases lost contact") == 1 and "key refused" in text
 
 
 def test_login_retry_preserves_the_start_of_a_disturbance(manager, monkeypatch):
@@ -210,3 +210,21 @@ def test_login_retry_preserves_the_start_of_a_disturbance(manager, monkeypatch):
         monkeypatch.setattr(look.time, "time", lambda: when)
         report = login(manager, handle, TimeoutError())
     assert report["since"] == "1970-01-01T00:16:40Z"
+
+
+def test_shared_transport_loss_leaves_cause_and_machine_state_unknown(manager):
+    from dot_bridge.compute_disturbance import detect
+
+    report, affected = detect(manager.records(), {A: "TimeoutError", B: "TimeoutError"})
+    assert affected == {A, B}
+    message = report["disturbance"]["detail"]
+    assert "network" in message and "unknown" in message
+    assert "service has a disturbance" not in message and "keep running" not in message
+
+
+def test_expiry_of_two_leases_is_not_a_disturbance(manager):
+    from dot_bridge.compute_disturbance import detect
+
+    for handle in (A, B):
+        manager.record(handle)["compute"]["grant"] = 1000
+    assert detect(manager.records(), {A: "TimeoutError", B: "TimeoutError"}) == ({}, set())
