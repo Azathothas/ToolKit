@@ -112,5 +112,6 @@ def test_fleet_guide_sizes_one_measurement_for_eighteen_hosts():
 def test_relay_guide_explains_both_ways_and_limits():
     assert "public DERP server" in reference.COMPUTE
     assert "one extra round trip" in reference.COMPUTE
+    assert "SSH tries the relay alone first" in reference.COMPUTE
     assert "large upload" in reference.COMPUTE
     assert "detached jobs" in reference.COMPUTE

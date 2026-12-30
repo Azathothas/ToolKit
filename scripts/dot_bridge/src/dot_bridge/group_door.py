@@ -6,7 +6,7 @@ only, and takes the care of processes and files from share_door, which lies besi
     look       start again what has ended, and print the same
     leave      end everything of the group here and delete its files, with the key
     run        hold the door: one OpenSSH server for each connection that the relay brings
-    dial NAME  the way to another machine of the group, as the ProxyCommand of ssh
+    dial NAME [login]  the ProxyCommand of ssh. Only a login tries a relay-only pair first.
 
 Both keys of the machine are made here and never leave it. The others get the public halves from the owner's PC, which
 is in no connection. The relay carries SSH and sees no content. Nothing listens on the network of the machine: the
@@ -23,11 +23,13 @@ import os
 import pwd
 import re
 import secrets
+import select
 import shutil
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -69,8 +71,7 @@ def stored(name):
 
 
 def own_pair():
-    """The pair of this machine at the relay: its name, the token of those who connect, and its end. The token of the
-    node stays in podnet's own folder."""
+    """Keep the two ways and any separate login pair together. Node tokens stay with podnet."""
     pair = stored("pair")
     if pair.get("expires", 0) - time.time() < LEAD_S:
         done = podnet("pair", "--json")
@@ -78,6 +79,15 @@ def own_pair():
             raise OSError("the relay gave no pair: " + told(done.stderr))
         made = json.loads(done.stdout)
         pair = {"name": made["name"], "token": made["connect_token"], "expires": made["expires"] // 1000}
+        # A two-way pair always seals its sessions, even with connect --no-derp.
+        # Only a separate relay-only pair avoids that handshake. SSH still checks the host key.
+        if "\n" in pair["token"]:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                quick = podnet("pair", "--json", "--no-derp")
+                if not quick.returncode:
+                    login = json.loads(quick.stdout)
+                    pair["login"] = {"name": login["name"], "token": login["connect_token"]}
+                    pair["expires"] = min(pair["expires"], login["expires"] // 1000)
         door.write(TOP / "pair", json.dumps(pair))
     return pair
 
@@ -103,12 +113,12 @@ def accepts_wait():
     return help_result.returncode != 64
 
 
-def way_in(pair, token_file):
+def way_in(pair, token_file, wait_s=TRY_S):
     # An interrupted update may leave the pairs and the installed binary from different revisions.
     supported = pair.get("wait_supported")
     if type(supported) is not bool or pair.get("router") != router_identity():
         supported = accepts_wait()
-    wait = ["--wait", str(TRY_S)] if supported else []
+    wait = ["--wait", str(wait_s)] if supported else []
     return [
         str(PODNET),
         "relay",
@@ -212,21 +222,28 @@ def run():
             server.bind(str(SOCKET))
             server.listen(CONNECTIONS)
             server.settimeout(1)
-            relay, live, number, pause, again = None, [], 0, 1, 0.0
+            nodes, live, number = {}, [], 0
             while pair := stored("pair"):
                 now = time.monotonic()
-                if (relay is None or relay.poll() is not None) and now >= again and (TOP / "authorized_keys").exists():
+                for ready_file, route in (("ready", pair), ("login-ready", pair.get("login"))):
+                    if not route:
+                        continue
+                    relay, pause, again = nodes.get(ready_file, (None, 1, 0.0))
+                    if relay is not None and relay.poll() is None:
+                        continue
+                    if now < again or not (TOP / "authorized_keys").exists():
+                        continue
                     pause = 1 if now - again > 120 else min(60, pause * 2)
-                    again = now + pause
-                    with (TOP / "ready").open("w") as ready, (TOP / "node.log").open("a") as log:
+                    with (TOP / ready_file).open("w") as ready, (TOP / "node.log").open("a") as log:
                         relay = subprocess.Popen(
-                            node(pair),
+                            node(route),
                             env=environment(),
                             stdin=subprocess.DEVNULL,
                             stdout=ready,
                             stderr=log,
                             preexec_fn=lambda: libc.prctl(1, signal.SIGKILL),
                         )
+                    nodes[ready_file] = relay, pause, now + pause
                 with contextlib.suppress(OSError):  # Nobody came, or no process is free.
                     peer, _ = server.accept()
                     if len(live) < CONNECTIONS:
@@ -258,6 +275,8 @@ def unit(program):
 def start():
     if running():
         return
+    for name in ("ready", "login-ready"):
+        door.clear(TOP / name)
     program = TOP / "group_door.py"
     if not unit(program):
         quiet = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
@@ -382,12 +401,16 @@ def apply(spec):
         if spec["pairs"]:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 capability = dict(router=router_identity(), wait_supported=accepts_wait())
+        files = set(spec["pairs"])
         for name, pair in spec["pairs"].items():
             pair.update(capability)
             door.write(TOP / "tokens" / name, pair.pop("token"))
+            if login := pair.get("login"):
+                files.add(name + ".login")
+                door.write(TOP / "tokens" / (name + ".login"), login.pop("token"))
         door.write(TOP / "pairs", json.dumps(spec["pairs"]))
         for old in (TOP / "tokens").iterdir():
-            if old.name not in spec["pairs"]:
+            if old.name not in files:
                 door.clear(old)
         ssh_config(spec["ssh_config"])
         door.write(TOP / "revision", str(spec["revision"]))
@@ -402,7 +425,8 @@ def state():
         shut()
     start()
     until = time.monotonic() + READY_S
-    while not (up := bool(running() and door.read(TOP / "ready").strip())) and time.monotonic() < until:
+    ready = ["ready", "login-ready"] if "login" in pair else ["ready"]
+    while not (up := bool(running() and any(door.read(TOP / f).strip() for f in ready))) and time.monotonic() < until:
         time.sleep(0.2)
     return {**keys, "pair": pair, "up": up, "why": None if up else told(door.read(TOP / "node.log"))}
 
@@ -422,8 +446,10 @@ def leave():
             door.clear(TOP / name)
         # Keep the node alive until it has told operators that this pair ended.
         if pair and PODNET.exists():
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                podnet("stop", pair["name"])
+            for route in (pair, pair.get("login")):
+                if route:
+                    with contextlib.suppress(OSError, subprocess.SubprocessError):
+                        podnet("stop", route["name"])
         door.clear(TOP / "pair")
         if SYSTEMD.is_dir():
             order = 'systemctl disable --now "$1"; rm -f "/etc/systemd/system/$1"; systemctl daemon-reload'
@@ -447,7 +473,62 @@ def dials():
 # --- to another machine --------------------------------------------------------------------------------------
 
 
-def dial(name):
+def carry(source, sink):
+    """Forward an SSH stream between the two pipes without copying it through Python."""
+    try:
+        while os.splice(source, sink, 1 << 20):
+            pass
+    except BrokenPipeError:
+        pass
+    finally:
+        os.close(sink)
+
+
+def transfer(name):
+    """The same ProxyCommand serves scp, sftp and rsync. Older ssh has no Match command."""
+    with contextlib.suppress(OSError):
+        args = Path(f"/proc/{os.getppid()}/cmdline").read_bytes().split(b"\0")
+        if os.path.basename(args[0]) == b"ssh":
+            for index, arg in enumerate(args[1:-1], 1):
+                if arg.rsplit(b"@", 1)[-1] == os.fsencode(name):
+                    command = args[index + 1].split(b" ", 1)[0]
+                    return os.path.basename(command) in (b"sftp", b"scp", b"rsync")
+    return False
+
+
+def first_byte(child, until, greeting):
+    """Send only the client's public SSH identification while waiting for the server.
+
+    Keep it for a possible second attempt. The server can also speak first.
+    """
+    sent = False
+    while True:
+        if not sent and greeting.endswith(b"\n"):
+            if re.fullmatch(rb"SSH-2\.0-[ -~]+\r\n", greeting):
+                with contextlib.suppress(BrokenPipeError):
+                    child.stdin.write(greeting)
+                sent = True
+        inputs = [child.stdout]
+        if not sent and len(greeting) < 255 and not greeting.endswith(b"\n"):
+            inputs.append(0)
+        ready = select.select(inputs, [], [], max(0, until - time.monotonic()))[0]
+        if not ready:
+            return None
+        if child.stdout in ready:
+            first = os.read(child.stdout.fileno(), 1)
+            if first and not sent and greeting:
+                with contextlib.suppress(BrokenPipeError):
+                    child.stdin.write(greeting)
+            return first
+        byte = os.read(0, 1)
+        if not byte:
+            child.stdin.close()
+            sent = True
+        else:
+            greeting.extend(byte)
+
+
+def dial(name, purpose=None):
     """Let podnet wait for the node before it opens the SSH stream. A cut stream cannot be replayed."""
     pair = stored("pairs").get(name)
     if pair is None:
@@ -470,20 +551,69 @@ def dial(name):
     for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(number, stop)
     began = time.monotonic()
-    argv = way_in(pair, TOP / "tokens" / name)  # A Ctrl-C of the terminal must not cut it either.
-    child = subprocess.Popen(argv, env=environment(), stderr=subprocess.PIPE, process_group=0)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        child.wait(2)
-    if child.returncode is None:
-        # ssh sees EOF from podnet only after this parent releases its copy of the output.
-        nothing = os.open(os.devnull, os.O_RDWR)
-        try:
-            os.dup2(nothing, 0)
-            os.dup2(nothing, 1)
-        finally:
-            os.close(nothing)
-    said = child.stderr.read().decode(errors="replace")
-    code, now = child.wait(), time.monotonic()
+    token = TOP / "tokens" / name
+    unanswered = False
+    if purpose == "login" and (login := pair.get("login")) and not transfer(name):
+        unanswered = True
+        # Only the identification can be repeated. Any byte back commits us to this connection.
+        greeting = bytearray()
+        for route, path, until in (
+            ({**pair, "name": login["name"]}, token.with_name(name + ".login"), began + TRY_S / 3),
+            (pair, token, began + TRY_S),
+        ):
+            argv = way_in(route, path, max(0, round(until - time.monotonic())))
+            child = subprocess.Popen(
+                argv,
+                env=environment(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                process_group=0,
+                bufsize=0,
+            )
+            with child:
+                first = first_byte(child, until, greeting)
+                if first is None:
+                    child.kill()
+                    code, said = UNREACHED, f"no SSH answer within {TRY_S} s"
+                elif first:
+                    unanswered = False
+                    os.write(1, first)
+                    if not child.stdin.closed:
+                        threading.Thread(target=carry, args=(0, os.dup(child.stdin.fileno())), daemon=True).start()
+                        child.stdin.close()
+                    carry(child.stdout.fileno(), 1)
+                    said = child.stderr.read().decode(errors="replace")
+                    code = child.wait()
+                    break
+                else:
+                    child.stdin.close()
+                    try:
+                        code = child.wait(timeout=max(0, until - time.monotonic()))
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        code = UNREACHED
+                    said = child.stderr.read().decode(errors="replace")
+                    # EOF, unreachable, offline, refused or timed out. Never retry a missing file.
+                    if code not in (0, UNREACHED, 75, 77, 78, 124):
+                        break
+                    code = code or UNREACHED
+    else:
+        argv = way_in(pair, token)  # A Ctrl-C of the terminal must not cut it either.
+        child = subprocess.Popen(argv, env=environment(), stderr=subprocess.PIPE, process_group=0)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(2)
+        if child.returncode is None:
+            # ssh sees EOF from podnet only after this parent releases its copy of the output.
+            nothing = os.open(os.devnull, os.O_RDWR)
+            try:
+                os.dup2(nothing, 0)
+                os.dup2(nothing, 1)
+            finally:
+                os.close(nothing)
+        said = child.stderr.read().decode(errors="replace")
+        code = child.wait()
+    now = time.monotonic()
     if code == 66:
         print(
             f"The group token file for {name} is missing. No connection opened. "
@@ -498,14 +628,17 @@ def dial(name):
         )
         # podnet ends with 69 for a session that was cut, too. Then what ssh carried is not whole.
         what = "Cut or failed: the connection" if code == UNREACHED else "Connection failed"
-        if code == UNREACHED:
+        if unanswered:
+            what = "Connection failed"
+            over += "No command was sent. "
+        elif code == UNREACHED:
             over += "The remote command may have run. Check its result before repeating it. "
         print(
             f"{what} to {name} over the relay: {told(said, 0)}\n{over}The way through your PC is slower and "
             f"needs no relay. Run there: scp -3 {own}.dbr:FILE {name}.dbr:FILE",
             file=sys.stderr,
         )
-    elif now - began < 2:  # podnet says nothing about it.
+    elif purpose != "login" and now - began < 2:  # podnet says nothing about it.
         print(
             f"{name} closed the connection. Its group door accepts up to {CONNECTIONS} connections. If it is full, close one and retry.",
             file=sys.stderr,

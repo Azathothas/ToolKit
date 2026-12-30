@@ -175,7 +175,10 @@ def list_for(home, label, note, crew):
             mark,
             told,
             key=f"{PLACE}/client",
-            where=[f"ProxyCommand /usr/bin/python3 -IB {PLACE}/group_door.py dial {name}"],
+            where=[
+                f"ProxyCommand /usr/bin/python3 -IB {PLACE}/group_door.py dial {name}"
+                + (" login" if "login" in pairs[name] else "")
+            ],
             known=f"{PLACE}/known_hosts",
         )
         for name in crew
@@ -236,13 +239,28 @@ def checked(said):
     for key in keys.values():
         compute_keys.fingerprint(key)
     name, token, expires = (said["pair"][k] for k in ("name", "token", "expires"))
+    pair_name = r"[A-Za-z0-9][A-Za-z0-9-]{7,79}"
     require(
-        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{7,79}", str(name))
+        isinstance(name, str)
+        and re.fullmatch(pair_name, name)
         and isinstance(token, str)
         and re.fullmatch(r"[A-Za-z0-9_.~+/=-]{16,512}|layer-ways1\+\n[A-Za-z0-9_-]{16,64000}", token),
         "The lease gave no usable answer about its group.",
     )
     pair = {"name": name, "token": token, "expires": max(0, min(int(expires), int(time.time()) + 90 * 86_400))}
+    if "login" in said["pair"]:
+        login = said["pair"]["login"]
+        require(
+            "\n" in token
+            and isinstance(login, dict)
+            and isinstance(login.get("name"), str)
+            and re.fullmatch(pair_name, login["name"])
+            and login["name"] != name
+            and isinstance(login.get("token"), str)
+            and re.fullmatch(r"[A-Za-z0-9_.~+/=-]{16,512}", login["token"]),
+            "The lease gave no usable answer about its group.",
+        )
+        pair["login"] = {"name": login["name"], "token": login["token"]}
     why = None if said["up"] is True else stderr_detail(str(said.get("why")))[:200]
     return keys, pair, why
 

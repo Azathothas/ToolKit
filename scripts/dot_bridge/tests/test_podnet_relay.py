@@ -227,3 +227,88 @@ def test_versions(relay, tmp_path, node, operator, monkeypatch):
                         client.kill()
             finally:
                 server.kill()
+
+
+@pytest.mark.parametrize("version", [30, 32])
+def test_login_reaches_the_ssh_banner_in_two_relay_round_trips(relay, tmp_path, monkeypatch, version):
+    """Count changes of direction through the relay up to the first SSH byte, independent of latency."""
+    command, env = relay
+    turns, opens = [], []
+    send = Relay.send
+
+    def record(self, data):
+        if isinstance(data, dict) and data["type"] == "open":
+            opens.append(1)
+        if opens:
+            to = "node" if self.path.startswith("/v1/node/") else "client"
+            if not turns or turns[-1] != to:
+                turns.append(to)
+        send(self, data)
+
+    monkeypatch.setattr(Relay, "send", record)
+    options = ["--no-derp"] if version == 32 else []
+    pair = json.loads(subprocess.check_output(command(version, "pair", "--json", *options), env=env, timeout=10))
+    tokens = tmp_path / "tokens"
+    tokens.mkdir()
+    token = tokens / ("peer.login" if version == 32 else "peer")
+    token.write_bytes(pair["connect_token"].encode())
+    token.chmod(0o600)
+    route = {"name": pair["name"]}
+    if version == 32:
+        # A successful first dial must not even open the fallback file.
+        route = {"name": "p-fallback", "login": route}
+    (tmp_path / "pairs").write_text(json.dumps({"peer": {**route, "expires": pair["expires"] // 1000}}))
+    child_code = """
+import sys
+from pathlib import Path
+from dot_bridge import group_door as door
+door.TOP,door.PODNET = map(Path,sys.argv[1:3])
+way = door.way_in
+door.way_in = lambda *a: way(*a) + sys.argv[3:]
+sys.exit(door.dial("peer","login"))
+"""
+    with socket.socket() as target:
+        target.bind(("127.0.0.1", 0))
+        target.listen()
+        target.settimeout(6)
+        argv = command(
+            version, "node", pair["name"], "--to", f"127.0.0.1:{target.getsockname()[1]}", "--resume", "--json"
+        )
+        with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE) as node:
+            try:
+                assert select.select([node.stdout], [], [], 6)[0] and node.stdout.readline()
+                client = [
+                    sys.executable,
+                    "-IB",
+                    "-c",
+                    child_code,
+                    str(tmp_path),
+                    argv[0],
+                    "--no-proxy",
+                    "--ca-file",
+                    str(tmp_path / "ca"),
+                ]
+                with subprocess.Popen(client, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as dial:
+                    try:
+                        # SSH sends its identification immediately. Withholding it would serialize
+                        # the two greetings and delay key exchange by another network turn.
+                        banner = b"SSH-2.0-client\r\n"
+                        dial.stdin.write(banner)
+                        dial.stdin.flush()
+                        with target.accept()[0] as peer:
+                            peer.settimeout(2)
+                            assert peer.recv(len(banner), socket.MSG_WAITALL) == banner
+                            # Count through the first SSH byte sent by the client.
+                            assert turns == ["node", "client", "node", "client", "node"]
+                            peer.sendall(b"SSH-2.0-test\r\n")
+                            assert (
+                                select.select([dial.stdout], [], [], 5)[0]
+                                and dial.stdout.readline() == b"SSH-2.0-test\r\n"
+                            )
+                            assert len(opens) == 1
+                        dial.stdin.close()
+                        dial.wait(timeout=6)
+                    finally:
+                        dial.terminate()
+            finally:
+                node.kill()

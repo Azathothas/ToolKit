@@ -44,7 +44,7 @@ def both(one, two):
     threading.Thread(target=way, args=(one, two), daemon=True).start(); way(two, one)
 if verb == "pair":
     name, token = "p-" + secrets.token_hex(16), secrets.token_hex(32)
-    if (relay / "two").exists():
+    if (relay / "two").exists() and "--no-derp" not in words:
         token = "layer-ways1+\\n" + token
     (relay / (name + ".token")).write_text(token)
     print(json.dumps({"name": name, "connect_token": token, "expires": int(time.time() * 1000) + 259200000}))
@@ -65,6 +65,17 @@ elif verb == "connect":
     assert all(expected.splitlines()[-1] not in word for word in [*words, *os.environ.values()])
     if Path(words[words.index("--token-file") + 1]).read_text() != expected:
         print("podnet: the relay refused the connect token", file=sys.stderr); sys.exit(78)
+    mode = "both" if len(expected.splitlines()) > 1 else "relay"
+    with (relay / "attempts").open("a") as f: f.write(mode + "\\n")
+    issue = relay / mode
+    if issue.exists():
+        fault = issue.read_text()
+        if fault == "stall": time.sleep(16)
+        if fault == "cut":
+            os.write(1, b"S")
+            sys.exit(69)
+        if fault == "eof": sys.exit(0)
+        sys.exit(int(fault))
     s = socket.socket(socket.AF_UNIX)
     until = time.monotonic() + int(words[words.index("--wait") + 1])
     while True:
@@ -424,3 +435,61 @@ def test_removing_an_unreachable_member_keeps_other_logins_and_detached_work(tea
         for pid in jobs + foreground:
             if alive(pid):
                 os.kill(pid, signal.SIGTERM)
+
+
+def test_login_tries_the_relay_before_both_ways(team):
+    relay = team.top / "the-relay"
+    (relay / "two").touch()
+    team.join("a")
+    team.join("b")
+    attempts = relay / "attempts"
+    marker = team.top / "commands"
+    for fault in ("", "69", "75", "77", "78", "124", "eof", "stall", "cut", "66", "64"):
+        attempts.write_text("")
+        marker.write_text("")
+        if fault:
+            (relay / "relay").write_text(fault)
+        done = team.ssh("a", "b", f"echo once >> {marker}")
+        if fault in ("cut", "66", "64"):
+            assert done.returncode == 255 and not marker.read_text()
+            assert attempts.read_text().splitlines() == ["relay"]
+        else:
+            assert done.returncode == 0 and marker.read_text() == "once\n"
+            assert attempts.read_text().splitlines() == (["relay", "both"] if fault else ["relay"])
+    # Direct helper calls for long-lived work keep both ways from the start.
+    attempts.write_text("")
+    command = f"ProxyCommand={PYTHON} -IB {team.folder('a')}/group_door.py dial b"
+    assert team.ssh("a", "b", "true", options=["-o", command]).returncode == 0
+    assert attempts.read_text().splitlines() == ["both"]
+    pair = json.loads((team.folder("b") / "pair").read_text())
+    assert pair["login"]["token"] not in json.dumps([team.sent, team.rows])
+    assert pair["login"]["token"] not in (team.folder("a") / "pairs").read_text()
+
+
+def test_both_ways_share_one_login_deadline(team):
+    from dot_bridge import group_door
+
+    relay = team.top / "the-relay"
+    (relay / "two").touch()
+    team.join("a")
+    team.join("b")
+    for mode in ("relay", "both"):
+        (relay / mode).write_text("stall")
+    start = time.monotonic()
+    done = team.ssh("a", "b", "true")
+    assert time.monotonic() - start < group_door.TRY_S + 2
+    assert done.returncode == 255 and "scp -3 a.dbr:FILE b.dbr:FILE" in done.stderr
+    assert (relay / "attempts").read_text().splitlines() == ["relay", "both"]
+    assert "No command was sent" in done.stderr and "may have run" not in done.stderr
+
+
+def test_group_transfer_starts_on_both_ways(team):
+    relay = team.top / "the-relay"
+    (relay / "two").touch()
+    team.join("a")
+    team.join("b")
+    source = team.top / "note"
+    source.write_bytes(os.urandom(65537))
+    result = team.ssh("a", None, str(source), f"b:{team.top}/received", program="scp")
+    assert result.returncode == 0 and (team.top / "received").read_bytes() == source.read_bytes()
+    assert (relay / "attempts").read_text().splitlines() == ["both"]

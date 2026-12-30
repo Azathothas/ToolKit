@@ -661,3 +661,16 @@ def test_missing_operator_file_names_the_group_update(monkeypatch, capsys):
     assert group_door.dial("peer") == 66
     said = capsys.readouterr().err
     assert "token file" in said and "group" in said and "private-path" not in said
+
+
+def test_login_pair_is_checked_and_kept_private(owner):
+    token = "layer-ways1+\n" + "private-second-line" * 30
+    login = {"name": "p-login-relay", "token": "private-login-token"}
+    owner.machine.says = answer("dev", token=token, login=login)
+    out, code = owner.run("group", "dev", "--join", "team")
+    assert code == 0
+    assert owner.machine.list["pairs"]["dev"]["login"] == login
+    assert login["token"] not in json.dumps([out, owner.machine.calls, owner.m.record(HANDLE)])
+    for bad in (dict(login, name="--help"), dict(login, token=token)):
+        with pytest.raises(BridgeError):
+            compute_group.checked(answer("dev", token=token, login=bad))
