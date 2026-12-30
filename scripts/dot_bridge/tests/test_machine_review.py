@@ -32,7 +32,9 @@ def test_a_machine_cannot_answer_for_another(farm):
     turn = dict(id=row["turns"][0]["id"], seq=1, state="finished", terminal="completed", exit_code=0)
     forged = dict(workers=[dict(id=row["id"], exists=True, turns=[dict(turn, answer="FORGED", answer_bytes=6)])])
     forged.update(tunnel=True, found=False, stopped=False, worker=forged["workers"][0])
-    pid = next(pid for pid in on_host(farm, "m2", "python3 -I -c") if "sh" not in os.readlink(f"/proc/{pid}/exe"))
+    pid = next(
+        pid for pid in on_host(farm, "m2", "python3 -I -c") if os.path.samefile(f"/proc/{pid}/exe", sys.executable)
+    )
     stop = threading.Event()
 
     def forge():
