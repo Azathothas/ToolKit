@@ -270,7 +270,9 @@ def worker_usage(home):
     history = _worker_history(home)
     with history.index.lock:
         _worker_histories._read(history, False, None, None)
-        return history.counter.summary(history.last_time)
+        usage = history.counter.summary(history.last_time)
+        usage["tokens_at_refusals"] = usage["tokens_at_refusals"].copy()
+        return usage
 
 
 def expire_work(db, now):

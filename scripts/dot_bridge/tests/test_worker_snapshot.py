@@ -55,3 +55,18 @@ def test_interrupted_fold_does_not_publish_a_partial_estimate(tmp_path, monkeypa
         with pytest.raises(MemoryError):
             placement.worker_usage(tmp_path)
     assert placement.worker_usage(tmp_path) == dot_limits.worker_estimate(tmp_path)
+
+
+def test_published_refusal_samples_survive_the_next_read(tmp_path, monkeypatch):
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    now = 2_000_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    ledger.ledger_path.write_bytes(row(now - 5, 10))
+    published = placement.worker_usage(tmp_path)
+    with ledger.ledger_path.open("ab") as stream:
+        stream.write(row(now - 2, 0, status="refused", error_code=dot_limits.WORKER))
+    # A logged-in reader can see an ordinary refusal without a new scoped marker.
+    monkeypatch.setattr(dot_limits, "scope", lambda home: "member")
+    assert placement.worker_usage(tmp_path)["tokens_at_refusals"] == [10]
+    assert published["tokens_at_refusals"] == []
