@@ -666,6 +666,7 @@ class Call:
         guests = [
             name for name in names if "guest_options" in rows[name][1]["compute"] and not was_admitted(rows[name][1])
         ]
+        done = self.side(measure_one, names, len(names))
         if guests:
             from .compute_guest import stage_candidate
 
@@ -675,17 +676,7 @@ class Call:
                 if prepared:
                     self.prepared[handle] = prepared
 
-            def batch(action):
-                if action == "stage":
-                    # If staging did not finish, the selected lease repeats it during normal admission.
-                    return self.side(stage, guests, STARTS_AT_ONCE)
-                return self.side(measure_one, names, len(names))
-
-            done = self.side(batch, ["measure", "stage"], 2)["measure"]
-            if isinstance(done, Exception):
-                raise done
-        else:
-            done = self.side(measure_one, names, len(names))
+            self.side(stage, guests, STARTS_AT_ONCE)
         # A failed fresh sample must also supersede any older speed when this call builds its comparison.
         self.accounts.update({name: rows[name][1].get("account") for name in names})
         self.speeds.update({name: None if isinstance(speed, Exception) else speed for name, speed in done.items()})

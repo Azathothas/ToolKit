@@ -1077,7 +1077,7 @@ def test_screen_hosts_before_building_the_selected_guest(cloud, monkeypatch, fau
     built = []
     calls = []
     clock = {"build": 0, "probe": 0, "stage": 0}
-    probe_started, stage_started = threading.Event(), threading.Event()
+    measured = set()
     sampled = time.time() - 1
     end_one = compute_fleet.end_one
 
@@ -1089,8 +1089,7 @@ def test_screen_hosts_before_building_the_selected_guest(cloud, monkeypatch, fau
     monkeypatch.setattr(compute_fleet, "end_one", end_host)
 
     def stage(manager, handle, fleet):
-        stage_started.set()
-        assert probe_started.wait(5)
+        assert len(measured) == 4, "staging competes with the host samples"
         clock["stage"] = 90
         return handle
 
@@ -1115,8 +1114,7 @@ def test_screen_hosts_before_building_the_selected_guest(cloud, monkeypatch, fau
     def probe(manager, handle, **options):
         member = manager.record(handle)["compute"]
         calls.append(("probe", member["alias"]))
-        probe_started.set()
-        assert stage_started.wait(5)
+        time.sleep(0.05)  # Give a concurrent staging task time to run.
         clock["probe"] = 80
         speed = dict(
             cpu=EPYC,
@@ -1140,6 +1138,7 @@ def test_screen_hosts_before_building_the_selected_guest(cloud, monkeypatch, fau
             look.network.remember(m, rounds, "b", sampled)
 
         look.change(manager, handle, save)
+        measured.add(handle)
         return handle, speed
 
     monkeypatch.setattr(compute_admission, "launch", launch)
@@ -1150,8 +1149,7 @@ def test_screen_hosts_before_building_the_selected_guest(cloud, monkeypatch, fau
     assert "work-1" in cloud.ended and "work-1" not in built
     assert [kind for kind, _ in calls] == ["probe"] * 4 + ["build"]
     assert clock == {"build": 310, "probe": 80, "stage": 90}
-    elapsed = max(clock["stage"], clock["probe"]) + clock["build"]
-    assert elapsed == 400 and 90 + 310 + 80 - elapsed == 80
+    assert len(measured) == 4
 
 
 def test_screening_executes_on_container_without_guest_login(cloud, monkeypatch):
