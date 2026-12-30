@@ -416,3 +416,19 @@ def test_stop_requires_the_original_worker_to_remain_available(h, monkeypatch, t
     with pytest.raises(ValueError, match="original worker"):
         replay.stop(work.home, ref, h.asb, yes=True)
     assert not h.asb.interrupts
+
+
+def test_replay_preview_during_account_pause(h, monkeypatch, tmp_path):
+    from dot_bridge.gateway_share import Shares
+
+    work = stale_work(h, monkeypatch, tmp_path, True, "responses")
+    work.post(work.next("check"))
+    admin = Shares(h.home)
+    account = h.where()[0]
+    admin.pause(account, None)
+    work.prior.unlink()
+    (entry,) = replay.status(work.home, h.asb)["pending"]
+    assert replay.stop(work.home, entry["ref"], h.asb)["status"] == "confirmation_required"
+    assert not work.prior.exists() and not h.asb.interrupts
+    assert work.post(work.next("continue")).status_code != 200
+    assert len(h.asb.added) == 1 and admin.paused(account, "both")
