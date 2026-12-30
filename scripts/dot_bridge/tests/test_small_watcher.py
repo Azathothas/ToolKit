@@ -51,13 +51,18 @@ def healthy(port):
 def test_a_plain_gateway_has_a_small_watcher_and_restarts(start, tmp_path):
     port = free_port()
     watcher = start("serve", "--port", str(port), "--token", "test-bearer")
-    first = healthy(port)
+    healthy(port)
+    supervisor = psutil.Process(watcher.pid)
+    (first,) = supervisor.children()
     # -X importtime counts for the watcher alone: its worker gets a command line of its own.
     loaded = (tmp_path / "err").read_text(encoding="utf-8", errors="replace")
     assert "dot_bridge.gateway_restart\n" in loaded
     assert not any(f"dot_bridge.{name}\n" in loaded for name in ("cli", "gateway", "http_server", "agents"))
     assert start("gateway", "restart", "--graceful", "--port", str(port), "--drain-seconds", "0").wait(60) == 0
-    assert healthy(port)["started_at"] != first["started_at"]
+    _, alive = psutil.wait_procs([first], timeout=15)
+    assert not alive
+    assert "started_at" in healthy(port)
+    assert any(child != first for child in supervisor.children())
     assert watcher.poll() is None
     children = psutil.Process(watcher.pid).children(recursive=True)
     watcher.kill()
