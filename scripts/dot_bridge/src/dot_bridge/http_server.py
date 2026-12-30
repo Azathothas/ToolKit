@@ -3736,7 +3736,13 @@ def create_http_server(
             return self._router is not None and self._router is state.codex_pool
 
         def _check_windows(self, contexts):
-            profiles = {ctx.codex_home: ctx for ctx in contexts}
+            profiles = {}
+            for ctx in contexts:
+                try:
+                    shares.require_usage_read(ctx.name)
+                except BridgeError:
+                    continue
+                profiles[ctx.codex_home] = ctx
             home = codex_limits.reserve(profiles)
             if home is None:
                 return
@@ -3748,6 +3754,7 @@ def create_http_server(
                         bundle = dispatcher._get_clients(ctx)
                         member = next(m for m in pool_config.members if m.profile == ctx)
                         member.verify_account(_account_id(bundle, member))
+                        shares.require_usage_read(ctx.name)
                         bundle.backend.get_usage()
                 except Exception:
                     pass  # No evidence. Keep the refusal and the shared cooldown.

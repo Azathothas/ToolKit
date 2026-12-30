@@ -1014,3 +1014,16 @@ def test_paused_refused_owner_still_requires_its_history(reserve):
     response = reserve.ask("thread", DOT_MODEL, items=("edited first message",))
     assert response.status_code == 429 and "history" in response.json()["error"]["message"]
     assert len(reserve.turns) == 1
+
+
+@pytest.mark.parametrize("credit", ["dot", "codex"])
+def test_window_probe_skips_paused_identity(reserve, tmp_path, credit):
+    reserve.shares.set(*CODEX, 2, None)
+    for name in "ab":
+        codex_limits.remember(tmp_path / name)
+    reserve.shares.pause("a", None, credit)
+    bundles = [reserve.h.dispatcher._get_clients(SimpleNamespace(codex_home=tmp_path / name)) for name in "ab"]
+    assert reserve.ask("probe").status_code == 429
+    until(lambda: any(bundle.backend.get_usage.called for bundle in bundles))
+    bundles[0].backend.get_usage.assert_not_called()
+    bundles[1].backend.get_usage.assert_called_once()
