@@ -1192,3 +1192,22 @@ def test_full_profile_reports_account_leases_and_profiles_with_space(cloud, monk
     assert code == 1
     assert result["capacity"] == {"profile": "primary", "recorded_leases": 1, "available_profiles": {"second": 2}}
     assert "primary" in result["detail"] and "1 recorded lease" in result["detail"] and "second" in result["detail"]
+
+
+def test_cancel_can_end_unadmitted_spare_when_list_disk_is_full(cloud, monkeypatch):
+    cloud.bad["work-1"] = {"disk_free_bytes": 0}
+    report, code = cloud.up("work", "--count", "1", "--over", "1")
+    assert code and cloud.names(tagged=True) == ["work-1"]
+    ident = report["id"]
+    (handle,) = cloud.manager.records()
+    look.change(cloud.manager, handle, lambda m: m.update(guest_options={}, admitted_at=None))
+
+    def full(self, **changes):
+        raise OSError(28, "No space left")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compute_fleet.Fleet, "save", full)
+        result, code = cloud.up("--cancel", ident)
+        assert code and result["cancel_argv"][-1] == ident
+    assert cloud.names() == [] and cloud.leases == len(cloud.ended) == 1
+    assert cloud.up("--cancel", ident)[1] == 0

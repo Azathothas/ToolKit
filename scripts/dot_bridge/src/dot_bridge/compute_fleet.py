@@ -1070,10 +1070,24 @@ def cancel(manager, fleet, args, say):
     call = Call(manager, args, fleet, None, say)
     held = mine(manager, fleet.ident)
     # Remove unfinished handovers before ending their leases. Their absence after an end cannot prove delivery.
-    fleet.save(giving={name: handle for name, handle in fleet.data["giving"].items() if name not in held}, joining={})
+    giving = {name: handle for name, handle in fleet.data["giving"].items() if name not in held}
+    if giving != fleet.data["giving"] or fleet.data.get("joining"):
+        fleet.save(giving=giving, joining={})
     call.end(list(held))
     left, code = mine(manager, fleet.ident), int(bool(call.why))
-    fleet.save(state="open" if left else "cancelled")
+    try:
+        fleet.save(state="open" if left else "cancelled")
+    except OSError as exc:
+        from .compute_admission import prefix
+
+        report = call.report()
+        report.pop("continue_argv", None)
+        report.update(
+            detail=f"The cancellation was not saved ({exc.strerror}). Repeat the cancellation.",
+            cancel_argv=[*prefix(manager), "up", "--cancel", fleet.ident],
+        )
+        say(report["detail"])
+        return report, 1
     settle_quietly(manager.home)
     report = call.report()
     report.pop("continue_argv", None)
