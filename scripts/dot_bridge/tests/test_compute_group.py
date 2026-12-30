@@ -512,6 +512,7 @@ def test_a_cut_session_is_an_error_and_is_not_repeated(monkeypatch, capsys, dura
     assert group_door.dial("peer") == 69 and len(started) == 1
     said = capsys.readouterr().err
     assert said.startswith("Cut or failed: the connection to peer over the relay") and "session was cut" in said
+    assert "command may have run" in said and "before repeating" in said
 
 
 def test_leave_retries_a_local_cleanup_failure(owner, monkeypatch):

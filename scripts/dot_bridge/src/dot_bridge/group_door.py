@@ -455,6 +455,8 @@ def dial(name):
         )
         # podnet ends with 69 for a session that was cut, too. Then what ssh carried is not whole.
         what = "Cut or failed: the connection" if code == UNREACHED else "Connection failed"
+        if code == UNREACHED:
+            over += "The remote command may have run. Check its result before repeating it. "
         print(
             f"{what} to {name} over the relay: {told(said, 0)}\n{over}The way through your PC is slower and "
             f"needs no relay. Run there: scp -3 {own}.dbr:FILE {name}.dbr:FILE",
