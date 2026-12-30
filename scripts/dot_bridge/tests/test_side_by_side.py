@@ -530,7 +530,6 @@ def test_downgrade_names_guests_with_incompatible_or_unconfirmed_kits(update, mo
 
     args, root, home, launcher = update
     args.dry_run = dry_run
-    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
     monkeypatch.setattr(updater, "release", lambda _: TAG + target)
 
     def row(name, **member):
