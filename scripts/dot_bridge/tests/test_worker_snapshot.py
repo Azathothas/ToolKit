@@ -70,3 +70,27 @@ def test_published_refusal_samples_survive_the_next_read(tmp_path, monkeypatch):
     monkeypatch.setattr(dot_limits, "scope", lambda home: "member")
     assert placement.worker_usage(tmp_path)["tokens_at_refusals"] == [10]
     assert published["tokens_at_refusals"] == []
+
+
+def test_scoped_recovery_uses_the_ledger_observation_time(tmp_path, monkeypatch):
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    at = 2_000_000_000
+    ledger.ledger_path.write_bytes(row(at - 200, 20) + row(at - 10, 10))
+    clock = at
+    monkeypatch.setattr(time, "time", lambda: clock)
+    recovery = dict(at=at + 60, count=0, recovery=[at - 150, at + 60], recovered_reset=at - 100)
+
+    def state(home, code, key):
+        return recovery if code == dot_limits.WORKER else {}
+
+    def scope(home):
+        nonlocal clock
+        clock = at + 60
+        return "member"
+
+    monkeypatch.setattr(dot_limits, "scope", scope)
+    monkeypatch.setattr(dot_limits, "_account", state)
+    got = placement.worker_usage(tmp_path)
+    clock = at
+    assert got == dot_limits.worker_estimate(tmp_path)

@@ -148,8 +148,10 @@ class Observations:
     def _quota_revision(history, now):
         # Scoped recovery evidence may change in a sibling without a local ledger append.
         home = history.index.ledger.codex_home
-        evidence = dot_limits.member_evidence(home)
-        if not evidence:
+        account = dot_limits.scope(home)
+        if account:
+            evidence = dot_limits._state(home, account, dot_limits.WORKER, now)
+        else:
             # A legacy file can contain a future or expired observation. Its effective
             # markers depend on wall time even when its mtime stays the same.
             evidence = dot_limits._plane(
