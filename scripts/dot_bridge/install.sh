@@ -37,7 +37,11 @@ if [ "$remove" = no ]; then
     if [ -n "$ref" ]; then
         [ -z "$source" ] || fail "Choose one source."
         case $ref in *[!a-zA-Z0-9._/-]*) fail "Invalid git ref." ;; esac
-        source="git+https://github.com/Azathothas/ToolKit@$ref#subdirectory=scripts/dot_bridge"
+        case $ref in
+            dot-bridge-v*|????????????????????????????????????????)
+                source="https://github.com/Azathothas/ToolKit/archive/$ref.zip#subdirectory=scripts/dot_bridge" ;;
+            *) source="git+https://github.com/Azathothas/ToolKit@$ref#subdirectory=scripts/dot_bridge" ;;
+        esac
     else
         source=${source:-$here}
         if [ -f "$source/scripts/dot_bridge/pyproject.toml" ]; then source=$source/scripts/dot_bridge; fi
@@ -45,6 +49,26 @@ if [ "$remove" = no ]; then
         case $source in /*) ;; *) source=$PWD/$source ;; esac
     fi
 fi
+resolve_source() {
+    case $source in https://github.com/*/archive/*) ;; *) return ;; esac
+    case $ref in
+        *[!0-9a-f]*|'') commit= ;;
+        *) commit=$ref ;;
+    esac
+    if [ "${#commit}" -ne 40 ]; then
+        if ! command -v curl >/dev/null 2>&1; then
+            # A setup with Git and uv predates the archive installer.
+            source="git+https://github.com/Azathothas/ToolKit@$ref#subdirectory=scripts/dot_bridge"
+            return
+        fi
+        commit=$(curl -qfsSL --proto '=https' --proto-redir '=https' --max-time 20 \
+            -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/Azathothas/ToolKit/commits/$ref") ||
+            fail "Cannot resolve $ref. Check access to the release site, then rerun the installer." 4
+        case $commit in ''|*[!0-9a-f]*) fail "Invalid commit for $ref. Check the release site, then retry." 4 ;; esac
+        [ "${#commit}" -eq 40 ] || fail "Incomplete commit for $ref. Check the release site, then retry." 4
+    fi
+    source="https://github.com/Azathothas/ToolKit/archive/$commit.zip#subdirectory=scripts/dot_bridge"
+}
 pin=0.13.15
 uv="$root/tools/uv"
 if [ ! -x "$uv" ]; then
@@ -64,7 +88,7 @@ posix_action() {
     # Standalone copy checked against posix_install.py and the common receipt binder.
     pyflags=-IB
     if [ "$1" = holder ]; then pyflags=-ISB; fi
-    "$lock_python" "$pyflags" -c 'import sys; STANDALONE_SOURCE=sys.stdin.read(); exec(STANDALONE_SOURCE)' "$1" "$anchor" "$2" "$$" "$uv" "$source" <<'POSIX_INSTALL_PYTHON'
+    "$lock_python" "$pyflags" -c 'import sys; STANDALONE_SOURCE=sys.stdin.read(); exec(STANDALONE_SOURCE)' "$1" "$anchor" "$2" "$$" "$uv" "$source" "$ref" <<'POSIX_INSTALL_PYTHON'
 # SPDX-License-Identifier: 0BSD
 """Ownership, reader leases and publication of POSIX uv installations. Also runs in the standalone installer."""
 
@@ -868,12 +892,19 @@ def uninstall_schedules(launcher, *, preview):
 
 
 if __name__ == "__main__":
-    action, root, bins, pid, uv, source = sys.argv[1:]
+    action, root, bins, pid, uv, source, revision = sys.argv[1:]
+
+    def verify_candidate(candidate, private_bin, bins, source):
+        version = bind_candidate(candidate, private_bin, bins, source)
+        if revision.startswith("dot-bridge-v") and revision != "dot-bridge-v" + version:
+            raise ValueError("Installed version differs from the requested tag.")
+        return version
+
     try:
         if action in ("schedules", "preview-schedules"):
             uninstall_schedules(Path(bins) / "dot_bridge", preview=action == "preview-schedules")
             raise SystemExit(0)
-        installer_action(action, Path(root), Path(bins), int(pid), uv, source, bind_candidate)
+        installer_action(action, Path(root), Path(bins), int(pid), uv, source, verify_candidate)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(5) from None
@@ -1068,12 +1099,14 @@ if [ -f "$tools/dot-bridge/uv-receipt.toml" ]; then
     fi
     confirm "Replace the installed dot-bridge tool with $source?"
     verify_tool
+    resolve_source
     posix_action publish "$bin"
     published_by_installer=yes
     receipt=
 else
     if [ "$remove" = yes ]; then echo "No installed tool to remove."; exit 0; fi
     if [ "$dry" = yes ]; then echo "Initial install planned. Setup preview requires an installed tool."; exit 0; fi
+    resolve_source
     "$uv" tool install --python 3.13 "$source"
     lock_existing "$tools" "$bin"
 fi

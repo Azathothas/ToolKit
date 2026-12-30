@@ -512,3 +512,32 @@ def test_uninstall_removes_only_schedules_for_its_launcher(published, monkeypatc
         assert result.returncode == 0, result.stderr
         assert all(p.exists() == ("--dry-run" in options) for group in records[:2] for p in group)
         assert all(p.exists() for p in records[2])
+
+
+@pytest.mark.parametrize("reply", ["a" * 40, "<html>temporarily unavailable</html>", "abcd"])
+def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    uv_log = tmp_path / "uv-log"
+    executable(
+        bins / "uv",
+        """case "$*" in
+            --version) echo 'uv 0.13.15';;
+            'tool dir') echo "$HOME/tools";;
+            'tool dir --bin') echo "$HOME/bin";;
+            *) printf '%s\\n' "$@" > "$HOME/uv-log"; exit 19;;
+        esac
+        """,
+    )
+    executable(bins / "curl", "echo " + shlex.quote(reply))
+    env = dict(
+        os.environ, HOME=str(tmp_path), XDG_DATA_HOME=str(tmp_path), PATH=str(bins) + os.pathsep + os.environ["PATH"]
+    )
+    result = subprocess.run(
+        ["sh", PACKAGE / "install.sh", "--yes", "--ref", "dot-bridge-v0.2.3"], env=env, capture_output=True
+    )
+    if reply == "a" * 40:
+        assert result.returncode == 19
+        assert uv_log.read_text().splitlines()[-1] == updater.archive_url(reply)
+    else:
+        assert result.returncode != 0 and not uv_log.exists()
