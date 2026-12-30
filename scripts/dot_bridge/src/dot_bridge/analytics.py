@@ -947,7 +947,8 @@ def _member_record(item):
     return record
 
 
-def _segment_identity(handle):
+def ledger_metadata(handle):
+    """Identity, size and modification times of an open ledger file."""
     stat = os.fstat(handle.fileno())
     if os.name == "nt":
         # Python 3.13 exposes the creation time as st_ctime on Windows.
@@ -961,14 +962,18 @@ def _segment_identity(handle):
 
         info = FileBasicInfo()
         native = wintypes.HANDLE(msvcrt.get_osfhandle(handle.fileno()))
-        if not ctypes.windll.kernel32.GetFileInformationByHandleEx(native, 0, ctypes.byref(info), ctypes.sizeof(info)):
-            return None
-        changed = info.changed
+        ok = ctypes.windll.kernel32.GetFileInformationByHandleEx(native, 0, ctypes.byref(info), ctypes.sizeof(info))
+        changed = info.changed if ok else 0
     else:
         changed = stat.st_ctime_ns
-    if not changed or not stat.st_ino:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, changed
+
+
+def _segment_identity(handle):
+    device, inode, size, modified, changed = ledger_metadata(handle)
+    if not changed or not inode:
         return None
-    return f"{stat.st_dev} {stat.st_ino} {changed} {stat.st_mtime_ns} {stat.st_size}"
+    return f"{device} {inode} {changed} {modified} {size}"
 
 
 class AnalyticsLedger:

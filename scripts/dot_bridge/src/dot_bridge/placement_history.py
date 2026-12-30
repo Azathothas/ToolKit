@@ -24,13 +24,6 @@ def _stamp(value):
         return None
 
 
-def _metadata(stream):
-    # Always ask the open file. For a path, Windows reports the time of creation as ctime, and for an open file
-    # the time of the last change. The two differ from the first append on.
-    stat = os.fstat(stream.fileno())
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-
-
 @dataclass(frozen=True)
 class Cursor:
     file: int
@@ -157,9 +150,10 @@ class LedgerIndex:
 
     def _read_file(self, path, meta, prior, skip):
         with path.open("rb") as stream:
-            if not self._same_prefix(path, meta, _metadata(stream)):
+            if not self._same_prefix(path, meta, analytics.ledger_metadata(stream)):
                 raise OSError("Analytics file changed while opening")
-            append = prior and self._same_prefix(path, prior.metadata, meta)
+            # Without a file ID and change time, an unchanged tail cannot identify a repaired prefix.
+            append = prior and meta[1] and meta[4] and self._same_prefix(path, prior.metadata, meta)
             if append and prior.last_size:
                 stream.seek(prior.end - prior.last_size)
                 boundary = stream.read(prior.last_size)
@@ -192,7 +186,7 @@ class LedgerIndex:
             end, last_size, last_hash = self._scan(
                 stream, file, meta[2], end, last_size, last_hash, skip=skip, sealed=path != self.ledger.ledger_path
             )
-            after = _metadata(stream)
+            after = analytics.ledger_metadata(stream)
             if after != meta:
                 # Appends beyond our original EOF belong to the next snapshot. A
                 # replacement, truncation or changed boundary invalidates this scan.
@@ -226,7 +220,7 @@ class LedgerIndex:
         manifest = []
         for path in self._paths():
             with path.open("rb") as stream:
-                manifest.append((path, _metadata(stream)))
+                manifest.append((path, analytics.ledger_metadata(stream)))
         return manifest
 
     def unread(self):

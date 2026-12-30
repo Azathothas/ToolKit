@@ -66,3 +66,44 @@ def test_segment_repaired_during_a_cold_scan_matches_a_complete_snapshot(tmp_pat
     # The complete snapshots have 30 and 71 tokens. Neither has 31.
     assert dot_limits.repeated_estimate(tmp_path)["tokens"] in (30, 71)
     assert placement.worker_usage(tmp_path) == dot_limits.worker_estimate(tmp_path)
+
+
+def test_report_cutoff_preserves_repaired_refusal_samples(tmp_path, monkeypatch):
+    import os
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    now = 2_000_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    segment = ledger.state_dir / "analytics.000000000001.jsonl"
+    old = now - 9 * 86400
+    hit = row(old + 1, 0, status="refused", error_code=dot_limits.WORKER)
+    segment.write_bytes(row(old, 20) + hit)
+    ledger.ledger_path.write_bytes(row(now - 5, 8))
+    ledger.read_records()
+    since = datetime.fromtimestamp(now - 86400, UTC).isoformat()
+    assert [r["total_tokens"] for r in ledger.read_records(since=since)] == [8]
+
+    # Some filesystems cannot identify the retained file. Its last row can
+    # survive an in-place correction along with its size and write time.
+    stamp = segment.stat()
+    fstat = os.fstat
+
+    def without_identity(fd):
+        info = fstat(fd)
+        if (info.st_dev, info.st_ino) == (stamp.st_dev, stamp.st_ino):
+            return SimpleNamespace(
+                st_dev=info.st_dev, st_ino=0, st_size=info.st_size, st_mtime_ns=info.st_mtime_ns, st_ctime_ns=0
+            )
+        return info
+
+    monkeypatch.setattr(os, "fstat", without_identity)
+    assert placement.worker_usage(tmp_path)["tokens_at_refusals"] == [20]
+    segment.write_bytes(row(old, 30) + hit)
+    os.utime(segment, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert [r["total_tokens"] for r in ledger.read_records(since=since)] == [8]
+    usage = placement.worker_usage(tmp_path)
+    assert usage["tokens_at_refusals"] == [30]
+    assert usage == dot_limits.snapshot(tmp_path)["worker_usage"] == dot_limits.worker_estimate(tmp_path)
