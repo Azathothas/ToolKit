@@ -61,9 +61,11 @@ def test_check_once_and_refusal(manager, monkeypatch):
     args = SimpleNamespace(leases=[A, B, C], tools=None, as_json=False)
     text, code = look.check_command(manager, args)
     assert code and text.count("Several leases lost contact") == 1 and "key refused" in text
+    assert f"Not good: {C}." in text and "Could not check 2 leases." in text
     args.as_json = True
     report, _ = look.check_command(manager, args)
     assert report["disturbance"]["last_good"] == "1970-01-01T00:13:20Z"
+    assert [r["name"] for r in report["machines"] if r.get("service_unreachable")] == [A, B]
     assert report["machines"][2]["faults"]
 
 

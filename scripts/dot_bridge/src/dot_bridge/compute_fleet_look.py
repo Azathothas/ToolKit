@@ -696,9 +696,10 @@ CHECK_COLUMNS = (
 
 
 def check_cells(one):
-    verdict = "yes" if one["ok"] else "NO"
+    faults = one["faults"][1:] if one.get("service_unreachable") else one["faults"]
+    verdict = "yes" if one["ok"] else "unknown" if one.get("service_unreachable") and not faults else "NO"
     if "files" not in one:
-        return (one["name"], verdict, *("-" * 7), compute_download.text(one.get("download")), "; ".join(one["faults"]))
+        return (one["name"], verdict, *("-" * 7), compute_download.text(one.get("download")), "; ".join(faults))
     web, docker = one.get("web") or {}, one.get("docker") or {}
     return (
         one["name"],
@@ -710,7 +711,7 @@ def check_cells(one):
         printable(docker.get("driver") or "-"),
         {True: "yes", False: "NO", None: "unknown"}[one["same_disk"]],
         compute_download.text(one.get("download")),
-        "; ".join(one["faults"]),
+        "; ".join(faults),
     )
 
 
@@ -756,9 +757,14 @@ def check_command(manager, args):
     incident, affected = detect(records, contacts)
     for handle, row in zip(handles, rows, strict=True):
         if handle in affected:
+            row["service_unreachable"] = True
             row["faults"][:1] = ["service_unreachable"]
-    bad = [row["name"] for row in rows if not row["ok"]]
-    code = int(bool(bad or errors))
+    good = sum(row["ok"] for row in rows)
+    bad = [
+        row["name"] for row in rows if not row["ok"] and (not row.get("service_unreachable") or len(row["faults"]) > 1)
+    ]
+    unknown = len(rows) - good - len(bad)
+    code = int(bool(unknown or bad or errors))
     if args.as_json:
         return {**incident, "schema": "compute-check/1", "good": not code, "machines": rows, "errors": errors}, code
     if not rows and not errors:
@@ -767,5 +773,12 @@ def check_command(manager, args):
     if incident:
         text.append(incident["disturbance"]["detail"])
     text += [f"Could not read {what}: {why}" for what, why in errors.items()]
-    text.append(f"{len(rows) - len(bad)} of {len(rows)} are good." + (f" Not good: {', '.join(bad)}." if bad else ""))
+    summary = f"{good} of {len(rows)} are good."
+    if bad:
+        summary += f" Not good: {', '.join(bad)}."
+    if unknown:
+        from .compute_warning import plural
+
+        summary += f" Could not check {plural(unknown, 'lease')}."
+    text.append(summary)
     return "\n".join(text), code
