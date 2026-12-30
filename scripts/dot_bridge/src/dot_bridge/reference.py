@@ -2202,9 +2202,10 @@ Other members serve the named model on Codex credits. Other models use Dot credi
 The gateway selects an available member within these assignments. A refusal cannot authorize a new payer.
 
 Codex places start closed. Run `dot_bridge gateway share set --codex --max 3` in the gateway profile.
-All named models and accounts share that cap. Changes take effect without restarting.
+All members share that cap for Codex conversations. Dot conversations use the member's account cap.
+Changes take effect without restarting.
 
-Zero, removal or expiry closes new admissions. Existing conversations can continue while holding a place.
+Zero, removal or expiry closes new Codex admissions. Existing conversations can continue while holding a place.
 A turn keeps its place while running or waiting for tools and for one minute after completion.
 After failure or detection of gateway loss, the return period is fifteen minutes.
 
@@ -2240,6 +2241,7 @@ Local cap and recorded quota refusals before dispatch report `x-dot-bridge-billi
 The per-user file `~/.dot_bridge/accounts/codex_limit.json` stores account refusals. Its `.lock` file serializes updates.
 The adjacent `codex_checks.json` shares the lock and records usage check times.
 The pool stores separate routing records and locks under `D/pools/*/codex/`, inside the gateway profile's bridge directory.
+Models with member-specific credit assignments keep their routing records under `D/pools/*/credits/`.
 
 For Dot credits, a named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
 those rules break ties after the window estimate. A member with an unknown window comes before one at its
