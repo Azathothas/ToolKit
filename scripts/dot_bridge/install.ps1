@@ -1500,7 +1500,10 @@ def main(uv, tools, bin_dir, source, data, revision=None, *, expected=None, envi
 
         if expected is not None and current(root)[1] != expected:
             raise ValueError("The first installation changed during the update.")
-        replace(root, bins, install, verify, finish=expected is not None)
+        # Published releases and packaged wheels can finish switching held launchers in the background.
+        # Keep the rollback behavior for an installation from a development checkout.
+        finish = expected is not None or bool(revision) or source.lower().endswith(".whl")
+        replace(root, bins, install, verify, finish=finish)
         retire(root, bins)
         if any(root.parent.glob(EARLIER + "*")):
             print(

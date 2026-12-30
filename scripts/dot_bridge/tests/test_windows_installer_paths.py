@@ -520,3 +520,26 @@ def test_recover_before_committing_a_lost_or_partial_launcher(layout, monkeypatc
     upgrade_install.recover(root, bins)
     assert all((bins / entry).read_bytes() == b"new" for entry in upgrade_install.NAMES)
     assert upgrade_install.current(root)[0] == name
+
+
+@pytest.mark.parametrize("source,revision", [("release-url", "dot-bridge-v0.2.3"), ("release.whl", None)])
+def test_bootstrap_can_publish_beside_an_open_package(layout, tmp_path, monkeypatch, source, revision):
+    from contextlib import nullcontext
+
+    root, bins = layout
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setattr(upgrade_install, "install_lock", lambda *_: nullcontext())
+    monkeypatch.setattr(upgrade_install, "install_candidate", lambda uv, src, dst, private, **kw: install(dst, private))
+    monkeypatch.setattr(upgrade_install, "bind_candidate", lambda *_: "0.2.3")
+    monkeypatch.setattr(upgrade_install, "install_guard", lambda *_: None)
+
+    def check(folder, **kw):
+        if folder == root / "Lib":
+            raise PermissionError("open package")
+
+    monkeypatch.setattr(upgrade_install, "check_handles", check)
+    with (root / "Lib/held").open("rb") as old:
+        upgrade_install.main("uv", root.parent, bins, source, data, revision)
+        assert old.read() == b"working"
+        assert all((bins / name).read_bytes() == b"new" for name in upgrade_install.NAMES)
