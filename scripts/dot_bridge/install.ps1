@@ -912,9 +912,12 @@ def holders(target):
 
 
 class PublicationDeferred(OSError):
-    def __init__(self, blocked, *, automatic=False):
+    def __init__(self, blocked, *, automatic=False, refresh_from=None):
         self.blocked = blocked
         names = owner_names({pid for pids in blocked.values() for pid in pids})
+        if not names and refresh_from is not None:
+            # A pending record can outlive the processes that first held the launchers.
+            names = owner_names({pid for name in blocked if name in NAMES for pid in holders(refresh_from / name)})
         windows = ", ".join(sorted(blocked)) or "dot_bridge"
         self.message = f"Close the windows running {windows}"
         if names:
@@ -977,11 +980,14 @@ def publication_guard(anchor, bins):
         stage = store(anchor) / ".dot-bridge-rollback"
         exe = Path(sys.argv[0]).with_suffix(".exe").name
         args = sys.argv[1:]
+        help_requested = "--help" in args or "-h" in args
+        preview = help_requested or "--dry-run" in args
+        updating = args[:1] == ["update"] and exe != "cg_profile.exe"
         plan = {}
         try:
             plan = json.loads((stage / "plan.json").read_bytes())
             pending = (stage / "pending.json").exists()
-            if "--dry-run" not in args:
+            if not preview:
                 try:
                     with install_lock(anchor):
                         recover(anchor, bins, immediate=True)
@@ -1002,10 +1008,12 @@ def publication_guard(anchor, bins):
         except FileNotFoundError:
             mixed = pending = False
         message = "Launcher replacement is in progress." if plan.get("finish") else RETRY_MESSAGE
-        if pending and (not plan.get("finish") or args[:1] in (["update"], ["version"])):
+        if pending and not help_requested and (not plan.get("finish") or updating or args[:1] == ["version"]):
             try:
                 blocked = json.loads((stage / "pending.json").read_bytes())["blocked"]
-                message = PublicationDeferred(blocked, automatic=plan.get("finish")).message
+                message = PublicationDeferred(
+                    blocked, automatic=plan.get("finish"), refresh_from=bins if updating else None
+                ).message
             except FileNotFoundError:
                 pass
         selected = current(anchor)[1]
@@ -1026,19 +1034,11 @@ def publication_guard(anchor, bins):
                         )
                     )
                 return result.returncode
-            if args[:1] == ["update"] and pending:
-                print(
-                    json.dumps(
-                        {
-                            "status": "publication_deferred",
-                            "message": message,
-                        }
-                    )
-                )
-                return 1
+            if updating and pending and not help_requested:
+                print(message, file=sys.stderr)
             return subprocess.call(command)
         command = [selected / "Scripts" / exe, *args]
-        if plan.get("finish"):
+        if plan.get("finish") or help_requested:
             return subprocess.call(command)  # Recovery finished while this public launcher was starting.
         if pending or mixed:
             state = "mixed" if mixed else "publication_deferred"
@@ -1056,7 +1056,7 @@ def publication_guard(anchor, bins):
                 else:
                     print(f"{result.stdout.rstrip()} [{state}]")
                 return result.returncode
-            if args[:1] == ["update"] and exe != "cg_profile.exe" and pending:
+            if updating and pending and not preview:
                 deferred = (stage / "pending.json").exists()
                 print(
                     json.dumps(
@@ -1090,6 +1090,25 @@ def install_guard(prefix, anchor, bins):
         f"__import__('pathlib').Path({str(anchor)!r}), __import__('pathlib').Path({str(bins)!r}))\n"
     )
     atomic_text(site / "_dot_bridge_publication.pth", hook)
+
+
+def pending_launcher(prefix, target, local):
+    """Only a public hard link saved by this candidate's unfinished publication may still be old."""
+    if len(prefix.parents) < 3 or prefix.parent.name != "tools":
+        return False
+    stage = prefix.parents[2] / ".dot-bridge-rollback"
+    if not (stage / "publishing").is_file():
+        return False
+    root, bins = map(Path, json.loads((stage / "owner.json").read_bytes()))
+    plan = json.loads((stage / "plan.json").read_bytes())
+    name = plan["new"]
+    if not plan.get("finish") or target.parent != bins or generation(root, name) / "tools/dot-bridge" != prefix:
+        return False
+    aside = aside_dir(bins, name)
+    staged = aside / ("new-" + target.name)
+    return (
+        target.samefile(aside / target.name) and not staged.is_symlink() and filecmp.cmp(staged, local, shallow=False)
+    )
 
 
 def finish_publication(root, bins, stage, plan):

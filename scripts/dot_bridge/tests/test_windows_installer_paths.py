@@ -316,3 +316,74 @@ def test_version_report_identifies_the_window_while_publication_is_pending(layou
     report = json.loads(capsys.readouterr().out)
     assert report["publication_state"] == "publication_deferred"
     assert "editor.exe" in report["publication_message"] and "dot_bridge.exe" in report["publication_message"]
+
+
+@pytest.mark.parametrize(
+    "finish,args",
+    [
+        (True, ["--help"]),
+        (True, ["--dry-run"]),
+        (True, []),
+        (True, ["--to", "dot-bridge-v0.2.2"]),
+        (False, ["--help"]),
+        (False, ["--dry-run"]),
+    ],
+)
+def test_pending_update_runs_verified_generation(layout, monkeypatch, capsys, args, finish):
+    from contextlib import nullcontext
+    from dot_bridge import __main__ as entry
+
+    root, bins = layout
+    stage = root.parent / ".dot-bridge-rollback"
+    stage.mkdir()
+    name = "1" * 32
+    (stage / "plan.json").write_text(json.dumps({"old": "", "new": name, "finish": finish}))
+    (stage / "publishing").touch()
+    (stage / "pending.json").write_text(json.dumps({"blocked": {"dot_bridge.exe": []}}))
+    monkeypatch.setattr(entry, "run", entry.run)
+    monkeypatch.setattr(entry, "cg_profile", entry.cg_profile)
+    monkeypatch.setattr(sys, "argv", [str(bins / "dot_bridge.exe"), "update", *args])
+    monkeypatch.setattr(upgrade_install, "install_lock", lambda _: nullcontext())
+    monkeypatch.setattr(upgrade_install, "recover", lambda *_, **__: None)
+
+    def current_holders(_):
+        assert "--help" not in args
+        return [22]
+
+    monkeypatch.setattr(upgrade_install, "holders", current_holders)
+    monkeypatch.setattr(upgrade_install, "owner_names", lambda ids: ["editor.exe"] if 22 in ids else [])
+    calls = []
+    monkeypatch.setattr(subprocess, "call", lambda command: calls.append(command) or 0)
+    upgrade_install.publication_guard(root, bins)
+    assert entry.run() == 0
+    selected = root.parent / name / "tools/dot-bridge" if finish else root
+    assert calls == [[selected / "Scripts/dot_bridge.exe", "update", *args]]
+    if finish and "--help" not in args:
+        assert "editor.exe" in capsys.readouterr().err
+
+
+def test_pending_launcher_requires_old_link_and_new_image(layout):
+    root, bins = layout
+    name = "1" * 32
+    prefix = root.parent / name / "tools/dot-bridge"
+    local = prefix / "Scripts/dot_bridge.exe"
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"verified")
+    target = bins / local.name
+    aside = upgrade_install.aside_dir(bins, name)
+    aside.mkdir()
+    os.link(target, aside / local.name)
+    staged = aside / ("new-" + local.name)
+    shutil.copy2(local, staged)
+    stage = root.parent / ".dot-bridge-rollback"
+    stage.mkdir()
+    (stage / "plan.json").write_text(json.dumps({"new": name, "finish": True}))
+    (stage / "owner.json").write_text(json.dumps([str(root), str(bins)]))
+    (stage / "publishing").touch()
+    assert upgrade_install.pending_launcher(prefix, target, local)
+    staged.write_bytes(b"wrong")
+    assert not upgrade_install.pending_launcher(prefix, target, local)
+    shutil.copy2(local, staged)
+    target.unlink()
+    target.write_bytes(b"other")
+    assert not upgrade_install.pending_launcher(prefix, target, local)

@@ -91,7 +91,7 @@ def is_selected() -> bool:
         return True  # An update that is under way, or no installation of uv.
 
 
-def verify_tool(root: str, bin_dir: str) -> str:
+def verify_tool(root: str, bin_dir: str, *, allow_pending: bool = False) -> str:
     """Called by the selected tool's own Python before a bootstrap invokes any public shim."""
     prefix = Path(root)
     receipt = prefix / "uv-receipt.toml"
@@ -116,7 +116,15 @@ def verify_tool(root: str, bin_dir: str) -> str:
             if not target.samefile(local) and not (
                 os.name == "nt" and not target.is_symlink() and filecmp.cmp(target, local, shallow=False)
             ):
-                raise ValueError
+                from .upgrade_install import pending_launcher
+
+                if not (
+                    allow_pending
+                    and os.name == "nt"
+                    and not target.is_symlink()
+                    and pending_launcher(prefix, target, local)
+                ):
+                    raise ValueError
             seen.add(name)
         if bridge not in seen:
             raise ValueError

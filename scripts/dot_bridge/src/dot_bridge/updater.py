@@ -602,9 +602,10 @@ def base_version(root, launcher):
     """Read the base version and its optional development commit from the verified installation."""
     from .distribution import build_commit
 
+    pending = os.name == "nt" and publication_under_way(root)
     if root == Path(sys.prefix):
         try:
-            verify_tool(str(root), str(launcher.parent))
+            verify_tool(str(root), str(launcher.parent), **({"allow_pending": True} if pending else {}))
         except SystemExit as exc:
             raise ValueError(str(exc)) from exc
         return __version__, build_commit()
@@ -612,7 +613,7 @@ def base_version(root, launcher):
     # with the original environment's interpreter, even when switching back to that version.
     code = (
         "import json, sys; from dot_bridge import __version__, distribution; "
-        "distribution.verify_tool(*sys.argv[1:]); "
+        f"distribution.verify_tool(*sys.argv[1:]{', allow_pending=True' if pending else ''}); "
         "print(json.dumps([__version__, getattr(distribution, 'build_commit', lambda: None)()]))"
     )
     return tuple(json.loads(subprocess.check_output([python_for(root), "-IB", "-c", code, root, launcher.parent])))
