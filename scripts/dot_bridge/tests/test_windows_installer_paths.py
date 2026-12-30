@@ -565,3 +565,31 @@ def test_bootstrap_and_cli_use_the_same_writer_range(layout, tmp_path, locked):
         done = subprocess.run(args, capture_output=True, text=True, timeout=30)
         assert done.returncode != 0 and "Another installer or update runs" in done.stderr
     subprocess.run(args, check=True, timeout=30)
+
+
+@pytest.mark.parametrize("old", ["original", ""])
+def test_uninstall_restores_the_callers_tool_directory(tmp_path, old):
+    shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
+    if not shell:
+        pytest.skip("requires PowerShell")
+    text = (ROOT / "install.ps1").read_text()
+    body = (
+        "$activeRoot = Get-BridgeRoot"
+        + text.split("$activeRoot = Get-BridgeRoot", 1)[1].split("$pointer = Join-Path", 1)[0]
+    )
+    script = tmp_path / "uninstall.ps1"
+    script.write_text(body)
+    probe = tmp_path / "caller.ps1"
+    probe.write_text(
+        "$ErrorActionPreference = 'Stop'\n"
+        "function Get-BridgeRoot { Join-Path $PSScriptRoot 'tools/dot-bridge' }\n"
+        "function Invoke-TestUv { if ($env:UV_TOOL_DIR -ne (Join-Path $PSScriptRoot tools)) { throw 'wrong tool' }; $global:LASTEXITCODE = 0 }\n"
+        "$uv = 'Invoke-TestUv'\n"
+        f"$env:UV_TOOL_DIR = '{old}'\n"
+        "& (Join-Path $PSScriptRoot 'uninstall.ps1')\n"
+        f"if ([string]$env:UV_TOOL_DIR -ne '{old}') {{ throw 'tool directory changed in the caller' }}\n"
+    )
+    done = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-File", probe], capture_output=True, text=True, timeout=30
+    )
+    assert done.returncode == 0, done.stderr

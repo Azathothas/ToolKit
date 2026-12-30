@@ -1854,20 +1854,24 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
         Assert-BridgeTool
         if (Test-Path -LiteralPath $schedules) { Invoke-BridgeReplacement '--schedules' }
         $activeRoot = Get-BridgeRoot
-        $env:UV_TOOL_DIR = Split-Path -Parent $activeRoot
-        & $uv tool uninstall dot-bridge
+        $activeTools = Split-Path -Parent $activeRoot
+        $savedTools = $env:UV_TOOL_DIR
+        try {
+            $env:UV_TOOL_DIR = $activeTools
+            & $uv tool uninstall dot-bridge
+        } finally { $env:UV_TOOL_DIR = $savedTools }
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $pointer = Join-Path $toolDir '.dot-bridge-active'
         if (Test-Path -LiteralPath $pointer) {
-            $folder = Split-Path -Parent $env:UV_TOOL_DIR
+            $folder = Split-Path -Parent $activeTools
             Remove-BridgeFile $pointer
             foreach ($entry in 'dot_bridge.exe','dot-bridge.exe','cg_profile.exe') {
                 Remove-BridgeFile (Join-Path $folder "bin/$entry")
             }
             # uv 0.14 leaves these two in a tools folder without a tool. This one belonged to this installation alone.
             # uv 0.12 takes the whole folder away with its last tool.
-            foreach ($entry in '.gitignore', '.lock') { Remove-BridgeFile (Join-Path $env:UV_TOOL_DIR $entry) }
-            foreach ($dir in (Join-Path $folder 'bin'), $env:UV_TOOL_DIR, $folder) {
+            foreach ($entry in '.gitignore', '.lock') { Remove-BridgeFile (Join-Path $activeTools $entry) }
+            foreach ($dir in (Join-Path $folder 'bin'), $activeTools, $folder) {
                 if ((Test-Path -LiteralPath $dir) -and !(Get-ChildItem -LiteralPath $dir -Force)) {
                     [IO.Directory]::Delete($dir)
                 }
