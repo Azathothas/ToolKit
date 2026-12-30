@@ -1032,6 +1032,8 @@ def install_candidate(uv, source, candidate, private_bin, *, environment=None):
 
         return posix_install.install_candidate(uv, source, candidate, private_bin, environment=environment)
     destinations = {"UV_TOOL_DIR": str(candidate.parent), "UV_TOOL_BIN_DIR": str(private_bin)}
+    # uv should never recommend adding a staging directory to the user's PATH.
+    destinations["PATH"] = os.pathsep.join(os.get_exec_path(environment)) + os.pathsep + str(private_bin)
     if environment is None:
         # The published installer runs this module alone under a dedicated system interpreter.
         for key, value in destinations.items():

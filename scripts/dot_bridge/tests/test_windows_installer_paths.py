@@ -387,3 +387,11 @@ def test_pending_launcher_requires_old_link_and_new_image(layout):
     target.unlink()
     target.write_bytes(b"other")
     assert not upgrade_install.pending_launcher(prefix, target, local)
+
+
+def test_installer_shows_public_path_command_and_silences_private_bin_warning():
+    installer = (ROOT / "install.ps1").read_text()
+    assert installer.index('$env:PATH += ";$bin"') < installer.index("& $uv tool install")
+    assert "Write-Output \"& '$quotedUv' tool update-shell\"" in installer
+    assert '$quotedUv = $uv.Replace("\'", "\'\'")' in installer
+    assert 'destinations["PATH"]' in installer and "os.pathsep + str(private_bin)" in installer

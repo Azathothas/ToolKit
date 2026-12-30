@@ -1244,6 +1244,8 @@ def install_candidate(uv, source, candidate, private_bin, *, environment=None):
 
         return posix_install.install_candidate(uv, source, candidate, private_bin, environment=environment)
     destinations = {"UV_TOOL_DIR": str(candidate.parent), "UV_TOOL_BIN_DIR": str(private_bin)}
+    # uv should never recommend adding a staging directory to the user's PATH.
+    destinations["PATH"] = os.pathsep.join(os.get_exec_path(environment)) + os.pathsep + str(private_bin)
     if environment is None:
         # The published installer runs this module alone under a dedicated system interpreter.
         for key, value in destinations.items():
@@ -1433,13 +1435,23 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
     }
     if ($DryRun) { Write-Output 'Initial install planned. Setup preview requires an installed tool.'; exit 0 }
 }
+$needsPath = ($env:PATH -split ';') -notcontains $bin
 if (!$replaced) {
-    & $uv tool install --python 3.13 @flags $Source
+    $savedPath = $env:PATH
+    try {
+        if ($needsPath) { $env:PATH += ";$bin" }
+        & $uv tool install --python 3.13 @flags $Source
+    } finally { $env:PATH = $savedPath }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 Assert-BridgeTool
 if (!$replaced) { Invoke-BridgeReplacement '--orphans' }
 Write-Output "Tool directory: $bin"
+if ($needsPath) {
+    $quotedUv = $uv.Replace("'", "''")
+    Write-Output 'To add this directory to your user PATH, run this command and open a new terminal:'
+    Write-Output "& '$quotedUv' tool update-shell"
+}
 if ($Yes) { & $bridge post-install --yes } else { & $bridge post-install }
 $code = $LASTEXITCODE
 # This script stops no program. It names those that still run the previous version, and older skills.
