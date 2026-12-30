@@ -3783,7 +3783,8 @@ def create_http_server(
             wait = self._limit or limit_wait.Wait(contexts, config.limit_wait_seconds)
             if recorded:
                 wait.not_before = time.monotonic() + opens
-                if wait.not_before >= wait.end:
+                # An early release can still arrive before this stream expires.
+                if min(wait.not_before, time.monotonic() + limit_wait.WINDOW_CHECK_S) >= wait.end:
                     return
             if not state.limit_waits.accepts(wait):
                 return

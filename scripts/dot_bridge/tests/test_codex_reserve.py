@@ -788,3 +788,20 @@ def test_pool_reports_its_delay_without_inventing_a_reset(reserve, tmp_path):
         assert error.get("reset_at") is None
         assert 0 < int(reply.headers["retry-after"]) <= codex_limits.UNKNOWN_S
         assert error["retry_at"] in {row["until"] for row in codex_limits.refusals()}
+
+
+def test_wait_for_early_release_before_weekly_deadline(reserve, tmp_path, monkeypatch):
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+    from dot_bridge import limit_wait
+
+    monkeypatch.setattr(limit_wait, "WINDOW_CHECK_S", 0.1)
+    reserve.shares.set(*CODEX, 1, None)
+    for name in "ab":
+        codex_limits.remember(tmp_path / name, codex_limits._stamp(time.time() + 86400))
+    with clients(reserve.h) as pool:
+        stream = pool.submit(machine_stream, reserve, "waiting")
+        held(reserve.h, stream)
+        row = codex_limits.refusals()[0]
+        assert codex_limits.clear(row["ref"], True)["status"] == "cleared"
+        assert completed(stream.result(5))["output_text"] == "OK"
