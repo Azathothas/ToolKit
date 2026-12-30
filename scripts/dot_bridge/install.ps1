@@ -25,7 +25,7 @@ if ($env:OS -ne 'Windows_NT') { Write-Output 'Use install.sh on POSIX.'; exit 2 
 if (!$Uninstall) {
     if ($Ref) {
         if ($Source -or $Ref -notmatch '^[a-zA-Z0-9._/-]+$') { throw 'Supply one valid Git ref or a local source.' }
-        $Source = "git+https://github.com/Azathothas/ToolKit@$Ref#subdirectory=scripts/dot_bridge"
+        $Source = "https://github.com/Azathothas/ToolKit/archive/$Ref.zip#subdirectory=scripts/dot_bridge"
     } else {
         if (!$Source) { $Source = $PSScriptRoot }
         if (Test-Path -LiteralPath "$Source/scripts/dot_bridge/pyproject.toml") { $Source = "$Source/scripts/dot_bridge" }
@@ -113,6 +113,19 @@ function Read-Uv([string]$Arguments) {
     $global:LASTEXITCODE = $process.ExitCode
     return $text.Trim()
 }
+function Resolve-BridgeSource {
+    if (!$Ref) { return $Source }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    try {
+        $revision = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Uri "https://api.github.com/repos/Azathothas/ToolKit/commits/$Ref"
+        $commit = [string]$revision.sha
+        if ($commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid commit.' }
+    } catch {
+        throw "Cannot verify the commit for $Ref. Check the revision and release site, then rerun this installer."
+    }
+    Write-Host "Verified $Ref at $commit"
+    return "https://github.com/Azathothas/ToolKit/archive/$commit.zip#subdirectory=scripts/dot_bridge"
+}
 $bin = Read-Uv 'tool dir --bin'
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $toolDir = Read-Uv 'tool dir'
@@ -158,7 +171,7 @@ function Assert-BridgeTool {
         $from = $Source
         if (!$from) {
             # An uninstall names no version.
-            $from = 'git+https://github.com/Azathothas/ToolKit@TAG#subdirectory=scripts/dot_bridge'
+            $from = 'https://github.com/Azathothas/ToolKit/archive/TAG.zip#subdirectory=scripts/dot_bridge'
             Write-Output 'TAG is the newest dot-bridge-v tag on https://github.com/Azathothas/ToolKit/releases?q=dot-bridge'
         }
         Write-Output "uv tool install --force --python 3.13 `"$from`""
@@ -1422,6 +1435,7 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
     }
     Assert-BridgeTool
     Confirm-BridgeAction "Replace the installed dot-bridge tool with ${Source}?"
+    $Source = Resolve-BridgeSource
     Invoke-BridgeReplacement $Source
     $script:Receipt = $null
     $replaced = $true
@@ -1437,6 +1451,7 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
 }
 $needsPath = ($env:PATH -split ';') -notcontains $bin
 if (!$replaced) {
+    $Source = Resolve-BridgeSource
     $savedPath = $env:PATH
     try {
         if ($needsPath) { $env:PATH += ";$bin" }

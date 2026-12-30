@@ -395,3 +395,13 @@ def test_installer_shows_public_path_command_and_silences_private_bin_warning():
     assert "Write-Output \"& '$quotedUv' tool update-shell\"" in installer
     assert '$quotedUv = $uv.Replace("\'", "\'\'")' in installer
     assert 'destinations["PATH"]' in installer and "os.pathsep + str(private_bin)" in installer
+
+
+def test_windows_ref_resolves_to_immutable_archive_before_install():
+    script = (ROOT / "install.ps1").read_text()
+    assert "git+" not in script
+    assert "commits/$Ref" in script and "[0-9a-f]{40}" in script
+    assert "archive/$commit.zip#subdirectory=scripts/dot_bridge" in script
+    assert (
+        script.index("if ($DryRun)") < script.index("commits/$Ref") < script.index("Invoke-BridgeReplacement $Source")
+    )

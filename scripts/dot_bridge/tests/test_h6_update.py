@@ -248,7 +248,7 @@ def test_broken_uv_tool_diagnosed_outside_package(layout, monkeypatch, tmp_path,
     assert result.returncode == 5
     assert "reinstall dot_bridge" in result.stdout
     # The hint installs what the caller asked for. An uninstall names no version, so it points to the releases.
-    source = f"git+https://github.com/Azathothas/ToolKit@{tag}#subdirectory=scripts/dot_bridge"
+    source = f"https://github.com/Azathothas/ToolKit/archive/{tag}.zip#subdirectory=scripts/dot_bridge"
     assert f'uv tool install --force --python 3.13 "{source}"' in result.stdout
     assert ("/releases?q=dot-bridge" in result.stdout) == (tag == "TAG")
 
