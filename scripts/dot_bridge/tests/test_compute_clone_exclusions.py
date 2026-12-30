@@ -111,3 +111,32 @@ def test_offline_relay_state_and_sign_in_trees(tmp_path, allow):
     assert seen["secret_files"] == len(credentials)
     assert rows["transfer/work"] == "present on source"
     assert "fixture-only" not in json.dumps(seen)
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_previous_home_transfer_artifacts_do_not_bypass_selection(tmp_path, allow):
+    from dot_bridge import compute_clone_files as files, compute_clone_proof as proof
+
+    folder = tmp_path / "home/user/xfer"
+    folder.mkdir(parents=True)
+    for name in ("home.tar.zst", "processes.txt", "pack.log", "notes"):
+        (folder / name).write_text("fixture-only")
+    try:
+        os.link(folder / "home.tar.zst", folder.parent / "ordinary")
+    except OSError:
+        pytest.skip("requires hard links")
+    seen = guest.inventory(tmp_path, run=lambda *_: None, privileged=True, with_secrets=allow)
+    selected = files.snapshot(tmp_path, seen)
+    assert "/home/user/xfer/notes" in selected
+    report = proof.compare(seen, selected, selected, selected, seen)
+    assert {
+        r["path"]
+        for r in report["intentional"]
+        if r["reason"] == "private transfer artifact excluded" and r["bytes"] == 12
+    } == {
+        "/home/user/xfer/home.tar.zst",
+        "/home/user/xfer/processes.txt",
+        "/home/user/xfer/pack.log",
+        "/home/user/ordinary",
+    }
+    assert "fixture-only" not in json.dumps(report)

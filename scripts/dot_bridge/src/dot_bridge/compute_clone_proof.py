@@ -4,7 +4,7 @@
 from collections import defaultdict
 from pathlib import PurePosixPath
 
-from .compute_clone_guest import observed
+from .compute_clone_guest import TRANSFER_REASON, observed
 
 
 def known_bytes(row):
@@ -43,6 +43,7 @@ def compare(source, copied, fresh, destination, other):
     excluded = set()
     planned = {
         "machine identity excluded",
+        TRANSFER_REASON,
         "secret excluded",
         "private clone staging excluded",
         "destination login preserved",

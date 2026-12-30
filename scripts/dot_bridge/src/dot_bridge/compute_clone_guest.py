@@ -336,6 +336,18 @@ CREDENTIAL = (
     "gshadow-",
 )
 IDENTITY_REASON = "machine identity excluded"
+TRANSFER_REASON = "private transfer artifact excluded"
+# A previous transfer can contain unscreened state, command arguments and logs.
+TRANSFER_ARTIFACTS = {
+    "home.tar.zst",
+    "home.tar.zst.sha256",
+    "processes.txt",
+    "pack.log",
+    "facts.txt",
+    "sha256.txt",
+    "tar.err",
+    "sha.err",
+}
 
 
 @functools.lru_cache(maxsize=8192)
@@ -363,7 +375,12 @@ def mount_points(root, unknown):
 
 def strictest(reasons):
     return next(
-        (policy for policy in (IDENTITY_REASON, "destination login preserved", "secret") if policy in reasons), None
+        (
+            policy
+            for policy in (IDENTITY_REASON, TRANSFER_REASON, "destination login preserved", "secret")
+            if policy in reasons
+        ),
+        None,
     )
 
 
@@ -405,6 +422,8 @@ def protected(name):
         or LOCAL_STATE.intersection(parts)
     ):
         return IDENTITY_REASON
+    if parts[-1] in TRANSFER_ARTIFACTS and parts[-2:-1] == ["xfer"]:
+        return TRANSFER_REASON
     if name.endswith(("/.ssh/authorized_keys", "/.ssh/authorized_keys2")):
         return "destination login preserved"
     if any(
@@ -642,6 +661,7 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
                             policy = policy or "unreadable file excluded"
                     if stat.S_ISLNK(info.st_mode) and policy in (
                         IDENTITY_REASON,
+                        TRANSFER_REASON,
                         "secret",
                         "destination login preserved",
                     ):
@@ -748,6 +768,8 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
         policies = {overrides.get(name, policy) for name, policy, _ in aliases}
         if IDENTITY_REASON in policies:
             reason = IDENTITY_REASON
+        elif TRANSFER_REASON in policies:
+            reason = TRANSFER_REASON
         elif "destination login preserved" in policies:
             reason = "destination login preserved"
         elif len(aliases) != aliases[0][2]:
@@ -770,6 +792,7 @@ def inventory(root, *, run=query, privileged=False, with_secrets=False, compare=
         for row in rows:
             if row["reason"] in (
                 IDENTITY_REASON,
+                TRANSFER_REASON,
                 "destination login preserved",
                 "secret excluded",
                 "secret included by request",
