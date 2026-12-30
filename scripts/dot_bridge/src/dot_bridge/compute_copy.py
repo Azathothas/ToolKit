@@ -720,6 +720,12 @@ def pause(seconds, stop):
         stop.wait(seconds)
 
 
+def copy_status(result):
+    if result.get("omitted_links") or result.get("omitted_state"):
+        return "verified with omissions"
+    return "complete"
+
+
 def told_end(result):
     """`300.0 MB in 14.2 s, 21.1 MB/s over the relay with 10 connections`"""
     if "seconds" not in result:
@@ -856,7 +862,7 @@ def several(args, pairs, argv, forward, manager=None):
         with lock:
             state[name] = {"destination": name, **result}
             left = sum("exit_code" not in s for s in state.values())
-            end = "FAILED: " + result["reason"] if result["exit_code"] else "complete"
+            end = "FAILED: " + result["reason"] if result["exit_code"] else copy_status(result)
             tell(" ".join(filter(None, (f"{name}: {end}.", told_end(result), f"{left} to go."))))
             if left:
                 draw()
@@ -885,7 +891,8 @@ def several(args, pairs, argv, forward, manager=None):
         if not alike and any(not re.fullmatch(r"[A-Za-z0-9_./:=+-]+", word) for word in words):
             other = "sh" if powershell else "PowerShell"
             tell(f"For {other}: {command_text(words, powershell=not powershell)}")
-        tell(f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {command_text(words)}")
+        status = "complete" if all(copy_status(r) == "complete" for r in results) else "verified, some with omissions"
+        tell(f"{len(results) - len(failed)} of {len(results)} are {status}. For the rest: {command_text(words)}")
     codes = {r["exit_code"] for r in failed}
     code = 0 if not failed else codes.pop() if len(codes) == 1 else 1
     return ({"source": args.source, "receivers": results} if args.as_json else None), 130 if stop.is_set() else code
@@ -936,7 +943,7 @@ def command(manager, args):
                 return several(args, pairs, argv, forward, manager)
             result, code = one(pairs[0][1], argv, forward, args.streams, via=args.via, manager=manager)
             if result and (text := told_end(result)):
-                print(f"compute copy: complete. {text}", file=sys.stderr)
+                print(f"compute copy: {copy_status(result)}. {text}", file=sys.stderr)
             return (result if args.as_json else None), code
     except KeyboardInterrupt:
         return None, 130

@@ -1504,3 +1504,11 @@ def test_guest_inbox_login_file_is_machine_state():
     from dot_bridge import copy_files
 
     assert copy_files.machine_state(Path("/workspace/lease/in/authorized_keys"))
+
+
+@pytest.mark.parametrize("more", [(), ("--to", "other:/dst")])
+def test_omissions_are_not_announced_as_complete(many, monkeypatch, more):
+    monkeypatch.setattr(copy, "transfer", lambda *a, **kw: {"bytes": 0, "omitted_links": ["outside"]})
+    report, code, err = many.run("./src", "lease:/dst", *more, "--json")
+    assert code == 0 and "complete." not in err and "with omissions" in err
+    assert all(row["omitted_links"] == ["outside"] for row in report.get("receivers", [report]))
