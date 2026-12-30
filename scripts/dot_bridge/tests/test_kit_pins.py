@@ -171,14 +171,15 @@ def test_a_release_without_the_file_changes_nothing(tree, monkeypatch):
     assert tree.pins_now() == before
 
 
-def test_the_relay_copy_and_guest_use_the_verified_beta31_router():
+def test_the_relay_copy_and_guest_use_the_verified_beta32_router():
     from dot_bridge import compute_copy
 
-    digest = "2ced99e815f37d497493b190b97b1d80e97ce39df6603ae3139603f50d8830ea"  # PinnedSha256
+    previous_digest = "2ced99e815f37d497493b190b97b1d80e97ce39df6603ae3139603f50d8830ea"  # PinnedSha256
+    digest = "d3484c736c9ff2290d19e213bf6f30ebea6c84fa6c93fcfa1d341c8a8cfae448"  # PinnedSha256
     with compute_copy.over_relay() as grant:
         assert grant["podnet"]["sha256"] == verify.read_pins()["PIN_PODNET"] == digest
-        assert "/v0.4.0-beta.31/" in grant["podnet"]["sources"][0]
+        assert "/v0.4.0-beta.32/" in grant["podnet"]["sources"][0]
     for manifest in ("kit.pin", "alt.pin"):
         text = (compute_guest.KIT / "vm" / manifest).read_text(encoding="utf8")
         current, _, previous, _ = release_cache.router_sources(text)
-        assert current[0] == digest and previous[0] == verify.read_pins()["PIN_PODNET_PREVIOUS"]
+        assert current[0] == digest and previous[0] == previous_digest == verify.read_pins()["PIN_PODNET_PREVIOUS"]

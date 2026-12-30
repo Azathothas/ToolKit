@@ -636,3 +636,13 @@ def test_published_pairs_need_no_parser_process_at_login(tmp_path, monkeypatch):
     program.write_bytes(b"previous router")
     assert "--wait" not in group_door.way_in(pair, tmp_path / "token")
     assert probes == [1]
+
+
+def test_group_keeps_both_ways_private(owner):
+    token = "layer-ways1+\n" + "private_second-line" * 250
+    owner.machine.says = answer("dev", token=token)
+    out, code = owner.run("group", "dev", "--join", "team")
+    assert code == 0
+    assert compute_group.pair_of(owner.m.home, HANDLE)["token"] == token
+    assert owner.machine.list["pairs"]["dev"]["token"] == token
+    assert "private_second" not in json.dumps([out, owner.machine.calls, owner.m.record(HANDLE)])

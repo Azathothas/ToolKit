@@ -275,7 +275,12 @@ def pair(program, folder):
         if done.returncode:
             raise Unreached("the relay gave no pair: " + told(done.stderr))
         made = json.loads(done.stdout)
-        return {"name": made["name"], "token": made["connect_token"], "relay": made["relay"]}
+        return {
+            "name": made["name"],
+            "token": made["connect_token"],
+            "relay": made["relay"],
+            "relay_token": made.get("relay_token", made["connect_token"]),
+        }
     except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
         return exc if isinstance(exc, Unreached) else Unreached(f"the relay gave no pair ({type(exc).__name__})")
 
@@ -419,7 +424,7 @@ def taken(one):
     """How many places of the node the relay counts as taken, or None."""
     request = urllib.request.Request(
         f"{one['relay'].rstrip('/')}/v1/status/{one['name']}",
-        headers={"X-Relay-Token": one["token"], "User-Agent": "podnet"},
+        headers={"X-Relay-Token": one["relay_token"], "User-Agent": "podnet"},
     )
     with contextlib.suppress(OSError, ValueError, KeyError), urllib.request.urlopen(request, timeout=5) as answer:
         return int(json.loads(answer.read(4096))["sessions"])

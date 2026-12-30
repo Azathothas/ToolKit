@@ -24,9 +24,15 @@ def pair():
     name, token = "p-" + secrets.token_hex(16), secrets.token_hex(24)
     STATE.mkdir(parents=True, exist_ok=True)
     (STATE / f"pair-{name}.json").write_text("{}")
+    extra = {}
+    if (HUB / "two").exists():
+        token = "layer-ways1+\n" + token
+        extra["relay_token"] = "relay-only"
     (HUB / f"{name}.token").write_text(token)
     print(
-        json.dumps({"name": name, "connect_token": token, "relay": os.environ.get("RELAY_URL", "http://127.0.0.1:1")})
+        json.dumps(
+            {**extra, "name": name, "connect_token": token, "relay": os.environ.get("RELAY_URL", "http://127.0.0.1:1")}
+        )
     )
 
 

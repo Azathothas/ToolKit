@@ -855,3 +855,13 @@ copy_peer.files.message = event
     assert code == 0 and result["interruptions"] == 1
     assert notices.count("connection lost, reconnecting") == 1
     assert snapshot(hub.src) == snapshot(hub.dst) and hub.clean()
+
+
+def test_status_uses_only_the_relay_token(hub, count):
+    from dot_bridge import relay_copy
+
+    (hub.place / "two").touch()
+    pair = relay_copy.pair(hub.program, hub.scratch)
+    assert pair["token"].startswith("layer-ways1+\n")
+    assert relay_copy.taken(pair) == count.sessions
+    assert count.asked[0][1] == "relay-only"

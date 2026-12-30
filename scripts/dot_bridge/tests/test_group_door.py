@@ -44,6 +44,8 @@ def both(one, two):
     threading.Thread(target=way, args=(one, two), daemon=True).start(); way(two, one)
 if verb == "pair":
     name, token = "p-" + secrets.token_hex(16), secrets.token_hex(32)
+    if (relay / "two").exists():
+        token = "layer-ways1+\\n" + token
     (relay / (name + ".token")).write_text(token)
     print(json.dumps({"name": name, "connect_token": token, "expires": int(time.time() * 1000) + 259200000}))
 elif verb == "node":
@@ -59,7 +61,9 @@ elif verb == "node":
         threading.Thread(target=both, args=(near, far), daemon=True).start()
 elif verb == "connect":
     assert "--resume" in words and not any(len(w) == 64 for w in words)
-    if Path(words[words.index("--token-file") + 1]).read_text() != (relay / (words[0] + ".token")).read_text():
+    expected = (relay / (words[0] + ".token")).read_text()
+    assert all(expected.splitlines()[-1] not in word for word in [*words, *os.environ.values()])
+    if Path(words[words.index("--token-file") + 1]).read_text() != expected:
         print("podnet: the relay refused the connect token", file=sys.stderr); sys.exit(78)
     s = socket.socket(socket.AF_UNIX)
     until = time.monotonic() + int(words[words.index("--wait") + 1])
@@ -336,13 +340,22 @@ def test_without_a_relay_the_way_through_the_pc_is_named(team):
     assert "the relay is away" in done.stderr and "scp -3 a.dbr:FILE b.dbr:FILE" in done.stderr
 
 
-def test_no_secret_in_arguments_or_open_files_and_an_older_list_is_refused(team):
+@pytest.mark.parametrize("two", [False, True])
+def test_no_secret_in_arguments_or_open_files_and_an_older_list_is_refused(team, two):
+    if two:
+        (team.top / "the-relay/two").touch()
     worker = team.join("a")
     team.join("b")
     token = json.loads((team.folder("a") / "pair").read_text())["token"]
-    assert token not in json.dumps(team.sent) and token not in json.dumps(team.rows)
+    assert len(token.splitlines()) == (2 if two else 1)
+    assert (team.folder("b") / "tokens/a").read_bytes() == token.encode()
+    done = team.ssh("b", "a", "true")
+    assert done.returncode == 0
+    secret = token.splitlines()[-1]
+    assert secret not in json.dumps(team.sent) and secret not in json.dumps(team.rows)
+    assert secret not in done.stdout + done.stderr
     lines = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
-    assert token not in lines
+    assert secret not in lines
     for path in team.folder("a").rglob("*"):
         assert path.is_symlink() or not path.stat().st_mode & 0o077, path
     assert not list((team.top / "a/.local/state/dot-bridge-cloud-worker").rglob("group-*"))

@@ -799,7 +799,7 @@ def test_status_identifies_the_verified_fallback_router(tmp_path, monkeypatch, l
     monkeypatch.setattr(guest, "execute", lambda *args: json.dumps(observed))
     monkeypatch.setattr(guest, "local", lambda *args: None)
     result = guest.control(lease.m, HANDLE, lease.row, "status")
-    assert result["podnet_version"] == "v0.4.0-beta.30"
+    assert result["podnet_version"] == "v0.4.0-beta.31"
 
 
 @pytest.mark.parametrize("manifest", [None, "podnet=bad private-detail"])

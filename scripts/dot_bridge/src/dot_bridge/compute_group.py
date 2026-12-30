@@ -156,7 +156,7 @@ def podnet():
 def pair_of(home, worker):
     with compute_keys.directory(home, worker) as folder, open(folder.open_file(PAIR), "rb") as file:
         folder.verify_file(PAIR, file.fileno(), folder.inspect(PAIR), single_link=True)
-        return json.loads(file.read(4096))
+        return json.loads(file.read(65_536))
 
 
 def list_for(home, label, note, crew):
@@ -238,7 +238,8 @@ def checked(said):
     name, token, expires = (said["pair"][k] for k in ("name", "token", "expires"))
     require(
         re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{7,79}", str(name))
-        and re.fullmatch(r"[A-Za-z0-9_.~+/=-]{16,512}", str(token)),
+        and isinstance(token, str)
+        and re.fullmatch(r"[A-Za-z0-9_.~+/=-]{16,512}|layer-ways1\+\n[A-Za-z0-9_-]{16,64000}", token),
         "The lease gave no usable answer about its group.",
     )
     pair = {"name": name, "token": token, "expires": max(0, min(int(expires), int(time.time()) + 90 * 86_400))}
