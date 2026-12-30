@@ -2087,6 +2087,14 @@
             "type": "string",
             "description": "Handle or name."
           },
+          "setup": {
+            "type": "string",
+            "description": "Setup script below the server file root."
+          },
+          "setup_timeout": {
+            "type": "string",
+            "description": "Limit the setup job on the lease, for example 10m. The default has no limit."
+          },
           "verbose": {
             "type": "boolean",
             "description": "Full report."
