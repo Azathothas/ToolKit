@@ -258,3 +258,20 @@ assert "2 bytes" in expiry_warning({"compute": member}, 2100, 1000, "dev")
 assert "dot_bridge.compute_unsaved" not in sys.modules
 """
     subprocess.run([sys.executable, "-I", "-c", program], check=True)
+
+
+def test_clock_rollback_does_not_freeze_the_previous_measurement():
+    manager = Mock()
+    row = dict(
+        state="running",
+        environment_id="id",
+        compute=dict(member(0), generation="dev", unsaved_attempt=900),
+    )
+    manager.service.execute.return_value = dict(
+        exit_code=0, stdout='{"files":1,"bytes":20,"complete":true,"other":false}'
+    )
+    compute_unsaved.measure(manager, "dev", row, 500)
+    assert row["compute"]["unsaved"]["at"] == 500
+    assert row["compute"]["unsaved"]["bytes"] == 20
+    compute_unsaved.measure(manager, "dev", row, 501)
+    manager.service.execute.assert_called_once()

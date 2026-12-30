@@ -651,7 +651,7 @@ def measure(manager, worker, row, now):
         or member.get("guest_stopped")
         or member.get("replaced")
         or "final_copy" in member
-        or now - member.get("unsaved_attempt", -900) < 900
+        or 0 <= now - member.get("unsaved_attempt", now - 900) < 900
     ):
         return
     member["unsaved_attempt"] = now
