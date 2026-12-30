@@ -2,6 +2,7 @@
 """Compare the local 0.2.2 tag with a commit. Run with the project's development Python.
 
 Use tools/speed_compare.py HEAD --json for raw samples. A WORSE figure exits 1.
+Redirect JSON to a file, then use --mcp FILE to serve those figures over stdio.
 An incomplete comparison exits 2. Each group runs in fresh processes and private profiles.
 On Windows run .venv\\Scripts\\python.exe tools/speed_compare.py HEAD from scripts/dot_bridge.
 Install the frozen development environment before disconnecting the network. Keep the release tag in the local repository.
@@ -201,15 +202,85 @@ def measure(ref, groups, pairs):
     return result
 
 
+def serve_report(report):
+    """Expose the operator-selected report to a local MCP client."""
+    tool = dict(
+        name="speed_compare",
+        description="Read the saved speed comparison.",
+        inputSchema=dict(type="object", properties={}, additionalProperties=False),
+    )
+    content = dict(structuredContent=report, content=[dict(type="text", text=json.dumps(report))])
+    for line in sys.stdin:
+        ident = None
+        try:
+            request = json.loads(line)
+            if (
+                not isinstance(request, dict)
+                or request.get("jsonrpc") != "2.0"
+                or not isinstance(request.get("method"), str)
+            ):
+                reply = dict(error=dict(code=-32600, message="Invalid JSON-RPC request."))
+            elif "id" not in request:
+                continue
+            else:
+                ident = request["id"]
+                method, params = request["method"], request.get("params", {})
+                if method == "initialize":
+                    reply = dict(
+                        result=dict(
+                            protocolVersion="2025-06-18",
+                            capabilities=dict(tools={}),
+                            serverInfo=dict(name="speed-compare", version="1"),
+                        )
+                    )
+                elif method == "tools/list":
+                    reply = dict(result=dict(tools=[tool]))
+                elif method == "ping":
+                    reply = dict(result={})
+                elif method == "tools/call":
+                    if (
+                        isinstance(params, dict)
+                        and params.get("name") == tool["name"]
+                        and params.get("arguments", {}) == {}
+                    ):
+                        reply = dict(result=content)
+                    else:
+                        reply = dict(error=dict(code=-32602, message="Call speed_compare with empty arguments."))
+                else:
+                    reply = dict(error=dict(code=-32601, message="Unknown method."))
+        except ValueError:
+            reply = dict(error=dict(code=-32700, message="Invalid JSON."))
+        print(json.dumps(dict(jsonrpc="2.0", id=ident, **reply)), flush=True)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("commit")
+    parser.add_argument("commit", nargs="?")
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument(
         "--group", action="append", choices=GROUPS, help="Run only this workload. Repeat to select more."
     )
-    parser.add_argument("--json", action="store_true")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true")
+    output.add_argument("--mcp", type=Path, metavar="FILE", help="Serve a saved JSON report over stdio.")
     args = parser.parse_args()
+    if args.mcp:
+        if args.commit or args.group:
+            parser.error("Give --mcp only the saved report.")
+        try:
+            report = json.loads(args.mcp.read_bytes())
+            if (
+                not isinstance(report, dict)
+                or not isinstance(report.get("rows"), dict)
+                or not isinstance(report.get("errors"), list)
+            ):
+                raise ValueError
+        except (ValueError, OSError):
+            parser.error("Could not read a comparison. Supply a file written with --json.")
+        return serve_report(report)
+    if not args.commit:
+        parser.error("Supply the commit to compare with 0.2.2.")
     if args.pairs < 3:
         parser.error("Use at least three pairs to measure noise.")
     try:

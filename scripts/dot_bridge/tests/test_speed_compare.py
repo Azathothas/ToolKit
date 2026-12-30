@@ -69,3 +69,39 @@ def test_failed_pair_cannot_pass_or_hide_the_remaining_groups(tmp_path, monkeypa
     assert seen[2:] == [("cli", "baseline"), ("cli", "candidate")] * 3
     assert report["rows"]["cli ms"]["verdict"] == "same"
     assert report["errors"][0]["group"] == "mcp"
+
+
+def test_mcp_returns_the_saved_comparison_without_rerunning_it(tmp_path):
+    import json
+    import subprocess
+
+    report = dict(
+        revisions=dict(baseline="a" * 40, candidate="b" * 40),
+        pairs=3,
+        python="3.13",
+        rows={"quota ms": speed.compare([10] * 3, [12] * 3)},
+        errors=[],
+    )
+    saved = tmp_path / "result.json"
+    saved.write_text(json.dumps(report), encoding="utf-8")
+    messages = [
+        dict(id=1, method="initialize", params=dict(protocolVersion="2025-06-18")),
+        dict(method="notifications/initialized"),
+        dict(id=2, method="tools/list"),
+        dict(id=3, method="tools/call", params=dict(name="speed_compare", arguments={})),
+        dict(id=4, method="tools/call", params=dict(name="speed_compare", arguments=dict(file="other"))),
+    ]
+    proc = subprocess.run(
+        [sys.executable, str(speed.__file__), "--mcp", str(saved)],
+        input="".join(json.dumps(dict(jsonrpc="2.0", **msg)) + "\n" for msg in messages),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0
+    hello, listed, called, invalid = map(json.loads, proc.stdout.splitlines())
+    assert hello["result"]["protocolVersion"] == "2025-06-18"
+    assert listed["result"]["tools"][0]["name"] == "speed_compare"
+    assert called["result"]["structuredContent"] == report
+    assert json.loads(called["result"]["content"][0]["text"]) == report
+    assert invalid["error"]["code"] == -32602
