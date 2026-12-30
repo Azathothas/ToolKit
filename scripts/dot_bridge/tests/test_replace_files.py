@@ -270,3 +270,25 @@ def test_move_notice_survives_retry_and_preserves_an_occupied_name(tmp_path):
     with pytest.raises(ValueError):
         files.move_notice(tmp_path, dest)
     assert target.read_text() == "personal note"
+
+
+@pytest.mark.parametrize("failure", ["missing", "ENOSYS", "EOPNOTSUPP", "EXDEV", "ENOSPC"])
+def test_publication_refusal_keeps_both_public_entries(tmp_path, monkeypatch, failure):
+    import errno
+    from types import SimpleNamespace
+    from dot_bridge import replace_files as files
+
+    incoming, target = tmp_path / "incoming", tmp_path / "work"
+    incoming.write_bytes(b"new")
+    target.write_bytes(b"previous")
+
+    def refused(*args):
+        files.ctypes.set_errno(getattr(errno, failure))
+        return -1
+
+    library = SimpleNamespace() if failure == "missing" else SimpleNamespace(renameat2=refused)
+    monkeypatch.setattr(files.ctypes, "CDLL", lambda *a, **kw: library)
+    with pytest.raises(files.PublishRefused) as caught:
+        files.publish(incoming, target, exchange=True)
+    assert caught.value.errno == getattr(errno, "ENOSYS" if failure == "missing" else failure)
+    assert incoming.read_bytes() == b"new" and target.read_bytes() == b"previous"

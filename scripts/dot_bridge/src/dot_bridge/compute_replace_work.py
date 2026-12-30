@@ -142,6 +142,22 @@ def remote(manager, item, handle, verb, *args):
             f"Move it out of /workspace there or remove it. {go_on(item)}",
             code="replacement_unverified",
         )
+    if reply.get("exit_code") == replace_files.PUBLISH_REFUSED:
+        reason = json.loads(reply["stdout"])
+        why = {
+            "EXDEV": "the entries are on different mounts",
+            "ENOSPC": "the filesystem is full",
+            "EDQUOT": "the disk quota is exhausted",
+            "ENOSYS": "atomic rename is unavailable",
+            "EOPNOTSUPP": "the filesystem does not support atomic rename",
+            "ENOTSUP": "the filesystem does not support atomic rename",
+            "EINVAL": "the filesystem refused the atomic rename flags",
+        }.get(reason, "the filesystem refused atomic rename")
+        raise BridgeError(
+            f"The new machine {handle} could not publish /workspace/{printable(args[0])}: {why}. "
+            f"The source remains on {item['handle']}. Inspect {handle} with dot_bridge compute status {handle}.",
+            code="replacement_unverified",
+        )
     if reply.get("exit_code") == replace_files.CHANGED:
         raise BridgeError(
             f"Files in /workspace of {source_name(item)} changed while they were read. {on_source(item, *args[:1])}. {go_on(item)}",

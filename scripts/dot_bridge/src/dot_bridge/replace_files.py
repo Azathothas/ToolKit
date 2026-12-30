@@ -4,6 +4,7 @@ Verify the incoming tree beside the destination. Publish in one rename. Only the
 """
 
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -238,11 +239,17 @@ def pack(root, archive, expected):
         os.replace(staging, archive)
 
 
+class PublishRefused(OSError):
+    """The filesystem could not publish the verified entry atomically."""
+
+
 def publish(tree, target, exchange=False):
-    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise PublishRefused(errno.ENOSYS, "Atomic workspace publication is unavailable.")
     if rename(-100, os.fsencode(tree), -100, os.fsencode(target), 2 if exchange else 1):
         error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error))
+        raise PublishRefused(error, os.strerror(error))
 
 
 MOVE_NOTICE = "MOVED-TO-THE-NEW-MACHINE.txt"
@@ -474,6 +481,7 @@ def first_missing(root, relative):
 NESTED_MOUNT = 42  # Only the PC reads it, never a user.
 CANNOT_MOVE = 43  # The same. The path and the reason stand in the output.
 CHANGED = 44  # The same.
+PUBLISH_REFUSED = 45
 
 # The bridge keeps these for one machine (guest_kit/save_rules.py, RUNTIME_WORK). Two machines never have the same.
 OWN = (".dot-bridge-lease", ".dot-bridge-setup.json", ".dot-bridge-setup", "compute-guest-in")
@@ -554,6 +562,9 @@ def main(verb, ident, disk_kind, disk, *args):
 if __name__ == "__main__":
     try:
         print(json.dumps(main(*sys.argv[1:])))
+    except PublishRefused as exc:
+        print(json.dumps(errno.errorcode.get(exc.errno, "UNKNOWN")))
+        sys.exit(PUBLISH_REFUSED)
     except NestedMount:
         sys.exit(NESTED_MOUNT)
     except Unmovable as exc:
