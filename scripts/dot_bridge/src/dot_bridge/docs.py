@@ -617,7 +617,22 @@ def cli_text(spec, owner=None):
                 "Run `dot_bridge local-work detach` to disconnect this computer. Stopping the service also tries "
                 "to detach it. Only the ChatGPT UI can delete a registration."
             )
-        if key == "replay":
+        if key == "replay" and owner:
+            out.append(
+                "Retry a broken stream with its original key and profile. Use `dot_bridge replay status` to inspect pending work. "
+                "Wait `reconcile_after` seconds before retrying. "
+                "Run `dot_bridge replay resolve REF` to recover admitted work or lost tool replies. "
+                "Only use `--confirm-not-admitted` when the service proves the request never started.\n\n"
+                "Outside worker environments, the gateway tries to stop unread turns after five minutes or when a new message arrives. "
+                "The timer survives restarts. Retry to recover completed answers. "
+                "After HTTP 410 `reader_timeout`, send a new message.\n\n"
+                "If the gateway crashes, recovery checks the original worker before resubmission. "
+                "Running environment turns retain their receipts beyond the usual 24 hours. "
+                "An hour of silence does not prove completion. "
+                "Inspect the warning and preview interruption with `dot_bridge replay stop REF`. "
+                "Repeat that command with `--yes` to confirm."
+            )
+        elif key == "replay":
             out.append(
                 "A stream can be cut. Then repeat the identical keyed request. "
                 "That recovers the original worker turn. "
@@ -634,7 +649,7 @@ def cli_text(spec, owner=None):
                 "The bridge clears verified non-admission. It rejects stale or ambiguous references. "
                 "For admitted work or lost tool replies, request recovery. Retry the identical request.\n\n"
                 "Use `--confirm-not-admitted` to require proof of non-admission. "
-                "This option cannot override uncertain evidence. "
+                "This option cannot override uncertain evidence.\n\n"
                 "If the gateway crashes after recording an uncertain submission, it checks the original turn before continuing. "
                 "The gateway retains receipts for verified running environment work. Other unattended submissions keep their 24-hour recovery window. "
                 "Even after an hour of silence, use `dot_bridge replay stop REF` to preview an explicit stop. Repeat with `--yes` to request it."
