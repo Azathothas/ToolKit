@@ -4758,7 +4758,7 @@ def create_http_server(
                 request = attempt.request
                 request.account_scope = _account_id(bundle, attempt.member)
                 attempt.member.verify_account(request.account_scope)
-                with replay.claim(ctx.codex_home, attempt.receipt_key, expire=False) as prior:
+                with replay.claim(ctx.codex_home, attempt.receipt_key, expire=False, recover_missing=True) as prior:
                     prior.pooled = ctx.name
                     if not prior.data or prior.data.get("state") == "frontier":
                         return "unsent"
@@ -4839,7 +4839,9 @@ def create_http_server(
                 # Reserve cleanup before entering the member receipt or admitting any work.
                 claim = claims.enter_context(ExitStack())
                 try:
-                    receipt = claim.enter_context(replay.claim(ctx.codex_home, attempt.receipt_key))
+                    receipt = claim.enter_context(
+                        replay.claim(ctx.codex_home, attempt.receipt_key, recover_missing=resume)
+                    )
                     held.append(receipt)
                     request.receipt = receipt
                     receipt.pooled = member.profile.name

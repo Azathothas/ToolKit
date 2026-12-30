@@ -789,10 +789,56 @@ def _render_text(identity, text, fmt):
     return _completed_fields(identity, {}, events if fmt["stream"] else [], None if fmt["stream"] else result, items)
 
 
+def verified_locator(row):
+    """Return the receipt reference from the copy that matches this worker generation."""
+    from .worker_plane import short_hash
+
+    record = row.get("uncertain_dispatch")
+    if isinstance(record, dict):
+        ref, saved = record.get("receipt"), record.get("submission")
+        if (
+            isinstance(ref, str)
+            and re.fullmatch("[0-9a-f]{64}", ref)
+            and isinstance(saved, dict)
+            and record.get("digest") == _digest([ref, saved])
+            and saved.get("generation") == row.get("generation")
+            and row.get("thread_id")
+            and saved.get("thread_hash") == short_hash(row["thread_id"], 32)
+        ):
+            return record
+    return None
+
+
+def _locator_receipt(home, ref):
+    """Read the worker registry only when a known receipt is missing or damaged."""
+    from .worker_plane import _parse_registry
+
+    try:
+        rows = _parse_registry(read_shared(home / ".dot_bridge" / "workers" / "registry.json"))
+    except FileNotFoundError:
+        return None
+    matches = []
+    for row in rows.values():
+        record = row.get("uncertain_dispatch")
+        if not isinstance(record, dict) or record.get("receipt") != ref:
+            continue
+        if not verified_locator(row):
+            raise BridgeError(
+                "Damaged submission locator. Restore the original receipt before continuing.", code="invalid_binding"
+            )
+        matches.append(record["submission"])
+    if len(matches) > 1:
+        raise BridgeError(
+            "Ambiguous submission locator. Restore the original receipt before continuing.", code="invalid_binding"
+        )
+    return matches[0] if matches else None
+
+
 class Receipt:
-    def __init__(self, path):
+    def __init__(self, path, *, recover_missing=False, recover_damaged=False):
         self.path = path
         self.data = {}
+        self.restored = False
         self.events = []
         self.disconnected = False
         self.response_id = None
@@ -809,11 +855,44 @@ class Receipt:
             if not isinstance(self.data, dict) or "state" not in self.data:
                 raise ValueError
         except FileNotFoundError:
-            pass
+            if recover_missing:
+                self.restore_locator()
         except (ValueError, OSError, RecursionError) as exc:
-            raise BridgeError(
-                "Damaged turn receipt. Check the prior result before resubmitting.", code="invalid_binding"
-            ) from exc
+            if not (recover_damaged and not isinstance(exc, OSError) and self.restore_locator()):
+                raise BridgeError(
+                    "Damaged turn receipt. Check the prior result before resubmitting.", code="invalid_binding"
+                ) from exc
+
+    def restore_locator(self):
+        saved = _locator_receipt(self.path.parents[2], self.path.stem)
+        if saved:
+            # A reconstructed receipt may be verified and settled, never used to deliver input again.
+            self.data = saved | {"state": "retired", "phase": "expired", "prior_phase": saved["phase"]}
+            self.restored = True
+        return self.restored
+
+    def locator(self):
+        # Replay and lookup need identities and history hashes. Keep content and wire options out.
+        keys = (
+            "key",
+            "generation",
+            "thread_hash",
+            "created_at",
+            "client_message_id",
+            "turn_id",
+            "baseline",
+            "prefix",
+            "previous_prefix",
+            "state",
+            "phase",
+            "response_id",
+            "pooled",
+        )
+        saved = {k: self.data[k] for k in keys if k in self.data}
+        if self.data.get("submitted"):
+            saved["submitted"] = True
+        ref = self.path.stem
+        return {"receipt": ref, "submission": saved, "digest": _digest([ref, saved])}
 
     def save(self, **data):
         if data.get("state") in ("active", "submitting"):
@@ -1496,7 +1575,7 @@ def remove_abandoned(root, *, suffix=".lock", age=0):
 
 
 @contextmanager
-def claim(home, key, *, expire=True):
+def claim(home, key, *, expire=True, recover_missing=False):
     if not key:
         yield None
         return
@@ -1540,7 +1619,9 @@ def claim(home, key, *, expire=True):
                     pass
             # Never touch the locks of running work: each one costs a guard.
             remove_abandoned(root, age=TTL)
-        receipt = Receipt(path)
+        receipt = Receipt(path, recover_missing=recover_missing, recover_damaged=True)
+        if receipt.restored:
+            receipt.save(**receipt.data)
         if expire and receipt.data.get("phase") == "not_admitted":
             # Settled as never submitted, so the request may still run.
             receipt.rejected()

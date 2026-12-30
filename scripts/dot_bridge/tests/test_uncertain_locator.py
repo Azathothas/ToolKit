@@ -2,6 +2,7 @@
 import pytest
 from unittest.mock import Mock
 from test_limit_wait import until
+from test_pool_recovery import h as h
 from test_two_gateways import client, two as two
 
 
@@ -45,3 +46,60 @@ def test_uncertain_turn_survives_killed_gateway(two, pooled):
         return reply
 
     assert until(continued, 15) and len(gateways.remote.asb.added) == 2
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing receipt", "damaged receipt", "damaged binding locator", "damaged worker locator", "old receipt"]
+)
+@pytest.mark.parametrize("pooled", [False, True])
+def test_recovery_locator_ends_after_terminal_evidence(h, monkeypatch, tmp_path, fault, pooled):
+    import json
+    from test_running_way_out import stale_work
+    from dot_bridge import replay
+
+    work = stale_work(h, monkeypatch, tmp_path, pooled, "responses")
+    (old,) = h.service.running()
+    prior = replay.Receipt(work.prior)
+    if fault == "missing receipt":
+        work.prior.unlink()
+    elif fault == "damaged receipt":
+        work.prior.write_text("{")
+    elif fault == "old receipt":
+        prior.save(**(prior.data | {"created_at": replay.time.time() - 2 * replay.PENDING_TTL}))
+        assert prior.retire()
+    elif fault == "damaged worker locator":
+        path = work.home / ".dot_bridge/workers/registry.json"
+        registry = json.loads(path.read_text())
+        (worker,) = [row for row in registry["workers"].values() if row.get("running_receipt") == work.prior.stem]
+        worker["running_receipt"] = "../invalid"
+        path.write_text(json.dumps(registry))
+    else:
+        (path,) = (work.home / ".dot_bridge" / "bindings").glob("*.json")
+        record = json.loads(path.read_text())
+        record["lost_submission"] = "../invalid"
+        path.write_text(json.dumps(record))
+    # Reload both the damaged binding and the worker registry without a graceful close.
+    bridge = h.server.bridge
+    for state in bridge._states.values():
+        state.pool._janitor_stop.set()
+        state.pool._lease.release()
+    bridge._states.clear()
+    h.restart()
+    msg = work.next("continue")
+    h.service.unlisted = True
+    assert work.post(msg).status_code in (503, 409)
+    assert len(h.asb.added) == 1 and h.asb.container_of[old["thread"]] not in h.asb.stopped
+    h.service.unlisted = False
+    h.service.finish(old, "finished")
+    h.service.silent = False
+
+    def continued():
+        response = work.post(msg)
+        if response.status_code == 429:
+            for workers in h.pools:
+                workers.janitor_pass()
+            return False
+        assert response.status_code == 200, response.text
+        return True
+
+    assert until(continued) and len(h.asb.added) == 2

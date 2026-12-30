@@ -3067,11 +3067,23 @@ class WorkerBridge:
                 locked.lock.release()
             raise
 
-    def _check_prior_submission(self, st, binding, *, closing=False):
+    def _check_prior_submission(self, st, binding, *, closing=False, current=None):
         previous_submission = binding.lost_submission or binding.suspected_submission
+        if binding.lost_submission:
+            row = st.pool._row(key_hash(binding.worker_key or binding.key)) or {}
+            locator = replay.verified_locator(row)
+            if locator and locator["submission"].get("key") == binding.key:
+                previous_submission = binding.lost_submission = locator["receipt"]
         if not isinstance(previous_submission, str) or not re.fullmatch("[a-f0-9]{64}", previous_submission):
             raise BridgeError("Invalid prior request reference. Check replay status.", code="invalid_binding")
-        with replay.claim(st.pool.home, previous_submission, expire=False) as prior:
+        same = current is not None and current.path.stem == previous_submission
+        with (
+            nullcontext(current)
+            if same
+            else replay.claim(st.pool.home, previous_submission, expire=False, recover_missing=True) as prior
+        ):
+            if same and not prior.data and prior.restore_locator():
+                prior.save(**prior.data)
             if binding.lost_submission and (not prior.data or prior.data.get("key", binding.key) != binding.key):
                 raise BridgeError(
                     "The running turn lost its receipt. Restore the original receipt before continuing.",
@@ -3116,8 +3128,11 @@ class WorkerBridge:
         worker = binding.worker_key or binding.key
 
         def clear(row):
-            if row and row.get("running_receipt") == ref:
-                del row["running_receipt"]
+            if row and (
+                row.get("running_receipt") == ref or (replay.verified_locator(row) or {}).get("receipt") == ref
+            ):
+                row.pop("running_receipt", None)
+                row.pop("uncertain_dispatch", None)
             return row
 
         session = st.pool.get(worker)
@@ -3136,6 +3151,7 @@ class WorkerBridge:
             def protect(row):
                 if row and row.get("thread_id") == thread and row.get("generation", 1) == prior.data.get("generation"):
                     row["running_receipt"] = ref
+                    row["uncertain_dispatch"] = prior.locator()
                 return row
 
             binding.suspected_submission = ref
@@ -3259,6 +3275,9 @@ class WorkerBridge:
         try:
             receipt.finish_leaving()
             worker = replay.saved_worker(pctx.codex_home, saved)
+            locator = replay.verified_locator(worker or {})
+            if locator and locator["receipt"] == receipt.path.stem and locator["submission"].get("key") == binding.key:
+                binding.lost_submission = receipt.path.stem
             old_environment = (worker or {}).get("environment") or {}
             if (
                 news
@@ -3406,7 +3425,12 @@ class WorkerBridge:
         try:
             binding = self._lock_binding(st, resolved, whole_history=whole_history, receipt=receipt)
             if not saved and not pool_admission and (binding.lost_submission or binding.suspected_submission):
-                self._check_prior_submission(st, binding)
+                self._check_prior_submission(st, binding, current=receipt)
+                if receipt and receipt.restored:
+                    raise BridgeError(
+                        "The original receipt was recovered. Retry the identical request to read its result.",
+                        code="upstream_unavailable",
+                    )
             if binding.refused_input == _sha(compact(hashes)):
                 raise PolicyRefusal(replayed=True)
             if not saved and not pool_admission and req.items and req.items[-1].get("role") == "user":

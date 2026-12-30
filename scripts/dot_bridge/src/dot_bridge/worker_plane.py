@@ -5510,7 +5510,7 @@ class WorkerPool:
             archive_on_release=not shared and row.get("archive_on_release", True) is not False,
             environment=EnvironmentSpec.from_dict(row.get("environment")),
         )
-        session.running_receipt = row.get("running_receipt")
+        session.running_receipt = self._receipt_key(row)
         return session
 
     def _capture_held(self, khash, worker):
@@ -5733,6 +5733,16 @@ class WorkerPool:
             self.registry.save(rows)
             return claim
 
+    @staticmethod
+    def _receipt_key(row):
+        if row.get("uncertain_dispatch"):
+            from . import replay
+
+            locator = replay.verified_locator(row)
+            if locator:
+                return locator["receipt"]
+        return row.get("running_receipt")
+
     def _running_receipt(self, key, thread):
         if not key:
             return False
@@ -5741,7 +5751,9 @@ class WorkerPool:
         if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key):
             raise BridgeError("Invalid running turn reference. Check replay status.", code="invalid_binding")
         try:
-            prior = replay.Receipt(self.home / ".dot_bridge" / "replay" / (key + ".json"))
+            prior = replay.Receipt(
+                self.home / ".dot_bridge" / "replay" / (key + ".json"), recover_missing=True, recover_damaged=True
+            )
         except BridgeError as exc:
             if exc.code != "invalid_binding":
                 raise
@@ -6253,7 +6265,7 @@ class WorkerPool:
             ):
                 out["kept"] += 1
                 continue
-            if self._running_receipt(row.get("running_receipt"), row["thread_id"]):
+            if self._running_receipt(self._receipt_key(row), row["thread_id"]):
                 out["kept"] += 1
                 continue
             session = live.get(khash)

@@ -211,7 +211,9 @@ def test_missing_verified_receipt_keeps_the_worker(h, monkeypatch, tmp_path):
     assert work.post(message).status_code == 503
     work.prior.unlink()
     h.service.silent = False
-    assert work.post(message).status_code == 409
+    reply = work.post(message)
+    assert reply.status_code == 503 and "still runs" in reply.text
+    assert replay.Receipt(work.prior).data["phase"] == "expired"
     assert len(h.asb.added) == 1
 
 
