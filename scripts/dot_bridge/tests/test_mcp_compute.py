@@ -1354,3 +1354,19 @@ def test_skip_copy_cannot_bypass_inspection_with_yes(monkeypatch, tmp_path):
         assert "yes" not in step["arguments"]
     finally:
         d.close()
+
+
+def test_skip_copy_protects_the_only_replacement(monkeypatch, tmp_path):
+    from dot_bridge import compute_replace, compute_unsaved
+
+    manager = SimpleNamespace(home=tmp_path, record=lambda _: None)
+    monkeypatch.setattr(mcp_compute, "environments", lambda *args: manager)
+    monkeypatch.setattr(compute_unsaved, "guard", lambda *a, **kw: None)
+    monkeypatch.setattr(compute_replace, "only_copy", lambda *a: "Only copy. Check the workspace.")
+    monkeypatch.setattr(compute_lifecycle, "down", lambda *a, **kw: pytest.fail("discarded only copy"))
+    d = server(tmp_path)
+    try:
+        result, failed = call(d, "compute_down", lease=HANDLE, skip_copy=True)
+        assert failed and result["reason"] == "unsaved_work"
+    finally:
+        d.close()

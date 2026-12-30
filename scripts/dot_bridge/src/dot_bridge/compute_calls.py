@@ -344,7 +344,16 @@ def down(manager, lease, progress, *, yes=False, skip_copy=False, show_copy_dest
             show_copy_destinations=show_copy_destinations,
             **options,
         )
-        return refused or compute_lifecycle.down(manager, seen.get("handle") or lease, progress, **options)
+        if refused:
+            return refused
+        worker = seen.get("handle") or lease
+        if skip_copy:
+            from .compute_replace import only_copy
+            from .compute_unsaved import UNSAVED, refusal
+
+            if text := only_copy(manager, worker):
+                return refusal(manager, None, worker, UNSAVED, text, "list")
+        return compute_lifecycle.down(manager, worker, progress, **options)
 
 
 def extend(manager, lease, ttl):
