@@ -216,3 +216,13 @@ def test_without_a_replacement_the_end_of_a_lease_reads_only_its_record(tmp_path
     assert compute_replace.only_copy(manager, "h") is None
     compute_replace.after_end(manager, "h", said.append)
     assert not said and not list(tmp_path.iterdir())
+
+
+def test_named_journals_follow_the_document_gate(monkeypatch):
+    from dot_bridge import docs, registry
+
+    names = [n for n in registry.FILES if n.startswith("D/env/compute-replace")]
+    assert len(names) >= 5
+    assert not any(docs.printed(n) for n in names)
+    monkeypatch.setattr(gate, "OFFERED", True)
+    assert all(docs.printed(n) for n in names)

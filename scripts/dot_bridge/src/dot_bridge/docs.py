@@ -212,7 +212,7 @@ def fill_facts(text, known, source="template"):
 def printed(name):
     """Whether a user can meet a file, an error code or an event. Those of `compute replace` cannot, while it is not offered."""
     return compute_replace_gate.OFFERED or not re.match(
-        r"replacement_|machine\.replaced_has_changes|.*[/.](?:compute-replace\.|replace-|replacement-)", str(name)
+        r"replacement_|machine\.replaced_has_changes|.*[/.](?:compute-replace[.-]|replace-|replacement-)", str(name)
     )
 
 
