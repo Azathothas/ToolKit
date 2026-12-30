@@ -1019,7 +1019,9 @@ class DotPool:
                 return True
 
             def wait_exclusions():
-                return frozenset(m.profile.codex_home for m in incompatible if not signed_out or not signed_out(m))
+                from .diagnostic_state import auth_stamp
+
+                return {m.profile.codex_home: auth_stamp(m.profile.codex_home) for m in incompatible}
 
             def earliest_refusal(closures):
                 share = _all_full(closures, digest(conv.scope, conv.key)) if closures else None
@@ -1030,7 +1032,7 @@ class DotPool:
                     error = share
                 if share and error is not share:
                     error.policies = share.policies
-                # A signed-out member can rejoin. An incompatible catalog cannot serve this request.
+                # A changed sign-in can make an incompatible member eligible again.
                 error.incompatible_homes = wait_exclusions()
                 return error
 

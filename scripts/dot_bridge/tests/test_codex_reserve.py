@@ -1328,3 +1328,30 @@ def test_refusing_member_excludes_incompatible_peers_from_429(reserve, tmp_path,
     reply = reserve.ask("waiting")
     assert reply.status_code == 429 and reserve.turns == [("b", "codex")]
     assert reply.json()["error"]["retry_at"] == codex_limits.member_evidence(tmp_path / "b")["retry_after"]
+
+
+def test_restored_sign_in_rechecks_an_excluded_member(reserve, tmp_path, monkeypatch):
+    from conftest import write_auth_json
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+
+    reserve.shares.set(*CODEX, 2, None)
+    codex_limits.remember(tmp_path / "b")
+    router = reserve.h.server.state.codex_pool
+    original = router.dispatch
+    restored = False
+
+    def dispatch(*args, compatible, **kw):
+        def offers(member, req):
+            return (restored or member.profile.name != "a") and compatible(member, req)
+
+        return original(*args, compatible=offers, **kw)
+
+    monkeypatch.setattr(router, "dispatch", dispatch)
+    with clients(reserve.h) as executor:
+        reply = executor.submit(machine_stream, reserve, "waiting")
+        held(reserve.h, reply)
+        restored = True
+        write_auth_json(tmp_path / "a", account_id="acct-a", user_id="user-a")
+        assert completed(reply.result(4))["output_text"] == "OK"
+    assert reserve.turns == [("a", "codex")]

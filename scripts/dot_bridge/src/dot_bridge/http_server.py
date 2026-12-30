@@ -1729,7 +1729,7 @@ def create_http_server(
         _slot = None
         _limit: limit_wait.Wait | None = None
         _turn_exclusions = None
-        _incompatible_homes = frozenset()
+        _incompatible_homes = {}
         _pinned_home = None
         _codex_member: Path | None = None  # The account whose Codex window this request uses.
         _queue: tuple | None = (
@@ -3781,12 +3781,17 @@ def create_http_server(
             threading.Thread(target=check, name="dot-bridge-windows", daemon=True).start()
 
         def _credit_members(self, limits):
+            from .diagnostic_state import auth_stamp
+
             return tuple(
                 m.profile
                 for m in self._router.config.members
                 if self._artifact_account in (None, m.account)
                 and self._pinned_home in (None, m.profile.codex_home)
-                and m.profile.codex_home not in self._incompatible_homes
+                and (
+                    m.profile.codex_home not in self._incompatible_homes
+                    or auth_stamp(m.profile.codex_home) != self._incompatible_homes[m.profile.codex_home]
+                )
                 and self._router.limits_for(m.profile.codex_home) is limits
             )
 
@@ -3827,7 +3832,7 @@ def create_http_server(
             all_limited = False
             if codex:
                 if recorded and not admitted:
-                    self._check_windows([ctx for ctx in contexts if not mixed or ctx.codex_home not in mixed.dot_homes])
+                    self._check_windows(self._credit_members(codex_limits))
                 if self.headers.get("X-Dot-Bridge-Limit-Wait") != "1":
                     return
                 share = isinstance(exc, gateway_share.ShareLimit) and exc.kind == "codex"
@@ -3886,7 +3891,7 @@ def create_http_server(
             if (admitted or getattr(exc, "submission", None) == "started") and not self._continuable(req):
                 return
             wait = self._limit or limit_wait.Wait(contexts, config.limit_wait_seconds)
-            if config.dot_pool and self._router and self._router is not state.codex_pool:
+            if (config.dot_pool or self._incompatible_homes) and self._router and self._router is not state.codex_pool:
                 wait.dot_members = partial(self._credit_members, dot_limits)
             watch_windows = recorded or (mixed and (exc.code == dot_limits.WORKER or full and not client_share))
             wait.share_policies = policies
@@ -4158,7 +4163,7 @@ def create_http_server(
         def _generate(self, principal, body, *, wire):
             # A resumed stream may be refused locally before it selects its next account.
             self._codex_quota = self._codex_member = self._codex_ticket = None
-            self._turn_exclusions, self._incompatible_homes, self._pinned_home = None, frozenset(), None
+            self._turn_exclusions, self._incompatible_homes, self._pinned_home = None, {}, None
             started = time.monotonic()
             # Generation owns the log from here, including errors sent before its finalizer.
             self._local_wire = None
