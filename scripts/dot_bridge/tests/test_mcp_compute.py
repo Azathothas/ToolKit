@@ -1325,9 +1325,10 @@ def test_down_skip_copy_reaches_guard_and_retirement(monkeypatch, tmp_path):
     )
     d = server(tmp_path)
     try:
-        _, failed = call(d, "compute_down", lease=HANDLE, skip_copy=True)
+        result, failed = call(d, "compute_down", lease=HANDLE, skip_copy=True)
         assert not failed
         assert seen == [("guard", True, False), ("down", True)]
+        assert "without a final copy" in result["warning"]
         assert mcp_compute.next_call(["dot_bridge", "compute", "down", HANDLE, "--skip-copy"])["arguments"]["skip_copy"]
     finally:
         d.close()

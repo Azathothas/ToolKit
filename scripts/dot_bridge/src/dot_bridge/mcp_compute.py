@@ -952,6 +952,9 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             skip_copy=bool(args.get("skip_copy")),
             show_copy_destinations=ctx.http_client is None,
         )
+        if args.get("skip_copy") and not code:
+            warning = "Retired without a final copy of the outputs. Files without a checkpoint may be lost."
+            report["warning"] = " ".join(filter(None, (report.get("warning"), warning)))
         return finish("compute_down", args, ctx, report, code, lease)
 
     route = {"type": "string", "enum": list(compute_calls.ROUTES), "default": "auto"}
