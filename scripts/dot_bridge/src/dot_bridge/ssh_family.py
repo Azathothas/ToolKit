@@ -77,6 +77,7 @@ def open_ssh(argv, *, launch=subprocess, **options):
         proc.wait()
         if watcher:
             watcher.join()
+            proc._handle.Close()
         for stream in (proc.stdin, proc.stdout, getattr(proc, "stderr", None)):
             if stream:
                 with contextlib.suppress(OSError):
@@ -120,3 +121,5 @@ async def connect(argv, **options):
             if pipe := proc._transport.get_pipe_transport(fd):
                 pipe.close()
         await proc.wait()
+        if os.name == "nt":
+            proc._transport.get_extra_info("subprocess")._handle.Close()

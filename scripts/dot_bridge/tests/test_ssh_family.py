@@ -142,3 +142,47 @@ def test_supervisor_killed(tmp_path, reap_orphans):
 
 if __name__ == "__main__":
     asyncio.run(tunnel(Path(sys.argv[1]), "hold"))
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_windows_context_releases_the_process_handle(monkeypatch, asynchronous):
+    """Holding a finished result must not hold a Windows process handle."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from dot_bridge import ssh_family
+
+    # Keep the completed object reachable, as an asyncio transport or a caller can do.
+    child = Mock(stdin=None, stdout=None, stderr=None, returncode=0)
+    child.poll.return_value = 0
+    monkeypatch.setattr(ssh_family, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(ssh_family, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ssh_family, "_job", lambda proc: Mock())
+    if asynchronous:
+
+        async def start(*args, **options):
+            async def waited():
+                return 0
+
+            transport = SimpleNamespace(get_extra_info=lambda name: child, get_pipe_transport=lambda fd: None)
+            return SimpleNamespace(_transport=transport, returncode=0, wait=waited)
+
+        async def use():
+            async with ssh_family.connect(["ssh"]):
+                pass
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+        asyncio.run(use())
+    else:
+        with ssh_family.open_ssh(["ssh"], launch=SimpleNamespace(Popen=lambda *a, **kw: child)):
+            pass
+    child._handle.Close.assert_called_once_with()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process handles")
+def test_completed_process_handle_is_closed():
+    from dot_bridge import ssh_family
+
+    with ssh_family.open_ssh([sys.executable, "-IS", "-c", "pass"]) as child:
+        child.wait()
+        handle = child._handle
+    assert handle.closed
