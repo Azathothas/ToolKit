@@ -274,3 +274,20 @@ def test_stop_refuses_a_changed_remote_turn(h, monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="turn changed"):
         replay.stop(work.home, ref, h.asb, yes=True)
     assert not h.asb.interrupts
+
+
+def test_terminal_receipt_no_longer_pins_the_worker(h, monkeypatch, tmp_path):
+    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+    assert work.post(work.next("check the work")).status_code == 503
+    bridge = h.server.bridge
+    state = bridge.state(h.dispatcher.profile_ctx, h.bundle)
+    prior = replay.Receipt(work.prior)
+    binding = state.store.get(prior.data["key"])
+    session = state.pool.get(binding.worker_key or binding.key)
+    assert session.running_receipt == work.prior.stem
+    (old,) = h.service.running()
+    h.service.finish(old, "finished")
+    with binding.lock:
+        bridge._check_single_submission(state, binding)
+    assert binding.lost_submission is None
+    assert session.running_receipt is None and "running_receipt" not in state.pool._row(session.key_hash)

@@ -92,7 +92,7 @@ from .errors import (
 from .media import DEFAULT_HISTORY_BYTES, MediaBudget, MediaError, MediaPart, newest_media, normalize_parts, text_part
 from .responses import CLIENT_TOOL_POLICY, reject_media_envelope
 from .sessions import _atomic_write_json, parse_context_window_arg
-from .worker_plane import ClientToolPolicy, DotWorkerLimitError, short_hash
+from .worker_plane import ClientToolPolicy, DotWorkerLimitError, key_hash, short_hash
 
 log = logging.getLogger(__name__)
 
@@ -3053,7 +3053,7 @@ class WorkerBridge:
                         self._leave_prior(st, binding, prior, result, waited, effects, whole_history)
                 elif handle.status not in TERMINAL_TURN_STATES:
                     handle._driver.detach()
-                binding.lost_submission = None
+                self._clear_running(st, binding)
                 st.store.save(binding, required=True)
                 binding.handle = None
                 binding.orphan = None
@@ -3088,8 +3088,25 @@ class WorkerBridge:
                         raise prior.prior_error("has an unverified end")
             binding.suspected_submission = None
             if binding.lost_submission:
-                binding.lost_submission = None
+                self._clear_running(st, binding)
                 st.store.save(binding, required=True)
+
+    @staticmethod
+    def _clear_running(st, binding):
+        if not (ref := binding.lost_submission):
+            return
+        worker = binding.worker_key or binding.key
+
+        def clear(row):
+            if row and row.get("running_receipt") == ref:
+                del row["running_receipt"]
+            return row
+
+        session = st.pool.get(worker)
+        if session and session.running_receipt == ref:
+            session.running_receipt = None
+        st.pool.registry.update(key_hash(worker), clear)
+        binding.lost_submission = None
 
     @staticmethod
     def _remember_running(st, binding, prior, thread):
@@ -3236,7 +3253,7 @@ class WorkerBridge:
                 return "dropped"
             fence = receipt.data
             if binding.lost_submission == receipt.path.stem:
-                binding.lost_submission = None
+                self._clear_running(st, binding)
                 st.store.save(binding, required=True)
             if fence["phase"] == "not_admitted":
                 return "unsent"
