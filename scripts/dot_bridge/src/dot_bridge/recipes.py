@@ -385,6 +385,7 @@ Use `dot_bridge recovery status --json` to inspect local blockers and managed re
 For a recorded Codex limit, preview removal with `dot_bridge recovery clear REF`. Add `--apply` to remove that refusal.
 Send `x-dot-bridge-force: 1` for one try without clearing it first.
 Use a refusal's `clear_ref` to clear that observation.
+
 Run `dot_bridge recovery reconcile REF` with the exact reference from that list.
 For managed references this runs the same verified recheck as `dot_bridge env gc --recheck REF`.
 A stale reference or inconclusive check leaves the reservation in place. Never resend an uncertain post.

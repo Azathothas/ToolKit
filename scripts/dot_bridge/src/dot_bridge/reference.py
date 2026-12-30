@@ -444,7 +444,16 @@ For scripts, add `--json`. Schema v1 retains metered rows. Check `status` for in
 Use `views` for the summary, models, pools, details, activity, health and notes.
 Read `views.details` for groups without token measurements. Fractions range from zero to one."""
 
-MANAGED_PACKAGES = r"""### Docker and packages in a managed container
+MANAGED_BUILD = """MEASURED in one managed container with RootlessKit and Podman 5.4.2.
+The account could create a user namespace and open both FUSE and TUN devices.
+It had no subordinate IDs. RootlessKit refused to start.
+
+Podman served a Docker socket using one mapped ID and fuse-overlayfs.
+A root-owned image ran with Compose. Plain `docker build` failed because BuildKit needed group 42 to unpack its image.
+A build using a non-root user also failed with the legacy builder."""
+
+MANAGED_PACKAGES = (
+    r"""### Docker and packages in a managed container
 
 ASSUMED for planning. One inventory sample reports no GPU (date and call unverified).
 The bridge offers no GPU selector. Check the devices in the selected guest.
@@ -471,12 +480,9 @@ For large builds, lease a guest with `dot_bridge compute up NAME`. It has a Dock
 MEASURED in one guest with `docker info`. The storage driver was `overlayfs`, which shares image layers.
 Build there with `dot_bridge compute ssh NAME -- docker build DIRECTORY`.
 
-MEASURED in one managed container with RootlessKit and Podman 5.4.2.
-The account could create a user namespace and open both FUSE and TUN devices.
-It had no subordinate IDs. RootlessKit refused to start.
-Podman served a Docker socket using one mapped ID and fuse-overlayfs.
-A root-owned image ran with Compose. Plain `docker build` failed because BuildKit needed group 42 to unpack its image.
-A build using a non-root user also failed with the legacy builder.
+"""
+    + MANAGED_BUILD
+    + r"""
 
 Run `dot_bridge env docker configure REGISTRY --username USER --worker HANDLE` in your terminal for a hidden prompt.
 Use `--password-stdin` to pipe a short-lived token. The guest process environment carries the password to the login command.
@@ -506,6 +512,7 @@ rootbox --image mcr.microsoft.com/playwright:v1.55.0-noble sh -ec 'npm ci && npx
 
 `--image` changes only the inner container. `--keep` retains a stopped container. Later calls still start fresh.
 Installed packages stay inside the box. Export results from /workspace before stopping the lease."""
+)
 
 
 # The original manuals mix generated sections with hand-written prose. Upgrade just the old
@@ -1124,7 +1131,13 @@ def manual_prose(text):
             "### Gateway checks and streaming\n\nSee [Gateway checks, refusal handling and "
             "recovery](../../skills/dot-bridge-operator/SKILL.md#gateway-checks-and-streaming).",
         ),
-        ("### Cloud worker environment (dot-bridge cloud worker)", MANAGED_PACKAGES),
+        (
+            "### Cloud worker environment (dot-bridge cloud worker)",
+            MANAGED_PACKAGES.replace(
+                MANAGED_BUILD,
+                "See [managed container build limits](../../skills/dot-bridge-compute/SKILL.md#docker-and-packages-in-a-managed-container).",
+            ),
+        ),
     ):
         # Refresh the whole guide up to its fixed boundary, including older generated prose.
         before, boundary, after = text.partition(anchor)
@@ -2188,6 +2201,7 @@ A closed cap has no Retry-After and no queue. Ask the gateway operator to reopen
 A full credit window returns HTTP 429 `usage_limit_exceeded`. Another member may take the next portable turn.
 The pool skips that account until reset, with a minimum scheduled delay of one minute or fifteen minutes without a reset.
 A successful turn clears the refusal early.
+
 Two consecutive open usage readings at least five seconds apart let one real request try early.
 The pool keeps the refusal until a turn succeeds or the deadline passes.
 While requests wait or receive this refusal, gateways sharing a home can check usage once every five minutes.
