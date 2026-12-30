@@ -1,7 +1,37 @@
 # SPDX-License-Identifier: 0BSD
 """Report verified clone coverage without exporting file contents or changing a lease."""
 
+from collections import defaultdict
+from pathlib import PurePosixPath
+
 from .compute_clone_guest import observed
+
+
+def known_bytes(row):
+    if row["reason"] in {"external mount excluded", "private clone staging excluded"}:
+        return None
+    return row["bytes"]
+
+
+def folders_left(source, equal, missing, intentional, differ):
+    verified = set(equal)
+    reasons = {row["path"]: row["reason"] for group in (missing, intentional, differ) for row in group}
+    folders = {}
+    partial = defaultdict(int)
+    for row in source["files"]:
+        name = row["path"]
+        if name in verified:
+            continue
+        if row.get("kind") == "directory":
+            folders[name] = dict(path=name, bytes=known_bytes(row), reason=reasons[name])
+        else:
+            for parent in PurePosixPath(name).parents:
+                path = parent.as_posix()
+                if path in verified or path in source.get("root_sizes", {}):
+                    partial[path] += row["bytes"]
+    for path, size in partial.items():
+        folders[path] = dict(path=path, bytes=size, reason="some entries not verified")
+    return [folders[key] for key in sorted(folders)]
 
 
 def compare(source, copied, fresh, destination, other):
@@ -25,12 +55,19 @@ def compare(source, copied, fresh, destination, other):
             if name in copied or name in destination:
                 differ.append(dict(path=name, reason="excluded file present in staging"))
             else:
-                intentional.append(dict(path=name, reason=row["reason"]))
+                intentional.append(dict(path=name, reason=row["reason"], bytes=known_bytes(row)))
             continue
         if name in copied:
             continue
         reason = row.get("plain_limit") or row["reason"]
-        missing.append(dict(path=name, reason=reason))
+        if reason in {
+            "present on source",
+            "secret included by request",
+            "unowned by dpkg",
+            "differs from installed package",
+        }:
+            reason = "missing from copy"
+        missing.append(dict(path=name, reason=reason, bytes=known_bytes(row)))
     for name in sorted((copied.keys() | fresh.keys() | destination.keys()) - excluded):
         if name not in copied or name not in fresh or copied[name] != fresh[name] or name not in examined:
             differ.append(dict(path=name, reason="source changed after copy"))
@@ -62,4 +99,5 @@ def compare(source, copied, fresh, destination, other):
         settings_to_verify=differences,
         unknown=unknown,
         name_moved=False,
+        folders_left_behind=folders_left(source, equal, missing, intentional, differ),
     )

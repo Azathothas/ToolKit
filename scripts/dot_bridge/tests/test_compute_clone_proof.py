@@ -137,3 +137,27 @@ def test_excluded_entry_in_staging_blocks_proof_even_if_bytes_match():
     assert report["state"] == "unverified"
     assert not report["equal"]
     assert report["differ"] == [dict(path="/etc/machine-id", reason="excluded file present in staging")]
+
+
+def test_final_report_names_whole_and_partial_omissions_without_double_counting():
+    root = "/home/user"
+    rows = [
+        dict(path=root, kind="directory", bytes=408, reason="present on source"),
+        dict(path=root + "/transfer", kind="directory", bytes=401, reason="present on source"),
+        dict(path=root + "/transfer/work", kind="file", bytes=401, reason="present on source"),
+        dict(path=root + "/.ssh", kind="directory", bytes=5, reason="secret excluded"),
+        dict(path=root + "/.ssh/token", kind="file", bytes=5, reason="secret excluded"),
+        dict(path=root + "/note", kind="file", bytes=2, reason="present on source"),
+        dict(path=root + "/other", kind="directory", bytes=0, reason="external mount excluded"),
+    ]
+    receipt = {root: "dir", root + "/note": "ok"}
+    report = proof.compare(inventory(rows), receipt, receipt, receipt, inventory([]))
+    assert report["state"] == "unverified"
+    assert report["folders_left_behind"] == [
+        dict(path=root, bytes=406, reason="some entries not verified"),
+        dict(path=root + "/.ssh", bytes=5, reason="secret excluded"),
+        dict(path=root + "/other", bytes=None, reason="external mount excluded"),
+        dict(path=root + "/transfer", bytes=401, reason="missing from copy"),
+    ]
+    assert report["missing"][0]["bytes"] == 401
+    assert report["intentional"][0]["bytes"] == 5
