@@ -1368,3 +1368,25 @@ def test_mixed_pool_skips_paused_login_check(reserve, monkeypatch):
     reserve.shares.pause("a", None, "codex")
     assert not router._check(member, time.monotonic() + 5)
     bundle.backend.list_dots.assert_not_called()
+
+
+@pytest.mark.parametrize("timed", [False, True])
+def test_pausing_first_window_updates_held_request_deadline(reserve, tmp_path, timed):
+    from test_limit_wait import clients, held, waits
+    from test_provider_bridge import completed
+
+    now = int(time.time())
+    first, later = (codex_limits._stamp(now + seconds) for seconds in (600, 18000))
+    reserve.shares.set(*CODEX, 2, None)
+    for name, deadline in (("a", first), ("b", later)):
+        codex_limits.remember(tmp_path / name, deadline)
+    with clients(reserve.h) as pool:
+        reply = pool.submit(machine_stream, reserve, "waiting")
+        held(reserve.h, reply)
+        until(lambda: waits(reserve.h).get("next_try") == first)
+        reserve.shares.pause("a", now + 900 if timed else None, "codex")
+        expected = codex_limits._stamp(now + 900) if timed else later
+        until(lambda: waits(reserve.h).get("next_try") == expected)
+        codex_limits.served(codex_limits.ticket(tmp_path / "b"))
+        assert completed(reply.result(5))["output_text"] == "OK"
+    assert reserve.turns == [("b", "codex")]

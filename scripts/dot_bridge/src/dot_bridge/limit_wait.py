@@ -94,11 +94,12 @@ def member_limit(contexts):
 class LimitWaits:
     """All requests of one gateway that wait for a Dot usage limit."""
 
-    def __init__(self, seconds, probe, closed=lambda home: None, policies=None):
+    def __init__(self, seconds, probe, closed=lambda home: None, policies=None, codex_paused=lambda home: None):
         self.seconds = seconds
         self._probe = probe
         # The refusal of an account that the operator closed. It serves nobody, and it gets no test turn.
         self._closed_home = closed
+        self._codex_paused = codex_paused
         self._policies = policies
         self.refresh_members = None
         self.report = None
@@ -115,16 +116,19 @@ class LimitWaits:
 
     def _state(self, home):
         """The evidence of an account, as limited until its time if the operator closed it. Empty: it serves nobody."""
-        state = dot_limits.member_evidence(home)
-        if state and (refusal := self._closed_home(home)):
+        return self._account_state(home, dot_limits, self._closed_home)
+
+    def _codex_state(self, home):
+        return self._account_state(home, codex_limits, self._codex_paused)
+
+    @staticmethod
+    def _account_state(home, limits, closed):
+        state = limits.member_evidence(home)
+        if state and (refusal := closed(home)):
             if not refusal.fields["until"]:
                 return {}
             until = refusal.fields["until"]
-            if (
-                dot_limits.blocked(state)
-                and state.get("retry_after")
-                and _seconds(state["retry_after"]) > _seconds(until)
-            ):
+            if limits.blocked(state) and state.get("retry_after") and _seconds(state["retry_after"]) > _seconds(until):
                 until = state["retry_after"]
             return state | dict(state="refused", probe_due=False, retry_after=until, reset_at=until)
         return state
@@ -282,7 +286,7 @@ class LimitWaits:
         policies = self._policies() if watching_shares and self._policies else None
         codex_open = policies is None or policies.get(("codex", "all"), (0, None))[0] > 0
         # Read each member once per scheduler tick, however many requests are held.
-        evidence = {h: codex_limits.member_evidence(h) for h in {h for _, hs in codex_waits for h in hs}}
+        evidence = {h: self._codex_state(h) for h in {h for _, hs in codex_waits for h in hs}}
         # A pool member without a login has no evidence. It serves nobody, so it ends no wait.
         states = {home: state for home in homes if (state := self._state(home))}
         ready = set()

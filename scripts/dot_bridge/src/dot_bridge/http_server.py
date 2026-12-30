@@ -3800,7 +3800,7 @@ def create_http_server(
 
         def _pool_retry(self, fallback, policies=None):
             codex_closed = policies and policies.get(gateway_share.CODEX, (None, None))[0] == 0
-            states = [] if codex_closed else [codex_limits.member_evidence(home) for home in self._codex_homes()]
+            states = [] if codex_closed else [state.limit_waits._codex_state(home) for home in self._codex_homes()]
             if self._router.member_credits:
                 states.extend(state.limit_waits._state(ctx.codex_home) for ctx in self._credit_members(dot_limits))
             return codex_limits.pool_retry(states, fallback)
@@ -6754,6 +6754,7 @@ def create_http_server(
         test_limit,
         closed=lambda home: shares.closed("account", members[home]) if home in members else None,
         policies=shares.policies,
+        codex_paused=lambda home: shares.paused(members[home], "codex") if home in members else None,
     )
     if config.dot_pool:
         grant_path = dispatcher.profile_ctx.codex_home / ".dot_bridge" / "dot-pools.json"
