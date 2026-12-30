@@ -346,13 +346,14 @@ def new_names(manager, prefix, total, reserved=()):
 # --- one machine ------------------------------------------------------------------------------------------------------
 
 
-def bring_up(manager, args, fleet, name, handle, note, stop):
+def bring_up(manager, args, fleet, name, handle, note, stop, *, screen_host=True):
     """One machine through `compute up`. After a fault of the moment, such as a broken upload, it goes on with the same
     machine: `--resume` repeats the steps that did not end, and leases nothing."""
     from .compute_up import start
     from .work_placement import manager_for
 
     member = copy(args)
+    member.screen_host = screen_host
     for key, value in fleet.data["options"].items():
         setattr(member, key, value)
     # Renewals and the group begin when a machine is given out. Most of the others end in some minutes.
@@ -506,6 +507,7 @@ class Call:
     def __init__(self, manager, args, fleet, script, say):
         self.manager, self.args, self.fleet, self.script, self.say = manager, args, fleet, script, say
         self.unfit = dict(fleet.data.get("unfit", {}))
+        self.prepared = {}
         self.accounts = {}
         self.steps, self.why, self.speeds, self.checks, self.no_use = {}, {}, {}, {}, []
         self.stop, self.began = threading.Event(), time.monotonic()
@@ -567,7 +569,9 @@ class Call:
 
         def tick(done):
             ready = sum(result is None for result in list(done.values()))
-            self.say(f"{ready} of {len(todo)} are ready after {(time.monotonic() - self.began) / 60:.0f} min")
+            self.say(
+                f"{ready} of {len(todo)} have finished allocation after {(time.monotonic() - self.began) / 60:.0f} min"
+            )
 
         failed = {}
         for name, result in self.side(one, todo, STARTS_AT_ONCE, tick).items():
@@ -581,7 +585,11 @@ class Call:
         from .compute_admission import was_admitted
 
         rows = mine(self.manager, self.fleet.ident)
-        ready = [n for n, (_, row) in rows.items() if row.get("state") == "running" and was_admitted(row)]
+        ready = [
+            n
+            for n, (_, row) in rows.items()
+            if row.get("state") == "running" and (was_admitted(row) or "guest_options" in row["compute"])
+        ]
         ready = [name for name in ready if name not in self.why]
         if not ready:
             return []
@@ -610,7 +618,15 @@ class Call:
         self.fleet.save(unfit=self.unfit, shared_readiness={})
         wanted = [text.casefold() for text in self.fleet.data["cpu"]]
         fits = []
+        rejected = []
         for name in ready:
+            row = rows[name][1]
+            if not was_admitted(row) and "guest_options" in row["compute"]:
+                if name in self.unfit:
+                    rejected.append(name)
+                    continue
+                if not self.speeds.get(name):
+                    continue
             # Without a measurement the last look of the lease timer can have the name, too.
             stored = (rows[name][1]["compute"].get("machine") or {}).get("cpu_model")
             cpu = (self.speeds.get(name) or {}).get("cpu") or look.processor(stored)
@@ -619,8 +635,12 @@ class Call:
             elif cpu:
                 self.why[name] = f"its processor is {cpu}"
                 self.no_use.append(name)
+                if not was_admitted(row):
+                    rejected.append(name)
             else:  # Nobody knows, so it is not given out, and that is no reason to end it.
                 self.why[name] = "its processor is not known. " + self.why.get(name, "")
+
+        self.end(rejected)
 
         def priority(name):
             measured = (self.speeds.get(name) or {}).get("network") or {}
@@ -634,7 +654,37 @@ class Call:
         options = {"urls": urls} if urls else {}
         if download_url := self.fleet.data.get("download_url"):
             options["download_url"] = download_url
-        done = self.side(lambda name: look.measure(self.manager, rows[name][0], **options)[1], names, len(names))
+        from .compute_admission import was_admitted
+
+        def measure_one(name):
+            handle, row = rows[name]
+            if "guest_options" in row["compute"] and not was_admitted(row):
+                return look.measure(self.manager, handle, host=True, **options)[1]
+            return look.measure(self.manager, handle, **options)[1]
+
+        guests = [
+            name for name in names if "guest_options" in rows[name][1]["compute"] and not was_admitted(rows[name][1])
+        ]
+        if guests:
+            from .compute_guest import stage_candidate
+
+            def stage(name):
+                handle = rows[name][0]
+                prepared = stage_candidate(self.manager, handle, self.fleet.ident)
+                if prepared:
+                    self.prepared[handle] = prepared
+
+            def batch(action):
+                if action == "stage":
+                    # If staging did not finish, the selected lease repeats it during normal admission.
+                    return self.side(stage, guests, STARTS_AT_ONCE)
+                return self.side(measure_one, names, len(names))
+
+            done = self.side(batch, ["measure", "stage"], 2)["measure"]
+            if isinstance(done, Exception):
+                raise done
+        else:
+            done = self.side(measure_one, names, len(names))
         # A failed fresh sample must also supersede any older speed when this call builds its comparison.
         self.accounts.update({name: rows[name][1].get("account") for name in names})
         self.speeds.update({name: None if isinstance(speed, Exception) else speed for name, speed in done.items()})
@@ -649,7 +699,21 @@ class Call:
         def one(name):
             if name not in mine(self.manager, self.fleet.ident):
                 raise BridgeError("It ended, or somebody took it.", code="conflict")
-            return finish(self.manager, self.fleet, name, rows[name][0], self.script, self.note)
+            from .compute_admission import was_admitted
+
+            handle, row = rows[name]
+            if not was_admitted(row):
+                from .compute_guest import staged_inputs
+
+                with staged_inputs(self.prepared.pop(handle, None)):
+                    report, code = bring_up(
+                        self.manager, self.args, self.fleet, name, handle, self.note, self.stop, screen_host=False
+                    )
+                if code:
+                    raise BridgeError(
+                        report.get("detail") or "Guest admission failed.", code=report.get("reason") or "error"
+                    )
+            return finish(self.manager, self.fleet, name, handle, self.script, self.note)
 
         while order and len(good) < wanted:
             size = wanted - len(good)

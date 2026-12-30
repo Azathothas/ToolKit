@@ -2217,6 +2217,17 @@ def launched(manager, args):
                 say(
                     f"The lease timer was not registered with the system. {told(exc, 'registering the lease timer', worker)}"
                 )
+        if getattr(args, "screen_host", False):
+            candidate = manager.record(worker)
+            if (
+                candidate
+                and candidate["state"] == "running"
+                and candidate["compute"].get("fleet") == args.fleet
+                and "guest_options" in candidate["compute"]
+                and not was_admitted(candidate)
+            ):
+                spawn(manager.home)
+                return {"state": "allocated", "handle": worker}, 0
         if args.resume is not None:
             compute_repeat.phase(
                 "starting the machine",
@@ -2237,6 +2248,12 @@ def launched(manager, args):
             require(row and row.get("state") == "running", "Compute lease is unavailable.")
             check_row(manager, worker, row)
             require("admission" in row["compute"], "Lease has no compute launch request.")
+            if getattr(args, "screen_host", None) is False:
+                require(
+                    row["compute"].get("fleet") == args.fleet and not row["compute"].get("fleet_ending"),
+                    "This host no longer belongs to the fleet. Check its lease before continuing.",
+                    "lease_fenced",
+                )
             if args.resume is not None:
                 # Resume continues only a lease on compute's own configuration (legacy rows: down/reap only).
                 from .cloud_worker_env import compute_config_name, require_compute_config

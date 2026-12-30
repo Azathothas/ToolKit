@@ -1068,3 +1068,111 @@ def test_missing_or_partial_endpoint_evidence_never_waives_readiness(cloud):
     }
     result, code = cloud.up("batch", "--count", "2", "--over", "3")
     assert code and result["given_out"] == ["batch-2"] and not result.get("shared_readiness")
+
+
+@pytest.mark.parametrize("fault", ["slow", "network"])
+def test_screen_hosts_before_building_the_selected_guest(cloud, monkeypatch, fault):
+    from dot_bridge import compute_guest
+
+    built = []
+    calls = []
+    clock = {"build": 0, "probe": 0, "stage": 0}
+    probe_started, stage_started = threading.Event(), threading.Event()
+    sampled = time.time() - 1
+    end_one = compute_fleet.end_one
+
+    def end_host(manager, fleet, handle):
+        if manager.record(handle)["compute"]["alias"] == "work-1":
+            assert not built
+        return end_one(manager, fleet, handle)
+
+    monkeypatch.setattr(compute_fleet, "end_one", end_host)
+
+    def stage(manager, handle, fleet):
+        stage_started.set()
+        assert probe_started.wait(5)
+        clock["stage"] = 90
+        return handle
+
+    monkeypatch.setattr(compute_guest, "stage_candidate", stage)
+    original = compute_admission.launch
+
+    def launch(manager, args):
+        if not args.resume:
+            handle = cloud.lease(args.lease_name, args.fleet, admitted=False)
+            look.change(manager, handle, lambda m: m.update(guest_options={}, admission="incomplete"))
+            if getattr(args, "screen_host", False):
+                return {"state": "allocated", "handle": handle}, 0
+            args.resume = handle
+        name = manager.record(args.resume)["compute"]["alias"]
+        calls.append(("build", name))
+        built.append(name)
+        if getattr(args, "screen_host", None) is False:
+            assert compute_guest._STAGED.get() == args.resume
+        clock["build"] += 310
+        return original(manager, args)
+
+    def probe(manager, handle, **options):
+        member = manager.record(handle)["compute"]
+        calls.append(("probe", member["alias"]))
+        probe_started.set()
+        assert stage_started.wait(5)
+        clock["probe"] = 80
+        speed = dict(
+            cpu=EPYC,
+            rounds=[1.0, 1.0],
+            seconds=1.0,
+            cpus=4,
+            at=time.time(),
+            boot="b",
+            download=None,
+            network={"rounds": [], "asked": 0},
+        )
+        bad = member["alias"] == "work-1"
+        if bad and fault == "slow":
+            speed.update(seconds=5.0, rounds=[5.0, 5.0])
+        code = "503" if bad and fault == "network" else "200"
+        rounds = [{"at": sampled - age, "targets": {"test": [code, 20]}} for age in (80, 40, 0)]
+        speed["network"] = look.network.summary(rounds)
+
+        def save(m):
+            m.update(speed=speed)
+            look.network.remember(m, rounds, "b", sampled)
+
+        look.change(manager, handle, save)
+        return handle, speed
+
+    monkeypatch.setattr(compute_admission, "launch", launch)
+    monkeypatch.setattr(look, "measure", probe)
+    out, code = cloud.up("work", "--count", "1", "--over", "4")
+    assert code == 0, out
+    assert len(built) == 1 and built == out["given_out"]
+    assert "work-1" in cloud.ended and "work-1" not in built
+    assert [kind for kind, _ in calls] == ["probe"] * 4 + ["build"]
+    assert clock == {"build": 310, "probe": 80, "stage": 90}
+    elapsed = max(clock["stage"], clock["probe"]) + clock["build"]
+    assert elapsed == 400 and 90 + 310 + 80 - elapsed == 80
+
+
+def test_screening_executes_on_container_without_guest_login(cloud, monkeypatch):
+    name = cloud.lease("work")
+    look.change(cloud.manager, name, lambda m: m.update(guest_options={}, admitted_at=None, fleet="sample"))
+    row = cloud.manager.record(name)
+    row["environment_id"] = "container"
+    cloud.manager._store(name, row)
+    calls = []
+    monkeypatch.setattr(compute_draft, "access", lambda *args, **opts: "verified")
+
+    def execute(ident, argv, **opts):
+        calls.append((ident, opts["timeout_ms"]))
+        return {
+            "exit_code": 0,
+            "stdout": json.dumps(
+                dict(rounds=[1, 1], boot="b", cpu=EPYC, cpus=4, load=90, probes=[[1, [["200", 20], ["200", 40]]]])
+            ),
+        }
+
+    monkeypatch.setattr(cloud.manager.service, "execute", execute)
+    _, speed = look.measure(cloud.manager, name, host=True)
+    assert calls == [("container", (look.SPEED_S + look.network.MEASURE_SPAN_S + 8) * 1000)]
+    assert speed["source"] == "host"

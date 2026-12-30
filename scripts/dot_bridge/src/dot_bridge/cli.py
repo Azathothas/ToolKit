@@ -807,8 +807,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "--count",
         type=int,
         metavar="N",
-        help="Give out the best N machines (1 to 200), named NAME-1, NAME-2 and so on: lease them side by side, measure all "
-        "at the same time, run --setup and the check on the fastest, and end the rest of this call.",
+        help="Give out the best N machines (1 to 200), named NAME-1, NAME-2 and so on. "
+        "Screen the hosts before starting their guests. Run setup and checks on selected machines, then end unused leases.",
     )
     up.add_argument(
         "--over",

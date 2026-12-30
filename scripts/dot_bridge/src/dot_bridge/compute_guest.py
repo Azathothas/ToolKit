@@ -8,6 +8,7 @@ import secrets
 import shlex
 import time
 import zlib
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -169,7 +170,7 @@ def execute(manager, row, argv, timeout, **kwargs):
     return reply["stdout"].strip()
 
 
-def prepare(manager, worker, row, net):
+def stage_inputs(manager, worker, row, net):
     local(manager, worker, row)
     files, stage = read_kit()
     spec = row["compute"]["publication"]["manifest"]
@@ -217,7 +218,61 @@ print(pin.decode("ascii").strip())
     require(re.fullmatch("[a-f0-9]{64}", digest), "Staged guest kit digest unavailable.")
     member["guest_kit"] = digest
     manager._store(worker, row)
-    return lease_proxy_ca(manager, worker, row, fingerprint)
+    return fingerprint
+
+
+# One process may stage the approved kit during the fleet probe. No admission or login proof is cached.
+_STAGED = ContextVar("compute_guest_staged", default=None)
+
+
+def input_binding(manager, worker, row, net, platform_key):
+    member = row["compute"]
+    return (
+        worker,
+        row["environment_id"],
+        member["generation"],
+        member["publication"]["manifest"],
+        member.get("admission_revision", 0),
+        net,
+        platform_key,
+        compute_keys.identity(manager.home, worker),
+    )
+
+
+def stage_candidate(manager, worker, fleet):
+    from .compute_admission import was_admitted
+    from .compute_draft import access
+
+    with operation(manager, worker, action="preparing guest inputs"):
+        row = manager.record(worker)
+        if not row or row["state"] != "running" or was_admitted(row):
+            return None
+        member = row["compute"]
+        if (
+            member.get("fleet") != fleet
+            or member.get("uml_identity")
+            or member.get("fleet_ending")
+            or member.get("replaced")
+            or member.get("guest_stopped")
+        ):
+            return None
+        platform_key = access(manager, worker, row, admitting=True)
+        net = member["guest_options"]["net"]
+        pin = stage_inputs(manager, worker, row, net)
+        return input_binding(manager, worker, row, net, platform_key), pin
+
+
+@contextmanager
+def staged_inputs(prepared):
+    token = _STAGED.set(prepared)
+    try:
+        yield
+    finally:
+        _STAGED.reset(token)
+
+
+def prepare(manager, worker, row, net):
+    return lease_proxy_ca(manager, worker, row, stage_inputs(manager, worker, row, net))
 
 
 CA_PROBE_URL = "https://pypi.org/simple/pip/"
@@ -663,7 +718,13 @@ def guest_end(end):
 def setup(manager, worker, row, platform_key):
     member = row["compute"]
     cfg = member["guest_options"]
-    cert = prepare(manager, worker, row, cfg["net"])
+    prepared = _STAGED.get()
+    if prepared and prepared[0] == input_binding(manager, worker, row, cfg["net"], platform_key):
+        _STAGED.set(None)
+        # Access just proved the current allocation, publication and platform key. Select its live proxy CA now.
+        cert = lease_proxy_ca(manager, worker, row, prepared[1])
+    else:
+        cert = prepare(manager, worker, row, cfg["net"])
     reserve_allocation(manager, worker, row, cfg["net"], cfg["ram_percent"], cfg.get("size"))
     opts = ["--net", cfg["net"], "--ram-percent", str(cfg["ram_percent"]), "--ca-sha256", cert, *route_option()]
     if cfg.get("size"):

@@ -276,7 +276,7 @@ def processor(name):
     return " ".join(w.title() if w.isalpha() and w.isupper() and w not in ("AMD", "EPYC") else w for w in name.split())
 
 
-def measure(manager, lease, urls=None, download_url=None):
+def measure(manager, lease, urls=None, download_url=None, *, host=False):
     """Measure one machine and keep the result in the record of its lease."""
     from . import rpc_log
     from .compute_repeat import steady
@@ -288,6 +288,13 @@ def measure(manager, lease, urls=None, download_url=None):
 
     def dispatch():
         try:
+            if host:
+                from .compute_draft import access
+
+                access(manager, worker, row, admitting=True)
+                return manager.service.execute(
+                    row["environment_id"], argv, cwd="/tmp", timeout_ms=(SPEED_S + network.MEASURE_SPAN_S + 8) * 1000
+                )
             return on_machine(manager, row, argv, SPEED_S + network.MEASURE_SPAN_S + 8)
         except Exception as exc:
             if tuple(urls) != network.DEFAULT or download_url != compute_download.DEFAULT_URL:
@@ -310,6 +317,8 @@ def measure(manager, lease, urls=None, download_url=None):
             code="env_bad_response",
         ) from exc
     settled = network.settled_after(row["compute"])
+    if host:
+        speed["source"] = "host"
     if started[0] < settled:
         speed["warming_up"] = True
     if speed["download"] and speed["download"]["at"] < settled:
@@ -319,6 +328,11 @@ def measure(manager, lease, urls=None, download_url=None):
             probe["busy"] = True
         if speed["download"]:
             speed["download"]["busy"] = True
+    if host and (not speed["boot"] or not any(not r.get("busy") for r in speed["network"]["rounds"])):
+        raise BridgeError(
+            f"The host supplied no usable network observation for this boot. Run dot_bridge compute status {worker}.",
+            code="env_bad_response",
+        )
     if speed["cpu"] is None and "guest_options" in row["compute"]:
         speed["cpu"] = container_cpu(manager, row)
 
@@ -358,6 +372,9 @@ def compare(speeds):
 
 
 def busy(speed):
+    # A container's load average includes its neighbours. Its probe samples mark saturation from its own cgroup.
+    if speed.get("source") == "host":
+        return False
     return speed.get("cpus", 0) > 0 and speed.get("load", 0) > speed["cpus"] / 2
 
 

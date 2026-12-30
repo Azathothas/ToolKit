@@ -573,3 +573,24 @@ def test_guest_stderr_omits_ssh_identity_and_child_arguments():
     assert stderr_detail("CalledProcessError: Command '[payload]' returned non-zero exit status 9.") == (
         "Child process exited with status 9."
     )
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_staged_inputs_are_bound_to_the_proven_container(lease, monkeypatch, changed):
+    from dot_bridge import compute_guest
+
+    row = lease.row
+    row["compute"]["guest_options"] = {"net": "podnet", "ram_percent": 80}
+    staged = compute_guest.input_binding(lease.m, HANDLE, row, "podnet", "first"), "pin"
+    live_ca = Mock(return_value="pin")
+    normal = Mock(return_value="pin")
+    monkeypatch.setattr(compute_guest, "lease_proxy_ca", live_ca)
+    monkeypatch.setattr(compute_guest, "prepare", normal)
+
+    class InputsReady(Exception):
+        pass
+
+    monkeypatch.setattr(compute_guest, "reserve_allocation", Mock(side_effect=InputsReady))
+    with compute_guest.staged_inputs(staged), pytest.raises(InputsReady):
+        compute_guest.setup(lease.m, HANDLE, row, "second" if changed else "first")
+    assert normal.called == changed and live_ca.called != changed
