@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 import json
 import multiprocessing
+import threading
+from contextlib import contextmanager
 from concurrent.futures import ProcessPoolExecutor
 
 import pytest
@@ -259,18 +261,35 @@ def test_idle_follow_interrupts_cleanly(tmp_path, monkeypatch):
     assert not (tmp_path / ".dot_bridge").exists()
 
 
+@contextmanager
+def pending_write(monkeypatch):
+    started, release, expired = threading.Event(), threading.Event(), threading.Event()
+    append = events._append
+
+    def append_after_reply(*args, **kwargs):
+        started.set()
+        if not release.wait(30):
+            expired.set()
+        return append(*args, **kwargs)
+
+    monkeypatch.setattr(events, "_append", append_after_reply)
+    try:
+        yield
+        assert started.wait(30), "the gateway never published the refusal"
+        assert not expired.is_set(), "the caller waited for the journal"
+    finally:
+        release.set()
+
+
 @pytest.mark.parametrize("journal_fault", ["locked", "broken", "slow", "full"], indirect=True)
-def test_gateway_limit_returns_with_a_faulty_journal(tmp_path, journal_fault):
-    import time
+def test_gateway_limit_returns_with_a_faulty_journal(tmp_path, journal_fault, monkeypatch):
     from types import SimpleNamespace
     from dot_bridge.http_server import _ServerState, HttpGatewayConfig
 
     ctx = SimpleNamespace(codex_home=tmp_path)
     state = _ServerState(SimpleNamespace(profile_ctx=ctx), HttpGatewayConfig(log_requests=False), None, None, None)
-    with journal_fault(tmp_path):
-        start = time.monotonic()
+    with journal_fault(tmp_path), pending_write(monkeypatch):
         state.emit_access_log(dict(path="/v1/responses", status=429))
-        assert time.monotonic() - start < 1
         assert tmp_path in state.limited_homes
 
 
@@ -420,28 +439,11 @@ def test_early_gateway_refusal_belongs_to_selected_home(limited_gateway, tmp_pat
 
 @pytest.mark.parametrize("journal_fault", ["locked", "broken", "slow", "full"], indirect=True)
 def test_http_refusal_returns_with_a_faulty_journal(limited_gateway, journal_fault, monkeypatch):
-    import threading
-
-    started, release, expired = threading.Event(), threading.Event(), threading.Event()
-    append = events._append
-
-    def append_after_reply(*args, **kwargs):
-        started.set()
-        if not release.wait(30):
-            expired.set()
-        return append(*args, **kwargs)
-
-    monkeypatch.setattr(events, "_append", append_after_reply)
-    with journal_fault(limited_gateway.home):
-        try:
-            reply = limited_request(limited_gateway)
-            assert reply.status_code == 429
-            assert reply.elapsed.total_seconds() < 1
-            assert limited_gateway.home in limited_gateway.server.state.limited_homes
-            assert started.wait(30), "the gateway never published the refusal"
-            assert not expired.is_set(), "the HTTP reply waited for the journal"
-        finally:
-            release.set()
+    with journal_fault(limited_gateway.home), pending_write(monkeypatch):
+        reply = limited_request(limited_gateway)
+        assert reply.status_code == 429
+        assert reply.elapsed.total_seconds() < 1
+        assert limited_gateway.home in limited_gateway.server.state.limited_homes
 
 
 def test_gateway_event_names_the_bound_port(limited_gateway):
