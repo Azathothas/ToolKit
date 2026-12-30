@@ -684,3 +684,22 @@ def test_a_retained_machine_cannot_hide_a_guest_kit_warning(update, monkeypatch)
     assert "error" in result and not (root / VERSIONS / "current").exists()
     assert result["guest_kits"][0]["name"] == result["kept_machines"][0]["name"] == "older"
     assert "again and again" in result["warning"] and "older (unconfirmed)" in result["warning"]
+
+
+def test_a_target_without_compute_lists_guests_before_refusing_the_switch(update, monkeypatch):
+    args, root, home, _ = update
+    args.yes = True
+    monkeypatch.setattr(updater, "base_version", lambda *_: ("0.2.3", None))
+    monkeypatch.setattr(updater, "release", lambda _: TAG + "0.1.19")
+    leases(home).write_text(
+        json.dumps(
+            {
+                HANDLE: draft("config", "one", compute={"guest_options": {"alias": "earlier"}}),
+                NEIGHBOUR: draft("config", "two", compute={"alias": "plain"}),
+            }
+        )
+    )
+    result = updater.update_release(args)
+    assert "error" in result and not (root / VERSIONS / "current").exists()
+    assert result["guest_kits"] == [{"name": "earlier", "home": str(home), "kit": "incompatible"}]
+    assert {r["name"] for r in result["leased_machines"]} == {"earlier", "plain"}

@@ -968,11 +968,12 @@ def preview_folder():
 
 def left_behind(tag, homes, launcher):
     """The leased machines that the release `tag` would leave without anybody, each with the command that ends it."""
+    from .compute_session import alias_of, valid_alias
     from .env_access import Environments
 
     if number(tag) >= MACHINES_SINCE:
-        return []
-    found = []
+        return [], []
+    found, guests = [], []
     for home in homes:
         errors, rows = {}, {}
         try:
@@ -987,10 +988,13 @@ def left_behind(tag, homes, launcher):
             )
         for handle, row in rows.items():
             if isinstance(row.get("compute"), dict) and not row.get("reservation_released"):
-                name = row["compute"].get("alias") or handle
+                alias = alias_of(row["compute"])
+                name = alias if valid_alias(alias) else handle
+                if "guest_options" in row["compute"] and row.get("last_phase") != "deleted":
+                    guests.append({"name": name, "home": str(home), "kit": "incompatible"})
                 end = command_line([launcher, "--codex-home", home, "compute", "down", name])
                 found.append({"name": name, "home": str(home), "end": end})
-    return found
+    return found, guests
 
 
 def guests_after_downgrade(tag, homes, launcher, *, previous, development):
@@ -1275,7 +1279,10 @@ def update_release(args, *, ask=None):
                 "target": tag,
                 "message": "The update will replace the first installation while its open programs keep running.",
             }
-        if machines := left_behind(tag, checked_homes, launcher):
+        machines, unsupported_guests = left_behind(tag, checked_homes, launcher)
+        if unsupported_guests:
+            report["guest_kits"] = unsupported_guests
+        if machines:
             report["leased_machines"] = machines
             names = ", ".join(row["name"] for row in machines)
             text = (
