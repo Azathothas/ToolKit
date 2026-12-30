@@ -6,6 +6,7 @@ import json
 import math
 import os
 import sqlite3
+import tempfile
 import threading
 from bisect import bisect_right
 from copy import copy
@@ -155,14 +156,37 @@ class LedgerIndex:
         # may have been repaired anywhere, including during the current scan.
         return before == after or (path == self.ledger.ledger_path and before[:2] == after[:2] and before[2] < after[2])
 
+    @staticmethod
+    def _tick_ended(path, meta):
+        # A later change time on the same filesystem proves the segment's
+        # write tick ended. Wall-clock precision cannot establish this.
+        try:
+            with tempfile.TemporaryFile(dir=path.parent) as witness:
+                device, _, _, _, changed = analytics.ledger_metadata(witness)
+            return device == meta[0] and changed > meta[4]
+        except OSError:
+            return False
+
     def _read_file(self, path, meta, prior, skip):
+        sealed = path != self.ledger.ledger_path
+        if (
+            sealed
+            and prior
+            and prior.metadata == meta
+            and prior.skip == skip
+            and meta[1]
+            and meta[4]
+            and prior.proof is None
+        ):
+            return prior, False
         with path.open("rb") as stream:
             if not self._same_prefix(path, meta, analytics.ledger_metadata(stream)):
                 raise OSError("Analytics file changed while opening")
             # Without a file ID and change time, an unchanged tail cannot identify a repaired prefix.
             append = prior and meta[1] and meta[4] and self._same_prefix(path, prior.metadata, meta)
-            sealed = path != self.ledger.ledger_path
             recent = sealed and meta[1] and meta[4] and analytics.recent_change(meta[4])
+            if recent and self._tick_ended(path, meta):
+                recent = False
             # If the byte budget moves, cover the new range before verifying the
             # retained rows. A correction during backfill must invalidate the next read.
             proof = None
@@ -211,6 +235,12 @@ class LedgerIndex:
             )
             if digest is not None:
                 proof = digest.digest()
+                # If the clock crossed the boundary during the initial scan,
+                # finish verifying that snapshot before publishing its identity.
+                if self._tick_ended(path, meta):
+                    if analytics.segment_digest(stream, skip) != proof:
+                        raise OSError("Analytics file changed during verification")
+                    proof = None
             after = analytics.ledger_metadata(stream)
             if after != meta:
                 # Appends beyond our original EOF belong to the next snapshot. A
@@ -586,6 +616,10 @@ class History:
                 yield row["at"], row
 
     def sample(self, now, planes, model, client, scope):
+        # A completion refresh has no requested model. The equality predicate below
+        # can only return samples for a named model.
+        if model is None:
+            return []
         key = tuple(planes), model, client, scope
         if key != self.sample_key:
             matches = self.db.execute(

@@ -198,3 +198,54 @@ def test_shrinking_closed_segment_ends_the_scan_and_counts_the_remaining_rows(tm
         patch.setattr(placement_history.LedgerIndex, "_scan", interrupted)
         assert dot_limits.repeated_estimate(tmp_path)["tokens"] == 10
     assert placement.worker_usage(tmp_path)["tokens"] == 10
+
+
+def test_ordinary_turns_read_zero_bytes_of_a_verified_closed_segment(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from pathlib import Path
+    from unittest.mock import Mock
+    from dot_bridge import analytics
+
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    segment = ledger.state_dir / "analytics.000000000001.jsonl"
+    now = time.time()
+    segment.write_bytes(b"".join(row(now - 600 + n, 1, padding="x" * 65536) for n in range(512)))
+    ledger.ledger_path.touch()
+    assert placement.worker_usage(tmp_path)["tokens"] == 512
+    opened = Path.open
+    operations = []
+
+    @contextmanager
+    def metadata_only(path):
+        with opened(path, "rb") as stream:
+
+            class Handle:
+                fileno = stream.fileno
+
+                def __getattr__(self, name):
+                    operations.append(name)
+                    raise AssertionError(f"Unexpected segment operation: {name}")
+
+            yield Handle()
+
+    def track(path, *args, **kwargs):
+        if path == segment and args == ("rb",):
+            return metadata_only(path)
+        return opened(path, *args, **kwargs)
+
+    digest = Mock(wraps=analytics.segment_digest)
+    monkeypatch.setattr(analytics, "segment_digest", digest)
+    monkeypatch.setattr(Path, "open", track)
+    for n in range(12):
+        ledger.record_turn(
+            profile="default",
+            plane="worker",
+            status="completed",
+            response_id=str(n),
+            usage={"total_tokens": 1},
+            quota_log=lambda _: None,
+        )
+    assert placement.worker_usage(tmp_path)["tokens"] == 524
+    assert digest.call_count == 0
+    assert operations == []
