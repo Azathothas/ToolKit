@@ -238,3 +238,30 @@ def test_completed_process_handle_is_closed():
         child.wait()
         handle = child._handle
     assert handle.closed
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="A stopped login cannot handle SIGTERM")
+def test_cancel_stopped_login():
+    import signal
+    from dot_bridge import ssh_family
+
+    if not ssh_family._keeper():
+        pytest.skip("Kernel lacks shared keeper support")
+
+    async def freeze():
+        async with ssh_family.connect([sys.executable, "-IS", "-c", "import time; time.sleep(60)"]) as child:
+            proc = psutil.Process(child.pid)
+            proc.suspend()
+            try:
+                for _ in range(100):
+                    if proc.status() == psutil.STATUS_STOPPED:
+                        break
+                    await asyncio.sleep(0.01)
+                assert proc.status() == psutil.STATUS_STOPPED
+                ssh_family.stop(child)
+                assert await asyncio.wait_for(child.wait(), 3) == 255
+            finally:
+                with contextlib.suppress(psutil.NoSuchProcess):
+                    proc.send_signal(signal.SIGCONT)
+
+    asyncio.run(freeze())

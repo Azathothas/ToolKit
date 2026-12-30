@@ -435,6 +435,12 @@ async def connect(argv, *, limit, **options):
     from asyncio.base_subprocess import BaseSubprocessTransport
 
     class Transport(BaseSubprocessTransport):
+        def send_signal(self, sig):
+            # On Unix asyncio otherwise signals the numeric PID directly.
+            # A suspended login cannot process SIGTERM. Cancel via its keeper.
+            self._check_proc()
+            self._proc.send_signal(sig)
+
         def _start(self, args, shell, stdin, stdout, stderr, bufsize, **kwargs):
             self._proc = Process(args, stdin=stdin, stdout=stdout, stderr=stderr, bufsize=bufsize, **kwargs)
 
