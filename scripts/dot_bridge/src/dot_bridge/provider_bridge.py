@@ -2834,7 +2834,7 @@ class WorkerBridge:
                         and binding.lock.acquire(blocking=False)
                     ):
                         try:
-                            self._check_single_submission(st, binding, closing=True)
+                            self._check_prior_submission(st, binding, closing=True)
                         except (BridgeError, OSError) as exc:
                             # This worker still has an uncertain dispatch. Leave the other workers free to close.
                             if session := st.pool.get(binding.worker_key or binding.key):
@@ -3066,7 +3066,7 @@ class WorkerBridge:
                 locked.lock.release()
             raise
 
-    def _check_single_submission(self, st, binding, *, closing=False):
+    def _check_prior_submission(self, st, binding, *, closing=False):
         previous_submission = binding.lost_submission or binding.suspected_submission
         if not isinstance(previous_submission, str) or not re.fullmatch("[a-f0-9]{64}", previous_submission):
             raise BridgeError("Invalid prior request reference. Check replay status.", code="invalid_binding")
@@ -3113,6 +3113,7 @@ class WorkerBridge:
 
     @staticmethod
     def _remember_running(st, binding, prior, thread):
+        binding.suspected_submission = None
         if binding.lost_submission != prior.path.stem:
             binding.lost_submission = prior.path.stem
             st.store.save(binding, required=True)
@@ -3255,6 +3256,8 @@ class WorkerBridge:
                     raise
                 return "dropped"
             fence = receipt.data
+            if binding.suspected_submission == receipt.path.stem:
+                binding.suspected_submission = None
             if binding.lost_submission == receipt.path.stem:
                 self._clear_running(st, binding)
                 st.store.save(binding, required=True)
@@ -3376,7 +3379,7 @@ class WorkerBridge:
         try:
             binding = self._lock_binding(st, resolved, whole_history=whole_history, receipt=receipt)
             if not saved and not pool_admission and (binding.lost_submission or binding.suspected_submission):
-                self._check_single_submission(st, binding)
+                self._check_prior_submission(st, binding)
             if binding.refused_input == _sha(compact(hashes)):
                 raise PolicyRefusal(replayed=True)
             if not saved and not pool_admission and req.items and req.items[-1].get("role") == "user":
@@ -4722,7 +4725,6 @@ class WorkerBridge:
             if (
                 checkpoint
                 and environment.own_tools
-                and not pool_admission
                 and not (rejected or local_refusal)
                 and checkpoint.data.get("client_message_id")
             ):

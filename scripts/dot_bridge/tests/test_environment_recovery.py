@@ -167,8 +167,9 @@ def test_fenced_reader_preserves_the_final_receipt(h, monkeypatch, tmp_path, pub
     assert replay.Receipt(work.prior).data["checks"] == 3
 
 
-def test_single_restart_before_first_follow_up(h, monkeypatch, tmp_path):
-    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+@pytest.mark.parametrize("pooled", [False, True])
+def test_restart_before_first_follow_up(h, monkeypatch, tmp_path, pooled):
+    work = stale_work(h, monkeypatch, tmp_path, pooled, "responses")
     old = h.asb.added[0]["thread"]
     h.server.bridge.hand_over()
     h.restart()
@@ -288,7 +289,7 @@ def test_terminal_receipt_no_longer_pins_the_worker(h, monkeypatch, tmp_path):
     (old,) = h.service.running()
     h.service.finish(old, "finished")
     with binding.lock:
-        bridge._check_single_submission(state, binding)
+        bridge._check_prior_submission(state, binding)
     assert binding.lost_submission is None
     assert session.running_receipt is None and "running_receipt" not in state.pool._row(session.key_hash)
 
