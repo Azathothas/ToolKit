@@ -110,7 +110,7 @@ def _pool_waits(root):
     from datetime import UTC, datetime
 
     count, checks = 0, []
-    for path in root.glob("pool-wait-*.json"):
+    for path in (root / "pool-waits").glob("*.json"):
         import psutil
 
         try:

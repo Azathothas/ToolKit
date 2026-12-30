@@ -57,6 +57,7 @@ class Wait:
         self.check_codex_share = False
         self.share_policies = {}
         self.retry_at = None
+        self.ready_since = None
         self.reason = "limit"
         self.all_accounts = False
         self.noted, self.noted_at = None, 0.0  # The reason in the access log, and when it was written.
@@ -144,6 +145,7 @@ class LimitWaits:
         with self._changed:
             if wait.order is None:
                 wait.order = next(self._order)
+            wait.ready_since = None
             wait.go.clear()
             self._waiting.append(wait)
             # The database reserves places by arrival time. Rotate unsuccessful share checks so
@@ -177,9 +179,17 @@ class LimitWaits:
             now = time.monotonic()
             wall = dot_limits.time.time()
             poll = max(now, self._poll_at)
-            checks = [wall + (max(w.not_before, poll) - now) for w in self._waiting if w.not_before]
-            checks.extend(_seconds(w.retry_at) for w in self._waiting if w.codex_homes and w.retry_at)
-            if self._next:
+            checks = []
+            for wait in self._waiting:
+                scheduled = wall + (max(wait.not_before, poll) - now)
+                if wait.ready_since is not None:
+                    checks.append(scheduled)
+                elif wait.retry_at:
+                    deadline = _seconds(wait.retry_at)
+                    checks.append(max(deadline, scheduled) if wait.not_before else deadline)
+                elif wait.not_before:
+                    checks.append(scheduled)
+            if not checks and self._next:
                 checks.append(_seconds(self._next))
             return dict(
                 waiting=len(self._waiting),
@@ -188,7 +198,7 @@ class LimitWaits:
                 reasons=dict(Counter(w.reason for w in self._waiting)),
             )
 
-    def test(self, ctx, wait):
+    def test(self, ctx, wait, *, scheduled=False):
         """One test turn for each due time of an account. Wait for its end. True: it is over, or none is due."""
         home = ctx.codex_home
         state = dot_limits.member_evidence(home)
@@ -197,6 +207,8 @@ class LimitWaits:
             if running is None:
                 if self._closed or not state.get("probe_due") or self._tested.get(home) == state["retry_after"]:
                     return True
+                if scheduled and self._testing:
+                    return False  # A different due member already has a test turn.
                 running = self._testing[home] = threading.Event()
                 self._tested[home] = state["retry_after"]
 
@@ -212,6 +224,20 @@ class LimitWaits:
 
                 threading.Thread(target=work, name="dot-bridge-limit-test", daemon=True).start()
         return running.wait(wait)
+
+    def _pause(self):
+        """A known opening inside the poll interval deserves its own scheduler tick."""
+        pause = POLL_S
+        now = time.monotonic()
+        with self._changed:
+            for wait in self._waiting:
+                left = wait.not_before - now
+                if wait.retry_at and wait.ready_since is None:
+                    clock = codex_limits.time if wait.codex_homes else dot_limits.time
+                    left = max(left, _seconds(wait.retry_at) - clock.time())
+                if left > 0:
+                    pause = min(pause, left)
+        return pause
 
     def _run(self):
         while True:
@@ -234,7 +260,7 @@ class LimitWaits:
                                 wait.not_before = 0
                             wait.homes = refreshed
                     homes = {home: ctx for w in self._waiting for home, ctx in w.homes.items()}
-                pause = SPACING_S if self._step(homes) else POLL_S
+                pause = SPACING_S if self._step(homes) else self._pause()
             except Exception as exc:  # noqa: BLE001 - one unreadable account file must not strand the others
                 _log.warning("limit wait check failed: %s", type(exc).__name__)
                 pause = POLL_S
@@ -261,8 +287,8 @@ class LimitWaits:
                 # Pool selection can already be probing this account. A reserved check
                 # time is not evidence that the probe has finished.
                 alone = len(states) == 1 and not codex_waits
-                timeout = 2 * PROBE_TIMEOUT_S if alone and self._tested.get(home) != state["retry_after"] else 0
-                if not self.test(homes[home], timeout):
+                timeout = POLL_S if alone and self._tested.get(home) != state["retry_after"] else 0
+                if not self.test(homes[home], timeout, scheduled=True):
                     continue
                 state = states[home] = self._state(home)
             # After a finished probe with unchanged evidence, the first request decides.
@@ -290,6 +316,7 @@ class LimitWaits:
                     if wait not in codex_ready and not ready.intersection(wait.homes)
                     else None
                 )
+            release = None
             for wait in self._waiting:
                 if policies is not None and wait.share_policies:
                     current = {
@@ -300,8 +327,6 @@ class LimitWaits:
                         wait.not_before = 0
                         wait.tried.clear()
                         wait.share_policies = current
-                if now < wait.not_before:
-                    continue
                 able = ready.intersection(wait.homes)
                 if wait.homes and not wait.codex_homes and wait.reason == "limit":
                     wait.retry_at = (
@@ -319,18 +344,28 @@ class LimitWaits:
                     )
                 # The account can open between two looks, so that nobody sees it limited. Its test turn is the proof.
                 wait.tried = {h for h in wait.tried & able if wait.tests.get(h) == self._tested.get(h)}
-                if (
+                available = (
                     wait in codex_ready
                     or not (wait.homes or wait.codex_homes)
                     or able - wait.tried
                     or able
                     and now - wait.released >= AGAIN_S
-                ):
-                    wait.tried, wait.released = able, now
-                    wait.tests = {home: self._tested.get(home) for home in able}
-                    self._waiting.remove(wait)
-                    wait.go.set()
-                    return True
+                )
+                if not available:
+                    wait.ready_since = None
+                    continue
+                if wait.ready_since is None:
+                    wait.ready_since = dot_limits._stamp(dot_limits.time.time())
+                if release is None and now >= wait.not_before:
+                    release = wait, able
+            if release:
+                wait, able = release
+                wait.tried, wait.released = able, now
+                wait.tests = {home: self._tested.get(home) for home in able}
+                self._waiting.remove(wait)
+                self._poll_at = now + SPACING_S
+                wait.go.set()
+                return True
         return False
 
 
@@ -340,7 +375,7 @@ def local_report(waits, root, port):
     from .runtime_env import windows_start
 
     pid = os.getpid()
-    path = root / f"pool-wait-{pid}-{port}.json"
+    path = root / "pool-waits" / f"{pid}-{port}.json"
     saved = started = None
     guard = threading.Lock()
 

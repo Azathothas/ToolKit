@@ -663,6 +663,12 @@ FILES = {
         "gateway",
         "Release and start time of the last gateway on this home",
     ),
+    "D/pool-waits/{pid}-{port}.json": FileFamily(
+        "D/pool-waits/{pid}-{port}.json",
+        "Managed gateway, remote plan and logs",
+        "limit_wait",
+        "Live process identity, number of waiting requests and earliest pool retry",
+    ),
     "D/gateway-shares.sqlite3": FileFamily(
         "D/gateway-shares.sqlite3",
         "Managed gateway, remote plan and logs",

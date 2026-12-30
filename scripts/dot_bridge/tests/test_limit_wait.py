@@ -1332,3 +1332,67 @@ def test_dot_wait_notice_follows_the_earliest_of_four_members(h, monkeypatch, cl
     handler._write_frame = sent.append
     handler._wait_notice(dot_limits.refusal(state(contexts[3].codex_home)))
     assert json.loads(sent[-1].split(b" ", 3)[3])["retry_at"] == wait.retry_at
+
+
+def test_open_window_reports_the_next_queue_release(clock, monkeypatch, tmp_path):
+    from dot_bridge import codex_limits
+
+    homes = [tmp_path / name for name in "abcd"]
+    manager = limit_wait.LimitWaits(4500, None)
+    later = dot_limits._stamp(START + 5 * 3600)
+    calls = []
+
+    def evidence(home):
+        calls.append(home)
+        return dict(state="unknown") if home == homes[0] else dict(state="refused", retry_after=later)
+
+    monkeypatch.setattr(codex_limits, "member_evidence", evidence)
+    monkeypatch.setattr(limit_wait, "time", SimpleNamespace(monotonic=lambda: 100))
+    waits = [limit_wait.Wait((), 4500) for _ in range(4)]
+    for wait in waits:
+        wait.codex_homes = lambda: homes
+        wait.retry_at = later
+    manager._waiting = waits.copy()
+    assert manager._step({})
+    manager._poll_at = 100 + limit_wait.SPACING_S
+    assert waits[0].go.is_set() and not any(w.go.is_set() for w in waits[1:])
+    assert sorted(calls) == homes
+    assert manager.snapshot()["next_try"] == dot_limits._stamp(START + limit_wait.SPACING_S)
+
+
+def test_ready_member_does_not_launch_a_probe_for_every_due_member(tmp_path, monkeypatch):
+    from threading import Event
+
+    homes = [SimpleNamespace(codex_home=tmp_path / name) for name in "abcd"]
+    finish = Event()
+    due = dict(state="refused", probe_due=True, retry_after="2026-12-25T12:10:00+00:00")
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda home: dict(state="served") if home.name == "d" else due)
+    manager = limit_wait.LimitWaits(60, lambda ctx: finish.wait(8))
+    request = limit_wait.Wait(homes, 60)
+    manager._waiting.append(request)
+    try:
+        assert manager._step(request.homes) and request.go.is_set()
+        assert len(manager._testing) == 1
+    finally:
+        finish.set()
+        for ctx in homes[:3]:
+            if ctx.codex_home in manager._testing:
+                assert manager.test(ctx, 5)
+
+
+def test_scheduler_sleeps_only_until_the_first_due_window(tmp_path, clock, monkeypatch):
+    manager = limit_wait.LimitWaits(60, None)
+    context = SimpleNamespace(codex_home=tmp_path)
+    wait = limit_wait.Wait([context], 60)
+    manager._waiting.append(wait)
+    due = dot_limits._stamp(clock() + 0.25)
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda home: dict(state="refused", retry_after=due))
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        manager.close()
+
+    monkeypatch.setattr(limit_wait, "time", SimpleNamespace(monotonic=lambda: 100, sleep=sleep))
+    manager._run()
+    assert sleeps == [0.25]

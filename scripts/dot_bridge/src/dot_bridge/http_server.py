@@ -4012,7 +4012,10 @@ def create_http_server(
                     if isinstance(exc, codex_limits.RecordedLimit) and time.monotonic() >= check_at:
                         check_at = time.monotonic() + limit_wait.WINDOW_CHECK_S
                         self._check_windows(self._credit_members(codex_limits))
-                    if (retry := wait.retry_at) and retry != last_retry:
+                    retry = wait.retry_at
+                    if not retry and wait.reason == "limit" and not wait.go.is_set():
+                        retry = wait.ready_since
+                    if retry and retry != last_retry:
                         last_retry = retry
                         if isinstance(exc, codex_limits.RecordedLimit):
                             exc = codex_limits.refusal(dict(retry_after=retry))
