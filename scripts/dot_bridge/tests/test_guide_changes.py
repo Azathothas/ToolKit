@@ -300,3 +300,16 @@ def test_paused_member_deadlines_in_pool_guide():
     paragraph = next(p for p in manual.split("\n\n") if "earliest eligible retry" in p)
     assert "indefinite pause" in paragraph and "both the pause and the credit window" in paragraph
     assert "gateway.limit_wait" in paragraph
+
+
+def test_release_verification_and_preview_fit_in_short_paragraphs():
+    import re
+
+    text = reference.manual_prose(
+        "Use `--ref REF` or `-Ref REF` for a published revision. Preview with `--dry-run`. Rerun to replace the tool."
+    )
+    assert "--sha256" in text and "--dry-run" in text
+    for paragraph in text.split("\n\n"):
+        sentences = re.split(r"(?<=[.?!])\s+", paragraph)
+        assert len(sentences) <= 6
+        assert max(len(s.split()) for s in sentences) <= 25

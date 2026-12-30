@@ -861,7 +861,7 @@ def manual_prose(text):
             "The installer compares the archive's files and executable bits with the release site's Git tree before building. "
             "For an independent checksum, pass `--sha256 DIGEST` or `-Sha256 DIGEST` from a trusted publisher. "
             "Use `--source FILE.zip` or `-Source FILE.zip` with that digest for a local mirror copy. "
-            "The installer keeps the verified wheel in its per-user wheels directory. Preview with",
+            "The installer keeps the verified wheel in its per-user wheels directory.\n\nPreview with",
         ),
         (
             "On Windows, finish open work before upgrading or removing the tool.",
