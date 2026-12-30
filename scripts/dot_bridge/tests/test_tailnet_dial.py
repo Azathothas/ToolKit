@@ -36,14 +36,29 @@ def node():
             while seen.reply == FINE and (data := one.recv(65536)):
                 one.sendall(data)
 
+    stopped = threading.Event()
+
     def run():
         with suppress(OSError):
             while True:
-                threading.Thread(target=serve, args=(door.accept()[0],), daemon=True).start()
+                one, _ = door.accept()
+                if stopped.is_set():
+                    one.close()
+                    return
+                threading.Thread(target=serve, args=(one,), daemon=True).start()
 
-    threading.Thread(target=run, daemon=True).start()
-    yield seen
-    door.close()
+    listener = threading.Thread(target=run, daemon=True)
+    listener.start()
+    try:
+        yield seen
+    finally:
+        stopped.set()
+        # Wake accept and join before releasing the descriptor to the next fixture.
+        with socket.create_connection(seen.address, timeout=30):
+            pass
+        listener.join(30)
+        door.close()
+        assert not listener.is_alive()
 
 
 @pytest.fixture
