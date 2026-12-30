@@ -41,6 +41,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
+import httpx
 from filelock import Timeout
 
 from .fileio import _ensure_private_dir, read_shared
@@ -1519,7 +1520,7 @@ class Binding:
     # Requests without a receipt: the last one that got no answer, how often it went out, since when,
     # and whether it may have effects at the service.
     unanswered: tuple[list[str], int, float, bool] | None = field(default=None, repr=False)
-    # Keep an uncertain environment submission in memory until the service confirms it is running.
+    # Retry interrupted publication while this gateway still owns the binding.
     suspected_submission: str | None = None
     lost_submission: str | None = None
     # Turns in a row that the service ended with an error on the present thread, and the request that already
@@ -2442,7 +2443,7 @@ class Exchange:
             # A repeat needs a fresh replay from the beginning, including already consumed events.
             receipt.leave_reader(self.req.account_scope, elapsed)
             if self.environment.own_tools:
-                self.binding.suspected_submission = receipt.path.stem
+                self.bridge._remember_running(self.state, self.binding, receipt, self.session.thread_id)
             self.handle._driver.detach()
             self._left = True
         else:
@@ -3081,6 +3082,7 @@ class WorkerBridge:
                 "submitting",
                 "retired",
             ):
+                saved = prior.data
                 if left := prior.settle(st.pool.home, st.pool.asb, time.monotonic()):
                     if left.status == "in_progress":
                         if closing:
@@ -3089,6 +3091,19 @@ class WorkerBridge:
                         self._hold_running(st, binding, prior, left, replay.saved_thread(st.pool.home, prior.data))
                     if binding.lost_submission:
                         raise prior.prior_error("has an unverified end")
+                elif (
+                    prior.data.get("phase") == "terminal"
+                    and not prior.data.get("undelivered", True)
+                    and saved.get("prefix")
+                    and binding.prefix in (saved.get("previous_prefix"), saved["prefix"])
+                ):
+                    worker = replay.saved_worker(st.pool.home, saved)
+                    if worker and worker["generation"] >= binding.generation:
+                        binding.record_worker(short_hash(worker["thread_id"], 16), worker["generation"])
+                        binding.environment = (worker.get("environment") or {}).get("mode", "none")
+                        binding.prefix = saved["prefix"]
+                        binding.hash_version = 2
+                        binding.answer_prefix_start = None
             binding.suspected_submission = None
             if binding.lost_submission:
                 self._clear_running(st, binding)
@@ -4711,6 +4726,10 @@ class WorkerBridge:
                 attach(handle)
         except PolicyRefusal:
             raise
+        except (OSError, httpx.TransportError):
+            if checkpoint and environment.own_tools and checkpoint.data.get("client_message_id"):
+                self._remember_running(st, binding, checkpoint, session.thread_id)
+            raise
         except BridgeError as exc:
             if isinstance(exc, AsbRpcError) and req.receipt and req.receipt.data.get("phase") == "dispatching":
                 exc.method = exc.method or RPC_METHODS["ADD_USER_MESSAGE"]
@@ -4720,9 +4739,6 @@ class WorkerBridge:
                 or getattr(exc.__cause__, "before_dispatch", False)
                 or ADMISSION_OUTCOMES.get(exc.details.get("admission", "")) == "refused"
             )
-            if ADMISSION_OUTCOMES.get(exc.details.get("admission", "")) == "started":
-                exc.submission = "started"
-                raise
             if rejected:
                 exc.submission = "rejected"
             # RES has a separate, same-member retry queue for typed refusals.
@@ -4740,7 +4756,10 @@ class WorkerBridge:
                 and not (rejected or local_refusal)
                 and checkpoint.data.get("client_message_id")
             ):
-                binding.suspected_submission = checkpoint.path.stem
+                self._remember_running(st, binding, checkpoint, session.thread_id)
+            if ADMISSION_OUTCOMES.get(exc.details.get("admission", "")) == "started":
+                exc.submission = "started"
+                raise
             if checkpoint and exc.code == "instructions_unconfirmed":
                 checkpoint.safe = False
                 checkpoint.save(**(checkpoint.data | {"safe": False}))

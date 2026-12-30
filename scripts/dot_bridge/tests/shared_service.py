@@ -28,11 +28,13 @@ class Link(BaseManager):
 class Remote:
     """What a gateway process may ask. An exception travels as its class and its fields."""
 
-    def __init__(self):
+    def __init__(self, managed=False):
+        from test_cloud_env import EnvAsb
         from test_pool_recovery import Service
         from test_worker_plane import FakeAsb
 
-        self.asb = FakeAsb()
+        self.asb = EnvAsb() if managed else FakeAsb()
+        self.managed = managed
         self.service = Service(self.asb)
         self.lock = threading.Lock()
         self.readers = {}
@@ -43,6 +45,8 @@ class Remote:
 
     def call(self, account, name, args, kwargs):
         try:
+            if self.managed and name == "add_user_message":
+                self.asb.container_of.setdefault(args[0], f"ccarenv_fake{len(self.asb.container_of) + 1:08d}")
             if name in ("fork_thread", "prewarm"):
                 with self.lock:
                     reply = getattr(self.asb, name)(*args, **kwargs)
@@ -94,9 +98,9 @@ def _travels(value):
     return True
 
 
-def host():
+def host(managed=False):
     """Serve a new service. Returns it, and the port for the gateways."""
-    remote = Remote()
+    remote = Remote(managed)
     Link.register("remote", callable=lambda: remote, exposed=("call", "attach", "take", "leave"))
     server = Link(("127.0.0.1", 0), KEY).get_server()
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -189,7 +193,9 @@ def install(root: Path, port: int):
             finally:
                 remote.leave(number)
 
-    for name in CALLS:
+    if (root / "managed").exists():
+        worker_plane._registry_directory = lambda: root / "registries"
+    for name in CALLS + (["unary"] if (root / "managed").exists() else []):
 
         def call(self, *args, _name=name, **kwargs):
             return opened(remote.call(self.account, _name, args, {k: v for k, v in kwargs.items() if _travels(v)}))

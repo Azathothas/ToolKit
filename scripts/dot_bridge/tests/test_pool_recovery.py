@@ -1513,15 +1513,21 @@ def test_environment_work_never_starts_anew_unseen(h, monkeypatch, tmp_path, kno
     lost(h, client, silent=True)
     request = dict(client.body), dict(client.headers)
     h.service.silent, h.service.unlisted = False, known == "unlisted"
-    refused_once(client.say())
+    client.say()
+    if known == "unlisted":
+        # An uncertain environment turn stays with its worker even while the service hides it.
+        until(lambda: client.post() is None and client.failures[-1][0] == 409)
+        assert client.post() is None and len(h.asb.added) == 1 and not h.asb.interrupts
+        h.service.unlisted = False
+    else:
+        refused_once(client)
     # The first message never runs again. While its turn runs, its repeat only waits for that answer.
-    client.patience = 2 if known == "running" else client.patience
-    assert client.post(*request) is None and client.failures[-1][0] == (0 if known == "running" else 409)
+    client.patience = 2
+    assert client.post(*request) is None and client.failures[-1][0] in (0, 409)
     client.patience = 60
     assert len(h.asb.added) == 1 and not h.asb.interrupts
-    if known == "running":
-        assert client.post() is None and len(h.asb.added) == 1
-        h.service.finish(h.service.running()[0], "late answer")
+    assert client.post() is None and len(h.asb.added) == 1
+    h.service.finish(h.service.running()[0], "late answer")
     goes_on(h, client)
 
 

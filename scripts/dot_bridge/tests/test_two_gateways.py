@@ -32,12 +32,28 @@ DEADLINE = 4  # seconds that an open tool call may wait for its result
 class Gateways:
     """`dot_bridge serve` on one home and port, started as an operator starts it."""
 
-    def __init__(self, root, monkeypatch, wait="1", deadline=DEADLINE, codex=False, separate_clients=False):
+    def __init__(
+        self,
+        root,
+        monkeypatch,
+        wait="1",
+        deadline=DEADLINE,
+        codex=False,
+        separate_clients=False,
+        managed=False,
+        pooled=True,
+    ):
         self.root, self.home, self.port = root, root / "home", free_port()
         self.base = f"http://127.0.0.1:{self.port}"
-        self.remote, port = host()
+        self.managed, self.pooled = managed, pooled
+        if managed:
+            (root / "managed").touch()
+            monkeypatch.setenv("DOT_BRIDGE_CLOUD_ENV_CONFIG", "base")
+        self.remote, port = host(managed)
         self.service, self.shares = self.remote.service, Shares(self.home)
         (self.home / ".dot_bridge").mkdir(parents=True)
+        if not pooled:
+            write_auth_json(self.home, account_id="fixture", user_id="fixture")
         for name in ("a", "b"):
             write_auth_json(root / name, account_id="acct-" + name, user_id="user-" + name)
         tokens = [TOKEN, "synthetic-other-client"] if separate_clients else [TOKEN]
@@ -74,8 +90,10 @@ class Gateways:
     def start(self):
         marker = self.home / f".dot_bridge/restart-{self.port}.json"
         marker.unlink(missing_ok=True)
-        words = f"serve --port {self.port} --dot-pool fixture --pool-slots 20 --worker-max 24"
-        words += " --limit-wait 600"
+        words = f"serve --port {self.port} --pool-slots 20 --worker-max 24"
+        if self.pooled:
+            words += " --dot-pool fixture"
+        words += " --worker-environment managed --limit-wait 0" if self.managed else " --limit-wait 600"
         if self.codex:
             words += " --allow-codex-credits --codex-model gpt-6.3-astra"
         command = [

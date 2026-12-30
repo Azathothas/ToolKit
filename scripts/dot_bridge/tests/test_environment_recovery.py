@@ -325,8 +325,6 @@ def test_failed_binding_write_keeps_the_old_worker(h, monkeypatch, tmp_path, poo
     from dot_bridge.errors import BridgeError
     from dot_bridge.provider_bridge import BindingStore
 
-    work = stale_work(h, monkeypatch, tmp_path, pooled, "responses")
-    old = h.asb.container_of[h.asb.added[0]["thread"]]
     save = BindingStore.save
     attempts = []
 
@@ -337,6 +335,9 @@ def test_failed_binding_write_keeps_the_old_worker(h, monkeypatch, tmp_path, poo
         return save(store, binding, **kw)
 
     monkeypatch.setattr(BindingStore, "save", fail_once)
+    work = stale_work(h, monkeypatch, tmp_path, pooled, "responses")
+    old = h.asb.container_of[h.asb.added[0]["thread"]]
+    assert attempts  # Publication is attempted when the dispatch reply is lost.
     message = work.next("check the work")
     assert work.post(message).status_code >= 400 and attempts
     h.restart()
