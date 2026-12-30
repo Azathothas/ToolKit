@@ -47,13 +47,20 @@ def machine(lease, monkeypatch, tmp_path):  # noqa: F811
         if "publication changed" in argv[3]:
             return {"exit_code": 0, "stdout": "c" * 64}
         code = argv[3].replace('"/workspace"', repr(str(workspace)))
-        done = subprocess.run([sys.executable, *argv[1:3], code, *argv[4:]], capture_output=True, text=True)
+        args = [
+            word.replace("file:/tmp/.dot-bridge-kit-", f"file:{tmp_path}/.dot-bridge-kit-", 1)
+            if word.startswith("file:/tmp/.dot-bridge-kit-")
+            else word
+            for word in argv[4:]
+        ]
+        done = subprocess.run([sys.executable, *argv[1:3], code, *args], capture_output=True, text=True)
         return {"exit_code": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
 
     def write_file(environment, path, data, **kw):
         assert path.startswith("/tmp/.dot-bridge-kit-")
-        lease.written.append(Path(path))
-        Path(path).write_bytes(data)
+        local = tmp_path / Path(path).name
+        lease.written.append(local)
+        local.write_bytes(data)
 
     lease.m.service.execute, lease.m.service.write_file = execute, write_file
     return lease
@@ -315,3 +322,17 @@ def test_prepare_records_the_running_kit_when_the_sender_has_a_newer_one(machine
         guest.prepare(machine.m, HANDLE, machine.row, "podnet")
     assert machine.m.record(HANDLE)["compute"]["guest_kit"] == retained
     assert staged(machine)["guest_up.py"] != machine.files["guest_up.py"]
+
+
+@posix
+def test_large_kit_uploads_stay_inside_the_fake_machine(machine, monkeypatch, tmp_path):
+    write = Path.write_bytes
+
+    def inside(path, data):
+        assert path.is_relative_to(tmp_path)
+        return write(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", inside)
+    monkeypatch.setattr(guest, "KIT_ARGUMENT_BYTES", 10)
+    guest.prepare(machine.m, HANDLE, machine.row, "podnet")
+    assert len(machine.written) == 1 and not machine.written[0].exists()
