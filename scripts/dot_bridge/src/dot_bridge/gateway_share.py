@@ -135,8 +135,9 @@ class Shares:
                 db.execute("BEGIN IMMEDIATE")
                 if db.execute("PRAGMA user_version").fetchone()[0] == 0:
                     self._initialize(db)
-                db.execute("DELETE FROM codex_pauses WHERE until<=?", (time.time(),))
-                for (name,) in db.execute("SELECT name FROM pauses WHERE until<=?", (time.time(),)).fetchall():
+                now = time.time()
+                db.execute("DELETE FROM codex_pauses WHERE until<=?", (now,))
+                for (name,) in db.execute("SELECT name FROM pauses WHERE until<=?", (now,)).fetchall():
                     self._resume(db, name)
                 yield db
                 if preview:

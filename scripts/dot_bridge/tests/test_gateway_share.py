@@ -883,3 +883,17 @@ def test_warm_unpaused_turn_skips_schema_creation(tmp_path, monkeypatch):
     with shares.use("member", "dot"):
         pass
     assert statements and not any(s.startswith("CREATE") for s in statements)
+
+
+def test_combined_pause_expires_on_one_clock_read(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import gateway_share
+
+    clock = SimpleNamespace(time=lambda: 100)
+    monkeypatch.setattr(gateway_share, "time", clock)
+    shares = Shares(tmp_path)
+    shares.pause("member", 101)
+    readings = iter([102])
+    clock.time = lambda: next(readings, 99)
+    assert shares.list() == []
+    assert not shares.paused("member") and not shares.paused("member", "codex")
