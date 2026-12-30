@@ -86,9 +86,16 @@ def lease_changes(worker, old, new, now):
     if grant and old.get("grant") and grant > old["grant"]:
         add("lease.renewed")
         state.pop("renewal_failed", None)
-    if grant and 0 < grant - now <= 1800 and state.get("ending") != grant:
-        state["ending"] = grant
-        add("lease.ending")
+    # An early warning from a previous release or before the first look has no counts.
+    ending = "ending_measured" if new.get("unsaved") else "ending"
+    if grant and 0 < grant - now <= 1800 and state.get(ending) != grant:
+        from .compute_lifecycle import needs_warning
+        from .compute_unsaved import measurement
+
+        if needs_warning({"compute": new}, grant):
+            state["ending"] = state[ending] = grant
+            seen = measurement(new, time.time())
+            add("lease.ending", dict(seen, handle=worker) if seen else None)
     facts = new.get("machine") or {}
     before = old.get("machine") or {}
     ticks = [(member.get("timer") or {}).get("last_tick") for member in (old, new)]

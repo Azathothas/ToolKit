@@ -1102,6 +1102,8 @@ PARALLEL = (
     "keep",
     "renewal",
     "deadline_warnings",
+    "unsaved_attempt",
+    "unsaved",
     "replaced",
     "restart",
     "stopped_since",

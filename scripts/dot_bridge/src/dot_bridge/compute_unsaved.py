@@ -120,7 +120,7 @@ def check(path,bare=False):
     if not git: row["problem"]="git is missing on the machine"; return
     try:
         # The user's own settings can hide new files or changed submodules. They do not count here.
-        asked=("status","--porcelain=v1","-z","--no-renames","--untracked-files=normal","--ignore-submodules=none")
+        asked=("status","--porcelain=v1","-z","--no-renames","--untracked-files=all" if globals().get("totals") else "--untracked-files=normal","--ignore-submodules=none")
         files=[] if bare else [item[3:] for item in run(path,*asked).split("\0") if item]
         if not bare and not saving:
             # Git omits ignored files from status. Nested repositories have their own checks.
@@ -141,6 +141,15 @@ def check(path,bare=False):
             kept=[item.split()[1] for item in run(path,"ls-files","-s","-z","--",*quiet).split("\0") if item]
             now=run(path,"hash-object","--",*quiet).split()
             files+=[name for name,old,new in zip(quiet,kept,now) if old!=new]
+        if globals().get("totals"):
+            for name in files:
+                item=path/name
+                try:
+                    info=item.lstat()
+                    if item.is_dir(): missed(item,"untracked directory"); continue
+                    row["bytes"]=row.get("bytes",0)+info.st_size
+                except FileNotFoundError: pass
+                except OSError: missed(item,"unreadable")
         row.update(uncommitted=len(files),files=files[:10])
         try: row["branch"]=run(path,"symbolic-ref","--short","-q","HEAD").strip()
         except ValueError: pass
@@ -257,7 +266,12 @@ found=dict(looked_in=list(map(str,roots)),complete=not unfinished,unfinished=unf
     repositories=lost[:50],repositories_checked=len(repos),data=rows[:50],data_entries=len(rows))
 if unfinished_jobs: found["unfinished_jobs"]=unfinished_jobs
 # A file name need not be UTF-8, but the report is.
-if not saving: print(json.dumps(json.loads(json.dumps(found,ensure_ascii=False).encode("utf-8","replace"))))
+if globals().get("totals"):
+    other=bool(unfinished_jobs or any(r["unpushed"] or r["stashes"] for r in lost))
+    print(json.dumps(dict(files=sum(r["files"] for r in rows)+sum(r["uncommitted"] for r in lost),
+        bytes=sum(r["bytes"] for r in rows)+sum(r.get("bytes",0) for r in lost),other=other,
+        complete=not unfinished and not any(r.get("problem") for r in lost))))
+elif not saving: print(json.dumps(json.loads(json.dumps(found,ensure_ascii=False).encode("utf-8","replace"))))
 """.replace("# Shared search rules", f"OWN_HOME={OWN_HOME!r}\n" + search_source()).replace(
     "# Inspect the job receipts", JOB_INVENTORY
 )
@@ -267,13 +281,21 @@ class NoAnswer(Exception):
     """The machine gave no answer in the time for the look."""
 
 
-def ask_machine(manager, row, outputs, limit=None):
+def ask_machine(manager, row, outputs, limit=None, *, totals=False):
     """One command with its own deadline, in the guest if there is one. A lost connection is tried again until then."""
     from .compute_admission import FAILURES, unavailable
 
     member = row["compute"]
     look_s = LOOK_S if limit is None else min(LOOK_S, limit * 2 / 3)
-    argv = ["/usr/bin/python3", "-IB", "-c", LOOK, json.dumps(outputs), str(look_s), member["generation"]]
+    argv = [
+        "/usr/bin/python3",
+        "-IB",
+        "-c",
+        ("totals=True\n" if totals else "") + LOOK,
+        json.dumps(outputs),
+        str(look_s),
+        member["generation"],
+    ]
     until = time.monotonic() + (ANSWER_S if limit is None else limit)
     while True:
         cause = "no answer"
@@ -294,7 +316,7 @@ def ask_machine(manager, row, outputs, limit=None):
             cause = "the connection was too slow" if slow else getattr(exc, "code", type(exc).__name__)
             if not unavailable(exc):
                 raise NoAnswer(cause) from exc
-        if time.monotonic() + RETRY_S >= until:
+        if totals or time.monotonic() + RETRY_S >= until:
             raise NoAnswer(cause)
         time.sleep(RETRY_S)
 
@@ -610,3 +632,43 @@ def terminal_question():
         return sys.stdin.readline().strip().casefold() in ("y", "yes")
 
     return ask
+
+
+def measure(manager, worker, row, now):
+    """During a timer visit, under the operation lock shared with the final copy."""
+    member = row["compute"]
+    if (
+        row.get("state") != "running"
+        or member.get("admission") != "admitted"
+        or member.get("guest_stopped")
+        or member.get("replaced")
+        or "final_copy" in member
+        or now - member.get("unsaved_attempt", -900) < 900
+    ):
+        return
+    member["unsaved_attempt"] = now
+    manager._store(worker, row)
+    try:
+        reply = ask_machine(manager, row, member.get("outputs", ["outputs"]), limit=3, totals=True)
+        if reply["exit_code"] != 0:
+            return
+        counts = json.loads(reply["stdout"])
+        if all(type(counts[key]) is int and 0 <= counts[key] <= 2**63 for key in ("bytes", "files")) and all(
+            type(counts[key]) is bool for key in ("complete", "other")
+        ):
+            member["unsaved"] = dict(at=now, **{k: counts[k] for k in ("files", "bytes", "complete", "other")})
+    except (NoAnswer, KeyError, TypeError, ValueError, ArithmeticError, RecursionError):
+        pass  # A missed look never clears the last good count.
+
+
+def measurement(member, now):
+    if seen := member.get("unsaved"):
+        return dict(
+            age_seconds=max(0, int(now - seen["at"])), **{k: seen[k] for k in ("files", "bytes", "complete", "other")}
+        )
+
+
+def amount(seen):
+    scope = "complete" if seen["complete"] else "partial"
+    more = " Additional Git work or jobs." if seen["other"] else ""
+    return f"Unsaved: {seen['bytes']} bytes in {plural(seen['files'], 'file')} ({seen['age_seconds']} s ago, {scope}).{more}"

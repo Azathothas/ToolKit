@@ -920,10 +920,33 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None):
 WARN_LEAD_S = 1800
 
 
+def needs_warning(row, deadline):
+    member = row["compute"]
+    seen = member.get("unsaved")
+    if not seen:
+        return True  # Keep the earlier advice for an unknown machine.
+    if seen["complete"] and not (seen["files"] or seen["other"]):
+        return False
+    renewing = is_kept(row, deadline) or max(renewal_target(row), quiet_deadline(member)) > deadline
+    renewal = member.get("renewal") or {}
+    return not renewing or bool(
+        renewal.get("failure_type")
+        or renewal.get("verified_grant") == renewal.get("observed_grant") == deadline
+        or ((member.get("timer") or {}).get("failed") or {}).get("step") == "renewal"
+    )
+
+
 def expiry_warning(row, deadline, now, worker="LEASE"):
     if not 0 < deadline - service_time(now) <= WARN_LEAD_S:
         return None
+    from .compute_unsaved import amount, measurement
+
+    if not needs_warning(row, deadline):
+        return None
     text = f"Compute lease ends at {utc(deadline)}."
+    if seen := measurement(row["compute"], now):
+        return f"{text} {amount(seen)} Run dot_bridge compute save {worker}."
+    text += " Unsaved work has not been measured."
     if row["compute"].get("replaced"):
         return f"{text} The machine was replaced. Retry the final copy with compute down LEASE."
     from .compute_admission import was_admitted
@@ -952,9 +975,9 @@ def warn_during_command(manager, worker, say=lambda text: print(text, file=sys.s
                 member = row["compute"]
                 deadline = member["grant"]
                 warning = expiry_warning(row, deadline, time.time(), worker)
-                if warning and deadline != last:
+                if warning and (deadline, bool(member.get("unsaved"))) != last:
                     say(warning)
-                    last = deadline
+                    last = (deadline, bool(member.get("unsaved")))
         except (BridgeError, KeyError, OSError, TypeError, ValueError):
             pass  # Best-effort diagnostics must preserve the command's I/O and exit status.
 
@@ -987,7 +1010,9 @@ def warn_guest(manager, worker, row, grant, clock):
         previous = member.get("deadline_warnings", {}).get(key, {})
         if previous.get("deadline") == deadline and previous.get("delivered"):
             continue
-        message = f"Compute lease ends at {utc(deadline)} (T-{minutes}m warning). Save declared outputs now."
+        message = expiry_warning(row, deadline, now, worker)
+        if not message:
+            return
         try:
             with authority_check(manager, worker, row):
                 reply = direct(manager, row, ["sudo", "-n", "wall", message], timeout_ms=10000)
@@ -1254,6 +1279,11 @@ def maintain(manager, worker, row, *, now=None):
     if checkpoint:
         member["checkpoint"] = checkpoint
         manager._store(worker, row)
+    from .compute_maintenance import _in_timer
+    from .compute_unsaved import measure
+
+    if _in_timer and not away and deadline - service_time(clock()) > checkpoint_margin(row) + 3:
+        measure(manager, worker, row, clock())
     tick = time.time()
     next_copy = checkpoint["verified_at"] + 300 if checkpoint else tick
     margin_at = deadline - checkpoint_margin(row)
@@ -1405,6 +1435,10 @@ def projection(home, worker, row):
         if "deadline_warnings" in member:
             out["deadline_warnings"] = member["deadline_warnings"]
         now = time.time()
+        from .compute_unsaved import measurement
+
+        if seen := measurement(member, now):
+            out["unsaved"] = seen
         out.update(row_lifetime(row, member["grant"], now))
         out["lifetime"] = lifetime_text(row, deadline, now)
         if (until := promised(row)) is not None and until > service_time(now):

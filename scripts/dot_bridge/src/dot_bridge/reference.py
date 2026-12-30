@@ -3458,6 +3458,12 @@ To renew a lease without further commands, use `compute up --keep 48h` or `compu
 `--until TIME` or `--off`. The lease timer renews the service grant about 3 hours before its end, without a terminal.
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
+The timer checks for unsaved work outside declared outputs at most once every 15 minutes.
+Each check has three seconds. A missed check leaves the previous measurement in place.
+Warnings show bytes, files, the age of the measurement and whether the check finished.
+A complete check that found nothing suppresses the warning.
+Before an unrenewed lease ends, look for `lease.ending` in `dot_bridge events` or a desktop notification.
+Run `dot_bridge compute save NAME` to save the work on this PC.
 
 The timer does not renew a start that never passed its checks. That machine ends with its first grant, and the report
 of the start says when. If only the timer was missing, it finishes the start itself within 10 minutes after the checks.

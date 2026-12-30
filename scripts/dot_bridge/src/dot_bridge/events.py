@@ -123,6 +123,19 @@ def _fitness_fields(data):
     return fields
 
 
+def _ending_fields(seen, handle):
+    if (
+        not isinstance(seen, dict)
+        or not all(type(seen.get(k)) is int and 0 <= seen[k] <= 2**63 for k in ("bytes", "files", "age_seconds"))
+        or not all(type(seen.get(k)) is bool for k in ("complete", "other"))
+    ):
+        return {}
+    fields = {"unsaved": {k: seen[k] for k in ("bytes", "files", "age_seconds", "complete", "other")}}
+    if isinstance(handle, str) and re.fullmatch(r"env-[0-9a-f]{32}", handle):
+        fields["handle"] = handle
+    return fields
+
+
 def _decode(line):
     if len(line) > MAX_LINE:
         raise ValidationError("Event journal record is too long.")
@@ -146,6 +159,8 @@ def _decode(line):
         raise ValidationError("Invalid event journal record.")
     row["subject"] = _label(row["subject"])
     result = {key: row[key] for key in ("seq", "at", "kind", "subject", "value") if key in row}
+    if row["kind"] == "lease.ending":
+        result.update(_ending_fields(row.get("unsaved"), row.get("handle")))
     if row["kind"] in ("machine.unfit", "machine.fit"):
         result.update(_fitness_fields(row))
     return result
@@ -232,6 +247,8 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
                 row["period_through"] = max(start.timestamp(), row["at"])
             if kind in ("machine.unfit", "machine.fit") and isinstance(value, dict):
                 row.update(_fitness_fields(value))
+            elif kind == "lease.ending" and isinstance(value, dict):
+                row.update(_ending_fields(value, value.get("handle")))
             elif value is not None:
                 row["value"] = value
             if once is not None:
@@ -254,7 +271,47 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
                 atomic_write_text(marker, str(once))
     except (OSError, TypeError, ValueError):
         return False
+    if kind == "lease.ending" and "unsaved" in row:
+        from .compute_unsaved import amount
+
+        subject = row["subject"]
+        lease = row.get("handle", subject)
+        notify_ending(
+            subject, f"Lease ends within 30 minutes. {amount(row['unsaved'])} Run dot_bridge compute save {lease}."
+        )
     return True
+
+
+def notify_ending(subject, message):
+    """Best effort on the desktop of the signed-in user. No shell interpolation."""
+    import subprocess
+
+    if os.name == "nt":
+        script = """Add-Type -AssemblyName System.Windows.Forms
+$notice=ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+$n=New-Object System.Windows.Forms.NotifyIcon
+$n.Icon=[System.Drawing.SystemIcons]::Warning
+$n.Visible=$true
+$n.ShowBalloonTip(5000,$notice.title,$notice.message,2)
+Start-Sleep -Seconds 6
+$n.Dispose()"""
+        argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script]
+    else:
+        argv = ["notify-send", "--", subject, message]
+
+    def show():
+        try:
+            subprocess.run(
+                argv,
+                input=json.dumps(dict(title=subject, message=message)).encode("ascii") if os.name == "nt" else b"",
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    threading.Thread(target=show, daemon=True).start()
 
 
 # Never do journal I/O while the producer owns a lease, gateway or worker lock.
@@ -520,6 +577,15 @@ def _run(args):
                             else ["list"]
                         ),
                     ]
+                if row.get("unsaved"):
+                    row["next_argv"] = [
+                        "dot_bridge",
+                        "--codex-home",
+                        str(homes[key][1]),
+                        "compute",
+                        "save",
+                        row.get("handle", row["subject"]),
+                    ]
                 if args.as_json:
                     print(json.dumps(dict(row, profile=profile, cursor=cursor)), flush=True)
                 else:
@@ -528,6 +594,10 @@ def _run(args):
                         from .compute_fitness import description
 
                         message = description({"since": min(v["since"] for v in causes.values()), "causes": causes})
+                    if row.get("unsaved"):
+                        from .compute_unsaved import amount
+
+                        message += ". " + amount(row["unsaved"]).rstrip(".")
                     if "next_argv" in row:
                         from .compute_copy import command_text
 
