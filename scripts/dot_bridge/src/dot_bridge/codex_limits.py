@@ -1,26 +1,29 @@
 # SPDX-License-Identifier: 0BSD
 """What a pool knows about the Codex windows of its accounts. The counterpart of dot_limits for its second router.
 
-Only a refusal of the service is recorded, with the reset time that the windows then showed. Fresh usage reads can reopen it early without a test turn.
+Record service refusals with the reset time the windows showed then.
+Fresh usage reads can reopen an account early without a test turn.
 """
 
 import hashlib
 import json
+import math
 import re
-from contextlib import contextmanager, suppress
 import time
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
 from filelock import Timeout
 
+from .desktop_usage import blocked as usage_blocked
 from .profile_locks import FileLock
 from .dot_limits import _ensure_store, forced, scope
 from .errors import BridgeError
 from .fileio import atomic_write_text, read_shared
 
 WORKER = "usage_limit_exceeded"
-LEAST_S = 60  # So long an account rests in any case.
+LEAST_S = 60  # Minimum scheduled delay without new evidence.
 UNKNOWN_S = 900  # So long an account rests if nobody knows when its window opens.
 
 
@@ -69,10 +72,17 @@ def remember(home, reset_at=None):
     path = _path()
     try:
         _ensure_store(path.parent)
-        with FileLock(str(path) + ".lock", timeout=3):
-            rows = {name: row for name, row in _read(strict=True).items() if row.get("until", 0) > now}
-            rows[key] = dict(at=now, until=max(until, now + LEAST_S), named=bool(reset_at))
+        with _checks(recording=True) as (rows, data):
+            accounts = data.setdefault("accounts", {})
+            for name, row in list(rows.items()):
+                if _deadline(row, accounts.get(name, {})) <= now:
+                    del rows[name]
+            # Distinguish successive refusals even on a coarse or frozen wall clock.
+            old = rows.get(key, {}).get("at")
+            at = math.nextafter(old, math.inf) if old is not None and now <= old < now + 1 else now
+            rows[key] = dict(at=at, until=max(until, now + LEAST_S), named=bool(reset_at))
             atomic_write_text(path, json.dumps(rows), private=True)
+            accounts[key] = dict(row=rows[key], start=time.monotonic())
     except (OSError, Timeout, ValueError):
         pass  # The account refuses the next request again, without any cost.
 
@@ -82,17 +92,46 @@ CONFIRM_S = 5
 _STORE_ERRORS = (OSError, Timeout, ValueError, TypeError, AttributeError)
 
 
+def _schedule(*, strict=False):
+    try:
+        data = json.loads(read_shared(_path().with_name("codex_checks.json")))
+        if isinstance(data, dict) and isinstance(data.get("accounts"), dict):
+            return data
+        raise ValueError("Invalid usage check schedule.")
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        if strict:
+            raise
+    return {"accounts": {}}
+
+
+def _deadline(row, check):
+    # Older writers have no matching monotonic anchor. Retain their UTC deadline.
+    if isinstance(check, dict) and check.get("row") == row and type(start := check.get("start")) in (int, float):
+        elapsed = time.monotonic() - start
+        if elapsed >= 0:
+            drift = time.time() - row["at"] - elapsed
+            if abs(drift) > 2:
+                return row["until"] + drift
+    return row["until"]
+
+
 @contextmanager
-def _checks():
+def _checks(*, recording=False):
     """Keep scheduling data beside the old store, under the same lock."""
     path = _path()
     checks = path.with_name("codex_checks.json")
-    with FileLock(str(path) + ".lock", timeout=1):
+    with FileLock(str(path) + ".lock", timeout=3):
         rows = _read(strict=True)
         try:
-            data = json.loads(read_shared(checks))
-        except FileNotFoundError:
-            data = {}
+            data = _schedule(strict=True)
+        except (OSError, ValueError):
+            if not recording:
+                raise
+            # A missing schedule must never prevent a 429 or erase a probe reservation.
+            yield rows, {}
+            return
         before = json.dumps(data)
         yield rows, data
         if json.dumps(data) != before:
@@ -113,7 +152,7 @@ def reserve(homes):
             accounts = data.setdefault("accounts", {})
             due = {}
             for key in keys:
-                if rows.get(key, {}).get("until", 0) <= time.time():
+                if key not in rows or _deadline(rows[key], accounts.get(key)) <= time.time():
                     continue
                 last = accounts.get(key, {}).get("read", -CHECK_S)
                 if last > now or now - last >= CHECK_S:
@@ -126,10 +165,10 @@ def reserve(homes):
 
 
 def _open(raw):
-    if not isinstance(raw, dict) or raw.get("error") or raw.get("rate_limit_reached_type"):
+    if not isinstance(raw, dict) or raw.get("error") or usage_blocked(raw):
         return False
     rate = raw.get("rate_limit")
-    if not isinstance(rate, dict) or rate.get("allowed") is not True or rate.get("limit_reached"):
+    if not isinstance(rate, dict) or rate.get("allowed") is not True or rate.get("limit_reached", False) is not False:
         return False
     for name in ("primary_window", "secondary_window"):
         window = rate.get(name)
@@ -167,8 +206,10 @@ def observe(before, raw):
         first = check.get("first")
         if not _open(raw):
             check.pop("first", None)
-        elif check.get("row") != row or first is None or now < first:
-            check.update(row=row, first=now)
+        elif check.get("row") != row:
+            data["accounts"][key] = dict(row=row, first=now, read=now)
+        elif first is None or now < first:
+            check["first"] = now
         elif now - first >= CONFIRM_S:
             del rows[key]
             atomic_write_text(_path(), json.dumps(rows), private=True)
@@ -179,9 +220,9 @@ def member_evidence(home):
     if not (key := scope(home)):
         return {}
     row = _read().get(key, {})
-    if row.get("until", 0) <= time.time():
+    if not row or (deadline := _deadline(row, _schedule()["accounts"].get(key))) <= time.time():
         return dict(member=key[:16], state="unknown", count=0)
-    until = _stamp(row["until"])
+    until = _stamp(deadline)
     return dict(
         member=key[:16],
         state="refused",

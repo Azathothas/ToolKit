@@ -2580,7 +2580,7 @@ def create_http_server(
             self._pool_error = None
             self._rpc = None
             self._output_items = None
-            self._codex_quota = self._codex_member = self._codex_ticket = None
+            self._codex_quota = self._codex_member = None
             self._responses_wire = False
             self._artifact_account = None
             self._stream_started = False
@@ -3986,6 +3986,8 @@ def create_http_server(
                 self._write_sse(json.dumps({"error": {"message": message, "type": code, "code": wire_code, **fields}}))
 
         def _generate(self, principal, body, *, wire):
+            # A resumed stream may be refused locally before it selects its next account.
+            self._codex_quota = self._codex_member = self._codex_ticket = None
             started = time.monotonic()
             # Generation owns the log from here, including errors sent before its finalizer.
             self._local_wire = None

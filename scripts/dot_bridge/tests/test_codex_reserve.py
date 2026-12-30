@@ -694,3 +694,44 @@ def test_waiters_notice_cleared_windows(reserve, tmp_path, monkeypatch):
         for reply in (first, second):
             assert completed(reply.result(5))["output_text"] == "OK"
     assert len(reserve.turns) == 2
+
+
+def test_background_reads_share_budget_and_resume_stream(reserve, tmp_path, monkeypatch):
+    from test_limit_wait import clients, held
+    from test_provider_bridge import completed
+    from test_early_reset import read, usage
+    from dot_bridge import limit_wait
+
+    monkeypatch.setattr(limit_wait, "WINDOW_CHECK_S", 0.1)
+    now = Mock(return_value=1000)
+    monkeypatch.setattr(codex_limits, "time", SimpleNamespace(monotonic=now, time=time.time))
+    reserve.shares.set(*CODEX, 1, None)
+    reads = []
+
+    def fetch(home):
+        def result(*args):
+            reads.append((now(), home.name))
+            return usage(0 if home.name == "a" else 100)
+
+        return read(home, result)
+
+    for name in "ab":
+        home = tmp_path / name
+        codex_limits.remember(home)
+        backend = reserve.h.dispatcher._get_clients(SimpleNamespace(codex_home=home)).backend
+        backend.get_usage.side_effect = lambda home=home: fetch(home)
+    assert not reads
+    for n in range(3):
+        assert reserve.ask(f"ordinary-{n}").status_code == 429
+    until(lambda: len(reads) == 1)
+    with clients(reserve.h) as pool:
+        stream = pool.submit(machine_stream, reserve, "waiting")
+        held(reserve.h, stream)
+        assert reads == [(1000, "a")] and not reserve.turns
+        now.return_value += 300
+        until(lambda: len(reads) == 2)
+        assert reads[-1] == (1300, "b") and not reserve.turns
+        now.return_value += 300
+        assert completed(stream.result(8))["output_text"] == "OK"
+        assert reads[-1] == (1600, "a") and len(reads) == 3
+        assert reserve.turns == [("a", "codex")]

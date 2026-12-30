@@ -56,3 +56,54 @@ def test_shared_probe_budget(closed):
         assert limits.reserve([other]) is None
     clock.monotonic.return_value += 300
     assert limits.reserve([home, other]) == other
+
+
+def test_refusal_wins_even_at_same_wall_time(closed):
+    home, clock = closed
+    read(home, Mock(return_value=usage(0)))
+    before = limits.ticket(home)
+    clock.monotonic.return_value += 10
+    limits.remember(home)
+    limits.observe(before, usage(0))
+    limits.served(before)
+    assert limits.blocked(limits.health(home))
+    read(home, Mock(return_value=usage(0)))
+    assert limits.blocked(limits.health(home))
+
+
+def test_wall_jumps_do_not_expire_or_extend_cooldowns(closed):
+    home, clock = closed
+    assert limits.reserve([home]) == home
+    clock.time.return_value += 86400
+    assert limits.blocked(limits.health(home))
+    assert limits.reserve([home]) is None
+    clock.time.return_value -= 172800
+    clock.monotonic.return_value += limits.UNKNOWN_S
+    assert not limits.blocked(limits.health(home))
+
+
+def test_incomplete_or_denied_usage_breaks_confirmation(closed):
+    home, clock = closed
+    incomplete = usage(0)
+    del incomplete["rate_limit"]["secondary_window"]
+    for denied in [incomplete, dict(usage(0), spend_control={"reached": True})]:
+        read(home, Mock(return_value=usage(0)))
+        clock.monotonic.return_value += 10
+        read(home, Mock(return_value=denied))
+        clock.monotonic.return_value += 10
+        read(home, Mock(return_value=usage(0)))
+        assert limits.blocked(limits.health(home))
+
+
+def test_unreadable_schedule_never_grants_an_extra_probe(closed, monkeypatch):
+    home, _ = closed
+    assert limits.reserve([home]) == home
+    original = limits.read_shared
+
+    def read_schedule(path):
+        if path.name == "codex_checks.json":
+            raise PermissionError()
+        return original(path)
+
+    monkeypatch.setattr(limits, "read_shared", read_schedule)
+    assert limits.reserve([home]) is None
