@@ -141,6 +141,15 @@ class Fleet:
         try:
             data = json.loads(text)
             state = data["state"]
+            if isinstance(setup := data.get("setup"), dict):
+                if set(setup) != {"file", "timeout"}:
+                    raise ValueError
+                data["setup"], data["setup_timeout"] = setup["file"], setup["timeout"]
+                if not isinstance(setup["file"], str) or not setup["file"] or not isinstance(setup["timeout"], str):
+                    raise ValueError
+                from .compute_job import seconds_of
+
+                seconds_of(setup["timeout"])
             if state not in ("open", "cancelled", "done") or state == "open" and not cls.valid_open(data):
                 raise ValueError
         except (ValueError, KeyError, TypeError) as exc:
@@ -159,7 +168,12 @@ class Fleet:
             self.data.update(changes)
             from .sessions import _atomic_write_json
 
-            _atomic_write_json(self.path, self.data, require_private=look.network.has_custom_endpoint(self.data))
+            record = self.data
+            if limit := record.get("setup_timeout"):
+                # Older fleet readers require a string path. They must refuse a script whose limit they cannot enforce.
+                record = {**record, "setup": {"file": record["setup"], "timeout": limit}}
+                del record["setup_timeout"]
+            _atomic_write_json(self.path, record, require_private=look.network.has_custom_endpoint(record))
 
     def migrate_setup(self, manager, script):
         """Older lists cannot distinguish a script never started from one that ended before the PC saved."""

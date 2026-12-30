@@ -882,3 +882,29 @@ exec sleep 30
     child = int((machine.home / "pid").read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(child, 0)
+
+
+@pytest.mark.parametrize("release", ["dot-bridge-v0.2.1", "c83ea62b10d3"])
+def test_previous_fleet_reader_cannot_drop_setup_deadline(cloud, tmp_path, release):
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    import history
+    from dot_bridge import cli
+    from dot_bridge.errors import ValidationError
+
+    script = tmp_path / "script"
+    script.write_text("echo once")
+    args = cli._build_parser().parse_args(
+        ["compute", "up", "work", "--count", "1", "--setup", str(script), "--setup-timeout", "1s"]
+    )
+    fleet = compute_fleet.begin(cloud.manager, args, lambda message: None)
+    source = "src/dot_bridge/compute_fleet.py"
+    folder = history.unpack(tmp_path / "release", release, source)
+    spec = spec_from_file_location("dot_bridge.previous_fleet", folder / source)
+    previous = module_from_spec(spec)
+    spec.loader.exec_module(previous)
+    with pytest.raises(ValidationError, match="unsupported"):
+        previous.Fleet.read(cloud.home, fleet.ident)
+    recovered = compute_fleet.Fleet.read(cloud.home, fleet.ident)
+    assert recovered.data["setup_timeout"] == "1s" and recovered.data["setup"] == str(script)
+    assert cloud.up("--cancel", fleet.ident)[1] == 0
