@@ -114,7 +114,7 @@ def full_windows(snapshot, *, now=None):
     return windows, full
 
 
-def codex_limit(snapshot, code, *, retry_after=None, now=None):
+def codex_limit(snapshot, code, *, retry_after=None, now=None, pool=False):
     """One form for each Codex limit: the public code, the message and the fields.
 
     The service can name the workspace credits although only a window is full. The windows decide.
@@ -149,7 +149,7 @@ def codex_limit(snapshot, code, *, retry_after=None, now=None):
     if due is None and isinstance(retry_after, (int, float)) and retry_after > 0:
         due = now + dt.timedelta(seconds=retry_after)
     step = f" Retry after {due.isoformat(timespec='seconds')}." if due else " Check the windows with dot_bridge quota."
-    if reset:
+    if pool or reset:
         step = ""
     elif due:
         remaining = duration(math.ceil((due - now).total_seconds()))

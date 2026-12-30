@@ -1995,19 +1995,23 @@ def create_http_server(
                     snapshot = self._codex_quota.after_refusal()
             except (BridgeError, OSError, ValueError):
                 pass  # The message says that the windows could not be read.
+            pooled = self._codex_route()
             code, message, fields = quota_cache.codex_limit(
-                snapshot, code, retry_after=getattr(cause, "retry_after", None)
+                snapshot, code, retry_after=getattr(cause, "retry_after", None), pool=pooled
             )
             due = fields["retry_after"]
             if self._codex_member:
                 recorded = codex_limits.remember(self._codex_member, fields["reset_at"], retry_at=due)
                 if recorded:
-                    due = self._pool_retry(recorded) if self._codex_route() else recorded
+                    if pooled and self._limit_request and not self._portable_worker(self._limit_request[0]):
+                        self._pinned_home = self._codex_member
+                    due = self._pool_retry(recorded) if pooled else recorded
                     due = due or codex_limits._stamp(time.time())
                     if due != fields["retry_after"]:
                         fields.update(machine_rules.limit_times(dict(retry_at=due)))
                         fields["retry_after"] = due
-                        message += f" The next scheduled pool retry is at {due}."
+            if pooled:
+                message += f" Retry at {due}." if due else " Check the windows with dot_bridge quota."
             if (
                 empty_response
                 and due
@@ -3799,7 +3803,7 @@ def create_http_server(
                 return
             req, contexts, _ = self._limit_request
             self._incompatible_homes = getattr(exc, "incompatible_homes", frozenset())
-            self._pinned_home = getattr(exc, "pinned_home", None)
+            self._pinned_home = getattr(exc, "pinned_home", self._pinned_home)
             policies = getattr(exc, "policies", {})
             mixed = self._router and self._router.member_credits
             codex = self._codex_route() or (mixed and isinstance(exc, codex_limits.RecordedLimit))

@@ -790,6 +790,7 @@ def test_pool_reports_its_delay_without_inventing_a_reset(reserve, tmp_path):
         assert reply.status_code == 429
         error = reply.json()["error"]
         assert error.get("reset_at") is None
+        assert "Check the windows with" not in error["message"]
         assert 0 < int(reply.headers["retry-after"]) <= codex_limits.UNKNOWN_S
         deadlines = [row["until"] for row in codex_limits.refusals()]
         if len(deadlines) == 1:
