@@ -419,7 +419,15 @@ def cli_text(spec, owner=None):
         if key and owner and cmd.owner != owner and not share:
             continue
         out.append("### " + (key or "Shared controls"))
-        out.append(literal(cmd.summary))
+        summary = cmd.summary
+        if owner:
+            summary = {
+                "recovery clear": "Review a recorded Codex refusal before clearing it.",
+                "replay stop": "Check which environment turn would stop before confirming.",
+                "env docker": "Set up registry access. Use dot_bridge compute up NAME for a guest with separate storage.",
+                "env docker start": "Launch a separate daemon inside a container prepared for rootless Docker. Use dot_bridge compute up NAME for separate guest storage.",
+            }.get(key, summary)
+        out.append(literal(summary))
         out.append("```sh\ndot_bridge " + cmd.example + "\n```")
         options = list(usage_rows(cmd, shared))
         if options:
@@ -428,7 +436,7 @@ def cli_text(spec, owner=None):
             out.append(
                 (
                     "Select `--allow-codex-credits` and repeat `--codex-model MODEL` for models that should use Codex credits. "
-                    "Other models use Dot credits. To keep a specific member on Dot credits, pass `--dot-model-member MODEL=PROFILE`.\n\n"
+                    "The remaining models draw on Dot credits. To keep a specific member on Dot credits, pass `--dot-model-member MODEL=PROFILE`.\n\n"
                     "Set a shared cap with `dot_bridge gateway share set --codex --max 3` (0 to 9223372036854775807). "
                     "A zero or expired cap blocks new Codex admissions, as does `dot_bridge gateway share remove --codex`. "
                     if owner
@@ -1201,6 +1209,10 @@ def mcp_text(spec, owner=None):
         out.append("### " + name)
         first = json.loads(next(iter(t.variants)))
         description = first["description"]
+        if owner and name == "env_info":
+            description = (
+                "Check the shell, working directory and Docker usage. Lease separate guest storage with compute_up."
+            )
         if name == "worker_result":
             # literal() strips backticks and line breaks, both significant in file examples.
             out.append(description)
