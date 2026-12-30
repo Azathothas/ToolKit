@@ -577,7 +577,7 @@ Keep credentials out of chat. Stop on a digest mismatch.
 """,
     "cg-profile": """## Windows and PowerShell 7.5 or later
 
-Before an upgrade or removal, finish open work, run `dot_bridge gateway stop` and quit Codex and Claude Code.
+An update can leave clients running. Before removal, finish open work, run `dot_bridge gateway stop` and quit Codex and Claude Code.
 If `install.ps1` exits with code 12, close the listed processes and retry.
 
 Run `cg_profile list -Json`. Use the name, email or alias as launch shorthand.

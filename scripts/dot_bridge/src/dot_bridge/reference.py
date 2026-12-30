@@ -864,8 +864,8 @@ def manual_prose(text):
             "The installer keeps the verified wheel in its per-user wheels directory.\n\nPreview with",
         ),
         (
-            "On Windows, finish open work before upgrading or removing the tool.",
-            "On Windows, finish open work before removing the tool. Release updates can run beside open clients.",
+            "On Windows, finish open work before upgrading or removing the tool. Run `dot_bridge gateway stop`",
+            "On Windows, finish open work before removing the tool. Release updates can run beside open clients. Before removal, run `dot_bridge gateway stop`",
         ),
         (
             "Rerun to replace the tool.",

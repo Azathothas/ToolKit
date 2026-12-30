@@ -313,3 +313,15 @@ def test_release_verification_and_preview_fit_in_short_paragraphs():
         sentences = re.split(r"(?<=[.?!])\s+", paragraph)
         assert len(sentences) <= 6
         assert max(len(s.split()) for s in sentences) <= 25
+
+
+def test_windows_release_updates_do_not_require_stopping_clients():
+    from dot_bridge.recipes import GUIDES
+
+    skill = GUIDES["cg-profile"]
+    assert "Before removal" in skill and "Before an upgrade or removal" not in skill
+    manual = reference.manual_prose(
+        "On Windows, finish open work before upgrading or removing the tool. Run `dot_bridge gateway stop`"
+    )
+    assert "Release updates can run beside open clients." in manual
+    assert "Before removal, run `dot_bridge gateway stop`" in manual
