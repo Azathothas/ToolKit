@@ -258,7 +258,7 @@ The wheel includes the client skills, worker files and the Windows profile manag
 
 For one-step setup, use a trusted local script. Verify the SHA-256 of a downloaded script against an independently trusted copy first. From the repository root, run `sh scripts/dot_bridge/install.sh` or `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1`. The policy applies only to that process. The scripts verify pinned uv downloads.
 
-Pass the release tag with `--ref` on Unix or `-Ref` on Windows. Preview with `--dry-run` or `-DryRun`. Only an existing installation can preview setup. The preview uses that version. Rerun without the preview flag to replace the tool. Use `--yes` or `-Yes` to accept upgrades unattended.
+Pass the release tag with `--ref` on Unix or `-Ref` on Windows. Preview with `--dry-run` or `-DryRun`. Only an existing installation can preview setup. The preview uses that version. Rerun without the preview flag to replace the tool. Windows asks `Continue [y/N]` before replacement. Type `y` to continue or `n` to decline. Use `--yes` or `-Yes` to accept upgrades unattended.
 
 On Windows, finish open work before upgrading or removing the tool. Run `dot_bridge gateway stop` and quit Codex and Claude Code.
 If `install.ps1` detects a process in the installed tool directory, it exits with code 12.

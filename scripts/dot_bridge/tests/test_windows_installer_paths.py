@@ -405,3 +405,21 @@ def test_windows_ref_resolves_to_immutable_archive_before_install():
     assert (
         script.index("if ($DryRun)") < script.index("commits/$Ref") < script.index("Invoke-BridgeReplacement $Source")
     )
+
+
+def test_redirected_decline_is_read_without_interactive_host(tmp_path):
+    shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
+    if not shell:
+        pytest.skip("needs PowerShell")
+    script = tmp_path / "confirm.ps1"
+    script.write_text(
+        (ROOT / "install.ps1").read_text().split("if ($env:OS")[0] + "\nConfirm-BridgeAction 'Replace?'\n"
+    )
+    result = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+        input="n\n",
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 3 and "Declined." in result.stdout

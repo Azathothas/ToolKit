@@ -580,3 +580,36 @@ def test_setup_reports_interrupted_cli_download_as_an_incomplete_setup(tmp_path,
     report = json.loads(capsys.readouterr().out)
     assert report["exit_code"] == code == 15
     assert report["status"] == "codex_download_failed" and "dot_bridge post-install" in report["error"]
+
+
+def test_unsigned_doctor_keeps_details_in_json(tmp_path, monkeypatch, capsys):
+    import json
+    from dot_bridge import cli
+
+    report = dict(
+        ok=False,
+        auth={"error": "Missing sign-in."},
+        codex_binary=str(tmp_path / "client"),
+        codex={},
+        issues=["Missing sign-in.", "Another check failed."],
+    )
+    monkeypatch.setattr(cli, "_run_doctor", lambda *_: report)
+    args = ["--codex-home", str(tmp_path), "doctor"]
+    assert cli.main(args) == 1
+    output = capsys.readouterr()
+    assert "login" in output.err and "Another check failed." in output.out
+    assert "{" not in output.out and "--json" in output.out
+    assert cli.main([*args, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out) == report
+
+
+def test_unsigned_worker_list_has_no_empty_table(tmp_path, capsys):
+    import json
+    from dot_bridge import cli
+
+    args = ["--codex-home", str(tmp_path), "models", "--workers"]
+    assert cli.main(args) == 1
+    output = capsys.readouterr()
+    assert "sign-in" in output.err and not output.out.strip()
+    assert cli.main([*args, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"

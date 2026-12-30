@@ -2656,7 +2656,7 @@ def _policy_refusal_text(summary):
     return f"Refused by policy {count} {'time' if count == 1 else 'times'} in the last 7 days{last}."
 
 
-def _emit_quota_report(report, as_json):
+def _emit_quota_report(report, as_json, *, summary_only=False):
     from .analytics import codex_text
 
     if not as_json:
@@ -2680,7 +2680,8 @@ def _emit_quota_report(report, as_json):
             print(f"Dot worker {worker['availability']} after its named reset at {worker['reset_at']}.")
         if worker.get("probe_due"):
             print(f"Dot worker probe due. Run {worker['probe_command']} for this profile.")
-    _emit(report, as_json=as_json)
+    if not summary_only:
+        _emit(report, as_json=as_json)
 
 
 def _codex_credit_status(home: Path, hosts: dict[str, Any], policies=None) -> str:
@@ -4187,8 +4188,23 @@ def main(argv: list[str] | None = None) -> int:
             if not args.as_json and report.get("auth", {}).get("error"):
                 from .post_install import sign_in_step
 
-                step = sign_in_step(pctx.codex_home, report.get("codex_binary")).command
-                print(f"No usable sign-in found for this profile. Run `{step}`.", file=sys.stderr)
+                step = sign_in_step(pctx.codex_home, report.get("codex_binary"))
+                command = step.command
+                if os.name == "nt" and report.get("codex_binary"):
+                    command = (
+                        "& { $oldHome=$env:CODEX_HOME; try { "
+                        + step.argv[-1]
+                        + " } finally { $env:CODEX_HOME=$oldHome } }"
+                    )
+                shell = " in PowerShell" if os.name == "nt" else ""
+                print(f"No usable sign-in found for this profile. Run{shell} `{command}`.", file=sys.stderr)
+                if report.get("codex"):
+                    _emit_quota_report(report, False, summary_only=True)
+                for issue in report.get("issues", []):
+                    if issue != report["auth"]["error"]:
+                        print(issue)
+                print("Repeat this command with --json for the full report.")
+                return 1
             _emit_quota_report(report, args.as_json)
             return 0 if report["ok"] else 1
 
@@ -5209,6 +5225,9 @@ def main(argv: list[str] | None = None) -> int:
                     view.update(next_command=step.command, next_command_shell="powershell" if os.name == "nt" else "sh")
                     if os.name == "nt":
                         view["next_command_sh"] = step.sh
+                    if args.workers and not args.as_json and view["status"] == "failed":
+                        render_models(view, guidance=sys.stderr)
+                        return 1
                 view["models"] = refused_last(pctx.codex_home, view["models"], lambda row: row["id"])
                 default = read_home_config(pctx.codex_home).get("model")
                 _, patterns = project_aliases(

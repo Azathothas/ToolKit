@@ -17,7 +17,14 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 function Confirm-BridgeAction([string]$Message) {
     Write-Output $Message
     if (!$Yes) {
-        try { $reply = Read-Host 'Continue [y/N]' } catch { exit 3 }
+        try {
+            if ([Console]::IsInputRedirected) {
+                Write-Output 'Continue [y/N]'
+                $reply = [Console]::ReadLine()
+            } else {
+                $reply = Read-Host 'Continue [y/N]'
+            }
+        } catch { exit 3 }
         if ($reply -notmatch '^y(es)?$') { Write-Output 'Declined.'; exit 3 }
     }
 }
