@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 from provider_harness import Harness
 from test_export_labels import GOOD, _failing
-from test_fix_f import tool
+from test_fix_f import finish_batch, tool
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
 from test_upstream_errors import full as full
@@ -229,6 +229,7 @@ def test_mixed_answer_and_exports(dispatcher, tmp_path):
 
     bundle.asb.script = script
     tool(d, "spawn", name="pair", assignments=[dict(name=n, prompt=n) for n in ("good", "bad")])
+    finish_batch(d, "pair")
     wait = tool(d, "wait", names=["pair"], timeout=2, all=True)
     assert wait["structuredContent"]["ready"][0]["status"] == "partial_failure"
     assert not wait["isError"]
