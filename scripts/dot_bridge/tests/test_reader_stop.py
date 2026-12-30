@@ -106,11 +106,11 @@ def test_next_message_stops_first(gateway, state, age, monkeypatch):
     h.asb.interrupt_turn, h.asb.script = stop, start
     if age != 2:
         monkeypatch.setattr(replay, "time", clock)
-    started = time.monotonic()
     reply = next_message(h)
     assert reply.status_code == 200, reply.text
     assert streamed_text(reply, PATH) == "next"
-    assert time.monotonic() - started < 3
+    # Include the handoff and the whole response, but exclude constructing the HTTP client.
+    assert reply.elapsed.total_seconds() < 3
     assert order == (["interrupt", "start"] if running else ["start"])
     assert not pending and len(h.asb.added) == 2
 
