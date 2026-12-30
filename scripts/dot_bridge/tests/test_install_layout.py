@@ -353,7 +353,7 @@ def test_the_uninstall_goes_on_where_uv_took_the_tools_folder_away(tmp_path, she
 
 @windows
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh.exe"])
-def test_real_installer_repairs_uv_tool_list(tmp_path, shell):
+def test_real_installer_repairs_uv_tool_list(tmp_path, shell, windows_installer):
     if not shutil.which(shell):
         pytest.skip(shell + " is not installed")
 
@@ -386,7 +386,7 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell):
         assert result.returncode in expected, (argv, result.returncode, result.stdout[-1500:], result.stderr[-1500:])
         return result
 
-    script = [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ROOT / "install.ps1"]
+    script = [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", windows_installer[0]]
 
     def installer(*flags, expected=(0,)):
         return run(*script, *flags, expected=expected)
@@ -432,6 +432,10 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell):
     )
     try:
         result = installer("-Source", ROOT, "-Yes", expected=(0, 10))
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, windows_installer[1]) as environment:
+            assert winreg.QueryValueEx(environment, "Path") == (str(bins), winreg.REG_EXPAND_SZ)
         assert generation.is_dir()
     finally:
         out, _ = program.communicate("\n", timeout=60)
@@ -450,6 +454,9 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell):
         assert "still attached" in kept.stdout and bridge.exists()
     # This test has loaded libraries that the old version has too: uv links both to one file in its cache.
     installer("-Uninstall", "-Yes")
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, windows_installer[1]) as environment:
+        with pytest.raises(FileNotFoundError):
+            winreg.QueryValueEx(environment, "Path")
     assert not bridge.exists() and not store.exists()
     assert not [p.name for p in tools.iterdir() if p.name.startswith(".dot-bridge")]
 

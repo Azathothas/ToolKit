@@ -1610,7 +1610,7 @@ For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an
 
 ### First success in five steps
 
-1. Install it.
+1. On Windows, use the [verified setup script](#install) and open a new terminal. For a direct uv installation, run this command.
 
    ```sh
    {install}
@@ -1618,7 +1618,7 @@ For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an
 
    To install this checkout instead, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the repository root.
 
-   If the shell does not find `dot_bridge` after that, run `uv tool update-shell` and open a new window.
+   If a direct uv installation leaves `dot_bridge` outside your PATH, run `uv tool update-shell` and open a new window.
 
 2. Add the tools to Codex (setup installs a private CLI if needed).
 

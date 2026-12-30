@@ -277,7 +277,7 @@ def test_an_installation_in_place_works_beside_the_timer(pc):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="install.ps1")
-def test_the_windows_installer_works_beside_the_timer(pc, tmp_path, monkeypatch):
+def test_the_windows_installer_works_beside_the_timer(pc, tmp_path, monkeypatch, windows_installer):
     user = tmp_path / "user"
     (user / "local").mkdir(parents=True)
     places = dict(USERPROFILE=user, HOME=user, LOCALAPPDATA=user / "local", APPDATA=user / "roaming")
@@ -290,7 +290,7 @@ def test_the_windows_installer_works_beside_the_timer(pc, tmp_path, monkeypatch)
         monkeypatch.setenv(name, str(value))
     first = pc.start()
     until(lambda: len(pc.log()) > 3, 90, lambda: (first.poll(), pc.log()))
-    installer = Path(__file__).parents[1] / "install.ps1"
+    installer, _ = windows_installer
     argv = ["pwsh.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(installer), "-Yes"]
     done = subprocess.run(
         [*argv, "-Source", str(pc.builds.sources["7.0.2"])], capture_output=True, text=True, timeout=300

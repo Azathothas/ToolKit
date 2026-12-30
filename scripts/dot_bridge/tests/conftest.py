@@ -306,3 +306,24 @@ def journal_fault(request, monkeypatch):
             events._flush(5)
 
     return inject
+
+
+@pytest.fixture
+def windows_installer(tmp_path):
+    """Give the real installer a disposable current-user environment key."""
+    import uuid
+    import winreg
+
+    subkey = rf"Software\DotBridge-Test-{uuid.uuid4().hex}"
+    script = tmp_path / "installer.ps1"
+    source = (TESTS_DIR.parent / "install.ps1").read_text(encoding="utf-8")
+    assert source.count("CreateSubKey('Environment')") == 1
+    script.write_text(source.replace("CreateSubKey('Environment')", f"CreateSubKey('{subkey}')"), encoding="utf-8-sig")
+    try:
+        yield script, subkey
+    finally:
+        for path in (subkey + r"\DotBridge", subkey):
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+            except FileNotFoundError:
+                pass

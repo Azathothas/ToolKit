@@ -143,8 +143,74 @@ $script:Receipt = $null
 function Remove-BridgeFile([string]$Path) {
     if ([IO.Directory]::Exists([IO.Path]::GetDirectoryName($Path))) { [IO.File]::Delete($Path) }
 }
-# uv lists no tool at all while its tools folder has a subfolder that is not a package name.
-# The generations are therefore in the folder that this pointer file names (see upgrade_install.py).
+# Preserve expandable variables, empty entries, and edits made after installation.
+function Get-BridgePathEdit([string]$Current, [string]$Bin, [switch]$Remove) {
+    # A quoted entry can contain semicolons. Preserve it as one directory.
+    $entries = $Current -split ';(?=(?:[^"]*"[^"]*")*[^"]*$)'
+    if ($Remove) {
+        $index = [Array]::IndexOf($entries, $Bin)
+        if ($index -lt 0) { return $Current }
+        $kept = [Collections.Generic.List[string]]::new($entries)
+        $kept.RemoveAt($index)
+        return ($kept -join ';')
+    }
+    foreach ($entry in $entries) {
+        $expanded = [Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"')).Replace('/', '\').TrimEnd('\')
+        if ($expanded -eq $Bin.TrimEnd('\')) { return $Current }
+    }
+    if ($Current.Length) { return "$Bin;$Current" }
+    return $Bin
+}
+function Set-BridgeUserPath([switch]$Remove) {
+    if ($bin.Contains(';')) {
+        if (!$Remove) { Write-Output "Windows PATH separates directories with semicolons. Use the full command path $bridge." }
+        return
+    }
+    $owner = $null
+    $key = $null
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+        $owner = $key.OpenSubKey('DotBridge', $true)
+        if ($Remove -and (!$owner -or $null -eq $owner.GetValue($bin))) { return }
+        $raw = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
+        $next = Get-BridgePathEdit $raw $bin -Remove:$Remove
+        if ($next -cne [string]$raw) {
+            $kind = if ($null -eq $raw) { 'ExpandString' } else { $key.GetValueKind('Path') }
+            if ($kind -notin 'String','ExpandString') { throw 'Unsupported user PATH registry type.' }
+            if (!$Remove) {
+                if (!$owner) { $owner = $key.CreateSubKey('DotBridge') }
+                $owner.SetValue($bin, [int]($null -eq $raw))
+            }
+            if ($Remove -and !$next -and $owner.GetValue($bin) -eq 1) { $key.DeleteValue('Path') }
+            else { $key.SetValue('Path', $next, $kind) }
+            if (!('DotBridge.BridgeEnvironmentNotice' -as [type])) {
+                Add-Type -Name BridgeEnvironmentNotice -Namespace DotBridge -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint message, System.UIntPtr wParam,
+    string lParam, uint flags, uint timeout, out System.UIntPtr result);
+'@
+            }
+            $result = [UIntPtr]::Zero
+            [void][DotBridge.BridgeEnvironmentNotice]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 250, [ref]$result)
+            if ($Remove) { Write-Output "Removed $bin from your user PATH." }
+            else { Write-Output "Added $bin to your user PATH. Open a new terminal to use dot_bridge." }
+        }
+        if ($Remove) {
+            $owner.DeleteValue($bin)
+            if ($owner.ValueCount -eq 0) {
+                $owner.Dispose()
+                $owner = $null
+                $key.DeleteSubKey('DotBridge')
+            }
+        }
+    } catch {
+        throw "Could not finish the user PATH change for $bin. Check your user environment permissions and rerun this installer."
+    } finally {
+        if ($owner) { $owner.Dispose() }
+        if ($key) { $key.Dispose() }
+    }
+}
+# uv ignores tool stores with a subfolder that is not a package name.
 function Get-BridgeStore {
     $pointer = Join-Path $toolDir '.dot-bridge-store'
     if (Test-Path -LiteralPath $pointer) { return [IO.File]::ReadAllText($pointer).Trim() }
@@ -1436,6 +1502,7 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
             Remove-BridgeFile (Join-Path $toolDir '.dot-bridge-store')
             if ((Test-Path -LiteralPath $store) -and !(Get-ChildItem -LiteralPath $store -Force)) { [IO.Directory]::Delete($store) }
         }
+        Set-BridgeUserPath -Remove
         exit 0
     }
     if ($DryRun) {
@@ -1451,7 +1518,11 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
     $script:Receipt = $null
     $replaced = $true
 } else {
-    if ($Uninstall) { Write-Output 'No installed tool to remove.'; exit 0 }
+    if ($Uninstall) {
+        if (!$DryRun) { Set-BridgeUserPath -Remove }
+        Write-Output 'No installed tool to remove.'
+        exit 0
+    }
     $library = Join-Path $toolDir 'dot-bridge/Lib/site-packages/av.libs/libwinpthread-1-2563ec9690e91111d7b5d9db5f397727.dll'
     if ($library.Length -ge 252) {
         Write-Output "The longest Windows library path needs $($library.Length) characters (limit 251): $library."
@@ -1473,11 +1544,7 @@ if (!$replaced) {
 Assert-BridgeTool
 if (!$replaced) { Invoke-BridgeReplacement '--orphans' }
 Write-Output "Tool directory: $bin"
-if ($needsPath) {
-    $quotedUv = $uv.Replace("'", "''")
-    Write-Output 'To add this directory to your user PATH, run this command and open a new terminal:'
-    Write-Output "& '$quotedUv' tool update-shell"
-}
+Set-BridgeUserPath
 if ($Yes) { & $bridge post-install --yes } else { & $bridge post-install }
 $code = $LASTEXITCODE
 # This script stops no program. It names those that still run the previous version, and older skills.

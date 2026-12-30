@@ -55,7 +55,7 @@ def test_a_direct_uv_installation_wins_over_the_generations(layout, tmp_path, mo
 
 
 @pytest.fixture
-def user(tmp_path, request):
+def user(tmp_path, request, windows_installer):
     """A Windows user with this name, whose folders are all in the test."""
     home, places = tmp_path / request.param, {}
     for name, folder in dict(
@@ -72,6 +72,7 @@ def user(tmp_path, request):
     env = {k: v for k, v in os.environ.items() if k not in dropped} | places
 
     def run(*argv, expected=(0,)):
+        argv = [windows_installer[0] if arg == ROOT / "install.ps1" else arg for arg in argv]
         done = subprocess.run(argv, env=env, cwd=home, capture_output=True, encoding="utf-8", errors="replace")
         assert done.returncode in expected, (argv, done.returncode, done.stdout[-1500:], done.stderr[-1500:])
         return done.stdout
@@ -389,11 +390,12 @@ def test_pending_launcher_requires_old_link_and_new_image(layout):
     assert not upgrade_install.pending_launcher(prefix, target, local)
 
 
-def test_installer_shows_public_path_command_and_silences_private_bin_warning():
+def test_installer_registers_the_verified_public_bin_and_keeps_private_bins_temporary():
     installer = (ROOT / "install.ps1").read_text()
     assert installer.index('$env:PATH += ";$bin"') < installer.index("& $uv tool install")
-    assert "Write-Output \"& '$quotedUv' tool update-shell\"" in installer
-    assert '$quotedUv = $uv.Replace("\'", "\'\'")' in installer
+    assert "tool update-shell" not in installer
+    assert installer.index("Assert-BridgeTool\nif (!$replaced)") < installer.index("Set-BridgeUserPath\n")
+    assert installer.index("& $uv tool uninstall dot-bridge") < installer.index("Set-BridgeUserPath -Remove")
     assert 'destinations["PATH"]' in installer and "os.pathsep + str(private_bin)" in installer
 
 
@@ -423,3 +425,54 @@ def test_redirected_decline_is_read_without_interactive_host(tmp_path):
         timeout=20,
     )
     assert result.returncode == 3 and "Declined." in result.stdout
+
+
+def test_user_path_edit_preserves_expansions_and_later_changes(tmp_path):
+    shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
+    if not shell:
+        pytest.skip("needs PowerShell")
+    source = (ROOT / "install.ps1").read_text()
+    edit = source[source.index("function Get-BridgePathEdit") : source.index("function Set-BridgeUserPath")]
+    script = tmp_path / "path.ps1"
+    script.write_text(
+        edit
+        + r"""
+$ErrorActionPreference = 'Stop'
+$bin = 'C:\public bin'
+$env:PublicBin = $bin
+if ((Get-BridgePathEdit '%PublicBin%\;other' $bin) -cne '%PublicBin%\;other') { throw 'Duplicate' }
+if ((Get-BridgePathEdit '"C:/PUBLIC BIN";other' $bin) -cne '"C:/PUBLIC BIN";other') { throw 'Quoted duplicate' }
+$original = '%CUSTOM%;other;;'
+$installed = Get-BridgePathEdit $original $bin
+if ($installed -cne "$bin;$original") { throw 'Install' }
+$quoted = '"C:\unrelated;C:\public bin;more";C:\other'
+if ((Get-BridgePathEdit $quoted $bin) -cne "$bin;$quoted") { throw 'False match inside quotes' }
+if ((Get-BridgePathEdit "$quoted;$bin" $bin -Remove) -cne $quoted) { throw 'Edited a quoted directory' }
+if ((Get-BridgePathEdit $installed $bin) -cne $installed) { throw 'Reinstall' }
+if ((Get-BridgePathEdit "later;$installed" $bin -Remove) -cne "later;$original") { throw 'Removal' }
+if ((Get-BridgePathEdit $bin $bin -Remove) -cne '') { throw 'Remove sole entry' }
+"""
+    )
+    subprocess.run([shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], check=True)
+
+
+def test_path_registration_leaves_a_directory_with_a_separator_usable_by_its_full_name(tmp_path):
+    shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
+    if not shell:
+        pytest.skip("needs PowerShell")
+    source = (ROOT / "install.ps1").read_text()
+    function = source[source.index("function Set-BridgeUserPath") : source.index("function Get-BridgeStore")]
+    script = tmp_path / "path.ps1"
+    # A public bin path containing a separator must never publish two unrelated directories.
+    # Make any registry access by this branch fail even on a Windows test host.
+    function = function.replace(
+        "[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')", "$(throw 'unexpected registry access')"
+    )
+    script.write_text(function + "\n$bin = 'C:\\a;b'\n$bridge = $bin + '\\dot_bridge.exe'\nSet-BridgeUserPath\n")
+    result = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "semicolon" in result.stdout and r"C:\a;b\dot_bridge.exe" in result.stdout
