@@ -704,6 +704,9 @@ def same_disk(member, seen):
     return before == now if before and now else None
 
 
+SETUP_NOT_STARTED = ("not_started", "job_runs")
+
+
 def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=None, timeout=None):
     """Run it as the job `setup` and stay to its end: what the report of `compute up` says of it.
 
@@ -903,7 +906,7 @@ def setup(manager, lease, name, data, on_output=None, *, fleet=None, once_on=Non
         if exc.code == "setup_disk_changed":
             return uncertain(exc.code, str(exc), lost_disk=True)
 
-        if starting and exc.code in ("not_started", "job_runs"):
+        if starting and exc.code in SETUP_NOT_STARTED:
             result = {"state": "not_started"}
             update(remember)
             raise

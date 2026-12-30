@@ -1281,3 +1281,33 @@ def test_mcp_setup_timeout_uses_the_file_root_and_reports_the_job(lease, monkeyp
         }
     finally:
         dispatcher.close()
+
+
+def test_known_setup_refusal_agrees_with_the_cli_json(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import cli, compute_up
+    from dot_bridge.errors import BridgeError
+
+    dispatcher = server(lease.m.home)
+    script = lease.m.home / "files" / "init.sh"
+    script.write_bytes(b"true")
+    monkeypatch.setattr(mcp_compute, "environments", lambda *args: lease.m)
+    monkeypatch.setattr(
+        admission, "launch", lambda *a: ({"schema": "compute/1", "state": "ready", "handle": HANDLE}, 0)
+    )
+
+    def refused(*args, **kwargs):
+        raise BridgeError("The script did not start.", code="not_started")
+
+    monkeypatch.setattr(mcp_compute.compute_job, "setup", refused)
+    args = cli._build_parser().parse_args(
+        ["compute", "up", "--resume", HANDLE, "--setup", str(script), "--setup-timeout", "1s", "--json"]
+    )
+    try:
+        command, code = compute_up.command(lease.m, args)
+        tool, failed = call(dispatcher, "compute_up", plain=True, setup="init.sh", setup_timeout="1s")
+        assert code and failed
+        assert command["setup"]["state"] == tool["setup"]["state"] == "not_started"
+        assert command["setup"]["reason"] == tool["reason"] == "not_started"
+        assert "did not start" in tool["detail"]
+    finally:
+        dispatcher.close()

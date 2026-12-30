@@ -41,7 +41,7 @@ def start(manager, args, script):
             code = 130
         except BridgeError as exc:  # The machine is there. Its report must not get lost.
             done = {
-                "state": "not_started" if exc.code == "job_runs" else "unknown",
+                "state": "not_started" if exc.code in compute_job.SETUP_NOT_STARTED else "unknown",
                 "reason": exc.code,
                 "detail": f"{exc.code}: {exc}",
             }

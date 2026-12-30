@@ -748,12 +748,17 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             try:
                 job = compute_job.setup(m, handle, path.name, setup, timeout=timeout)
             except BridgeError as exc:
-                job = {"state": "unknown", "reason": exc.code}
+                job = {
+                    "state": "not_started" if exc.code in compute_job.SETUP_NOT_STARTED else "unknown",
+                    "reason": exc.code,
+                }
             report["setup"] = {key: job[key] for key in HTTP_NESTED["setup"] if key in job}
             if job.get("exit_code") != 0:
                 code = 1
                 ended = "exit_code" in job
                 detail = f"Setup exited {job['exit_code']}." if ended else "The setup result was not confirmed."
+                if job.get("state") == "not_started":
+                    detail = "Setup did not start."
                 report.update(
                     reason=job.get("reason", "job_failed"),
                     detail=detail,
