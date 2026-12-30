@@ -201,6 +201,7 @@ def test_shrinking_closed_segment_ends_the_scan_and_counts_the_remaining_rows(tm
 
 
 def test_ordinary_turns_read_zero_bytes_of_a_verified_closed_segment(tmp_path, monkeypatch):
+    import os
     from contextlib import contextmanager
     from pathlib import Path
     from unittest.mock import Mock
@@ -222,6 +223,7 @@ def test_ordinary_turns_read_zero_bytes_of_a_verified_closed_segment(tmp_path, m
 
             class Handle:
                 fileno = stream.fileno
+                underlying = stream
 
                 def __getattr__(self, name):
                     operations.append(name)
@@ -234,7 +236,9 @@ def test_ordinary_turns_read_zero_bytes_of_a_verified_closed_segment(tmp_path, m
             return metadata_only(path)
         return opened(path, *args, **kwargs)
 
-    digest = Mock(wraps=analytics.segment_digest)
+    # Allow only the digest helper to access the bytes after an NTFS change-time update.
+    segment_digest = analytics.segment_digest
+    digest = Mock(side_effect=lambda handle, skip: segment_digest(handle.underlying, skip))
     monkeypatch.setattr(analytics, "segment_digest", digest)
     monkeypatch.setattr(Path, "open", track)
     for n in range(12):
@@ -247,5 +251,46 @@ def test_ordinary_turns_read_zero_bytes_of_a_verified_closed_segment(tmp_path, m
             quota_log=lambda _: None,
         )
     assert placement.worker_usage(tmp_path)["tokens"] == 524
-    assert digest.call_count == 0
+    assert digest.call_count <= (1 if os.name == "nt" else 0)
     assert operations == []
+
+
+def test_change_time_alone_rechecks_closed_bytes_once(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from dot_bridge import analytics, placement_history
+
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.state_dir.mkdir()
+    segment = ledger.state_dir / "analytics.000000000001.jsonl"
+    now = time.time()
+    original = row(now - 2, 10) + row(now - 1, 20)
+    segment.write_bytes(original)
+    metadata = analytics.ledger_metadata
+    with segment.open("rb") as stream:
+        identity = metadata(stream)[:4]
+    change = time.time_ns() - 10_000_000_000
+
+    def observed(stream):
+        if metadata(stream)[:2] == identity[:2]:
+            return (*identity, change)
+        return metadata(stream)
+
+    monkeypatch.setattr(analytics, "ledger_metadata", observed)
+    assert placement.worker_usage(tmp_path)["tokens"] == 30
+    digest = Mock(wraps=analytics.segment_digest)
+    parse = Mock(wraps=placement_history._record)
+    monkeypatch.setattr(analytics, "segment_digest", digest)
+    monkeypatch.setattr(placement_history, "_record", parse)
+    change += 1
+    assert placement.worker_usage(tmp_path)["tokens"] == 30
+    digest.assert_called_once()
+    parse.assert_not_called()
+    digest.reset_mock()
+    assert placement.worker_usage(tmp_path)["tokens"] == 30
+    digest.assert_not_called()
+    parse.assert_not_called()
+    segment.write_bytes(row(now - 2, 11) + row(now - 1, 20))
+    change += 1
+    assert placement.worker_usage(tmp_path)["tokens"] == 31
+    digest.assert_called_once()
+    assert parse.call_count == 2

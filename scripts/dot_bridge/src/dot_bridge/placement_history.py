@@ -34,6 +34,7 @@ class Cursor:
     last_size: int
     last_hash: bytes
     proof: bytes | None = None
+    recheck: bool = False
 
 
 def _digest(value):
@@ -176,7 +177,7 @@ class LedgerIndex:
             and prior.skip == skip
             and meta[1]
             and meta[4]
-            and prior.proof is None
+            and not prior.recheck
         ):
             return prior, False
         with path.open("rb") as stream:
@@ -190,9 +191,23 @@ class LedgerIndex:
             # If the byte budget moves, cover the new range before verifying the
             # retained rows. A correction during backfill must invalidate the next read.
             proof = None
-            if append and recent and skip != prior.skip and skip < meta[2]:
+            if append and sealed and skip != prior.skip and skip < meta[2]:
                 proof = analytics.segment_digest(stream, skip)
-            if append and prior.proof is not None:
+            # A read on NTFS can advance only the change time. Verify the indexed
+            # range before retaining rows under the new metadata.
+            if (
+                sealed
+                and prior
+                and prior.proof is not None
+                and meta[1]
+                and meta[4]
+                and prior.metadata[:4] == meta[:4]
+                and skip == prior.skip
+            ):
+                if analytics.segment_digest(stream, skip) == prior.proof:
+                    return replace(prior, metadata=meta, recheck=bool(recent)), False
+                append = False
+            if append and prior.recheck and prior.proof is not None:
                 # The first read after a same-tick edit may come long after the file was closed.
                 append = analytics.segment_digest(stream, prior.skip) == prior.proof
             elif append and prior.last_size:
@@ -201,8 +216,6 @@ class LedgerIndex:
                 # More bytes can invalidate an object previously accepted at EOF.
                 append = _digest(boundary) == prior.last_hash and (meta == prior.metadata or boundary.endswith(b"\n"))
             if append and meta == prior.metadata and skip == prior.skip:
-                if prior.proof is not None and not recent:
-                    return replace(prior, proof=None), False
                 return prior, False
             file = prior.file if prior else self.next_file
             if prior is None:
@@ -227,7 +240,7 @@ class LedgerIndex:
             else:
                 self.db.execute("DELETE FROM events WHERE file=?", (file,))
                 # Hash exactly the bytes being indexed, including the boundary of a capped read.
-                if recent and skip < meta[2]:
+                if sealed and meta[1] and meta[4] and skip < meta[2]:
                     digest = hashlib.sha256()
                 end, last_size, last_hash = self._start(stream, skip, meta[2], digest), 0, b""
             end, last_size, last_hash = self._scan(
@@ -237,10 +250,10 @@ class LedgerIndex:
                 proof = digest.digest()
                 # If the clock crossed the boundary during the initial scan,
                 # finish verifying that snapshot before publishing its identity.
-                if self._tick_ended(path, meta):
+                if recent and self._tick_ended(path, meta):
                     if analytics.segment_digest(stream, skip) != proof:
                         raise OSError("Analytics file changed during verification")
-                    proof = None
+                    recent = False
             after = analytics.ledger_metadata(stream)
             if after != meta:
                 # Appends beyond our original EOF belong to the next snapshot. A
@@ -251,7 +264,7 @@ class LedgerIndex:
                     stream.seek(end - last_size)
                     if _digest(stream.read(last_size)) != last_hash:
                         raise OSError("Analytics boundary changed while reading")
-        return Cursor(file, meta, skip, end, last_size, last_hash, proof), not append
+        return Cursor(file, meta, skip, end, last_size, last_hash, proof, bool(recent and proof)), not append
 
     def _paths(self):
         # Numbered segments keep their order. Deferred files sort by mtime,
