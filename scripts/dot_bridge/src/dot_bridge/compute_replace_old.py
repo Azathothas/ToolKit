@@ -305,8 +305,15 @@ def status(member):
         message += f" It was renewed once because of {note['finding']}."
     elif note.get("grace"):
         message += " It was renewed once for recovery time."
-    if note.get("renewals"):
-        message += f" Recorded renewals: {note['renewals']}, adding {note['paid_seconds'] / 3600:g} paid lease hours. Monetary price unavailable."
+    renewals = note.get("renewals", 0)
+    seconds = note.get("paid_seconds", 0)
+    if note.get("grant") and member.get("grant"):
+        extended = member["grant"] - note["grant"]
+        if extended > seconds + 0.001:
+            seconds, renewals = extended, None
+    if seconds:
+        count = "unknown" if renewals is None else str(renewals)
+        message += f" Renewal count: {count}, adding {seconds / 3600:g} paid lease hours. Monetary price unavailable."
     if not kept:
         message += f" compute keep {name} keeps it,"
     message += f" compute down {name} ends it now."
@@ -318,8 +325,8 @@ def status(member):
         old_expires_at=deadline,
         old_notice=message,
         old_finding=note.get("finding"),
-        old_renewals=note.get("renewals", 0),
-        old_paid_seconds=note.get("paid_seconds", 0),
+        old_renewals=renewals,
+        old_paid_seconds=seconds,
     )
 
 

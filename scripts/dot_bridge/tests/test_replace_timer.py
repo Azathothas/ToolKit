@@ -583,3 +583,15 @@ def test_login_by_source_handle_reports_move_and_late_file(previous):
     with life.warn_during_command(s.manager, HANDLE, said.append):
         pass
     assert len(said) == 1 and "compute ssh new" in said[0] and "/workspace/late" in said[0]
+
+
+def test_old_client_extension_is_visible_without_inventing_a_count(previous):
+    from dot_bridge import compute_replace_old as old
+
+    s = previous(renew_until_verified=True)
+    member = s.manager.record(HANDLE)["compute"]
+    member["grant"] += 36 * 3600
+    view = old.status(member)
+    assert view["old_renewals"] is None
+    assert view["old_paid_seconds"] == 36 * 3600
+    assert "36 paid lease hours" in view["old_notice"] and "unknown" in view["old_notice"]
