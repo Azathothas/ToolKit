@@ -156,17 +156,21 @@ def test_the_real_process_writes_only_ssh_bytes_and_ends_as_agreed(tmp_path, pee
     assert last.startswith(b"dot_bridge compute proxy: connection_lost: ")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="A new Windows process group ignores Ctrl-C.")
 def test_ctrl_c_ends_the_helper_without_a_traceback(standing, peer):
     """As in a terminal: the signal reaches the helper beside OpenSSH."""
-    windows = os.name == "nt"
-    flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if windows else {"start_new_session": True}
     portal = peer(lambda peer, sock: (sock.sendall(frame(2, b"SSH-2.0-x\r\n")), peer.stop.wait(30)))
     pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
     program = helper_argv(standing[0], portal, "compute", "proxy", standing[1])
-    with subprocess.Popen(program, **pipes, **flags) as client:
+    # A background test runner may inherit SIG_IGN from its shell. A foreground terminal starts the helper
+    # with SIGINT enabled. Caught signals revert to their default disposition on exec.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        client = subprocess.Popen(program, **pipes, start_new_session=True)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    with client:
         assert client.stdout.readline() == b"SSH-2.0-x\r\n"
-        if windows:
-            pytest.skip("a new process group of Windows ignores Ctrl-C")
         client.send_signal(signal.SIGINT)
         assert (client.wait(20), client.stderr.read()) == (130, b"")
 
