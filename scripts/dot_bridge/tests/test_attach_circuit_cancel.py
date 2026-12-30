@@ -9,11 +9,12 @@ fault. Three turns opened `circuit-attach.json`, and the next follow-up start fa
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
 
-from dot_bridge import advice, agent_spec, rescue, upstream
+from dot_bridge import advice, agent_spec, asb as asb_module, rescue, upstream
 from dot_bridge.asb import TURN_INTERRUPTED, TURN_RUNNING, AsbClient, AsbTurnDriver, WorkerStartup
 from dot_bridge.dots_workers import _receipt, turn_diagnostics
 from dot_bridge.errors import BridgeError
@@ -226,28 +227,31 @@ def test_a_start_still_fails_fast_when_the_circuit_outlasts_its_connect_window(t
     assert time.monotonic() - began < 1 and asb.messages == []
 
 
-def test_a_start_waits_behind_a_reopening_circuit_no_longer_than_its_connect_window(tmp_path):
+def test_a_start_waits_behind_a_reopening_circuit_no_longer_than_its_connect_window(tmp_path, monkeypatch):
     asb = FakeAsb(tmp_path)
     circuit = asb._circuit_asb = upstream.Circuit()
-    circuit.failures, circuit.until = 3, time.monotonic() + 0.5
-
-    def reopen():  # a sibling keeps failing, so the circuit reopens as soon as it cools down
-        end = time.monotonic() + 4
-        while time.monotonic() < end:
-            with circuit.lock:
-                if circuit.until - time.monotonic() < 0.2:
-                    circuit.until = time.monotonic() + 0.5
-            time.sleep(0.05)
-
-    keeper = threading.Thread(target=reopen, daemon=True)
-    keeper.start()
-    driver = AsbTurnDriver(asb, "thr-1", connect_timeout_s=1.5)
     began = time.monotonic()
+    clock = Mock(wraps=time)
+    clock.monotonic.return_value = began
+    monkeypatch.setattr(asb_module, "time", clock)
+    monkeypatch.setattr(upstream, "time", clock)
+    circuit.failures, circuit.until = 3, began + 0.5
+    reopenings = []
+
+    def wait(seconds):
+        # The caller holds the circuit lock. Model a sibling reopening it during the condition wait.
+        clock.monotonic.return_value += seconds
+        assert clock.monotonic() - began < 2.5, "start waited beyond its connect window"
+        if circuit.until - clock.monotonic() < 0.2:
+            circuit.until = clock.monotonic() + 0.5
+            reopenings.append(circuit.until)
+
+    monkeypatch.setattr(circuit.changed, "wait", wait)
+    driver = AsbTurnDriver(asb, "thr-1", connect_timeout_s=1.5)
     with pytest.raises(BridgeError) as err:
         driver.start("x", model="m", effort=None)
     assert err.value.code == "upstream_unavailable" and asb.messages == []
-    assert time.monotonic() - began < 2.5  # bounded by the start's own window, not the turn timeout
-    keeper.join(5)
+    assert reopenings and clock.monotonic() - began < 2.5
 
 
 def _refused(turn, kind):
