@@ -328,8 +328,8 @@ def refusal(evidence):
     return error
 
 
-def _public(key, row):
-    check = _schedule()["accounts"].get(key)
+def _public(key, row, *, accounts=None):
+    check = (_schedule()["accounts"] if accounts is None else accounts).get(key)
     deadline = _deadline(row, check)
     if deadline <= time.time():
         return None
@@ -345,11 +345,21 @@ def _public(key, row):
     )
 
 
-def refusals():
+def refusals(*, problems=None):
+    rows = _read(strict=True)
+    if not rows:
+        return []
+    try:
+        accounts = _schedule(strict=True)["accounts"]
+    except (OSError, ValueError):
+        # The primary store still proves these refusals and supplies their UTC deadlines.
+        accounts = {}
+        if problems is not None:
+            problems.append("Recorded refusals are available. Usage checks could not be read. Check codex_checks.json.")
     return [
         item
-        for key, row in _read(strict=True).items()
-        if re.fullmatch("[a-f0-9]{64}", key) and (item := _public(key, row))
+        for key, row in rows.items()
+        if re.fullmatch("[a-f0-9]{64}", key) and (item := _public(key, row, accounts=accounts))
     ]
 
 
@@ -359,8 +369,9 @@ def clear(ref, apply):
         path.stat()  # Avoid creating a store just to preview an absent refusal.
         with FileLock(str(path) + ".lock", timeout=3):
             rows = _read(strict=True)
+            accounts = _schedule()["accounts"] if rows else {}
             for key, row in rows.items():
-                item = _public(key, row)
+                item = _public(key, row, accounts=accounts)
                 if not item or item["ref"] != ref or not re.fullmatch("[a-f0-9]{64}", key):
                     continue
                 if not apply:

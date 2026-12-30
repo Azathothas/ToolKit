@@ -60,3 +60,29 @@ def test_clear_reports_an_unreadable_store_even_before_locking(tmp_path, monkeyp
     assert result["status"] == "blocked"
     assert result["next_command"] == "dot_bridge recovery status"
     assert path.is_dir()
+
+
+def test_recovery_keeps_refusals_and_reports_an_unreadable_usage_schedule(tmp_path, monkeypatch):
+    from dot_bridge import recovery
+
+    path = tmp_path / "codex_limit.json"
+    monkeypatch.setattr(codex_limits, "_path", lambda: path)
+    monkeypatch.setattr(codex_limits, "scope", lambda home: home)
+    for key in ("a", "b"):
+        codex_limits.remember(key * 64)
+    read = codex_limits.read_shared
+    checks = []
+
+    def unavailable(file):
+        if file == path.with_name("codex_checks.json"):
+            checks.append(1)
+            raise PermissionError("private diagnostic")
+        return read(file)
+
+    monkeypatch.setattr(codex_limits, "read_shared", unavailable)
+    status = recovery.status(tmp_path)
+    assert len(status["codex_limits"]) == 2
+    assert status["status"] == "blocked" and "codex_checks.json" in status["codex_limits_error"]
+    assert status["next_command"] == "dot_bridge recovery status"
+    assert "private diagnostic" not in str(status)
+    assert checks == [1]
