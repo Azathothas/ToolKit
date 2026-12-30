@@ -210,10 +210,11 @@ def tidy(program, folder):
     own = [file.stem.removeprefix("pair-") for file in folder.glob("state/relay/pair-*.json")]
     with contextlib.suppress(FileNotFoundError):
         finish(program, "connect", (folder / "names").read_text().split(), CLOSE_S)
-    finish(program, "node", own, 0)
     if own:
         with ThreadPoolExecutor(len(own)) as pool:
             list(pool.map(lambda name: give_back(program, folder, name), own))
+        # Stop tells operators to end their sessions. Reap any older or unresponsive node afterwards.
+        finish(program, "node", own, 0)
     shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -410,6 +411,8 @@ def connect(program, folder, one, opened, greet):
 
 
 def refusal(one, code, took, said):
+    if code == 66:
+        return "the relay token file is missing. No connection opened. Repeat the copy"
     if code:
         return f"the target did not reach the source over the relay: {told(said)}"
     # A node without a free place ends a connection like this, and only the relay knows the reason.

@@ -215,7 +215,7 @@ def run():
             relay, live, number, pause, again = None, [], 0, 1, 0.0
             while pair := stored("pair"):
                 now = time.monotonic()
-                if (relay is None or relay.poll() is not None) and now >= again:
+                if (relay is None or relay.poll() is not None) and now >= again and (TOP / "authorized_keys").exists():
                     pause = 1 if now - again > 120 else min(60, pause * 2)
                     again = now + pause
                     with (TOP / "ready").open("w") as ready, (TOP / "node.log").open("a") as log:
@@ -416,16 +416,18 @@ def leave():
         return {"left": True}
     with alone():
         pair = stored("pair")
-        for name in ("authorized_keys", "client", "client.pub", "pair", "tokens"):
+        for name in ("authorized_keys", "client", "client.pub", "tokens"):
             door.clear(TOP / name)
+        # Keep the node alive until it has told operators that this pair ended.
+        if pair and PODNET.exists():
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                podnet("stop", pair["name"])
+        door.clear(TOP / "pair")
         if SYSTEMD.is_dir():
             order = 'systemctl disable --now "$1"; rm -f "/etc/systemd/system/$1"; systemctl daemon-reload'
             subprocess.run(["sudo", "-n", "sh", "-c", order, "_", UNIT], stdin=subprocess.DEVNULL, capture_output=True)
         shut()
         door.end(lambda: door.descendants(dials()))
-        if pair and PODNET.exists():
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                podnet("stop", pair["name"])
         ssh_config(None)
         shutil.rmtree(TOP)
     return {"left": True}
@@ -480,6 +482,13 @@ def dial(name):
             os.close(nothing)
     said = child.stderr.read().decode(errors="replace")
     code, now = child.wait(), time.monotonic()
+    if code == 66:
+        print(
+            f"The group token file for {name} is missing. No connection opened. "
+            "On your PC, run dot_bridge compute group LEASE --join TEAM again for this lease.",
+            file=sys.stderr,
+        )
+        return code
     if code:
         own = door.read(TOP / "name").strip()
         over = "Its pair at the relay is over, and your PC has to bring the next one. " * (

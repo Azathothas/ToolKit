@@ -865,3 +865,21 @@ def test_status_uses_only_the_relay_token(hub, count):
     assert pair["token"].startswith("layer-ways1+\n")
     assert relay_copy.taken(pair) == count.sessions
     assert count.asked[0][1] == "relay-only"
+    fill(hub.src / "note", 100)
+    result, code = hub.run(streams=1, via="relay")
+    assert code == 0 and snapshot(hub.dst) == snapshot(hub.src)
+    assert "relay-only" not in str([result, hub.said])
+
+
+def test_stop_notifies_operators_before_forced_cleanup(tmp_path, monkeypatch):
+    from dot_bridge import relay_copy as relay
+
+    state = tmp_path / "state/relay"
+    state.mkdir(parents=True)
+    (state / "pair-fixture.json").write_text("{}")
+    events = []
+    monkeypatch.setattr(relay, "finish", lambda program, verb, *args: events.append(verb))
+    monkeypatch.setattr(relay, "give_back", lambda *args: events.append("stop"))
+    relay.tidy(None, tmp_path)
+    assert events == ["stop", "node"]
+    assert "token file" in relay.refusal({}, 66, 0, "unknown")

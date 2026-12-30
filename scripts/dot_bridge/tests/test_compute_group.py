@@ -646,3 +646,18 @@ def test_group_keeps_both_ways_private(owner):
     assert compute_group.pair_of(owner.m.home, HANDLE)["token"] == token
     assert owner.machine.list["pairs"]["dev"]["token"] == token
     assert "private_second" not in json.dumps([out, owner.machine.calls, owner.m.record(HANDLE)])
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="the group helper runs on Linux")
+def test_missing_operator_file_names_the_group_update(monkeypatch, capsys):
+    import io
+    from dot_bridge import group_door
+
+    monkeypatch.setattr(group_door, "stored", lambda _: {"peer": {"expires": time.time() + 10}})
+    monkeypatch.setattr(group_door, "way_in", lambda *args: [])
+    monkeypatch.setattr(group_door.signal, "signal", lambda *args: None)
+    child = SimpleNamespace(returncode=66, wait=lambda *args: 66, stderr=io.BytesIO(b"private-path"))
+    monkeypatch.setattr(group_door.subprocess, "Popen", lambda *a, **kw: child)
+    assert group_door.dial("peer") == 66
+    said = capsys.readouterr().err
+    assert "token file" in said and "group" in said and "private-path" not in said
