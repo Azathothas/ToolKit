@@ -289,3 +289,28 @@ def test_pool_status_checks_worker_evidence_before_reporting_unsent(h, monkeypat
     assert row["phase"] == "expired"
     assert row["suggested_action"] == f"dot_bridge --profile {member.profile.name} replay status"
     assert not work.prior.exists() and len(h.asb.added) == 1
+
+
+@pytest.mark.parametrize("disk_error", ["ENOSPC", "EROFS"])
+def test_unwritable_locator_explains_the_unknown_submission(h, monkeypatch, tmp_path, disk_error):
+    import errno
+    from dot_bridge import worker_plane
+    from test_running_way_out import stale_work
+
+    write = worker_plane._atomic_write_json
+
+    def unwritable(path, record, *args, **kwargs):
+        if path.name == "registry.json" and any(row.get("uncertain_dispatch") for row in record["workers"].values()):
+            raise OSError(getattr(errno, disk_error), "fixture-path-must-stay-private")
+        return write(path, record, *args, **kwargs)
+
+    monkeypatch.setattr(worker_plane, "_atomic_write_json", unwritable)
+    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+    request = work.next("check")
+    refused = work.post(request)
+    assert refused.status_code == 503
+    assert "Restore write access" in refused.text and "fixture-path-must-stay-private" not in refused.text
+    assert len(h.asb.added) == 1 and not h.asb.interrupts
+    monkeypatch.setattr(worker_plane, "_atomic_write_json", write)
+    assert "still runs" in work.post(request).text
+    assert len(h.asb.added) == 1 and not h.asb.interrupts

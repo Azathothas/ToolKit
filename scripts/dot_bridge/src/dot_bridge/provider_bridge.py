@@ -3180,7 +3180,13 @@ class WorkerBridge:
             binding.suspected_submission = ref
             if session and session.thread_id == thread and session.generation == prior.data.get("generation"):
                 session.running_receipt = ref
-            st.pool.registry.update(key_hash(worker), protect)
+            try:
+                st.pool.registry.update(key_hash(worker), protect)
+            except OSError as exc:
+                raise BridgeError(
+                    "Cannot save the worker locator. The earlier work may still run. Restore write access before retrying.",
+                    code="upstream_unavailable",
+                ) from exc
             old, binding.lost_submission = binding.lost_submission, ref
             try:
                 st.store.save(binding, required=True)
