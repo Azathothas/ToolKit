@@ -96,3 +96,17 @@ def test_stop_previews_and_verifies_exact_turn(h, monkeypatch, tmp_path, capsys,
     reply = work.post(new)
     assert reply.status_code == (200 if confirm else 409)
     assert len(h.asb.added) == (2 if confirm else 1)
+
+
+def test_retry_during_missing_evidence_keeps_the_warning(h, monkeypatch, tmp_path):
+    work = stale_work(h, monkeypatch, tmp_path, True, "chat")
+    message = work.next("check the work")
+    assert work.post(message).status_code == 503
+    h.service.unlisted = True
+    assert work.post(message).status_code == 503
+    h.service.unlisted = False
+    h.service.silent = False
+    work.time.seconds = 3700
+    for _ in range(2):
+        assert work.post(message).status_code == 409
+    assert len(h.asb.added) == 1 and not h.asb.interrupts

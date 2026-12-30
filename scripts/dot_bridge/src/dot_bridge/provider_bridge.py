@@ -3040,11 +3040,8 @@ class WorkerBridge:
         if (effects or binding.lost_submission == prior.path.stem) and result.status == "in_progress":
             thread = thread or (binding.handle and binding.handle.session.thread_id)
             self._hold_running(st, binding, prior, result, thread, waited)
-        if binding.lost_submission == prior.path.stem:
-            raise prior.prior_error("has an unverified end", waited=waited)
-        # Work with effects may finish. A service that does not answer can come back.
-        wait = result.outcome == "unreachable"
-        if wait or waited < UNCERTAIN_S:
+        # Missing evidence on a later retry cannot close work that the service previously verified.
+        if binding.lost_submission == prior.path.stem or result.outcome == "unreachable" or waited < UNCERTAIN_S:
             cause = "is still running" if result.status == "in_progress" else "cannot be verified"
             error = prior.prior_error(f"lost its client and {cause}", waited=waited)
             if error.reason != "recovery_wait_expired":
