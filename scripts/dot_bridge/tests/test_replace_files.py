@@ -320,13 +320,18 @@ def test_keep_winner_edit_that_arrives_inside_publication(tmp_path, monkeypatch)
     publish = files.publish
 
     def edit_then_exchange(tree, dest, exchange):
-        dest.write_text("independent save")
+        if dest.read_text() == "previous":
+            dest.write_text("independent save")
         publish(tree, dest, exchange)
 
     monkeypatch.setattr(files, "publish", edit_then_exchange)
     with pytest.raises(ValueError, match="kept"):
         files.install(target, archive, expected, before)
-    assert any(p.read_text() == "independent save" for p in tmp_path.glob("dot-bridge-incoming-*/tree"))
+    assert target.read_text() == "independent save"
+    assert src.read_text() == "new source"
+    with pytest.raises(files.DisplacedChanged):
+        files.install(target, archive, expected, before)
+    assert target.read_text() == "independent save"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Linux exchange operation")

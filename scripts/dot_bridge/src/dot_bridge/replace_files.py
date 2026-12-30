@@ -310,7 +310,7 @@ def clear_incoming(target, archive):
     if not os.path.lexists(receipt):
         return
     archive_stamp(receipt)
-    name, entry, device, inode, expected, previous = json.loads(receipt.read_text())
+    name, entry, device, inode, expected, previous, *ready = json.loads(receipt.read_text())
     if not re.fullmatch(r"dot-bridge-incoming-[a-z0-9_]+", name) or entry != target.name or name == entry:
         raise ValueError("Unexpected incoming directory receipt.")
     folder = target.parent / name
@@ -323,10 +323,17 @@ def clear_incoming(target, archive):
             actual = digest(target) if os.path.lexists(target) else None
             if actual == expected and os.path.lexists(tree):
                 if digest(tree) != previous:
+                    if ready == list(stamp(target)[:2]):
+                        # The arriving inode still has the verified source content. Restore
+                        # the displaced save to its public name and keep both inodes.
+                        publish(tree, target, True)
+                        raise DisplacedChanged(target)
                     raise DisplacedChanged(tree)
                 # A restart must distinguish partial deletion from a changed displaced entry.
                 tree.rename(folder / "discard")
             if actual not in (previous, expected):
+                if os.path.lexists(tree) and ready == list(stamp(tree)[:2]):
+                    raise DisplacedChanged(target)
                 raise ValueError("Workspace changed during publication. Both entries were kept.")
         # The recorded directory is private scratch. An extracted directory can be read-only.
         for root, _, _ in os.walk(folder):
@@ -346,10 +353,9 @@ def install(target, archive, expected, previous=None):
             raise ValueError("Destination conflict. Both trees were kept.")
     folder = Path(tempfile.mkdtemp(dir=target.parent, prefix="dot-bridge-incoming-"))
     info = folder.stat()
-    write_receipt(
-        archive.with_suffix(".incoming"),
-        [folder.name, target.name, info.st_dev, info.st_ino, expected, previous],
-    )
+    receipt = archive.with_suffix(".incoming")
+    scratch = [folder.name, target.name, info.st_dev, info.st_ino, expected, previous]
+    write_receipt(receipt, scratch)
     try:
         links, files, seen = [], [], set()
         with tarfile.open(archive, mode="r:") as tar:
@@ -405,6 +411,7 @@ def install(target, archive, expected, previous=None):
         if digest(tree) != expected:
             raise ValueError("The copied content or permissions changed.")
         if previous is not None:
+            write_receipt(receipt, [*scratch, *stamp(tree)[:2]])
             if digest(target) != previous or in_use(target):
                 raise ValueError("Destination conflict. Both trees were kept.")
             publish(tree, target, True)
