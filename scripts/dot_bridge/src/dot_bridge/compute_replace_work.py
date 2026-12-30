@@ -232,6 +232,7 @@ def setup(manager, item):
         raise BridgeError(
             "The original setup contents changed. Restore the original script before resuming.", code="setup_unverified"
         )
+    before = inventory(manager, item, target) if not prior else None
     done = compute_job.setup(manager, target, name, data, once_on=expected)
     if done.get("exit_code") != 0:
         raise BridgeError(
@@ -239,6 +240,10 @@ def setup(manager, item):
             code="setup_unverified",
             details={"next_argv": [*prefix(manager), "job", "log", target, "setup"]},
         )
+
+    if before is not None:
+        after = inventory(manager, item, target)
+        item["setup_outputs"] = {name: value for name, value in after.items() if name not in before}
 
 
 ADVICE = {
@@ -444,6 +449,7 @@ def copy(manager, item, save, *, remaining=False):
                 if dest[name] in (came.get(name), item.get("files", {}).get(name))
                 or name not in came
                 and not item.get("trial_receipt")
+                and dest[name] == item.get("setup_outputs", {}).get(name)
             }
     other = [name for name in current if name in dest and dest[name] != current[name] and name not in exchange]
     if other:

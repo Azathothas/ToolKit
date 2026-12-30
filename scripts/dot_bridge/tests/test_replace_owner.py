@@ -513,6 +513,8 @@ def test_what_the_setup_made_gives_way_to_the_entry_of_the_source(monkeypatch, c
     source, dest, sent = {"app": "a" * 64}, {"app": "c" * 64, "tools": "d" * 64}, []
     row = {"compute": {"guest_options": {}} if guest else {}}
     item = dict(id="op", alias="dev", handle="old", winner="swap-1", candidates={"swap-1": {"handle": "new"}})
+    # These entries were created by the original setup run on the candidate.
+    item["setup_outputs"] = dict(dest)
     if case == "extra":
         source.clear()
     if case == "closed":

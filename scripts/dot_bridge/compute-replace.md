@@ -102,6 +102,7 @@ Each selected machine has its own journal. An interrupted batch keeps its select
 
 Giving up needs a source that answers and still has its files. Otherwise the new machine can hold the only copy.
 `compute down CANDIDATE --yes --skip-copy` ends it all the same.
+After setup, the replacement records new entries on the winner. A conflicting entry without a matching receipt stays in place.
 The winner keeps each verified entry under its original workspace name. A checked replacement takes that name in one exchange.
 
 **What stays on NAME-old**

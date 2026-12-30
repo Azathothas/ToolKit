@@ -225,3 +225,44 @@ def test_report_distinguishes_newlines_from_literal_filename_characters():
     report = work.named_entries(["a\nb", "a?b", "a\\nb"])
     assert report.splitlines() == [report]
     assert len(set(report.split(", "))) == 3
+
+
+@pytest.mark.parametrize("baseline", [{}, {"file": "c" * 64}])
+def test_first_copy_preserves_a_winner_file_without_matching_setup_evidence(monkeypatch, baseline):
+    from dot_bridge import compute_fleet_end, compute_replace_work as work
+    from dot_bridge.errors import BridgeError
+
+    item = dict(handle="old", winner="slot", candidates={"slot": {"handle": "new"}}, setup_outputs=baseline)
+    monkeypatch.setattr(work, "require_movable", lambda *a: None)
+    monkeypatch.setattr(work, "inventory", lambda m, i, h, selected: {"file": ("a" if h == "old" else "b") * 64})
+    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (dict(containers=[], missed=[]), None))
+    monkeypatch.setattr(work, "remote", lambda *a: pytest.fail("started replacing the unique winner file"))
+    with pytest.raises(BridgeError, match="/workspace/file") as error:
+        work.copy(SimpleNamespace(record=lambda _: {}), item, lambda: None)
+    assert error.value.code == "replacement_conflict"
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_setup_records_only_entries_created_during_the_observed_run(monkeypatch, replay):
+    import hashlib
+    from pathlib import Path
+    from dot_bridge import compute_replace_work as work
+
+    data = b"echo setup"
+    digest = hashlib.sha256(data).hexdigest()
+    item = dict(handle="old", winner="slot", setup=digest, candidates={"slot": {"handle": "new"}})
+    requests = {digest: {"phase": "received"}} if replay else {}
+    manager = SimpleNamespace(record=lambda h: {"compute": {"setup_requests": requests}})
+    monkeypatch.setattr(work, "recorded_disk", lambda *a: ({}, {"workspace": "new"}))
+    monkeypatch.setattr(work, "remote", lambda *a: "/workspace/.dot-bridge-setup/" + digest + "/install")
+
+    def pull(m, h, original, destination):
+        Path(destination).write_bytes(data)
+        return {}, 0
+
+    monkeypatch.setattr(work.compute_calls, "pull", pull)
+    monkeypatch.setattr(work.compute_job, "setup", lambda *a, **kw: {"exit_code": 0})
+    scans = iter([{"existing": "a" * 64}, {"existing": "b" * 64, "new": "c" * 64}])
+    monkeypatch.setattr(work, "inventory", lambda *a: next(scans))
+    work.setup(manager, item)
+    assert item.get("setup_outputs", {}) == ({} if replay else {"new": "c" * 64})
