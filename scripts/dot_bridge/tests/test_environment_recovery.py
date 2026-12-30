@@ -249,6 +249,7 @@ def test_gc_keeps_a_disconnected_pc_turn(tmp_path):
             )
             session.running_receipt = receipt.path.stem
         pool._record(session, status="idle", detach=True)
+        pool.registry.update(session.key_hash, lambda row: row | {"uncertain_dispatch": receipt.locator()})
         pool.hand_over([session.key])
         preview = pool.gc(older_than_s=0, dry_run=True)
         assert not preview["would_archive"] and not preview["would_release"]
@@ -256,6 +257,8 @@ def test_gc_keeps_a_disconnected_pc_turn(tmp_path):
         assert session.thread_id not in service.archived
         service.listed_turns[session.thread_id][0]["status"] = "TURN_STATUS_INTERRUPTED"
         assert pool.gc(older_than_s=0)["archived"] == 1
+        row = pool._row(session.key_hash)
+        assert "running_receipt" not in row and "uncertain_dispatch" not in row
     finally:
         pool.close()
 

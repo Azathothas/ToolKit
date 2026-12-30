@@ -428,13 +428,16 @@ def managed_setup_note() -> str:
     )
 
 
-def _archive_retry(row, status, now):
+def _archive_result(row, status, now):
     if status == "archive_failed":
         attempts = row.get("archive_attempts", 0) + 1
         row.update(archive_attempts=attempts, archive_retry_at=_iso(now + min(3600, 30 * 2 ** min(attempts - 1, 7))))
     else:
         row.pop("archive_retry_at", None)
         row.pop("archive_attempts", None)
+        if status in ("archived", "released"):
+            row.pop("running_receipt", None)
+            row.pop("uncertain_dispatch", None)
 
 
 def _parse_iso(value: Any) -> float | None:
@@ -4731,7 +4734,7 @@ class WorkerPool:
             "environment": environment.to_dict(),
             "last_used_at": _iso(self.clock()),
         }
-        _archive_retry(row, "archive_failed", self.clock())
+        _archive_result(row, "archive_failed", self.clock())
         try:
             # Keep a failed, unregistered MCP fork reachable by worker_close.
             if startup and startup.registry_key:
@@ -5861,7 +5864,7 @@ class WorkerPool:
                 if row.get("status") != "archiving" or row.get("archive_claim") != claim:
                     return row
                 row.pop("archive_claim")
-            _archive_retry(row, status, self.clock())
+            _archive_result(row, status, self.clock())
             row.update(status=status, owner=None, owner_pid=None, last_used_at=now)
             if status == "archived":
                 row["archived_at"] = now
@@ -5915,7 +5918,7 @@ class WorkerPool:
         def apply(row: dict[str, Any] | None) -> dict[str, Any] | None:
             if row is None or row.get("thread_id") != created.thread_id:
                 return row
-            _archive_retry(row, final, self.clock())
+            _archive_result(row, final, self.clock())
             row.update(status=final, owner=None, owner_pid=None, archived_at=stamp)
             return row
 
@@ -6382,7 +6385,7 @@ class WorkerPool:
                     current["archived_at"] = stamp
                 else:
                     current.pop("archive_claim")
-                _archive_retry(current, final, self.clock())
+                _archive_result(current, final, self.clock())
                 current.update(status=final, owner=None, owner_pid=None)
                 return current
 
