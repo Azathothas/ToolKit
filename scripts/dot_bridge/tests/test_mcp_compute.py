@@ -1331,3 +1331,25 @@ def test_down_skip_copy_reaches_guard_and_retirement(monkeypatch, tmp_path):
         assert mcp_compute.next_call(["dot_bridge", "compute", "down", HANDLE, "--skip-copy"])["arguments"]["skip_copy"]
     finally:
         d.close()
+
+
+def test_skip_copy_cannot_bypass_inspection_with_yes(monkeypatch, tmp_path):
+    from dot_bridge import compute_unsaved
+
+    manager = SimpleNamespace(home=tmp_path, record=lambda _: None)
+    monkeypatch.setattr(mcp_compute, "environments", lambda *args: manager)
+
+    def guard(*args, **kwargs):
+        if not kwargs["yes"]:
+            return {"schema": "compute/1", "state": "refused", "reason": "unsaved_work"}, 1
+
+    monkeypatch.setattr(compute_unsaved, "guard", guard)
+    monkeypatch.setattr(compute_lifecycle, "down", lambda *a, **kw: pytest.fail("inspection bypassed"))
+    d = server(tmp_path)
+    try:
+        result, failed = call(d, "compute_down", lease=HANDLE, yes=True, skip_copy=True)
+        assert failed and result["reason"] == "unsaved_work"
+        step = mcp_compute.next_call(["dot_bridge", "compute", "down", HANDLE, "--skip-copy", "--yes"])
+        assert "yes" not in step["arguments"]
+    finally:
+        d.close()

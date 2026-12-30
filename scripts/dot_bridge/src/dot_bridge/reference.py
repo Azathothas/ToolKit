@@ -3659,6 +3659,7 @@ For one lease, ordinary `compute down` checks /workspace, the home directory and
 It checks worktrees, uncommitted changes, local commits, stashes and recent loose files outside declared outputs.
 It compares commits with local remote-tracking references. It never contacts the remote to check for missing commits.
 With `--skip-copy`, the outputs count as unsaved too.
+In MCP, `compute_down` with `skip_copy` checks for unsaved work even with `yes`. Use the command line to override a refusal.
 When inspected paths overlap an earlier verified `compute copy`, the report names the source and destination.
 The copy records where those files went at the time. Later edits still need saving, and retirement still needs confirmation.
 

@@ -375,7 +375,7 @@ def next_call(argv):
                 step["arguments"]["ttl"] = rest[rest.index("--ttl") + 1]
             elif tool == "compute_extend":
                 step["missing"] = ["ttl"]
-            if tool == "compute_down" and "--yes" in rest:
+            if tool == "compute_down" and "--yes" in rest and "--skip-copy" not in rest:
                 step["arguments"]["yes"] = True
             if tool == "compute_down" and "--skip-copy" in rest:
                 step["arguments"]["skip_copy"] = True
@@ -948,7 +948,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             m,
             lease,
             progress,
-            yes=bool(args.get("yes")),
+            yes=bool(args.get("yes")) and not args.get("skip_copy", False),
             skip_copy=bool(args.get("skip_copy")),
             show_copy_destinations=ctx.http_client is None,
         )
@@ -1109,7 +1109,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 "yes": {"type": "boolean", "description": "Stop anyway."},
                 "skip_copy": {
                     "type": "boolean",
-                    "description": "End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.",
+                    "description": "Skip the final output copy. Unsaved or unknown work blocks this even with yes. Files without a checkpoint are lost.",
                 },
                 "verbose": VERBOSE,
             },
