@@ -480,3 +480,42 @@ def test_manual_restart_and_first_login_join_the_same_recovery(guest, monkeypatc
         guest.member.get("restart"),
     )
     assert guest.passes == 1
+
+
+def test_requested_restart_waits_through_the_last_poll(guest):
+    args = SimpleNamespace(handle=HANDLE, guest_action="restart", net=None, ram_percent=None, size=None)
+    assert compute_guest.command(guest.m, args)[1] == 0
+    started = guest.member["restart"]["at"]
+    guest.now = started + admission.GUEST_BACK_S - 3
+    admission.login_row(guest.m, HANDLE)
+    assert guest.now - started == admission.GUEST_BACK_S
+    result, code = admission.connect(guest.m, args_for())
+    assert code and result["reason"] == "lease_restarted"
+    assert result["next_argv"] and result["detail"] != admission.GUEST_RESTARTS
+
+
+def test_two_logins_can_wait_for_one_admission(guest, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    args = SimpleNamespace(handle=HANDLE, guest_action="restart", net=None, ram_percent=None, size=None)
+    assert compute_guest.command(guest.m, args)[1] == 0
+    waiting, admitted = Barrier(3), Event()
+
+    def poll(seconds):
+        waiting.wait(timeout=5)
+        assert admitted.wait(5)
+
+    guest.boots()
+    with ThreadPoolExecutor(2) as pool:
+        with monkeypatch.context() as patch:
+            patch.setattr(admission.time, "sleep", poll)
+            logins = [pool.submit(admission.login_row, guest.m, HANDLE) for _ in range(2)]
+            waiting.wait(timeout=5)
+        try:
+            guest.takes = 0
+            guest.visit()
+        finally:
+            admitted.set()
+        assert all(admission.session_admitted(login.result()["compute"]) for login in logins)
+    assert guest.passes == 1

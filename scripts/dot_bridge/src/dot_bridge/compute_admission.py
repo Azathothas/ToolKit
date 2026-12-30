@@ -1247,16 +1247,15 @@ def login_row(manager, worker, *, wait=True):
         if (
             not wait
             or (row or {}).get("state") != "running"
-            or not requested_wait(member)
             or session_admitted(member)
-            or time.monotonic() + 2 >= end
+            or (remaining := min(requested_wait(member), end - time.monotonic())) <= 0
         ):
             return row
         if first:
             local(manager, worker, row)
             compute_maintenance.ensure(manager.home)
             first = False
-        time.sleep(2)
+        time.sleep(min(2, remaining))
 
 
 def _authorize(manager, host, purpose, live):
