@@ -54,8 +54,11 @@ def _place(args):
     facts = [str(package), sys.version, program, args, os.getcwd(), sorted(settings.items())]
     facts += [str(config), _stamp(config), _stamp(state.parent / "config.toml")]
     agents = state / "agents"
-    if not os.access(state, os.W_OK | os.X_OK) or (
-        agents.exists() and not (agents.is_dir() and os.access(agents, os.W_OK | os.X_OK))
+    # Existing agent state needs the normal startup sweep of leases and retained inputs.
+    if not os.access(state, os.W_OK | os.X_OK):
+        return None
+    if agents.exists() and (
+        not os.access(agents, os.W_OK | os.X_OK) or any(entry.name != "team.lock" for entry in agents.iterdir())
     ):
         return None
     return state / FOLDER / (hashlib.sha256(json.dumps(facts).encode("utf-8", "surrogatepass")).hexdigest() + ".json")

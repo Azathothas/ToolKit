@@ -114,3 +114,13 @@ def test_invalid_profile_configuration_is_reported_before_any_call(session, tmp_
     # A broken profile file follows the real server's discovery and warning path.
     answers, loaded = session(HELLO, LIST, code=1)
     assert loaded and answers == []
+
+
+def test_listing_cleans_abandoned_agent_lease(session, tmp_path):
+    session(HELLO, LIST)
+    agents = tmp_path / "codex" / ".dot_bridge" / "agents"
+    agents.mkdir(exist_ok=True)
+    lease = agents / ("a" * 32 + ".owner")
+    lease.touch()
+    session(HELLO, LIST)
+    assert not lease.exists()
