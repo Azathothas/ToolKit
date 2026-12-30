@@ -1481,9 +1481,10 @@ class McpDispatcher:
 
     def _build_tools(self) -> dict[str, ToolSpec]:
         def agent_call(action, args, ctx):
-            if ctx.http_client is not None and action == "spawn":
-                shares = getattr(self, "gateway_shares", None)
-                if shares and (error := shares.paused(ctx.profile_ctx.name, args.get("backend", "dots"))):
+            if ctx.http_client is not None and (shares := getattr(self, "gateway_shares", None)):
+                if action == "capabilities" and not args.get("slot_only"):
+                    shares.require_usage_read(ctx.profile_ctx.name)
+                if action == "spawn" and (error := shares.paused(ctx.profile_ctx.name, args.get("backend", "dots"))):
                     raise error
             team = self._agent_team(ctx, inspect_only=action == "capabilities")
             commands = ctx.http_client is None or self.enable_destructive_tools

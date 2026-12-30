@@ -840,3 +840,26 @@ def test_late_detach_cannot_disown_the_recovered_reader(tmp_path, other_gateway)
     finally:
         first.close()
         second.close()
+
+
+def test_gateway_capability_probe_respects_pause(tmp_path, monkeypatch):
+    from test_mcp_compute import server, call, scope
+    from unittest.mock import Mock
+
+    d = server(tmp_path, tool_set="workers", bundle=Mock())
+    probe = Mock(return_value={})
+    monkeypatch.setattr("dot_bridge.agents.AgentTeam.capabilities", probe)
+    gateway = http_server.create_http_server(
+        d, http_server.HttpGatewayConfig(port=0, principals=http_server.parse_token_specs([TOKEN]))
+    )
+    try:
+        Shares(tmp_path).pause(d.profile_ctx.name, None)
+        result, failed = call(d, "bridge_capabilities", http=True, scope=scope("session"), refresh=True)
+        assert failed and "gateway_share_limit" in str(result)
+        probe.assert_not_called()
+        result, failed = call(d, "bridge_capabilities", http=True, scope=scope("session"), slot_only=True)
+        assert not failed
+        probe.assert_called_once()
+    finally:
+        gateway.server_close()
+        d.close()
