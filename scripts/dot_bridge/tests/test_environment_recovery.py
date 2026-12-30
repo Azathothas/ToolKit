@@ -139,3 +139,28 @@ def test_fenced_reader_preserves_the_final_receipt(h, monkeypatch, tmp_path, pub
         with pytest.raises(BridgeError):
             bridge._lock_binding(state, binding)
     assert replay.Receipt(work.prior).data["checks"] == 3
+
+
+def test_single_restart_before_first_follow_up(h, monkeypatch, tmp_path):
+    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+    old = h.asb.added[0]["thread"]
+    h.server.bridge.hand_over()
+    h.restart()
+    assert h.asb.container_of[old] not in h.asb.stopped
+    h.service.silent = False
+    for seconds in (0, 3700):
+        work.time.seconds = seconds
+        reply = work.post(work.next("check the work"))
+        assert reply.status_code in (409, 503) and len(h.asb.added) == 1, reply.text
+
+
+def test_cleanup_ignores_an_unrelated_damaged_receipt(h, monkeypatch, tmp_path):
+    work = stale_work(h, monkeypatch, tmp_path, False, "responses")
+    assert work.post(work.next("check the work")).status_code == 503
+    (work.prior.parent / ("f" * 64 + ".json")).write_text("{")
+    old = h.asb.added[0]["thread"]
+    h.restart()
+    assert h.asb.container_of[old] not in h.asb.stopped
+    h.service.silent = False
+    assert work.post(work.next("check again")).status_code in (409, 503)
+    assert len(h.asb.added) == 1

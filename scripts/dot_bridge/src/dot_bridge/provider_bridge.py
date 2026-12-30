@@ -2802,7 +2802,7 @@ class WorkerBridge:
                         # The next gateway reads this turn from here on and sends its tool results.
                         live._driver.detach()
                         binding.handle, binding.calls = None, {}
-                given += st.pool.hand_over([b.worker_key or b.key for b in free])
+                given += st.pool.hand_over([b.worker_key or b.key for b in free if not b.suspected_submission])
             finally:
                 for binding in free:
                     binding.lock.release()
@@ -2824,6 +2824,16 @@ class WorkerBridge:
         for st in states:
             try:
                 # A restarted gateway adopts its workers mid tool call; the pool's janitor archives the rest.
+                for binding in st.store.known():
+                    if (
+                        binding.suspected_submission
+                        and not binding.lost_submission
+                        and binding.lock.acquire(blocking=False)
+                    ):
+                        try:
+                            self._check_single_submission(st, binding, closing=True)
+                        finally:
+                            binding.lock.release()
                 st.pool.close(keep_adoptable=True)
             except Exception as exc:  # noqa: BLE001 - shutdown must close every profile's pool
                 log.warning("worker pool close failed: %s", type(exc).__name__)
@@ -3048,8 +3058,31 @@ class WorkerBridge:
                 locked.lock.release()
             raise
 
+    def _check_single_submission(self, st, binding, *, closing=False):
+        previous_submission = binding.lost_submission or binding.suspected_submission
+        if not isinstance(previous_submission, str) or not re.fullmatch("[a-f0-9]{64}", previous_submission):
+            raise BridgeError("Invalid prior request reference. Check replay status.", code="invalid_binding")
+        with replay.claim(st.pool.home, previous_submission, expire=False) as prior:
+            if prior.data.get("key") == binding.key and prior.data.get("state") in (
+                "active",
+                "submitting",
+                "retired",
+            ):
+                if left := prior.settle(st.pool.home, st.pool.asb, time.monotonic()):
+                    if left.status == "in_progress":
+                        if closing:
+                            self._remember_running(st, binding, prior, replay.saved_thread(st.pool.home, prior.data))
+                            return
+                        self._hold_running(st, binding, prior, left, replay.saved_thread(st.pool.home, prior.data))
+                    if binding.lost_submission:
+                        raise prior.prior_error("has an unverified end")
+            binding.suspected_submission = None
+            if binding.lost_submission:
+                binding.lost_submission = None
+                st.store.save(binding, required=True)
+
     @staticmethod
-    def _hold_running(st, binding, prior, result, thread, waited=None):
+    def _remember_running(st, binding, prior, thread):
         if binding.lost_submission != prior.path.stem:
             binding.lost_submission = prior.path.stem
             st.store.save(binding, required=True)
@@ -3058,6 +3091,9 @@ class WorkerBridge:
             if session.running_receipt != prior.path.stem:
                 session.running_receipt = prior.path.stem
                 st.pool._record(session, status="active" if session.busy else "idle")
+
+    def _hold_running(self, st, binding, prior, result, thread, waited=None):
+        self._remember_running(st, binding, prior, thread)
         raise prior.running_error(st.pool.asb, thread, result, waited=waited)
 
     def _leave_prior(self, st, binding, prior, result, waited, effects, whole_history, thread=None):
@@ -3309,27 +3345,8 @@ class WorkerBridge:
         reported = saved.get("state") == "active"
         try:
             binding = self._lock_binding(st, resolved, whole_history=whole_history, receipt=receipt)
-            previous_submission = binding.lost_submission or binding.suspected_submission
-            if previous_submission and not saved and not pool_admission:
-                if not isinstance(previous_submission, str) or not re.fullmatch("[a-f0-9]{64}", previous_submission):
-                    raise BridgeError("Invalid prior request reference. Check replay status.", code="invalid_binding")
-                with replay.claim(pctx.codex_home, previous_submission, expire=False) as prior:
-                    if prior.data.get("key") == binding.key and prior.data.get("state") in (
-                        "active",
-                        "submitting",
-                        "retired",
-                    ):
-                        if left := prior.settle(pctx.codex_home, st.pool.asb, time.monotonic()):
-                            if left.status == "in_progress":
-                                self._hold_running(
-                                    st, binding, prior, left, replay.saved_thread(pctx.codex_home, prior.data)
-                                )
-                            if binding.lost_submission:
-                                raise prior.prior_error("has an unverified end")
-                    binding.suspected_submission = None
-                    if binding.lost_submission:
-                        binding.lost_submission = None
-                        st.store.save(binding, required=True)
+            if not saved and not pool_admission and (binding.lost_submission or binding.suspected_submission):
+                self._check_single_submission(st, binding)
             if binding.refused_input == _sha(compact(hashes)):
                 raise PolicyRefusal(replayed=True)
             if not saved and not pool_admission and req.items and req.items[-1].get("role") == "user":
