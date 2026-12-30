@@ -9,6 +9,11 @@ param(
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
+# A native intermediary can pass PowerShell 7's module path to Windows PowerShell 5.1.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $inbox = [IO.Path]::Combine($PSHOME, 'Modules')
+    $env:PSModulePath = $inbox + [IO.Path]::PathSeparator + $env:PSModulePath
+}
 function Confirm-BridgeAction([string]$Message) {
     Write-Output $Message
     if (!$Yes) {

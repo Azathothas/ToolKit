@@ -256,3 +256,25 @@ def test_reinstall_retires_only_owned_orphans_after_uv_removes_tools(layout, tmp
     upgrade_install.retire_orphans(root, bins, data)
     assert not active.exists() and foreign.is_dir()
     assert (root / "Scripts/dot_bridge.exe").read_bytes() == b"fresh"
+
+
+def test_bootstrap_resolves_inbox_modules_with_an_inherited_module_path(tmp_path):
+    """Start with a module path inherited through an intermediate native program."""
+    shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
+    if not shell:
+        pytest.skip("needs PowerShell")
+    source = (ROOT / "install.ps1").read_text().split("function Confirm-BridgeAction")[0]
+    if os.name != "nt":
+        # Use the installed shell's own modules to exercise the Desktop branch on Linux.
+        source = source.replace("$PSVersionTable.PSEdition -eq 'Desktop'", "$true")
+    script = tmp_path / "probe.ps1"
+    script.write_text(
+        source.replace(
+            "$ErrorActionPreference = 'Stop'", "$env:PSModulePath = $PSScriptRoot\n$ErrorActionPreference = 'Stop'"
+        )
+        + "\nif (($env:PSModulePath -split [IO.Path]::PathSeparator)[0] -ne [IO.Path]::Combine($PSHOME, 'Modules')) { exit 2 }"
+        + "\n(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash\n"
+        + "if (($env:PSModulePath -split [IO.Path]::PathSeparator) -notcontains $PSScriptRoot) { exit 1 }"
+    )
+    result = subprocess.run([shell, "-NoProfile", "-File", script], capture_output=True, text=True)
+    assert result.returncode == 0 and len(result.stdout.strip()) == 64, result.stderr
