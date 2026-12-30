@@ -1454,3 +1454,20 @@ def test_project_state_and_authorized_keys_are_work(folders):
     with relay() as (_, grant):
         run_pair(src, dst, grant)
     assert (dst / work.relative_to(src) / "authorized_keys").read_bytes() == b"fixture"
+
+
+def test_copy_reports_excluded_machine_entries(folders):
+    from dot_bridge import copy_peer
+
+    src, dst = folders
+    names = [".dot-bridge-lease", ".local/state/dot-bridge-group", "forward.port", ".ssh/authorized_keys"]
+    for name in names:
+        path = src / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    _, manifest = copy_peer.listed(src)
+    assert sorted(manifest["omitted_state"]) == sorted(names)
+    with relay() as (_, grant):
+        result = run_pair(src, dst, grant)
+    assert sorted(result["omitted_state"]) == sorted(names)
+    assert all(repr(name) in copy.told_end(dict(result, seconds=1, via=copy.RELAY)) for name in names)

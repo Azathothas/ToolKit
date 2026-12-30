@@ -105,10 +105,11 @@ def machine_state(path):
     return False
 
 
-def inventory(root, metadata=None, omitted=None):
+def inventory(root, metadata=None, omitted=None, omitted_state=None):
     rows = []
     metadata = {} if metadata is None else metadata
     omitted = [] if omitted is None else omitted
+    omitted_state = [] if omitted_state is None else omitted_state
     inodes = {}
     link_names = {}
     root = root.absolute()
@@ -122,6 +123,7 @@ def inventory(root, metadata=None, omitted=None):
         if not directory and pid_or_port(path.name):
             if not parts:
                 raise ValueError("Source is a machine PID or port file. Choose a work file.")
+            omitted_state.append("/".join(parts))
             return
         size = None if directory else info.st_size
         details = {"mode": info.st_mode & 0o777, "times": [info.st_atime_ns, info.st_mtime_ns]}
@@ -161,7 +163,9 @@ def inventory(root, metadata=None, omitted=None):
         rows.append((parts, size, stamp(info)))
         if directory:
             for child in sorted(path.iterdir()):
-                if not machine_state(child):
+                if machine_state(child):
+                    omitted_state.append("/".join([*parts, child.name]))
+                else:
                     visit(child, [*parts, child.name])
 
     visit(root, [])

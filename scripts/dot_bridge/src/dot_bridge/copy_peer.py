@@ -198,14 +198,15 @@ def place(cfg):
 
 
 def listed(root):
-    metadata, omitted = {}, []
-    rows = files.inventory(root, metadata, omitted)
+    metadata, omitted, state = {}, [], []
+    rows = files.inventory(root, metadata, omitted, state)
     return rows, {
         "name": root.resolve().name,
         "source_path": str(root.resolve()),
         "entries": [(p, s) for p, s, _ in rows],
         "metadata": metadata,
         "omitted_links": omitted,
+        "omitted_state": state,
     }
 
 

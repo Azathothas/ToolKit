@@ -3200,6 +3200,7 @@ sent once for each place.
 A file goes to the named path, or into an existing directory under its source name. A directory's contents go into
 the named directory. A tree keeps internal symbolic links, hard links, empty directories and sparse files.
 Copy names links whose targets are missing or outside the tree. Machine-specific bridge state and SSH host keys stay behind.
+The receipt lists excluded files and directories in `omitted_state`, including PID and port files.
 Special files and top-level symbolic links are refused.
 Windows volumes without sparse-file support store the full contents. The receipt counts these files in `expanded_sparse_files`.
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
