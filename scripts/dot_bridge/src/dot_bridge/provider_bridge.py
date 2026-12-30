@@ -30,6 +30,7 @@ import logging
 import math
 import re
 import secrets
+import sys
 import threading
 import time
 from collections import OrderedDict, deque
@@ -1334,7 +1335,8 @@ def developer_instructions(req: ProviderRequest, environment: EnvironmentSpec = 
     preamble = BRIDGE_PREAMBLE
     if "environment_management" in routes or any(t.get("name") == "environment_management" for t in req.tools):
         preamble = preamble.replace(" (for example with environment_management)", "")
-    return preamble + "\n" + routes + ("\n\n" + own if own.strip() else "")
+    # Each conversation keeps this text, and those of one client have the same.
+    return sys.intern(preamble + "\n" + routes + ("\n\n" + own if own.strip() else ""))
 
 
 def room_idempotency_key(req: ProviderRequest, principal_id: str) -> str | None:

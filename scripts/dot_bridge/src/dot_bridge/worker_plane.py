@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import threading
 import time
 import weakref
@@ -4439,7 +4440,8 @@ class WorkerPool:
             preamble = SUBAGENT_CLIENT_PREAMBLE
         elif self._bridge_setup(environment, setup):
             preamble += "\n\n" + managed_setup_note()
-        return preamble + ("\n\n" + developer_instructions if developer_instructions else "")
+        # Each worker keeps this text, and those of one client have the same. sys.intern keeps it once while it is used.
+        return sys.intern(preamble + ("\n\n" + developer_instructions if developer_instructions else ""))
 
     def prepare_managed(self, *, offline: bool) -> dict[str, Any]:
         """Run on the queue head, outside the MCP request and team lock."""
