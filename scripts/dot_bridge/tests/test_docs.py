@@ -799,3 +799,13 @@ def test_local_permissions_guide_names_linux_modes_and_the_read_only_check():
     guide = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
     paragraph = next(line for line in guide.splitlines() if line.startswith("- **Local permissions.**"))
     assert all(term in paragraph for term in ("Linux", "0700", "0600", "dot_bridge doctor"))
+
+
+def test_existing_compute_configuration_guide_explains_an_occupied_slot(spec):
+    manual = dict(docs.outputs(spec))[docs.BRIDGE / "README.md"]
+    section = manual.split("### Update an existing guest configuration", 1)[1].split("\n### ", 1)[0]
+    assert 'dot_bridge configuration verify --compute-configuration "dot-bridge compute" --json' in section
+    assert (
+        'dot_bridge configuration update --compute-configuration "dot-bridge compute" --if-release REVISION' in section
+    )
+    assert all(word in section for word in ("Windows", "Linux", "upgrade_revision", "running lease", "next_call"))

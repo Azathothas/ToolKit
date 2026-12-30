@@ -3224,6 +3224,26 @@ finishes what Tailscale did not accept then.
 The exec-tunnel route remains reserved. Tailnet requires a verified enrolled guest. No session runs on the platform's
 own SSH server.
 
+### Update an existing guest configuration
+
+On Windows or Linux, check the named configuration with the same profile that created it.
+
+```sh
+dot_bridge configuration verify --compute-configuration "dot-bridge compute" --json
+```
+
+For a numbered configuration, use its full name. If you supplied a custom guest inbox, include `--guest-inbox DIR`.
+When verification offers an update, run its `next_call`. It uses the reported `upgrade_revision` in place of REVISION.
+
+```sh
+dot_bridge configuration update --compute-configuration "dot-bridge compute" --if-release REVISION
+```
+
+A running lease keeps its snapshot, guest kit and router. If its slot is occupied, the bake reports busy.
+After the lease ends, verify again and run the offered update. New leases use the published snapshot.
+
+### Guest bake inputs
+
 A waited create, update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer and
 release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet router. If both
 verified router downloads are unavailable, the bake still caches the VM and passt releases. The bake verifies
