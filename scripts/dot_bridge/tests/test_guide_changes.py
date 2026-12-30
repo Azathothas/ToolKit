@@ -236,7 +236,7 @@ def test_file_inventory_names_the_refusal_store_and_its_separate_schedule():
 
 
 def test_verified_windows_script_uses_process_policy():
-    manual = (docs.BRIDGE / "README.md").read_text()
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf-8")
     setup = manual.split("For one-step setup", 1)[1].split("\n\n", 1)[0]
     assert setup.index("SHA-256") < setup.index(
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1"
@@ -270,7 +270,7 @@ def test_install_skill_and_manual_have_distinct_release_instructions():
 
 
 def test_installation_exit_codes_have_their_own_paragraph():
-    manual = (docs.BRIDGE / "README.md").read_text()
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf-8")
     (block,) = [p for p in manual.split("\n\n") if "Exit code 15 means dot_bridge is installed" in p]
     assert block.startswith("Exit code 13")
 

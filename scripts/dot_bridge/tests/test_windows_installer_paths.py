@@ -107,10 +107,10 @@ def test_the_installer_goes_on_after_a_direct_uv_installation(user):
     run(*direct)
     run(*installer("-Source", ROOT), expected=(0, 10))
     pointer = home / "tools/.dot-bridge-active"
-    first = pointer.read_text()
+    first = pointer.read_text(encoding="utf-8")
     run(*direct)
     run(*installer("-Source", ROOT), expected=(0, 10))
-    assert pointer.read_text() != first
+    assert pointer.read_text(encoding="utf-8") != first
     assert json.loads(run(home / "bin/dot_bridge.exe", "version", "--json"))["version"]
 
 
@@ -229,7 +229,7 @@ def test_reinstall_retires_only_owned_orphans_after_uv_removes_tools(layout, tmp
     data = tmp_path / "local"
     old_store = data / "DotBridge/installs/1234abcd"
     old_store.mkdir(parents=True)
-    (root.parent / upgrade_install.STORE_POINTER).write_text(str(old_store))
+    (root.parent / upgrade_install.STORE_POINTER).write_text(str(old_store), encoding="utf-8")
     upgrade_install.replace(root, bins, install, lambda *_: None)
     name, active = upgrade_install.current(root)
     site = active / "Lib/site-packages"
@@ -264,7 +264,7 @@ def test_bootstrap_resolves_inbox_modules_with_an_inherited_module_path(tmp_path
     shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
     if not shell:
         pytest.skip("needs PowerShell")
-    source = (ROOT / "install.ps1").read_text().split("function Confirm-BridgeAction")[0]
+    source = (ROOT / "install.ps1").read_text(encoding="utf-8").split("function Confirm-BridgeAction")[0]
     if os.name != "nt":
         # Use the installed shell's own modules to exercise the Desktop branch on Linux.
         source = source.replace("$PSVersionTable.PSEdition -eq 'Desktop'", "$true")
@@ -391,7 +391,7 @@ def test_pending_launcher_requires_old_link_and_new_image(layout):
 
 
 def test_installer_registers_the_verified_public_bin_and_keeps_private_bins_temporary():
-    installer = (ROOT / "install.ps1").read_text()
+    installer = (ROOT / "install.ps1").read_text(encoding="utf-8")
     assert installer.index('$env:PATH += ";$bin"') < installer.index("& $uv tool install")
     assert "tool update-shell" not in installer
     assert installer.index("Assert-BridgeTool\nif (!$replaced)") < installer.index("Set-BridgeUserPath\n")
@@ -400,7 +400,7 @@ def test_installer_registers_the_verified_public_bin_and_keeps_private_bins_temp
 
 
 def test_windows_ref_resolves_to_immutable_archive_before_install():
-    script = (ROOT / "install.ps1").read_text()
+    script = (ROOT / "install.ps1").read_text(encoding="utf-8")
     assert "git+" not in script
     assert "source, digest = resolve_archive(ref[0])" in script and "[0-9a-f]{40}" in script
     assert "archive/{commit}.zip#subdirectory=scripts/dot_bridge" in script
@@ -417,7 +417,8 @@ def test_redirected_decline_is_read_without_interactive_host(tmp_path):
         pytest.skip("needs PowerShell")
     script = tmp_path / "confirm.ps1"
     script.write_text(
-        (ROOT / "install.ps1").read_text().split("if ($env:OS")[0] + "\nConfirm-BridgeAction 'Replace?'\n"
+        (ROOT / "install.ps1").read_text(encoding="utf-8").split("if ($env:OS")[0]
+        + "\nConfirm-BridgeAction 'Replace?'\n"
     )
     result = subprocess.run(
         [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
@@ -433,7 +434,7 @@ def test_user_path_edit_preserves_expansions_and_later_changes(tmp_path):
     shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
     if not shell:
         pytest.skip("needs PowerShell")
-    source = (ROOT / "install.ps1").read_text()
+    source = (ROOT / "install.ps1").read_text(encoding="utf-8")
     edit = source[source.index("function Get-BridgePathEdit") : source.index("function Set-BridgeUserPath")]
     script = tmp_path / "path.ps1"
     script.write_text(
@@ -462,7 +463,7 @@ def test_path_registration_leaves_a_directory_with_a_separator_usable_by_its_ful
     shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
     if not shell:
         pytest.skip("needs PowerShell")
-    source = (ROOT / "install.ps1").read_text()
+    source = (ROOT / "install.ps1").read_text(encoding="utf-8")
     function = source[source.index("function Set-BridgeUserPath") : source.index("function Get-BridgeStore")]
     script = tmp_path / "path.ps1"
     # A public bin path containing a separator must never publish two unrelated directories.
@@ -554,7 +555,12 @@ def test_bootstrap_and_cli_use_the_same_writer_range(layout, tmp_path, locked):
     root, bins = layout
     lock = updater.writer(root) if locked == "receipt" else updater.public_writer(bins)
     path = root / "uv-receipt.toml" if locked == "receipt" else bins / ".dot-bridge-public.lock"
-    script = (ROOT / "install.ps1").read_text().split("function Open-BridgeWriter", 1)[1].split("\n}\n", 1)[0]
+    script = (
+        (ROOT / "install.ps1")
+        .read_text(encoding="utf-8")
+        .split("function Open-BridgeWriter", 1)[1]
+        .split("\n}\n", 1)[0]
+    )
     probe = tmp_path / "lock.ps1"
     probe.write_text(
         "function Open-BridgeWriter"
@@ -573,7 +579,7 @@ def test_uninstall_restores_the_callers_tool_directory(tmp_path, old):
     shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
     if not shell:
         pytest.skip("requires PowerShell")
-    text = (ROOT / "install.ps1").read_text()
+    text = (ROOT / "install.ps1").read_text(encoding="utf-8")
     body = (
         "$activeRoot = Get-BridgeRoot"
         + text.split("$activeRoot = Get-BridgeRoot", 1)[1].split("$pointer = Join-Path", 1)[0]

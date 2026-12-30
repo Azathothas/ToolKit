@@ -262,9 +262,9 @@ def test_standalone_installer_embeds_the_publication_and_verification_code():
     import inspect
     from dot_bridge import posix_install, upgrade_install
 
-    script = (PACKAGE / "install.sh").read_text()
+    script = (PACKAGE / "install.sh").read_text(encoding="utf-8")
     payload = script.split("<<'POSIX_INSTALL_PYTHON'\n")[1].split("\nPOSIX_INSTALL_PYTHON\n")[0]
-    assert Path(posix_install.__file__).read_text().rstrip() in payload
+    assert Path(posix_install.__file__).read_text(encoding="utf-8").rstrip() in payload
     assert inspect.getsource(upgrade_install.bind_candidate).rstrip() in payload
     assert inspect.getsource(upgrade_install.uninstall_schedules).rstrip() in payload
 
@@ -566,7 +566,7 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
     result = subprocess.run(["sh", PACKAGE / "install.sh", "--yes", "--ref", tag], env=env, capture_output=True)
     if reply == "a" * 40:
         assert result.returncode == 19, result.stderr
-        wheel = Path(uv_log.read_text().splitlines()[-1])
+        wheel = Path(uv_log.read_text(encoding="utf-8").splitlines()[-1])
         assert wheel.is_file() and wheel.parent.name == "tree-" + tree
     else:
         assert result.returncode != 0 and not uv_log.exists()

@@ -444,7 +444,7 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell, windows_installer)
     assert not generation.exists()
     run("uv", "tool", "list")
     assert folders(tools) == []
-    store = Path((tools / ".dot-bridge-store").read_text())
+    store = Path((tools / ".dot-bridge-store").read_text(encoding="utf-8"))
     assert "still use the previous version" in result.stdout
     assert f"dot_bridge process {program.pid}, started by" in result.stdout
     assert store.is_relative_to(user / "local") and (store / OLD).is_dir()
@@ -472,7 +472,7 @@ def test_uninstall_retires_only_idle_generations_before_detach(earlier, monkeypa
     assert upgrade_install.retire(root, bins, uninstall=True) == []
     assert active.is_dir() and not (upgrade_install.store(root) / OLD).exists()
     assert not list(bins.glob(".dot-bridge-aside-*"))
-    script = (ROOT / "install.ps1").read_text()
+    script = (ROOT / "install.ps1").read_text(encoding="utf-8")
     assert (
         script.index("Confirm-BridgeAction 'Detach")
         < script.index("Invoke-BridgeReplacement '--uninstall'")

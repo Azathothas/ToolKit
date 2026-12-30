@@ -10,9 +10,9 @@ from dot_bridge import release_archive
 
 def test_both_installers_embed_the_verified_archive_builder():
     root = Path(__file__).resolve().parents[1]
-    source = Path(release_archive.__file__).read_text().strip()
+    source = Path(release_archive.__file__).read_text(encoding="utf-8").strip()
     for script in ("install.ps1", "install.sh"):
-        assert source in (root / script).read_text()
+        assert source in (root / script).read_text(encoding="utf-8")
 
 
 def test_verified_mirror_wheel_is_built_once_and_checks_requested_version(tmp_path, monkeypatch):
