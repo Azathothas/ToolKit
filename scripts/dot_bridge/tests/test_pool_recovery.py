@@ -13,6 +13,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass, replace
+from http.client import HTTPConnection
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -1292,19 +1293,27 @@ def test_client_is_still_there_when_the_long_wait_ends(h, monkeypatch, cause):
 
 
 def leave(h, client):
-    """The client leaves while its turn runs, and then the turn ends.
+    """Disconnect after the gateway records admission. End the service turn after the gateway records the disconnect."""
 
-    On a busy computer the client can leave before the gateway has submitted the turn. Then it asks again.
-    """
-    before = len(h.asb.added)
-    h.service.silent, client.patience = True, 1.0
-    while len(h.asb.added) == before:
-        assert client.post() is None
-    # The gateway leaves the turn alone for five minutes, for a client that comes back. The service ends it before.
-    until(lambda: not h.server.answering)
-    for turn in h.service.running():
-        h.asb.interrupt_turn(turn["thread"], turn["row"]["id"])
-    h.service.silent, client.patience = False, ANSWER_S
+    def admitted():
+        active = {turn["row"]["id"] for turn in h.service.running()}
+        for member in h.members:
+            for path in replay._pending_paths(member.profile.codex_home):
+                saved = replay.Receipt(path).data
+                if saved.get("phase") == "admitted" and saved.get("turn_id") in active:
+                    return path
+
+    headers = {"Authorization": f"Bearer {client.token}", "Content-Type": "application/json", **client.headers}
+    h.service.silent = True
+    try:
+        with closing(HTTPConnection(*h.server.server_address, timeout=ANSWER_S)) as connection:
+            connection.request("POST", PATH, json.dumps(client.body), headers)
+            path = until(admitted, ANSWER_S)
+        until(lambda: replay.Receipt(path).detached(), ANSWER_S)
+        for turn in h.service.running():
+            h.asb.interrupt_turn(turn["thread"], turn["row"]["id"])
+    finally:
+        h.service.silent = False
 
 
 def test_receipt_that_an_older_version_closed(h):
