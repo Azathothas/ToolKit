@@ -559,3 +559,39 @@ def test_the_group_dials_once_with_the_installed_routers_options(tmp_path, monke
     assert command[:4] == [str(program), "relay", "connect", "pair"]
     assert ("--wait" in command) == (help_exit == 0)
     assert "--resume" in command
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="the group helper runs on Linux")
+def test_a_cut_router_download_keeps_the_last_working_group(tmp_path, monkeypatch):
+    import hashlib
+    from dot_bridge import group_door
+
+    monkeypatch.setattr(group_door, "TOP", tmp_path)
+    monkeypatch.setattr(group_door, "alone", contextlib.nullcontext)
+    binary = tmp_path / "podnet"
+    binary.write_bytes(b"previous router")
+    monkeypatch.setattr(group_door, "PODNET", binary)
+    monkeypatch.setattr(group_door, "ssh_config", lambda text: None)
+    previous = {"revision": "1", "name": "old", "pairs": "{}", "proxy": "{}", "authorized_keys": "old access"}
+    for name, value in previous.items():
+        (tmp_path / name).write_text(value)
+
+    def cut(argv, **options):
+        from pathlib import Path
+
+        Path(argv[argv.index("-o") + 1]).write_bytes(b"cut")
+
+    monkeypatch.setattr(group_door.subprocess, "run", cut)
+    spec = dict(
+        revision=2,
+        name="new",
+        pairs={},
+        ssh_config="",
+        authorized_keys="",
+        known_hosts="",
+        podnet={"sha256": hashlib.sha256(b"complete").hexdigest(), "sources": ["unused"]},
+    )
+    with pytest.raises(OSError, match="podnet"):
+        group_door.apply(spec)
+    assert {name: (tmp_path / name).read_text() for name in previous} == previous
+    assert binary.read_bytes() == b"previous router" and not binary.with_suffix(".new").exists()

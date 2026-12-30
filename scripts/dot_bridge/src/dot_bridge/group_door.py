@@ -131,16 +131,22 @@ def fetch(sha256, sources):
             return hashlib.file_digest(file, "sha256").hexdigest() == sha256
 
     new = PODNET.with_suffix(".new")
-    for source in [] if right(PODNET) else sources:
-        limits = ["--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--max-time", "150"]
-        argv = ["curl", "-fsSL", *limits, "-H", "Accept: application/octet-stream", "-o", str(new), source]
-        subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True)
-        if right(new):
-            new.chmod(0o700)
-            os.replace(new, PODNET)
-            break
-    if not right(PODNET):
-        raise OSError("podnet could not be downloaded")
+    if right(PODNET):
+        return
+    try:
+        for source in sources:
+            limits = ["--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--max-time", "150"]
+            argv = ["curl", "-fsSL", *limits, "-H", "Accept: application/octet-stream", "-o", str(new), source]
+            subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True)
+            if right(new):
+                new.chmod(0o700)
+                os.replace(new, PODNET)
+                return
+        raise OSError(
+            "The pinned podnet download was unavailable or incomplete. Check access to its release and repeat the group update."
+        )
+    finally:
+        new.unlink(missing_ok=True)
 
 
 # --- the door ------------------------------------------------------------------------------------------------
@@ -350,6 +356,7 @@ def apply(spec):
     with alone():
         if 0 < (known := door.revision(TOP / "revision")) - spec["revision"] <= door.AHEAD:
             return {"older": known}
+        fetch(**spec["podnet"])
         proxy = {k: v for k, v in os.environ.items() if door.PASSED.fullmatch(k) and k.upper() != "PATH"}
         door.write(TOP / "proxy", json.dumps(proxy))
         for name in ("authorized_keys", "known_hosts", "name"):
@@ -363,7 +370,6 @@ def apply(spec):
             if old.name not in spec["pairs"]:
                 door.clear(old)
         ssh_config(spec["ssh_config"])
-        fetch(**spec["podnet"])
         door.write(TOP / "revision", str(spec["revision"]))
         return state()
 
