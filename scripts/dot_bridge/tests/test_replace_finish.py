@@ -279,7 +279,11 @@ def test_the_bridge_s_own_files_are_no_work_but_a_file_beside_them_is(tmp_path):
 
     found = run(compute_unsaved.LOOK, "[]", "30", "none", str(work), str(shm))
     assert {os.path.basename(entry["path"]) for entry in found["data"]} == {".dtn-notes", "notes.txt"}
-    held = {name for name, _ in run(compute_fleet_end.HOLDINGS, "none", "30")["files"] if name.startswith(str(home))}
+    held = {
+        name
+        for name, _ in run(compute_fleet_end.HOLDINGS, "none", "30", str(home / "no.sock"), str(work))["files"]
+        if name.startswith(str(home))
+    }
     assert held == {str(home / name) for name in beside}
     paths, complete = replace_left.changed({home: (replace_left.HOME | set(OWN_HOME), 0)}, 0, float("inf"))
     assert set(map(str, paths)) == held and complete

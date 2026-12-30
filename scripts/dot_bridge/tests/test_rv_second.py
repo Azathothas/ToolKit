@@ -36,7 +36,7 @@ def looks(home, handle="env-" + "0" * 32):
     key.touch()
     os.utime(key, (time.time() - 60,) * 2)  # The lease began a minute ago, so nothing of the test machine counts.
     found = run(compute_unsaved.LOOK, "[]", "20", handle, str(work), str(shm))
-    held = run(compute_fleet_end.HOLDINGS, handle, "20", str(home / "no.sock"))
+    held = run(compute_fleet_end.HOLDINGS, handle, "20", str(home / "no.sock"), str(work))
     state = "found" if found["repositories"] or found["data"] else "empty" if found["complete"] else "unknown"
     return {"state": state, "unsaved": found, "holdings": held}
 

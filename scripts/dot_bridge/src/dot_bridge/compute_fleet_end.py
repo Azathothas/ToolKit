@@ -75,7 +75,7 @@ for tool in ("docker","podman"):
 skip={".cache",".cargo",".rustup",".npm",".venv","node_modules","__pycache__"}
 own=tuple(os.path.join(home,name) for name in OWN_HOME)
 seen=set()
-for root in dict.fromkeys([home,"/workspace","/srv","/opt","/mnt","/tmp"]):
+for root in dict.fromkeys([home,*(sys.argv[4:] or ["/workspace","/srv","/opt","/mnt","/tmp"])]):
     try: device=os.stat(root).st_dev
     except OSError: continue
     for folder,inner,names in os.walk(root):
