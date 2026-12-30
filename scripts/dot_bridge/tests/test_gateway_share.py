@@ -401,3 +401,70 @@ def test_machine_gets_temporary_zero_client_share_immediately(tmp_path):
         assert response.json()["error"]["code"] == "gateway_share_limit"
     finally:
         h.stop()
+
+
+def test_pause_preserves_limit_and_expires_once(tmp_path, capsys, monkeypatch):
+    from dot_bridge import gateway_share
+    from types import SimpleNamespace
+
+    # Keep the boundary exactly representable through ISO 8601 microsecond rounding.
+    now = 1_800_000_000.125
+    monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=lambda: now))
+    shares = Shares(tmp_path)
+    shares.set("account", "a", 4, None)
+    args = ["--codex-home", str(tmp_path), "--json", "gateway", "share"]
+    assert cli.main(args + ["pause", "--account", "a", "--until", gateway_share.timestamp(now + 20)]) == 0
+    row = json.loads(capsys.readouterr().out)["shares"][0]
+    assert row["paused"] and row["max"] == 0
+    with shares.transaction() as db:
+        assert db.execute("SELECT maximum FROM limits WHERE kind='account'").fetchone() == (0,)
+    now -= 30
+    assert shares.paused("a")
+    now += 50
+    assert shares.list() == [dict(account="a", max=4, until=None)]
+    now -= 30
+    assert not shares.paused("a")
+    assert cli.main(args + ["pause", "--account", "a"]) == 0
+    assert cli.main(args + ["resume", "--account", "a"]) == 0
+    assert shares.list()[0]["max"] == 4
+
+
+def test_pause_warns_once_about_direct_access(tmp_path, capsys):
+    args = ["--codex-home", str(tmp_path), "--json", "gateway", "share"]
+    assert cli.main(args + ["pause", "--account", "a"]) == 0
+    message = json.loads(capsys.readouterr().out)["message"]
+    assert message.count("MCP") == 1 and "signed in" in message
+    assert cli.main(args + ["list"]) == 0
+    assert "MCP" not in capsys.readouterr().out
+
+
+def test_pause_resolves_the_pool_member_alias(tmp_path, capsys):
+    home = tmp_path / "primary"
+    member = tmp_path / "member"
+    home.mkdir()
+    member.mkdir()
+    config = tmp_path / "profiles.json"
+    config.write_text(
+        json.dumps(
+            {
+                "profiles": {
+                    "base": {"codexHomeDir": str(home)},
+                    "second": {"codexHomeDir": str(member), "aliases": ["alt"]},
+                }
+            }
+        )
+    )
+    args = ["--config", str(config), "--profile", "base", "--json", "gateway", "share"]
+    assert cli.main(args + ["pause", "--account", "ALT"]) == 0
+    assert json.loads(capsys.readouterr().out)["shares"][0]["account"] == "second"
+    assert cli.main(args + ["resume", "--account", "Second"]) == 0
+    assert not Shares(home).paused("second")
+
+
+def test_preview_pause_and_resume_without_changing_the_share(tmp_path, capsys):
+    args = ["--codex-home", str(tmp_path), "--json", "gateway", "share"]
+    for op in ("pause", "resume"):
+        assert cli.main(args + [op, "--account", "a", "--dry-run"]) == 0
+        plan = json.loads(capsys.readouterr().out)
+        assert plan["dry_run"] and plan["operation"] == op and plan["account"] == "a"
+        assert not Shares(tmp_path).path.exists()

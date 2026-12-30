@@ -2349,8 +2349,8 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "registration",
         nargs="?",
-        choices=("enable", "disable", "status", "check", "set", "list", "remove"),
-        help="Autostart registration or share operation.",
+        choices=("enable", "disable", "status", "check", "set", "list", "remove", "pause", "resume"),
+        help="Autostart registration or share operation. Pause an account to stop new turns on both credit types. Resume to restore its limit.",
     )
     subject = parser.add_mutually_exclusive_group()
     subject.add_argument("--client", help="Name of a bearer token for gateway share.")
@@ -2374,7 +2374,9 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
         help="For restart --graceful: end requests that still run on the old process after this time (default 14400). "
         "The new process serves all new requests at once.",
     )
-    parser.add_argument("--dry-run", action="store_true", help="Preview autostart registration changes.")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Preview autostart registration or an account pause or resume."
+    )
     guard = parser.add_mutually_exclusive_group()
     guard.add_argument("--if-unused", action="store_true", help="Stop only an unused, unchanged managed gateway.")
     guard.add_argument(
@@ -2494,9 +2496,15 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
 def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     if args.action in ("share", "restart") and any(
         getattr(args, name, None) not in (None, False)
-        for name in ("dry_run", "owner_only", "if_unused", "expected_owner", "rotate_token")
+        for name in ("owner_only", "if_unused", "expected_owner", "rotate_token")
     ):
         raise ValidationError("Status, stop and configuration options do not apply to gateway share or restart.")
+    if (
+        getattr(args, "dry_run", False)
+        and args.action != "autostart"
+        and not (args.action == "share" and args.registration in ("pause", "resume"))
+    ):
+        raise ValidationError("Use --dry-run with autostart or gateway share pause or resume.")
     if args.action in ("share", "restart") and getattr(args, "if_idle", None) is not None:
         raise ValidationError("--if-idle requires gateway stop.")
     if args.action == "share":
@@ -2507,7 +2515,7 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         return command(home, args)
     if any(getattr(args, key, None) is not None for key in ("client", "account", "maximum", "until")):
         raise ValidationError("Client and account limits require gateway share.")
-    if args.action == "autostart" and args.registration in ("set", "list", "remove"):
+    if args.action == "autostart" and args.registration in ("set", "list", "remove", "pause", "resume"):
         raise ValidationError("Choose gateway autostart enable, disable, status or check.")
     if args.action == "restart" or getattr(args, "graceful", False):
         if args.action != "restart" or not args.graceful or args.registration:

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Profile-local conversation limits shared by the command and serving processes."""
 
+import hashlib
 import logging
 import math
 import re
@@ -88,6 +89,15 @@ class ShareLimit(BridgeError):
         return self.retry_after or math.inf
 
 
+class AccountPaused(ShareLimit):
+    before_dispatch = True
+
+    def __init__(self, name, until, now):
+        super().__init__("account", name, 0, until, until or now, now)
+        self.fields["paused"] = True
+        self.args = (f"Account {name} is paused. Ask the gateway operator to resume it.",)
+
+
 class Shares:
     def __init__(self, home):
         self.home = home
@@ -135,6 +145,15 @@ class Shares:
                 )
                 # A turn that runs on Codex credits, and the gateway that serves it.
                 db.execute("CREATE TABLE IF NOT EXISTS running (run TEXT PRIMARY KEY, conversation TEXT, holder TEXT)")
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS pauses (name TEXT PRIMARY KEY, since REAL, until REAL, previous_max INTEGER, previous_until REAL)"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS account_runs (run TEXT PRIMARY KEY, name TEXT, kind TEXT, holder TEXT)"
+                )
+                db.execute("CREATE TABLE IF NOT EXISTS account_last (name TEXT PRIMARY KEY, finished REAL)")
+                for (name,) in db.execute("SELECT name FROM pauses WHERE until<=?", (time.time(),)).fetchall():
+                    self._resume(db, name)
                 yield db
         except sqlite3.Error as exc:
             # Extended result codes carry the primary result in the low byte.
@@ -211,6 +230,15 @@ class Shares:
 
     @staticmethod
     def _end(db, run, rest, now):
+        account = db.execute("SELECT name FROM account_runs WHERE run=?", (run,)).fetchone()
+        if account:
+            if rest is None:
+                # Reader detachment is not evidence that the service finished.
+                db.execute("UPDATE account_runs SET holder=NULL WHERE run=?", (run,))
+                return
+            db.execute("DELETE FROM account_runs WHERE run=?", (run,))
+            db.execute("INSERT OR REPLACE INTO account_last VALUES(?,?)", (*account, now))
+            return
         row = db.execute("SELECT conversation FROM running WHERE run=?", (run,)).fetchone()
         if not row:
             return
@@ -225,31 +253,205 @@ class Shares:
         try:
             with self.transaction() as db:
                 self._end(db, run, rest, time.time())
+                # Take and release the process lease under the same writer as the rows it protects.
+                if self._lease:
+                    holder = self._lease[0]
+                    if not db.execute(
+                        "SELECT 1 FROM account_runs WHERE holder=? UNION ALL SELECT 1 FROM running WHERE holder=? LIMIT 1",
+                        (holder, holder),
+                    ).fetchone():
+                        self.close()
         except BridgeError:
             log.warning("the end of a turn is not written yet; the next request writes it")
             return
         self._over.pop(run, None)
 
+    def pause(self, name, until):
+        with self.transaction() as db:
+            # Keep an ordinary zero limit for earlier gateways. A repeated pause keeps the original limit.
+            previous = db.execute(
+                "SELECT maximum,until FROM limits WHERE kind='account' AND name=?", (name,)
+            ).fetchone()
+            db.execute(
+                "INSERT INTO pauses VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET until=excluded.until",
+                (name, time.time(), until, *(previous or (None, None))),
+            )
+            db.execute("INSERT OR REPLACE INTO limits VALUES('account',?,0,?)", (name, until))
+
+    @staticmethod
+    def _resume(db, name):
+        row = db.execute("SELECT previous_max,previous_until FROM pauses WHERE name=?", (name,)).fetchone()
+        if row:
+            db.execute("DELETE FROM pauses WHERE name=?", (name,))
+            db.execute("DELETE FROM limits WHERE kind='account' AND name=?", (name,))
+            if row[0] is not None:
+                db.execute("INSERT INTO limits VALUES('account',?,?,?)", (name, *row))
+
+    def resume(self, name):
+        with self.transaction() as db:
+            self._resume(db, name)
+
+    @staticmethod
+    def _paused(db, name):
+        row = db.execute("SELECT until FROM pauses WHERE name=?", (name,)).fetchone()
+        if row:
+            return AccountPaused(name, row[0], time.time())
+
+    def paused(self, name):
+        if self.path.exists():
+            with self.transaction() as db:
+                return self._paused(db, name)
+
+    @contextmanager
+    def use(self, name, kind):
+        """Serialize admission with pause. A detached worker holds its claim through the last tool result."""
+        if not self._available():
+            yield lambda handle: None
+            return
+        run = secrets.token_hex(16)
+        with self.transaction() as db:
+            if error := self._paused(db, name):
+                raise error
+            db.execute("INSERT INTO account_runs VALUES(?,?,?,?)", (run, name, kind, self._holder()))
+        attached = False
+
+        def attach(handle):
+            nonlocal attached
+            self.track(name, kind, handle, run)
+            attached = True
+
+        try:
+            yield attach
+        except (BridgeError, OSError) as exc:
+            from .asb import rejected_before_commit
+            from .replay import current_receipt
+
+            receipt = current_receipt.get()
+            if (
+                not attached
+                and receipt
+                and receipt.data.get("phase") in ("dispatching", "admitted")
+                and not getattr(exc, "before_dispatch", False)
+                and not rejected_before_commit(exc)
+            ):
+                # A lost acknowledgement does not end the turn. Its receipt can reconcile it later.
+                attached = True
+                try:
+                    with self.transaction() as db:
+                        db.execute(
+                            "UPDATE OR REPLACE account_runs SET run=?, holder=NULL WHERE run=?",
+                            (self._pending(name, receipt), run),
+                        )
+                except BridgeError:
+                    log.warning("Could not mark a gateway submission unconfirmed. Check gateway share list.")
+            raise
+        finally:
+            if not attached:
+                self.end(run, False)
+
+    @staticmethod
+    def _pending(name, receipt):
+        return hashlib.sha256(repr(("pending", name, receipt.path.stem)).encode()).hexdigest()
+
+    def recover(self, name, handle, receipt):
+        reservation = self._pending(name, receipt) if receipt else None
+        if handle is None:
+            self.end(reservation, False)
+        else:
+            self.track(name, "recovered", handle, reservation)
+
+    def track(self, name, kind, handle, reservation=None):
+        """Transfer a claim to a reader of the same turn without persisting service identifiers."""
+        run = reservation
+        if handle.turn_id:
+            identity = hashlib.sha256(repr((name, handle.session.thread_id, handle.turn_id)).encode()).hexdigest()
+            try:
+                with self.transaction() as db:
+                    db.execute(
+                        "INSERT OR REPLACE INTO account_runs VALUES(?,?,?,?)", (identity, name, kind, self._holder())
+                    )
+                    if reservation:
+                        db.execute("DELETE FROM account_runs WHERE run=?", (reservation,))
+                run = identity
+            except BridgeError:
+                # The submission already happened. Retain the original reservation.
+                log.warning("Could not update the gateway turn reader. Check gateway share list.")
+        if run:
+
+            def finish():
+                detached = handle.error_code == "stream_lost" and not handle.closed_by_service
+                self.end(run, None if detached else False)
+
+            handle.when_over(finish)
+
+    def call(self, profile, kind, function, /, *args, **kwargs):
+        """A synchronous room turn or project batch has no worker handle."""
+        with self.use(profile, kind):
+            return function(*args, **kwargs)
+
     def set(self, kind, name, maximum, until):
         if type(maximum) is not int or not 0 <= maximum < 2**63:
             raise ValidationError("Use a nonnegative whole number for --max.")
         with self.transaction() as db:
+            if kind == "account" and self._paused(db, name):
+                raise ValidationError("Account is paused. Resume it before changing its limit.")
             db.execute("INSERT OR REPLACE INTO limits VALUES(?,?,?,?)", (kind, name, maximum, until))
 
     def remove(self, kind, name):
         with self.transaction() as db:
+            if kind == "account" and self._paused(db, name):
+                raise ValidationError("Account is paused. Resume it before removing its limit.")
             db.execute("DELETE FROM limits WHERE kind=? AND name=?", (kind, name))
+
+    def _activity(self, db, name, since):
+        running = {}
+        unknown = 0
+        for kind, holder, count in db.execute(
+            "SELECT kind,holder,count(*) FROM account_runs WHERE name=? GROUP BY kind,holder", (name,)
+        ):
+            if holder and self._lives(holder):
+                running[kind] = running.get(kind, 0) + count
+            else:
+                # Losing a gateway says nothing about the end of a remote turn.
+                unknown += count
+        last = db.execute("SELECT finished FROM account_last WHERE name=?", (name,)).fetchone()
+        finished = timestamp(last[0]) if last else None
+        work = ", ".join(f"{count} {kind}" for kind, count in sorted(running.items())) or "none"
+        if unknown:
+            work += f", {unknown} unconfirmed after reader loss"
+        return dict(
+            paused=True,
+            since=timestamp(since),
+            running=running,
+            unconfirmed=unknown,
+            last_use_at=finished,
+            summary=f"{name} paused since {timestamp(since)}. Running: {work}. Last observed end: {finished or 'unknown'}.",
+        )
 
     def list(self):
         with self.transaction() as db:
-            rows = db.execute("SELECT * FROM limits WHERE until IS NULL OR until>? ORDER BY kind,name", (time.time(),))
-            return [{kind: name, "max": n, "until": timestamp(end) if end else None} for kind, name, n, end in rows]
+            # An older writer can remove the compatibility limit. Always show the actual pause.
+            pauses = dict(db.execute("SELECT name,since FROM pauses"))
+            rows = db.execute(
+                "SELECT * FROM limits WHERE (until IS NULL OR until>?) AND (kind!='account' OR name NOT IN (SELECT name FROM pauses)) "
+                "UNION ALL SELECT 'account',name,0,until FROM pauses ORDER BY kind,name",
+                (time.time(),),
+            )
+            result = []
+            for kind, name, n, end in rows:
+                item = {kind: name, "max": n, "until": timestamp(end) if end else None}
+                if kind == "account" and name in pauses:
+                    item.update(self._activity(db, name, pauses[name]))
+                result.append(item)
+            return result
 
     def closed(self, kind, name):
         """The refusal of a place count of zero, None if this one takes new conversations. A read only."""
         if not self.path.exists():
             return None
         with self.transaction() as db:
+            if kind == "account" and (error := self._paused(db, name)):
+                return error
             now = time.time()
             row = db.execute(
                 "SELECT until FROM limits WHERE kind=? AND name=? AND maximum=0 AND (until IS NULL OR until>?)",
@@ -297,18 +499,21 @@ class Shares:
         with self.transaction() as db:
             db.execute("DELETE FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
 
-    def admit(self, subjects, conversation, *, run=None, now=None, require_open_account=False):
+    def admit(self, subjects, conversation, *, run=None, now=None, require_open_account=False, account=None):
         """`run`: the turn that takes a place on Codex credits. It holds the place until `end`."""
         try:
-            self.admit_many(subjects, [conversation], run=run, now=now, require_open_account=require_open_account)
+            self.admit_many(
+                subjects, [conversation], run=run, now=now, require_open_account=require_open_account, account=account
+            )
         except ShareLimit as exc:
             exc.conversation = conversation
             raise
 
-    def admit_many(self, subjects, conversations, *, run=None, now=None, require_open_account=False):
+    def admit_many(self, subjects, conversations, *, run=None, now=None, require_open_account=False, account=None):
+        # Admission checks pauses before taking places. An iterator must supply the same subjects to both.
+        subjects = tuple(subjects)
         if not self._available() and CODEX not in subjects:
             return
-        holder = self._holder() if run else None
         refusal = None
         with self.transaction() as db:
             now = time.time() if now is None else now
@@ -317,10 +522,16 @@ class Shares:
             # would renew the place of a dead gateway, or of a clock that went back.
             db.execute("SAVEPOINT places")
             try:
+                names = {name for kind, name in subjects if kind == "account"}
+                if account:
+                    names.add(account)
+                for name in names:
+                    if error := self._paused(db, name):
+                        raise error
                 self._take(db, subjects, conversations, now, require_open_account)
                 if run:
                     [conversation] = conversations
-                    db.execute("INSERT OR REPLACE INTO running VALUES(?,?,?)", (run, conversation, holder))
+                    db.execute("INSERT OR REPLACE INTO running VALUES(?,?,?)", (run, conversation, self._holder()))
             except ShareLimit as exc:
                 db.execute("ROLLBACK TO places")
                 refusal = exc
@@ -390,11 +601,20 @@ class Shares:
         db.executemany("DELETE FROM queue WHERE conversation=?", ((c,) for c in conversations))
 
 
+def pause_report(home):
+    shares = Shares(home)
+    if shares.path.exists():
+        rows = [row for row in shares.list() if row.get("paused")]
+        if rows:
+            return {"gateway_pauses": rows}
+    return {}
+
+
 def command(home, args):
     shares = Shares(home)
     op = args.registration
-    if op not in ("list", "set", "remove"):
-        raise ValidationError("Choose gateway share set, list or remove.")
+    if op not in ("list", "set", "remove", "pause", "resume"):
+        raise ValidationError("Choose gateway share set, list, remove, pause or resume.")
     if op == "list":
         if args.codex or any(x is not None for x in (args.client, args.account, args.maximum, args.until)):
             raise ValidationError("gateway share list takes no share options.")
@@ -404,13 +624,28 @@ def command(home, args):
             kind, name = CODEX
         if not valid_name(name):
             raise ValidationError("Select a token or pool member with --client NAME or --account NAME, or --codex.")
-        if op == "set":
+        if op in ("pause", "resume"):
+            if kind != "account" or args.maximum is not None or (op == "resume" and args.until is not None):
+                raise ValidationError("Use gateway share pause --account NAME [--until TIME] or resume --account NAME.")
+            until = expiry(args.until)
+            if getattr(args, "dry_run", False):
+                return dict(dry_run=True, operation=op, account=name, until=timestamp(until) if until else None)
+            if op == "pause":
+                shares.pause(name, until)
+            else:
+                shares.resume(name)
+        elif op == "set":
             shares.set(kind, name, args.maximum, expiry(args.until))
         else:
             if args.maximum is not None or args.until is not None:
                 raise ValidationError("--max and --until require gateway share set.")
             shares.remove(kind, name)
     result = {"shares": shares.list()}
+    if op == "pause":
+        result["message"] = (
+            "This pause covers updated gateways sharing this gateway profile. "
+            "Check direct users separately, including an MCP connection using the account home and apps signed in with the account."
+        )
     if op == "set" and args.codex and args.maximum == 0:
         result["message"] = (
             "New Codex conversations are closed while this limit is zero. Running turns can finish. "

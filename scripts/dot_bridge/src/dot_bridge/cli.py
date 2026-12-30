@@ -4103,6 +4103,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "gateway":
             from .gateway import run_gateway_command
 
+            if args.action == "share" and args.registration in ("pause", "resume") and args.account:
+                # A pool may be configured with aliases, but admission uses the resolved profile name.
+                matches = [
+                    p.name
+                    for p in pctx.discovered
+                    if any(args.account.casefold() == label.casefold() for label in (p.name, *p.aliases))
+                ]
+                if len(matches) > 1:
+                    raise ValidationError("Ambiguous account. Use a unique profile name from dot_bridge profiles.")
+                if matches:
+                    args.account = matches[0]
             result = run_gateway_command(pctx.codex_home, args)
             if args.action == "token":
                 _emit(result["token"], as_json=False)
