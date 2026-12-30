@@ -3109,14 +3109,17 @@ class WorkerBridge:
                 "retired",
             ):
                 saved = prior.data
+                if binding.suspected_submission == prior.path.stem and (
+                    thread := replay.saved_thread(st.pool.home, saved)
+                ):
+                    self._remember_running(st, binding, prior, thread)
                 if left := prior.settle(st.pool.home, st.pool.asb, time.monotonic()):
                     if left.status == "in_progress":
                         if closing:
                             self._remember_running(st, binding, prior, replay.saved_thread(st.pool.home, prior.data))
                             return
                         self._hold_running(st, binding, prior, left, replay.saved_thread(st.pool.home, prior.data))
-                    if binding.lost_submission:
-                        raise prior.prior_error("has an unverified end")
+                    raise prior.prior_error("has an unverified end")
                 elif (
                     prior.data.get("phase") == "terminal"
                     and not prior.data.get("undelivered", True)
@@ -3167,9 +3170,9 @@ class WorkerBridge:
                 return row
 
             binding.suspected_submission = ref
-            st.pool.registry.update(key_hash(worker), protect)
             if session and session.thread_id == thread and session.generation == prior.data.get("generation"):
                 session.running_receipt = ref
+            st.pool.registry.update(key_hash(worker), protect)
             old, binding.lost_submission = binding.lost_submission, ref
             try:
                 st.store.save(binding, required=True)
@@ -3186,11 +3189,14 @@ class WorkerBridge:
         """The client went on without an earlier request, and its turn is not known to be over.
 
         Keep verified environment work on its worker. Other turns use the bounded wait before replaying history."""
-        if (effects or binding.lost_submission == prior.path.stem) and result.status == "in_progress":
+        if binding.suspected_submission == prior.path.stem and thread:
+            self._remember_running(st, binding, prior, thread)
+        protected = prior.path.stem in (binding.lost_submission, binding.suspected_submission)
+        if (effects or protected) and result.status == "in_progress":
             thread = thread or (binding.handle and binding.handle.session.thread_id)
             self._hold_running(st, binding, prior, result, thread, waited)
         # Missing evidence on a later retry cannot close work that the service previously verified.
-        if binding.lost_submission == prior.path.stem or result.outcome == "unreachable" or waited < UNCERTAIN_S:
+        if protected or result.outcome == "unreachable" or waited < UNCERTAIN_S:
             cause = "is still running" if result.status == "in_progress" else "cannot be verified"
             error = prior.prior_error(f"lost its client and {cause}", waited=waited)
             if error.reason != "recovery_wait_expired":

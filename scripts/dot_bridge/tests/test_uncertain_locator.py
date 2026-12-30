@@ -132,3 +132,31 @@ def test_recovery_locator_ends_after_terminal_evidence(h, monkeypatch, tmp_path,
         "lost_submission" not in json.loads(path.read_text())
         for path in (work.home / ".dot_bridge/bindings").glob("*.json")
     )
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_uncertain_dispatch_survives_a_failed_registry_write(h, monkeypatch, tmp_path, pooled):
+    from test_running_way_out import stale_work
+    from dot_bridge.errors import BridgeError
+    from dot_bridge.worker_plane import WorkerRegistry
+
+    save = WorkerRegistry.save
+    failed = []
+
+    def fail_once(registry, rows, **kwargs):
+        if not failed and any(row.get("uncertain_dispatch") for row in rows.values()):
+            failed.append(True)
+            raise BridgeError("Cannot write the worker registry.", code="registry_busy")
+        return save(registry, rows, **kwargs)
+
+    monkeypatch.setattr(WorkerRegistry, "save", fail_once)
+    work = stale_work(h, monkeypatch, tmp_path, pooled, "responses")
+    assert failed
+    (old,) = h.service.running()
+    h.service.unlisted = True
+    h.service.silent = False
+    msg = work.next("check")
+    for elapsed in (0, 3700, 3710):
+        work.time.seconds = elapsed
+        assert work.post(msg).status_code in (409, 503)
+        assert h.service.running() == [old] and len(h.asb.added) == 1
