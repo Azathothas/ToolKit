@@ -130,18 +130,23 @@ def test_unread_turn_expires_without_another_request(gateway, restart, monkeypat
     h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
     if restart:
         h.stop()
+    (marker,) = (h.home / ".dot_bridge" / "replay" / "detached").glob("?" * 64)
+    with replay.claim(h.home, marker.read_text(encoding="utf8"), expire=False) as receipt:
+        wall, mono = receipt.data["reader_since"], receipt.data["reader_monotonic"]
+
+    # A restart can take more than the second left before expiry. Measure from the saved disconnect.
     clock = Mock(wraps=time)
-    offset = 299
-    clock.time.side_effect = lambda: time.time() + offset
-    clock.monotonic.side_effect = lambda: time.monotonic() + offset
-    monkeypatch.setattr(replay, "time", clock)
-    if restart:
-        h.start()
-    time.sleep(0.1)
-    assert not h.asb.interrupts
-    offset = 301
-    h.server._next_sweep = 0
-    wait_until(lambda: h.asb.interrupts)
+    clock.time.return_value, clock.monotonic.return_value = wall + 299, mono + 299
+    with monkeypatch.context() as patch:
+        patch.setattr(replay, "time", clock)
+        if restart:
+            h.start()
+        h.server._next_sweep = 0
+        wait_until(lambda: clock.monotonic.called and not h.server._reaper.is_alive())
+        assert not h.asb.interrupts
+        clock.time.return_value, clock.monotonic.return_value = wall + 301, mono + 301
+        h.server._next_sweep = 0
+        wait_until(lambda: not marker.exists())
     assert h.asb.interrupts == [turn]
     for _ in range(2):
         retry = h.post(PATH, request(PATH, True), HEADERS)
