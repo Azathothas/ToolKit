@@ -405,9 +405,14 @@ def farm(tmp_path, monkeypatch):
 def stand_ins(farm, order):
     """Processes of the stand-in client or its children on any host."""
     found = []
+    folder = os.fsencode(farm.folder)
+    prefix = b"DOT_BRIDGE_MACHINE_TURN="
+    # A test run inside a worker passes its own turn marker to SSH and other control processes.
+    launcher = prefix + os.fsencode(os.environ.get("DOT_BRIDGE_MACHINE_TURN", ""))
     for entry in Path("/proc").glob("[0-9]*/environ"):
         try:
-            if b"DOT_BRIDGE_MACHINE_TURN=" in entry.read_bytes() and str(farm.folder).encode() in entry.read_bytes():
+            env = entry.read_bytes()
+            if folder in env and any(field.startswith(prefix) and field != launcher for field in env.split(b"\0")):
                 line = (entry.parent / "cmdline").read_bytes().replace(b"\0", b" ").decode()
                 if order in line and (entry.parent / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
                     found.append(line)

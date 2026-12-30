@@ -484,3 +484,30 @@ def test_terminal_gateway_conflict_keeps_the_worker_conversation(farm):
     farm.good("send", name="w", message="MODEL continue")
     resumed = farm.one()
     assert resumed["status"] == "completed" and resumed["generation_id"] == worker["generation_id"]
+
+
+def test_process_check_separates_a_nested_worker_from_its_launcher(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from types import SimpleNamespace
+
+    marker = "DOT_BRIDGE_MACHINE_TURN"
+    monkeypatch.setenv(marker, "enclosing-turn")
+    probe = SimpleNamespace(folder=tmp_path)
+
+    def start(value, label):
+        return subprocess.Popen(
+            [sys.executable, "-c", "import sys; print(1, flush=True); sys.stdin.read()", label],
+            env={**os.environ, "HOME": str(tmp_path), marker: value},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+
+    with start("enclosing-turn", "control-probe") as control, start("test-turn", "worker-probe") as worker:
+        try:
+            assert control.stdout.readline() == worker.stdout.readline() == b"1\n"
+            assert not stand_ins(probe, "control-probe")
+            assert len(stand_ins(probe, "worker-probe")) == 1
+        finally:
+            control.stdin.close()
+            worker.stdin.close()
