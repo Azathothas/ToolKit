@@ -553,3 +553,20 @@ def test_picker_fetches_from_open_members_only(h, clock, monkeypatch, tmp_path):
     assert response.status_code == 200 and response.json()["models"]
     backends[0].get_wham_models.assert_not_called()
     backends[1].get_wham_models.assert_called_once()
+
+
+def test_raised_account_cap_wakes_the_queue_before_the_old_recheck(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    clock.return_value = time.time()
+    monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 60)
+    _, served = pooled(h, monkeypatch, tmp_path)
+    shares = Shares(h.home)
+    for name in ("a", "b"):
+        shares.set("account", name, 1, None)
+    for n in (1, 2):
+        assert completed(h.post(PATH, CAP["body"], person(n)))["output_text"] == "DONE"
+    with clients(h) as executor:
+        waiting = executor.submit(h.post, PATH, CAP["body"], person(3))
+        held(h, waiting)
+        shares.set("account", "b", 2, None)
+        assert completed(waiting.result(4))["output_text"] == "DONE"
+    assert served[-1][0] == "b"

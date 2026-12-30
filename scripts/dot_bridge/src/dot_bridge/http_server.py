@@ -3786,8 +3786,9 @@ def create_http_server(
         def _codex_homes(self):
             return tuple(ctx.codex_home for ctx in self._credit_members(codex_limits))
 
-        def _pool_retry(self, fallback):
-            states = [codex_limits.member_evidence(home) for home in self._codex_homes()]
+        def _pool_retry(self, fallback, policies=None):
+            codex_closed = policies and policies.get(gateway_share.CODEX, (None, None))[0] == 0
+            states = [] if codex_closed else [codex_limits.member_evidence(home) for home in self._codex_homes()]
             if self._router.member_credits:
                 states.extend(state.limit_waits._state(ctx.codex_home) for ctx in self._credit_members(dot_limits))
             return codex_limits.pool_retry(states, fallback)
@@ -3799,6 +3800,7 @@ def create_http_server(
             req, contexts, _ = self._limit_request
             self._incompatible_homes = getattr(exc, "incompatible_homes", frozenset())
             self._pinned_home = getattr(exc, "pinned_home", None)
+            policies = getattr(exc, "policies", {})
             mixed = self._router and self._router.member_credits
             codex = self._codex_route() or (mixed and isinstance(exc, codex_limits.RecordedLimit))
             recorded = isinstance(exc, codex_limits.RecordedLimit)
@@ -3823,7 +3825,7 @@ def create_http_server(
                     return
                 if recorded:
                     # The refusal names the window of one account. Another one can have room now, or open earlier.
-                    retry_at = self._pool_retry(exc.retry_at)
+                    retry_at = self._pool_retry(exc.retry_at, policies)
                     all_limited = retry_at is not None
                     exc = codex_limits.refusal(dict(retry_after=retry_at or codex_limits._stamp(time.time())))
             if self._router:
@@ -3877,12 +3879,11 @@ def create_http_server(
             if config.dot_pool and self._router and self._router is not state.codex_pool:
                 wait.dot_members = partial(self._credit_members, dot_limits)
             watch_windows = recorded or (mixed and (exc.code == dot_limits.WORKER or full and not client_share))
-            wait.check_codex_share = bool(
-                mixed and full and (exc.kind == "codex" or getattr(exc, "waits_for_codex", False))
-            )
+            wait.share_policies = policies
+            wait.check_codex_share = bool(mixed and gateway_share.CODEX in policies)
             wait.codex_homes = self._codex_homes if watch_windows else None
             if mixed and not recorded and watch_windows:
-                retry_at = self._pool_retry(None)
+                retry_at = self._pool_retry(None, policies)
             wait.retry_at = retry_at
             if contexts and exc.code == dot_limits.WORKER and not watch_windows:
                 wait.retry_at = dot_limits.retry_fields(exc).get("retry_after")
@@ -6734,7 +6735,7 @@ def create_http_server(
         config.limit_wait_seconds,
         test_limit,
         closed=lambda home: shares.closed("account", members[home]) if home in members else None,
-        codex_open=lambda: any(row.get("codex") and row["max"] > 0 for row in shares.list()),
+        policies=shares.policies,
     )
     if config.dot_pool:
         grant_path = dispatcher.profile_ctx.codex_home / ".dot_bridge" / "dot-pools.json"

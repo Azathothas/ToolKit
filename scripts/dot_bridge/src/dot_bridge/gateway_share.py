@@ -77,6 +77,7 @@ class ShareLimit(BridgeError):
             "until": timestamp(until) if until else None,
             "retry_at": timestamp(now + self.retry_after) if self.retry_after else None,
         }
+        self.policies = {(kind, name): (maximum, self.fields["until"])}
         whose = "Codex credits have" if kind == "codex" else f"{kind.capitalize()} {name} has"
         message = f"{whose} a limit of {maximum} conversations until {self.fields['until'] or 'changed'}."
         if oversized:
@@ -771,6 +772,16 @@ class Shares:
                     )
                 )
             return result
+
+    def policies(self):
+        """The active configured maxima. Visits and queue heartbeats do not change these."""
+        with self.transaction() as db:
+            return {
+                (kind, name): (maximum, timestamp(end) if end else None)
+                for kind, name, maximum, end in db.execute(
+                    "SELECT * FROM limits WHERE until IS NULL OR until>?", (time.time(),)
+                )
+            }
 
     def closed(self, kind, name):
         """The refusal of a place count of zero, None if this one takes new conversations. A read only."""

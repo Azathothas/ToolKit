@@ -93,10 +93,9 @@ def check_pool_request(headers: Mapping, body: Mapping, *, plane: str = "worker"
 def _all_full(refusals: Sequence[ShareLimit], conversation: str) -> ShareLimit:
     """The refusal that ends first, with all accounts at which this conversation now waits for a place."""
     first = min(refusals, key=ShareLimit.next_opening)
-    first.accounts = {
-        name for exc in refusals if exc.kind == "account" for name in (exc.accounts or {exc.fields["account"]})
-    }
-    first.waits_for_codex = any(exc.kind == "codex" or getattr(exc, "waits_for_codex", False) for exc in refusals)
+    first.policies = {subject: value for exc in refusals for subject, value in exc.policies.items()}
+    first.accounts = {name for kind, name in first.policies if kind == "account"}
+    first.waits_for_codex = any(kind == "codex" for kind, _ in first.policies)
     first.conversation = conversation
     return first
 
@@ -1025,6 +1024,8 @@ class DotPool:
                     error = limit if share is None or limit.retry_after <= share.next_opening() else share
                 else:
                     error = share
+                if share and error is not share:
+                    error.policies = share.policies
                 # A signed-out member can rejoin. An incompatible catalog cannot serve this request.
                 error.incompatible_homes = {
                     m.profile.codex_home for m in incompatible if not signed_out or not signed_out(m)

@@ -1268,3 +1268,27 @@ def test_model_incompatible_member_does_not_trigger_repeated_dispatch(reserve, t
         assert reserve.h.server.state.limit_waits.snapshot()["next_try"] == deadline
         codex_limits.served(codex_limits.ticket(tmp_path / "b"))
         assert completed(reply.result(4))["output_text"] == "OK"
+
+
+def test_mixed_wait_remembers_closed_places_beside_a_window(reserve, tmp_path, clock, monkeypatch):  # noqa: F811
+    from dot_bridge import dot_limits
+    from test_limit_wait import clients, held, typed
+    from test_provider_bridge import completed
+
+    clock.return_value = time.time()
+    reserve.h.stop()
+    reserve.h.config["dot_model_members"] = (CODEX_MODEL + "=b",)
+    reserve.h.start()
+    dot_limits.remember_worker(tmp_path / "b", typed("limit"), turn="blocked")
+    due = dot_limits.member_evidence(tmp_path / "b")["retry_after"]
+    router = reserve.h.server.state.credit_pools[CODEX_MODEL]
+    dispatch = Mock(wraps=router.dispatch)
+    monkeypatch.setattr(router, "dispatch", dispatch)
+    with clients(reserve.h) as executor:
+        reply = executor.submit(machine_stream, reserve, "waiting")
+        held(reserve.h, reply)
+        time.sleep(0.4)
+        assert dispatch.call_count == 1 and reserve.h.server.state.limit_waits.snapshot()["next_try"] == due
+        reserve.shares.set(*CODEX, 2, None)
+        assert completed(reply.result(5))["output_text"] == "OK"
+    assert reserve.turns == [("a", "codex")]

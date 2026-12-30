@@ -55,6 +55,7 @@ class Wait:
         self.dot_members = None
         self.codex_homes = None
         self.check_codex_share = False
+        self.share_policies = {}
         self.retry_at = None
         self.reason = "limit"
         self.all_accounts = False
@@ -92,12 +93,12 @@ def member_limit(contexts):
 class LimitWaits:
     """All requests of one gateway that wait for a Dot usage limit."""
 
-    def __init__(self, seconds, probe, closed=lambda home: None, codex_open=lambda: True):
+    def __init__(self, seconds, probe, closed=lambda home: None, policies=None):
         self.seconds = seconds
         self._probe = probe
         # The refusal of an account that the operator closed. It serves nobody, and it gets no test turn.
         self._closed_home = closed
-        self._codex_open = codex_open
+        self._policies = policies
         self.refresh_members = None
         self.report = None
         self._changed = threading.Lock()
@@ -228,7 +229,10 @@ class LimitWaits:
                 with self._changed:
                     for wait in self._waiting:
                         if wait.dot_members:
-                            wait.homes = {ctx.codex_home: ctx for ctx in wait.dot_members()}
+                            refreshed = {ctx.codex_home: ctx for ctx in wait.dot_members()}
+                            if refreshed.keys() - wait.homes.keys() and wait.reason != "client_full":
+                                wait.not_before = 0
+                            wait.homes = refreshed
                     homes = {home: ctx for w in self._waiting for home, ctx in w.homes.items()}
                 pause = SPACING_S if self._step(homes) else POLL_S
             except Exception as exc:  # noqa: BLE001 - one unreadable account file must not strand the others
@@ -244,7 +248,9 @@ class LimitWaits:
         """Test one due account, then let the first request go that an account can take."""
         with self._changed:
             codex_waits = [(w, w.codex_homes()) for w in self._waiting if w.codex_homes]
-        codex_open = not any(w.check_codex_share for w, _ in codex_waits) or self._codex_open()
+            watching_shares = any(w.share_policies for w in self._waiting)
+        policies = self._policies() if watching_shares and self._policies else None
+        codex_open = policies is None or policies.get(("codex", "all"), (0, None))[0] > 0
         # Read each member once per scheduler tick, however many requests are held.
         evidence = {h: codex_limits.member_evidence(h) for h in {h for _, hs in codex_waits for h in hs}}
         # A pool member without a login has no evidence. It serves nobody, so it ends no wait.
@@ -285,6 +291,15 @@ class LimitWaits:
                     else None
                 )
             for wait in self._waiting:
+                if policies is not None and wait.share_policies:
+                    current = {
+                        subject: policies.get(subject, (0, None) if subject[0] == "codex" else None)
+                        for subject in wait.share_policies
+                    }
+                    if current != wait.share_policies:
+                        wait.not_before = 0
+                        wait.tried.clear()
+                        wait.share_policies = current
                 if now < wait.not_before:
                     continue
                 able = ready.intersection(wait.homes)
