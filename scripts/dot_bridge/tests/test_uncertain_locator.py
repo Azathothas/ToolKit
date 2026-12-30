@@ -59,7 +59,15 @@ def test_uncertain_turn_survives_killed_gateway(two, pooled, loss):
 
 
 @pytest.mark.parametrize(
-    "fault", ["missing receipt", "damaged receipt", "damaged binding locator", "damaged worker locator", "old receipt"]
+    "fault",
+    [
+        "missing receipt",
+        "damaged receipt",
+        "incomplete receipt",
+        "damaged binding locator",
+        "damaged worker locator",
+        "old receipt",
+    ],
 )
 @pytest.mark.parametrize("pooled", [False, True])
 def test_recovery_locator_ends_after_terminal_evidence(h, monkeypatch, tmp_path, fault, pooled):
@@ -74,6 +82,8 @@ def test_recovery_locator_ends_after_terminal_evidence(h, monkeypatch, tmp_path,
         work.prior.unlink()
     elif fault == "damaged receipt":
         work.prior.write_text("{")
+    elif fault == "incomplete receipt":
+        work.prior.write_text(json.dumps({"state": "active"}))
     elif fault == "old receipt":
         prior.save(**(prior.data | {"created_at": replay.time.time() - 2 * replay.PENDING_TTL}))
         assert prior.retire()
@@ -115,3 +125,10 @@ def test_recovery_locator_ends_after_terminal_evidence(h, monkeypatch, tmp_path,
         return True
 
     assert until(continued) and len(h.asb.added) == 2
+    assert work.post(msg).status_code == 200 and len(h.asb.added) == 2
+    rows = json.loads((work.home / ".dot_bridge/workers/registry.json").read_text())["workers"]
+    assert all("running_receipt" not in row and "uncertain_dispatch" not in row for row in rows.values())
+    assert all(
+        "lost_submission" not in json.loads(path.read_text())
+        for path in (work.home / ".dot_bridge/bindings").glob("*.json")
+    )

@@ -3096,6 +3096,8 @@ class WorkerBridge:
         ):
             if same and not prior.data and prior.restore_locator():
                 prior.save(**prior.data)
+            if prior.data.get("key", binding.key) != binding.key and prior.restore_locator(binding_key=binding.key):
+                prior.save(**prior.data)
             if binding.lost_submission and (not prior.data or prior.data.get("key", binding.key) != binding.key):
                 raise BridgeError(
                     "The running turn lost its receipt. Restore the original receipt before continuing.",
@@ -3140,9 +3142,7 @@ class WorkerBridge:
         worker = binding.worker_key or binding.key
 
         def clear(row):
-            if row and (
-                row.get("running_receipt") == ref or (replay.verified_locator(row) or {}).get("receipt") == ref
-            ):
+            if row and (replay.verified_locator(row) or {}).get("receipt", row.get("running_receipt")) == ref:
                 row.pop("running_receipt", None)
                 row.pop("uncertain_dispatch", None)
             return row
@@ -3256,7 +3256,9 @@ class WorkerBridge:
         owner = _sha(compact([principal_id, getattr(pctx, "name", None), req.account_scope]))
         key = binding_key(owner, req.conv_id, req.agent_name, req.lane)
         if receipt.data.get("key") != key:
-            raise PoolError("pool_uncertain")
+            if not receipt.restore_locator(binding_key=key):
+                raise PoolError("pool_uncertain")
+            receipt.save(**receipt.data)
         st = self.state(pctx, bundle)
         binding = st.store.get(key)
         scope = binding_scope(owner, req.agent_name, req.lane)

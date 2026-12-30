@@ -790,7 +790,7 @@ def _render_text(identity, text, fmt):
 
 
 def verified_locator(row):
-    """Return the receipt reference from the copy that matches this worker generation."""
+    """Return the saved locator if its checksum and worker identity still match."""
     from .worker_plane import short_hash
 
     record = row.get("uncertain_dispatch")
@@ -802,7 +802,7 @@ def verified_locator(row):
             and isinstance(saved, dict)
             and record.get("digest") == _digest([ref, saved])
             and saved.get("generation") == row.get("generation")
-            and row.get("thread_id")
+            and isinstance(row.get("thread_id"), str)
             and saved.get("thread_hash") == short_hash(row["thread_id"], 32)
         ):
             return record
@@ -817,6 +817,10 @@ def _locator_receipt(home, ref):
         rows = _parse_registry(read_shared(home / ".dot_bridge" / "workers" / "registry.json"))
     except FileNotFoundError:
         return None
+    except (OSError, ValueError, RecursionError) as exc:
+        raise BridgeError(
+            "Cannot read the worker locator. Restore the original receipt before continuing.", code="invalid_binding"
+        ) from exc
     matches = []
     for row in rows.values():
         record = row.get("uncertain_dispatch")
@@ -854,6 +858,12 @@ class Receipt:
             self.data = json.loads(read_shared(path))
             if not isinstance(self.data, dict) or "state" not in self.data:
                 raise ValueError
+            if (
+                (recover_missing or recover_damaged)
+                and self.data["state"] in ("submitting", "active")
+                and not all(self.data.get(k) for k in ("key", "thread_hash", "generation"))
+            ):
+                self.restore_locator()
         except FileNotFoundError:
             if recover_missing:
                 self.restore_locator()
@@ -863,13 +873,14 @@ class Receipt:
                     "Damaged turn receipt. Check the prior result before resubmitting.", code="invalid_binding"
                 ) from exc
 
-    def restore_locator(self):
+    def restore_locator(self, *, binding_key=None):
         saved = _locator_receipt(self.path.parents[2], self.path.stem)
-        if saved:
+        if saved and (binding_key is None or saved.get("key") == binding_key):
             # A reconstructed receipt may be verified and settled, never used to deliver input again.
             self.data = saved | {"state": "retired", "phase": "expired", "prior_phase": saved["phase"]}
             self.restored = True
-        return self.restored
+            return True
+        return False
 
     def locator(self):
         # Replay and lookup need identities and history hashes. Keep content and wire options out.
