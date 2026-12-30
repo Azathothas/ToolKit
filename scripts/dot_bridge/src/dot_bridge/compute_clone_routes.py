@@ -100,7 +100,7 @@ class Peer:
             self.child.stdin.write(data)
             self.child.stdin.flush()
             result = line(self.child.stdout)
-            while action == "finish" and result == "checking":
+            while action in {"finish", "resume"} and result == "checking":
                 self.deadline = time.monotonic() + TIMEOUT
                 result = line(self.child.stdout)
         except (BrokenPipeError, ConnectionError, EOFError, OSError):
@@ -193,6 +193,20 @@ def receive(root, source, sink):
             result = "ready"
         elif folder is None:
             raise IntegrityError
+        elif action == "resume":
+            (limit,) = args
+            if type(limit) is not int or not 0 <= limit <= size or (limit != size and limit % block):
+                raise IntegrityError
+            result = limit
+            # Parts are renamed only after digest verification and fsync. A
+            # reconnect can find gaps even before the last acknowledged range.
+            if not (folder / "archive").exists():
+                for pos in range(0, limit, block):
+                    length = min(size - pos, block)
+                    if not (folder / f"{pos}-{length}").is_file():
+                        result = pos
+                        break
+                    checking()
         elif action == "need":
             offset, length, want = args
             if (
@@ -401,6 +415,12 @@ def transfer(source, roads, *, start=None, sample_seconds=3, streams=(1, 4, 16))
                 peers = [opened.enter_context(open_peer(road)) for _ in range(count)]
                 for peer in peers:
                     peer.begin(digest, size, BLOCK)
+                if offset and reason == "connection ended":
+                    resume = peers[0].request("resume", offset)
+                    if type(resume) is not int or not 0 <= resume <= offset or (resume != size and resume % BLOCK):
+                        raise IntegrityError("Invalid resume offset. Check the destination staging folder.")
+                    offset = resume
+                    decisions[-1]["offset"] = offset
                 with source.open("rb") as stream:
                     stream.seek(offset)
                     began = time.monotonic()

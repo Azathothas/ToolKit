@@ -199,3 +199,31 @@ def test_resume_search_does_not_scan_completed_blocks(tmp_path, monkeypatch):
     stream.seek(0)
     routes.receive(tmp_path / "sink", stream, io.BytesIO())
     assert tmp_path / "sink" / digest not in calls
+
+
+def test_reconnect_repairs_an_earlier_gap_without_resending_other_ranges(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.write_bytes(b"abcdefghi")
+    sink = tmp_path / "sink"
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    monkeypatch.setattr(routes, "BLOCK", 3)
+    monkeypatch.setattr(routes, "measure", lambda *args: 1)
+    monkeypatch.setattr(routes.time, "sleep", lambda _: None)
+    moved = []
+
+    class LostRange(routes.Peer):
+        def put(self, offset, data):
+            if offset == 6 and len(moved) == 2 and (sink / digest / "0-3").exists():
+                (sink / digest / "0-3").unlink()
+                raise routes.TransportError()
+            size = super().put(offset, data)
+            moved.append((offset, size))
+            return size
+
+    def start(road):
+        return LostRange([sys.executable, "-IB", routes.__file__, "receive", str(sink)])
+
+    result = routes.transfer(source, {"relay": []}, streams=(1,), start=start)
+    assert [pos for pos, size in moved if size] == [0, 3, 0, 6]
+    assert result["sent_bytes"] == 12
+    assert (sink / digest / "archive").read_bytes() == source.read_bytes()
