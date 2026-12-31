@@ -213,6 +213,29 @@ def test_full_destination_preserves_previous_receipt(pc, monkeypatch):
     assert (pc.dest / "manifest.json").read_bytes() == Path(receipt["snapshot_manifest"]).read_bytes() == previous
 
 
+@pytest.mark.parametrize("kind", ["link", "writable"])
+def test_shared_rejects_links_and_writable_directories(tmp_path, kind):
+    folder = tmp_path / "private"
+    folder.mkdir()
+    assert fileio.restrict_to_owner(folder)
+    assert not owner_only.shared(folder)
+    if kind == "link":
+        link = tmp_path / "link"
+        try:
+            link.symlink_to(folder, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Creating a symbolic link requires Windows Developer Mode or link privileges")
+            raise
+        assert owner_only.shared(link)
+    else:
+        if os.name == "nt":
+            subprocess.run(["icacls", str(folder), "/grant", "*S-1-1-0:W"], check=True, capture_output=True)
+        else:
+            folder.chmod(0o702)
+        assert owner_only.shared(folder)
+
+
 def test_credential_save_sets_private_directory_and_files(pc):
     # Start with an empty, readable folder. Use a SID so this works on localized Windows.
     pc.dest.mkdir(parents=True)

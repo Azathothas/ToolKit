@@ -196,6 +196,22 @@ def test_a_login_goes_straight_to_the_selected_release(switched, verb):
     assert switched.started == [[str(switched.python), "-I", "-m", "dot_bridge", *argv]]
 
 
+@pytest.mark.parametrize("code", [0, 78])
+def test_login_entry_exits_with_the_selected_release_code(monkeypatch, code):
+    from dot_bridge import __main__
+
+    monkeypatch.setattr(sys, "argv", ["dot_bridge", *LOGIN])
+
+    def selected(argv):
+        assert argv == LOGIN
+        return code
+
+    monkeypatch.setattr(login_entry, "hand_over", selected)
+    with pytest.raises(SystemExit) as exit_status:
+        __main__.run()
+    assert exit_status.value.code == code
+
+
 def test_a_home_with_the_name_of_a_verb_is_no_login(switched):
     assert login_entry.hand_over(["--codex-home", "proxy", "compute", "list"]) is None
     assert login_entry.hand_over(["--codex-home", "proxy", "compute", "list", "known-host"]) is None
