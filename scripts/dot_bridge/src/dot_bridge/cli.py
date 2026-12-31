@@ -3242,6 +3242,11 @@ def _doctor_report(args, pctx, cli_info, binary):
         advisories.append(
             f"Worker starts failed before admission during {failure['phase']} ({failure['count']} starts)."
         )
+    from .ledger_sync import current as ledger_sync
+
+    if warning := ledger_sync(pctx.codex_home):
+        checks["ledger_sync"] = warning
+        advisories.append(warning["message"])
     checks["log_file"] = str(reported_log_path(pctx.codex_home))
     checks["gateway_log_file"] = str(gateway_log_path(pctx.codex_home))
     checks["mcp_log_file"] = str(log_path(pctx.codex_home))

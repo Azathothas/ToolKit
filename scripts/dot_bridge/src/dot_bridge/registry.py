@@ -874,6 +874,12 @@ FILES = {
         "Supervisor job and lock",
     ),
     "D/analytics.jsonl": FileFamily("D/analytics.jsonl", "Sessions and reporting", "analytics", "Per-turn telemetry"),
+    "D/analytics.jsonl.fsync and analytics.jsonl.fsync-{cause}": FileFamily(
+        "D/analytics.jsonl.fsync and analytics.jsonl.fsync-{cause}",
+        "Sessions and reporting",
+        "analytics, status, doctor",
+        "Storage error from the last ledger sync. A successful sync clears the warning.",
+    ),
     "D/analytics.{serial}.window": FileFamily(
         "D/analytics.{serial}.window",
         "Sessions and reporting",

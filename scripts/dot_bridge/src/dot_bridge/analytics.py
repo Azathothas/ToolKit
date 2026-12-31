@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 from filelock import Timeout
 
 from .profile_locks import FileLock
-from . import __version__, network
+from . import __version__, ledger_sync, network
 from .agent_spec import ERROR_CODES
 from .credits import workspace_credits, workspace_exhausted, workspace_text
 from .errors import (
@@ -724,8 +724,18 @@ def response_digest(value: str) -> str:
     return hashlib.sha256(b"dot_bridge.response.v1\0" + value.encode()).hexdigest() if value else ""
 
 
-def _repair_ledger_tail(fd: int) -> None:
+def _repair_ledger_tail(fd: int, size: int | None) -> None:
     """Under the writer lock, keep a complete last object or discard a torn append."""
+    if size:
+        # The lock normally keeps the observed end stable. Reading two bytes
+        # checks both the newline and EOF, including after an external edit.
+        if hasattr(os, "pread"):
+            tail = os.pread(fd, 2, size - 1)
+        else:
+            os.lseek(fd, size - 1, os.SEEK_SET)
+            tail = os.read(fd, 2)
+        if tail == b"\n":
+            return
     end = os.lseek(fd, 0, os.SEEK_END)
     if not end:
         return
@@ -1296,19 +1306,19 @@ class AnalyticsLedger:
         flags = os.O_RDWR | os.O_CREAT | os.O_APPEND
         if hasattr(os, "O_BINARY"):
             flags |= os.O_BINARY
-        fd = os.open(str(self.ledger_path), flags, 0o600)
+        path = str(self.ledger_path)
+        fd = os.open(path, flags, 0o600)
         try:
-            _repair_ledger_tail(fd)
-            pending = memoryview(line_bytes)
-            while pending:
+            _repair_ledger_tail(fd, size)
+            pending = line_bytes
+            while True:
                 written = os.write(fd, pending)
+                if written == len(pending):
+                    break
                 if written <= 0:
                     raise OSError("Short analytics write")
-                pending = pending[written:]
-            try:
-                os.fsync(fd)
-            except OSError:
-                pass
+                pending = memoryview(pending)[written:]
+            ledger_sync.sync(fd, path)
         finally:
             os.close(fd)
         if size is None:
@@ -1525,6 +1535,8 @@ class AnalyticsLedger:
             "probes": _aggregate_bucket(records, probes=True),
             "failures": failure_summary(records),
         }
+        if warning := ledger_sync.current(self.codex_home):
+            summary["ledger_sync"] = warning
         if client is not None:
             summary["filters"]["client"] = client_family(client)
         if surface is not None:

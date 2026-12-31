@@ -380,6 +380,8 @@ def status_screen(home, *, live=False):
                 result["summary"] = "dots (" + ", ".join(summary) + ")"
         return result
 
+    from .ledger_sync import current as ledger_sync
+
     compute = read(lambda: _managed_summary(root))
     dot = read(lambda: _dot_summary(home))
     if compute.get("holders"):
@@ -397,6 +399,7 @@ def status_screen(home, *, live=False):
         "mcp_log_file": str(log_path(home)),
         **last_sample(home),
         **sign_in,
+        **({"ledger_sync": warning} if (warning := ledger_sync(home)) else {}),
         # Account-wide slots and gateway ownership require authenticated checks outside this command.
         "status": "partial",
         "scope": "local records",
@@ -454,6 +457,7 @@ def status_text(screen):
             "Partial local snapshot. Gateway health and account capacity remain unverified. "
             f"Diagnostic log {screen.get('log_file')}",
             *([f"Sign-in        {sign_in['detail']} (since {sign_in['since']})"] if sign_in else []),
+            *([screen["ledger_sync"]["message"]] if "ledger_sync" in screen else []),
             f"Provider       {screen['provider'].get('summary', 'unknown')}  [use status]",
             f"Claude Code    {screen['claude_code']['state']}  [use claude --status]",
             f"Gateway        {gateway['state']}  port {gateway.get('port', '?')}"
