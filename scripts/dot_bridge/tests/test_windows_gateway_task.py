@@ -27,8 +27,7 @@ def test_windowless_interpreter(windows, kind):
 @pytest.fixture
 def task(windows, monkeypatch):
     home, launcher = windows
-    # An XML registration must work even when the action exceeds /TR's limit.
-    launcher = home / ("long directory " * 12) / launcher.name
+    launcher = home / "bin" / launcher.name
     spec = scheduler.settings(home, launcher)
     old = dict(spec, python=str(Path(spec["python"]).with_name("python.exe")))
     helper = Path(spec["helper"])
@@ -42,7 +41,6 @@ def task(windows, monkeypatch):
         if argv[0] == "whoami":
             return SimpleNamespace(stdout='"user","SID"')
         assert argv[:5] == ["schtasks.exe", "/Create", "/TN", spec["name"], "/XML"] and argv[-1] == "/F"
-        assert len(scheduler.subprocess.list2cmdline(scheduler.arguments(spec))) > 261
         state["calls"].append(argv)
         state["xml"] = ET.fromstring(Path(argv[5]).read_text(encoding="utf-16"))
 
@@ -71,6 +69,24 @@ def test_update_repairs_only_the_owned_scheduled_action(task, task_new, receipt_
     assert json.loads(receipt.read_bytes()) == spec
     assert helper.read_bytes() == b"# local check\n"
     assert not scheduler.upgrade_gateway_task(*args)
+
+
+def test_migration_preserves_a_command_longer_than_the_tr_limit(task, monkeypatch):
+    (home, _), _, _, _, receipt, state = task
+    # Only the scheduler sees these two paths. The helper and receipt use the short temporary directory.
+    prefix = Path(home.anchor).joinpath(*(["scheduled programs"] * 6))
+    monkeypatch.setattr(scheduler.sys, "base_prefix", str(prefix))
+    launcher = prefix / "bin" / "dot_bridge.exe"
+    spec = scheduler.settings(home, launcher)
+    old = dict(spec, python=str(prefix / "python.exe"))
+    receipt.write_text(json.dumps(old))
+    state["xml"] = ET.fromstring(scheduler.win_xml(old))
+    argv = scheduler.arguments(spec)
+    assert all(len(arg) < 260 for arg in argv)
+    assert len(scheduler.subprocess.list2cmdline(argv)) > 261
+    assert scheduler.upgrade_gateway_task(home, launcher)
+    assert len(state["calls"]) == 1
+    assert scheduler.fields(state["xml"])[1:3] == [argv[0], scheduler.subprocess.list2cmdline(argv[1:])]
 
 
 @pytest.mark.parametrize("case", ["disabled", "removed", "edited", "foreign", "extra", "wrong receipt"])
