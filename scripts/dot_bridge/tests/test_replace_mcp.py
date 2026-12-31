@@ -87,3 +87,45 @@ def test_kept_and_ended_spares_preserve_session_ownership(tmp_path, monkeypatch)
         assert not failed and owners == {"taken": other, "new": me}
     finally:
         d.close()
+
+
+def test_deleted_lease_preview_observes_the_original_session_scope(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_calls, compute_replace_gate, mcp_compute
+    from dot_bridge.env_access import Environments
+
+    handle = "env-" + "1" * 32
+    owner = scope("original")
+    monkeypatch.setattr(compute_replace_gate, "OFFERED", True)
+    dispatcher = server(tmp_path)
+    manager = Environments(tmp_path, None, None)
+    manager.path.parent.mkdir(parents=True, exist_ok=True)
+    manager._store(
+        handle,
+        dict(
+            mode="draft",
+            state="running",
+            created=1000,
+            owner=None,
+            compute=dict(generation=handle, alias="work", schema=2, session_bound=True),
+        ),
+    )
+    mcp_compute._owners(dispatcher, tmp_path)[handle] = owner
+    monkeypatch.setattr(mcp_compute, "environments", lambda *a: manager)
+
+    def down(m, worker, *args, **options):
+        m._remove_released(SimpleNamespace(settled=lambda _: None), worker, confirmed_compute=True)
+        return dict(schema="compute/1", state="released", handle=worker), 0
+
+    monkeypatch.setattr(compute_calls, "down", down)
+    try:
+        _, failed = call(dispatcher, "compute_down", http=True, scope=owner, lease=handle, yes=True)
+        assert not failed and not mcp_compute._owners(dispatcher, tmp_path)
+        report, failed = call(dispatcher, "compute_replace", http=True, scope=owner, lease=handle, dry_run=True)
+        assert not failed and "1 machine" in report["machines"][0]["detail"]
+        assert manager.released_status(handle)["replacement_template"]["session_bound"] is True
+        for options in (dict(http=True, scope=scope("different")), dict()):
+            report, failed = call(dispatcher, "compute_replace", lease=handle, dry_run=True, **options)
+            assert failed and report["code"] == "unknown_id"
+    finally:
+        dispatcher.close()

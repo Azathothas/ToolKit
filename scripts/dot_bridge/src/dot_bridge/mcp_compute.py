@@ -938,6 +938,11 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         owner = http_owner(dispatcher, ctx) or dispatcher._stdio_owner
         manager = environments(dispatcher, ctx)
         visible = visible_leases(dispatcher, ctx)
+        handle = (args.get("lease") or "").removesuffix(".dbr")
+        if handle not in visible and re.fullmatch("env-[0-9a-f]{32}", handle):
+            receipt = manager.released_status(handle, owner=owner, include_profile=ctx.http_client is None)
+            if receipt and receipt.get("replacement_template"):
+                visible.add(handle)
         report, code = command(
             manager,
             args.get("lease") or "--unfit",
@@ -969,6 +974,9 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
     def h_down(args, ctx):
         m, lease = target(args, ctx)
+        if hasattr(m, "compute_release_owners"):
+            with dispatcher._team_lock:
+                m.compute_release_owners = _owners(dispatcher, ctx.profile_ctx.codex_home).copy()
         steps = [0]
 
         def progress(message):

@@ -1563,6 +1563,7 @@ class Environments:
         self.lock = LeaseFileLock(str(self.path) + ".lock", timeout=15, mode=0o600)
         self.legacy_slot = ContainerLock(home)
         self.service = EnvService(asb)
+        self.compute_release_owners = {}
 
     @functools.cached_property
     def registry_directory(self):
@@ -3214,7 +3215,7 @@ class Environments:
             ) from exc
         return {**status, "worker": worker, "lifecycle": lifecycle(row["created"], "released", row["mode"])}
 
-    def released_status(self, worker, *, owner=None):
+    def released_status(self, worker, *, owner=None, include_profile=False):
         if not isinstance(worker, str) or not _HANDLE.fullmatch(worker) or self.record(worker) is not None:
             return None
         try:
@@ -3222,7 +3223,9 @@ class Environments:
         except FileNotFoundError:
             return None
         if owner is not None and receipt["owner"] != _sha(owner, 64):
-            return None
+            template = receipt.get("replacement_template") or {}
+            if not (include_profile and receipt["owner"] is None and template.get("session_bound") is False):
+                return None
         return {k: v for k, v in receipt.items() if k != "owner"}
 
     def _remove_released(self, slot, worker, *, confirmed_compute=False):
@@ -3231,7 +3234,9 @@ class Environments:
         # A draft that the service still shows after its end, and until when a machine can run that nobody finds.
         left = {key: member[key] for key in ("draft_listed", "unseen_until") if member.get(key)}
         if confirmed_compute and not member.get("fleet"):
-            template = {"alias": member.get("alias")}
+            from .compute_session import alias_of
+
+            template = {"alias": alias_of(member), "session_bound": member.get("session_bound") is not False}
             if "guest_options" in member:
                 options = member["guest_options"]
                 template["guest_options"] = {k: options[k] for k in ("net", "size", "ram_percent") if k in options}
@@ -3245,11 +3250,14 @@ class Environments:
 
             directory = self.path.parent / "released"
             make_directory(directory, exist_ok=True)
+            owner = row.get("owner")
+            if confirmed_compute and not owner and worker in self.compute_release_owners:
+                owner = _sha(self.compute_release_owners[worker], 64)
             _atomic_write_json(
                 directory / worker,
                 {
                     "worker": worker,
-                    "owner": row.get("owner"),
+                    "owner": owner,
                     **left,
                     "status": "released",
                     "phase": "deleted",
