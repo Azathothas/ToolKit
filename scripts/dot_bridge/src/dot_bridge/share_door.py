@@ -109,10 +109,26 @@ def birth(pid):
     return fields[19] if len(fields) > 19 and fields[0] != "Z" else None
 
 
-def alive(note):
+def alive(note, ident, verb):
     """`note` is SECONDS-PID-BIRTH, the name of the log of a connection. A receiver can write there too."""
     parts = note.split("-")
-    return len(parts) == 3 and parts[1].isdecimal() and birth(parts[1]) == parts[2]
+    if len(parts) != 3 or not parts[1].isascii() or not parts[1].isdecimal() or not parts[2].isdecimal():
+        return False
+    try:
+        argv = Path(f"/proc/{parts[1]}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+        # keep() forks from serve and starts a new session. Older doors have the same argv.
+        if verb == "listen":
+            if not argv.pop().isdigit():
+                return False
+        if len(argv) != 5 or argv[1:] != [b"-IB", os.fsencode(root() / "door.py"), verb.encode(), os.fsencode(ident)]:
+            return False
+        return (
+            re.fullmatch(rb"python[0-9.]*", os.path.basename(argv[0])) is not None
+            and os.getsid(int(parts[1])) == int(parts[1])
+            and birth(parts[1]) == parts[2]
+        )
+    except (OSError, ValueError, OverflowError):
+        return False
 
 
 def descendants(pids):
@@ -134,7 +150,7 @@ def descendants(pids):
 def keepers(ident):
     """The processes of `keep`, by their notes: .log of a connection, .jobs of what outlived one."""
     notes = [note.stem for note in (root() / ident / "run").glob("*.*")]
-    return {int(note.split("-")[1]) for note in notes if alive(note)}
+    return {int(note.split("-")[1]) for note in notes if alive(note, ident, "serve")}
 
 
 def members(ident):
@@ -156,7 +172,7 @@ def members(ident):
             first.update(int(line.split("/")[2]) for line in done.stdout.splitlines() if line in closed)
     first |= keepers(ident)
     listener = read(root() / ident / "listener").strip()
-    if listener and alive("0-" + listener):
+    if listener and alive("0-" + listener, ident, "listen"):
         first.add(int(listener.split("-")[0]))
     return descendants(first)
 
@@ -356,7 +372,7 @@ def tailnet(port, *target):
 def open_listener(folder, port):
     """The loopback socket is made here, so a port that is taken fails now and not in a lost process."""
     note = read(folder / "listener").strip()
-    if not (note and alive("0-" + note)):
+    if not (note and alive("0-" + note, folder.name, "listen")):
         with socket.create_server(("127.0.0.1", port)) as server:
             argv = [sys.executable, "-IB", str(root() / "door.py"), "listen", folder.name, str(server.fileno())]
             quiet = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
@@ -371,7 +387,10 @@ def close_listener(folder):
     note, port = read(folder / "listener").strip(), read(folder / "port")
     if note:
         spared = functools.partial(keepers, folder.name)
-        end(lambda: descendants([int(note.split("-")[0])]) if alive("0-" + note) else set(), spared)
+        end(
+            lambda: descendants([int(note.split("-")[0])]) if alive("0-" + note, folder.name, "listen") else set(),
+            spared,
+        )
     if port.isdecimal() and len(port) < 6:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             tailnet(port)
@@ -412,7 +431,7 @@ def state(folder):
     seen = json.loads(read(folder / "seen") or '{"logins": 0, "last_login": null}')
     sessions, logins, last = 0, seen["logins"], seen["last_login"] or 0
     for log in sorted((folder / "run").glob("*.log")):
-        running = alive(log.stem) and not log.with_suffix(".jobs").exists()
+        running = alive(log.stem, folder.name, "serve") and not log.with_suffix(".jobs").exists()
         accepted = "Accepted publickey" in read(log)
         sessions += running and accepted
         if accepted:
@@ -422,7 +441,7 @@ def state(folder):
             seen.update(logins=seen["logins"] + accepted, last_login=last or None)
             log.unlink()
     for note in (folder / "run").glob("*.jobs"):
-        if not alive(note.stem):
+        if not alive(note.stem, folder.name, "serve"):
             clear(note)
     write(folder / "seen", json.dumps(seen))
     host = " ".join(read(folder / "host.pub").split()[:2])
