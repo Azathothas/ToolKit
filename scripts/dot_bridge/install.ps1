@@ -155,9 +155,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
+from datetime import datetime, timezone
 from email.parser import BytesParser
 from http.client import HTTPException, IncompleteRead
 from pathlib import Path, PureWindowsPath
@@ -187,20 +189,47 @@ REPOSITORY = "https://github.com/Azathothas/ToolKit"
 COMMIT_API = "https://api.github.com/repos/Azathothas/ToolKit/commits/"
 
 
+class ReleaseUnavailable(ValueError):
+    """The transport or the server temporarily prevented a release lookup."""
+
+
+class ReleaseLimit(ReleaseUnavailable):
+    """A typed quota response, independent of the provider's diagnostic text."""
+
+
+def limit_message(headers):
+    delay = headers.get("Retry-After", "")
+    reset = headers.get("X-RateLimit-Reset", "")
+    seconds = delay.isascii() and delay.isdecimal() and len(delay) <= 10
+    when = f"in {delay} seconds" if seconds else "after the limit resets"
+    try:
+        if reset.isascii() and reset.isdecimal() and len(reset) <= 12:
+            stamp = int(reset)
+        elif seconds:
+            stamp = time.time() + int(delay)
+        else:
+            stamp = None
+        if stamp is not None:
+            minute = datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            when = f"{when} ({minute})" if seconds else f"after the reset at {minute}"
+    except (OverflowError, OSError, ValueError):
+        pass
+    return f"The release site rate limit was reached. Retry {when}. To install now, use a local release ZIP with its trusted SHA-256."
+
+
 def open_release(url, timeout):
     try:
         return urllib.request.urlopen(url, timeout=timeout)
     except urllib.error.HTTPError as exc:
         headers = exc.headers or {}
         if exc.code == 429 or (exc.code == 403 and headers.get("X-RateLimit-Remaining") == "0"):
-            delay = headers.get("Retry-After", "")
-            when = f"in {delay} seconds" if delay.isascii() and delay.isdecimal() else "after the limit resets"
-            raise ValueError(f"The release site rate limit was reached. Retry {when}.") from None
+            exc.close()
+            raise ReleaseLimit(limit_message(headers)) from None
         raise ValueError(f"The release site returned HTTP {exc.code}. Check access, then retry.") from None
     except IncompleteRead:
         raise ValueError("The release site sent an incomplete reply. Retry the download.") from None
     except (urllib.error.URLError, TimeoutError):
-        raise ValueError("Cannot reach the release site. Check the connection and retry.") from None
+        raise ReleaseUnavailable("Cannot reach the release site. Check the connection and retry.") from None
 
 
 def release_metadata(url):
