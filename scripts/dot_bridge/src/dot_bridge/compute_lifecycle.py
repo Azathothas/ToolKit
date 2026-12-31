@@ -1361,8 +1361,13 @@ def maintain(manager, worker, row, *, now=None):
                     return False
                 readmit(manager, worker, row)
             away = evidence.failure is not None and out_of_reach(evidence.failure)
-        elif grant != member.get("grant"):
-            AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
+        else:
+            if member.get("guest_optional_route") and member["admission"] == "admitted" and not member.get("replaced"):
+                from .compute_guest import refresh_route
+
+                refresh_route(manager, worker, row)
+            if grant != member.get("grant"):
+                AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
     # The requested lifetime only says how long the timer renews. The service alone ends a machine.
     deadline = grant
     local(manager, worker, row)

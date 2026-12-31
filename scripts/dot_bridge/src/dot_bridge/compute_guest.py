@@ -682,12 +682,47 @@ def record_network(member, data):
     if data.get("life") and data["life"] != (member.get("ssh") or {}).get("life"):
         member.pop("tls", None)
     if way := compute_tls.way_in_use(data):
+        # A router with an optional default can switch while guest_up is idle.
+        # An optional network used only for tailnet traffic does not change the guest default.
+        selected = compute_tls.way_in_use({k: data[k] for k in ("route", "network") if k in data})
+        status = data.get("route_status")
+        if status is not None or data.get("network") == "passt":
+            member.pop("guest_optional_route", None)
+            if any(
+                n.get("name") == selected and n.get("fallback") in ("out", "passt")
+                for n in (status or {}).get("networks", [])
+            ):
+                member["guest_optional_route"] = dict(route=selected, birth=data["birth"], digest=data["podnet_sha256"])
         cfg = member.get("guest_options", {})
         if data.get("wish") in ("warp", "out") and "via" not in cfg:
             member["guest_options"] = {**cfg, "via": data["wish"]}
         member["guest_net"] = "podnet" if way == "out" else way
         member["guest_engine"] = data.get("engine", member.get("guest_engine", "inproc"))
         compute_tls.record(member, way, data.get("fallback", []))
+
+
+def refresh_route(manager, worker, row):
+    """Read the router's own update between guest checks, if its selected route can fall back in place."""
+    from . import compute_tls
+
+    member = row["compute"]
+    watched = member.get("guest_optional_route")
+    if not watched or member.get("guest_stopped"):
+        return
+    try:
+        path = f"/workspace/{worker}/vm/run/podnet-ready.json"
+        status = json.loads(manager.service.read_file(row["environment_id"], path, timeout=1))
+        if status.get("exe_sha256") != watched["digest"] or str(status.get("start_ticks")) != watched["birth"]:
+            return
+        selected = watched["route"]
+        if not any(n.get("name") == selected for n in status["networks"]):
+            return
+        way = compute_tls.way_in_use({"route": selected, "route_status": status})
+    except Exception:  # A missed status leaves the verified receipt in force until the next visit.
+        return
+    if way and way != member.get("guest_route", {}).get("way"):
+        compute_tls.record(member, way)
+        manager._store(worker, row)
 
 
 def command(manager, args):

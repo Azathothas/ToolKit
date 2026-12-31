@@ -285,3 +285,35 @@ def test_via_router_status_and_journal(tmp_path):
     assert compute_tls.way_in_use({"fallback": [{"route": "warp"}, {"route": "out"}]}) == "passt"
     events._append(tmp_path, "machine.route_fallback", HANDLE, "WARP failed")
     assert events.read(tmp_path, 0, fitness="route")[0]["detail"] == "WARP failed"
+
+
+def test_timer_refreshes_a_routers_optional_default_route(monkeypatch):
+    import json
+    from dot_bridge import compute_tls
+
+    manager = Mock()
+    member = {"guest_options": {"via": "warp"}}
+    row = {"compute": member, "environment_id": "test"}
+    router = {"exe_sha256": "a" * 64, "start_ticks": 42}
+    network = {"name": "warp", "fallback": "out", "fallback_in_use": False}
+    receipt = dict(network="podnet", route="warp", birth="42", podnet_sha256=router["exe_sha256"])
+    guest.record_network(member, dict(receipt, route_status={"networks": [network]}))
+    member["tls"] = {"state": "whole", "at": 1}
+    network["fallback_in_use"] = True
+    manager.service.read_file.return_value = json.dumps(dict(router, networks=[network])).encode()
+    guest.refresh_route(manager, HANDLE, row)
+    assert compute_tls.report(member)["way"] == "out" and "tls" not in member
+    since = member["guest_route"]["since"]
+    guest.refresh_route(manager, HANDLE, row)
+    assert member["guest_route"]["since"] == since
+    network["fallback_in_use"] = False
+    manager.service.read_file.return_value = json.dumps(dict(router, networks=[network])).encode()
+    guest.refresh_route(manager, HANDLE, row)
+    assert not compute_tls.report(member)["fallback"]
+    manager.service.read_file.side_effect = TimeoutError()
+    guest.refresh_route(manager, HANDLE, row)
+    assert member["guest_route"]["way"] == "warp"
+    guest.record_network(member, dict(receipt, route_status={"networks": [{"name": "warp"}]}))
+    manager.service.read_file.reset_mock()
+    guest.refresh_route(manager, HANDLE, row)
+    manager.service.read_file.assert_not_called()
