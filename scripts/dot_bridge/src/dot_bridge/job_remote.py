@@ -648,6 +648,26 @@ def selected(action):
     return call
 
 
+def owns_job_group(job, meta):
+    pid = meta["pid"]
+    proc = Path("/proc") / str(pid)
+    try:
+        if pid <= 1 or os.getsid(pid) != pid:
+            return False
+        # The keeper stays in this directory even when the program clears its environment.
+        parent = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        if (
+            parent == meta["keeper"]
+            and runs(parent, meta["keeper_birth"])
+            and (Path(f"/proc/{parent}/cwd")).samefile(job)
+        ):
+            return True
+        mark = os.fsencode("DOT_BRIDGE_JOB=" + job.resolve().name)
+        return mark in (proc / "environ").read_bytes().split(b"\0")
+    except (OSError, ValueError, TypeError, OverflowError):
+        return False
+
+
 @selected
 def stop(spec, job, found):
     meta = load(job / "job.json")
@@ -670,7 +690,12 @@ def stop(spec, job, found):
             (job / "stop").touch(mode=0o600)
     for number, wait in ((signal.SIGTERM, STOP_S), (signal.SIGKILL, 5)):
         if runs(meta["pid"], meta["pid_birth"]):
-            group(meta["pid"], number)
+            if not owns_job_group(job, meta):
+                raise Refused(
+                    "still_runs", "Cannot verify process group ownership. Inspect the machine's process list."
+                )
+            if runs(meta["pid"], meta["pid_birth"]):
+                group(meta["pid"], number)
         until = time.monotonic() + wait
         while time.monotonic() < until:
             found = state(job)

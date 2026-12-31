@@ -1763,3 +1763,29 @@ def test_short_in_place_cursor_write_never_skips_unread_bytes(tmp_path, monkeypa
     monkeypatch.setattr(compute_job, "open", short_write, raising=False)
     compute_job.save_place(tmp_path, key, 2200)
     assert compute_job.seen(tmp_path, key) in (0, 1990, 2200)
+
+
+@LINUX
+def test_stop_rejects_an_unmarked_process_named_in_job_metadata(tmp_path, monkeypatch):
+    from dot_bridge import job_remote as remote
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    job = remote.folder() / "example"
+    job.mkdir()
+    pid = os.getpid()
+    meta = dict(
+        boot=remote.boot(),
+        keeper=1,
+        keeper_birth="absent",
+        pid=pid,
+        pid_birth=remote.birth(pid),
+        name=job.name,
+        id="test",
+        argv=[],
+        dir=str(tmp_path),
+        started=1,
+    )
+    (job / "job.json").write_text(json.dumps(meta))
+    monkeypatch.setattr(remote, "group", lambda *_: pytest.fail("unrelated process group selected"))
+    with pytest.raises(remote.Refused, match="ownership"):
+        remote.stop({"name": job.name})
