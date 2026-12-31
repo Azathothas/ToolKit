@@ -253,3 +253,35 @@ def test_via_fallback_profile_and_kit(tmp_path):
     args = SimpleNamespace(via="warp")
     assert guest.route_option(guest.route_settings(tmp_path, args)) == ["--via", "warp", "--no-fallback"]
     assert "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314" in guest.known_kits({})
+
+
+def test_via_change_once_until_restored():
+    from dot_bridge.event_sources import lease_changes
+
+    m = {"guest_options": {"via": "warp"}}
+    guest.record_network(m, {"network": "warp"})
+    assert not lease_changes(HANDLE, {}, m, 1)
+    old = m.copy()
+    guest.record_network(
+        m, {"network": "podnet", "route": "out", "fallback": [{"route": "warp", "detail": "egress failed"}]}
+    )
+    [(kind, _, detail)] = lease_changes(HANDLE, old, m, 2)
+    assert kind == "machine.route_fallback" and "readable" in detail and "egress failed" in detail
+    old = m.copy()
+    guest.record_network(m, {"network": "podnet", "route": "out"})
+    assert not lease_changes(HANDLE, old, m, 3)
+    assert old["guest_route"] == m["guest_route"]
+    guest.record_network(m, {"network": "warp"})
+    assert lease_changes(HANDLE, old, m, 4)[0][0] == "machine.route_restored"
+
+
+def test_via_router_status_and_journal(tmp_path):
+    from dot_bridge import compute_tls, events
+
+    data = {"network": "warp", "route_status": {"fallback_in_use": True}}
+    assert compute_tls.way_in_use(data) == "out"
+    data["route_status"]["fallback_in_use"] = False
+    assert compute_tls.way_in_use(data) == "warp"
+    assert compute_tls.way_in_use({"fallback": [{"route": "warp"}, {"route": "out"}]}) == "passt"
+    events._append(tmp_path, "machine.route_fallback", HANDLE, "WARP failed")
+    assert events.read(tmp_path, 0, fitness="route")[0]["detail"] == "WARP failed"

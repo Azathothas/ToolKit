@@ -749,6 +749,11 @@ def check_command(manager, args):
         source = records.get(handle) or {}
         member = source.get("compute") or {}
         now = time.time()
+        from . import compute_tls
+
+        if text := compute_tls.warning(member, row["name"]):
+            row["ok"] = False
+            row["faults"].append(text)
         if download := compute_download.latest(member, now, boot_of(member, now)):
             row["download"] = download
         if fault := verdict(member, time.time()):

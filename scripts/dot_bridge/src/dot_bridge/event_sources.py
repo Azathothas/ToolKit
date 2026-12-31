@@ -20,6 +20,15 @@ def lease_changes(worker, old, new, now):
     from .compute_fitness import verdict
     import time
 
+    from . import compute_tls
+
+    way = new.get("guest_route", {}).get("way")
+    if way and way != old.get("guest_route", {}).get("way"):
+        if text := compute_tls.warning(new, subject):
+            add("machine.route_fallback", text)
+        elif compute_tls.warning(old, subject):
+            add("machine.route_restored", f"The guest is using {way} again.")
+
     if new.get("replacement_old"):
         state.pop("unfit", None)  # Another machine took its place. Nothing says that this one is fit again.
     elif unfit := verdict(new, time.time()):

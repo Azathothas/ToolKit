@@ -1573,6 +1573,10 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         out["spare_of"] = ident  # Made by `compute up --count` and not given out: it ends soon.
     prefix = out["next_argv"][:-1]
     member = row["compute"]
+    from . import compute_tls
+
+    if route := member.get("guest_route"):
+        out["guest_route"] = {**route, "since": utc(route["since"])}
     out["guest_name"] = (member.get("uml_identity") or {}).get("name") if "guest_options" in member else None
     if "guest_options" in member:
         out["ssh_target"] = "guest"
@@ -1667,6 +1671,8 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         out["timer_publication"] = message
         out["warning"] = " ".join(filter(None, (out.get("warning"), message)))
     elif text := held(home, row, out["name"] or worker) or unfinished(row, out["name"] or worker):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
+    if text := compute_tls.warning(member, out["name"] or worker):
         out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
     if found := [*compute_machine.warnings(out["machine"], out["name"] or worker), *route_warnings(member, now)]:
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))

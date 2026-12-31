@@ -111,6 +111,10 @@ def machine(home, profile, handle, row, now, workers=None):
         found.insert(0, {"reason": "new_disk", "text": str(NewDisk.of(row["compute"]))})
     elif lease["condition"] not in GONE:
         found += compute_machine.findings(seen, name)
+        from . import compute_tls
+
+        if text := compute_tls.warning(row["compute"], name):
+            found.append({"reason": "guest_route", "text": text})
     if other_build(row):
         text = "Another build of dot_bridge looks after this lease. Its values are in the reports of that build."
         found = [{"reason": "other_build", "text": text}]

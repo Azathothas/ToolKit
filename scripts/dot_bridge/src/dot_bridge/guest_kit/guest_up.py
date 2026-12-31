@@ -84,6 +84,10 @@ class PodnetUnavailable(RuntimeError):
         self.network = network
 
 
+class NetworkOffline(RuntimeError):
+    """The only permitted network failed."""
+
+
 class CapacityLost(ValueError):
     """The recorded guest no longer fits its parent cgroup or task affinity."""
 
@@ -728,6 +732,8 @@ def supervisor():
                         reply = check_guest(active, settings, restart_router())
                     elif action in ("status", "ident"):
                         reply = identity()
+                        if active:
+                            reply["network"] = active
                         if active == "passt":
                             record_router()
                     elif action == "stop":
@@ -1011,6 +1017,8 @@ def main(*, receipt=False):
             import endpoint
 
             result.update(endpoint.router(root, verify.read_pins()))
+            with contextlib.suppress(OSError, ValueError):
+                result["wish"] = json.loads((root / "settings.json").read_bytes()).get("via", "out")
             # Which life of the guest this is: the installer notes its start. A new router alone does not change it.
             with contextlib.suppress(OSError):
                 result["life"] = (root / "vm/life").read_text().strip()
@@ -1029,6 +1037,10 @@ def answer(root, args, *, receipt=False):
     """Run one lifecycle action. A busy guest ends the program with BUSY_EXIT and a one-line reason (CMP-40)."""
     try:
         return lifecycle(root, args)
+    except NetworkOffline:
+        if not receipt:
+            raise
+        return {"error": "guest_network_offline"}
     except CapacityLost:
         if not receipt:
             raise
@@ -1186,7 +1198,7 @@ def lifecycle(root, args):
                 raise RuntimeError(f"{causes[:280]}; {net} fallback failed: {str(exc)[:240]}. {inspect_exit}") from exc
             raise RuntimeError(f"{net} startup failed: {str(exc)[:400]}. {inspect_exit}") from exc
     if not config.get("fallback", True):
-        raise RuntimeError(
+        raise NetworkOffline(
             f"Guest has no network. {failures[-1]['detail']}. Run dot_bridge compute guest restart {root.name}."
         )
     raise RuntimeError(f"Guest failed on all configured networks. {inspect_exit}")

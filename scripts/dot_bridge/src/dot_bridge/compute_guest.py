@@ -619,6 +619,17 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
     if kernel and "host_key" in data and (kernel := json.loads(kernel)["kernel"]) != row["compute"].get("guest_kernel"):
         row["compute"]["guest_kernel"] = kernel
         manager._store(worker, row)
+    if data.get("error") == "guest_network_offline":
+        from . import compute_tls
+
+        member = row["compute"]
+        compute_tls.record(member, "offline")
+        manager._store(worker, row)
+        raise BridgeError(
+            compute_tls.warning(member, worker),
+            code="environment_unverified",
+            details={"reason": "guest_network_offline"},
+        )
     if data.get("error") == "guest_capacity_changed":
         raise BridgeError(
             "Recorded guest CPU, memory or task affinity changed. Check capacity before restarting.",
@@ -643,10 +654,15 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
 
 
 def record_network(member, data):
-    network = data.get("network")
-    if network in {"warp", "podnet", "passt"}:
-        member["guest_net"] = "warp" if network == "podnet" and data.get("route") == "warp" else network
-        member["guest_engine"] = data.get("engine", "inproc")
+    from . import compute_tls
+
+    if way := compute_tls.way_in_use(data):
+        cfg = member.get("guest_options", {})
+        if data.get("wish") in ("warp", "out") and "via" not in cfg:
+            member["guest_options"] = {**cfg, "via": data["wish"]}
+        member["guest_net"] = "podnet" if way == "out" else way
+        member["guest_engine"] = data.get("engine", member.get("guest_engine", "inproc"))
+        compute_tls.record(member, way, data.get("fallback", []))
 
 
 def command(manager, args):
@@ -934,6 +950,8 @@ def seen(manager, worker, row, action="ident", *options, **environment):
                 code="environment_replaced",
                 details={"reason": "replaced", "changed": ["tailnet_node"]},
             )
+    if action in ("up", "router"):
+        record_network(row["compute"], data)
     return {**data, "host_fingerprint": fingerprint, "boot_id": observed["machine_id"]}
 
 
