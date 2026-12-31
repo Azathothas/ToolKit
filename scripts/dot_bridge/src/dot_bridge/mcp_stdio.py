@@ -24,6 +24,7 @@ from collections.abc import Callable
 from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -1073,6 +1074,11 @@ class McpDispatcher:
         except Exception:
             return _rpc_error(req_id, -32603, "Internal error. Check the operation status before retrying.")
 
+    @cached_property
+    def _server_version(self):
+        # All supported protocol versions advertise the same loaded tool specification.
+        return AgentTeam.version_info(check_skill=False)["server_version"]
+
     def _handle_initialize(self, params: dict[str, Any], *, http: bool = False) -> dict[str, Any]:
         info = params.get("clientInfo")
         if not http and isinstance(info, dict):
@@ -1095,11 +1101,7 @@ class McpDispatcher:
             "serverInfo": {
                 "name": "dot-bridge",
                 "version": __version__,
-                **(
-                    {"server_version": AgentTeam.version_info(check_skill=False)["server_version"]}
-                    if self.team or self.profiles
-                    else {}
-                ),
+                **({"server_version": self._server_version} if self.team or self.profiles else {}),
             },
             # R2: tool set compute has its own server instructions (mcp_compute.INSTRUCTIONS).
             "instructions": _compute_instructions()

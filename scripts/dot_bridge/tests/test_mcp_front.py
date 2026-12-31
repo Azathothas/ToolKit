@@ -297,3 +297,18 @@ def test_listing_defers_unrelated_imports(session):
     assert b"dot_bridge.distribution" not in cold
     assert b"dot_bridge.profile_paths" not in warm
     assert b"dot_bridge.profiles" not in warm
+
+
+def test_listing_hashes_the_spec_once_for_all_protocol_versions(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from dot_bridge import agents, mcp_front, mcp_stdio, profiles
+
+    digest = Mock(wraps=agents.spec_hash)
+    monkeypatch.setattr(agents, "spec_hash", digest)
+    dispatcher = mcp_stdio.McpDispatcher(profiles.resolve_profile(codex_home=str(tmp_path)))
+    try:
+        mcp_front._prepare_listing(tmp_path / "cache" / "listing", dispatcher)
+        assert "server_version" in dispatcher.handle_message(HELLO)["result"]["serverInfo"]
+        digest.assert_called_once_with()
+    finally:
+        dispatcher.close()
