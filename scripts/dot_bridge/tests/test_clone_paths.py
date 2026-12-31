@@ -86,3 +86,51 @@ def test_same_disk_never_opens_a_transfer_login(monkeypatch):
     with pytest.raises(BridgeError) as why:
         transport.stage(None, plan)
     assert why.value.code == "clone_disk_changed"
+
+
+def test_interrupted_clone_control_login_reaps_its_proxy(tmp_path):
+    from contextlib import suppress
+    import subprocess
+    import sys
+    import time
+    import psutil
+    import pytest
+
+    if sys.platform not in ("linux", "win32"):
+        pytest.skip("Process tree ownership on Linux and Windows")
+    marker = tmp_path / "ready"
+    program = (
+        """
+import sys, subprocess, time
+from dot_bridge import compute_clone_transport as transport
+from pathlib import Path
+wrapper = """
+        + repr("""
+import subprocess, sys
+child = subprocess.Popen([sys.executable, "-IS", "-c", "import time; time.sleep(30)"])
+print(child.pid, flush=True)
+sys.stdin.read()
+""")
+        + """
+transport.invocation = lambda *a: ([sys.executable, "-IS", "-c", wrapper], None)
+with transport.helper(None, "reserved", {}, {"pin": {"sources": []}}) as (pid, exchange):
+    Path(sys.argv[1]).write_text(str(pid))
+    time.sleep(30)
+"""
+    )
+    proxy = None
+    with subprocess.Popen([sys.executable, "-c", program, str(marker)]) as owner:
+        try:
+            deadline = time.monotonic() + 15
+            while (not marker.exists() or not marker.stat().st_size) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            proxy = psutil.Process(int(marker.read_text()))
+            owner.kill()
+            owner.wait(timeout=10)
+            _, alive = psutil.wait_procs([proxy], timeout=3)
+            assert not [p for p in alive if p.status() != psutil.STATUS_ZOMBIE]
+        finally:
+            owner.kill()
+            if proxy:
+                with suppress(psutil.NoSuchProcess):
+                    proxy.kill()

@@ -61,8 +61,10 @@ class RemoteError(ValueError):
 
 
 def call(argv, request, env=None, timeout=900):
+    from . import ssh_family
+
     try:
-        reply = subprocess.run(
+        reply = ssh_family.run(
             argv, input=program(request), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, env=env
         )
         if reply.returncode == 0:

@@ -4,7 +4,7 @@
 import json
 import subprocess
 
-from . import compute_clone_guest
+from . import compute_clone_guest, ssh_family
 from .errors import BridgeError
 
 OFFERED = False
@@ -83,7 +83,7 @@ def inspect(manager, old, with_secrets, *, compare=False):
         ],
     )
     try:
-        reply = subprocess.run(
+        reply = ssh_family.run(
             argv,
             input=compute_clone_guest.program(),
             stdout=subprocess.PIPE,
@@ -425,7 +425,7 @@ def verify_activation(manager, item, proof, *, node_command, restart, control_lo
             else ssh_invocation(manager, worker, row, "auto", node_command)
         )
         try:
-            reply = subprocess.run(
+            reply = ssh_family.run(
                 argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90
             )
         except (OSError, subprocess.TimeoutExpired):

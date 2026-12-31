@@ -14,6 +14,7 @@ from . import (
     compute_group,
     compute_replace_work as work,
     compute_session,
+    ssh_family,
 )
 from .compute_draft import state
 from .errors import BridgeError
@@ -36,37 +37,39 @@ def invocation(manager, handle, row, command):
 def helper(manager, handle, row, request):
     program = Path(compute_clone_link.__file__).read_text(encoding="utf-8")
     argv, env = invocation(manager, handle, row, ["python3", "-IB", "-c", program])
-    child = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    with ssh_family.open_ssh(
+        argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as child:
 
-    def exchange(body):
-        deadline = threading.Timer(240 + len(request["pin"]["sources"]) * 150, child.kill)
-        deadline.daemon = True
-        deadline.start()
+        def exchange(body):
+            deadline = threading.Timer(240 + len(request["pin"]["sources"]) * 150, ssh_family.stop, args=(child,))
+            deadline.daemon = True
+            deadline.start()
+            try:
+                child.stdin.write(json.dumps(body).encode("ascii") + b"\n")
+                child.stdin.flush()
+                return json.loads(child.stdout.readline(1 << 20))
+            except (ValueError, OSError):
+                raise BridgeError(
+                    "The transfer login did not confirm its path. Resume the clone.", code="clone_transport_failed"
+                ) from None
+            finally:
+                deadline.cancel()
+                deadline.join()
+
         try:
-            child.stdin.write(json.dumps(body).encode("ascii") + b"\n")
-            child.stdin.flush()
-            return json.loads(child.stdout.readline(1 << 20))
-        except (ValueError, OSError):
-            raise BridgeError(
-                "The transfer login did not confirm its path. Resume the clone.", code="clone_transport_failed"
-            ) from None
+            yield exchange(request), exchange
         finally:
-            deadline.cancel()
-            deadline.join()
-
-    try:
-        yield exchange(request), exchange
-    finally:
-        try:
-            child.stdin.close()
-        except BrokenPipeError:
-            pass
-        try:
-            child.wait(timeout=75)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
-        child.stdout.close()
+            try:
+                child.stdin.close()
+            except BrokenPipeError:
+                pass
+            try:
+                child.wait(timeout=75)
+            except subprocess.TimeoutExpired:
+                ssh_family.stop(child)
+                child.wait()
+            child.stdout.close()
 
 
 def disk_call(manager, item, worker, verb, body):

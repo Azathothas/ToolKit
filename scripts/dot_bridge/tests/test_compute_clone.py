@@ -157,7 +157,7 @@ def test_incomplete_inventory_receipt_is_a_typed_refusal(monkeypatch):
     monkeypatch.setattr(compute_fleet_look, "running", lambda *args: ("old", {}))
     monkeypatch.setattr(compute_session, "ssh_invocation", lambda *args: (["stub"], None))
     monkeypatch.setattr(
-        compute_clone.subprocess,
+        compute_clone.ssh_family,
         "run",
         lambda *args, **kwargs: SimpleNamespace(
             returncode=0, stdout=b'{"schema":"compute-clone-inventory/1","extra":"private fixture"}'
