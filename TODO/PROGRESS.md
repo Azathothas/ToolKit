@@ -34,11 +34,12 @@ Nothing.
 ## The work order
 
 1. **Repair what testers of 0.2.4 found (`TOOL-116`).** Start with #210, #202, #203, #207, #201 and #208.
-2. **Make podssh the normal way into leased machines (`TOOL-117`).** The trial of 2026-12-31 passed. A night, a sleeping PC and a lost network are still to be tried.
-3. **Renew leases while the PC is off (`TOOL-119`).** A keeper beside the leased machine, built from the wire table.
-4. **Score an installed release (`TOOL-87`).** Run Codex CLI, Claude Code and the operator's agent independently. Run the compute CLI audit. The target is at least 9/10 each on one release.
-5. **Finish the public install proof (`TOOL-81`).** Repeated setup, doctor and removal in a clean container.
-6. **Decide on local workers (`TOOL-94`).** 0.2.0 does not have them. Its design is locked and still applies. Prove independent route loss and L1 to L9 before a release with it.
+2. **Keep the TLS of a guest whole (`TOOL-120`).** Today the proxy of the platform can read every token on a leased machine.
+3. **Make podssh the normal way into leased machines (`TOOL-117`).** The trial of 2026-12-31 passed. A night, a sleeping PC and a lost network are still to be tried.
+4. **Renew leases while the PC is off (`TOOL-119`).** A keeper beside the leased machine, built from the wire table.
+5. **Score an installed release (`TOOL-87`).** Run Codex CLI, Claude Code and the operator's agent independently. Run the compute CLI audit. The target is at least 9/10 each on one release.
+6. **Finish the public install proof (`TOOL-81`).** Repeated setup, doctor and removal in a clean container.
+7. **Decide on local workers (`TOOL-94`).** 0.2.0 does not have them. Its design is locked and still applies. Prove independent route loss and L1 to L9 before a release with it.
 
 ## Open questions for the operator
 

@@ -11,4 +11,6 @@
 | New entries | podssh as the normal way, service drift, leases without the PC, a guest's network way, faster replacement | TOOL-117 to TOOL-121 |
 | Measured | podssh beside the interim program on 30 leased machines | TOOL-117 |
 | Records | total 367  open 28  blocked 0  done 339 | INDEX.md |
-| Program and tests | No change, no suite run | Git log |
+| Ruling 37 | No bureaucracy and no self-made limits | RULES.md |
+| Test repair | The two-stream lock test of wsl-toolkit is red in 60 of 60 runs without the lock, 43 before | defects_test.go |
+| Program | No change | Git log |

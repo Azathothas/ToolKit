@@ -376,6 +376,26 @@ legacy/consumer breaks, all of them will rebuild it", and "do not ever defer aga
 - ⛔ **Only a credential stays the operator's**: a password, a sign-in, a key. A session
   runs everything up to it and says exactly where it stopped.
 
+**37.** ⛔ **2026-12-31: no bureaucracy and no self-made limits.** Ruling 36 was in force and
+a session broke it. It marked a feature as blocked by a rule that it had not read, and
+handed that doubt to other agents. It left a replacement undone as "waits for the
+operator", and it asked for decisions that were its own. The operator: "i want a project
+wide rule to never involve bureaucracy and self inflicted limitations". So:
+- ⛔ **A limit needs a source that opens**: the operator's word, a measurement, a line of
+  code, or a written clause with its link. A doubt, a habit, caution or the opinion of
+  another agent is none. Without a source, the work is done.
+- **Read and ask first.** Before an objection, read the whole text and ask the person or
+  agent who built the thing. An objection without a source is not raised, not recorded
+  and not passed on.
+- **`blocked` needs a blocker outside this project** that the entry names, with what was
+  tried. A decision that a session can make is not one.
+- **No step for its own sake.** An approval, a second reader, a report, a list or a wait
+  stays only when an order of the operator, a check or a user needs it.
+- **Risk is work.** A technical risk is a task of the design, with its test.
+- **Whoever finds such a limit removes it** in the same change and says so in one line.
+- The orders of the operator, the absolutes of [`../docs/AGENTS.md`](../docs/AGENTS.md)
+  and the checks of section 9 are sources. They stay.
+
 ## 9. Before every push
 
 ⭐ **A green local gate is not CI.** Run the Go tests with `TEMP` and `TMP` at an

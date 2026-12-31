@@ -8905,7 +8905,7 @@ Run the rules and the new tests before the whole runs. Require success from the 
 
 podssh shall be the normal way into leased machines. It is still off by default. Only single commands can use it. Standing tunnels, copies and the machine supervisor call an OpenSSH program.
 
-The operator's machines use an interim SSH program from 2026-12-24. It starts two processes for each tunnel, with about 95 MB of private memory together. 34 idle tunnels had 3.2 GB of private memory. Most of it was paged out, and 0.9 GB was in the working set.
+The machines of the build work used an interim SSH program from 2026-12-24. It starts two processes for each tunnel, with about 95 MB of private memory together. 34 idle tunnels had 3.2 GB of private memory. Most of it was paged out, and 0.9 GB was in the working set.
 
 ## Premise
 
@@ -8932,7 +8932,7 @@ The earlier trial of 2026-12-29 used a candidate of `v1.1.0-beta.4` and ended wi
 4. Close the gap at `compute down`: a command on its way can still start for a moment. `podssh mux remove` has no option to wait for the answer of each sent command. Ask for it, or prove zero on our side.
 5. Remember a dead address, so that not each command waits two seconds for it.
 6. Then change the default of `ssh_backend`. `ssh_backend = "openssh"` stays the way back.
-7. Move the operator's scripts, and remove the interim program last.
+7. Remove the interim program last. The scripts of the build work moved on 2026-12-31. The tools of the lease operator follow after a night beside podssh.
 
 A short command may not become slower. Start-up of the podssh program is part of that figure.
 
@@ -9018,6 +9018,8 @@ Build it as a command of `compute keep` or beside it. The PC installs the keeper
 - It gets only the access key, never the refresh token, and holds it only in memory.
 - Its addresses, methods and field names come from the wire table of the bridge. A new table reaches a running keeper signed.
 - It never follows a redirect with a key.
+- It has only public root certificates compiled in. Behind a proxy that opens TLS the connection fails before a key is sent.
+- Its sealed memory keeps the key away from agents with administrator rights in the guest.
 
 What the design has to solve:
 
@@ -9038,28 +9040,35 @@ A leased machine lives through 12 hours with the PC off, and its files have the 
 
 ---
 
-## TOOL-120. Choose the network way of a guest at `compute up` and show a fallback
+## TOOL-120. Keep the TLS of a guest whole, and show when it is not
 
 **Source** A team that uses leased machines, 2026-12-31.
-**Category** tooling, **Priority** P3, **Effort** S, **Status** open
+**Category** tooling, **Priority** P1, **Effort** M, **Status** open
 
 ---
 
 ## Problem
 
-The way of a guest's traffic is chosen only by the variable `DOT_BRIDGE_GUEST_PODNET_VIA` before its first start. When a guest falls back to the other way, no screen shows it.
+The proxy of the platform ends each TLS connection of a leased machine and opens a new one to the target. The machine trusts the certificate of the proxy, so no program shows an error. The proxy can read each request, with the tokens for GitHub, Cloudflare or Hugging Face in it.
+
+`via: warp` keeps TLS whole up to the target. It is a setting that few people find. When it fails, the guest falls back to the readable way without a warning.
 
 ## Premise
 
-`compute_guest.py` reads the variable and accepts `warp` or `out`. `compute top` does not name the way.
+MEASURED on 2026-12-31 with `openssl s_client` on a leased machine. `api.github.com`, `chatgpt.com`, `huggingface.co` and `api.cloudflare.com` all show a certificate that `OpenAI, LLC` issued. A direct connection gets no answer. From a PC the same hosts show their public certificates. The team reports public certificates in a guest with `via: warp`.
+
+Nobody claims that the proxy keeps or reads anything. That it can read is the fault.
 
 ## Approach
 
-Add `--via warp|out` to `compute up` with the same meaning as the variable. Show the way in use in `compute top` and `compute status`, with a warning when it is not the chosen one.
+- Make `via: warp` the default for guests, and give `compute up` the option `--via warp|out`. Compare speed and start time first: nothing may become slower.
+- Show for each guest in `compute top` and `compute check` whether TLS is whole or readable. One look at the issuer of a public address is enough.
+- Warn at once when a guest falls back. Give a setting that allows no fallback.
+- Say in the manual what the proxy can read on the default way, plain machines included.
 
 ## Consumers
 
-People who start guests with a network rule of their own.
+Everybody who puts a token of another service on a leased machine.
 
 ## Prove
 
@@ -9067,8 +9076,9 @@ People who start guests with a network rule of their own.
 .venv/bin/python -m pytest -q tests/test_compute_guest.py -k via
 ```
 
----
+On a new guest with default options, `openssl s_client -connect api.github.com:443` shows a public issuer. After the WARP way is cut, `compute top` shows the warning within a minute.
 
+---
 ## TOOL-121. Shorten machine start and replacement, and tell others about a lost lease
 
 **Source** A team that moved over from another lease tool, 2026-12-31.

@@ -72,6 +72,10 @@ default asks for.
 7. ⛔ **A unit of work is done when all three parts of the gate pass**, with the
    commands actually run and the output actually read.
    [`methodology/gate.md`](methodology/gate.md).
+8. ⛔ **No bureaucracy and no self-made limits.** Do the work. Ask for no approval,
+   mark nothing as blocked and hand no doubt to another agent, unless the limit has a
+   source that you name. Ruling 37 in [`../TODO/RULES.md`](../TODO/RULES.md) lists what
+   counts as one.
 
 ---
 
@@ -251,7 +255,7 @@ it is conditional on the session having gone well:
 In this order: what the operator said in this session, what the linked rule
 says, what the probe or the code measured, then ask the operator.
 
-⛔ **Ruling 36 narrows that last step.** A decision the session can make, it makes,
+⛔ **Rulings 36 and 37 narrow that last step.** A decision the session can make, it makes,
 with its reason in the entry and in the summary. A step the operator already gave
 the session is never handed back. Only a credential is asked for: a password, a
 sign-in, a key.

@@ -115,7 +115,9 @@ finished the change. It has made the next session read a lie first.
 
 ⛔ **Nothing closes as "won't fix", "upstream's problem" or "out of scope".**
 
-A blocked item stays open with the blocker named and what would unblock it.
+A blocked item stays open with the blocker named and what would unblock it. The
+blocker is outside the project, and the entry says what was tried. A doubt, or a
+decision that the session can make, is not a blocker.
 
 ⚠ **"It is in somebody else's code" is a reason to look at why you cannot
 change it, not a place to send the work.** Deferring is only real when there is
