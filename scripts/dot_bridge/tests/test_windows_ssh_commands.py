@@ -58,7 +58,10 @@ def test_openssh_starts_known_hosts_from_a_percent_path(tmp_path, monkeypatch):
         ),
         encoding="utf-8",
     )
-    done = subprocess.run([ssh, "-F", str(saved), "box.dbr"], input=b"", capture_output=True, timeout=15, cwd=tmp_path)
+    env = session.compute_keys.own_pipes()
+    done = subprocess.run(
+        [ssh, "-F", str(saved), "box.dbr"], input=b"", capture_output=True, timeout=15, cwd=tmp_path, env=env
+    )
     receipt = tmp_path / "known-host.json"
     assert receipt.exists(), done.stderr
     assert json.loads(receipt.read_text(encoding="utf-8")) == [*base[3:], "compute", "known-host", "box.dbr"]

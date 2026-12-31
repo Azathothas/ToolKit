@@ -317,6 +317,10 @@ def test_openssh_includes_only_the_named_bracketed_profile(tmp_path):
     saved.write_text(session.ssh_config(home, "portal"), encoding="utf-8")
     ssh = os.environ.get("DOT_BRIDGE_TEST_SSH") or binary("ssh")
     settings = subprocess.check_output(
-        [ssh, "-G", "-F", saved.as_posix(), "box.dbr"], stdin=subprocess.DEVNULL, text=True, timeout=15
+        [ssh, "-G", "-F", saved.as_posix(), "box.dbr"],
+        stdin=subprocess.DEVNULL,
+        env=session.compute_keys.own_pipes(),
+        text=True,
+        timeout=15,
     )
     assert "port 2101" in settings.splitlines()
