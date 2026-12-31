@@ -312,6 +312,15 @@ def quick_status(argv):
     return run_status(args)
 
 
+def first_setup(home):
+    """Nobody named a home, and the default one does not exist: the command that makes it. Else nothing."""
+    if home.is_dir():
+        return {}
+    from .post_install import sign_in_step
+
+    return {"next_command": sign_in_step(home, None).command}
+
+
 def cli_failure(exc, **fields):
     """Keep the machine-readable reason alongside the human diagnostic."""
     return {**fields, "error": str(exc), "code": getattr(exc, "code", "unexpected_error")}
@@ -330,7 +339,7 @@ def run_status(args):
         error = str(exc) if isinstance(exc, BridgeError) else "Cannot select the profile. Run dot_bridge profiles."
         payload = cli_failure(exc, status="unknown")
         payload["error"] = error
-        print(json.dumps(payload) if args.as_json else error, file=sys.stderr)
+        print(json.dumps(payload) if args.as_json else error, file=sys.stdout if args.as_json else sys.stderr)
         return 1
     screen = status_screen(home, live=args.live)
     print(json.dumps(screen, indent=2) if args.as_json else status_text(screen))
@@ -406,6 +415,7 @@ def status_screen(home, *, live=False):
         "mcp_log_file": str(log_path(home)),
         **last_sample(home),
         **sign_in,
+        **first_setup(home),
         **({"ledger_sync": warning} if (warning := ledger_sync(home)) else {}),
         # Account-wide slots and gateway ownership require authenticated checks outside this command.
         "status": "partial",
@@ -463,6 +473,7 @@ def status_text(screen):
         [
             "Partial local snapshot. Gateway health and account capacity remain unverified. "
             f"Diagnostic log {screen.get('log_file')}",
+            *([f"Setup          {screen['next_command']}"] if "next_command" in screen else []),
             *([f"Sign-in        {sign_in['detail']} (since {sign_in['since']})"] if sign_in else []),
             *([screen["ledger_sync"]["message"]] if "ledger_sync" in screen else []),
             f"Provider       {screen['provider'].get('summary', 'unknown')}  [use status]",

@@ -82,7 +82,7 @@ from .runtime_env import (
     resolve_iana_timezone,
 )
 from .sessions import DEFAULT_FANOUT_WORKERS, ProjectSessionManager, cli_window, parse_context_window_arg
-from .status import add_profile_arguments, add_status_arguments, cli_failure
+from .status import add_profile_arguments, add_status_arguments, cli_failure, first_setup
 from .usage_report import (
     DEFAULT_SESSION_LIMIT,
     GROUP_BY_CHOICES,
@@ -3663,7 +3663,8 @@ def main(argv: list[str] | None = None) -> int:
                 with config_lock(home):
                     _emit(backup_report(home, prune=True, **review), as_json=args.as_json)
             else:
-                _emit(backup_report(home, dry_run=getattr(args, "dry_run", False), **review), as_json=args.as_json)
+                report = backup_report(home, dry_run=getattr(args, "dry_run", False), **review)
+                _emit({**report, **first_setup(home)}, as_json=args.as_json)
             return 0
         if args.command in ("install-mcp", "setup-profile", "mcp") and args.default_effort is not None:
             args.default_effort = validate_worker_effort(args.default_effort)
