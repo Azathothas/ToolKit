@@ -106,7 +106,7 @@ Check `dot_bridge quota` for available credit information. The list-price estima
 See [Exit codes](#exit-codes) for command and installer results. The rest of this file is the full reference, written for operators and for the agents that use these tools.
 <!-- bridge-docs:end people -->
 
-On a terminal, `profiles`, `machine list`, `fleet list` and `doctor` summarize local state. Use `--json` or pipe stdout for JSON.
+On a terminal, `profiles`, `machine list` and `fleet list` print a table. Use `--json` or pipe stdout for JSON.
 
 ## For agents
 

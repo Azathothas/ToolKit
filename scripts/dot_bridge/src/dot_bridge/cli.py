@@ -2612,6 +2612,7 @@ def _emit(payload: Any, *, as_json: bool, ascii_only: bool = False) -> None:
 
 
 def _emit_listing(report, *, as_json):
+    """A table for a person at a terminal. A program that reads the output gets the JSON as before."""
     if as_json or not sys.stdout.isatty():
         _emit(report, as_json=True)
         return
@@ -2629,14 +2630,9 @@ def _emit_listing(report, *, as_json):
             (m["name"], m["tunnel"]["state"], m.get("problem") or m.get("lease") or m.get("host") or "-")
             for m in report["machines"]
         ]
-    elif "agents" in report:
+    else:
         header = ("WORKER", "STATUS", "DETAIL")
         rows = [(a["name"], a["status"], a.get("error") or a.get("last_activity") or "-") for a in report["agents"]]
-    else:
-        header = ("CHECK", "RESULT")
-        rows = [("Overall", "OK" if report["ok"] else "Attention required")]
-        rows.extend(("Issue", issue) for issue in report.get("issues", []))
-        rows.extend(("Advisory", note) for note in report.get("advisories", []))
     cells = [header, *(tuple(map(printable, row)) for row in rows)]
     widths = [max(map(len, column)) for column in zip(*cells, strict=True)]
     for row in cells:
@@ -4299,9 +4295,6 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 shell = " in PowerShell" if os.name == "nt" else ""
                 print(f"No usable sign-in found for this profile. Run{shell} `{command}`.", file=sys.stderr)
-                if not sys.stdout.isatty():
-                    _emit(report, as_json=True)
-                    return 1
                 if report.get("codex"):
                     _emit_quota_report(report, False, summary_only=True)
                 for issue in report.get("issues", []):
@@ -4309,10 +4302,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(issue)
                 print("Repeat this command with --json for the full report.")
                 return 1
-            if args.as_json:
-                _emit_quota_report(report, True)
-            else:
-                _emit_listing(report, as_json=False)
+            _emit_quota_report(report, args.as_json)
             return 0 if report["ok"] else 1
 
         if args.command == "mcp":

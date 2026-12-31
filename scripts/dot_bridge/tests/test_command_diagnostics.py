@@ -158,13 +158,11 @@ def test_single_profile_serve_reports_waits(tmp_path, monkeypatch):
         (["profiles"], "PROFILE", "profiles"),
         (["machine", "list"], "MACHINE", "machines"),
         (["fleet", "list"], "WORKER", "agents"),
-        (["doctor", "--local-only"], "CHECK", "ok"),
     ],
 )
 def test_terminal_summary_and_piped_json(command, header, key, tmp_path, monkeypatch, capsys):
     import sys
 
-    monkeypatch.setattr(cli, "_run_doctor", lambda *args: {"ok": True, "issues": [], "advisories": []})
     argv = ["--codex-home", str(tmp_path), *command]
     for tty, flags in [(True, []), (True, ["--json"]), (False, [])]:
         monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)

@@ -586,9 +586,6 @@ def test_unsigned_doctor_keeps_details_in_json(tmp_path, monkeypatch, capsys):
     import json
     from dot_bridge import cli
 
-    import sys
-
-    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     report = dict(
         ok=False,
         auth={"error": "Missing sign-in."},
