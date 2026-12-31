@@ -371,9 +371,11 @@ def test_wall_clock_jump_cannot_retire_previous_disk(previous, monkeypatch):
     row["compute"]["checkpoint_required"] = True
     m._store(HANDLE, row)
     monkeypatch.setattr(time, "time", lambda: s.grant + 5)
+    # Only the clock of the PC jumped. The Date of every answer still names the time of the service.
+    m.service.status.service_offset = m.asb.unary.service_offset = lambda: s.now - time.time()
     assert not life.reap_running(m, HANDLE, dry_run=False)
     assert m.record(HANDLE)["state"] == "running"
-    runtime_env.note_clock_offset(0, "date_header")
+    m.service.status.service_offset = m.asb.unary.service_offset = lambda: 0  # The grant really passed.
     assert life.reap_running(m, HANDLE, dry_run=False)
     assert m.record(HANDLE)["state"] == "cleanup_pending"
 

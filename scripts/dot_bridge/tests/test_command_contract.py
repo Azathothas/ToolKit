@@ -12,7 +12,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import spec
 from test_lease_locks import live  # noqa: F401
 
-from dot_bridge import __version__, cli, env_access, owned_compute, runtime_env
+from dot_bridge import __version__, cli, env_access, owned_compute
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_maintenance as maintenance
@@ -106,7 +106,8 @@ def test_status_has_the_end_of_the_lease_and_on_request_the_environment(run):
 
 def test_the_seconds_that_are_left_do_not_depend_on_the_clock_of_the_pc(run):
     before = run("compute", "status", "dev")[0]["remaining_seconds"]
-    runtime_env.note_clock_offset(3600, "test")  # the service is an hour ahead of this PC
+    m = run.lease.m
+    m.service.status.service_offset = m.asb.unary.service_offset = lambda: 3600  # The service is an hour ahead.
     assert before - 3605 <= run("compute", "status", "dev")[0]["remaining_seconds"] <= before - 3595
 
 

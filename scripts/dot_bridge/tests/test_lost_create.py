@@ -218,6 +218,7 @@ def ended_before_the_look(start_of, phase, grant=None):
     """No command runs in the container any more: the service answers 409, or that it does not know it."""
 
     def status(env, **options):
+        runtime_env.note_clock_offset(0, "date_header")  # As the Date of every answer does.
         if phase == "absent" and "draft" in start_of.config:
             raise AsbRpcError("gone", rpc_code="NOT_FOUND", status_code=404)
         return {"phase": phase if "draft" in start_of.config and phase != "absent" else "deleted"}
@@ -227,6 +228,7 @@ def ended_before_the_look(start_of, phase, grant=None):
     def unary(method, request=None, **options):
         if not method.endswith("ReadEnvironmentSpec"):
             return real(method, request, **options)
+        runtime_env.note_clock_offset(0, "date_header")
         if grant is None:
             raise AsbRpcError("not running", status_code=409)
         return {"spec": {"leaseExpiresAt": {"seconds": str(int(grant))}}}
@@ -341,7 +343,9 @@ def test_a_wrong_clock_of_the_pc_does_not_hide_its_own_container(start_of, ahead
     start_of.made(start_of.m.record(start_of.worker)["create_at"] + 1 - ahead - 7200)
     start_of.later(7200)
     inside(start_of.m)
-    runtime_env.note_clock_offset(-ahead, "test")
+    runtime_env.note_clock_offset(-ahead, "date_header")
+    for call in (start_of.m.service.status, start_of.m.asb.unary):
+        call.service_offset = lambda: -ahead  # Each later answer has the same clock.
     for _ in range(3):
         start_of.visit()
     assert start_of.discarded() == 1

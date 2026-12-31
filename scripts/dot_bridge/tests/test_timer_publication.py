@@ -18,7 +18,7 @@ from test_pending_publication import pending  # noqa: F401
 from dot_bridge import __main__ as entry
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_maintenance as timer
-from dot_bridge import distribution, release_layout
+from dot_bridge import distribution, release_layout, runtime_env
 from dot_bridge import upgrade_install as installer
 
 
@@ -132,6 +132,7 @@ def test_pending_admission_and_renewal(windows, lease, monkeypatch):  # noqa: F8
     visits = timer.Visits(lambda: lease.m)
     for offset in (1, 8500):
         monkeypatch.setattr(time, "time", lambda: now + offset)
+        runtime_env.note_clock_offset(0, "date_header")  # Time passed at the service too: no jump of the PC clock.
         assert not program.replaced()
         assert visits.look()
         visits.threads[HANDLE].join(10)

@@ -99,6 +99,16 @@ def test_day_of_thirty_renewable_leases(tmp_path, monkeypatch, jump, record_prop
         return {}
 
     manager = Environments(tmp_path, None, SimpleNamespace(unary=resume))
+
+    def service_status(env, **options):
+        """The timer asks for the time of the service first, when no answer has told it yet."""
+        if now < offline_until:
+            refusals[env].append(("offline", now))
+            raise httpx.ConnectError("offline")
+        runtime_env.note_clock_offset(now - pc.time(), "date_header")
+        return {"phase": "running", "status": "connected"}
+
+    manager.service = SimpleNamespace(status=service_status)
     # Keep the normal record validation, three-way merge, change detection and journal.
     # Only the lease-map disk reads and atomic replacements use memory.
     monkeypatch.setattr(manager, "_read_lease_map", lambda: rows.copy())
