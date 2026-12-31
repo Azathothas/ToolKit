@@ -2027,3 +2027,29 @@ def test_matching_small_files_need_no_space_for_replacements(folders):
         result = run_pair(source, destination, grant)
     assert result["sent"] == 0
     assert {p.name: p.stat().st_ino for p in destination.iterdir()} == inodes
+
+
+def test_source_without_hard_link_identity_cannot_merge_unrelated_files(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from dot_bridge import copy_peer
+
+    source = tmp_path / "work"
+    source.mkdir()
+    for name, data in (("a", b"first"), ("b", b"second")):
+        path = source / name
+        path.write_bytes(data)
+        os.link(path, tmp_path / name)
+
+    lstat = Path.lstat
+
+    def missing_identity(path):
+        info = lstat(path)
+        if path.parent == source:
+            fields = {key: getattr(info, key) for key in dir(info) if key.startswith("st_")}
+            return SimpleNamespace(**(fields | {"st_ino": 0}))
+        return info
+
+    monkeypatch.setattr(Path, "lstat", missing_identity)
+    with pytest.raises(ValueError, match="identify the hard-linked source"):
+        copy_peer.listed(source)

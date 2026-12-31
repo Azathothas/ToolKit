@@ -182,6 +182,10 @@ def inventory(
         elif not directory and not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Expected a regular file or directory: {str(path)!r}")
         elif not directory and info.st_nlink > 1:
+            if not info.st_ino:
+                raise ValueError(
+                    f"Cannot identify the hard-linked source {str(path)!r}. Copy from a filesystem that reports file identities."
+                )
             aliases = inodes.setdefault((info.st_dev, info.st_ino), [])
             if aliases:
                 details["hardlink"] = aliases[0][0]
