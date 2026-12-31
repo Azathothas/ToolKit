@@ -1736,7 +1736,7 @@ test_receipt_locks.py	24	<module>	embedded time.sleep	computed
 test_receipt_locks.py	24	<module>	embedded time.sleep	0.002
 test_receipt_locks.py	68	repeat	time.sleep	0.05
 test_receipt_locks.py	110	h	Harness(confirm_wait_seconds)	0.0
-test_receipt_locks.py	122	test_unrelated_conversations_never_wait	time.monotonic() - started	2.0
+test_receipt_locks.py	118	test_unrelated_conversations_never_wait	OWNER_WAIT_S	0.0
 test_receipt_locks.py	128	test_second_writer_of_one_conversation_is_refused	OWNER_WAIT_S	0.3
 test_receipt_locks.py	143	test_processes_never_overlap	spawn(seconds)	2.0
 test_receipt_locks.py	159	test_killed_owner_frees_the_conversation	time.monotonic() - started	4.0

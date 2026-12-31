@@ -114,12 +114,12 @@ def h(tmp_path):
         server.stop()
 
 
-def test_unrelated_conversations_never_wait(tmp_path):
+def test_unrelated_conversations_never_wait(tmp_path, monkeypatch):
+    monkeypatch.setattr(replay, "OWNER_WAIT_S", 0)
     with held(tmp_path, A):
         for key in (C, B):
-            started = time.monotonic()
             with replay.claim(tmp_path, key):
-                assert time.monotonic() - started < 2
+                assert set(owner_files(tmp_path)) == {A + ".owner.lock", key + ".owner.lock"}
     assert owner_files(tmp_path) == []
 
 
