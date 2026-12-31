@@ -371,7 +371,10 @@ def unpack_project(archive_file, tree, expected_tree=None, expected_commit=None)
     entries = {}
     reserved = getattr(ntpath, "isreserved", lambda part: PureWindowsPath(part).is_reserved())
     with zipfile.ZipFile(archive_file) as archive:
-        if expected_commit and archive.comment != expected_commit.encode("ascii"):
+        if expected_commit and not (
+            re.fullmatch(b"[0-9a-f]{40}", archive.comment)
+            and archive.comment.startswith(expected_commit.encode("ascii"))
+        ):
             raise ValueError("Release ZIP commit mismatch. Check the requested commit before installing.")
         roots = {
             n[: -len("scripts/dot_bridge/pyproject.toml")]
@@ -462,8 +465,8 @@ def _prepare(uv, source, expected, cache, revision):
     ):
         raise ValueError("Download the mirror ZIP and pass its local path to the installer.")
 
-    pin = re.fullmatch(re.escape(REPOSITORY) + r"/archive/([0-9a-f]{40})\.zip", source.partition("#")[0])
-    commit = pin[1] if pin else None
+    pin = re.fullmatch(re.escape(REPOSITORY) + r"/archive/([0-9a-fA-F]{4,40})\.zip", source.partition("#")[0])
+    commit = pin[1].lower() if pin else None
     # A wheel from a ZIP with the same tree can belong to a different commit.
     key = hashlib.sha256(f"{commit}/{expected}".encode("ascii")).hexdigest() if commit else expected
     folder = cache / key

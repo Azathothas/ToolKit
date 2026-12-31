@@ -104,3 +104,18 @@ def test_redirect_is_refused_before_contacting_another_origin(target):
     request = release_archive.urllib.request.Request(release_archive.REPOSITORY + "/archive/ref.zip")
     with pytest.raises(ValueError, match="redirect"):
         release_archive.ReleaseRedirect().redirect_request(request, None, 302, "", {}, target)
+
+
+@pytest.mark.parametrize("selector", ["AbCdEf1", "AB" * 20])
+def test_digest_pinned_archive_checks_the_requested_object(tmp_path, monkeypatch, selector):
+    from io import BytesIO
+
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.comment = b"e" * 40
+        z.writestr("repo/scripts/dot_bridge/pyproject.toml", b"approved project")
+    monkeypatch.setattr(release_archive, "open_release", lambda *a, **kw: BytesIO(buf.getvalue()))
+    monkeypatch.setattr(release_archive.subprocess, "run", lambda *a, **kw: pytest.fail("built another revision"))
+    source = release_archive.REPOSITORY + "/archive/" + selector + ".zip"
+    with pytest.raises(ValueError, match="ZIP commit mismatch"):
+        release_archive.prepared_wheel("uv", source, hashlib.sha256(buf.getvalue()).hexdigest(), tmp_path / "cache")
