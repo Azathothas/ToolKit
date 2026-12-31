@@ -737,7 +737,10 @@ def save(
                 require(marker.read_bytes() == worker.encode(), "This directory holds another lease.")
             elif not identity_dir.is_dir():
                 require(all(p.name == ".save.lock" for p in dest.iterdir()), "Choose an empty save directory.")
-                require(restrict_to_owner(dest), "Cannot protect save directory.")
+                require(
+                    restrict_to_owner(dest),
+                    f"Cannot protect save directory {dest}. Choose an empty folder on a filesystem that supports owner-only permissions.",
+                )
                 make_directory(identity_dir, mode=0o700)
             private_history = dest / ".includes-credentials"
             require(
@@ -745,7 +748,10 @@ def save(
                 "This directory may already contain credentials. Choose a new directory for an excluded save.",
             )
             if credentials:
-                require(restrict_to_owner(dest), "Cannot protect credential save directory.")
+                require(
+                    restrict_to_owner(dest),
+                    f"Cannot protect save directory {dest}. Choose an empty folder on a filesystem that supports owner-only permissions.",
+                )
                 for child in (dest / "objects", dest / "recipes"):
                     require(
                         not child.exists() or not shared(child), "Credential save needs private payload directories."

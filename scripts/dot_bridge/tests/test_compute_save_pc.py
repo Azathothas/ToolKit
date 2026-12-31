@@ -879,3 +879,10 @@ def test_compact_program_preserves_multiline_literals_and_continuations():
     compact = compute_save.tight(text)
     assert compact == text
     assert ast.dump(ast.parse(compact)) == ast.dump(ast.parse(text))
+
+
+def test_new_save_folder_protection_explains_repair(pc, monkeypatch):
+    monkeypatch.setattr(compute_save, "restrict_to_owner", lambda path: False)
+    code, report = pc.command()
+    assert code == 1 and str(pc.dest) in report["detail"]
+    assert "empty folder" in report["detail"] and not pc.reads
