@@ -2890,6 +2890,9 @@ Job lists, worker polls and program repair also skip the quiet machine. A machin
 
 Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. If the end does not move, the reason is `lease_at_most` with exit 0, or `lease_not_extended` with exit 1. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
 
+While the PC is off, the timer cannot renew leases.
+`compute keep` reports the current service deadline. Before switching the PC off, run `dot_bridge compute extend LEASE --to-most`.
+
 The timer spreads the renewals of many leases over the hours before their ends. With enough time left it begins one each 10 seconds. The most urgent ones go first.
 
 Renewal uses the time from a service response. Without a current date, the bridge asks the service first.

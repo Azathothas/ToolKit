@@ -975,6 +975,20 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None):
         out.update(reason="keep_off" if off else "lease_kept", timer_process=timer)
         if off:
             out["detail"] = f"The timer no longer renews this lease: {out.get('lifetime')}."
+        else:
+            end = out["service_expires_at"]
+            from .compute_admission import prefix
+            from .compute_session import command_text
+
+            argv = prefix(manager) + ["extend", lease, "--to-most"]
+
+            deadline = f"The current grant lasts at least until {end}." if end else "The service deadline is unknown."
+            out.update(
+                offline_until=end,
+                offline_extend_argv=argv,
+                renews_while_pc_off=False,
+                detail=f"Nothing renews while the PC is off. {deadline} Before switching it off, run {command_text(argv)}.",
+            )
         return out, 0
     except OSError as exc:
         from . import lease_space

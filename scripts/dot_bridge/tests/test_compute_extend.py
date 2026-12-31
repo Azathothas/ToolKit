@@ -382,3 +382,14 @@ def test_keep_attempts_one_grant_when_keep_cannot_be_stored(running, monkeypatch
     assert code and report["reason"] == "keep_unconfirmed"
     assert report["service_expires_at"] == lifecycle.utc(9000)
     assert "keep" not in manager.record(HANDLE)["compute"]
+
+
+def test_keep_reports_offline_deadline_and_exact_command(running, monkeypatch):
+    from dot_bridge import compute_maintenance
+
+    monkeypatch.setattr(compute_maintenance, "ensure", lambda _: "running")
+    out, code = lifecycle.keep(running.m, "dev")
+    assert code == 0
+    assert out["offline_until"] == out["service_expires_at"] == lifecycle.utc(1600)
+    assert out["offline_extend_argv"][-3:] == ["extend", "dev", "--to-most"]
+    assert out["offline_until"] in out["detail"] and "PC is off" in out["detail"]
