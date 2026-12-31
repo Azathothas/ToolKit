@@ -743,7 +743,7 @@ def derive(manager, worker, row, *, report=True):
     if out["reason"] == "readiness_stale" and not failing and chosen == compute_platform.ROUTE:
         out.update(reason="portal_closed", error_class=Outcome.TRANSIENT.value, detail=compute_platform.PORTAL_CLOSED)
     if out["reason"] == "lease_restarted":
-        ended = member["restart"].get("reason") == compute_session.LISTENER_ENDED
+        ended = (member.get("restart") or {}).get("reason") == compute_session.LISTENER_ENDED
         what = "The lease's SSH server on the machine ended" if ended else "The machine restarted"
         detail = f"{what} and is not completely admitted again"
         if compute_maintenance.alive(manager.home):

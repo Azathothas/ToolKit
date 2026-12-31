@@ -276,6 +276,7 @@ GUEST_DOWN = {
     "restart-asked-for": {"restart": {"at": 1.0, "reason": "restarted", "requested": True}},
     "restart-found-by-the-timer": {"restart": {"at": 1.0, "reason": "restarted"}, "guest_repair_pending": True},
     "container-recorded-again": {"restart": {"at": 1.0, "changed": ["boot_id"], "container": True}},
+    "waits-for-its-repair": {"guest_repair_pending": True, "admission": "certifying", "admitted_at": 1.0},
     "stopped-by-hand": {"guest_stopped": True},
     "admission-incomplete": {"admission": "incomplete", "admitted_at": 1.0, "checks": {}},
     "guest-certifies": {"admission": "certifying", "admitted_at": 1.0, "recovery_certifying": True},
