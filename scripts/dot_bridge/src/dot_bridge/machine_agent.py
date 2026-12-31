@@ -1157,6 +1157,23 @@ def from_lead(root, earlier, request):
     return dict(request, **found)
 
 
+def owns_runner(folder, mark):
+    if not alive(mark):
+        return False
+    proc = Path("/proc") / str(mark["pid"])
+    try:
+        argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+        return (
+            len(argv) == 7
+            and argv[1] == b"-I"
+            and argv[3:6] == [b"run", os.fsencode(folder.parent.parent), os.fsencode(folder)]
+            and argv[6].isdigit()
+            and (proc / "fd" / os.fsdecode(argv[6])).samefile(folder / "runner.lock")
+        )
+    except OSError:
+        return False
+
+
 def halt(folder, unless=None):
     """End the running turn and drop queued ones. Signals reach only processes that are proven to be ours.
 
@@ -1172,7 +1189,7 @@ def halt(folder, unless=None):
     while running:
         # A runner that has just started writes its proof first. Look again until it is there.
         mark = read_json(folder / "runner.json")
-        if alive(mark) and told != mark["pid"]:
+        if owns_runner(folder, mark) and told != mark["pid"]:
             told = mark["pid"]
             signal_all({told: mark["start"]}, signal.SIGTERM)
         if time.monotonic() > end:
@@ -1180,7 +1197,7 @@ def halt(folder, unless=None):
         time.sleep(0.1)
         with locked(folder):
             running = runs(folder)
-    if running and alive(mark):
+    if running and owns_runner(folder, mark):
         signal_all(descendants(mark["pid"], mark["start"]) | {mark["pid"]: mark["start"]}, signal.SIGKILL)
     for _ in range(50):
         left = marked(current) if current else []

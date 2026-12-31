@@ -409,3 +409,16 @@ def test_orphan_cleanup_ignores_an_unmarked_record_with_matching_birth(orphaned,
     agent.write(path / "state.json", json.dumps(dict(state, child=agent.proof(began["stranger"].pid))))
     monkeypatch.setattr(agent, "ORPHANS_S", -1)
     assert began["stranger"].pid not in agent.end_orphans(folder)
+
+
+def test_a_runner_record_cannot_select_another_process(orphaned, monkeypatch):
+    agent, folder, _, _, began, _ = orphaned
+    agent.write(folder / "runner.json", json.dumps(agent.proof(began["stranger"].pid)))
+    checks = iter([True, False])
+    monkeypatch.setattr(agent, "runs", lambda _: next(checks))
+    monkeypatch.setattr(agent, "settle", lambda _: None)
+    sent = set()
+    monkeypatch.setattr(agent, "signal_all", lambda pids, _: sent.update(pids))
+    monkeypatch.setattr(agent, "marked", lambda *_: {})
+    agent.halt(folder)
+    assert began["stranger"].pid not in sent
