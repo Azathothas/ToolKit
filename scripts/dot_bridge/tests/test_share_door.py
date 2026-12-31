@@ -669,3 +669,11 @@ def test_protected_roots_do_not_open_their_subtrees(monkeypatch):
     finally:
         child.kill()
         child.wait()
+
+
+def test_an_empty_end_needs_no_process_or_keeper_lookup(monkeypatch):
+    def unexpected(*_):
+        pytest.fail("looked up exclusions for an empty signal set")
+
+    monkeypatch.setattr(share_door, "ancestors", unexpected)
+    assert share_door.end(set, unexpected) == (0, set())

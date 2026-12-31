@@ -214,11 +214,15 @@ def strike(pid, born, number):
 def end(find, spared=set):
     """End all processes that `find` names and `spared` does not, and look again until there are none. Returns how many
     ended, and those that did not."""
-    seen, running, mine = set(), {}, ancestors()
+    seen, running, mine = set(), {}, set()
     for attempt in range(30):
         # What was found once stays on the list: a keeper can end before the jobs that only it could name.
         before = [pid for pid, born in running.items() if birth(pid) == born]
-        found = (find() | descendants(before)) - mine - spared()
+        found = find() | descendants(before)
+        if found:
+            if not mine:
+                mine = ancestors()
+            found -= mine | spared()
         running = {pid: born for pid in found if (born := birth(pid))}
         seen.update(running.items())
         if not running:
