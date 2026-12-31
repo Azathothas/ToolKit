@@ -56,7 +56,7 @@ def registration(home, action, *, dry_run=False, service=Gateway):
     spec = scheduler.settings(home.resolve(), launcher, service.kind)
     helper = Path(spec["helper"])
     receipt = helper.with_name("receipt.json")
-    source = scheduler.check_source()
+    source = Path(scheduler.__file__).read_bytes()
     try:
         saved = json.loads(receipt.read_bytes()) if receipt.exists() else None
         if saved and (saved.get("name") != spec["name"] or saved.get("home") != spec["home"]):
@@ -83,7 +83,7 @@ def registration(home, action, *, dry_run=False, service=Gateway):
                 or not launcher.is_file()
                 or not home.is_dir()
                 or not receipt_matches
-                or (content != source and not (windows and content and scheduler.shipped_check(content)))
+                or (content != source and not (content and scheduler.shipped_check(content)))
             )
         )
         out = dict(
@@ -106,7 +106,11 @@ def registration(home, action, *, dry_run=False, service=Gateway):
             raise ValidationError("A scheduler entry with this name has no matching ownership receipt.")
         if action == "enable":
             service.require_ready(home, launcher)
-            if dry_run or (installed and not drift and not legacy_action and saved == spec and content == source):
+            if dry_run:
+                return out
+            if installed and not drift and not legacy_action and saved == spec:
+                if content != source:
+                    scheduler.atomic(helper, source)
                 return out
             scheduler.atomic(receipt, json.dumps(spec).encode())
             try:

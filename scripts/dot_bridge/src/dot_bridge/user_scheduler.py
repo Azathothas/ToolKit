@@ -321,24 +321,18 @@ def _register_xml(name, xml, existing):
         run(["schtasks.exe", "/Create", "/TN", name, "/XML", str(path), *(["/F"] if existing else [])])
 
 
-def check_source():
-    script = Path(__file__)
-    if sys.platform != "win32":
-        # The bytes are part of the user's registration. Preserve existing POSIX tasks across this update.
-        script = script.parent / "scheduler_templates/posix_check.py"
-    return script.read_bytes()
-
-
 def shipped_check(content):
     shipped = "6a45aa43e2c78b93f31276e55febcf2664bed4075d6a3373d133b48b5fb1efdf"
     return hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest() == shipped
 
 
 def upgrade_gateway_task(home, launcher, *, preview=False):
-    """Finish an owned Windows scheduler upgrade, including either interrupted receipt state."""
-    import xml.etree.ElementTree as ET
+    """Finish the gateway upgrade, including either interrupted Windows receipt state."""
+    return upgrade_scheduled_check(home, launcher, GATEWAY, preview=preview)
 
-    spec = settings(home, launcher)
+
+def upgrade_scheduled_check(home, launcher, kind, *, preview=False):
+    spec = settings(home, launcher, kind)
     helper = Path(spec["helper"])
     receipt = helper.with_name("receipt.json")
     if helper.is_symlink() or receipt.is_symlink() or helper.parent.is_symlink():
@@ -347,6 +341,15 @@ def upgrade_gateway_task(home, launcher, *, preview=False):
         saved = json.loads(read(receipt))
     except FileNotFoundError:
         return False
+    if not windows_gateway(spec):
+        if saved != spec or not helper.is_file() or not shipped_check(read(helper)) or inspect(spec) != (True, False):
+            return False
+        if not preview:
+            atomic(helper, Path(__file__).read_bytes())
+        return True
+
+    import xml.etree.ElementTree as ET
+
     if not gateway_receipt(spec, saved):
         return False
     name = spec["name"]
@@ -375,7 +378,7 @@ def upgrade_gateway_task(home, launcher, *, preview=False):
             if windows_registration(spec) != (True, False, spec["python"]):
                 raise OSError("The gateway task differs after registration.")
         if refresh:
-            atomic(helper, check_source())
+            atomic(helper, Path(__file__).read_bytes())
         if saved != spec:
             atomic(receipt, json.dumps(spec).encode())
     return change_action or refresh or saved != spec

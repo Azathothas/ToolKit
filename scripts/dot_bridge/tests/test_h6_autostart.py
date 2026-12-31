@@ -222,19 +222,46 @@ def test_enable_uses_registered_task_state(profile, monkeypatch, retained):
     assert ["schtasks.exe", "/Change", "/TN", spec["name"], "/ENABLE"] in calls
 
 
-@pytest.mark.parametrize("platform", ["darwin", "linux"])
-def test_posix_registration_keeps_its_standalone_check_bytes(profile, platform, monkeypatch):
-    import hashlib
+@pytest.mark.parametrize("kind", [user_scheduler.GATEWAY, user_scheduler.LEASES])
+@pytest.mark.parametrize("refresh", ["enable", "update"])
+def test_linux_recognizes_and_refreshes_the_released_check(profile, monkeypatch, kind, refresh):
+    import subprocess
+    from dot_bridge import install_mcp
+    from dot_bridge.compute_autostart import Leases
 
-    home, _ = profile
-    monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(autostart.Gateway, "require_ready", lambda *_: None)
-    present = []
-    monkeypatch.setattr(user_scheduler, "inspect", lambda _: (bool(present), False))
-    monkeypatch.setattr(user_scheduler, "enable", lambda *_: present.append(True))
-    helper = Path(autostart.registration(home, "enable")["helper"])
-    assert (
-        hashlib.sha256(helper.read_bytes()).hexdigest()
-        == "f0884251451fdb87974de61ffbf53c13d34460291c30f219d36df1d7b22348de"
-    )
-    assert not autostart.registration(home, "status")["drift"]
+    home, launcher = profile
+    service = autostart.Gateway if kind == user_scheduler.GATEWAY else Leases
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(service, "require_ready", lambda *_: None)
+    monkeypatch.setattr(user_scheduler, "inspect", lambda _: (True, False))
+    monkeypatch.setattr(user_scheduler, "enable", lambda *_: pytest.fail("unchanged registration was replaced"))
+    spec = user_scheduler.settings(home, launcher, kind)
+    helper = Path(spec["helper"])
+    old = subprocess.check_output(["git", "show", "3dd89c019:scripts/dot_bridge/src/dot_bridge/user_scheduler.py"])
+    helper.parent.mkdir(parents=True)
+    helper.with_name("receipt.json").write_text(json.dumps(spec))
+
+    def status():
+        return autostart.registration(home, "status", service=service)
+
+    def update(preview):
+        return install_mcp.update_codex_config(
+            home, command=str(launcher), bootstrap=True, preserve_settings=True, dry_run=preview
+        )
+
+    edited = old + b"\n# local edit\n"
+    helper.write_bytes(edited)
+    assert status()["drift"]
+    update(False)
+    assert helper.read_bytes() == edited
+    helper.write_bytes(old)
+    result = status()
+    assert result["registered"] and not result["drift"] and "detail" not in result
+    if refresh == "enable":
+        autostart.registration(home, "enable", service=service)
+    else:
+        update(True)
+        assert helper.read_bytes() == old
+        update(False)
+    assert helper.read_bytes() == Path(user_scheduler.__file__).read_bytes()
+    assert not status()["drift"]

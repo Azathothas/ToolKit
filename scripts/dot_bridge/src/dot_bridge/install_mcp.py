@@ -997,13 +997,14 @@ def update_codex_config(
 
         others = repair_codex_file(resolved_home, desired["command"], apply=not dry_run, managed=False)
     task_note = None
-    task_changed = False
-    if sys.platform == "win32" and bootstrap and not uninstall:
-        from .user_scheduler import upgrade_gateway_task
+    if bootstrap and not uninstall:
+        from .user_scheduler import LEASES, upgrade_gateway_task, upgrade_scheduled_check
 
         try:
-            task_changed = upgrade_gateway_task(resolved_home, Path(desired["command"]), preview=dry_run)
-            if task_changed:
+            launcher = Path(desired["command"])
+            gateway_changed = upgrade_gateway_task(resolved_home, launcher, preview=dry_run)
+            upgrade_scheduled_check(resolved_home, launcher, LEASES, preview=dry_run)
+            if sys.platform == "win32" and gateway_changed:
                 task_note = (
                     "Would update the scheduled gateway check. Preview made no changes."
                     if dry_run
@@ -1011,7 +1012,7 @@ def update_codex_config(
                 )
         except Exception as exc:
             # Scheduler diagnostics may contain private command lines. Keep the result safe and the update usable.
-            task_note = f"Gateway task upgrade incomplete ({type(exc).__name__}). The next update will retry."
+            task_note = f"Scheduled check upgrade incomplete ({type(exc).__name__}). The next update will retry."
             if not dry_run:
                 try:
                     path = resolved_home / ".dot_bridge/logs/bridge.log"
