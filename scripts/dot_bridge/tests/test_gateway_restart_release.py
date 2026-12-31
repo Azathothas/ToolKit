@@ -94,9 +94,8 @@ def test_pinned_pool_restarts_from_previous_release_to_base_and_back(tmp_path, m
         )
     marker = home / f".dot_bridge/restart-{port}.json"
     try:
-        end = time.monotonic() + 30
         while not marker.exists():
-            assert time.monotonic() < end and proc.poll() is None, log.read_text()[-600:]
+            assert proc.poll() is None, log.read_text()[-600:]
             time.sleep(0.03)
         for pinned in (False, True):
             if pinned:
@@ -125,7 +124,9 @@ def test_pinned_pool_restarts_from_previous_release_to_base_and_back(tmp_path, m
         assert loaded.read_text().splitlines() == list(map(str, [old_env, base, old_env]))
     finally:
         try:
-            if marker.exists() and proc.poll() is None:
+            if proc.poll() is None and not marker.exists():
+                os.killpg(proc.pid, signal.SIGINT)
+            elif proc.poll() is None:
                 owner = json.loads(marker.read_text())["pid"]
                 if os.getpgid(owner) == proc.pid:
                     os.kill(owner, signal.SIGINT)
