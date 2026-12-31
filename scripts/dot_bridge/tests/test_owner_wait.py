@@ -70,6 +70,8 @@ def test_json_claim_has_one_budget_across_posts(h, monkeypatch, pooled, status):
         assert replies[-1] == (503, "server_busy", "60")
         assert "still running since" in error["message"]
         assert error["turn_state"] == "in_progress" and error["running_since"]
+    elif status == "completed":
+        assert all(code == 503 and kind == "server_busy" and int(delay) > 0 for code, kind, delay in replies)
     elif status == "outage":
         assert [r[0] for r in replies] == [503, 503, 409]
     else:
@@ -129,3 +131,67 @@ def test_refusal_clock_disappears_with_the_receipt_owner(tmp_path):
         first, _ = replay.owner_wait(root, key)
         assert replay.owner_wait(root, key)[0] == first
     assert not (root / (key + ".wait")).exists()
+
+
+def test_repeat_before_complete_receipt_is_published(h, monkeypatch):
+    h.service.steps = 0
+    publishing, release = Event(), Event()
+    save = replay.Receipt.save
+
+    def hold_complete(receipt, **data):
+        if data.get("state") == "complete":
+            assert receipt.data["state"] == "active"
+            publishing.set()
+            assert release.wait(30)
+        return save(receipt, **data)
+
+    monkeypatch.setattr(replay.Receipt, "save", hold_complete)
+    client = Client(h, stream=False).say()
+    with ThreadPoolExecutor(1) as jobs:
+        owner = jobs.submit(client.post)
+        try:
+            assert publishing.wait(15)
+            repeat = Client(h, stream=False).say()
+            assert repeat.post() is None
+            status, code, delay = repeat.failures[-1]
+            assert (status, code) == (503, "server_busy")
+            assert int(delay) > 0
+        finally:
+            release.set()
+        answer = owner.result(20)
+    assert answer["output_text"] == "finished after 0"
+    assert repeat.post() == answer
+    assert len(h.asb.added) == 1 and not h.asb.interrupts
+
+
+def test_repeat_while_writer_receives_rejected_admission(h, monkeypatch):
+    rejected, release = Event(), Event()
+    row = {"admissionOutcome": "ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_REJECTED"}
+    history = h.asb.list_turns
+    attempts = []
+
+    def reject(thread, text, *, client_user_message_id=None, **kwargs):
+        attempts.append(client_user_message_id)
+        row["clientUserMessageId"] = client_user_message_id
+        rejected.set()
+        assert release.wait(30)
+        return row
+
+    def list_turns(*args, **kwargs):
+        return {"data": {"values": [row]}} if rejected.is_set() else history(*args, **kwargs)
+
+    monkeypatch.setattr(h.asb, "add_user_message", reject)
+    monkeypatch.setattr(h.asb, "list_turns", list_turns)
+    with ThreadPoolExecutor(1) as jobs:
+        owner = jobs.submit(Client(h, stream=False).say().post)
+        try:
+            assert rejected.wait(15)
+            repeat = Client(h, stream=False).say()
+            assert repeat.post() is None
+            status, code, delay = repeat.failures[-1]
+            assert (status, code) == (503, "server_busy")
+            assert int(delay) > 0 and len(attempts) == 1 and attempts[0]
+        finally:
+            release.set()
+        assert owner.result(20) is None
+    assert not h.asb.added
