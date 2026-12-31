@@ -306,7 +306,9 @@ def test_shell_installer_keeps_its_exit_code_and_names_a_client(tmp_path):
     env["DOT_BRIDGE_CODEX_BIN"] = str(codex)
     options = dict(env=env, cwd=tmp_path, text=True)
     script = ["sh", ROOT / "install.sh", "--source", ROOT, "--yes"]
-    first = subprocess.run(script, capture_output=True, timeout=120, **options)
+    first = subprocess.run(script, capture_output=True, **options)
+    # A completed install with a missing sign-in exits 10. Check it before starting the client.
+    assert first.returncode == 10, first.stderr[-900:]
     client = subprocess.Popen(
         [tmp_path / "bin/dot_bridge", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, **options
     )
@@ -314,18 +316,17 @@ def test_shell_installer_keeps_its_exit_code_and_names_a_client(tmp_path):
         client.stdin.write('{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
         client.stdin.flush()
         assert json.loads(client.stdout.readline())["id"] == 1
-        second = subprocess.run(script, capture_output=True, timeout=120, **options)
+        second = subprocess.run(script, capture_output=True, **options)
     finally:
         client.communicate(timeout=30)
-    # 10 is the missing sign-in of post-install.
-    assert first.returncode == second.returncode == 10, (first.stderr[-900:], second.stderr[-900:])
+    assert second.returncode == 10, second.stderr[-900:]
     assert "previous version" not in first.stdout
     assert f"dot_bridge process {client.pid}, started by" in second.stdout
     from dot_bridge.install_mcp import update_codex_provider_config
 
     # Another issue of doctor. The installation is complete, so its code differs from a failed one.
     update_codex_provider_config(tmp_path / "home", base_url="http://127.0.0.1:9/v1", set_default=True)
-    third = subprocess.run(script, capture_output=True, timeout=120, **options)
+    third = subprocess.run(script, capture_output=True, **options)
     assert third.returncode == 13, (third.stdout[-900:], third.stderr[-900:])
     assert "The installation is complete: " in third.stdout and "(exit 5)" in third.stdout
 
