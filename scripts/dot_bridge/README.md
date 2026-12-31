@@ -264,6 +264,16 @@ For one-step setup, use a trusted local script. Verify the SHA-256 of a download
 
 On Windows, the script adds the public command directory to your user PATH. Open a new terminal. Uninstall removes the entry the script added.
 
+In Windows PowerShell 5.1, the installer prepends the built-in modules directory to `PSModulePath` for that process.
+
+The Windows installer records its selected store in `.dot-bridge-store`, inside the directory printed by `uv tool dir`.
+An existing installation keeps its recorded location. New installations normally use `%USERPROFILE%/.db/`.
+With redirected local app data on the tools volume, the installer uses `%LOCALAPPDATA%/db/`.
+If local app data is on another volume, the installer creates `db/` beside the uv tools directory.
+
+Verified release wheels are cached under `%LOCALAPPDATA%/DotBridge/wheels/` on Windows.
+On Linux, the cache is `$XDG_DATA_HOME/dot-bridge/wheels/` or, by default, `~/.local/share/dot-bridge/wheels/`.
+
 Pass the release tag with `--ref` on Unix or `-Ref` on Windows. The installer compares the archive's files and executable bits with the release site's Git tree before building. For an independent checksum, pass `--sha256 DIGEST` or `-Sha256 DIGEST` from a trusted publisher. Use `--source FILE.zip` or `-Source FILE.zip` with that digest for a local mirror copy. The installer keeps the verified wheel in its per-user wheels directory.
 
 Preview with `--dry-run` or `-DryRun`. Only an existing installation can preview setup. The preview uses that version. Rerun without the preview flag to replace the tool.

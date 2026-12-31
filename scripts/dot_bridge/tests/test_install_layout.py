@@ -493,3 +493,24 @@ def test_store_migration_leaves_unrelated_rollback_and_retirement_files(layout, 
     upgrade_install.retire(root, bins, uninstall=True)
     assert personal.read_text() == "user notes"
     assert (folder / "settings").read_bytes() == b"keep"
+
+
+def test_install_guide_identifies_both_new_windows_store_locations(layout, tmp_path, monkeypatch):
+    root, _ = layout
+    profile = tmp_path / "profile"
+    local = profile / "AppData" / "Local"
+    redirected = tmp_path / "data"
+    local.mkdir(parents=True)
+    redirected.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: profile))
+    guide = (ROOT / "README.md").read_text(encoding="utf-8").split("## Install\n", 1)[1].split("\n## ", 1)[0]
+    for data, base, variable in ((local, profile, "%USERPROFILE%"), (redirected, redirected, "%LOCALAPPDATA%")):
+        suffix = upgrade_install.store_parent(root, data).relative_to(base).as_posix()
+        assert f"{variable}/{suffix}/" in guide
+    assert upgrade_install.STORE_POINTER in guide and "uv tool dir" in guide
+
+
+def test_install_guide_covers_the_inherited_module_path():
+    guide = (ROOT / "README.md").read_text(encoding="utf-8").split("## Install\n", 1)[1].split("\n## ", 1)[0]
+    line = next((line for line in guide.splitlines() if "PSModulePath" in line), "")
+    assert all(word in line for word in ("Windows PowerShell 5.1", "prepends", "process"))
