@@ -186,7 +186,8 @@ def test_switch_host_origin_and_upgrade_guards(relay):
     h, client, received, _, _ = relay
     assert client.get(USAGE, headers={"Host": "invalid.example"}).status_code == 403
     assert client.get(USAGE, headers={"Origin": "https://example.org"}).status_code == 403
-    assert client.get(USAGE, headers={"Upgrade": "websocket"}).status_code == 502
+    refused = client.get(USAGE, headers={"Upgrade": "websocket"})
+    assert refused.status_code == 502 and refused.json()["error"]["code"] == "unsupported_upgrade"
     assert client.get("/v1/codex/usage").status_code == 401
     desktop.use_backend(h.home, "codex")
     assert client.get(USAGE).status_code == 404

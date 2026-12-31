@@ -1839,6 +1839,25 @@ def create_http_server(
             self._mcp_connection: tuple[str, str] | None = None
             super().setup()
 
+        error_content_type = "application/json; charset=utf-8"
+        error_message_format = '{"error":{"type":"invalid_request_error","code":"invalid_http_request","message":"%(message)s. %(explain)s"}}'
+
+        def send_error(self, code, message=None, explain=None):
+            # The parser may reject the first line before request state exists. Keep its framing,
+            # including HEAD, and use only fixed text in the reason phrase and the JSON body.
+            if not self.command:
+                # A rejected request line has no parsed version. HTTP/0.9 would omit the status and headers.
+                self.request_version = self.protocol_version
+                if self.raw_requestline.split(None, 1)[:1] == [b"HEAD"]:
+                    self.command = "HEAD"
+            action = {
+                414: "Shorten the request target.",
+                431: "Reduce the request headers.",
+                501: "Use a supported HTTP method.",
+                505: "Send the request using HTTP/1.1.",
+            }.get(code, "Correct the HTTP request syntax.")
+            super().send_error(code, explain=action)
+
         def send_response(self, code, message=None):
             self._answered = True
             self._response_status = code

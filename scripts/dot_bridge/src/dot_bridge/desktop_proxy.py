@@ -195,14 +195,15 @@ def forward(
     responding = False
     metadata: Iterable[tuple[str, str]] = ()
 
-    def reply(code: int, body: bytes, content_type: str = "text/plain") -> None:
+    def reply(code: int, payload: dict) -> None:
         nonlocal status, responding
+        body = json.dumps(payload).encode()
         status = code
         responding = True
         handler.send_response_only(status)
         for name, value in metadata:
             handler.send_header(name, value)
-        handler.send_header("Content-Type", content_type)
+        handler.send_header("Content-Type", "application/json")
         handler.send_header("Content-Length", str(len(body)))
         handler.send_header("Connection", "close")
         handler.send_header("Cache-Control", "no-store")
@@ -210,11 +211,19 @@ def forward(
         if method != "HEAD":
             handler.wfile.write(body)
 
+    def refuse(status: int, code: str, message: str) -> None:
+        kind = "server_error" if status >= 500 else "invalid_request_error"
+        reply(status, {"error": {"type": kind, "code": code, "message": message}})
+
     try:
         if not ip_address(handler.client_address[0]).is_loopback:
-            return reply(403, b"Loopback clients only")
+            return refuse(403, "loopback_required", "This relay accepts local connections only. Connect over loopback.")
         if handler.headers.get("Upgrade") or method == "CONNECT":
-            return reply(502, b"The signed-in relay does not support WebSocket upgrades or tunnels")
+            return refuse(
+                502,
+                "unsupported_upgrade",
+                "The relay cannot upgrade or tunnel this connection. Use a regular HTTP request.",
+            )
         parts = urlsplit(base)
         connection = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
         handler.connection.settimeout(600)
@@ -268,7 +277,9 @@ def forward(
                         },
                     )
         except BadBody:
-            return reply(400, b"Invalid request framing")
+            return refuse(
+                400, "invalid_request_framing", "Invalid request framing. Correct the body length or transfer encoding."
+            )
         except (OSError, http.client.HTTPException, ValueError, EOFError, RecursionError, zlib.error) as exc:
             if row:
                 row["end"] = type(exc).__name__
@@ -276,14 +287,16 @@ def forward(
             if responding:
                 return
             if not patch:
-                return reply(502, b"The backend-api upstream is unavailable")
+                return refuse(
+                    502, "upstream_unavailable", "The backend-api upstream is unavailable. Try the request again."
+                )
         finally:
             if token is not None:
                 network.observation.reset(token)
                 rpc_log.finish(row, started)
             conn.close()
         payload = dot_snapshot(upstream, quota(), int(time.time()))
-        reply(200, json.dumps(payload).encode(), "application/json")
+        reply(200, payload)
     except OSError:
         # The client disconnected during a write. No second response is possible.
         return
