@@ -187,3 +187,20 @@ def test_tailnet_refuses_before_writing(setup, capsys, all_profiles):
     assert cli.main([*argv, "--route", "tailnet", "--json"]) != 0
     assert "compute ssh LEASE --route tailnet" in json.loads(capsys.readouterr().out)["detail"]
     assert config.read_bytes() == b"# existing"
+
+
+@pytest.mark.parametrize("all_profiles", [False, True])
+def test_output_describes_hosts_route_and_include(setup, capsys, all_profiles):
+    config, argv, records = setup
+    if not all_profiles:
+        argv.remove("--all-profiles")
+    assert cli.main([*argv, "--route", "portal", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["file"] == str(config) and report["route"] == "portal"
+    assert {r["host"] for r in report["hosts"]} >= {C + ".dbr"}
+    assert report["include"] == compute_session.include_line(config)
+    for rows in records.values():
+        rows.clear()
+    assert cli.main(argv) == 0
+    captured = capsys.readouterr()
+    assert "0 hosts" in captured.err + captured.out

@@ -4876,25 +4876,53 @@ def main(argv: list[str] | None = None) -> int:
 
                     report, code = None, run_known_host(manager, args.handle)
                 elif args.compute_action == "ssh-config":
-                    from .compute_session import SUFFIX, include_line, resolve_handle, ssh_config, write_ssh_names
+                    from .compute_session import (
+                        SUFFIX,
+                        guest_aliases,
+                        include_line,
+                        resolve_handle,
+                        ssh_config,
+                        write_ssh_names,
+                    )
                     from .fileio import atomic_write_bytes
 
                     host = args.name.removesuffix(SUFFIX) if args.name else None
                     worker = resolve_handle(manager, args.name) if args.name is not None else None
                     config = ssh_config(pctx.codex_home, route=args.route, host=host, worker=worker)
+                    rows = {}
+
+                    def records():
+                        nonlocal rows
+                        rows = manager.records()
+                        return rows
+
                     try:
                         if host is None:
-                            write_ssh_names(pctx.codex_home, manager.records)
+                            write_ssh_names(pctx.codex_home, records)
                         if args.output is not None:
                             atomic_write_bytes(args.output, config.encode("utf-8"), require_private=True)
                     except OSError as exc:
                         raise ValidationError(f"Could not write private SSH configuration: {exc}") from exc
+                    report, code = None, 0
                     if args.output is None:
                         sys.stdout.write(config)
                     else:  # In two forms on Windows: Git's own ssh silently leaves out the first one.
                         line = include_line(args.output.resolve())
-                        print(f"For ssh NAME.dbr, put this line at the top of ~/.ssh/config:\n{line}", file=sys.stderr)
-                    report, code = None, 0
+                        if host:
+                            hosts = [dict(host=host + SUFFIX, handle=worker)]
+                        else:
+                            running = {
+                                k: v for k, v in rows.items() if v.get("state") == "running" and v.get("compute")
+                            }
+                            names = {**{k: k for k in running}, **guest_aliases(running)}
+                            hosts = [dict(host=n + SUFFIX, handle=k) for n, k in sorted(names.items())]
+                        if args.as_json:
+                            report = dict(file=str(args.output.resolve()), hosts=hosts, route=args.route, include=line)
+                        else:
+                            print(
+                                f"{len(hosts)} hosts. Put this line at the top of ~/.ssh/config:\n{line}",
+                                file=sys.stderr,
+                            )
                 elif args.compute_action in ("ssh", "attach"):
                     from .compute_admission import connect
 

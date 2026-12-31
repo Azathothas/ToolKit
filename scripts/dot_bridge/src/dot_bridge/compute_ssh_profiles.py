@@ -100,5 +100,5 @@ def combined(home, args):
         ) from exc
     include = include_line(args.output.resolve())
     if args.as_json:
-        return dict(hosts=hosts, include=include)
-    return "\n".join([*(f"{row['host']}  {row['profile']}" for row in hosts), include])
+        return dict(file=str(args.output.resolve()), hosts=hosts, route=args.route, include=include)
+    return "\n".join([f"{len(hosts)} hosts.", *(f"{row['host']}  {row['profile']}" for row in hosts), include])
