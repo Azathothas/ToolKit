@@ -195,3 +195,39 @@ def test_optional_enrollment_only_skips_absent_credentials(monkeypatch, configur
     verdict = observe(lambda: node.enroll(Mock(), HANDLE, {"compute": {"guest_options": {}}}, "portal"))
     assert verdict["ok"] is False
     assert (verdict["reason"] == "skipped_unconfigured") is (not configured)
+
+
+@pytest.mark.parametrize("network,route", [("warp", None), ("podnet", "warp")])
+def test_via_warp_restart_records_engine_and_way(monkeypatch, network, route):
+    from contextlib import nullcontext
+    from dot_bridge import compute_admission, compute_draft, compute_lifecycle
+
+    manager = Mock()
+    member = {"guest_options": {}, "guest_net": "passt"}
+    manager.record.return_value = {"state": "running", "compute": member}
+    for module, name in [
+        (guest, "operation"),
+        (compute_lifecycle, "warn_during_command"),
+        (compute_admission, "authority_check"),
+    ]:
+        monkeypatch.setattr(module, name, lambda *a, **kw: nullcontext())
+    for module, name in [
+        (guest, "require_compute_config"),
+        (session, "require_same_disk"),
+        (compute_draft, "access"),
+        (compute_admission, "record_failure"),
+        (compute_admission, "prefix"),
+    ]:
+        monkeypatch.setattr(module, name, lambda *a: [])
+    monkeypatch.setattr(session, "resolve_handle", lambda *a: HANDLE)
+    monkeypatch.setattr(compute_draft, "compute_receipt", lambda row: member)
+    monkeypatch.setattr(guest.compute_keys, "fingerprint", lambda key: "pin")
+    monkeypatch.setattr(
+        guest,
+        "control",
+        lambda *a: dict(name=NAME, machine_id="a" * 32, host_key="test", network=network, route=route, engine="router"),
+    )
+    guest.command(
+        manager, SimpleNamespace(handle=HANDLE, guest_action="restart", net=None, size=None, ram_percent=None)
+    )
+    assert (member["guest_net"], member["guest_engine"]) == ("warp", "router")

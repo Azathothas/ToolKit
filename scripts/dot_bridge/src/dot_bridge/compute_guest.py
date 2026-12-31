@@ -623,6 +623,13 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
     return data
 
 
+def record_network(member, data):
+    network = data.get("network")
+    if network in {"warp", "podnet", "passt"}:
+        member["guest_net"] = "warp" if network == "podnet" and data.get("route") == "warp" else network
+        member["guest_engine"] = data.get("engine", "inproc")
+
+
 def command(manager, args):
     from .compute_draft import compute_receipt
     from .compute_lifecycle import warn_during_command
@@ -697,9 +704,7 @@ def command(manager, args):
                     member["guest_stopped"] = False
                 if args.guest_action == "restart" and member.get("admitted_at"):
                     member["restart"] = {"at": time.time(), "reason": "restarted", "requested": True}
-                if data.get("network") in {"passt", "podnet"}:
-                    member["guest_engine"] = data.get("engine", "inproc")
-                    member["guest_net"] = data["network"]
+                record_network(member, data)
                 manager._store(worker, row)
                 data = {k: v for k, v in data.items() if k not in {"machine_id", "host_key"}}
                 data["host_fingerprint"] = compute_keys.fingerprint(observed["host_key"])
@@ -982,8 +987,7 @@ def setup(manager, worker, row, platform_key):
     member["uml_identity"] = {k: data[k] for k in ("name", "machine_id", "host_key")}
     member["ssh"] = listener
     member["tailnet_wish"] = wish
-    member["guest_engine"] = data.get("engine", "inproc")
-    member["guest_net"] = data["network"]
+    record_network(member, data)
     if end := guest_end(data.get("guest_end")):
         member["guest_end"] = end
     member["guest_ca_sha256"] = cert
