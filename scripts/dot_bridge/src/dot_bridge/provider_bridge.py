@@ -4095,12 +4095,14 @@ class WorkerBridge:
         result = receipt.evidence(session.pool.asb, session.thread_id)
         if result.outcome == "incomplete":
             receipt.save(**saved)
-            if final := receipt.wait_limit():
-                raise final
-            raise BridgeError(
-                "The history search is incomplete. Retry with the same key to continue checking.",
+            delay = replay.OUTAGE_RETRY_S
+            error = BridgeError(
+                f"The history search is incomplete. Retry with the same key after {delay} seconds to continue checking.",
                 code="upstream_unavailable",
+                details={"reconcile_after": delay},
             )
+            error.retry_after = delay
+            raise error
         submitted = saved.get("submitted", [])
         if result.outcome == "not_admitted" and not submitted and not saved.get("turn_id"):
             # Only the original request, under its receipt and binding locks, may retry this mutation.

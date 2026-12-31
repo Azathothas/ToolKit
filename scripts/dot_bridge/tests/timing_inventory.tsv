@@ -1604,7 +1604,6 @@ test_pool_recovery.py	2411	test_joined_reader_times_out_after_headers_and_resume
 test_pool_recovery.py	2500	test_failed_interrupt_keeps_original_turn_open	PRIOR_WAIT_S	0.0
 test_pool_recovery.py	2557	test_repeat_preserves_unstopped_turn_on_another_gateway	MAX_UNCERTAIN_S	0.0
 test_pool_recovery.py	2558	test_repeat_preserves_unstopped_turn_on_another_gateway	UNCERTAIN_S	0.0
-test_pool_recovery.py	2647	test_pause_counts_submission_after_lost_ack	client.patience	1.0
 test_portal_relay.py	71	until	time.sleep	0.1
 test_portal_relay.py	191	router.start	embedded time.sleep	600.0
 test_portal_relay.py	245	test_the_keeper_follows_the_router_and_brings_the_relay_back	time.sleep	2.5

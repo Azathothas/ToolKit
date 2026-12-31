@@ -2186,9 +2186,13 @@ def test_pooled_wait_expires_across_requests_and_restart(h, monkeypatch, wait):
                 assert client.post() is None
         else:
             assert client.post() is None
-        assert client.failures[-1][0] == (503 if elapsed < 60 else 409), (client.failures, client.message)
+        if wait == "history search":
+            status, code, delay = client.failures[-1]
+            assert (status, code) == (503, "upstream_unavailable") and int(delay) > 0
+        else:
+            assert client.failures[-1][0] == (503 if elapsed < 60 else 409), (client.failures, client.message)
     assert len(h.asb.added) == 1 and not h.asb.interrupts
-    assert "replay resolve" in client.message
+    assert ("same key" if wait == "history search" else "replay resolve") in client.message
 
 
 @pytest.mark.parametrize("reader", ["attach", "circuit", "finished history"])
@@ -2630,7 +2634,7 @@ def test_paused_account_tracks_tool_across_restart(h):
     assert len(h.asb.added) == 1
 
 
-def test_pause_counts_submission_after_lost_ack(h):
+def test_pause_counts_submission_after_lost_ack(h, monkeypatch):
     from dot_bridge.gateway_share import Shares
 
     client = Client(h).say()
@@ -2644,7 +2648,6 @@ def test_pause_counts_submission_after_lost_ack(h):
 
     h.service.reply = offline
     h.service.silent = True
-    client.patience = 1.0
     assert client.post() is None
     assert len(h.service.running()) == 1
     shares = Shares(h.home)
@@ -2653,7 +2656,12 @@ def test_pause_counts_submission_after_lost_ack(h):
     assert row["unconfirmed"] or row["running"]
     h.service.down = False
     h.service.wake(old=True)
-    client.patience = ANSWER_S
+    # The history search can take longer than the receipt's first-refusal budget.
+    with monkeypatch.context() as slow:
+        slow.setattr(replay, "lookup", lambda *_: replay.Lookup("incomplete"))
+        slow.setattr(replay.Receipt, "_wait_age", lambda self, field: replay.MAX_OUTAGE_S)
+        assert client.post() is None
+        assert client.failures[-1][0] == 503 and int(client.failures[-1][2]) > 0, (client.failures, client.message)
     assert client.work(12) == "finished after 1"
     [row] = shares.list()
     assert not row["running"] and not row["unconfirmed"] and row["last_use_at"]
