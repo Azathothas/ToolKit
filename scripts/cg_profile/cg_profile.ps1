@@ -3214,7 +3214,7 @@ function Assert-SafeToTrash([string]$Path, [object[]]$Others) {
 # the same volume so the move is a rename. The state is read back afterwards.
 function Move-ToTrash {
     [CmdletBinding(SupportsShouldProcess)]
-    param([string]$Path, [string]$Label)
+    param([string]$Path, [string]$Label, [string]$CodexHome)
     if (-not [IO.Directory]::Exists($Path)) { return }
     $trash = [IO.Path]::Combine([IO.Path]::GetDirectoryName($Path), '.cg-trash')
     $stamp = Get-FileStamp
@@ -3226,7 +3226,12 @@ function Move-ToTrash {
     for ($n = 2; [IO.Directory]::Exists($dest) -or [IO.File]::Exists($dest); $n++) { $dest = [IO.Path]::Combine($trash, "$base-$n") }
     if (-not $PSCmdlet.ShouldProcess($Path, "Move to $dest")) { return }
     [void][IO.Directory]::CreateDirectory($trash)
-    [IO.Directory]::Move($Path, $dest)
+    if (((Test-PathEqual $CodexHome $Path) -or (Test-PathWithin $CodexHome $Path)) -and
+        [IO.File]::Exists([IO.Path]::Combine($CodexHome, '.dot_bridge', 'podssh', 'active.json'))) {
+        $result = Invoke-DotBridge @('_move-profile-data', $Path, $dest, $CodexHome)
+        if ($result.Code -ne 0) { throw "Could not move the profile. $($result.Text)" }
+    }
+    else { [IO.Directory]::Move($Path, $dest) }
     if ([IO.Directory]::Exists($Path) -or -not [IO.Directory]::Exists($dest)) {
         throw "Moving '$Path' to '$dest' did not take effect; check both folders."
     }
@@ -3286,7 +3291,12 @@ function Invoke-Remove {
             if ($rr.Exists -and -not $rr.Strict -and -not $Force) {
                 throw "The config holds comments or other text that is not strict JSON, and removing '$name' would rewrite it without them. Nothing was moved. Take them out with 'edit', or add -Force."
             }
-            foreach ($d in $curDirs) { Move-ToTrash $d $k }
+            # Refuse a busy login before moving a separate desktop folder.
+            if ($curDirs.Count -gt 1 -and $v.CodexHomeDir -and
+                [IO.File]::Exists([IO.Path]::Combine($v.CodexHomeDir, '.dot_bridge', 'podssh', 'active.json'))) {
+                $curDirs = @($v.CodexHomeDir) + @($curDirs | Where-Object { -not (Test-PathEqual $_ $v.CodexHomeDir) })
+            }
+            foreach ($d in $curDirs) { Move-ToTrash $d $k $v.CodexHomeDir }
         }
         elseif ($rr.Exists -and -not $rr.Strict -and -not $Force) {
             throw "The config holds comments or other text that is not strict JSON, and this change would rewrite the file without them. Take them out with 'edit' (a profile's 'notes' keeps a remark), or add -Force to rewrite it."

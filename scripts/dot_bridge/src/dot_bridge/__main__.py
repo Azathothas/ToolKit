@@ -75,6 +75,19 @@ def run() -> None:
     from .release_layout import forward
 
     forward("dot_bridge")
+    if sys.argv[1:2] == ["_move-profile-data"] and len(sys.argv) == 5:
+        from .errors import BridgeError
+        from .podssh_pool import move_profile
+
+        try:
+            move_profile(*map(Path, sys.argv[2:]))
+        except BridgeError as exc:
+            print(str(exc))  # Read by the profile manager.
+            raise SystemExit(1) from None
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"Could not move the profile data: {exc}. Check the source and recovery folders before retrying.")
+            raise SystemExit(1) from None
+        raise SystemExit(0)
     if sys.argv[1:2] == ["_lease-timer"]:  # From the timer of the program before an update (compute_maintenance).
         from .compute_maintenance import look_again
 

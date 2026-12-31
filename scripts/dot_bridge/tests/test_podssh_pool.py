@@ -69,9 +69,9 @@ def wait_until(predicate):
     pytest.fail("cleanup timed out")
 
 
-@pytest.mark.parametrize("end", ["down", "off", "deleted", "expired", "replaced", "lost_home", "killed"])
+@pytest.mark.parametrize("end", ["down", "off", "deleted", "purged", "expired", "replaced", "lost_home", "killed"])
 def test_real_cleanup(admitted, ssh_client, monkeypatch, end):  # noqa: F811
-    import shutil
+    from pathlib import Path
     import subprocess
     import sys
 
@@ -118,10 +118,26 @@ def test_real_cleanup(admitted, ssh_client, monkeypatch, end):  # noqa: F811
             assert proc.remote_exit and proc.returncode == 255 and proc.stdout == b"ok"
         if end == "off":
             pool.compute_switch.command(home, "off")
-        elif end == "deleted":
-            shutil.rmtree(service.root)
-        elif end == "lost_home":
-            shutil.rmtree(mux.home)
+        elif end == "purged":
+            trash = home.with_name(home.name + "-trash")
+            # The stand-in starts its processes in the profile. The caller of profile remove lives outside it.
+            monkeypatch.chdir(Path(__file__).resolve().parent)
+            subprocess.run(
+                [sys.executable, "-I", "-m", "dot_bridge", "_move-profile-data", str(home), str(trash), str(home)],
+                check=True,
+                timeout=30,
+            )
+            assert not home.exists() and (trash / manager.path.relative_to(home)).is_file()
+            assert (trash / identity[1].relative_to(home)).is_file()
+            moved = trash / service.root.relative_to(home)
+            assert not (moved / "active.json").exists() and not (moved / mux.home.name).exists()
+            assert not (moved / "purging.json").exists()
+            assert not any(map(pool.alive, [*owners, watcher]))
+        elif end in ("deleted", "lost_home"):
+            # Simulate a sudden loss of the name, even while the watcher or mux is writing.
+            lost = service.root if end == "deleted" else mux.home
+            detached = lost.with_name(lost.name + "-removed")
+            lost.rename(detached)
         elif end == "killed":
             # Kill a real caller holding a warm reservation. The detached watcher must notice
             # without a subsequent command, a timer or a normal context-manager exit.
@@ -152,6 +168,10 @@ with Pool(Path(home),Path(exe)).use(worker,"auto",False,(name,None,None),[]) as 
             manager._store(worker, row)
         wait_until(lambda: not any(map(pool.alive, [*owners, watcher])))
         assert not service.path.exists() and not mux.home.exists()
+        if end in ("deleted", "lost_home"):
+            pool.remove_home(detached)
+            pool.remove_home(lost)
+            assert not detached.exists() and not lost.exists()
     finally:
         if service.path.exists():
             with pool.suppress(OSError):
@@ -216,6 +236,66 @@ def test_capacity_profiles_versions_and_idle(tmp_path, monkeypatch):
         assert not mux.home.exists()
     assert len(set(homes)) == 2
     assert calls.count("stop") == 2
+
+
+def test_purge_refuses_busy_login(admitted, monkeypatch):  # noqa: F811
+    manager, worker, row = admitted
+    fake_pool(monkeypatch, [])
+    home = manager.home
+    service = pool.Pool(home, home / "test")
+    name = login.binding(home, worker, row, "auto", False)
+    trash = home.with_name(home.name + "-trash")
+    with service.use(worker, "auto", False, name, []):
+        with pytest.raises(login.BridgeError, match="Close it") as refusal:
+            pool.move_profile(home, trash, home)
+        assert refusal.value.code == "cleanup_pending"
+        assert not pool.read(service.path).get("drain") and not (service.root / "purging.json").exists()
+        assert home.exists() and not trash.exists()
+
+
+def test_purge_fences_a_new_generation(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    home = tmp_path / "profile"
+    trash = tmp_path / "trash"
+    service = pool.Pool(home, home / "test")
+    service.root.mkdir(parents=True)
+    rename = Path.rename
+
+    def move(source, destination):
+        with pytest.raises(login.BridgeError, match="removal is in progress") as refused:
+            with service.use("worker", "auto", False, ("login", None, None), []):
+                pytest.fail("started a login during removal")
+        assert refused.value.code == "cleanup_pending"
+        return rename(source, destination)
+
+    monkeypatch.setattr(Path, "rename", move)
+    pool.move_profile(home, trash, home)
+    assert trash.exists() and not home.exists()
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_late_file_at_mux_removal(tmp_path, monkeypatch, persistent):
+    root = tmp_path / "mux"
+    root.mkdir()
+    rmdir = os.rmdir
+    attempts = []
+
+    def late(path, *args, **kwargs):
+        if path == root or str(path) == str(root):
+            attempts.append(path)
+            if persistent or len(attempts) == 1:
+                (root / "late.lock").touch()
+        return rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", late)
+    if persistent:
+        with pytest.raises(login.BridgeError, match="late.lock") as failure:
+            pool.remove_home(root)
+        assert failure.value.code == "cleanup_pending" and len(attempts) == 3
+    else:
+        pool.remove_home(root)
+        assert not root.exists() and len(attempts) == 2
 
 
 def test_check_codes(tmp_path, monkeypatch):
@@ -548,7 +628,7 @@ def test_silent_mux_ends_whole(admitted, monkeypatch, stays):  # noqa: F811
     else:
         finish(manager, worker, row, "down")
         assert not fake.service.path.exists()
-    assert ended and not mux.home.exists()
+    assert ended and mux.home.exists() == stays
     assert manager.record(worker)["state"] == "cleanup_pending"
 
 

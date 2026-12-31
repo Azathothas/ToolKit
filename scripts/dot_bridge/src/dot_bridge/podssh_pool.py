@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """One guarded mux home per profile. A separate watcher owns expiry even after a CLI crash."""
 
+import errno
 import hashlib
 import json
 import os
@@ -83,9 +84,34 @@ def reap(owners, mux):
                 and Path(proc.exe()) == Path(mux.argv[0])
             ):
                 proc.kill()
-    deadline = time.monotonic() + 2
-    while any(map(alive, owners)) and time.monotonic() < deadline:
+    wait_gone(owners, 2)
+
+
+def wait_gone(owners, timeout):
+    deadline = time.monotonic() + timeout
+    while any(map(alive, owners)):
+        if time.monotonic() >= deadline:
+            return False
         time.sleep(0.025)
+    return True
+
+
+def remove_home(path):
+    for _ in range(3):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            if not path.exists():
+                return
+        except OSError as exc:
+            if exc.errno != errno.ENOTEMPTY and getattr(exc, "winerror", None) != 145:
+                raise
+    try:
+        left = ", ".join(sorted(p.name for p in path.iterdir())) or "(empty)"
+    except FileNotFoundError:
+        return
+    raise BridgeError(f"Shared SSH folder {path} still contains {left}. Retry cleanup.", code="cleanup_pending")
 
 
 def end(owners, mux):
@@ -93,7 +119,12 @@ def end(owners, mux):
     with suppress(OSError):  # Windows keeps a file that somebody reads. The process ends all the same.
         (mux.home / "registry.json").unlink(missing_ok=True)
     reap(owners, mux)
-    shutil.rmtree(mux.home, ignore_errors=True)
+    if remaining := next((owner for owner in owners if alive(owner)), None):
+        raise BridgeError(
+            f"The shared SSH client is still running. Queued commands can still start. End process {remaining[0]} and retry cleanup.",
+            code="cleanup_pending",
+        )
+    remove_home(mux.home)
 
 
 def retire(home, worker, row):
@@ -136,12 +167,6 @@ def retire(home, worker, row):
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             owners = [*data["owners"], *owned(mux)]
             end(owners, mux)
-            if any(map(alive, owners)):
-                raise BridgeError(
-                    f"The SSH client did not stop. Commands that wait for {worker} can still start. "
-                    f"End process {owners[-1][0]}, then run dot_bridge compute status {worker}.",
-                    code="cleanup_pending",
-                ) from None
             path.unlink(missing_ok=True)
             return
         if lock.is_locked:
@@ -181,6 +206,60 @@ def launch(home, exe, token):
         raise Unavailable("Watcher stopped") from None
 
 
+def move_profile(source, destination, home):
+    """Move a profile to its recovery folder after its shared logins and their watcher have exited."""
+    root = home / ".dot_bridge" / "podssh"
+    relative = home.relative_to(source) / ".dot_bridge" / "podssh"
+    if root.resolve() != root.absolute():
+        raise BridgeError("The shared SSH folder is linked. Check the profile before removal.", code="cleanup_pending")
+    if destination.exists():
+        raise BridgeError("The recovery folder already exists. Retry profile removal.", code="cleanup_pending")
+    if not root.is_dir():
+        source.rename(destination)
+        return
+    active = root / "active.json"
+    marker = root / "purging.json"
+    lock = FileLock(str(root / "install.lock"), mode=0o600, timeout=10)
+    marked = False
+    try:
+        with lock:
+            if marker.exists() and alive(read(marker)):
+                raise BridgeError("Another profile removal is running. Wait for it to finish.", code="cleanup_pending")
+            data = read(active) if active.exists() else None
+            if data:
+                if (
+                    not re.fullmatch(r"[0-9a-f]{32}", data["token"])
+                    or (root / data["token"]).resolve() != root / data["token"]
+                ):
+                    raise BridgeError(
+                        "Invalid shared SSH generation. Check the profile before removal.", code="cleanup_pending"
+                    )
+                if any(alive(client) for m in data["machines"].values() for client in m["clients"].values()):
+                    raise BridgeError(
+                        "A shared SSH command is running. Close it and retry removal.", code="cleanup_pending"
+                    )
+            write(marker, identity(os.getpid()))
+            marked = True
+            if data:
+                # Warm callers observe drain. Cold callers observe the marker until the move finishes.
+                write(active, data | {"drain": True})
+        if data:
+            watcher = data.get("watcher")
+            if not wait_gone([watcher], 15):
+                raise BridgeError("The shared SSH watcher is still running. Retry removal.", code="cleanup_pending")
+            with lock:
+                if active.exists() and read(active)["token"] != data["token"]:
+                    raise BridgeError("Another shared SSH generation started. Retry removal.", code="cleanup_pending")
+                mux = Mux(Path(data["version"]), root / data["token"])
+                end([*data["owners"], *owned(mux)], mux)
+                active.unlink(missing_ok=True)
+        source.rename(destination)
+        marker = destination / relative / marker.name
+    finally:
+        if marked:
+            marker.unlink(missing_ok=True)
+
+
 def registered(mux, name):
     """Bind the exact stored login options and pin. A name alone is insufficient."""
     for machine in read(mux.home / "registry.json")["machines"]:
@@ -215,9 +294,14 @@ class Pool:
         if not reuse:
             name += "-" + secrets.token_hex(8)
         with self.lock:
-            if self.path.exists():
-                data = read(self.path)
-            else:
+            data = read(self.path) if self.path.exists() else None
+            if not data or data.get("drain"):
+                with suppress(FileNotFoundError):
+                    if alive(read(self.root / "purging.json")):
+                        raise BridgeError(
+                            "Profile removal is in progress. Wait for it to finish.", code="cleanup_pending"
+                        )
+            if data is None:
                 data = dict(
                     token=secrets.token_hex(16),
                     version=str(self.exe),

@@ -1333,6 +1333,9 @@ FILES = {
     "D/podssh/active.json": FileFamily(
         "D/podssh/active.json", "Workers and cloud", "podssh_pool", "Process identities and lease bindings for cleanup"
     ),
+    "D/podssh/purging.json": FileFamily(
+        "D/podssh/purging.json", "Workers and cloud", "podssh_pool", "Process moving the profile to its recovery folder"
+    ),
     "D/podssh/{generation}/": FileFamily(
         "D/podssh/{generation}/", "Workers and cloud", "podssh_pool", "Private mux state and temporary command results"
     ),
