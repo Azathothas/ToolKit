@@ -71,18 +71,18 @@ def next_message(h):
 def test_next_message_stops_first(gateway, state, age, monkeypatch):
     h = gateway
     if age == 2:
-        monkeypatch.setattr(replay, "READER_GRACE_S", 4)
+        # Only the successor can end a still-running producer in this case.
+        monkeypatch.setattr(replay, "READER_GRACE_S", float("inf"))
     thread, turn = cut(h)
     running = state != "completed"
     pending = set()
     h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS" if running else "completed")]
     feed = h.asb.feed(thread)
-    if age == 2:
-        time.sleep(0.02)
-    else:
+    if age != 2:
         assert rows(h)[0]["status"] == 499
         clock = Mock(wraps=time)
         clock.time.side_effect = lambda: time.time() + age
+        clock.monotonic.side_effect = lambda: time.monotonic() + age
     if state == "tool":
         pending.add("call")
         feed.put(tool_req(thread, turn, "call", "inspect", {"part": 0}))
@@ -109,8 +109,6 @@ def test_next_message_stops_first(gateway, state, age, monkeypatch):
     reply = next_message(h)
     assert reply.status_code == 200, reply.text
     assert streamed_text(reply, PATH) == "next"
-    # Include the handoff and the whole response, but exclude constructing the HTTP client.
-    assert reply.elapsed.total_seconds() < 3
     assert order == (["interrupt", "start"] if running else ["start"])
     assert not pending and len(h.asb.added) == 2
 
@@ -328,7 +326,8 @@ def test_damaged_marker_does_not_disable_reader_deadline(gateway, monkeypatch):
 @pytest.mark.parametrize("stream", [False, True])
 def test_new_turn_during_grace(gateway, monkeypatch, stream):
     h = gateway
-    monkeypatch.setattr(replay, "READER_GRACE_S", 6)
+    # Waiting out reconnect grace cannot make the handoff succeed.
+    monkeypatch.setattr(replay, "READER_GRACE_S", float("inf"))
     thread, turn = cut(h)
     h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
     h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
@@ -338,10 +337,8 @@ def test_new_turn_during_grace(gateway, monkeypatch, stream):
         body["input"][0]["content"] = "different question"
     else:
         body["input"].append(dict(type="message", role="user", content="new message"))
-    started = time.monotonic()
     reply = h.post(PATH, body, {**HEADERS, "turn-id": "second"})
     assert reply.status_code == 200, reply.text
-    assert time.monotonic() - started < 3
     assert (streamed_text(reply, PATH) if stream else reply.json()["output_text"]) == "next"
     assert h.asb.interrupts == [turn] and len(h.asb.added) == 2
 

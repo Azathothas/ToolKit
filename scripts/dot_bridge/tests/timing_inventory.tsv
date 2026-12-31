@@ -1725,15 +1725,12 @@ test_r6_edge.py	709	test_contending_challenge_waits_for_its_slot	time.sleep	0.02
 test_reader_stop.py	28	gateway	POLL_S	0.05
 test_reader_stop.py	29	gateway	READER_GRACE_S	0.0
 test_reader_stop.py	30	gateway	Harness(confirm_wait_seconds)	0.0
-test_reader_stop.py	81	test_next_message_stops_first	time.sleep	0.02
-test_reader_stop.py	113	test_next_message_stops_first	reply.elapsed.total_seconds()	3.0
-test_reader_stop.py	122	wait_until	time.sleep	0.02
-test_reader_stop.py	248	test_accept_loop_never_enumerates_detached_records	server._reaper.join	2.0
-test_reader_stop.py	316	test_damaged_marker_does_not_disable_reader_deadline	READER_TIMEOUT_S	0.0
-test_reader_stop.py	339	test_new_turn_during_grace	time.monotonic() - started	3.0
-test_reader_stop.py	378	test_crash_between_the_index_and_the_receipt	READER_TIMEOUT_S	0.0
-test_reader_stop.py	420	test_a_repeat_at_another_gateway_of_the_home	time.sleep	0.3
-test_reader_stop.py	455	test_failed_repeat_keeps_unread_turn_deadline	READER_TIMEOUT_S	0.0
+test_reader_stop.py	120	wait_until	time.sleep	0.02
+test_reader_stop.py	251	test_accept_loop_never_enumerates_detached_records	server._reaper.join	2.0
+test_reader_stop.py	319	test_damaged_marker_does_not_disable_reader_deadline	READER_TIMEOUT_S	0.0
+test_reader_stop.py	380	test_crash_between_the_index_and_the_receipt	READER_TIMEOUT_S	0.0
+test_reader_stop.py	422	test_a_repeat_at_another_gateway_of_the_home	time.sleep	0.3
+test_reader_stop.py	457	test_failed_repeat_keeps_unread_turn_deadline	READER_TIMEOUT_S	0.0
 test_receipt_locks.py	24	<module>	embedded time.sleep	computed
 test_receipt_locks.py	24	<module>	embedded time.sleep	0.002
 test_receipt_locks.py	72	repeat	time.sleep	0.05
