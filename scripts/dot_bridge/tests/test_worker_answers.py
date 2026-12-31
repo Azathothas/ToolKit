@@ -96,3 +96,25 @@ def test_saved_refusal_has_one_retry_time():
     assert page["retry_after"] in page["retry_hint"]
     assert page["reset_at"] == "2027-01-01T05:58:00+00:00"
     assert page["reset_basis"] == "worker clock without zone, read in UTC"
+
+
+@pytest.mark.parametrize("http", [False, True])
+def test_inventory_requires_login_on_all_auth_errors(tmp_path, monkeypatch, http):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from test_mcp_compute import call, server
+    from dot_bridge import compute_calls, mcp_compute
+
+    d = server(tmp_path)
+    try:
+        manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda **_: {})
+        monkeypatch.setattr(mcp_compute, "environments", lambda *args: manager)
+        report = dict(
+            status="partial", resources=[], errors={"account_slot": "auth_error", "configurations": "auth_error"}
+        )
+        monkeypatch.setattr(compute_calls, "inventory", lambda *a, **kw: (report, 1))
+        page, failed = call(d, "compute_list", http=http, scope="inventory" if http else "")
+        assert failed and page["error_code"] == "auth_error"
+        assert page["next_call"]["command"]
+    finally:
+        d.close()

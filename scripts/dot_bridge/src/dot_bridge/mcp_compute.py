@@ -641,6 +641,16 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
         out = {k: v for k, v in report.items() if k != "resources" and (verbose or v not in (None, {}, []))}
         out["resources"] = rows
     out.update(count=len(out["resources"]), exit_code=code)
+    causes = set((report.get("errors") or {}).values())
+    if code and causes and causes <= {"auth_error", "reauth_required"}:
+        cause = "reauth_required" if "reauth_required" in causes else "auth_error"
+        step = "Run dot_bridge doctor on the gateway." if http else "Run dot_bridge doctor for this profile."
+        out.update(
+            code=cause,
+            error_code=cause,
+            error="Inventory sign-in failed. " + step,
+            next_call={"command": "dot_bridge doctor"},
+        )
     return out
 
 
