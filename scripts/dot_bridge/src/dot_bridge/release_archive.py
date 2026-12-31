@@ -15,7 +15,8 @@ import urllib.error
 import urllib.request
 import zipfile
 import zlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
+from threading import Event, Thread
 from datetime import datetime, timezone
 from email.parser import BytesParser
 from http.client import HTTPException, IncompleteRead
@@ -145,20 +146,24 @@ def read_packet(stream):
 
 
 def git_tag_commit(tag):
-    """Read the protocol v0 advertisement, including annotated tags' peeled IDs."""
+    return git_ref_commit("refs/tags/" + tag)
+
+
+def git_ref_commit(name):
+    """Read an exact advertised ref, peeling annotated tags."""
+    ref = name.encode("ascii")
     stream = BytesIO(git_reply(REPOSITORY + "/info/refs?service=git-upload-pack", 8 * 1024**2))
     if read_packet(stream) != b"# service=git-upload-pack\n" or read_packet(stream) is not None:
         raise ValueError("Invalid Git ref advertisement. Check the release site and retry.")
-    ref = b"refs/tags/" + tag.encode("ascii")
     matches = {}
     while (line := read_packet(stream)) is not None:
         oid, _, name = line.rstrip(b"\n").partition(b"\0")[0].partition(b" ")
-        if name in (ref, ref + b"^{}"):
+        if name == ref or (ref.startswith(b"refs/tags/") and name == ref + b"^{}"):
             if name in matches or not re.fullmatch(b"[0-9a-f]{40}", oid):
                 raise ValueError("Invalid release tag identity. Check the tag and retry.")
             matches[name] = oid.decode("ascii")
     if stream.read(1) or ref not in matches:
-        raise ValueError(f"Cannot find the exact Git tag {tag}. Check the requested release.")
+        raise ValueError(f"Cannot find the exact Git ref {ref.decode()}. Check the requested release.")
     return matches.get(ref + b"^{}", matches[ref])
 
 
@@ -216,32 +221,51 @@ def git_commit_tree(commit):
     return tree[1].decode("ascii")
 
 
+def advertised_identity(tag, api_done):
+    # The API can finish even when a proxy holds the advertisement or upload-pack open.
+    advertised, verified = Future(), Future()
+
+    def lookup():
+        try:
+            commit = git_tag_commit(tag)
+            advertised.set_result(commit)
+            if not api_done.is_set():
+                verified.set_result(git_commit_tree(commit))
+        except Exception as exc:
+            if not advertised.done():
+                advertised.set_exception(exc)
+            verified.set_exception(exc)
+
+    Thread(target=lookup, daemon=True).start()
+    return advertised, verified
+
+
 def resolve_archive(ref, read=None):
     if not re.fullmatch(r"[a-zA-Z0-9._/-]+", ref):
         raise ValueError("Invalid release revision. Check the requested tag.")
     tag = re.fullmatch(r"dot-bridge-v[0-9]+\.[0-9]+\.[0-9]+", ref)
     selector = "refs/tags/" + ref if tag else ref
     url = COMMIT_API + selector + "?per_page=1"
-    advertised = None
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        # Overlap the independent tag check with the normal one-request commit/tree lookup.
-        lookup = pool.submit(git_tag_commit, ref) if tag else None
+    api_done = Event()
+    advertised, verified = advertised_identity(ref, api_done) if tag else (None, None)
+    try:
+        row = (read or release_metadata)(url)
+    except ReleaseUnavailable as exc:
         try:
-            row = (read or release_metadata)(url)
-        except ReleaseUnavailable as exc:
-            if not (tag or re.fullmatch("[0-9a-f]{40}", ref)):
-                raise
-            try:
-                commit = lookup.result() if lookup else ref
+            if tag:
+                commit, tree = advertised.result(), verified.result()
+            else:
+                if re.fullmatch("[0-9a-f]{40}", ref):
+                    commit = ref
+                else:
+                    name = ref if ref.startswith("refs/") else "refs/heads/" + ref
+                    commit = git_ref_commit(name)
                 tree = git_commit_tree(commit)
-            except (ValueError, HTTPException, OSError) as git_error:
-                raise ValueError(f"{exc} Git verification failed. {git_error}") from None
-            return archive_identity(commit, tree)
-        if lookup:
-            try:
-                advertised = lookup.result()
-            except ReleaseUnavailable:
-                pass  # The commit API still supplies the original authenticated transport.
+        except (ValueError, HTTPException, OSError) as git_error:
+            raise ValueError(f"{exc} Git verification failed. {git_error}") from None
+        return archive_identity(commit, tree)
+    finally:
+        api_done.set()
     try:
         commit, tree = row["sha"], row["commit"]["tree"]["sha"]
         if not all(isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) for value in (commit, tree)):
@@ -250,8 +274,10 @@ def resolve_archive(ref, read=None):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         raise ValueError(f"Cannot verify the commit and tree for {ref}. Check the release site and retry.") from None
-    if advertised is not None and advertised != commit:
+    if advertised and advertised.done() and not advertised.exception() and advertised.result() != commit:
         raise ValueError("The Git tag differs from the release API commit. Check the release before installing.")
+    if verified and verified.done() and not verified.exception() and verified.result() != tree:
+        raise ValueError("The Git tree differs from the release API tree. Check the release before installing.")
     return archive_identity(commit, tree)
 
 

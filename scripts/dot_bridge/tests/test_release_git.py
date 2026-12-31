@@ -107,3 +107,70 @@ def test_unknown_publication_status_never_offers_a_git_tag(monkeypatch):
     for pin in (None, "dot-bridge-v0.2.3"):
         with pytest.raises(ValueError, match="Cannot confirm a published stable release"):
             updater.release(pin)
+
+
+@pytest.mark.parametrize("ref", ["main", "topic/release", "refs/heads/topic/release"])
+def test_branch_fallback_uses_exact_advertised_head(monkeypatch, ref):
+    head = ref.removeprefix("refs/heads/")
+    refs = advertisement(("2" * 40, "refs/tags/" + head), (COMMIT, "refs/heads/" + head))
+
+    def fetch(request, timeout):
+        return io.BytesIO(refs if isinstance(request, str) else pack(COMMIT, OBJECT))
+
+    def unavailable(url):
+        raise archive.ReleaseUnavailable("API unavailable")
+
+    monkeypatch.setattr(archive, "open_release", fetch)
+    assert archive.resolve_archive(ref, read=unavailable) == archive.archive_identity(COMMIT, TREE)
+
+
+def test_api_success_can_finish_while_git_is_blocked(monkeypatch):
+    from threading import Event, Thread
+
+    release_git, finished = Event(), Event()
+    results = []
+
+    def blocked(tag):
+        release_git.wait()
+        raise archive.ReleaseUnavailable("Git unavailable")
+
+    def resolve():
+        results.append(
+            archive.resolve_archive(TAG, read=lambda url: {"sha": COMMIT, "commit": {"tree": {"sha": TREE}}})
+        )
+        finished.set()
+
+    monkeypatch.setattr(archive, "git_tag_commit", blocked)
+    thread = Thread(target=resolve)
+    thread.start()
+    try:
+        assert finished.wait(3), "A successful API lookup waited for Git"
+    finally:
+        release_git.set()
+        thread.join(5)
+    assert results == [archive.archive_identity(COMMIT, TREE)]
+
+
+def test_api_success_survives_block_page_in_git_response(monkeypatch):
+    monkeypatch.setattr(archive, "open_release", lambda *args, **kwargs: io.BytesIO(b"<html>blocked</html>"))
+    row = {"sha": COMMIT, "commit": {"tree": {"sha": TREE}}}
+    assert archive.resolve_archive(TAG, read=lambda url: row) == archive.archive_identity(COMMIT, TREE)
+
+
+def test_disagreeing_completed_tree_lookups_abort(monkeypatch):
+    start = archive.advertised_identity
+
+    def both_ready(tag, api_done):
+        advertised, verified = start(tag, api_done)
+        assert verified.result(timeout=3) == TREE
+        return advertised, verified
+
+    def fetch(request, timeout):
+        if isinstance(request, str):
+            return io.BytesIO(advertisement((COMMIT, "refs/tags/" + TAG)))
+        return io.BytesIO(pack(COMMIT, OBJECT))
+
+    monkeypatch.setattr(archive, "open_release", fetch)
+    monkeypatch.setattr(archive, "advertised_identity", both_ready)
+    with pytest.raises(ValueError, match="tree differs"):
+        archive.resolve_archive(TAG, read=lambda url: {"sha": COMMIT, "commit": {"tree": {"sha": "2" * 40}}})
