@@ -272,3 +272,14 @@ def test_timer_queries_missing_date_before_skipping_a_kept_lease(lease, monkeypa
     assert lifecycle.timer_renewal_due(row, start + skew, 5400)
     assert lifecycle.renew(lease.m, HANDLE, ahead=5400)
     assert lease.m.record(HANDLE)["compute"]["grant"] == start + 21600
+
+
+def test_legacy_stop_time_from_a_slow_clock_cannot_end_a_lease(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_draft, runtime_env
+
+    row = lease.m.record(HANDLE)
+    row["compute"].update(grant=86400, stopped_since=1000)
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(lifecycle.time, "time", lambda: 2000)
+    runtime_env.note_clock_offset(28000, "date_header")
+    assert not compute_draft.has_ended(lease.m, HANDLE, row, "stopped", patience=True)

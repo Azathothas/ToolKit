@@ -1570,7 +1570,9 @@ def test_a_stopped_machine_can_be_ended_without_a_copy(lease, how):  # noqa: F81
     row = admitted_row(lease, checkpoint_required=True)
     m.service.status.return_value = {"phase": "stopped", "status": "offline"}
     if how == "later":
-        row["compute"]["stopped_since"] = time.time() - draft.STOPPED_PATIENCE_S
+        row["compute"]["service_stopped_since"] = row["compute"]["stopped_since"] = (
+            time.time() - draft.STOPPED_PATIENCE_S
+        )
         m._store(HANDLE, row)
     out, code = lifecycle.command(m, "down", HANDLE, skip_copy=how == "skip")
     assert code == 0 and out["state"] == "released" and discards(lease), out

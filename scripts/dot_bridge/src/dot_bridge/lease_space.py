@@ -25,7 +25,7 @@ def failed(home, worker, number=errno.ENOSPC):
     from .events import publish
 
     message = MESSAGE if number in CAPACITY_ERRORS else IO_MESSAGE
-    publish(home, "lease.journal_failed", worker, message)
+    publish(home, "lease.journal_failed", worker, number)
     # Creating an empty file often succeeds even when no data blocks remain.
     with suppress(OSError):
         marker(home, worker).touch(mode=0o600)

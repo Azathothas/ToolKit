@@ -2892,9 +2892,9 @@ Several leases go in one command: `dot_bridge compute quiet dev test --until 202
 
 The timer spreads the renewals of many leases over the hours before their ends. With enough time left it begins one each 10 seconds. The most urgent ones go first.
 
-If the PC cannot save a renewal because its disk is full, commands warn on standard error. In the last ten minutes the
-timer rechecks the service grant and can resume the same environment even while the journal is full. Free space on the
-PC so the timer can record the verified expiry.
+Renewal uses the time from a service response. Without a current date, the bridge asks the service first.
+A journal write failure does not prevent a renewal request. The bridge checks the service grant before repeating a timer request.
+Free space on a full journal volume. For an I/O error, check the volume before relying on the recorded expiry.
 
 `compute down` puts a lease into the state `closing` at once, and `events` says `lease.closing`. A program that watches your machines then raises no alarm.
 

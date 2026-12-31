@@ -413,6 +413,7 @@ def has_ended(manager, worker, row, phase, *, patience=False):
         return True
     if phase not in PHASE_STOPPED:
         if member.pop("stopped_since", None) is not None:
+            member.pop("service_stopped_since", None)
             manager._store(worker, row)
         return False
     # A start that ended right after its machine was made has read no grant yet. Then only the service knows it.
@@ -427,8 +428,9 @@ def has_ended(manager, worker, row, phase, *, patience=False):
             code="service_time_unknown",
         )
     since = member.get("stopped_since")
-    if since is None:
-        since = member["stopped_since"] = current
+    if since is None or member.get("service_stopped_since") != since or since > current:
+        # Earlier releases could have recorded this on an uncalibrated PC clock.
+        since = member["service_stopped_since"] = member["stopped_since"] = current
         manager._store(worker, row)
     return patience and current - since >= STOPPED_PATIENCE_S
 

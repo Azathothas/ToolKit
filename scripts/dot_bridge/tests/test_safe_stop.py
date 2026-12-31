@@ -169,7 +169,7 @@ GRANT_OVER = {"grant": 1.0}
     [
         ({}, {"phase": "deleted"}),
         (GRANT_OVER, {"phase": "stopped"}),
-        ({"stopped_since": 1.0}, {"phase": "stopped"}),
+        ({"stopped_since": 1.0, "service_stopped_since": 1.0}, {"phase": "stopped"}),
         (GRANT_OVER, AsbRpcError("gone", rpc_code="NOT_FOUND", status_code=404)),
     ],
     ids=["deleted", "stopped after its end", "stopped for long", "forgotten after its end"],
