@@ -1711,7 +1711,7 @@ test_r2_edge_acceptance.py	123	test_wrong_desktop_provider	acc._desktop_turn(tim
 test_r2_edge_helpers.py	63	test_reconcile_probe	mcp_probe.time.sleep	0.0
 test_r2_edge_http.py	59	test_mapped_agents	call(timeout)	2.0
 test_r2_edge_install.py	62	test_mixed_writers	FileLock(timeout)	0.0
-test_r4_edge_helpers.py	154	test_mcp_cycle_requires_proof	acceptance._mcp(timeout)	2.0
+test_r4_edge_helpers.py	171	test_mcp_cycle_requires_proof	acceptance._mcp(timeout)	2.0
 test_r6_edge.py	116	test_foreign_listener	gateway.managed_request(timeout)	1.0
 test_r6_edge.py	159	test_malformed_frames	time.sleep	0.02
 test_r6_edge.py	169	test_picker_prunes_expired_versions	ModelCatalog(ttl_s)	1.0
