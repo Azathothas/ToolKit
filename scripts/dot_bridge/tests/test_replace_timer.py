@@ -92,7 +92,7 @@ def quiet_checks(monkeypatch):
     monkeypatch.setattr(end.work, "inventory", lambda m, i, w: dict(i["files"]))
     monkeypatch.setattr(end, "holdings", lambda *a, **k: None)
     monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[]))
-    monkeypatch.setattr(compute_replace_left, "look", lambda *a: OUTSIDE)
+    monkeypatch.setattr(compute_replace_left, "look", lambda *a, **kw: OUTSIDE)
     monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a, **kw: True)
 
 
@@ -436,7 +436,7 @@ def test_the_last_look_compares_the_home_folder_and_etc(previous, monkeypatch, o
     quiet_checks(monkeypatch)
     asked = []
 
-    def look(manager, before, after):
+    def look(manager, before, after, **kw):
         asked.append((before, after))
         return {**OUTSIDE, **outside}
 
@@ -463,17 +463,36 @@ def test_home_repository_with_unsaved_work_gets_a_guard(previous, monkeypatch):
 
 
 @pytest.mark.parametrize("winner", [{}, {"work": "b" * 64}])
-def test_the_timer_keeps_a_workspace_entry_that_the_new_machine_lost(previous, monkeypatch, winner):
-    from dot_bridge import compute_replace_old as old
-
-    s = previous()
+def test_winner_deletions_and_edits_do_not_renew_the_source(previous, monkeypatch, winner):
+    s = previous(renew_until_verified=True)
     quiet_checks(monkeypatch)
     monkeypatch.setattr(end.work, "inventory", lambda m, note, handle: note["files"] if handle == HANDLE else winner)
-    assert life.renew(s.manager, HANDLE, s.grant - 1800, 5400) and s.resumes == 1
-    assert (
-        "workspace files that the new machine does not have"
-        in old.status(s.manager.record(HANDLE)["compute"])["old_notice"]
-    )
+    assert not life.renew(s.manager, HANDLE, s.grant - 900)
+    assert s.resumes == 0
+
+
+def test_winner_home_edit_does_not_renew_the_source(previous, monkeypatch):
+    s = previous(renew_until_verified=True)
+    look = compute_replace_left.look
+    quiet_checks(monkeypatch)
+    name = OUTSIDE["home"] + "/notes"
+
+    def ask(manager, handle, verb, *args, **kwargs):
+        if handle == HANDLE:
+            return dict(OUTSIDE, files={name: "first"})
+        return {name: "edited"}
+
+    monkeypatch.setattr(compute_replace_left, "ask", ask)
+    monkeypatch.setattr(compute_replace_left, "look", look)
+    row = s.manager.record(HANDLE)
+    import hashlib, json
+
+    row["compute"]["replacement_old"]["received_outside"] = [
+        hashlib.sha256(json.dumps([name, "first"]).encode()).hexdigest()
+    ]
+    s.manager._store(HANDLE, row)
+    assert not life.renew(s.manager, HANDLE, s.grant - 900)
+    assert s.resumes == 0
 
 
 @pytest.mark.parametrize("extra_seconds", [-1, 0, 3600])
@@ -528,7 +547,9 @@ def test_timer_checks_the_winner_before_discounting_home_files(previous, monkeyp
     quiet_checks(monkeypatch)
     monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a, **kw: False)
     monkeypatch.setattr(
-        compute_replace_left, "look", lambda m, old, new: OUTSIDE if new else dict(OUTSIDE, paths=["/home/user/note"])
+        compute_replace_left,
+        "look",
+        lambda m, old, new, **kw: OUTSIDE if new else dict(OUTSIDE, paths=["/home/user/note"]),
     )
     assert life.renew(s.manager, HANDLE, s.grant - 1800)
     assert s.resumes == 1
@@ -582,11 +603,11 @@ def test_final_source_hash_observes_a_save_during_winner_check(previous, monkeyp
     quiet_checks(monkeypatch)
     files = {"work": "a" * 64}
 
-    def winner(*args):
+    def winner(*args, **kwargs):
         files["late"] = "b" * 64
-        return []
+        return OUTSIDE
 
-    monkeypatch.setattr(compute_replace_left, "missing", winner)
+    monkeypatch.setattr(compute_replace_left, "look", winner)
     monkeypatch.setattr(end.work, "inventory", lambda *args: dict(files))
     assert life.renew(s.manager, HANDLE, s.grant - 900)
     assert "/workspace/late" in s.manager.record(HANDLE)["compute"]["replacement_old"]["finding"]
@@ -619,7 +640,7 @@ def test_list_names_newer_workspace_file_alongside_other_findings(previous, monk
     s = previous(renew_until_verified=True)
     quiet_checks(monkeypatch)
     monkeypatch.setattr(compute_replace_left, "has_copy", lambda *a, **kw: winner_verified)
-    monkeypatch.setattr(compute_replace_left, "look", lambda *a: dict(OUTSIDE, paths=["/home/user/notes"]))
+    monkeypatch.setattr(compute_replace_left, "look", lambda *a, **kw: dict(OUTSIDE, paths=["/home/user/notes"]))
     monkeypatch.setattr(
         end.work, "inventory", lambda m, i, h: dict(i["files"], newer="f" * 64) if h == HANDLE else i["files"]
     )

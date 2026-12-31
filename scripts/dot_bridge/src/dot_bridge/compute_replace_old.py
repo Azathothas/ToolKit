@@ -4,7 +4,6 @@
 import time
 
 from . import compute_session, compute_draft
-from .compute_errors import printable
 from .errors import BridgeError
 
 
@@ -164,7 +163,9 @@ def other_finding(manager, worker, row, note):
     verified = left.has_copy(manager, note, through=row["compute"]["grant"])
     if note["files"] and not verified:
         return "no verified replacement disk with a grant beyond this one"
-    outside = left.look(manager, worker, note.get("new") if verified else None)
+    outside = left.look(
+        manager, worker, note.get("new") if verified else None, received=note.get("received_outside", ())
+    )
     if outside["paths"] or outside["more"] or outside.get("stopped"):
         return "files that exist only there: " + left.named(outside)
     if not outside["complete"]:
@@ -176,8 +177,6 @@ def other_finding(manager, worker, row, note):
     data = [d for d in found["data"] if not str(d.get("path")).startswith(outside["home"] + "/")]
     if found["repositories"] or data or found.get("unfinished_jobs"):
         return "additional work"
-    if lost := left.missing(manager, note, list(note["files"])):
-        return "workspace files that the new machine does not have: " + ", ".join(map(printable, lost[:4]))
     return None
 
 
