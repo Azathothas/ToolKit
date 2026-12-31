@@ -212,6 +212,13 @@ def table():
     return rows
 
 
+def has_turn_mark(pid, wanted):
+    try:
+        return bool(wanted.intersection(Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")))
+    except OSError:
+        return False
+
+
 def marked(*turns):
     """Every live process that carries the random id of one of these turns in its environment."""
     wanted = {f"{TURN_ENV}={turn}".encode() for turn in turns}
@@ -219,11 +226,8 @@ def marked(*turns):
     for pid, seen in table().items():
         if seen[0] in "ZX" or pid == os.getpid():
             continue
-        try:
-            if wanted.intersection(Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")):
-                found[pid] = seen[2]
-        except OSError:
-            continue
+        if has_turn_mark(pid, wanted):
+            found[pid] = seen[2]
     return found
 
 
@@ -690,11 +694,13 @@ def end_orphans(folder):
         # After a reported end only the client must go. Its programs may stay, as after every finished turn.
         reported, end = bool(conclusion(path)), time.monotonic() + ORPHANS_S
         while True:
-            left = marked(name)
             if reported:
-                child = state.get("child") or {}
-                pid = child.get("pid")
-                left = {pid: left[pid]} if pid in left and alive(child) and left[pid] == child["start"] else {}
+                child, left = state.get("child"), {}
+                if alive(child) and type(pid := child.get("pid")) is int and pid > 1 and pid != os.getpid():
+                    if has_turn_mark(pid, {f"{TURN_ENV}={name}".encode()}):
+                        left[pid] = child["start"]
+            else:
+                left = marked(name)
             if not left or time.monotonic() > end:
                 break
             signal_all(left, signal.SIGKILL)

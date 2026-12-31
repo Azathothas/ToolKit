@@ -422,3 +422,11 @@ def test_a_runner_record_cannot_select_another_process(orphaned, monkeypatch):
     monkeypatch.setattr(agent, "marked", lambda *_: {})
     agent.halt(folder)
     assert began["stranger"].pid not in sent
+
+
+def test_a_completed_turn_checks_only_its_recorded_client(orphaned, monkeypatch):
+    agent, folder, path, state, _, _ = orphaned
+    (path / "events.jsonl").write_text('{"type":"turn.completed","usage":{}}\n')
+    monkeypatch.setattr(agent, "marked", lambda *_: pytest.fail("scanned all processes for a single client"))
+    agent.write(path / "state.json", json.dumps(dict(state, child="invalid")))
+    assert agent.end_orphans(folder) == []
