@@ -818,3 +818,40 @@ def test_collector_compacts_each_module_in_one_parse(monkeypatch, tmp_path):
     program = compute_save.collector()
     assert len(parses) == 2
     parse(program)
+
+
+def test_collector_compacts_indentation_without_serializing_syntax_trees(monkeypatch):
+    import ast
+
+    dump = ast.dump
+    calls = []
+
+    def record(tree):
+        calls.append(type(tree).__name__)
+        return dump(tree)
+
+    monkeypatch.setattr(ast, "dump", record)
+    compact = compute_save.collector(), compute_save.questions_of_the_look()
+    assert calls == []
+    monkeypatch.setattr(compute_save, "tight", lambda text: text)
+    original = compute_save.collector(), compute_save.questions_of_the_look()
+    for before, after in zip(original, compact, strict=True):
+        assert dump(ast.parse(after)) == dump(ast.parse(before))
+
+
+def test_compact_program_preserves_multiline_literals_and_continuations():
+    import ast
+
+    text = '''def message(name):
+    value = f"""first
+        {name}
+    last"""
+    return value, b"""one
+    two""", (
+        "three"
+        "four"
+    )
+'''
+    compact = compute_save.tight(text)
+    assert compact == text
+    assert ast.dump(ast.parse(compact)) == ast.dump(ast.parse(text))
