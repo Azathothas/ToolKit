@@ -101,10 +101,12 @@ def test_trial_inputs_arrive_before_other_work(monkeypatch):
 def test_nested_trial_output_can_coexist_with_verified_input(tmp_path, monkeypatch):
     from dot_bridge import compute_replace_work as work, replace_files as files
 
-    for root in (tmp_path / "old", tmp_path / "new"):
-        data = root / "tools"
-        data.mkdir(parents=True)
-        (data / "input").write_bytes(b"original")
+    import shutil
+
+    data = tmp_path / "old/tools"
+    data.mkdir(parents=True)
+    (data / "input").write_bytes(b"original")
+    shutil.copytree(tmp_path / "old", tmp_path / "new")
     output = tmp_path / "new" / "tools" / "out" / "trial"
     output.parent.mkdir()
     output.write_bytes(b"verified result")
