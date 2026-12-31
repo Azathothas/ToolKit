@@ -1885,7 +1885,7 @@ def _create_here(service: ConfigService, home: Path, spec: ConfigSpec) -> dict[s
     try:
         record = made_here(service.asb, home, str(cfg["id"]))
         make_directory(record.parent, parents=True, exist_ok=True)
-        record.touch()
+        record.touch(mode=0o600)
     except (BridgeError, OSError):
         pass  # It then counts as made elsewhere, and nothing here changes it.
     return cfg

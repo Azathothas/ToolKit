@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from .profile_paths import creation_mode
 from .errors import ValidationError
 from .workspace_path import _INVALID, _RESERVED
 
@@ -371,7 +372,7 @@ class _PinnedParent:
         self.verify()
 
     @contextmanager
-    def stage(self, leaf: str, data: bytes | BinaryIO, overwrite: bool, mode: int | None = None):
+    def stage(self, leaf: str, data: bytes | BinaryIO, overwrite: bool, mode: int | None = 0o600):
         """Keep the temporary file and its directory pinned until commit or cleanup."""
         try:
             previous = self.inspect(leaf)
@@ -392,7 +393,10 @@ class _PinnedParent:
                 stream.flush()
                 os.fsync(fd)
             if sys.platform != "win32":
-                os.fchmod(fd, mode or (stat.S_IMODE(previous.st_mode) if previous else NEW_FILE_MODE))
+                os.fchmod(
+                    fd,
+                    mode or (stat.S_IMODE(previous.st_mode) if previous else creation_mode(self.path, NEW_FILE_MODE)),
+                )
 
             def publish():
                 nonlocal published
@@ -446,12 +450,9 @@ def pinned_parent(root: Path, directories: list[str], root_info: os.stat_result,
                 if not create or path == root or not path.is_relative_to(root):
                     raise
                 _PinnedParent(path.parent, fd, chain).verify()
-                if windows:
-                    path.mkdir()
-                else:
-                    from .profile_paths import creation_mode
+                from .profile_paths import make_directory
 
-                    os.mkdir(path.name, creation_mode(path, 0o777, directory=True), dir_fd=fd)
+                make_directory(path, dir_fd=None if windows else fd)
                 expected = path.lstat()
             if _is_link(expected):
                 raise ResultFileError("Links are refused in directory components.")
@@ -553,7 +554,7 @@ class ResultWriter:
             else:
                 with (
                     pinned_parent(self.root, name.split("/")[:-1], self._root_info, create=True) as parent,
-                    parent.stage(node.name, data, overwrite) as (publish, _),
+                    parent.stage(node.name, data, overwrite, mode=None) as (publish, _),
                 ):
                     publish()
         except FileExistsError as exc:
@@ -587,7 +588,7 @@ class ResultWriter:
                         parents[folder] = stack.enter_context(
                             pinned_parent(self.root, name.split("/")[:-1], self._root_info, create=True)
                         )
-                    batch._staged[name] = stack.enter_context(parents[folder].stage(leaf, data, overwrite))
+                    batch._staged[name] = stack.enter_context(parents[folder].stage(leaf, data, overwrite, mode=None))
                 for rel, data in encoded:
                     written.append(batch.write(rel, data, base=base, overwrite=overwrite))
         except (OSError, ResultFileError) as exc:

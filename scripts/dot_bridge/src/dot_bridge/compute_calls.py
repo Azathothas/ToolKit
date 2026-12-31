@@ -31,6 +31,7 @@ from . import compute_keys, compute_lifecycle
 from .compute_maintenance import ensure_for_leases
 from .env_access import DEFAULT_OUTPUT_CAP, DEFAULT_TIMEOUT_MS, MAX_OUTPUT_CAP, MAX_TIMEOUT_MS, PARTIAL_SUFFIX
 from .errors import BridgeError, ValidationError
+from .profile_paths import creation_mode
 from .fileio import atomic_replace
 from .upstream import current_deadline, request_deadline
 
@@ -510,7 +511,7 @@ class _Staged:
         for _ in range(16):
             self.path = dest.with_name(f".{dest.name}.{secrets.token_hex(6)}{PARTIAL_SUFFIX}")
             try:
-                self.fh = os.fdopen(os.open(str(self.path), flags, 0o666), "wb")
+                self.fh = os.fdopen(os.open(str(self.path), flags, creation_mode(dest, 0o666)), "wb")
                 break
             except FileExistsError:
                 continue

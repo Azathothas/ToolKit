@@ -18,6 +18,94 @@ GATEWAY, LEASES = "gateway", "leases"
 QUIET = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 
+# The installed check is copied as a single Python file. Profile writers import these same functions.
+def creation_mode(path, ordinary, *, directory=False):
+    import os
+
+    if (directory or os.name == "posix") and ".dot_bridge" in path.absolute().parts:
+        return 0o700 if directory else 0o600
+    return ordinary
+
+
+def restrict_profile_directory(path, expected):
+    """Apply a required private mode to a pinned profile directory. Refuse links in the entire path."""
+    import os
+    import stat
+
+    parts = path.absolute().parts
+    if ".dot_bridge" not in parts or ".." in parts or not stat.S_ISDIR(expected.st_mode):
+        return False
+    if stat.S_IMODE(expected.st_mode) == 0o700:
+        return True
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY)
+    fd = os.open(parts[0], flags)
+    try:
+        for component in parts[1:]:
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        actual = os.fstat(fd)
+        if not os.path.samestat(expected, actual):
+            return False
+        if stat.S_IMODE(actual.st_mode) != 0o700:
+            try:
+                os.chmod(".", 0o700, dir_fd=fd)
+            except PermissionError:
+                # On Linux an O_PATH descriptor pins even a directory created under umask 0777.
+                if not hasattr(os, "O_PATH"):
+                    raise
+                os.chmod(f"/proc/self/fd/{fd}", 0o700)
+        return True
+    finally:
+        os.close(fd)
+
+
+def make_directory(path, mode=0o777, *, parents=False, exist_ok=False, dir_fd=None):
+    """Path.mkdir with private intermediate directories inside a profile."""
+    # Transfer writers already hold the parent open. Keep the mkdir relative to that handle.
+    if dir_fd is not None:
+        import os
+
+        return os.mkdir(path.name, creation_mode(path, mode, directory=True), dir_fd=dir_fd)
+    if exist_ok and path.is_dir():
+        return
+    wanted = creation_mode(path, None, directory=True)
+    if wanted is None:
+        return path.mkdir(mode=mode, parents=parents, exist_ok=exist_ok)
+    import errno
+    import os
+    import stat
+
+    try:
+        path.mkdir(mode=wanted)
+    except FileNotFoundError:
+        if not parents:
+            raise
+        make_directory(path.parent, parents=True, exist_ok=True)
+        return make_directory(path, mode, exist_ok=exist_ok)
+    except FileExistsError:
+        if exist_ok and path.is_dir():
+            return
+        raise
+    # Python 3.13 creates the Windows ACL at mkdir. POSIX owner bits may need restoration.
+    if os.name == "nt":
+        return
+    created = path.lstat()
+    if stat.S_IMODE(created.st_mode) != wanted and not created.st_mode & 0o077:
+        try:
+            restrict_profile_directory(path, created)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EPERM, errno.EACCES):
+                raise
+
+
+def private_opener(path, flags):
+    """Create owner-only data without changing existing inodes or the process umask."""
+    import os
+
+    return os.open(path, flags, 0o600)
+
+
 def read(path):
     """The scheduler runs a copy of this file alone, so nothing here comes from the package."""
     for left in range(20, -1, -1):
@@ -482,8 +570,8 @@ def tell(home, kind, text, *, log_text=None):
                     return
             except (FileNotFoundError, ValueError, KeyError, TypeError):
                 pass
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as stream:
+        make_directory(path.parent, parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8", opener=private_opener) as stream:
             stream.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')},000 ERROR dot_bridge.{logger} {line}\n")
         if windows:
             atomic(history, json.dumps({"digest": digest, "time": now}).encode())

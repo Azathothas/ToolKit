@@ -69,7 +69,7 @@ def test_old_directory_stays_as_found_and_doctor_quotes_repair(tmp_path):
     assert mode(legacy) == 0o755
     messages = doctor.profile_permissions(tmp_path)
     for path, wanted in [(legacy, 0o700), (lock, 0o600)]:
-        assert any(shlex.join(["chmod", format(wanted, "o"), "--", str(path)]) in m for m in messages)
+        assert sum(shlex.join(["chmod", format(wanted, "o"), "--", str(path)]) in m for m in messages) == 1
     assert mode(lock) == 0o644
 
 
@@ -172,8 +172,11 @@ def test_lock_fallback_on_mount_without_flock_or_chmod(tmp_path, monkeypatch):
 
 
 USE = """
-import os, sys, time
+import os, sys, threading, time
 from pathlib import Path
+from dot_bridge.agents import AgentTeam
+from dot_bridge.compute_fleet import Fleet
+from dot_bridge.mcp_stdio import CallContext
 from dot_bridge import compute_checkpoint, compute_keys, compute_save, events, fileio, gateway
 from dot_bridge.affinity import Affinity
 from dot_bridge.analytics import AnalyticsLedger
@@ -183,9 +186,16 @@ from dot_bridge.profile_locks import FileLock
 home, handle = Path(sys.argv[1]), "env-" + sys.argv[3] * 32
 os.umask(int(sys.argv[2], 8))
 state = home / ".dot_bridge"
+team = AgentTeam(home, lambda: None)
+try:
+    team.call("list", {}, CallContext(None, None, threading.Event(), lambda *args: None, None))
+finally:
+    team.close()
+Fleet.new(home, "fixture", {}).save(state="done")
 member = dict(alias=sys.argv[3], generation="g" * 32)
 Environments(home, None, None)._store(handle, dict(mode="draft", state="running", created=time.time(), compute=member))
-compute_keys.identity(home, handle)
+public = compute_keys.identity(home, handle)
+compute_keys.pin(home, handle, handle, public)
 names = [".dot_bridge", "compute-output", handle, "g" * 32]
 with compute_checkpoint.pinned_parent(home.absolute(), names, home.lstat(), create=True) as folder:
     compute_checkpoint.require(compute_checkpoint.restrict_to_owner(folder.path), "Cannot protect checkpoint directory.")
@@ -203,7 +213,7 @@ with FileLock(str(state / "env/one.lock"), timeout=1, mode=0o600):
 """
 
 
-@pytest.mark.parametrize("mask", ["022", "002"])
+@pytest.mark.parametrize("mask", ["022", "002", "000"])
 def test_a_profile_works_under_the_usual_umasks(tmp_path, mask):
     """Our test machines had 077, where every folder is private by itself. A usual Linux has one of these."""
 
@@ -215,7 +225,10 @@ def test_a_profile_works_under_the_usual_umasks(tmp_path, mask):
     use("a")
     folders = [state, *(p for p in state.rglob("*") if p.is_dir())]
     assert len(folders) > 8 and {str(p.relative_to(tmp_path)): mode(p) for p in folders if mode(p) != 0o700} == {}
-    # 0.2.1 left the folders in between with the rights of the umask. They stay so, and the profile goes on.
+    files = [p for p in state.rglob("*") if p.is_file()]
+    assert {str(p.relative_to(state)): mode(p) for p in files if mode(p) != 0o600} == {}
+    assert {"agents", "env", "pools", "compute-fleets"} <= {p.name for p in folders}
+    # A regular write alone cannot distinguish a legacy mode from an owner's deliberate sharing choice.
     between = [state / "compute-ssh", state / "compute-output", state / "pools"]
     for folder in between:
         folder.chmod(0o777 & ~int(mask, 8))

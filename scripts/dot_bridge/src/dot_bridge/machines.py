@@ -20,6 +20,7 @@ from filelock import Timeout
 
 from .windows_console import BACKGROUND
 from . import ssh_family
+from .profile_paths import private_opener
 from .profile_locks import FileLock
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
@@ -307,7 +308,7 @@ def outages(home, state=None):
 
 def wake_unreachable(home, name):
     if name in outages(home):
-        (folder(home) / f"wake-{name}").touch()
+        (folder(home) / f"wake-{name}").touch(mode=0o600)
 
 
 def _by_tunnel(home, name, request, timeout):
@@ -317,7 +318,7 @@ def _by_tunnel(home, name, request, timeout):
         if request["op"] in ("list", "poll", "lookup"):
             raise _connection_error(notice, retryable=False, retry_at=tunnel.get("retry_at"))
         if request["op"] == "check":
-            (folder(home) / f"wake-{name}").touch()
+            (folder(home) / f"wake-{name}").touch(mode=0o600)
     if tunnel.get("state") != "up" or state.get("program") != program_id():
         return None
     return _control(state, name, timeout, request=request)
@@ -511,14 +512,14 @@ def ensure_supervisor(home, *, replace=False):
         if state.get("version") == version:
             return state
         if state:
-            (root / f"supervisor.stop-{state['instance']}").touch()
+            (root / f"supervisor.stop-{state['instance']}").touch(mode=0o600)
         if _running(root) and not _await(lambda: not _running(root), 20):
             raise BridgeError("The old machine supervisor does not end. Retry shortly.", code="busy")
         # A supervisor can run for weeks, so it never starts with a certificate that ends soon.
         prepare_tls(root / "tls", days=60)
         instance = secrets.token_hex(8)
         argv = [sys.executable, "-P", "-m", "dot_bridge.machine_supervisor", str(home), instance, version]
-        with open(root / "supervisor-start.log", "wb") as out:
+        with open(root / "supervisor-start.log", "wb", opener=private_opener) as out:
             _spawn_child(argv, out, child_env(home, None))
         state = _await(lambda: (s := read_json(root / "supervisor.json")).get("instance") == instance and s, 20)
         if not state:
@@ -650,7 +651,7 @@ def prepare(home, name, *, wait=20, catalog_wait=60):
     ensure_supervisor(home)
     root = folder(home)
     if supervisor(home).get("tunnels", {}).get(name, {}).get("state") != "up":
-        (root / f"wake-{name}").touch()
+        (root / f"wake-{name}").touch(mode=0o600)
     request = dict(ca=(root / "tls" / "ca.pem").read_text(encoding="ascii"), config=client_config(), wait=wait)
     request.update(tools=tools(), catalog_wait=catalog_wait)
     with _lock(home, f"prepare-{hashlib.sha256(name.encode()).hexdigest()[:16]}"):

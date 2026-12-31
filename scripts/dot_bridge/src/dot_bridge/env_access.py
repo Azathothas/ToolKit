@@ -40,7 +40,7 @@ from typing import Any
 from filelock import Timeout
 
 from .profile_locks import FileLock
-from .profile_paths import make_directory
+from .profile_paths import creation_mode, make_directory
 from .cloud_env import PHASE_STOPPED, EnvService, computer_environment, managed_cwd
 from .compute_record import (
     LeaseFileLock,
@@ -979,7 +979,7 @@ def _write_local(dest: Path, data: bytes, *, force: bool) -> None:
     for _ in range(16):
         tmp = dest.with_name(f".{dest.name}.{secrets.token_hex(6)}{PARTIAL_SUFFIX}")
         try:
-            fd = os.open(str(tmp), flags, 0o666)
+            fd = os.open(str(tmp), flags, creation_mode(dest, 0o666))
             break
         except FileExistsError:
             continue

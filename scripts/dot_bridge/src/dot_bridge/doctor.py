@@ -148,32 +148,44 @@ def profile_permissions(home):
     import stat
     import sys
 
-    if not sys.platform.startswith("linux"):
-        return []
+    from .owner_only import NAME_OF_ANOTHER, shared
+
     root = home / ".dot_bridge"
     issues = []
 
     def inspect(path, wanted):
         try:
             info = path.lstat()
+            if getattr(info, "st_reparse_tag", 0) & NAME_OF_ANOTHER:
+                return False
+            if not (stat.S_ISDIR(info.st_mode) if wanted == 0o700 else stat.S_ISREG(info.st_mode)):
+                return False
+            if os.name == "nt":
+                if shared(path):
+                    # Use the installed interpreter and the same protected DACL as an explicit repair.
+                    def quote(word):
+                        return "'" + str(word).replace("'", "''") + "'"
+
+                    repair = (
+                        "import sys; from pathlib import Path; from dot_bridge.fileio import restrict_to_owner; "
+                        "sys.exit(not restrict_to_owner(Path(sys.argv[1])))"
+                    )
+                    command = f"& {quote(sys.executable)} -I -c {quote(repair)} {quote(path)}"
+                    issues.append(f"{path} permits shared access. Run in PowerShell: {command}")
+            elif (actual := stat.S_IMODE(info.st_mode)) != wanted:
+                fix = shlex.join(["chmod", format(wanted, "o"), "--", str(path)])
+                issues.append(f"{path} has mode {actual:04o}. Run {fix}")
         except FileNotFoundError:
-            return
+            return False
         except OSError as exc:
             issues.append(f"Could not inspect {path}: {exc.strerror}")
-            return
-        if not (stat.S_ISDIR(info.st_mode) if wanted == 0o700 else stat.S_ISREG(info.st_mode)):
-            return
-        actual = stat.S_IMODE(info.st_mode)
-        if actual != wanted:
-            fix = shlex.join(["chmod", format(wanted, "o"), "--", str(path)])
-            issues.append(f"{path} has mode {actual:04o}. Run {fix}")
+            return False
+        return True
 
-    if root.is_symlink():
-        return []
-    inspect(root, 0o700)
+    if not inspect(root, 0o700):
+        return issues
     for folder, directories, files in os.walk(root):
-        for name in directories:
-            inspect(Path(folder) / name, 0o700)
+        directories[:] = [name for name in directories if inspect(Path(folder) / name, 0o700)]
         for name in files:
             if name.endswith((".lock", ".mutex", ".owner", ".ticket")) or name == "compute-spare.start":
                 inspect(Path(folder) / name, 0o600)

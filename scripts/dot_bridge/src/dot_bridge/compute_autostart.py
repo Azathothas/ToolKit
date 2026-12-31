@@ -14,7 +14,7 @@ import sys
 from filelock import Timeout
 
 from .profile_locks import FileLock
-from .profile_paths import make_directory
+from .profile_paths import make_directory, private_opener
 from .fileio import read_shared_bytes
 from . import user_scheduler as scheduler
 from .errors import BridgeError, ValidationError
@@ -179,7 +179,8 @@ def settle_quietly(home):
 def disable(home):
     """For good: no later `compute up` registers it again."""
     with lock(home):
-        mark(home).write_text("Turned off by the user. compute autostart enable turns it on again.\n", encoding="utf8")
+        with open(mark(home), "w", encoding="utf8", opener=private_opener) as stream:
+            stream.write("Turned off by the user. compute autostart enable turns it on again.\n")
         if receipt(home).exists():
             registration(home, "disable", service=Leases)
 

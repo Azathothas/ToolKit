@@ -289,7 +289,7 @@ def look_soon(home, worker):
     with suppress(OSError):
         path = look_file(home, worker)
         if path.parent.is_dir():
-            path.touch()
+            path.touch(mode=0o600)
 
 
 def note(manager, worker, **fields):

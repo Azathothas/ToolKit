@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 import json
+import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
@@ -188,7 +189,11 @@ def test_failed_checks_log_once_per_streak_and_hour(windows, monkeypatch, kind, 
         clock[0] += delta
         outcome[:] = [code, reason]
         assert scheduler.check(home, launcher, kind) == code
-    lines = (home / ".dot_bridge/logs/bridge.log").read_text().splitlines()
+    log = home / ".dot_bridge/logs/bridge.log"
+    if os.name == "posix":
+        assert log.stat().st_mode & 0o777 == 0o600
+        assert log.parent.stat().st_mode & 0o777 == 0o700
+    lines = log.read_text().splitlines()
     assert len(lines) == 4
     assert all(f"ERROR dot_bridge.{logger} " in line and "must-stay-private" not in line for line in lines)
     assert ["first failure" in line for line in lines] == [True, True, False, False]

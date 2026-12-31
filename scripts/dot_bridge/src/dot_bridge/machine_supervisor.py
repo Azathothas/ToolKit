@@ -21,7 +21,6 @@ import hashlib
 import hmac
 import json
 import logging
-import logging.handlers
 import os
 import random
 import re
@@ -39,6 +38,7 @@ from filelock import Timeout
 from .windows_console import terminal_options
 from . import ssh_family
 from . import machine_rules
+from .profile_log import ProfileRotatingHandler
 from .profile_locks import FileLock
 from .errors import BridgeError, PolicyRefusal, redact_text
 from .fileio import atomic_write_text, read_shared
@@ -930,7 +930,7 @@ class Supervisor:
 def main(argv):
     home, instance, version = Path(argv[0]), argv[1], argv[2]
     root = home / ".dot_bridge" / "machines"
-    handler = logging.handlers.RotatingFileHandler(root / "supervisor.log", maxBytes=1 << 19, backupCount=1)
+    handler = ProfileRotatingHandler(root / "supervisor.log", maxBytes=1 << 19, backupCount=1)
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     log.addHandler(handler)
     log.setLevel(logging.INFO)

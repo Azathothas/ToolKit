@@ -387,6 +387,7 @@ def setup(home, args):
     from contextlib import nullcontext
 
     from .profile_locks import FileLock
+    from .profile_paths import make_directory
 
     path = settings_path(args.claude_config_dir, args.scope)
     if args.signed_in or args.port is not None or args.no_max_models:
@@ -400,7 +401,7 @@ def setup(home, args):
         return dict(path=str(path), **inspect_settings(home, path))
     record = _record(home, path)
     if not args.dry_run:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        make_directory(path.parent, parents=True, exist_ok=True)
     with nullcontext() if args.dry_run else FileLock(str(path.resolve()) + ".dot-bridge.lock", timeout=10):
         doc = hosts._config(path)
         if not isinstance(doc.get("env", {}), dict) or path.is_symlink():

@@ -4,7 +4,6 @@
 import hashlib
 import json
 import logging
-import logging.handlers
 import time
 import uuid
 from contextlib import contextmanager
@@ -13,6 +12,7 @@ from pathlib import Path
 
 import httpx
 
+from .profile_log import ProfileRotatingHandler
 from .profile_paths import make_directory
 from . import network
 from .diagnostic_state import log_path as log_path
@@ -74,7 +74,7 @@ def log_summary(path, cutoff):
     return {"path": str(path), "files": files, "levels": dict(levels)}
 
 
-class SharedRotatingHandler(logging.handlers.RotatingFileHandler):
+class SharedRotatingHandler(ProfileRotatingHandler):
     """Serialize rotation and close the file between writes so other Windows processes can rename it."""
 
     def __init__(self, path):

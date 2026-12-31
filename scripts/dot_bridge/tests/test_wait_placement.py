@@ -281,8 +281,10 @@ def test_waited_dispatch_reuses_one_affinity_connection(base, monkeypatch):  # n
     connect = sqlite3.connect
 
     def count(path, **options):
-        if path == pool._store.path:
-            opened.append(path)
+        if path == pool._store.path or (
+            options.get("uri") and str(path).partition("?")[0] == pool._store.path.as_uri()
+        ):
+            opened.append(pool._store.path)
         return connect(path, **options)
 
     monkeypatch.setattr(sqlite3, "connect", count)

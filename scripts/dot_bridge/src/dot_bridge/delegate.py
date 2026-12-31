@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import Timeout
 
+from .profile_paths import private_opener
 from .profile_locks import FileLock
 from . import dot_limits
 from .analytics import AnalyticsLedger, ModelCapabilityResolver, _ensure_private_dir, estimate_tokens
@@ -198,7 +199,7 @@ def _profile_dir(home: Path | None) -> Path | None:
 def _shared_room_gate(path):
     # A shared byte/whole-file lease conflicts with legacy FileLock and with
     # unresolved destinations. Close releases exactly this reader's handle.
-    gate = path.open("a+b")
+    gate = open(path, "a+b", opener=private_opener)
     try:
         fd = gate.fileno()
         if os.name == "nt":
@@ -1268,7 +1269,7 @@ class DelegationManager:
         with FileLock(str(self.results_root / "results.lock"), timeout=5):
             record = self._saved(worker_id)
             if record.get("status") in ("running", "queued"):
-                (self.results_root / (worker_id + ".cancel")).touch()
+                (self.results_root / (worker_id + ".cancel")).touch(mode=0o600)
                 record.update(remote_cancel="requested", retry_advice="Check delegate status.")
         if record.get("status") == "uncertain" and not record.get("finished_at"):
             return self._recover_archive(worker_id)

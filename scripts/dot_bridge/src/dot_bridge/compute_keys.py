@@ -90,6 +90,7 @@ def identity(home, worker):
                 capture_output=True,
                 check=True,
                 timeout=20,
+                **({"umask": 0o077} if os.name == "posix" else {}),
                 **BACKGROUND,
             )
         info = parent.inspect("client")

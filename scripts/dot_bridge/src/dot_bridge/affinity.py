@@ -310,8 +310,22 @@ class Affinity:
         self._writer = threading.Lock()
         self._local = threading.local()
         make_directory(root, mode=0o700, parents=True, exist_ok=True)
-        if root.resolve() != root or self.path.resolve() != self.path:
-            raise PoolError()
+        try:
+            try:
+                resolved = self.path.resolve(strict=True)
+            except FileNotFoundError:
+                if root.resolve() != root or self.path.is_symlink():
+                    raise PoolError()
+                # SQLite copies the database mode to its journal. O_EXCL avoids closing
+                # an existing database descriptor while a sibling thread holds locks.
+                with suppress(FileExistsError):
+                    self.path.touch(mode=0o600, exist_ok=False)
+                resolved = self.path.resolve(strict=True)
+            if resolved != self.path:
+                raise PoolError()
+        except OSError as exc:
+            raise PoolError() from exc
+        self._database_uri = self.path.as_uri() + "?mode=rw"
         with self.transaction() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS routes(
@@ -347,7 +361,7 @@ class Affinity:
         if getattr(local, "pid", None) != os.getpid() or not getattr(local, "users", 0):
             db = None
             try:
-                db = sqlite3.connect(self.path, timeout=2)
+                db = sqlite3.connect(self._database_uri, timeout=2, uri=True)
                 # A sibling can hold the file during setup. The first transaction asks again.
                 with suppress(sqlite3.OperationalError):
                     _keep_journal(db)
@@ -371,7 +385,11 @@ class Affinity:
             raise PoolError()
         try:
             shared = getattr(self._local, "db", None) if getattr(self._local, "pid", None) == os.getpid() else None
-            connection = nullcontext(shared) if shared is not None else closing(sqlite3.connect(self.path, timeout=2))
+            connection = (
+                nullcontext(shared)
+                if shared is not None
+                else closing(sqlite3.connect(self._database_uri, timeout=2, uri=True))
+            )
             with connection as db, db:
                 db.execute("PRAGMA foreign_keys=ON")
                 _keep_journal(db)

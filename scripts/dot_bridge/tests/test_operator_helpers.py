@@ -120,25 +120,30 @@ def test_logs_review_filters_each_source_and_hides_payloads(tmp_path, monkeypatc
     old, now = "2024-11-01T01:00:00Z", "2024-11-02T01:00:00Z"
     rows = [
         {"ts": old, "status": 401},
-        {"ts": now, "status": 200, "route": "dot_worker", "billing": "dot", "req_id": "private"},
+        {"ts": now, "status": 200, "route": "dot_worker", "billing": "dot", "req_id": "gateway-payload-canary"},
         {"ts": now, "status": 503, "error_code": "quota_error", "confirmed_effort": "unconfirmed"},
     ]
     (root / "gateway-access.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\nbroken\n")
     folder = tmp_path / "Packages/OpenAI.Codex_test/LocalCache/Local/Codex/Logs/2024/11/02"
     folder.mkdir(parents=True)
     (folder / "desktop.log").write_text(
-        f"{old} warning [old] private\n{now} warning [git] private\n"
-        f"{now} info Composer send blocked reasons=loading-local-config,caller-disabled private\n"
-        f"{now} error ResizeObserver private\n"
+        f"{old} warning [old] desktop-payload-canary\n{now} warning [git] desktop-payload-canary\n"
+        f"{now} info Composer send blocked reasons=loading-local-config,caller-disabled desktop-payload-canary\n"
+        f"{now} error ResizeObserver desktop-payload-canary\n"
     )
     with closing(sqlite3.connect(tmp_path / "logs_2.sqlite")) as db:
         db.execute("CREATE TABLE logs(ts INTEGER, level TEXT, target TEXT, feedback_log_body TEXT)")
         for stamp, level in ((old, "WARN"), (now, "WARN"), (now, "ERROR"), (now, "INFO")):
-            db.execute("INSERT INTO logs VALUES(unixepoch(?),?,'codex_core::session','private')", (stamp, level))
+            db.execute(
+                "INSERT INTO logs VALUES(unixepoch(?),?,'codex_core::session','database-payload-canary')",
+                (stamp, level),
+            )
         db.commit()
     assert main(["--codex-home", str(tmp_path), "logs", "review", "--since", "2024-11-02", "--json"]) == 0
     out = capsys.readouterr().out
-    assert "private" not in out
+    assert all(
+        value not in out for value in ("gateway-payload-canary", "desktop-payload-canary", "database-payload-canary")
+    )
     result = json.loads(out)
     gateway = result["gateway"]
     assert gateway["status"] == {"200": 1, "503": 1}

@@ -35,6 +35,7 @@ from filelock import Timeout as FileLockTimeout
 
 from .windows_console import NO_WINDOW
 from .profile_locks import FileLock
+from .profile_paths import make_directory
 from . import __version__
 from .diagnostic_state import (
     OPEN_RENEWAL_NAME,
@@ -1304,7 +1305,7 @@ class AuthManager:
         Acquires `$CODEX_HOME/auth.lock` strictly inside direct OAuth (`_refresh_direct_oauth`).
         """
         if not idle:
-            self.codex_home.mkdir(parents=True, exist_ok=True)
+            make_directory(self.codex_home, parents=True, exist_ok=True)
         if not idle and not self.in_own_process:
             from . import renewal
 

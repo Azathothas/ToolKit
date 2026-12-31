@@ -2,7 +2,7 @@
 """Preserve FileLock's native protocol, singleton settings and lazy creation."""
 
 import errno
-import sys
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -12,7 +12,15 @@ from filelock import SoftFileLock
 from .profile_paths import creation_mode, make_directory
 
 
-if sys.platform.startswith("linux"):
+class _ProfileParent:
+    def acquire(self, *args, **kwargs):
+        parent = Path(self.lock_file).parent
+        if creation_mode(parent, None, directory=True) is not None and not parent.is_dir():
+            make_directory(parent, parents=True, exist_ok=True)
+        return super().acquire(*args, **kwargs)
+
+
+if os.name == "posix":
 
     class _ProfileLockMeta(type(NativeFileLock)):
         def __call__(cls, lock_file, timeout=-1, mode=-1, *args, **kwargs):
@@ -32,13 +40,7 @@ if sys.platform.startswith("linux"):
     class _ProfileSoftLock(_CreationMode, SoftFileLock):
         pass
 
-    class FileLock(_CreationMode, NativeFileLock, metaclass=_ProfileLockMeta):
-        def acquire(self, *args, **kwargs):
-            parent = Path(self.lock_file).parent
-            if creation_mode(parent, None, directory=True) is not None and not parent.is_dir():
-                make_directory(parent, parents=True, exist_ok=True)
-            return super().acquire(*args, **kwargs)
-
+    class FileLock(_ProfileParent, _CreationMode, NativeFileLock, metaclass=_ProfileLockMeta):
         @contextmanager
         def _soft_lock(self):
             if creation_mode(Path(self.lock_file), None) is None:
@@ -55,4 +57,6 @@ if sys.platform.startswith("linux"):
                 soft.__dict__ = {}
 
 else:
-    FileLock = NativeFileLock
+
+    class FileLock(_ProfileParent, NativeFileLock):
+        pass

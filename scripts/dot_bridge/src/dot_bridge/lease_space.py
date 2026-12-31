@@ -20,7 +20,7 @@ def marker(home, worker):
 def failed(home, worker):
     # Creating an empty file often succeeds even when no data blocks remain.
     with suppress(OSError):
-        marker(home, worker).touch()
+        marker(home, worker).touch(mode=0o600)
     with suppress(OSError):
         print(MESSAGE, file=sys.stderr, flush=True)
 

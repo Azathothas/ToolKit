@@ -719,7 +719,7 @@ def _uncertain(row):
 
 
 def stop(folder):
-    (folder / "stop").touch()
+    (folder / "stop").touch(mode=0o600)
     with FileLock(folder / "owner.lock", timeout=15):
         row = load(folder)
         if row["status"] in ACTIVE or (row.get("admission") == "unsent" and row["status"] == "launch failed"):

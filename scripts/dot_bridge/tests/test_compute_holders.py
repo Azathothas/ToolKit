@@ -464,8 +464,12 @@ def test_every_draft_reservation_has_one_row_that_says_what_it_blocks(tmp_path):
     slot = {c: ContainerLock.compute(root, c) for c in (*published, "unknown")}
     slot["own"].acquire(client="env", worker=HANDLE, session=HANDLE)
     slot["own"].note_refused(60)  # An older pause under a held reservation blocks nothing more.
+    # The workspace path is visible in recovery advice. Use distinct fixture identifiers
+    # so an ordinary directory named "private" cannot masquerade as a disclosed holder.
+    foreign_worker = "foreign-worker-canary"
+    foreign_session = "foreign-session-canary"
     for config in ("foreign", "unknown"):
-        slot[config].acquire(client="env", worker="private", session="private")
+        slot[config].acquire(client="env", worker=foreign_worker, session=foreign_session)
     slot["paused"].dir.mkdir(parents=True)
     slot["paused"].note_refused(60)
     out = owned_compute.inventory(tmp_path, None, None, offline=True)
@@ -477,7 +481,7 @@ def test_every_draft_reservation_has_one_row_that_says_what_it_blocks(tmp_path):
         ("draft", "held", None, None),
         (slot["paused"].dir.name[:14], "cooldown", "dot-bridge compute paused", None),
     }, rows
-    assert "private" not in json.dumps(rows)
+    assert all(value not in json.dumps(rows) for value in (foreign_worker, foreign_session))
 
 
 @pytest.mark.parametrize("http", [True, False])

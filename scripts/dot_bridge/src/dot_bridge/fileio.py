@@ -26,7 +26,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import TypeVar
 
-from .profile_paths import creation_mode, make_directory
+from .profile_paths import creation_mode, make_directory, restrict_profile_directory
 
 log = logging.getLogger("dot_bridge.fileio")
 
@@ -429,15 +429,21 @@ def restrict_to_owner(path: Path) -> bool:
     current user (folders: inherited by new children). False means the file system does
     not support it (FAT, some network shares); the caller reports that, never ignores it.
     """
-    directory = path.is_dir()
     if os.name != "nt":
+        import stat
+
         try:
+            info = path.stat()
+            directory = stat.S_ISDIR(info.st_mode)
+            if directory and creation_mode(path, None, directory=True) is not None:
+                # Only callers that require an owner-only directory authorize this repair.
+                return restrict_profile_directory(path, info)
             os.chmod(path, 0o700 if directory else 0o600)
         except OSError:
             return False
         return True
     try:
-        _windows_owner_only(path, directory=directory)
+        _windows_owner_only(path, directory=path.is_dir())
     except OSError:
         return False
     return True
@@ -674,7 +680,7 @@ class SettingsFile:
                 if os.name == "nt":
                     held.enter_context(_windows_mutex("settings-" + key))
                 else:
-                    self.target.parent.mkdir(parents=True, exist_ok=True)
+                    make_directory(self.target.parent, parents=True, exist_ok=True)
                     held.enter_context(_settings_directory_lock(self.target))
             except Timeout:
                 raise

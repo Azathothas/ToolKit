@@ -20,7 +20,7 @@ from pathlib import Path
 
 import httpx
 
-from .profile_paths import make_directory
+from .profile_paths import make_directory, private_opener
 from .fileio import atomic_write_text, restrict_to_owner, retry_sharing_violation
 
 MAX_SECONDS = 1800
@@ -397,5 +397,9 @@ def record(kind, thread, operation, turn="", outcome="ack"):
 
     row = dict(kind=kind, thread=digest(thread), operation=digest(operation), turn=digest(turn), outcome=outcome)
     # A failed audit write must never turn a successful RPC into an apparent lost ACK.
-    with suppress(OSError), switch.lock, (switch.root / "operations.jsonl").open("a", encoding="utf-8") as log:
+    with (
+        suppress(OSError),
+        switch.lock,
+        open(switch.root / "operations.jsonl", "a", encoding="utf-8", opener=private_opener) as log,
+    ):
         print(json.dumps(row), file=log)

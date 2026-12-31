@@ -10,6 +10,7 @@ from shlex import quote
 import tarfile
 import tempfile
 
+from .profile_paths import make_directory, private_opener
 from .fileio import retry_sharing_violation
 from .guest_kit.save_rules import safe_setting
 
@@ -185,14 +186,17 @@ def sync_directory(path):
 
 def prepare_restore(dest, manifest, data, atomic):
     recipes = dest / "recipes"
-    recipes.mkdir(mode=0o700, exist_ok=True)
+    make_directory(recipes, mode=0o700, exist_ok=True)
     if recipes.is_symlink():
         raise ValueError("Invalid recipe directory.")
     with tempfile.TemporaryDirectory(dir=recipes) as staging:
         # The complete directory is published before the manifest can refer to it.
         directory = Path(staging) / "recipe"
-        directory.mkdir(mode=0o700)
-        with tarfile.open(directory / "files.tar", "w", encoding="utf-8", errors="surrogateescape") as archive:
+        make_directory(directory, mode=0o700)
+        with (
+            open(directory / "files.tar", "xb", opener=private_opener) as archive_file,
+            tarfile.open(fileobj=archive_file, mode="w", encoding="utf-8", errors="surrogateescape") as archive,
+        ):
             for folder in manifest.get("directories", []):
                 item = tarfile.TarInfo(folder["path"])
                 item.mode, item.type = folder["mode"], tarfile.DIRTYPE
@@ -216,7 +220,8 @@ def prepare_restore(dest, manifest, data, atomic):
                         archive.addfile(item)
                     else:
                         archive.addfile(item, stream)
-        (directory / "steps").write_bytes(("\n".join(commands(manifest)) + "\n").encode("utf-8", "surrogateescape"))
+        with open(directory / "steps", "xb", opener=private_opener) as steps:
+            steps.write(("\n".join(commands(manifest)) + "\n").encode("utf-8", "surrogateescape"))
         hashes = {}
         for name, field in (("files.tar", "archive_sha256"), ("steps", "steps_sha256")):
             with (directory / name).open("r+b") as stream:

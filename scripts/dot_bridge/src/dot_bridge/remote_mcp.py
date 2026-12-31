@@ -23,6 +23,7 @@ from .analytics import _ensure_private_dir
 from .documentation import LEGACY, LEGACY_HINT, bundle, reconcile
 from .errors import ValidationError
 from .fileio import atomic_write_bytes
+from .profile_paths import private_opener
 from .gateway import _port_free, _probe, _reusable_token
 from .machine_link import owner_mark
 from .install_mcp import (
@@ -273,10 +274,17 @@ def prepare_tls(directory: Path, *, days: int = 1):
 
                     def generate(*args):
                         subprocess.run(
-                            [openssl, *args], cwd=tmp, check=True, capture_output=True, timeout=30, **BACKGROUND
+                            [openssl, *args],
+                            cwd=tmp,
+                            check=True,
+                            capture_output=True,
+                            timeout=30,
+                            **({"umask": 0o077} if os.name == "posix" else {}),
+                            **BACKGROUND,
                         )
 
-                    (Path(tmp) / "req.cnf").write_text("[req]\ndistinguished_name=dn\n[dn]\n")
+                    with open(Path(tmp) / "req.cnf", "x", encoding="ascii", opener=private_opener) as config:
+                        config.write("[req]\ndistinguished_name=dn\n[dn]\n")
                     key = [
                         "-config",
                         "req.cnf",
@@ -307,10 +315,11 @@ def prepare_tls(directory: Path, *, days: int = 1):
                         "ca.pem",
                     )
                     generate("req", *key, "-subj", "/CN=127.0.0.1", "-keyout", "server.key", "-out", "server.csr")
-                    (Path(tmp) / "extensions").write_text(
-                        "basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
-                        "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n"
-                    )
+                    with open(Path(tmp) / "extensions", "x", encoding="ascii", opener=private_opener) as extensions:
+                        extensions.write(
+                            "basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
+                            "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n"
+                        )
                     generate(
                         "x509",
                         "-req",
@@ -716,9 +725,10 @@ def plan(
         )
     payload, bundle_hash, legacy, old_hint = documentation_payload()
     args = (remote, stage, port, config, skill_hash, stamp, payload, bundle_hash, legacy, old_hint)
-    from .profile_paths import creation_mode, make_directory
+    from .profile_paths import creation_mode, make_directory, restrict_profile_directory
 
     program = f"""{inspect.getsource(creation_mode)}
+{inspect.getsource(restrict_profile_directory)}
 {inspect.getsource(make_directory)}
 {inspect.getsource(reconcile)}
 {inspect.getsource(_install_remote)}

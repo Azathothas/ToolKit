@@ -23,6 +23,7 @@ from .desktop_usage import blocked as usage_blocked
 from .profile_locks import FileLock
 from .dot_limits import _ensure_store, forced, scope
 from .errors import BridgeError
+from .profile_paths import make_directory
 from .fileio import atomic_write_text, read_shared
 
 WORKER = "usage_limit_exceeded"
@@ -169,7 +170,7 @@ def _defer(kind, key, row):
     with _pending_lock:
         _unsaved.add(event)
         try:
-            folder.mkdir(mode=0o700, exist_ok=True)
+            make_directory(folder, mode=0o700, exist_ok=True)
             os.close(os.open(event, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         except OSError:
             return  # This process still applies the observation until a journal write succeeds.

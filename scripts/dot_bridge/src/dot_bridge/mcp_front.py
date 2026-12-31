@@ -188,9 +188,10 @@ def _prepare_listing(path, dispatcher):
 
 def _save(path, known):
     from .fileio import atomic_write_text
+    from .profile_paths import make_directory
 
-    path.parent.parent.mkdir(mode=0o700, exist_ok=True)
-    path.parent.mkdir(exist_ok=True)
+    # A session whose selected home was removed must not recreate the home.
+    make_directory(path.parent.parent, mode=0o700, exist_ok=True)
     atomic_write_text(path, json.dumps({"answers": known, "checksum": _checksum(known)}), private=True)
     cached = (
         p

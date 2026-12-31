@@ -43,6 +43,7 @@ import httpx
 
 from .windows_console import BACKGROUND, NO_WINDOW
 from .clean_stop import STOP_TIMEOUT_SECONDS, clean_stop  # noqa: F401 - callers use it from here
+from .profile_paths import private_opener
 from .profile_locks import FileLock
 from . import __version__
 from .analytics import _ensure_private_dir
@@ -1707,7 +1708,7 @@ def _recorded_start(root: Path, record: dict[str, Any]) -> float | None:
 
 def _stop_managed(root: Path, record: dict[str, Any]) -> bool:
     """Stop the active lease holder under gateway.lock. Return whether force was needed."""
-    (root / f"stop-{record['instance']}").touch()
+    (root / f"stop-{record['instance']}").touch(mode=0o600)
     forced = not _wait_inactive(root, STOP_TIMEOUT_SECONDS)
     if forced:
         pid = record.get("pid")
@@ -2223,7 +2224,7 @@ def manage(
         if settings.dot_pool and (config := bridge_env.get("CG_PROFILES_CONFIG")):
             # Claude and fleet can request an on-demand launch with a scrubbed environment.
             env["CG_PROFILES_CONFIG"] = config
-        with open(log_path, "ab") as log:
+        with open(log_path, "ab", opener=private_opener) as log:
             proc, breakaway = _spawn_child(child_argv(home, instance, settings), log, env)
         record.update(pid=proc.pid, job_breakaway=breakaway)
         if os.name == "nt":
@@ -2259,7 +2260,7 @@ def manage(
             time.sleep(0.1)
         if proc.poll() is None:
             # Graceful first: the child honours its stop file and closes its dispatcher.
-            (root / f"stop-{instance}").touch()
+            (root / f"stop-{instance}").touch(mode=0o600)
             if not _wait_inactive(root, STARTUP_STOP_GRACE_SECONDS) or proc.poll() is None:
                 # sys.executable may be a venv launcher with the interpreter as its child: end the tree.
                 terminate_process_tree(proc)
