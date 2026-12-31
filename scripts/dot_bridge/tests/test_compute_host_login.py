@@ -269,3 +269,96 @@ def test_host_ticket_cannot_be_reused_while_command_runs(host, monkeypatch):
 
     monkeypatch.setattr(session, "ssh", active)
     assert host.login() == (None, 0)
+
+
+GUEST_DOWN = {
+    "restart-seen": {"restart": {"at": 1.0, "reason": "restarted", "changed": ["listener"]}},
+    "restart-asked-for": {"restart": {"at": 1.0, "reason": "restarted", "requested": True}},
+    "restart-found-by-the-timer": {"restart": {"at": 1.0, "reason": "restarted"}, "guest_repair_pending": True},
+    "container-recorded-again": {"restart": {"at": 1.0, "changed": ["boot_id"], "container": True}},
+    "stopped-by-hand": {"guest_stopped": True},
+    "admission-incomplete": {"admission": "incomplete", "admitted_at": 1.0, "checks": {}},
+    "guest-certifies": {"admission": "certifying", "admitted_at": 1.0, "recovery_certifying": True},
+}
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("state", GUEST_DOWN)
+def test_the_container_is_the_way_in_while_the_guest_is_down(host, state, as_json):
+    row = host.manager.record(HANDLE)
+    row["compute"].update(GUEST_DOWN[state])
+    host.manager._store(HANDLE, row)
+    host.args.as_json = as_json
+    report, code = host.login()
+    assert code == 0, report
+    # Stock ssh asks without a ticket.
+    host.args.as_json = False
+    assert admission.authorize(host.manager, HANDLE, purpose="host-proxy")[0] == HANDLE
+
+
+def guest_changes(host, what):
+    """What the timer stores when it meets a guest that is down, restarted, or not certified."""
+    row = host.manager.record(HANDLE)
+    member = row["compute"]
+    if what == "restarted":
+        exc = session.Restarted("", code="lease_restarted", details={"reason": "restarted", "changed": ["listener"]})
+    else:
+        exc = admission.ConfirmedRefusal("", code="environment_unverified", details={"reason": what})
+    admission.AdmissionEvidence.failed(member, exc).apply(host.manager, HANDLE, row)
+    if what == "guest_listener_changed":
+        member["ssh"] = {**member["ssh"], "pid": 4711, "birth": "12"}
+    host.manager._store(HANDLE, row)
+    return member
+
+
+@pytest.mark.parametrize("what", ["restarted", "guest_unavailable", "guest_listener_changed"])
+def test_a_guest_that_goes_down_ends_no_container_login(host, monkeypatch, what):
+    assert host.login() == (None, 0)
+    old = host.manager.record(HANDLE)
+    name = podssh_login.binding(host.manager.home, HANDLE, old, "portal", True)[0]
+    login = session.ssh
+
+    def meanwhile(*args, **kwargs):  # Between the ticket of the login and its use.
+        assert guest_changes(host, what)["host_proof"]
+        return login(*args, **kwargs)
+
+    monkeypatch.setattr(session, "ssh", meanwhile)
+    host.events.clear()
+    assert host.login() == (None, 0)
+    assert [event for event, _ in host.events] == ["command"]
+    row = host.manager.record(HANDLE)
+    assert admission.standing_host_proof(row["compute"]) and not admission.standing_proof(row["compute"], HANDLE)
+    assert podssh_login.binding(host.manager.home, HANDLE, row, "portal", True)[0] == name
+
+
+@pytest.mark.parametrize("what", ["boot_id", "platform_key", "server", "replaced"])
+def test_a_container_that_restarted_or_changed_is_refused(host, what):
+    assert host.login() == (None, 0)
+    guest_changes(host, "restarted")  # Its note is there already, and it must not hide the one of the container.
+    row = host.manager.record(HANDLE)
+    if what == "replaced":
+        exc = session.replacement(["host_key"])
+    else:
+        details = {"reason": "restarted", "changed": [what]}
+        if what == "server":
+            details = {"reason": session.LISTENER_ENDED, "changed": ["listener"]}
+        exc = session.Restarted("The container restarted.", code="lease_restarted", details=details)
+    host.values["identity"] = exc
+    admission.AdmissionEvidence.failed(row["compute"], exc).apply(host.manager, HANDLE, row)
+    member = host.manager.record(HANDLE)["compute"]
+    assert not admission.standing_host_proof(member)
+    host.events.clear()
+    assert host.login()[1] != 0
+    assert "command" not in [name for name, _ in host.events]
+
+
+def test_a_stale_copy_of_the_record_brings_no_container_proof_back(host):
+    assert host.login() == (None, 0)
+    stale = host.manager.record(HANDLE)
+    row = host.manager.record(HANDLE)
+    exc = session.Restarted("", code="lease_restarted", details={"reason": "restarted", "changed": ["boot_id"]})
+    admission.AdmissionEvidence.failed(row["compute"], exc).apply(host.manager, HANDLE, row)
+    stale["compute"]["timer"] = {"last_tick": time.time()}
+    stale["compute"]["host_proof"] = {**stale["compute"]["host_proof"], "wall": time.time()}
+    host.manager._store(HANDLE, stale)
+    assert not admission.standing_host_proof(host.manager.record(HANDLE)["compute"])

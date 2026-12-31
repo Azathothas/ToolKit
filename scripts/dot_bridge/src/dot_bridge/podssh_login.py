@@ -167,6 +167,8 @@ class Mux:
 
 
 def binding(home, worker, row, route, container):
+    from .compute_admission import host_binding
+
     member = row["compute"]
     alias = worker + ("-host" if container else "")
     key = member["host_ssh" if container else "ssh"]["host_key"]
@@ -183,12 +185,14 @@ def binding(home, worker, row, route, container):
         key,
         info.st_ino,
         info.st_mtime_ns,
-        member.get("host_ssh") if container else None,
-        {way: proof.get("ok") for way, proof in member.get("routes", {}).items() if isinstance(proof, dict)},
     ]
-    fields.extend(
-        member.get(k) for k in ("context", "generation", "workspace_id", "reservation", "ssh", "admission_revision")
-    )
+    if container:  # The guest can restart, and the login of its container goes on.
+        fields.append(host_binding(member))
+    else:
+        fields.append({way: v.get("ok") for way, v in member.get("routes", {}).items() if isinstance(v, dict)})
+        fields.extend(
+            member.get(k) for k in ("context", "generation", "workspace_id", "reservation", "ssh", "admission_revision")
+        )
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:32], client, key
 
 

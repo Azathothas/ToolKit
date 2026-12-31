@@ -757,7 +757,10 @@ def setup(manager, worker, row, platform_key):
         from .compute_admission import record_failure
         from .compute_errors import ConfirmedRefusal
 
-        record_failure(manager, worker, row, ConfirmedRefusal("Guest listener changed."))
+        changed = ConfirmedRefusal(
+            "Guest listener changed.", code="environment_unverified", details={"reason": "guest_listener_changed"}
+        )
+        record_failure(manager, worker, row, changed)
         member["admission"] = "certifying"
         member.pop("checks", None)
         member.pop("routes", None)

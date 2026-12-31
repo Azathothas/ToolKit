@@ -441,13 +441,15 @@ class Pool:
 
 
 def valid(home, entry, rows, now):
+    from .compute_admission import container_restarts
+
     worker = entry["worker"]
     row = rows.get(worker) or {}
     member = row.get("compute", {})
     if row.get("state") != "running" or member.get("replaced") or member.get("grant", 0) <= now:
         return False
     if entry["container"]:
-        if member.get("restart") or not (member.get("host_proof") or member.get("host_route", {}).get("ok")):
+        if container_restarts(member) or not (member.get("host_proof") or member.get("host_route", {}).get("ok")):
             return False
     elif member.get("admission") != "admitted" or member.get("restart") or not member.get("proof"):
         return False

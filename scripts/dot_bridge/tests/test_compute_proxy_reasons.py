@@ -25,7 +25,7 @@ WHERE = {
     "auth.py": "load_auth_file _credentials",
     "cloud_worker_env.py": "guest_manifest",
     "compute_admission.py": "_authorize authorize lease_busy replaced_error live_proof commit_read apply enough_time "
-    "current_observation for_session",
+    "current_observation for_session host_observation",
     "compute_draft.py": "context compute_receipt check_row local check_dispatch identities check_binding field proof "
     "environment_status start_publication lease_manifest",
     "compute_guest.py": "execute control seen direct",
@@ -48,6 +48,7 @@ PASSES = {
     "lease_busy": "*",
     "environment_unverified": """
         Compute lease changed.
+        Container lease changed.
         Compute generation changed.
         Compute admission changed.
         Compute lease changed during observation.""",

@@ -1182,12 +1182,18 @@ def dial(manager, worker, row, connect, deadline, caller_ticket, *, host_plane=F
         if asks:
             try:
                 if host_plane:
-                    from .compute_admission import AdmissionEvidence, authority_check, enough_time, live_proof
+                    from .compute_admission import AdmissionEvidence, authority_check, enough_time, host_observation
+                    from .compute_admission import live_proof, replaced_error
+                    from .compute_draft import state
 
                     with authority_check(manager, worker, row, locked=False):
                         _, grant = live_proof(manager, worker, row, container=True)
-                    current, grant = AdmissionEvidence.partial(member, grant).commit_read(manager, worker, row)
-                    require(standing_host_proof(current["compute"]), "Container proof expired or changed.")
+                    with state(manager, worker):
+                        current = host_observation(manager, worker, row)
+                        if current["compute"].get("replaced"):
+                            raise replaced_error(current["compute"])
+                        evidence = AdmissionEvidence.partial(current["compute"], grant)
+                        grant = evidence.apply(manager, worker, current)
                     enough_time(current, grant)
                 else:
                     prove(manager, worker, row, renews=False)

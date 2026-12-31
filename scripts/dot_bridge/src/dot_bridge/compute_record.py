@@ -220,6 +220,9 @@ RULES = {
     "restart": _present,
     "stopped_since": _present,
     "host_route": lambda mine, theirs, before: mine,
+    # Its binding names the revision, so a proof from before a refusal of the container never holds.
+    "host_proof": _latest("wall"),
+    "host_revision": lambda mine, theirs, before: max(v for v in (mine, theirs) if v is not _NONE),
     "platform": _latest("at"),
     # Notes for the feed of changes. Each store works them out again from the stored ones, so they never collide.
     "event_state": lambda mine, theirs, before: theirs,
@@ -258,8 +261,16 @@ def reconcile(row, stored):
     ours, others = (v.get("admission_revision", 0) for v in (mine, theirs))
     if ours != others:
         winner = mine if ours > others else theirs
-        for key in ("proof", "host_proof", "tickets"):
-            changes[key] = winner.get(key, _NONE)
+        changes["proof"] = winner.get("proof", _NONE)
+        # A refusal of the guest leaves the logins of its container alone. Each of those is bound to `host_revision`.
+        host = _tickets(
+            *(
+                {k: v for k, v in (m.get("tickets") or {}).items() if v.get("kind") == "host"}
+                for m in (mine, theirs, before)
+            )
+        )
+        rest = {k: v for k, v in (winner.get("tickets") or {}).items() if v.get("kind") != "host"}
+        changes["tickets"] = {**({} if host is _NONE else host), **rest} or _NONE
         changes["admission_revision"] = max(ours, others)
     for key, value in changes.items():
         if value is _NONE:

@@ -941,6 +941,9 @@ class AdmissionEvidence:
             member.get("replaced") or (restart and member.get("restart") and "proof" not in member)
         ):
             # Already recorded, and nothing is proven any more. The caller reports its own failure.
+            if member.get("host_ssh") and self.invalidates and not only_the_guest(member, exc):
+                end_host_proof(member)  # The recorded restart was the guest's, and this one is the container's.
+                manager._store(worker, row)
             exc.admission_recorded_for = worker
             return member.get("grant")
         revision = member.get("admission_revision", 0)
@@ -968,14 +971,21 @@ class AdmissionEvidence:
                 member["replaced"] = {"at": time.time(), **exc.details}
             if restart:
                 member["restart"] = {"at": time.time(), **exc.details}
-            certifying = {k: v for k, v in (member.get("tickets") or {}).items() if v.get("kind") == "certify"}
+            tickets = member.get("tickets") or {}
+            certifying = {k: v for k, v in tickets.items() if v.get("kind") == "certify"}
+            kept = {}
+            if only_the_guest(member, exc):  # The container and its logins go on.
+                kept = {k: v for k, v in tickets.items() if v.get("kind") == "host"}
+            else:
+                end_host_proof(member)
             if beside_pass and not replacement and any(v["expires"] > time.time() for v in certifying.values()):
-                member["tickets"] = certifying
+                kept |= certifying
             else:
                 member["admission_revision"] = revision + 1
-                member.pop("tickets", None)
+            member.pop("tickets", None)
+            if kept:
+                member["tickets"] = kept
             member.pop("proof", None)
-            member.pop("host_proof", None)
             changed = True
         if changed:
             manager._store(worker, row)
@@ -1138,6 +1148,7 @@ PARALLEL = (
     "stopped_since",
     "host_route",
     "host_proof",
+    "host_revision",
     "platform",
     "admission_revision",
     "direct_tailnet",
@@ -1321,7 +1332,9 @@ def _authorize(manager, host, purpose):
         if token:
             with state(manager, worker):
                 row = manager.record(worker)
-                require(row and row.get("state") == "running", "Container lease ended.")
+                require(
+                    row and row.get("state") == "running", "The lease has ended and is being retired.", "lease_ended"
+                )
                 member = local(manager, worker, row)
                 entry = valid_ticket(member, token)
                 require(
@@ -1331,7 +1344,7 @@ def _authorize(manager, host, purpose):
                 require(
                     member.get("host_ssh")
                     and member.get("host_setup", {}).get("ok", True)
-                    and not member.get("restart")
+                    and not container_restarts(member)
                     and not member.get("replaced"),
                     "Host listener changed.",
                 )
@@ -1790,7 +1803,12 @@ def commit(manager, worker, before):
         if not failed or any(r.get("error_class") != Outcome.TRANSIENT.value for r in failed):
             # Older receipts and inconsistent enrollment bindings have no classified observation.
             if member.get("admission") == "admitted" and (not failed or any("error_class" not in r for r in failed)):
-                record_failure(manager, worker, row, ConfirmedRefusal("Guest admission incomplete."))
+                exc = ConfirmedRefusal(
+                    "Guest admission incomplete.",
+                    code="environment_unverified",
+                    details={"reason": "guest_admission_incomplete"},
+                )
+                record_failure(manager, worker, row, exc)
             member["admission"] = "incomplete"
     elif member.get("admission") != "admitted":
         member["admission"] = "incomplete"
@@ -2467,25 +2485,70 @@ def launched(manager, args):
         return out, 1
 
 
+def container_restarts(member):
+    """The recorded restart is that of the container and not only of its guest. The container is the way in when the
+    guest is down, so a restart of the guest alone never closes it."""
+    note = member.get("restart")
+    if not note:
+        return False
+    if "guest_options" not in member:
+        return True
+    if note.get("container") or note.get("requested"):
+        return False  # The setup has recorded the new boot of the container, or a command restarted the guest.
+    return note.get("reason") != "restarted" or not set(note.get("changed", ())) <= {"listener"}
+
+
+GUEST_REASONS = ("guest_unavailable", "guest_kit_changed", "guest_listener_changed", "guest_admission_incomplete")
+
+
+def only_the_guest(member, exc):
+    """This failure says nothing about the container around the guest."""
+    if "guest_options" not in member or isinstance(exc, compute_session.Replaced):
+        return False
+    pin = member.get("portal_host_key")
+    if (getattr(exc, "compute_observations", None) or {}).get("pin", pin) != pin:
+        return False  # The container has another key too, so it restarted as well.
+    if isinstance(exc, compute_session.Restarted):
+        return not container_restarts({**member, "restart": exc.details})
+    return reason_of(exc) in GUEST_REASONS
+
+
+def end_host_proof(member):
+    """A new revision, so that no copy of the record that somebody still holds brings the old proof back."""
+    member.pop("host_proof", None)
+    if member.get("host_ssh"):
+        member["host_revision"] = member.get("host_revision", 0) + 1
+    if member.get("tickets"):
+        withdraw(member, "host")
+
+
 def host_binding(member):
-    """The authority revision, disk, listener and portal that one container proof covers."""
-    fields = (
-        "context",
-        "generation",
-        "response",
-        "reservation",
-        "admission_revision",
-        "workspace_id",
-        "host_ssh",
-        "portal_host_key",
-        "ssh",
+    """The machine, disk, listener and portal that one container proof covers. Nothing of the guest is in it: a guest
+    that restarts gets another listener and moves the admission revision, and its container stays the same."""
+    fields = ("context", "generation", "response", "reservation", "workspace_id", "host_ssh", "portal_host_key")
+    fields += ("host_revision",)
+    origin = (member.get("ssh") or {}).get("origin")
+    return _digest(json.dumps([*(member.get(k) for k in fields), origin], sort_keys=True))
+
+
+def host_observation(manager, worker, sampled):
+    """The stored row, if its container is still the one of `sampled`. Other fields may have moved."""
+    current = manager.record(worker)
+    same = current and current.get("state") == "running"
+    same = same and all(
+        current.get(k) == sampled.get(k) for k in ("environment_id", "environment_config_id", "draft_id")
     )
-    return _digest(json.dumps([member.get(k) for k in fields], sort_keys=True))
+    if not same or host_binding(current["compute"]) != host_binding(sampled["compute"]):
+        raise LeaseRowChanged("Container lease changed.", code="environment_unverified")
+    local(manager, worker, current)
+    return current
 
 
 def standing_host_proof(member):
     proof = member.get("host_proof") or {}
-    if not proof or member.get("replaced") or member.get("restart") or not member.get("host_setup", {}).get("ok", True):
+    if not proof or member.get("replaced") or container_restarts(member):
+        return False
+    if not member.get("host_setup", {}).get("ok", True):
         return False
     wall = time.time() - proof["wall"]
     elapsed = time.monotonic() - proof["mono"]
@@ -2512,7 +2575,7 @@ def connect_host(manager, worker, args):
     member = row["compute"]
     if member.get("replaced"):
         raise replaced_error(member)
-    if member.get("restart"):
+    if container_restarts(member):
         raise not_admitted(manager, worker, member)
     require(member.get("admitted_at") or member.get("admission") == "admitted", "Initial admission incomplete.")
     endpoint = member.get("host_ssh")
@@ -2528,17 +2591,15 @@ def connect_host(manager, worker, args):
         with authority_check(manager, worker, row, locked=False):
             _, grant = live_proof(manager, worker, row, container=True)
         stamp = dict(binding=binding, wall=time.time(), mono=time.monotonic())
-    evidence = AdmissionEvidence.partial(member, grant)
     with state(manager, worker):
-        row = current_observation(manager, worker, row, evidence=evidence)
+        row = host_observation(manager, worker, row)
         member = row["compute"]
-        require(
-            host_binding(member) == binding and not member.get("restart") and not member.get("replaced"),
-            "Container lease changed.",
-        )
-        if standing:
-            require(standing_host_proof(member), "Container proof expired.")
-        grant = evidence.apply(manager, worker, row)
+        if member.get("replaced"):
+            raise replaced_error(member)
+        if container_restarts(member) or standing and not standing_host_proof(member):
+            # Seen while the proof was read, or the proof just ended. Nothing ran yet, so the login begins again.
+            raise LeaseRowChanged("Container lease changed.", code="environment_unverified")
+        grant = AdmissionEvidence.partial(member, grant).apply(manager, worker, row)
         snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": args.route}}
         out = derive(manager, worker, snapshot, report=args.as_json)
         out.update(ssh_target="container", attach_argv=None)
