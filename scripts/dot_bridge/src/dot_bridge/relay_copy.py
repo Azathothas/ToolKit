@@ -405,9 +405,11 @@ def connect(program, folder, one, opened, greet):
                 raise
             if isinstance(exc, TimeoutError):
                 raise Unreached(f"the target got no answer from the source over the relay in {ANSWER_S} s") from None
-            if code not in (0, 69) or time.monotonic() > until:
+            if code not in (0, 69, 75) or time.monotonic() + 1 >= until:
                 raise Unreached(refusal(one, code, took, said)) from None
             time.sleep(1)
+            if time.monotonic() >= until:
+                raise Unreached(refusal(one, code, took, said)) from None
 
 
 def refusal(one, code, took, said):

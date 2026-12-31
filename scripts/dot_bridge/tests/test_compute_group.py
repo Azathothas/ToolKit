@@ -464,13 +464,14 @@ def test_a_guest_reads_the_list_from_a_private_file_of_its_container(monkeypatch
 
 @pytest.mark.skipif(__import__("sys").platform != "linux", reason="The group door runs on Linux")
 def test_group_close_reports_its_configured_capacity(monkeypatch, capsys):
-    from unittest.mock import Mock
+    from unittest.mock import MagicMock
     from dot_bridge import group_door
 
     monkeypatch.setattr(group_door, "stored", lambda _: {"peer": {"expires": time.time() + 10}})
     monkeypatch.setattr(group_door, "way_in", lambda *args: [])
     monkeypatch.setattr(group_door.signal, "signal", lambda *args: None)
-    child = Mock(returncode=0)
+    monkeypatch.setattr(group_door, "first_byte", lambda *args: b"")
+    child = MagicMock(returncode=0)
     child.wait.return_value = 0
     child.stderr.read.return_value = b""
     monkeypatch.setattr(group_door.subprocess, "Popen", lambda *args, **kwargs: child)
@@ -483,27 +484,31 @@ def test_group_close_reports_its_configured_capacity(monkeypatch, capsys):
 def test_a_cut_session_is_an_error_and_is_not_repeated(monkeypatch, capsys, duration):
     """podnet v0.4.0-beta.31 ends with 69 where the build before gave 0 for an upload that was cut."""
     import io
-    import subprocess
     from dot_bridge import group_door
 
     clock, started = [100.0], []
 
-    class Session:
+    class Session(contextlib.nullcontext):
+        stdin = io.BytesIO()
         returncode, stderr = None, io.BytesIO(b"podnet: the session was cut\n")
 
         def __init__(self, *args, **kwargs):
+            super().__init__()
             started.append(args)
 
         def wait(self, timeout=None):
-            if timeout and duration > timeout:
-                raise subprocess.TimeoutExpired("podnet", timeout)
             self.returncode = 69
-            clock[0] += duration
             return 69
 
     monkeypatch.setattr(group_door, "stored", lambda _: {"peer": {"expires": time.time() + 10}})
     monkeypatch.setattr(group_door, "way_in", lambda *args: [])
     monkeypatch.setattr(group_door.signal, "signal", lambda *args: None)
+
+    def answer(*args):
+        clock[0] += duration
+        return b""
+
+    monkeypatch.setattr(group_door, "first_byte", answer)
     monkeypatch.setattr(group_door.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(group_door.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
     monkeypatch.setattr(group_door.os, "dup2", lambda *args: None)
@@ -655,7 +660,11 @@ def test_missing_operator_file_names_the_group_update(monkeypatch, capsys):
     monkeypatch.setattr(group_door, "stored", lambda _: {"peer": {"expires": time.time() + 10}})
     monkeypatch.setattr(group_door, "way_in", lambda *args: [])
     monkeypatch.setattr(group_door.signal, "signal", lambda *args: None)
-    child = SimpleNamespace(returncode=66, wait=lambda *args: 66, stderr=io.BytesIO(b"private-path"))
+    monkeypatch.setattr(group_door, "first_byte", lambda *args: b"")
+    from unittest.mock import MagicMock
+
+    child = MagicMock(stderr=io.BytesIO(b"private-path"))
+    child.wait.return_value = 66
     monkeypatch.setattr(group_door.subprocess, "Popen", lambda *a, **kw: child)
     assert group_door.dial("peer") == 66
     said = capsys.readouterr().err
@@ -673,3 +682,65 @@ def test_login_pair_is_checked_and_kept_private(owner):
     for bad in (dict(login, name="--help"), dict(login, token=token)):
         with pytest.raises(BridgeError):
             compute_group.checked(answer("dev", token=token, login=bad))
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="group helper runs on Linux")
+@pytest.mark.parametrize("reply", [False, True])
+def test_group_retry_never_reads_caller_before_answer(tmp_path, reply):
+    import subprocess, sys
+
+    # A refused helper tries to take a byte. Only the answering attempt may get any input.
+    program = """
+import os,sys
+from pathlib import Path
+log=Path(sys.argv[1])
+if not log.exists():
+    if int(sys.argv[2]):
+        os.write(1,b'S')
+    import select
+    log.write_bytes(os.read(0,1) if select.select([0],[],[],0)[0] else b'')
+    sys.exit(75)
+os.write(1,b'R')
+os.write(1,sys.stdin.buffer.read())
+"""
+    start = """
+import sys,time
+from dot_bridge import group_door as door
+door.environment=lambda:None
+door.stored=lambda _: {'peer':{'expires':time.time()+60}}
+door.way_in=lambda *a:[sys.executable,'-c',*sys.argv[1:]]
+sys.exit(door.dial('peer'))
+"""
+    log = tmp_path / "seen"
+    proc = subprocess.run(
+        [sys.executable, "-c", start, program, str(log), str(int(reply))],
+        input=b"payload",
+        capture_output=True,
+        timeout=20,
+    )
+    if reply:
+        assert (proc.returncode, proc.stdout) == (75, b"S")
+    else:
+        assert log.read_bytes() == b""
+        assert (proc.returncode, proc.stdout) == (0, b"Rpayload"), proc.stderr
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="group helper runs on Linux")
+def test_group_retry_budget_includes_backoff(monkeypatch):
+    from unittest.mock import MagicMock
+    from dot_bridge import group_door
+
+    clock = [0]
+    monkeypatch.setattr(group_door.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(group_door.time, "sleep", lambda delay: clock.__setitem__(0, group_door.TRY_S))
+    monkeypatch.setattr(group_door, "stored", lambda _: {"peer": {"expires": time.time() + 60}})
+    monkeypatch.setattr(group_door, "way_in", lambda *a: [])
+    monkeypatch.setattr(group_door.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(group_door, "first_byte", lambda *a: b"")
+    launch = MagicMock()
+    launch.return_value.wait.return_value = 75
+    launch.return_value.stderr.read.return_value = b"busy"
+    monkeypatch.setattr(group_door.subprocess, "Popen", launch)
+    assert group_door.dial("peer") == 75
+    launch.assert_called_once()
+    assert clock[0] == group_door.TRY_S

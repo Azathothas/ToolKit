@@ -501,6 +501,12 @@ def first_byte(child, until, greeting):
 
     Keep it for a possible second attempt. The server can also speak first.
     """
+    # A transfer waits for sshd's banner on an isolated pipe. Only the forwarding
+    # thread started after a reply can read fd 0. A refused child never inherits it.
+    if greeting is None:
+        if not select.select([child.stdout], [], [], max(0, until - time.monotonic()))[0]:
+            return None
+        return os.read(child.stdout.fileno(), 1)
     sent = False
     while True:
         if not sent and greeting.endswith(b"\n"):
@@ -537,8 +543,8 @@ def dial(name, purpose=None):
     child = None
 
     def stop(number, _):
-        """ssh has ended, and podnet sees that on its stdin. A session that is cut before podnet has ended it keeps its
-        place at the other machine for 10 minutes, and after 40 of them nobody comes in there."""
+        """ssh has ended, and podnet sees that on its stdin. Only a silent disconnect holds a place
+        on the other machine, for --keep plus at most ten seconds."""
         with contextlib.suppress(OSError):  # A second signal finds it closed.
             os.close(2)  # Who reads the output of ssh waits for its end.
         if child is not None:
@@ -553,66 +559,58 @@ def dial(name, purpose=None):
     began = time.monotonic()
     token = TOP / "tokens" / name
     unanswered = False
+    until = began + TRY_S
+    greeting = None
+    routes = [(pair, token, until)]
     if purpose == "login" and (login := pair.get("login")) and not transfer(name):
         unanswered = True
-        # Only the identification can be repeated. Any byte back commits us to this connection.
         greeting = bytearray()
-        for route, path, until in (
-            ({**pair, "name": login["name"]}, token.with_name(name + ".login"), began + TRY_S / 3),
-            (pair, token, began + TRY_S),
-        ):
-            argv = way_in(route, path, max(0, round(until - time.monotonic())))
-            child = subprocess.Popen(
-                argv,
-                env=environment(),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                process_group=0,
-                bufsize=0,
-            )
-            with child:
-                first = first_byte(child, until, greeting)
-                if first is None:
-                    child.kill()
-                    code, said = UNREACHED, f"no SSH answer within {TRY_S} s"
-                elif first:
-                    unanswered = False
-                    os.write(1, first)
-                    if not child.stdin.closed:
-                        threading.Thread(target=carry, args=(0, os.dup(child.stdin.fileno())), daemon=True).start()
-                        child.stdin.close()
-                    carry(child.stdout.fileno(), 1)
-                    said = child.stderr.read().decode(errors="replace")
-                    code = child.wait()
-                    break
-                else:
+        routes.insert(0, ({**pair, "name": login["name"]}, token.with_name(name + ".login"), began + TRY_S / 3))
+    while routes:
+        route, path, until = routes.pop(0)
+        argv = way_in(route, path, max(0, round(until - time.monotonic())))
+        child = subprocess.Popen(
+            argv,
+            env=environment(),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            process_group=0,
+            bufsize=0,
+        )
+        with child:
+            first = first_byte(child, until, greeting)
+            if first is None:
+                child.kill()
+                code, said = UNREACHED, f"no SSH answer within {TRY_S} s"
+            elif first:
+                unanswered = False
+                os.write(1, first)
+                if not child.stdin.closed:
+                    threading.Thread(target=carry, args=(0, os.dup(child.stdin.fileno())), daemon=True).start()
                     child.stdin.close()
-                    try:
-                        code = child.wait(timeout=max(0, until - time.monotonic()))
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                        code = UNREACHED
-                    said = child.stderr.read().decode(errors="replace")
+                carry(child.stdout.fileno(), 1)
+                said = child.stderr.read().decode(errors="replace")
+                code = child.wait()
+                break
+            else:
+                child.stdin.close()
+                try:
+                    code = child.wait(timeout=max(0, until - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    code = UNREACHED
+                said = child.stderr.read().decode(errors="replace")
+                if greeting is None:
+                    if code == 75 and time.monotonic() + 1 < until:
+                        time.sleep(1)
+                        if time.monotonic() < until:
+                            routes.append((pair, token, until))
+                else:
                     # EOF, unreachable, offline, refused or timed out. Never retry a missing file.
                     if code not in (0, UNREACHED, 75, 77, 78, 124):
                         break
                     code = code or UNREACHED
-    else:
-        argv = way_in(pair, token)  # A Ctrl-C of the terminal must not cut it either.
-        child = subprocess.Popen(argv, env=environment(), stderr=subprocess.PIPE, process_group=0)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            child.wait(2)
-        if child.returncode is None:
-            # ssh sees EOF from podnet only after this parent releases its copy of the output.
-            nothing = os.open(os.devnull, os.O_RDWR)
-            try:
-                os.dup2(nothing, 0)
-                os.dup2(nothing, 1)
-            finally:
-                os.close(nothing)
-        said = child.stderr.read().decode(errors="replace")
-        code = child.wait()
     now = time.monotonic()
     if code == 66:
         print(

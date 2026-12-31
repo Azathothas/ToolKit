@@ -945,3 +945,53 @@ def test_node_capacity_comes_from_status(monkeypatch, sessions, limit, full):
     message = relay.refusal(dict(relay="https://relay.invalid", name="test", relay_token="fixture"), 0, 1, "")
     assert ("is full" in message) == full
     assert f"{sessions} of {limit or 64}" in message
+
+
+@pytest.mark.parametrize("received", [False, True])
+def test_exit_75_retries_only_before_data(monkeypatch, received):
+    from dot_bridge import relay_copy as relay
+
+    links = []
+
+    def link(*args):
+        item = SimpleNamespace(
+            child=SimpleNamespace(returncode=75), began=time.monotonic(), received=received, close=lambda: ""
+        )
+        links.append(item)
+        return item
+
+    def greet(item):
+        if len(links) == 1:
+            raise EOFError
+        return "open"
+
+    monkeypatch.setattr(relay, "Link", link)
+    monkeypatch.setattr(relay.time, "sleep", lambda seconds: None)
+    if received:
+        with pytest.raises(EOFError):
+            relay.connect(None, None, {"name": "pair"}, {}, greet)
+        assert len(links) == 1
+    else:
+        assert relay.connect(None, None, {"name": "pair"}, {}, greet)[1] == "open"
+        assert len(links) == 2
+
+
+def test_busy_node_stops_at_retry_deadline(monkeypatch):
+    from dot_bridge import relay_copy as relay
+
+    attempts = []
+
+    def link(*args):
+        attempts.append(len(attempts))
+        return SimpleNamespace(child=SimpleNamespace(returncode=75), began=0, received=False, close=lambda: "busy")
+
+    def greet(item):
+        raise EOFError
+
+    clock = [0]
+    monkeypatch.setattr(relay, "Link", link)
+    monkeypatch.setattr(relay.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(relay.time, "sleep", lambda delay: clock.__setitem__(0, relay.TRY_S))
+    with pytest.raises(relay.Unreached, match="busy"):
+        relay.connect(None, None, {}, {}, greet)
+    assert len(attempts) == 1
