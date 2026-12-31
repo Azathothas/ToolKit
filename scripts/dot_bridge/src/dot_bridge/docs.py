@@ -1407,7 +1407,7 @@ LIST_TIMERS = (
 END_TIMER = "Stop-Process -Id $timerProcessId -Confirm"
 
 
-def release_install(known, *, skill=False):
+def release_install(known, *, skill=False, profile=False):
     url = f"git+https://github.com/Azathothas/ToolKit@{known['bridge.tag']}#subdirectory=scripts/dot_bridge"
     tag = known["bridge.tag"]
     if skill:
@@ -1424,6 +1424,14 @@ def release_install(known, *, skill=False):
             f"[installation and timer recovery instructions](https://github.com/Azathothas/ToolKit/blob/{tag}/"
             "scripts/dot_bridge/README.md#install)."
         )
+    archives = (
+        "For Windows release archives and upgrades from 0.2.2, see the "
+        "[dot_bridge installation guide](../dot_bridge/README.md#install)."
+        if profile
+        else "The Windows installer and updater use ZIP archives from 0.2.3. Each archive matches the release commit. "
+        "The 0.2.2 updater still needs Git. Install Git first or extract the verified 0.2.3 ZIP. "
+        "Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`."
+    )
     return (
         f'Install the release with `uv tool install --python 3.13 "{url}"`. '
         "Preview the upgrade and repairs with `dot_bridge update --dry-run`. "
@@ -1431,9 +1439,7 @@ def release_install(known, *, skill=False):
         "This includes Codex and Claude profiles. "
         "Forwarding PATH wrappers identify their launcher with `version --json`.\n\n"
         f"On Windows, take the current installer. Select a release with `install.ps1 -Ref {tag}`."
-        "\n\nThe Windows installer and updater use ZIP archives from 0.2.3. Each archive matches the release commit. "
-        "The 0.2.2 updater still needs Git. Install Git first or extract the verified 0.2.3 ZIP. "
-        "Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`.\n\n"
+        f"\n\n{archives}\n\n"
         "A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. "
         "For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.\n\n"
         "0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. "
@@ -1800,7 +1806,7 @@ def manuals(spec):
     )
     yield (
         PROFILE / "README.md",
-        {"index": INDEX, "installation": release_install(known), "profile": profile_text(spec.profile)},
+        {"index": INDEX, "installation": release_install(known, profile=True), "profile": profile_text(spec.profile)},
     )
 
 
