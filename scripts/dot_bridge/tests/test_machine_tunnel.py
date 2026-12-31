@@ -351,7 +351,7 @@ def test_client_install_checks_the_digest(place, monkeypatch, honest, capsys):
     files = []
     for name in ("codex", "codex-code-mode-host"):
         program = release / f"{name}-test"
-        program.write_text("#!/bin/sh\necho client 7.7.7\n")
+        program.write_text("#!/bin/sh\necho codex-cli 7.7.7\n")
         with tarfile.open(release / f"{name}.tgz", "w:gz") as bundle:
             bundle.add(program, program.name)
         digest = machines.hashlib.sha256((release / f"{name}.tgz").read_bytes()).hexdigest()

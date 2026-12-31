@@ -23,7 +23,7 @@ def release(folder, version):
     for name in (agent.CLIENT, agent.COMPANION):
         archive = folder / f"{name}-{version}.tgz"
         with tarfile.open(archive, "w:gz") as bundle:
-            content = f"#!/bin/sh\necho {version}\n".encode()
+            content = f"#!/bin/sh\necho codex-cli {version}\n".encode()
             member = tarfile.TarInfo(name)
             member.size = len(content)
             bundle.addfile(member, io.BytesIO(content))
@@ -63,3 +63,53 @@ def test_concurrent_installers_publish_matching_pairs(tmp_path):
         assert reply["result"]["version"] == version
         path = Path(reply["result"]["installed"])
         assert agent.client_version(path) == agent.client_version(path.with_name(agent.COMPANION)) == version
+
+
+def test_worker_checks_version_before_using_client(tmp_path, monkeypatch):
+    root = tmp_path / "installed"
+    choices = [tmp_path / "first" / agent.CLIENT, tmp_path / "home" / ".local/bin" / agent.CLIENT]
+    for path, version in zip(choices, ("broken", "codex-cli 1.2.3")):
+        path.parent.mkdir(parents=True)
+        path.write_text('#!/bin/sh\n[ "$1" = --version ] || exit 99\necho "' + version + '"\n')
+        path.chmod(0o755)
+        path.with_name(agent.COMPANION).touch(mode=0o755)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", str(choices[0].parent))
+    assert agent.require_client(root) == str(choices[1])
+    with pytest.raises(agent.Refusal, match="version"):
+        agent.require_client(root, str(choices[0]))
+
+
+@pytest.mark.parametrize("selected", [None, "/chosen/client"])
+def test_worker_prepares_private_release_only_for_discovery(tmp_path, monkeypatch, selected):
+    from dot_bridge import machines
+    from dot_bridge.errors import BridgeError
+    from contextlib import nullcontext
+
+    root = tmp_path / "machines"
+    (root / "tls").mkdir(parents=True)
+    (root / "tls/ca.pem").write_text("test")
+    monkeypatch.setattr(machines, "ensure_supervisor", lambda *_: None)
+    monkeypatch.setattr(machines, "supervisor", lambda *_: {"tunnels": {"guest": {"state": "up"}}})
+    monkeypatch.setattr(machines, "folder", lambda *_: root)
+    monkeypatch.setattr(machines, "tools", lambda: {})
+    monkeypatch.setattr(machines, "machine", lambda *_: {"client": selected, "token_sha256": "test"})
+    monkeypatch.setattr(machines, "_lock", lambda *_: nullcontext())
+    actions = []
+
+    def call(home, name, action, request, **options):
+        actions.append(action)
+        if len(actions) == 1:
+            raise BridgeError("The version of the CLI could not be verified.", code="machine_client_missing")
+        if action == "install":
+            assert request["files"] == machines.CLIENT_FILES
+        return {"ready": True}
+
+    monkeypatch.setattr(machines, "call", call)
+    if selected:
+        with pytest.raises(BridgeError, match="version"):
+            machines.prepare(tmp_path, "guest")
+        assert actions == ["prepare"]
+    else:
+        assert machines.prepare(tmp_path, "guest")["ready"]
+        assert actions == ["prepare", "install", "prepare"]

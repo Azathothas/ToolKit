@@ -133,10 +133,10 @@ def plan_codex(yes: bool) -> _CodexPlan:
             action="error",
             error="Cannot verify the private Codex CLI. Check --version before retrying post-install.",
         )
-    elif found and not selection.version:
+    elif found and not selection.version and selection.reason == "explicit":
         out.update(
             action="error",
-            error=f"Could not verify the selected CLI ({found}). Install a stable CLI version {CODEX} or newer there and rerun dot_bridge post-install.",
+            error=f"Could not verify the version of the explicitly selected CLI ({found}). Clear the CLI pin and run dot_bridge post-install to use the private CLI.",
         )
     elif found and selection.compatible:
         out["message"] = f"Codex CLI: {found} {selection.version} ({selection.source}, compatible)."
@@ -157,7 +157,7 @@ def plan_codex(yes: bool) -> _CodexPlan:
     else:
         out["notes"] = []
         out["action"] = "install_private"
-        out["confirm"] = bool(found) and not yes
+        out["confirm"] = bool(selection.version) and not yes
         try:
             target = private_codex()
             spec = _download()
@@ -177,7 +177,11 @@ def plan_codex(yes: bool) -> _CodexPlan:
             "creates_folder": not target.parent.is_dir(),
             "replaces": target.is_file(),
         }
-        if found:
+        if found and not selection.version:
+            out["message"] = (
+                f"Skipping {found} because its version could not be verified. Install the private CLI {CODEX} to {target}."
+            )
+        elif found:
             out["message"] = (
                 f"Codex {selection.version} ({found}) is older than {CODEX}. "
                 + ("The real run asks to install" if out["confirm"] else "Install")
@@ -431,6 +435,9 @@ def post_install(
             _render(plan)
         return code
     plan["mode"] = "apply"
+    selected = codex_plan["selected"]
+    if not as_json and selected and not selected["version"] and codex_plan["action"] == "install_private":
+        print(codex_plan["message"])
     try:
         codex = _apply_codex(codex_plan, as_json=as_json)
     except CodexDownloadError as exc:

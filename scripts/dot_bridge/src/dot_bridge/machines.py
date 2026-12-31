@@ -646,7 +646,7 @@ def model_list_ready(home):
         link.close()
 
 
-def prepare(home, name, *, wait=20, catalog_wait=60):
+def prepare(home, name, *, wait=20, catalog_wait=60, install_missing=True):
     """Make the machine ready to start work. Starts nothing there, so it is safe to repeat."""
     ensure_supervisor(home)
     root = folder(home)
@@ -656,18 +656,36 @@ def prepare(home, name, *, wait=20, catalog_wait=60):
     request.update(tools=tools(), catalog_wait=catalog_wait)
     with _lock(home, f"prepare-{hashlib.sha256(name.encode()).hexdigest()[:16]}"):
         row = machine(home, name)
-        result = call(home, name, "prepare", dict(request, token_sha256=row.get("token_sha256")))
-        if result.get("token_needed"):
-            # The PC keeps only the digest. A machine that lost its files simply gets a new token.
-            token = secrets.token_hex(32)
-            digest = hashlib.sha256(token.encode()).hexdigest()
+        request["token_sha256"] = row.get("token_sha256")
 
-            def store(rows, _):
-                if name in rows:
-                    rows[name]["token_sha256"] = digest
+        def ready():
+            return call(home, name, "prepare", request)
 
-            _change(home, store)
-            result = call(home, name, "prepare", dict(request, token_sha256=digest, token=token))
+        try:
+            result = ready()
+            if result.get("token_needed"):
+                # The PC keeps only the digest. A machine that lost its files gets a new token.
+                token = secrets.token_hex(32)
+                digest = hashlib.sha256(token.encode()).hexdigest()
+
+                def store(rows, _):
+                    if name in rows:
+                        rows[name]["token_sha256"] = digest
+
+                _change(home, store)
+                request.update(token_sha256=digest, token=token)
+                result = ready()
+        except BridgeError as exc:
+            if exc.code != "machine_client_missing" or not install_missing or machine(home, name).get("client"):
+                raise
+            skipped = exc.details.get("unverified_client")
+            notice = (
+                f"Skipping {skipped} because its version could not be verified. " if skipped else ""
+            ) + "Installing the private worker client."
+            print(notice, file=sys.stderr, flush=True)
+            call(home, name, "install", dict(files=CLIENT_FILES), timeout=900, alone=True)
+            result = ready()
+            result["client_notice"] = notice
     return result
 
 
@@ -750,8 +768,8 @@ def _problems(name, facts, tunnel, behind=0):
     elif not facts["client_version"]:
         out.append(
             dict(
-                what=f"The coding client at {facts['client']} does not start.",
-                do=f"Run it there once, or run {install}.",
+                what=f"The version of the coding client at {facts['client']} could not be verified.",
+                do=f"Clear any explicit --client choice and run {install}.",
             )
         )
     if facts["free_mb"] < MIN_FREE_MB:
@@ -819,7 +837,7 @@ def check(home, name, *, install=False, wait=30):
         try:
             turns = require_gateway(home).get("worker_max") or turns
             served = model_list_ready(home)
-            prepare(home, name, wait=wait, **({} if served else {"catalog_wait": 1}))
+            prepare(home, name, wait=wait, install_missing=False, **({} if served else {"catalog_wait": 1}))
         except BridgeError as exc:
             if exc.code not in ("machine_client_missing", "machine_tunnel_down"):
                 raise

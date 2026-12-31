@@ -266,41 +266,90 @@ def signal_all(pids, number):
 # --- the client --------------------------------------------------------------------------------------------------
 
 
-def find_client(root, chosen=None):
-    """The client and its companion must share a folder: without the companion no shell tool works."""
+def select_client(root, chosen=None):
+    """Prefer a complete private installation. Probe each executable at most once per search."""
     places = (
-        [chosen] if chosen else [(root / "bin/current").resolve() / CLIENT, root / "bin" / CLIENT, shutil.which(CLIENT)]
+        [chosen]
+        if chosen
+        else [
+            (root / "bin/current").resolve() / CLIENT,
+            root / "bin" / CLIENT,
+            shutil.which(CLIENT),
+            Path.home() / ".local/bin" / CLIENT,
+            "/usr/local/bin/" + CLIENT,
+            "/opt/codex/bin/" + CLIENT,
+        ]
     )
-    if not chosen:
-        places += [Path.home() / ".local/bin" / CLIENT, "/usr/local/bin/" + CLIENT, "/opt/codex/bin/" + CLIENT]
-    half = None
-    for place in places:
-        if not place:
-            continue
-        path = Path(os.path.expanduser(place))
+    first = None
+    seen = set()
+    for place in filter(None, places):
+        path = Path(place).expanduser()
         if not path.is_file() or not os.access(path, os.X_OK):
             continue
-        for candidate in (path, path.resolve()):
-            if os.access(candidate.with_name(COMPANION), os.X_OK):
-                return str(candidate), True
-        half = half or str(path)
-    return half, False
+        real = path.resolve()
+        for candidate in dict.fromkeys((path, real)):
+            if not os.access(candidate.with_name(COMPANION), os.X_OK):
+                continue
+            if real in seen:
+                break
+            seen.add(real)
+            version = verified_client_version(root, candidate)
+            if version:
+                return str(candidate), True, version
+            first = (str(candidate), True, None)
+            break
+        if first is None:
+            first = (str(path), False, None)
+    return first or (None, False, None)
+
+
+def find_client(root, chosen=None):
+    path, companion, _ = select_client(root, chosen)
+    return path, companion
 
 
 def client_version(path):
     try:
-        done = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
-        found = re.search(r"\d+\.\d+\.\d+[\w.-]*", done.stdout)
-        return found[0] if found else None
+        done = subprocess.run(
+            [path, "--version"], capture_output=True, text=True, errors="replace", timeout=5, stdin=subprocess.DEVNULL
+        )
+        found = re.fullmatch(r"codex(?:-cli)?\s+(\d{1,9}(?:\.\d{1,9}){2,3})", done.stdout.strip())
+        return found[1] if done.returncode == 0 and found else None
     except (OSError, subprocess.SubprocessError):
         return None
 
 
+def verified_client_version(root, path):
+    def stamp():
+        st = path.stat()
+        return [str(path), st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size]
+
+    try:
+        before = stamp()
+        receipt = root / "client-version.json"
+        previous = read_json(receipt)
+        if previous.get("file") == before and isinstance(previous.get("version"), str):
+            return previous["version"]
+        version = client_version(str(path))
+        if version and stamp() == before:
+            with contextlib.suppress(OSError):
+                write(receipt, json.dumps(dict(file=before, version=version)))
+            return version
+    except OSError:
+        pass
+    return None
+
+
 def require_client(root, chosen=None):
-    path, complete = find_client(root, chosen)
+    path, complete, version = select_client(root, chosen)
     if not complete:
         missing = [COMPANION] if path else [CLIENT, COMPANION]
         raise Refusal("machine_client_missing", "Missing on the machine: " + ", ".join(missing) + ".", missing=missing)
+    if not version:
+        message = f"The version of {path} could not be verified."
+        if chosen:
+            message += " Remove the explicit --client choice to use the private client."
+        raise Refusal("machine_client_missing", message, unverified_client=path)
     return path
 
 
@@ -1500,7 +1549,7 @@ def op_prepare(request):
         raise Refusal("machine_tunnel_down", "The machine cannot reach the model gateway on the PC.", reason=reason)
     catalog = home / "catalog.json"
     if not catalog.is_file() or time.time() - catalog.stat().st_mtime > 3600:
-        version = client_version(client)
+        version = verified_client_version(root, Path(client))
         try:
             path = "/v1/codex/models" + (f"?client_version={version}" if version else "")
             status, body = ask(root, path, request.get("catalog_wait", 60))
@@ -1578,7 +1627,7 @@ def sshd_setting(name, default):
 
 def op_check(request):
     root = root_of(request)
-    path, complete = find_client(root, request.get("client"))
+    path, complete, version = select_client(root, request.get("client"))
     logind = "\n".join(
         tail(p, 1 << 16) for p in ["/etc/systemd/logind.conf", *glob.glob("/etc/systemd/logind.conf.d/*")]
     )
@@ -1592,7 +1641,7 @@ def op_check(request):
         python=platform.python_version(),
         architecture=platform.machine(),
         client=path,
-        client_version=client_version(path) if path else None,
+        client_version=version,
         companion=complete,
         gateway=ok,
         gateway_reason=reason,

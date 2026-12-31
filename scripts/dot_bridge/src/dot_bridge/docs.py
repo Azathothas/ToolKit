@@ -1608,10 +1608,10 @@ def setup_text(known):
     return (
         f"dot_bridge needs Codex CLI {low} or newer. Check with `codex --version`. "
         "Package managers such as winget can lag behind. `dot_bridge post-install` checks the available versions.\n\n"
-        "- `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated pin stops setup. "
+        "- `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated or unverifiable pin stops setup. "
         "Update that binary or unset the pin. Run `dot_bridge post-install` again.\n"
         "- Without a pin, setup reuses the newest compatible binary it finds.\n"
-        "- If no binary exists, setup downloads a private copy without asking.\n"
+        "- If no CLI is found or a discovered CLI has no readable version, setup downloads a private copy without asking.\n"
         "- If all unpinned copies are old, setup asks before downloading. "
         "Use `--yes` to accept. Declining stops setup with `Upgrade declined.` and exit 1.\n\n"
         f"Setup downloads Codex CLI {low} from GitHub (`openai/codex`). It verifies the SHA-256 digest. "

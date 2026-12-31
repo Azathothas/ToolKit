@@ -52,7 +52,7 @@ def model(settings, text):
 
 def main():
     if sys.argv[1:] == ["--version"]:
-        print("client-cli 9.9.9")
+        print("codex-cli 9.9.9")
         return 0
     args = sys.argv[1:]
     assert args.pop(0) == "exec", "only exec"

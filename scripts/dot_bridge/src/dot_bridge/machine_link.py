@@ -580,6 +580,8 @@ def accept(request, answer):
         if not isinstance(code, str) or code not in _CODES:
             raise Malformed
         out = dict(code=code, message=words(error.get("message"), 500))
+        if code == "machine_client_missing" and (path := words(error.get("unverified_client"), 1000)):
+            out["unverified_client"] = path
         if isinstance(error.get("missing"), list):
             out["missing"] = [name for name in ("codex", "codex-code-mode-host") if name in error["missing"][:4]]
         if reason := words(error.get("reason"), 60):

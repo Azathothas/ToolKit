@@ -386,9 +386,24 @@ def test_every_offline_json_command_prints_one_object(tmp_path, capsys, codex_wo
             assert code in (0, post_install.NEEDS_CONFIRMATION), (name, out[:200])
 
 
-def test_unrecognized_cli_points_to_supported_release(codex_world):
+def test_unrecognized_cli_installs_supported_release(codex_world):
     codex_world("path", None)
     plan = post_install.plan_codex(False)
-    assert plan["action"] == "error"
-    assert MIN_CODEX_CLI_VERSION in plan["error"]
-    assert "dot_bridge post-install" in plan["error"]
+    assert plan["action"] == "install_private"
+    assert MIN_CODEX_CLI_VERSION in plan["message"]
+    assert plan["download"]["sha256"] == post_install._download()["sha256"]
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_unreadable_version_skips_only_a_discovered_cli(codex_world, monkeypatch, explicit):
+    path = codex_world("path", None)
+    if explicit:
+        monkeypatch.setenv("DOT_BRIDGE_CODEX_BIN", path)
+    plan = post_install.plan_codex(False)
+    if explicit:
+        assert plan["action"] == "error" and "private" in plan["message"]
+    else:
+        assert plan["action"] == "install_private" and not plan["confirm"]
+        assert plan["download"]["path"] == str(runtime_env.private_codex())
+        assert "Skipping" in plan["message"]
+    assert path in plan["message"] and "version" in plan["message"]
