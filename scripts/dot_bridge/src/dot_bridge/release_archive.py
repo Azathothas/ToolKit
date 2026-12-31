@@ -249,14 +249,17 @@ def resolve_archive(ref, read=None):
     tag = re.fullmatch(r"dot-bridge-v[0-9]+\.[0-9]+\.[0-9]+", ref)
     selector = "refs/tags/" + ref if tag else ref
     url = COMMIT_API + selector + "?per_page=1"
+    commit_prefix = ref.lower() if re.fullmatch(r"[0-9A-Fa-f]{4,40}", ref) else None
     try:
         row = (read or release_metadata)(url)
     except ReleaseUnavailable as exc:
         try:
             if tag:
                 commit = git_tag_commit(ref)
-            elif re.fullmatch("[0-9a-f]{40}", ref):
-                commit = ref
+            elif commit_prefix:
+                if len(commit_prefix) != 40:
+                    raise ValueError("Supply the full 40-digit commit ID or retry the API lookup.")
+                commit = commit_prefix
             else:
                 name = ref if ref.startswith("refs/") else "refs/heads/" + ref
                 commit = git_ref_commit(name)
@@ -268,7 +271,7 @@ def resolve_archive(ref, read=None):
         commit, tree = row["sha"], row["commit"]["tree"]["sha"]
         if not all(isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) for value in (commit, tree)):
             raise ValueError
-        if re.fullmatch("[0-9a-f]{40}", ref) and ref != commit:
+        if commit_prefix and not commit.startswith(commit_prefix):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         raise ValueError(f"Cannot verify the commit and tree for {ref}. Check the release site and retry.") from None

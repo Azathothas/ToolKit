@@ -192,3 +192,24 @@ def test_healthy_api_needs_one_request(monkeypatch, ref):
     assert archive.resolve_archive(ref) == archive.archive_identity(COMMIT, TREE)
     selector = "refs/tags/" + ref if ref == TAG else ref
     assert urls == [archive.COMMIT_API + selector + "?per_page=1"]
+
+
+@pytest.mark.parametrize("ref", [COMMIT[:9], COMMIT[:9].upper(), COMMIT.upper()])
+def test_hash_selector_rejects_an_unrelated_api_commit(ref):
+    row = {"sha": "4" * 40, "commit": {"tree": {"sha": TREE}}}
+    with pytest.raises(ValueError, match="commit"):
+        archive.resolve_archive(ref, read=lambda _: row)
+
+
+def test_abbreviated_commit_does_not_fall_back_to_a_branch_with_that_name(monkeypatch):
+    def offline(url):
+        raise archive.ReleaseUnavailable("API unavailable")
+
+    def fetch(request, timeout):
+        if isinstance(request, str):
+            return io.BytesIO(advertisement((COMMIT, "refs/heads/123abcd")))
+        return io.BytesIO(pack(COMMIT, OBJECT))
+
+    monkeypatch.setattr(archive, "open_release", fetch)
+    with pytest.raises(ValueError, match="full.*commit"):
+        archive.resolve_archive("123abcd", read=offline)
