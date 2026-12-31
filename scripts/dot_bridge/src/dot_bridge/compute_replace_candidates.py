@@ -187,18 +187,20 @@ def unavailable(manager, item):
     return False
 
 
-def admit(manager, item, save, say=lambda text: None):
+def admit(manager, item, save, say=lambda text: None, *, source=None):
     if item.get("outcome"):
         return  # A sibling saved the refusal before the stage advanced. Only cleanup remains.
-    row = manager.record(item["handle"])
-    if row is None:
-        item["outcome"] = "source_gone"
-        return
-    member = row["compute"]
-    if item.get("operation") != "clone":
-        from .compute_exchange import require_recovery
+    member = source
+    if member is None:
+        row = manager.record(item["handle"])
+        if row is None:
+            item["outcome"] = "source_gone"
+            return
+        member = row["compute"]
+        if item.get("operation") != "clone":
+            from .compute_exchange import require_recovery
 
-        require_recovery(manager, row)
+            require_recovery(manager, row)
     before_purchase = purchase_check.get()
     guest = guest_options(member)
     writing = threading.RLock()  # One receipt for all four. Each start writes its handle there before it is sent.
@@ -261,7 +263,7 @@ def admit(manager, item, save, say=lambda text: None):
             persistent_tailnet=guest.get("persistent"),
             direct_tailnet="direct_tailnet" in member,
             session_bound=member.get("session_bound", False),
-            ttl=str(max(1, int(item["deadline"] - service_time()))),
+            ttl="2h" if source is not None else str(max(1, int(item["deadline"] - service_time()))),
             output=member.get("outputs"),
             route=member.get("route_requested", "auto"),
             fleet=item["id"],

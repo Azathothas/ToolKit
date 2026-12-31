@@ -3225,11 +3225,17 @@ class Environments:
             return None
         return {k: v for k, v in receipt.items() if k != "owner"}
 
-    def _remove_released(self, slot, worker):
+    def _remove_released(self, slot, worker, *, confirmed_compute=False):
         row = self.record(worker)
         member = (row or {}).get("compute") or {}
         # A draft that the service still shows after its end, and until when a machine can run that nobody finds.
         left = {key: member[key] for key in ("draft_listed", "unseen_until") if member.get(key)}
+        if confirmed_compute and not member.get("fleet"):
+            template = {"alias": member.get("alias")}
+            if "guest_options" in member:
+                options = member["guest_options"]
+                template["guest_options"] = {k: options[k] for k in ("net", "size", "ram_percent") if k in options}
+            left["replacement_template"] = template
         if receipt := member.get("replacement_retire") or (member.get("replacement_old") or {}).get("id"):
             left["replacement_retire"] = receipt
         if member.get("replacement_id") and member.get("fleet") == member["replacement_id"]:

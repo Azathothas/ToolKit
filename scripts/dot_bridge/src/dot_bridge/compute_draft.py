@@ -988,7 +988,7 @@ def _stop(manager, worker, row):
                 slot.release(session=worker, worker=worker, stopped=True, provisioned=True) == "released",
                 "Compute reservation release unconfirmed.",
             )
-        manager._remove_released(slot, worker)
+        manager._remove_released(slot, worker, confirmed_compute=not unproven and status.get("phase") == "deleted")
     if row["compute"].get("incomplete_copy"):
         status = {**status, "incomplete_copy": row["compute"]["incomplete_copy"]}
     if unproven:

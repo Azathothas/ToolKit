@@ -477,3 +477,56 @@ def test_repeating_completed_alias_on_second_pc_does_not_buy_again(tmp_path):
         swap.snapshot(m, "work")
     assert error.value.code == "replacement_pending"
     assert swap.snapshot(m, handle)[0]["handle"] == handle
+
+
+def test_confirmed_deleted_disk_can_be_replaced_once_without_contacting_it(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace as swap
+    from dot_bridge.env_access import Environments
+
+    old, new = ("env-" + digit * 32 for digit in "ab")
+    manager = Environments(tmp_path, None, None)
+    manager.path.parent.mkdir(parents=True, exist_ok=True)
+    receipt = dict(worker=old, status="released", phase="deleted", replacement_template={"alias": "work"})
+    monkeypatch.setattr(manager, "released_status", lambda worker: receipt if worker == old else None)
+    monkeypatch.setattr(swap, "answers", lambda *a: pytest.fail("contacted the deleted disk"))
+    calls = []
+
+    def launch(m, args):
+        assert args.ttl == "2h" and args.plain
+        calls.append(args.name)
+        args.on_compute_claim(new)
+        m._store(
+            new,
+            dict(
+                mode="draft",
+                state="running",
+                compute=dict(
+                    generation=new,
+                    workspace_id="new-disk",
+                    schema=2,
+                    alias=args.name,
+                    fleet=args.fleet,
+                    replacement_id=args.replacement_id,
+                    admission="admitted",
+                ),
+            ),
+        )
+        return {}, 0
+
+    def change(m, handle, edit):
+        row = m.record(handle)
+        edit(row["compute"])
+        m._store(handle, row)
+        return row
+
+    monkeypatch.setattr(swap.candidates.compute_admission, "launch", launch)
+    monkeypatch.setattr(swap.work.compute_fleet_look, "change", change)
+    report, code = swap.command(manager, old, dry_run=True)
+    assert not code and "1 machine" in swap.display(report) and not calls
+    scoped, code = swap.command(manager, old, dry_run=True, visible={old})
+    assert not code and scoped == report
+    for _ in range(2):
+        report, code = swap.command(manager, old, yes=True)
+        machine = report["machines"][0]
+        assert not code and machine["replacement"] == new and "saved" in machine["detail"]
+    assert calls == ["work"] and "fleet" not in manager.record(new)["compute"]

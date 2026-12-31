@@ -8,6 +8,7 @@ from filelock import Timeout
 
 from . import compute_configurations, compute_fitness, compute_job, compute_replace_candidates as candidates
 from . import compute_replace_end as end, compute_replace_work as work, compute_session
+from . import compute_replace_lost
 from .compute_admission import prefix, was_admitted
 from .compute_calls import scrub
 from .compute_draft import DESTINATION_SCHEMAS, local, other_build
@@ -48,9 +49,21 @@ def snapshot(manager, target, visible=None):
             named = compute_session.resolve_handle(manager, target, records=rows)
         else:
             name = target.removesuffix(compute_session.SUFFIX)
-            named = name if name in rows else compute_session.guest_aliases(rows).get(name)
+            named = (
+                name
+                if name in rows or name in visible and name.startswith("env-")
+                else compute_session.guest_aliases(rows).get(name)
+            )
             if not named:
                 raise BridgeError("Unknown compute lease in this session.", code="unknown_id")
+    if (
+        named
+        and named == target
+        and named not in rows
+        and (visible is None or named in visible)
+        and (source := compute_replace_lost.template(manager, named)) is not None
+    ):
+        return [dict(handle=named, alias=source.get("alias"), released_machine=source, deadline=time.time() + 7200)]
     sources = []
     for handle, row in rows.items():
         if named and handle != named:
@@ -297,6 +310,7 @@ def give_up(manager, plan, *, beside=None):
         open_items = (
             []
             if data.get("finished")
+            or any("released_machine" in s for s in data["sources"])
             or data["target"] == beside
             or any(s.get("operation") == "clone" for s in data["sources"])
             else [s for s in data["sources"] if s["stage"] != "complete"]
@@ -668,6 +682,26 @@ def preview(manager, sources, *, confirmation=False):
         name = item["alias"] or worker
         row = manager.record(worker) or {}
         member = row.get("compute", {})
+        if "released_machine" in item:
+            allocated = any(slot.get("handle") for slot in item.get("candidates", {}).values())
+            planned = int(not allocated and item.get("stage") != "complete")
+            detail = item.get("detail") or (
+                f"{compute_replace_lost.LOSS} This buys {planned} machine{'s' if planned != 1 else ''}. "
+                "A fresh lease uses the recorded machine kind and a two-hour lifetime. Restore backups separately."
+            )
+            machines.append(
+                dict(
+                    name=name,
+                    source=worker,
+                    source_name=name,
+                    stage=item.get("stage", "preview"),
+                    state="preview",
+                    reason="confirmation_required" if confirmation else None,
+                    candidates=machine(item, rows)["candidates"] if item.get("id") else [],
+                    detail=detail,
+                )
+            )
+            continue
         ssh_name = item["alias"] or compute_session.guest_ssh_name(member)
         moves = [
             (
@@ -844,9 +878,14 @@ def command(
             def select():
                 if selection is not None:
                     return selection
+                selected = snapshot(manager, target, visible)
+                if any("released_machine" in s for s in selected) and (end_old or trial or expect or inputs):
+                    raise ValidationError(
+                        "The source disk was deleted. Request a fresh replacement without trial or retirement options."
+                    )
                 return [
                     dict(s, target=target, end_old=end_old, trial=trial, expect=list(expect), inputs=list(inputs))
-                    for s in snapshot(manager, target, visible)
+                    for s in selected
                 ]
 
             def completed(previous):
@@ -881,6 +920,12 @@ def command(
                 if len(earlier) != 1:
                     return False
                 item = previous["sources"][0]
+                if "released_machine" in item and any(slot.get("handle") for slot in item["candidates"].values()):
+                    return (
+                        visible is None
+                        or item["handle"] in visible
+                        or any(slot.get("handle") in visible for slot in item["candidates"].values())
+                    )
                 if item.get("outcome") or not item.get("winner"):
                     return False
                 new = work.candidate(item)
@@ -936,7 +981,9 @@ def command(
                 ):
                     raise ValidationError("The saved trial differs. Resume the original replacement.")
                 try:
-                    if (
+                    if "released_machine" in item:
+                        compute_replace_lost.advance(manager, item, lambda: plan.save(data), say)
+                    elif (
                         stage_after_handover(item) or item["stage"] in ("setup", "copy", "trial", "inspect", "handover")
                     ) and manager.record(work.candidate(item)) is None:
                         # Spares are settled. The registry may have committed before the journal acknowledged it.

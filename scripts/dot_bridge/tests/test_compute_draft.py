@@ -1121,6 +1121,7 @@ def test_a_guest_ends_although_the_service_still_shows_its_draft(leaving):
     assert leaving.m.record(HANDLE) is None
     leaving.slot.release.assert_called_once()
     assert leaving.m.released_status(HANDLE)["draft_listed"] == "draft"  # So that somebody can name it later.
+    assert leaving.m.released_status(HANDLE)["replacement_template"]["guest_options"] == {"net": "podnet"}
 
 
 @pytest.mark.parametrize("by", ["reap", "the timer", "env gc"])

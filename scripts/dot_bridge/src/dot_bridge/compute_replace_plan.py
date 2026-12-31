@@ -169,7 +169,7 @@ class Plan:
                     and s.get("handle")
                     and s.get("id")
                     and isinstance(s.get("candidates"), dict)
-                    and len(s.get("names", ())) == 4
+                    and len(s.get("names", ())) == (1 if "released_machine" in s else 4)
                     for s in current["sources"]
                 )
             ):
@@ -225,6 +225,8 @@ class Plan:
                 continue
             ident = secrets.token_hex(12)
             names = [f"swap-{ident[:12]}-{number}" for number in range(1, 5)]
+            if "released_machine" in source:
+                names = [source.get("alias") or names[0]]
             sources.append(
                 dict(
                     source,
