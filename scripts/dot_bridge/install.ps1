@@ -494,7 +494,7 @@ function Get-BridgeRoot {
         $stage = Join-Path (Get-BridgeStore) '.dot-bridge-rollback'
         if ([IO.File]::Exists((Join-Path $stage 'publishing'))) {
             try { $plan = [IO.File]::ReadAllText((Join-Path $stage 'plan.json')) | ConvertFrom-Json }
-            catch [IO.FileNotFoundException] { $plan = $null }
+            catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $plan = $null }
             if ($plan.finish -and $plan.new -cmatch '^[0-9a-f]{16}([0-9a-f]{16})?$') {
                 return Join-Path (Get-BridgeStore) "$($plan.new)/tools/dot-bridge"
             }

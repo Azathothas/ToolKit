@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import test_h6_update
@@ -664,3 +665,30 @@ throw 'Ignored a write failure'
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.count("notice_failure") == 2
+
+
+def test_installer_resolves_selection_when_retry_just_finished(tmp_path):
+    shell = shutil.which("pwsh") or shutil.which("powershell.exe")
+    if not shell:
+        pytest.skip("requires PowerShell")
+    script = (ROOT / "install.ps1").read_text(encoding="utf-8")
+    resolver = script[script.index("function Get-BridgeRoot") : script.index("function Assert-BridgeTool")]
+    stage = tmp_path / ".dot-bridge-rollback"
+    name = "a" * 16
+    (tmp_path / name).mkdir()
+    (tmp_path / ".dot-bridge-active").write_text(name)
+    stage.mkdir()
+    (stage / "publishing").touch()
+    # The retry renames the whole stage between the marker probe and reading its plan.
+    resolver = resolver.replace(
+        "$plan = [IO.File]::ReadAllText", '[IO.Directory]::Move($stage, "$stage.done"); $plan = [IO.File]::ReadAllText'
+    )
+    probe = tmp_path / "probe.ps1"
+    probe.write_text(
+        "$ErrorActionPreference='Stop'\n$toolDir=$PSScriptRoot\n$script:AllowPending=$true\n"
+        "function Get-BridgeStore { $toolDir }\n" + resolver + "\nGet-BridgeRoot\n"
+    )
+    result = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-File", probe], capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0 and Path(result.stdout.strip()) == tmp_path / name / "tools/dot-bridge"
