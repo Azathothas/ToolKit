@@ -350,3 +350,20 @@ def test_repeated_desktop_refusals_keep_the_recent_profiles(tmp_path, monkeypatc
     assert runtime_env.desktop_refused(tmp_path / "0") == "1.0"
     assert runtime_env.desktop_refused(tmp_path / "1") is None
     assert runtime_env.desktop_refused(tmp_path / "128") == "1.0"
+
+
+def test_worker_discovery_releases_old_warning_paths(tmp_path, monkeypatch, caplog):
+    from dot_bridge import worker_plane
+
+    monkeypatch.setattr(worker_plane, "_discovery_warnings", {})
+    degraded = {"degraded_reasons": ["scan_empty"], "lister": "local"}
+    for index in range(129):
+        pool = SimpleNamespace(root=tmp_path / str(index))
+        worker_plane.WorkerPool._report_discovery(pool, degraded)
+    assert len(worker_plane._discovery_warnings) == 128
+    assert tmp_path / "0" not in worker_plane._discovery_warnings
+    caplog.clear()
+    worker_plane.WorkerPool._report_discovery(pool, degraded)
+    assert not caplog.records
+    worker_plane.WorkerPool._report_discovery(pool, {})
+    assert pool.root not in worker_plane._discovery_warnings

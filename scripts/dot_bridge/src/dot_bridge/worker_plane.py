@@ -78,6 +78,7 @@ from .asb import (
     unalias_tool_name,
     worker_startup,
 )
+from .cache import remember
 from .cloud_env import (
     NONE,
     EnvironmentSpec,
@@ -2996,7 +2997,7 @@ class WorkerPool:
                 return
             if _discovery_warnings.get(self.root) == state:
                 return
-            _discovery_warnings[self.root] = state
+            remember(_discovery_warnings, self.root, state)
         if stale_reason:
             _log.warning(
                 "Dot worker source discovery degraded (%s): using the last good list from %s",
