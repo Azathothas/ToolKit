@@ -165,6 +165,16 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         return row
 
     manager = Environments(home, backend, asb)
+
+    def lease_version():
+        # Registry writers replace the map. A live status check can itself invalidate admission.
+        try:
+            info = manager.path.stat()
+        except (AttributeError, OSError):
+            return None
+        return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+    version = lease_version()
     leases = read("leases", lambda: manager.records(errors=errors), {})
     account = read("account_slot", lambda: compute_root(home, asb), None)
 
@@ -182,7 +192,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             local_ids.update(read("profile publications", lambda: published(manager), {}).values())
         selected_id = selection
         local_ids.add(pending.get("config"))
-        samples = read("leases", lambda: manager.records(errors=errors), {})
+        samples = leases
+        if version is None or version != lease_version() or "leases" in errors:
+            samples = read("leases", lambda: manager.records(errors=errors), {})
         candidates = {
             handle: lease
             for handle, lease in samples.items()

@@ -188,3 +188,17 @@ def test_compute_list_includes_idle_publications_of_this_profile(tmp_path, capsy
         "vm-pool 2",
         "dot-bridge compute 3",
     }
+
+
+def test_inventory_reads_unchanged_lease_map_once(tmp_path, account, monkeypatch):
+    reads = []
+    records = env.Environments.records
+
+    def counted(self, **kwargs):
+        reads.append(self.path)
+        return records(self, **kwargs)
+
+    monkeypatch.setattr(env.Environments, "records", counted)
+    report = owned_compute.inventory(tmp_path, None, account)
+    assert any(row["kind"] == "lease" for row in report["resources"])
+    assert len(reads) == 1
