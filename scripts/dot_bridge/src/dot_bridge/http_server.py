@@ -44,6 +44,7 @@ import urllib.parse
 import zlib
 from collections.abc import Callable
 from contextlib import ExitStack, nullcontext, suppress
+from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import partial
@@ -6361,7 +6362,7 @@ def create_http_server(
                     hdrs["x-dot-bridge-fallback-from"] = log["fallback_from"]
                     hdrs["x-dot-bridge-fallback-reason"] = log["fallback_reason"]
             else:
-                label = self._room_label(principal, req)
+                label = None
             # Admission errors are HTTP failures. An accepted streamed turn
             # reports its terminal outcome in the stream on both wires.
             if project_error and not (req.stream and isinstance(project_error, _GenerationFailed)):
@@ -6369,15 +6370,19 @@ def create_http_server(
                 return
             if log.get("plane") == "room":
                 hdrs["x-dot-bridge-usage"] = "estimated"
-            enc = ResponsesEncoder(resp_id, label, reasoning=False)
-            chat = ChatEncoder(resp_id, label)
+            enc = ResponsesEncoder(resp_id, label or req.model, reasoning=False)
+            chat = ChatEncoder(resp_id, label or req.model)
             writer = _SseWriter(self) if req.stream else None
             status = 200
             error_code: str | None = None
 
+            label_context = copy_context()
+
             def open_room_stream():
                 if writer is None or self._stream_started:
                     return
+                # Only an early heartbeat or an error needs a provisional room name.
+                enc.model = chat.model = label or label_context.run(self._room_label, principal, req)
                 self._start_sse(hdrs)
                 if req.wire == "responses":
                     writer.emit("response.created", {"response": enc.base()})
@@ -6395,7 +6400,12 @@ def create_http_server(
                         else:
                             self._write_sse(
                                 json.dumps(
-                                    {"id": resp_id, "object": "chat.completion.chunk", "model": label, "choices": []}
+                                    {
+                                        "id": resp_id,
+                                        "object": "chat.completion.chunk",
+                                        "model": chat.model,
+                                        "choices": [],
+                                    }
                                 )
                             )
 

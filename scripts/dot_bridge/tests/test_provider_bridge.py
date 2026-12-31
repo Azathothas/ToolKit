@@ -630,3 +630,15 @@ def test_headerless_tool_result_survives_restart_within_tool_deadline(harness, w
     reply = harness.post("/v1/responses", follow_up(body, call, "result"))
     assert len(asb.added) == 1 and asb.responses == [("r1", True, "result")]
     assert completed(reply)["output_text"] == "Done: CAPTURE-OK"
+
+
+def test_completed_room_stream_uses_the_dispatch_model(tmp_path):
+    h = Harness(tmp_path, force_plane="room", sse_keepalive_seconds=0)
+    try:
+        h.bundle.backend.list_dots.reset_mock()
+        response = h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "hello", "stream": True})
+        assert completed(response)["model"] == "dot:Dot"
+        h.bundle.backend.list_dots.assert_not_called()
+        assert sse_events(response.text)[0]["response"]["model"] == "dot:Dot"
+    finally:
+        h.stop()
