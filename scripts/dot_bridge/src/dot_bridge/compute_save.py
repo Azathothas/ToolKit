@@ -310,7 +310,7 @@ def go_on(manager, lease, directory, rows, retiring, *, skip_copy=False, credent
 def program_of(module):
     """The text of a program for the machine without its comments: a command of Windows has a limit."""
     text = Path(module.__file__).read_text(encoding="utf-8")
-    drop, keep = set(), set()
+    drop, keep, continuation = set(), set(), set()
     for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.FunctionDef) and node.name == "search_source":
             drop.update(range(node.lineno, node.end_lineno + 1))  # Only this PC asks for a text.
@@ -319,16 +319,29 @@ def program_of(module):
         elif isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(node, clean=False):
             if len(node.body) > 1:
                 drop.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+        elif isinstance(node, ast.JoinedStr) or (
+            isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))
+        ):
+            continuation.update(range(node.lineno + 1, node.end_lineno + 1))
             keep.update(range(node.lineno, node.end_lineno + 1))
-    lines = enumerate(text.splitlines(), 1)
-    return tight(
-        "\n".join(
-            line
-            for number, line in lines
-            if number not in drop and (number in keep or not line.lstrip().startswith("#"))
-        )
-    )
+    lines = [
+        (number, line)
+        for number, line in enumerate(text.split("\n"), 1)
+        if number not in drop and (number in keep or not line.lstrip().startswith("#"))
+    ]
+    # Dividing every block indent by four preserves suite boundaries. Inside a literal the spaces are data.
+    # Mixed indentation takes the general syntax comparison below.
+    compact = []
+    for number, line in lines:
+        if number in continuation:
+            compact.append(line)
+            continue
+        body = line.lstrip(" ")
+        indent = len(line) - len(body)
+        if indent % 4 or body.startswith(("\t", "\f")):
+            return tight("\n".join(line for _, line in lines))
+        compact.append(" " * (indent // 4) + body)
+    return "\n".join(compact)
 
 
 def collector():

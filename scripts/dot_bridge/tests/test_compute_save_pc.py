@@ -794,3 +794,27 @@ def test_compaction_compares_trees_without_rendering_them(monkeypatch):
 
     monkeypatch.setattr(ast, "dump", lambda *a, **kw: pytest.fail("rendered a syntax tree"))
     assert compute_save.tight("if True:\n    pass") == "if True:\n pass"
+
+
+def test_collector_compacts_each_module_in_one_parse(monkeypatch, tmp_path):
+    import ast
+    from types import SimpleNamespace
+
+    parse = ast.parse
+    parses = []
+
+    def counted(*args, **kwargs):
+        parses.append(1)
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", counted)
+    path = tmp_path / "guest.py"
+    text = "def held():\n    x = b'''bytes\n    four'''\n    return x\n"
+    path.write_text(text, encoding="utf-8")
+    short = compute_save.program_of(SimpleNamespace(__file__=path))
+    assert ast.dump(parse(short)) == ast.dump(parse(text))
+    assert len(short) < len(text)
+    parses.clear()
+    program = compute_save.collector()
+    assert len(parses) == 2
+    parse(program)
