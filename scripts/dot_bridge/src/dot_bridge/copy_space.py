@@ -9,8 +9,8 @@ from collections import namedtuple
 
 
 HOST_ROOM_BYTES = 2 * 10**9
-Room = namedtuple("Room", "bytes inodes block")
-Job = namedtuple("Job", "index data released releases_inode")
+Room = namedtuple("Room", "bytes inodes block sparse", defaults=(None,))
+Job = namedtuple("Job", "index data released releases_inode stage_inodes")
 
 
 def available(path):
@@ -33,7 +33,12 @@ def available(path):
             ):
                 unit = sectors.value * block.value
                 if 0 < unit < 2**32:
-                    return Room(max(0, shutil.disk_usage(path).free - HOST_ROOM_BYTES), None, unit)
+                    flags = wintypes.DWORD()
+                    known = ctypes.windll.kernel32.GetVolumeInformationW(
+                        str(path.anchor), None, 0, None, None, ctypes.byref(flags), None, 0
+                    )
+                    sparse = bool(flags.value & 0x40) if known else None
+                    return Room(max(0, shutil.disk_usage(path).free - HOST_ROOM_BYTES), None, unit, sparse)
     except (OSError, NotImplementedError):
         pass
     return None
@@ -43,12 +48,14 @@ def fits(room, data, inodes):
     return data <= room.bytes and (room.inodes is None or inodes <= room.inodes)
 
 
-def layout(root, rows, folders, entry, missing_root):
+def layout(root, rows, folders, entry, missing_root, progress):
     """Missing directories inherit their parent's volume. Open existing directories without following redirects."""
     device = os.fstat(root.fd).st_dev
     rooms = {device: available(root.path)}
     places = {(): (device, not missing_root)}
-    for i in folders:
+    for position, i in enumerate(folders):
+        if position % 512 == 0:
+            progress()
         parts = tuple(rows[i][0])
         if not parts:
             continue
@@ -94,10 +101,10 @@ def stage_order(room, jobs, directories, links):
     for job in jobs:
         peak = max(peak, data + job.data)
         # The stage directory and its lock also live until the data file is published.
-        most = max(most, inodes + 3)
+        most = max(most, inodes + job.stage_inodes)
         data += job.data - job.released
         inodes += 1 - job.releases_inode
-    for creates, removes in links:
+    for creates, removes in sorted(links):
         most = max(most, inodes + creates)
         inodes += creates - removes
     if not fits(room, peak, most):
@@ -113,10 +120,23 @@ def stage_order(room, jobs, directories, links):
     return []
 
 
-def plan(root, rows, folders, links, entry, missing_root, total, inspect_files, staging_name):
+def plan(
+    root,
+    rows,
+    folders,
+    links,
+    entry,
+    missing_root,
+    total,
+    inspect_files,
+    staging_name,
+    same_link,
+    small_limit,
+    progress,
+):
     """Return compared files and an optional publication order. Unknown allocations retain the normal receiver."""
     try:
-        rooms, places = layout(root, rows, folders, entry, missing_root)
+        rooms, places = layout(root, rows, folders, entry, missing_root, progress)
     except (OSError, KeyError):
         return {}, []
     tight = {
@@ -126,7 +146,10 @@ def plan(root, rows, folders, links, entry, missing_root, total, inspect_files, 
         return {}, []
     groups = {dev: [] for dev in tight}
     for i, (parts, size) in enumerate(rows):
-        dev, exists = places[tuple(parts[:-1])]
+        place = places.get(tuple(parts[:-1]))
+        if place is None:
+            return {}, []
+        dev, exists = place
         if dev in groups and size is not None:
             groups[dev].append((i, exists))
     matched, order = {}, []
@@ -135,11 +158,15 @@ def plan(root, rows, folders, links, entry, missing_root, total, inspect_files, 
         directories = sum(not exists for d, exists in places.values() if d == dev)
         regular = {}
         link_steps = []
-        for i, exists in entries:
+        for position, (i, exists) in enumerate(entries):
+            if position % 512 == 0:
+                progress()
             current = None
             if exists:
                 with entry(rows[i][0]) as (parent, leaf):
                     current = parent.existing(leaf)
+                    if i in links and same_link(parent, leaf, current, links[i]):
+                        continue
                     if i not in links and parent.existing(staging_name(leaf)) is not None:
                         break  # The allocation shared with an interrupted stage is unknown.
             if i in links:
@@ -148,7 +175,7 @@ def plan(root, rows, folders, links, entry, missing_root, total, inspect_files, 
                 regular[i] = current
         else:
             jobs = []
-            for i, match, data in inspect_files(regular, room.block):
+            for i, match, data in inspect_files(regular, room):
                 if match is not None:
                     matched[i] = match
                     continue
@@ -156,7 +183,12 @@ def plan(root, rows, folders, links, entry, missing_root, total, inspect_files, 
                 old = released(current, room.block)
                 if old is None or data is None:
                     break
-                jobs.append(Job(i, data, old, int(current is not None and current.st_nlink == 1)))
+                # An anonymous new small file uses just the final inode. Support
+                # for linking it may only be determined at publication time.
+                anonymous = current is None and i and 0 < rows[i][1] <= small_limit
+                jobs.append(
+                    Job(i, data, old, int(current is not None and current.st_nlink == 1), 1 if anonymous else 3)
+                )
             else:
                 order.extend(stage_order(room, jobs, directories, link_steps))
     return matched, order

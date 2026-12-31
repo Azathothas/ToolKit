@@ -306,3 +306,19 @@ if __name__ == "__main__":
 
     root = Path(sys.argv[1])
     exercise_capacity(root / "source", root / "volume")
+
+
+def test_matching_destination_retires_its_interrupted_stage(tmp_path):
+    src, dst = tmp_path / "from", tmp_path / "to"
+    src.mkdir()
+    dst.mkdir()
+    source, target = src / "data", dst / "data"
+    source.write_bytes(b"known" * files.PIECE)
+    target.write_bytes(source.read_bytes())
+    before = target.stat()
+    with pytest.raises(InterruptedError), files.staging(target) as partial:
+        partial.write(b"interrupted")
+        raise InterruptedError
+    assert (dst / files.staging_name("data")).is_dir()
+    transfer(src, dst)
+    assert os.path.samestat(before, target.stat()) and list(dst.iterdir()) == [target]

@@ -98,7 +98,7 @@ def check_path(fd, path):
         raise OSError(f"Unexpected destination handle path for {str(path)!r}")
 
 
-def open_fd(path: Path, flags, *, directory=False, share_delete=False):
+def open_fd(path: Path, flags, *, directory=False, share_delete=False, metadata=False):
     # FILE_FLAG_OPEN_REPARSE_POINT opens a link itself. BACKUP_SEMANTICS permits directories.
     attributes = 0x00200000 | (0x02000000 if directory else 0)
     # Include FILE_LIST_DIRECTORY so the directory open participates in sharing
@@ -108,6 +108,12 @@ def open_fd(path: Path, flags, *, directory=False, share_delete=False):
     if flags & os.O_RDWR:
         access |= 0x40000000
     sharing = 3
+    if metadata:
+        # Permit changing attributes even on a read-only file. Pin its name and
+        # exclude data writers from the final comparison through the update.
+        access |= 0x100  # FILE_WRITE_ATTRIBUTES
+        attributes |= 0x80000000  # FILE_FLAG_WRITE_THROUGH
+        sharing = 1
     if share_delete:
         sharing |= 4
     disposition = 3  # OPEN_EXISTING
@@ -157,16 +163,32 @@ def owned_by_user(fd):
         close(token)
 
 
+class BasicInfo(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_longlong) for name in ("created", "accessed", "written", "changed")] + [
+        ("attributes", wintypes.DWORD)
+    ]
+
+
 def change_time(fd):
     """NT change time, including writes that subsequently restore LastWriteTime."""
-
-    class BasicInfo(ctypes.Structure):
-        _fields_ = [(name, ctypes.c_longlong) for name in ("created", "accessed", "written", "changed")] + [
-            ("attributes", wintypes.DWORD)
-        ]
-
     info = BasicInfo()
     handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
     if kernel.GetFileInformationByHandleEx(handle, 0, ctypes.byref(info), ctypes.sizeof(info)):
         return info.changed or None
     return None
+
+
+def update_attributes(fd, info, mode, times):
+    """Set ordinary attributes and times together on the verified write-through handle."""
+    update = BasicInfo()
+    if times and list(times) != [info.st_atime_ns, info.st_mtime_ns]:
+        update.accessed, update.written = (ns // 100 + 116444736000000000 for ns in times)
+    if mode is not None and bool(mode & 0o200) != bool(info.st_mode & 0o200):
+        # SetFileInformationByHandle preserves filesystem-managed attributes.
+        attrs = info.st_file_attributes & (0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x1000 | 0x2000)
+        attrs = attrs & ~1 if mode & 0o200 else attrs | 1
+        update.attributes = attrs or 0x80
+    if update.accessed or update.written or update.attributes:
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+        if not kernel.SetFileInformationByHandle(handle, 0, ctypes.byref(update), ctypes.sizeof(update)):
+            raise ctypes.WinError(ctypes.get_last_error())
