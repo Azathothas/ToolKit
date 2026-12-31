@@ -30,7 +30,7 @@ from typing import Any
 
 from filelock import Timeout
 
-from . import __version__, agent_spec, lock_holder, machine_workers
+from . import __version__, agent_spec, lock_holder
 from . import env_access as _env_limits
 from .agent_spec import is_worker_tool
 from .agents import INLINE_FILE, NAME, AgentTeam, batch_name, wait_delivery
@@ -205,7 +205,7 @@ def _check_agent_fields(tool, args):
 
 def _spawn_machine_assignments(team, args, ctx):
     """Start independent named workers using the same checks and receipts as individual spawns."""
-    from .machine_workers import MachineWorkers
+    from . import machine_workers
 
     shared = args.copy()
     assignments = shared.pop("assignments")
@@ -216,7 +216,7 @@ def _spawn_machine_assignments(team, args, ctx):
         raise ValidationError("Give every assignment a different worker name.")
     common_prompt = shared.pop("prompt", "")
     calls = []
-    workers = MachineWorkers.of(team)
+    workers = machine_workers.MachineWorkers.of(team)
     for item in assignments:
         call = shared | item
         if common_prompt:
@@ -1486,6 +1486,8 @@ class McpDispatcher:
 
     def _build_tools(self) -> dict[str, ToolSpec]:
         def agent_call(action, args, ctx):
+            from . import machine_workers
+
             if ctx.http_client is not None and (shares := getattr(self, "gateway_shares", None)):
                 if action == "capabilities" and not args.get("slot_only"):
                     shares.require_usage_read(ctx.profile_ctx.name)

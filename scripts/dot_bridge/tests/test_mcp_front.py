@@ -294,6 +294,7 @@ def test_first_session_caches_before_any_call_in_a_new_profile(session, tmp_path
 def test_listing_defers_unrelated_imports(session):
     cold = session(HELLO, READY, LIST, imports="modules")
     warm = session(HELLO, READY, LIST, imports="modules")
+    assert b"dot_bridge.machine_workers" not in cold
     assert b"dot_bridge.distribution" not in cold
     assert b"dot_bridge.profile_paths" not in warm
     assert b"dot_bridge.profiles" not in warm
