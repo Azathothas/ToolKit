@@ -102,7 +102,8 @@ def test_changed_turn_header_checks_the_ended_turn_immediately(h, monkeypatch):
     client = Client(h).say()
     turn, _, _ = cut_at_limit(h, client, monkeypatch)
     turn["row"]["status"] = INTERRUPTED
-    client.turn_id("another-try")
+    monkeypatch.setattr("dot_bridge.provider_bridge.UNCERTAIN_S", 900)
+    client.headers["Idempotency-Key"] = "another-try"
     answer = client.post()
     assert answer and answer["output_text"] == "finished after 0", client.stuck()
     assert len(h.asb.added) == 2
@@ -116,3 +117,20 @@ def test_same_request_after_status_settled_the_turn(h, monkeypatch):
     reply = client.post()
     assert reply and reply["output_text"] == "finished after 0", client.stuck()
     assert len(h.asb.added) == 2
+
+
+@pytest.mark.parametrize("advance", [True, False])
+def test_ended_turn_on_limited_member_moves_to_open_member(h, monkeypatch, advance):
+    from test_pool_recovery import dot_limits, typed
+
+    client = Client(h).say()
+    client.headers["X-Dot-Bridge-Limit-Wait"] = "0"
+    turn, home, _ = cut_at_limit(h, client, monkeypatch)
+    turn["row"]["status"] = INTERRUPTED
+    dot_limits.remember_worker(home, typed("limit"), turn=turn["row"]["id"])
+    h.service.limited.add(h.where()[0])
+    if advance:
+        client.say()
+    answer = client.post()
+    assert answer and answer["output_text"] == "finished after 0", client.stuck()
+    assert h.where() == ["a", "b"]

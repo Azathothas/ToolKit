@@ -146,16 +146,22 @@ def test_unread_turn_expires_without_another_request(gateway, restart, monkeypat
         h.server._next_sweep = 0
         wait_until(lambda: not marker.exists())
     assert h.asb.interrupts == [turn]
-    for _ in range(2):
-        retry = h.post(PATH, request(PATH, True), HEADERS)
-        assert retry.status_code == 410, retry.text
-        error = retry.json()["error"]
-        assert error["code"] == "reader_timeout" and "5 minutes" in error["message"]
-        assert "new message" in error["message"] and retry.headers["x-should-retry"] == "false"
-    assert len(h.asb.added) == 1
     h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
+    if h.server.state.dot_pool:
+        for _ in range(2):
+            assert streamed_text(h.post(PATH, request(PATH, True), HEADERS), PATH) == "next"
+        assert len(h.asb.added) == 2
+    else:
+        for _ in range(2):
+            retry = h.post(PATH, request(PATH, True), HEADERS)
+            assert retry.status_code == 410, retry.text
+            error = retry.json()["error"]
+            assert error["code"] == "reader_timeout" and "5 minutes" in error["message"]
+            assert "new message" in error["message"] and retry.headers["x-should-retry"] == "false"
+        assert len(h.asb.added) == 1
+    before = len(h.asb.added)
     assert streamed_text(next_message(h), PATH) == "next"
-    assert len(h.asb.added) == 2 and h.asb.interrupts == [turn]
+    assert len(h.asb.added) == before + 1 and h.asb.interrupts == [turn]
 
 
 def test_finished_turn_survives_reader_deadline(gateway, monkeypatch):

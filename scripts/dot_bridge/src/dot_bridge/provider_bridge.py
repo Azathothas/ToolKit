@@ -3254,8 +3254,7 @@ class WorkerBridge:
             try:
                 with request_deadline(time.monotonic() + 2):
                     prior.save(**(prior.data | {"stop_requested": turn_id}))
-                    st.pool.asb.interrupt_turn(thread, turn_id=turn_id)
-                    checked = replay.lookup(st.pool.asb, thread, prior.data | {"turn_id": turn_id})
+                    checked = replay.interrupt_and_lookup(st.pool.asb, thread, prior.data | {"turn_id": turn_id})
                 if checked.turn_id == turn_id and checked.status in replay.TERMINAL_STATUSES:
                     return checked
             except PolicyRefusal:
@@ -3309,7 +3308,7 @@ class WorkerBridge:
         else:
             known = {saved.get("last_hash"), *prefix, *(binding.prefix if binding else ())}
             news = bool(hashes) and req.items[-1].get("role") == "user" and hashes[-1] not in known
-        if not news and waited < UNCERTAIN_S:
+        if not news and waited < UNCERTAIN_S and receipt.settle(pctx.codex_home, st.pool.asb, time.monotonic()):
             # A changed envelope alone must not consume the original retry, which can still get its answer.
             error = receipt.prior_error("has the same input and waits for its own retry", waited=waited)
             error.reason = "prior_request_open"

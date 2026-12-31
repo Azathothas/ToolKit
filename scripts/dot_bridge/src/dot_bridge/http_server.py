@@ -5016,7 +5016,12 @@ def create_http_server(
                 claim = claims.enter_context(ExitStack())
                 try:
                     receipt = claim.enter_context(
-                        replay.claim(ctx.codex_home, attempt.receipt_key, recover_missing=resume)
+                        replay.claim(
+                            ctx.codex_home,
+                            attempt.receipt_key,
+                            recover_missing=resume,
+                            retry_terminal=attempt.retry_terminal,
+                        )
                     )
                     held.append(receipt)
                     request.receipt = receipt

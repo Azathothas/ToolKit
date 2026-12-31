@@ -163,6 +163,7 @@ class Attempt:
     failover: bool
     keyed: bool
     completed: bool = False
+    retry_terminal: bool = False
 
 
 def _prefixes(seed: str, items: Sequence[dict]) -> list[str]:
@@ -198,7 +199,7 @@ def _portable(req: ProviderRequest) -> bool:
     return bool(req.items)
 
 
-def _attempt(member: Member, req: ProviderRequest, scope: str, intent: Intent) -> Attempt:
+def _attempt(member: Member, req: ProviderRequest, scope: str, intent: Intent, *, retry_terminal=False) -> Attempt:
     # The adapter may resolve a member-specific alias in place. Never let a previous
     # member's mutations (including upstream identifiers) enter the next attempt.
     request = copy.deepcopy(req)
@@ -216,7 +217,14 @@ def _attempt(member: Member, req: ProviderRequest, scope: str, intent: Intent) -
             for key in ("thread_id", "request_id", "response_id", "turn_id", "id", "encrypted_content"):
                 item.pop(key, None)
     return Attempt(
-        member, request, digest(scope, member.account), intent.receipt_key, intent.fresh, intent.failover, intent.keyed
+        member,
+        request,
+        digest(scope, member.account),
+        intent.receipt_key,
+        intent.fresh,
+        intent.failover,
+        intent.keyed,
+        retry_terminal=retry_terminal,
     )
 
 
@@ -924,7 +932,7 @@ class DotPool:
             else:
                 tip = tips[-1] if tips else seed
                 replayable = complete or (matched and route.replayable)
-            pinned = bool(advancing or route.pending or environment != "none" or artifact_account is not None)
+            pinned = bool(route.pending or environment != "none" or artifact_account is not None)
             can_move = not pinned and complete
             continuing = bool(route.pending and set(outputs).intersection(route.pending))
 
@@ -1313,7 +1321,7 @@ class DotPool:
                         substitute=choices[member.account].model if member.account in choices else "",
                         effort=choices[member.account].effort if member.account in choices else "",
                     )
-                    attempt = _attempt(member, req, seed, intent)
+                    attempt = _attempt(member, req, seed, intent, retry_terminal=anew)
                     attempt.request.first_window = first or None
                     if crowded and not shorten and windows:
                         # It moves because its own window is too small. There it gets all that the account has.

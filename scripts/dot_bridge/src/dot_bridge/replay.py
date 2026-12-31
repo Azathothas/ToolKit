@@ -26,7 +26,7 @@ import httpx
 from filelock import Timeout
 
 from .profile_locks import FileLock
-from .errors import BridgeError, PolicyRefusal, ThreadNotFoundError
+from .errors import AsbRpcError, BridgeError, PolicyRefusal, ThreadNotFoundError
 from .fileio import atomic_write_text, read_shared
 
 TTL = 3600
@@ -579,6 +579,16 @@ def lookup(asb, thread, saved, *, owner=False):
         if transport_failure(exc):
             return Lookup("unreachable")
         return Lookup("incomplete") if "identity_scan" in saved else Lookup()
+
+
+def interrupt_and_lookup(asb, thread, saved):
+    """An interrupt can race the end of the turn. Only its scoped status proves the end."""
+    try:
+        asb.interrupt_turn(thread, turn_id=saved["turn_id"])
+    except AsbRpcError as exc:
+        if isinstance(exc, PolicyRefusal) or str(exc.rpc_code).upper() not in ("9", "FAILED_PRECONDITION"):
+            raise
+    return lookup(asb, thread, saved)
 
 
 @contextmanager
@@ -1196,8 +1206,7 @@ class Receipt:
                             }
                         )
                     )
-                    asb.interrupt_turn(thread, turn_id=saved["turn_id"])
-                    result = lookup(asb, thread, saved.copy())
+                    result = interrupt_and_lookup(asb, thread, saved.copy())
             except PolicyRefusal:
                 raise
             except (BridgeError, OSError) as exc:
@@ -1643,7 +1652,7 @@ def remove_abandoned(root, *, suffix=".lock", age=0):
 
 
 @contextmanager
-def claim(home, key, *, expire=True, recover_missing=False, persist_restored=True):
+def claim(home, key, *, expire=True, recover_missing=False, persist_restored=True, retry_terminal=False):
     if not key:
         yield None
         return
@@ -1692,6 +1701,20 @@ def claim(home, key, *, expire=True, recover_missing=False, persist_restored=Tru
             receipt.save(**receipt.data)
         if expire and receipt.data.get("phase") == "not_admitted":
             # Settled as never submitted, so the request may still run.
+            receipt.rejected()
+        if (
+            retry_terminal
+            and receipt.data.get("state") == "retired"
+            and receipt.data.get("phase") == "terminal"
+            and "settled_text" not in receipt.data
+        ):
+            # The pool holds the current conversation. Preserve proof until it commits a fresh intent.
+            if recover_missing:
+                closed = BridgeError(
+                    "The earlier turn ended without an answer. Retry the request.", code="conversation_conflict"
+                )
+                closed.turn_closed = "dropped"
+                raise closed
             receipt.rejected()
         if expire and (seconds := receipt.data.get("reader_timeout")):
             raise BridgeError(
