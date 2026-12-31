@@ -103,7 +103,19 @@ pins() {
 runs() { local s=''; { read -r -d '' s < "/proc/$1/stat"; } 2>/dev/null || [ -n "$s" ] || return 1; [[ ${s##*) } != [ZX]* ]]; }
 want() { awk -v f="$2" '$2 == f || $2 == "*" f { print $1 }' "$1"; }      # SUMS FILE
 alive() { local p; p=$(cat "$R/$1.pid" 2>/dev/null) && case $(readlink "/proc/$p/exe" 2>/dev/null) in "$W/bin/$1"|"$W/bin/$1 (deleted)") echo "$p" ;; *) false ;; esac; }      # (deleted): `up --later` has put another one there
-super() { local p; p=$(cat "$R"/super.pid 2>/dev/null) && grep -qa '_run' "/proc/$p/cmdline" 2>/dev/null && echo "$p"; }
+router_pid() {
+  local p; local -a argv
+  p=$(cat "$R"/passt.pid 2>/dev/null) && [[ $p =~ ^[1-9][0-9]*$ ]] && [ "$p" != 1 ] || return 1
+  if grep -zqxF "DOT_BRIDGE_GUEST_HOME=$W" "/proc/$p/environ" 2>/dev/null; then echo "$p"; return; fi
+  { mapfile -d '' -t argv < "/proc/$p/cmdline"; } 2>/dev/null || return 1
+  [[ ${argv[0]:-} == "$W/bin/passt" && ${argv[1]:-} == -f && ${argv[2]:-} == -s && ${argv[3]:-} == "$R/net.sock" ]] && echo "$p"
+}
+super() {
+  local p; local -a argv
+  p=$(cat "$R"/super.pid 2>/dev/null) && [[ $p =~ ^[1-9][0-9]*$ ]] && [ "$p" != 1 ] &&
+    { mapfile -d '' -t argv < "/proc/$p/cmdline"; } 2>/dev/null &&
+    [[ ${#argv[@]} == 3 && ${argv[0]##*/} == bash && ${argv[1]} == "$CMD" && ${argv[2]} == _run ]] && echo "$p"
+}
 user() { [ "$U" != 0 ] || return 1; [ "$U" != "$(id -u)" ] || exec setpriv --inh-caps=-all --ambient-caps=-all --no-new-privs "$@"; exec setpriv --reuid "$U" --regid "$U" --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs "$@"; }
 guest_ssh_args() { ssh_args=(ssh -q -i "$W"/key -p "$(conf ssh_port)" -o BatchMode=yes -o "StrictHostKeyChecking=${2:-accept-new}" -o UserKnownHostsFile="$W/known_hosts" -o ConnectTimeout=3 -o ServerAliveInterval=15 "$1@$loopback"); }
 gssh() { local u=root ssh_args=(); [ "${1:-}" != -u ] || { u=$2; shift 2; }; guest_ssh_args "$u"; "${ssh_args[@]}" "$@"; }
@@ -441,17 +453,17 @@ guarded() { [ "$(pgrep -cf '^dot-bridge-guest-decoy')" = 2 ]; }
 decoy_start() { pkill -f "^bash $CMD _decoys " 2>/dev/null || true; setsid nohup "$CMD" _decoys "$1" >> "$LOG" 2>&1 < /dev/null 9>&- & }
 
 network() {                                                         # starts the network program and waits until it serves. Only the supervisor calls it: two of them delete each other's socket
-  local t rc=0 how=(--seqpacket); [ "$(engine)" != qemu ] || how=()
+  local t child rc=0 how=(--seqpacket); [ "$(engine)" != qemu ] || how=()
   rm -f "$R"/net.sock "$R"/passt.pid "$R"/router "$R"/podnet-ready.json "$R"/podnet-wait
   # shellcheck disable=SC2046
   ( user "$W"/bin/passt -f -s "$R"/net.sock "${how[@]}" --no-namespaces --fence -4 -a "$guest_prefix.2" -n "$netmask" -g "$guest_prefix.1" --no-map-gw --no-dhcp \
       --dns-forward "$guest_prefix.1" -m "$(conf mtu)" -t "$loopback/$(conf ssh_port):22" -u 41641 $(conf forward) -q ) > "$R"/network.log 2>&1 &
-  echo $! > "$R"/passt.pid; t=$SECONDS
+  child=$!; echo "$child" > "$R"/passt.pid; t=$SECONDS
   # podnet.py makes podnet-wait when its router tells in podnet-ready.json that every network and port is up. A start without that takes away podnet-trial.
   until [ -S "$R"/net.sock ] && { [ ! -e "$R"/podnet-wait ] || [ -s "$R"/podnet-ready.json ]; }; do
-    if [ -e "$R"/stop ]; then kill -KILL "$(cat "$R"/passt.pid)" 2>/dev/null || true; wait "$(cat "$R"/passt.pid)" 2>/dev/null || true; return 1; fi      # stop() ends only a program of bin/passt, and podnet is another one
-    if [ ! -d "/proc/$(cat "$R"/passt.pid)" ] || [ $((SECONDS - t)) -ge 75 ]; then
-      kill -KILL "$(cat "$R"/passt.pid)" 2>/dev/null || true; wait "$(cat "$R"/passt.pid)" 2>/dev/null || rc=$?
+    if [ -e "$R"/stop ]; then kill -KILL "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; return 1; fi      # stop() ends only a program of bin/passt, and podnet is another one
+    if [ ! -d "/proc/$child" ] || [ $((SECONDS - t)) -ge 75 ]; then
+      kill -KILL "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || rc=$?
       echo "the network program did not start (exit $rc): $(grep -av '^[[:space:]]*$' "$R"/network.log | tail -n 1 | scrub_console | cut -c1-300)" | tee "$R"/why > "$R"/router; cat "$R"/router; return 1
     fi; sleep 0.05
   done; rm -f "$R"/podnet-trial
@@ -493,8 +505,7 @@ machine() {                                                         # one life o
     ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" $tunables "$W"/bin/linux "mem=$(conf mem)" "seccomp=$(if [ "$e" = one ]; then echo off; else echo on; fi)" "ncpus=$(if [ "$e" = one ]; then echo 1; else conf cpus; fi)" "ubd0=$W/root.ext4" rw \
       "uml_dir=$R" umid=uml con0=null,fd:1 con=null "vec0:transport=bess,dst=$R/net.sock,mac=5a:94:ef:e4:0c:ee,mtu=$(conf mtu)$(! fragile_link || echo ,vec=0)" hostfs_owner=1000 um.oom_score_adj=100 "${words[@]}" "${writeback[@]}" $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra) ) > >(scrub_console >> "$R"/console) 2>&1 < /dev/null &
   fi
-  echo $! > "$R"/linux.pid
-  local p; p=$(cat "$R"/linux.pid)
+  local p=$!; echo "$p" > "$R"/linux.pid
   rm -f "$W"/seed/rw/tailnet-ip "$R"/asked "$R"/short.n      # what it says is of this life
   guard "$p" & local w=$!
   decoy_start "$p"
@@ -502,7 +513,7 @@ machine() {                                                         # one life o
   if [ -s "$R"/why ]; then wait $w 2>/dev/null || true
   elif [ ! -e "$R"/stop ] && [ $rc != 10 ] && [ -z "$(said)" ]; then lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "an unexpected end, exit $rc" || true; fi      # before what is left of it is ended
   kill $w 2>/dev/null || true; wait $w 2>/dev/null || true; pkill -KILL -u "$U" -f "^$W/bin/linux " 2>/dev/null || true
-  p=$(cat "$R"/passt.pid); kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true      # these only: watch() never ends
+  p=$(router_pid) || return "$rc"; kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true      # these only: watch() never ends
   for _ in $(seq 50); do runs "$p" || break; sleep 0.1; done      # one that guard() started is no child of this shell. The next life needs its port
   return $rc
 }
@@ -548,7 +559,7 @@ stop() {                                                            # as the pow
   done
   local p; for p in linux passt; do ! alive $p >/dev/null || kill -KILL "$(alive $p)" 2>/dev/null || true; done
   # podnet is not a program of bin/, and without its supervisor nothing else ends it. Its environment names this machine.
-  ! p=$(cat "$R"/passt.pid 2>/dev/null) || ! tr '\0' '\n' 2>/dev/null < "/proc/$p/environ" | grep -qxF "DOT_BRIDGE_GUEST_HOME=$W" || kill -KILL "$p" 2>/dev/null || true
+  ! p=$(router_pid) || kill -KILL "$p" 2>/dev/null || true
   pkill -KILL -u "$U" -f "^$W/bin/linux " 2>/dev/null || true
   for _ in $(seq 40); do [ -n "$(super)" ] || break; sleep 0.25; done
   ! p=$(super) || kill -KILL "$p" 2>/dev/null || true

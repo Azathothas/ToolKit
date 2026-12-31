@@ -663,3 +663,25 @@ def test_the_installer_starts_restarts_and_stops_a_machine(swept):
     finally:
         code, said = call(SETUP, "down")
     assert code == 0 and not home.exists(), said
+
+
+def test_router_startup_uses_its_child_when_the_note_is_wrong(vm):
+    body = """
+touch "$R"/stop
+cat() { if [[ $1 == "$R/passt.pid" ]]; then echo 999999999; else command cat "$@"; fi; }
+kill() { echo "selected $2"; }
+wait() { :; }
+network || true
+echo "child $(command cat "$R"/passt.pid)"
+"""
+    code, said = bash(vm, body)
+    assert code == 0 and re.search(r"selected (\d+)\nchild \1\b", said), said
+
+
+def test_supervisor_note_requires_the_command_of_this_guest(vm):
+    body = """
+bash -c 'read -rt 20 <> "$0"' "$W/never" _run & echo $! > "$R/super.pid"
+sleep 0.1
+if super; then exit 1; fi
+"""
+    assert bash(vm, body)[0] == 0
