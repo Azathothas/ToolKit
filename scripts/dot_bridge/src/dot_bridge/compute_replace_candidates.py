@@ -60,7 +60,12 @@ def guest_options(member):
         return {}
     options = member["guest_options"]
     persistent = options.get("persistent", False)
-    return {"persistent": persistent, "enrollment_optional": not persistent, **options}
+    return {
+        "via": "warp" if member.get("guest_net") == "warp" else "out",
+        "persistent": persistent,
+        "enrollment_optional": not persistent,
+        **options,
+    }
 
 
 def same_kind(source, dest):
@@ -69,7 +74,7 @@ def same_kind(source, dest):
     if "guest_options" not in source:
         return True
     original, candidate = guest_options(source), guest_options(dest)
-    for key in ("net", "size", "ram_percent", "persistent", "enrollment_optional"):
+    for key in ("net", "via", "size", "ram_percent", "persistent", "enrollment_optional"):
         if original.get(key) != candidate.get(key):
             return False
 
@@ -269,6 +274,7 @@ def admit(manager, item, save, say=lambda text: None, *, source=None):
             group="none",
             plain="guest_options" not in member,
             net=guest.get("net"),
+            via=guest.get("via"),
             size=guest.get("size"),
             ram_percent=guest.get("ram_percent"),
             persistent_tailnet=guest.get("persistent"),

@@ -2170,7 +2170,9 @@ def validate_options(args, worker):
     enrollment = getattr(args, "persistent_tailnet", None)
     if getattr(args, "plain", True):
         flags = [
-            "--" + k.replace("_", "-") for k in ("size", "net", "ram_percent") if getattr(args, k, None) is not None
+            "--" + k.replace("_", "-")
+            for k in ("size", "net", "ram_percent", "via")
+            if getattr(args, k, None) is not None
         ]
         if enrollment is not None:
             flags.append("--persistent-tailnet" if enrollment else "--ephemeral-tailnet")
@@ -2260,7 +2262,10 @@ def launched(manager, args):
                 if path:
                     request["tailscale_credential_file"] = str(path)
                 size = getattr(args, "size", None)
+                from .compute_guest import route_settings
+
                 request["guest_options"] = dict(
+                    **route_settings(manager.home, args),
                     net=getattr(args, "net", None) or "podnet",
                     ram_percent=getattr(args, "ram_percent", None) or 80,
                     size=size,

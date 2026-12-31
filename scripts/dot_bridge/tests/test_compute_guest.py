@@ -231,3 +231,18 @@ def test_via_warp_restart_records_engine_and_way(monkeypatch, network, route):
         manager, SimpleNamespace(handle=HANDLE, guest_action="restart", net=None, size=None, ram_percent=None)
     )
     assert (member["guest_net"], member["guest_engine"]) == ("warp", "router")
+
+
+def test_via_choice(tmp_path, monkeypatch):
+    key = "DOT_BRIDGE_GUEST_PODNET_VIA"
+    monkeypatch.delenv(key, raising=False)
+    args = SimpleNamespace()
+    assert guest.route_settings(tmp_path, args)["via"] == "out"
+    (tmp_path / "config.toml").write_text('[dot_bridge.compute]\nguest_via="warp"\n')
+    assert guest.route_settings(tmp_path, args)["via"] == "warp"
+    monkeypatch.setenv(key, "OUT")
+    assert guest.route_settings(tmp_path, args)["via"] == "out"
+    args.via = "warp"
+    cfg = guest.route_settings(tmp_path, args)
+    assert guest.route_option(cfg) == ["--via", "warp"]
+    assert guest.route_option({}) == []

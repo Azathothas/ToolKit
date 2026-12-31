@@ -92,8 +92,19 @@ KIT_CHANGED_EXIT = 76
 KIT_OLDER_EXIT = 77
 
 
-def route_option():
-    """`--via` for a first boot when DOT_BRIDGE_GUEST_PODNET_VIA selects the podnet route (warp or out)."""
+def route_settings(home, args):
+    from .podssh_login import settings
+
+    via = getattr(args, "via", None) or (route_option() or [None])[-1] or settings(home).get("guest_via", "out")
+    require(via in ("warp", "out"), "Invalid guest_via. Choose warp or out.")
+    require(getattr(args, "net", None) != "passt" or via != "warp", "WARP needs podnet. Omit --net passt.")
+    return {"via": via}
+
+
+def route_option(cfg=None):
+    """A legacy lease with no recorded wish must defer to the disk."""
+    if cfg is not None:
+        return ["--via", cfg["via"]] if "via" in cfg else []
     from .registry import process as bridge_env
 
     via = (bridge_env.get("DOT_BRIDGE_GUEST_PODNET_VIA") or "").strip().lower()
@@ -675,7 +686,7 @@ def command(manager, args):
                     raise BridgeError(PASST, code="invalid_input")
                 fingerprint = prepare(manager, worker, row, requested_net)
                 reserve_allocation(manager, worker, row, requested_net, args.ram_percent or 80, args.size)
-                opts += ["--ca-sha256", fingerprint, *route_option()]
+                opts += ["--ca-sha256", fingerprint, *route_option(member["guest_options"])]
             for key, flag in (("net", "--net"), ("ram_percent", "--ram-percent"), ("size", "--size")):
                 if (value := getattr(args, key)) is not None:
                     opts += [flag, str(value)]
@@ -951,7 +962,7 @@ def setup(manager, worker, row, platform_key):
     else:
         cert = prepare(manager, worker, row, cfg["net"])
     reserve_allocation(manager, worker, row, cfg["net"], cfg["ram_percent"], cfg.get("size"))
-    opts = ["--net", cfg["net"], "--ram-percent", str(cfg["ram_percent"]), "--ca-sha256", cert, *route_option()]
+    opts = ["--net", cfg["net"], "--ram-percent", str(cfg["ram_percent"]), "--ca-sha256", cert, *route_option(cfg)]
     if cfg.get("size"):
         opts += ["--size", cfg["size"]]
     from .compute_guest_tailnet import asked

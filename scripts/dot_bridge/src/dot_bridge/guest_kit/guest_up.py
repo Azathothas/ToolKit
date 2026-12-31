@@ -1044,7 +1044,7 @@ def check_settings(config, args):
         if getattr(args, key, None) is not None and getattr(args, key) != saved:
             if key == "via":
                 raise ValueError(
-                    "Guest route settings differ from the existing lease. Unset DOT_BRIDGE_GUEST_PODNET_VIA on the PC or omit --via in the container to use the saved route."
+                    "Guest route settings differ from the existing lease. Use compute up --via on a new lease to change routes, or omit --via to keep this disk’s route."
                 )
             if key == "ca_sha256":
                 raise ValueError("Guest CA differs from the existing lease. Verify the original CA fingerprint.")

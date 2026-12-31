@@ -762,6 +762,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
     up.add_argument(
         "--net", choices=("passt", "podnet"), help="UML guest network (default: podnet, with automatic passt fallback)."
     )
+    up.add_argument("--via", choices=("warp", "out"), help="New guest route. Default out uses the platform proxy.")
     up.add_argument("--size", help="Explicit UML allocation such as 4v24g53d.")
     up.add_argument("--ram-percent", type=int, choices=(80, 90), help="UML guest RAM share (default: 80).")
     enrollment = up.add_mutually_exclusive_group()
