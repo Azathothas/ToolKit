@@ -64,7 +64,7 @@ def test_guide_explains_recovery_before_spending():
 
 def test_replacement_notes_explain_copy_limits():
     rows = [line for line in waiting("Notes").splitlines() if line.startswith("- ")]
-    assert any("hard link" in row and "separate files" in row for row in rows)
+    assert any("hard links within one entry" in row and "modification times" in row for row in rows)
     assert any("archive" in row and "available" in row for row in rows)
 
 
@@ -77,3 +77,9 @@ def test_guide_warns_about_older_shutdown_during_an_open_replacement():
     guide = waiting("Guide")
     assert "0.2.1 and 0.2.2 can retire the source" in guide
     assert "Finish the replacement on the initiating PC" in guide
+
+
+def test_guide_names_runtime_loss_and_guest_recovery_requirement():
+    guide = waiting("Guide").lower()
+    for term in ("running programs", "memory", "sessions", "login-time exchange recovery", "deleted disk"):
+        assert term in guide

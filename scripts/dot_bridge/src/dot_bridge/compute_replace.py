@@ -652,6 +652,7 @@ WARNING = (
     "During comparison the source and four paid candidates run together. Copy time and charges have no fixed upper bound. "
     "Interrupted leases can keep billing until released or expired. "
     "Expiry or retirement deletes the old disk with no rollback. Only verified /workspace content and recorded settings move. "
+    "Running programs, memory and sessions stay on the original machine. "
     "Back up everything else first, including home files, .config, .ssh, /etc, /opt, /var/lib databases, "
     "cron, systemd units, installed packages, Docker images, containers, volumes and mount settings. "
     "Sockets, devices, special permissions or unreadable files block the copy, by name. Sparse files may expand. "

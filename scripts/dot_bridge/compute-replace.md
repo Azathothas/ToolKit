@@ -74,7 +74,7 @@ Use aliases without the `.dbr` suffix. Run one drill at a time with no concurren
 - `python tests/live_replace_copy.py FIRST SECOND` transfers 386 MB, runs a trial and verifies seven repositories, including two with local changes.
 - `python tests/live_replace_exchange.py FIRST SECOND` interrupts both transfer directions. It checks recovery by the surviving process, SSH login, file command and job keeper.
 
-The exchange drill needs an unused login recovery directory. It runs as the login user.
+Both guests need login-time exchange recovery and an unused recovery directory. The drill runs as the login user.
 Each script prints PASS or FAIL and returns zero only on success.
 On failure inspect the reported path and its sibling ending in `-work` before removing test files.
 Neither script changes the lifetime of either guest. Both continue to cost money.
@@ -87,7 +87,7 @@ Preview names, peer updates and expected gaps with `dot_bridge compute replace N
 Choose NAME or `--unfit`, back up other files, close shares and stop writers before `--yes` authorizes four paid candidates per source.
 
 A clean candidate must improve every diagnosed fault, including 20 percent less CPU time or 25 percent more download throughput when applicable.
-The winner runs the verified setup and receives workspace files through resumable copies. An idle SSH session can stay open.
+The winner receives verified setup and workspace files. Running programs, memory and sessions stay on the original machine.
 Use `--trial PROGRAM`, `--input NAME` and `--expect FILE` to test the work before recovering remaining folders.
 
 The SSH alias moves, the tailnet checks the new device ID and group peers receive new keys.
@@ -101,6 +101,14 @@ Repeat the original command after interruption, use the reported job wait comman
 Add `--json` for handles and timings. With MCP call `compute_replace` and review the preview before setting `yes=true`.
 
 **When a replacement stops**
+
+Guests need login-time exchange recovery. The command checks before buying candidates and checks the winner before exchanging an existing file.
+Use guests started with the current kit.
+
+For a confirmed deleted disk, preview the original handle with `dot_bridge compute replace HANDLE --dry-run`.
+A release receipt recording the machine kind allows one fresh two-hour lease. Repeat with `--yes` to buy it.
+The old files, login identity, sessions and services cannot be recovered from that receipt. Restore saved work on the fresh lease.
+A silent guest can return with its disk. Silence alone authorizes no purchase.
 
 It leases nothing when `/workspace` holds entries that a copy cannot carry over. It names them with their owner.
 On guests with passwordless sudo, the copy preserves numeric owners, groups, access lists and extended attributes. The source archive directory and the estimated new disk must both have enough space before purchase.
@@ -137,7 +145,7 @@ Name an unused destination, because the copy replaces a file that is already the
 The archive holds at most 2,000 files and about 2 GB, without containers and installed packages.
 
 The look has limits: caches, files under 20 MB in `/tmp`, data in `/dev/shm` and everything written after it.
-Back these up yourself. In `/workspace`, hard links arrive as separate files.
+Back these up yourself. Keep all names for one hard-linked file under a single top-level workspace entry.
 
 After a finished replacement, `compute replace NAME --end-old --yes` ends `NAME-old` and buys nothing.
 It refuses while something lies only there: files, stopped containers or late changes. It names them.
@@ -181,7 +189,8 @@ A downgrade can warn about indefinite renewal on machines retained by a previous
 - Group peers learn the new door through their profile timers, and the old door stays until confirmation or relay pair expiry.
 - Close an open share, replace the lease and share again.
 - `compute replace` reports progress and checks for active terminal programs, open workspace writers and unsupported files before leasing candidates.
-- A replacement preserves symbolic link targets and copies hard links as separate files.
+- Workspace copies preserve symbolic link targets, hard links within one entry, file modes and modification times.
+- Sparse allocations are preserved on filesystems that expose data extents.
 - The report lists examples of work left on the previous machine and gives a copy command when a recovery archive is available.
 - To replace the same name again after a successful handover, run `compute measure NAME` first.
 - If the source does not answer the initial check, it keeps its name and the report shows the lease deadline when known.

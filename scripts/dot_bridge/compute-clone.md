@@ -4,6 +4,7 @@ Clone is gated for version 0.2.3 pending Windows checks and paid live drills.
 
 Preview the source inventory with `dot_bridge compute clone OLD --dry-run`.
 This buys 4 machines when confirmed. The preview costs nothing.
+Running programs, memory and sessions stay on the original machine. Start required programs on the verified clone.
 Check the listed credential paths, package managers, unreadable files and external mounts.
 Use `--with-secrets` to include eligible credential files. Each machine keeps its own login and network identity.
 Use `--compare-to FRESH` to compare with a fresh lease of the same publication and kind.
