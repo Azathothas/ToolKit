@@ -1786,31 +1786,33 @@ test_renewal_ahead.py	133	test_a_key_whose_last_try_got_no_answer_is_not_tried_e
 test_renewal_ahead.py	206	test_a_command_in_a_container_starts_no_early_renewal	time.sleep	2.0
 test_renewal_ahead.py	213	test_the_end_of_a_server_in_a_container_waits_for_its_early_renewal	case.caller(server_seconds)	0.0
 test_renewal_ahead.py	367	test_the_end_of_a_job_does_not_lose_the_new_key	time.sleep	0.05
-test_renewal_reuse.py	35	<module>	embedded time.sleep	computed
-test_renewal_reuse.py	35	<module>	embedded time.sleep	computed
-test_renewal_reuse.py	73	<module>	embedded time.sleep	computed
-test_renewal_reuse.py	129	Tokens.__init__	self.delay	0.0
-test_renewal_reuse.py	148	Answer.do_POST	time.sleep	server.delay
-test_renewal_reuse.py	286	settle	time.sleep	0.1
-test_renewal_reuse.py	287	settle	time.sleep	1.0
-test_renewal_reuse.py	324	test_the_end_of_the_whole_process_tree_does_not_lose_the_new_key	time.sleep	0.05
-test_renewal_reuse.py	344	test_a_renewal_without_a_caller_is_in_the_report	tokens.delay	2.0
-test_renewal_reuse.py	347	test_a_renewal_without_a_caller_is_in_the_report	time.sleep	0.05
-test_renewal_reuse.py	364	test_eight_processes_at_once_renew_once	tokens.delay	0.5
-test_renewal_reuse.py	370	test_two_gateways_of_one_home_renew_once	tokens.delay	0.5
-test_renewal_reuse.py	397	one_that_hangs	embedded time.sleep	600.0
-test_renewal_reuse.py	401	one_that_hangs	RENEWAL_ANSWER_SECONDS	2.0
-test_renewal_reuse.py	420	test_a_program_that_never_answers_ends_after_its_time	AuthManager(desktop_wait_seconds)	0.0
-test_renewal_reuse.py	432	test_a_key_that_still_counts_goes_to_one_program_only_and_the_silent_one_is_last_the_next_time	AuthManager(desktop_wait_seconds)	0.0
-test_renewal_reuse.py	436	test_a_key_that_still_counts_goes_to_one_program_only_and_the_silent_one_is_last_the_next_time	AuthManager(desktop_wait_seconds)	0.0
-test_renewal_reuse.py	443	test_a_program_that_another_process_left_ends_after_its_time	embedded time.sleep	600.0
-test_renewal_reuse.py	447	test_a_program_that_another_process_left_ends_after_its_time	RENEWAL_LIMIT_SECONDS	1.0
-test_renewal_reuse.py	449	test_a_program_that_another_process_left_ends_after_its_time	time.monotonic() - began	0.5
-test_renewal_reuse.py	467	test_a_clock_that_is_set_does_not_end_a_program	time.sleep	0.05
-test_renewal_reuse.py	491	test_a_starter_without_an_answer_is_no_reason_for_a_second_start	embedded time.sleep	600.0
-test_renewal_reuse.py	509	test_little_time_is_left_and_the_program_still_gets_its_own	LADDER_SECONDS	1.5
-test_renewal_reuse.py	512	test_little_time_is_left_and_the_program_still_gets_its_own	AuthManager(desktop_wait_seconds)	0.0
-test_renewal_reuse.py	550	test_only_a_full_disk_stops_a_renewal	AuthManager(desktop_wait_seconds)	0.0
+test_renewal_reuse.py	36	<module>	embedded time.sleep	computed
+test_renewal_reuse.py	36	<module>	embedded time.sleep	computed
+test_renewal_reuse.py	74	<module>	embedded time.sleep	computed
+test_renewal_reuse.py	130	Tokens.__init__	self.delay	0.0
+test_renewal_reuse.py	149	Answer.do_POST	time.sleep	server.delay
+test_renewal_reuse.py	287	settle	time.sleep	0.1
+test_renewal_reuse.py	288	settle	time.sleep	1.0
+test_renewal_reuse.py	325	test_the_end_of_the_whole_process_tree_does_not_lose_the_new_key	time.sleep	0.05
+test_renewal_reuse.py	345	test_a_renewal_without_a_caller_is_in_the_report	tokens.delay	2.0
+test_renewal_reuse.py	348	test_a_renewal_without_a_caller_is_in_the_report	time.sleep	0.05
+test_renewal_reuse.py	365	test_eight_processes_at_once_renew_once	tokens.delay	0.5
+test_renewal_reuse.py	371	test_two_gateways_of_one_home_renew_once	tokens.delay	0.5
+test_renewal_reuse.py	398	one_that_hangs	embedded time.sleep	600.0
+test_renewal_reuse.py	402	one_that_hangs	RENEWAL_ANSWER_SECONDS	2.0
+test_renewal_reuse.py	421	test_a_program_that_never_answers_ends_after_its_time	AuthManager(desktop_wait_seconds)	0.0
+test_renewal_reuse.py	433	test_a_key_that_still_counts_goes_to_one_program_only_and_the_silent_one_is_last_the_next_time	AuthManager(desktop_wait_seconds)	0.0
+test_renewal_reuse.py	437	test_a_key_that_still_counts_goes_to_one_program_only_and_the_silent_one_is_last_the_next_time	AuthManager(desktop_wait_seconds)	0.0
+test_renewal_reuse.py	444	test_a_program_that_another_process_left_ends_after_its_time	embedded time.sleep	600.0
+test_renewal_reuse.py	451	test_a_program_that_another_process_left_ends_after_its_time.advance	elapsed	1.0
+test_renewal_reuse.py	456	test_a_program_that_another_process_left_ends_after_its_time	RENEWAL_LIMIT_SECONDS	1.0
+test_renewal_reuse.py	459	test_a_program_that_another_process_left_ends_after_its_time	elapsed	1.0
+test_renewal_reuse.py	459	test_a_program_that_another_process_left_ends_after_its_time	elapsed	1.2
+test_renewal_reuse.py	477	test_a_clock_that_is_set_does_not_end_a_program	time.sleep	0.05
+test_renewal_reuse.py	501	test_a_starter_without_an_answer_is_no_reason_for_a_second_start	embedded time.sleep	600.0
+test_renewal_reuse.py	519	test_little_time_is_left_and_the_program_still_gets_its_own	LADDER_SECONDS	1.5
+test_renewal_reuse.py	522	test_little_time_is_left_and_the_program_still_gets_its_own	AuthManager(desktop_wait_seconds)	0.0
+test_renewal_reuse.py	560	test_only_a_full_disk_stops_a_renewal	AuthManager(desktop_wait_seconds)	0.0
 test_replace_exchange.py	122	test_first_login_or_job_after_both_die	time.sleep	0.01
 test_replace_recovery.py	108	_emulate.probe	dict(seconds)	1.0
 test_replace_recovery.py	283	_emulate	GROUP_WAIT_S	0.0

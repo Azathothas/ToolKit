@@ -17,6 +17,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import process_watch
 import psutil
@@ -443,10 +444,19 @@ def test_a_program_that_another_process_left_ends_after_its_time(case, monkeypat
     left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
     case.running.append(left)
     manager = AuthManager(case.home)
-    manager._note_renewal(left.pid)
+    elapsed = 0.0
+
+    def advance(seconds):
+        nonlocal elapsed
+        assert elapsed < 1 and left.poll() is None
+        elapsed += seconds
+
+    clock = SimpleNamespace(time=time.time, monotonic=lambda: elapsed, sleep=advance)
+    monkeypatch.setattr(auth, "time", clock)
     monkeypatch.setattr(auth, "RENEWAL_LIMIT_SECONDS", 1.0)
-    began = time.monotonic()
-    assert manager._wait_for_open_renewal(None) and 0.5 < time.monotonic() - began < 6
+    manager._note_renewal(left.pid)
+    assert manager._wait_for_open_renewal(None)
+    assert 1 <= elapsed < 1.2
     left.wait(5)
 
 
