@@ -57,7 +57,17 @@ def test_lost_http_session_can_close_finished_worker(tmp_path, dots, adopt):
     try:
         spawn = remote(d, "principal", "spawn", name="job", prompt="work")
         assert "code" not in spawn, spawn
-        assert remote(d, "principal", "wait", names=["job"], timeout=2)["ready"]
+        # The owning HTTP team commits the turn asynchronously. Keep its session open for the handoff.
+        [owner] = d._http_teams.values()
+        with owner.lock.acquire(timeout=30):
+            job = owner.jobs.get(("job", 1))
+        if job:
+            worker = job[1]
+            worker.join(30)
+            assert not worker.is_alive(), "worker did not finish"
+        [ready] = remote(d, "principal", "wait", names=["job"], timeout=2)["ready"]
+        assert ready["name"] == "job" and ready["status"] == "completed"
+        assert owner.lease.is_locked
         assert remote(d, "principal", "result", session="next", name="job")["text"]
         if adopt:
             page = remote(d, "principal", "adopt", session="next", name="job")
