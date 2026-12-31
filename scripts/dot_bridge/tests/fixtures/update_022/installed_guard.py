@@ -41,6 +41,11 @@ def install():
         from release_transport import mirror
 
         mirror(protect)
+        fault = os.environ.get("DOT_BRIDGE_TEST_FAILURE")
+        if "update" in sys.argv and fault and fault != "network":
+            from faults import arm
+
+            arm(fault, "dot-bridge-v0.2.3")
     if "dot_bridge.compute_maintenance" in sys.orig_argv:
         from dot_bridge import __version__, compute_maintenance
 

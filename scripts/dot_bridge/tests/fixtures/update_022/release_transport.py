@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import socket
 import urllib.request
 from pathlib import Path
 
@@ -27,6 +28,12 @@ def mirror(protect):
             return io.BytesIO(json.dumps(releases).encode())
         for tag in wheels:
             if url == f"{API}/tags/{tag}":
+                if os.environ.get("DOT_BRIDGE_TEST_FAILURE") == "network":
+                    Path(os.environ["CODEX_HOME"], "fault-hit").write_text("network")
+                    # A bound socket that does not listen refuses this actual TCP connection.
+                    with socket.socket() as closed:
+                        closed.bind(("127.0.0.1", 0))
+                        return urlopen(f"http://127.0.0.1:{closed.getsockname()[1]}/", timeout=2)
                 return io.BytesIO(json.dumps(dict(tag_name=tag, draft=False, prerelease=False)).encode())
         return urlopen(url, *args, **kwargs)
 
