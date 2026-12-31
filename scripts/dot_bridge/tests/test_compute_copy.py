@@ -1922,3 +1922,59 @@ def test_known_state_outside_source(tmp_path, monkeypatch):
     _, manifest = copy_peer.listed(work)
     assert manifest["entries"] == [([], None)]
     assert set(manifest["omitted_links"]) == {p.name for p in work.iterdir()}
+
+
+@pytest.mark.skipif(not hasattr(os, "O_TMPFILE"), reason="Linux anonymous files")
+@pytest.mark.parametrize("fallback", [False, True])
+def test_new_small_files_need_only_one_open_each(tmp_path, monkeypatch, fallback):
+    from dot_bridge import copy_files as files
+
+    with files.parent_of(tmp_path / "probe") as (parent, _):
+        try:
+            fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=parent.fd)
+            try:
+                os.link(f"/proc/self/fd/{fd}", "probe", dst_dir_fd=parent.fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            pytest.skip("Filesystem cannot publish anonymous files")
+    (tmp_path / "probe").unlink()
+    opened = []
+    original = os.open
+
+    def counted(path, flags, *args, **kwargs):
+        if flags & os.O_RDWR:
+            opened.append(path)
+        return original(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counted)
+    if fallback:
+        link = os.link
+
+        def no_proc(source, *args, **kwargs):
+            if str(source).startswith("/proc/"):
+                raise FileNotFoundError
+            return link(source, *args, **kwargs)
+
+        monkeypatch.setattr(os, "link", no_proc)
+
+    class Source:
+        def send(self, request):
+            self.request = request
+
+        def recv(self):
+            if len(self.request) == files.REQUEST.size:
+                return b"verified"
+            reply = hashlib.sha256(b"x").digest() + b"x"
+            return (files.LENGTH.pack(len(reply)) + reply) * 2
+
+    rows = [([], None), (["one"], 1), (["two"], 1)]
+    detail = dict(mode=0o640, times=[1000000000, 2000000000])
+    files.receive([Source()], tmp_path, dict(entries=rows, metadata={"1": detail, "2": detail}), lambda event: None)
+    for name in ("one", "two"):
+        path = tmp_path / name
+        assert path.stat().st_mtime_ns == 2000000000
+        assert path.stat().st_mode & 0o777 == 0o640
+        assert path.read_bytes() == b"x"
+    if not fallback:
+        assert len(opened) == 2

@@ -903,6 +903,41 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                     expanded_sparse_files += 1
         file.truncate(rows[index][1])
 
+    anonymous_files = hasattr(os, "O_TMPFILE")
+
+    def publish_new(parent, leaf, index, content, digest):
+        """An anonymous file needs no crash recovery marker. Linking it never replaces a concurrent edit."""
+        nonlocal anonymous_files
+        if not anonymous_files or parent.existing(staging_name(leaf)) is not None:
+            return False
+        try:
+            fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=parent.fd)
+        except OSError:
+            anonymous_files = False
+            return False
+        with os.fdopen(fd, "r+b", buffering=0) as file:
+            detail = metadata.get(str(index), {})
+            size_file(file, index)
+            if content:
+                store(file, 0, content, digest, sparse=detail.get("sparse"))
+            if "mode" in detail:
+                apply_metadata(fd, None, detail)
+            else:
+                os.fchmod(fd, 0o600)
+            os.fsync(fd)
+            try:
+                os.link(f"/proc/self/fd/{fd}", leaf, dst_dir_fd=parent.fd)
+            except FileExistsError:
+                raise OSError("Destination changed during copy") from None
+            except OSError:
+                # A filesystem may allow anonymous files but not linking them, or procfs may be unavailable.
+                anonymous_files = False
+                if parent.existing(leaf) is not None:
+                    raise OSError("Destination changed during copy") from None
+                return False
+            publish(index, os.fstat(fd))
+            return True
+
     class SmallFiles:
         """Up to 512 files in one request and one answer."""
 
@@ -953,7 +988,7 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                         and parent.existing(staging_name(leaf)) is None
                     ):
                         publish(index, current)
-                    else:
+                    elif current is not None or not publish_new(parent, leaf, index, content, digest):
                         with stage_at(
                             parent, leaf, lambda info: publish(index, info), notice, metadata.get(str(index))
                         ) as file:
