@@ -39,7 +39,7 @@ function Invoke-RehearsalFile([string]$Name, [string]$TestFile, [int]$Expected, 
             return "ok ($Expected passed)"
         }
     }
-    Get-Content -LiteralPath $logPath -Tail 30 | ForEach-Object { Write-Host $_ }
+    Get-Content -LiteralPath $logPath -Tail 30 | ForEach-Object { Write-Information $_ -InformationAction Continue }
     return "BAD (see $logPath)"
 }
 
