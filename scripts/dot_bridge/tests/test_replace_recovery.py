@@ -152,7 +152,7 @@ def _emulate(folder, stop):
         elif verb == "inventory":
             result = replace_files.inventory(root, exclude=replace_files.OWN, selected=args)
         elif verb == "survey":
-            result = replace_files.survey(root)
+            result = replace_files.survey(root, replace_files.OWN)
         else:
             name, digest, *previous = args
             stage = root.parent / ".cache" / "dot-bridge" / ("replace-" + ident) / (digest + ".tar")
