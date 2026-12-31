@@ -109,7 +109,9 @@ def test_owners_from_a_stand_in(tmp_path, monkeypatch):
         other = (999, 999) if name.startswith("db/data") else (ours.st_uid, 0x7FFF) if name == "app/out/file" else None
         if not other:
             return info
-        return SimpleNamespace(st_mode=info.st_mode, st_uid=other[0], st_gid=other[1], st_size=info.st_size)
+        return SimpleNamespace(
+            st_mode=info.st_mode, st_uid=other[0], st_gid=other[1], st_size=info.st_size, st_nlink=info.st_nlink
+        )
 
     fake = SimpleNamespace(**{n: getattr(os, n) for n in ("access", "R_OK", "W_OK", "X_OK")})
     fake.getuid, fake.getgid, fake.listxattr = lambda: ours.st_uid, lambda: ours.st_gid, lambda *a, **k: []
@@ -137,7 +139,11 @@ def test_no_chown_goes_over_the_data_of_a_service(tmp_path, monkeypatch, top):
         if name == "volumes" and top == "ours":
             uid = ours.st_uid
         return SimpleNamespace(
-            st_mode=info.st_mode, st_uid=uid, st_gid=ours.st_gid if uid == ours.st_uid else uid, st_size=info.st_size
+            st_mode=info.st_mode,
+            st_uid=uid,
+            st_gid=ours.st_gid if uid == ours.st_uid else uid,
+            st_size=info.st_size,
+            st_nlink=info.st_nlink,
         )
 
     fake = SimpleNamespace(**{n: getattr(os, n) for n in ("access", "R_OK", "W_OK", "X_OK")})
