@@ -741,6 +741,8 @@ def silent_timer(lease):
 
     if (timer.get("failed") or {}).get("since") and (problem := problem_text(timer)):
         return f"The lease timer is {problem}"
+    if lease.get("timer_publication") and not lease.get("quiet_until") and time.time() - tick > STALE_S:
+        return lease["timer_publication"]
     if lease.get("condition") not in ("running", "expired", "repairing") or time.time() - tick <= STALE_S:
         return None
     if lease.get("quiet_until"):
@@ -774,7 +776,7 @@ def table(report):
                 *shared(lease),
                 restarted,
                 lease.get("warning"),
-                None if row.get("service_unreachable") else silent_timer(lease),
+                None if row.get("service_unreachable") or lease.get("timer_publication") else silent_timer(lease),
                 row.get("reason"),
             ):
                 if text:

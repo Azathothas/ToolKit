@@ -79,6 +79,50 @@ FIND_TIMER = {
 }
 
 
+def publication_notice(row, check=None):
+    """A held Windows launcher delays publication independently of lease maintenance."""
+    if os.name != "nt" or _in_timer:
+        return None
+    import json
+    import psutil
+    from .fileio import read_shared
+    from .release_layout import install_root
+    from .upgrade_install import NAMES, owner_counts, replacement_stage
+    from .compute_admission import timer_check, was_admitted
+
+    try:
+        stage = replacement_stage(install_root())
+        if not (stage / "publishing").is_file() or not json.loads(read_shared(stage / "plan.json")).get("finish"):
+            return None
+        blocked = json.loads(read_shared(stage / "pending.json"))["blocked"]
+        bins = Path(json.loads(read_shared(stage / "owner.json"))[1])
+        # Saved PIDs can have been reused. Verify their image before naming any parent application.
+        pids = set()
+        for name in NAMES.intersection(blocked):
+            for pid in blocked[name]:
+                with suppress(psutil.Error, OSError):
+                    if Path(psutil.Process(pid).exe()) == bins / name:
+                        pids.add(pid)
+        counts = owner_counts(pids)
+    except (OSError, ValueError, LookupError, TypeError, psutil.Error):
+        return None
+    programs = ", ".join(f"{name} ({count})" for name, count in counts.items())
+    action = (
+        f"Close {programs} to finish the update."
+        if programs
+        else "Close programs using the launcher to finish the update."
+    )
+    if (check or timer_check(row["compute"], row))["ok"]:
+        effect = (
+            "Lease renewal continues while the update waits."
+            if was_admitted(row)
+            else "The timer is visiting. Renewal starts after admission."
+        )
+    else:
+        effect = "The timer visit is unconfirmed. Do not rely on renewal beyond the current grant."
+    return f"The update is waiting to replace the launcher. {effect} {action}"
+
+
 def held(home, row, name):
     """Why nobody looks after this machine although a timer runs, and what helps. Or None.
 

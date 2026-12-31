@@ -569,6 +569,10 @@ def lease_timer_check(manager, worker, row):
     if r8["reason"] == "timer_stale":
         work = manager.work_holder(worker)
         r8 = timer_check(row["compute"], row, leases=timer_leases(manager), work=work)
+    if r8["reason"] in ("profile_timer", "timer_stale", "timer_unobserved"):
+        if message := compute_maintenance.publication_notice(row, r8):
+            r8["detail"] = message
+            return r8
     if r8["reason"] == "timer_unobserved":
         r8["detail"] = f"timer_unobserved: {compute_maintenance.lock_holder(manager.home)}"
     if r8["reason"] in ("timer_unobserved", "timer_stale") and compute_maintenance.held(manager.home, row, worker):
@@ -724,7 +728,9 @@ def derive(manager, worker, row, *, report=True):
         out["next_argv"] = out["ssh_argv"]
     if out["reason"] == "readiness_stale" and failing == {"R8"} and all(r in available for r in ENABLED):
         # The machine and its routes passed. Only the timer is missing, and logins keep working.
-        if compute_maintenance.alive(manager.home):
+        if out.get("timer_publication"):
+            out["next_argv"] = None
+        elif compute_maintenance.alive(manager.home):
             out["next_argv"] = pre + ["status", worker]
         else:
             out.update(reason="lease_timer_down", next_argv=pre + ["up", "--resume", worker])
@@ -754,6 +760,8 @@ def derive(manager, worker, row, *, report=True):
             if not check.get("ok") and check.get("reason") != "skipped_unconfigured"
         ]
         if causes:
+            if failing == {"R8"} and out.get("timer_publication"):
+                out["next_argv"] = None
             out.update(
                 causes=causes,
                 error_class=causes[0]["error_class"],

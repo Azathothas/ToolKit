@@ -144,3 +144,34 @@ def test_pending_admission_and_renewal(windows, lease, monkeypatch):  # noqa: F8
             assert admission.commit(lease.m, HANDLE, current)["compute"]["admission"] == "admitted"
         else:
             assert member["grant"] == now + 18000
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_pending_words_do_not_blame_another_program(windows, lease, monkeypatch, fresh):  # noqa: F811
+    import time
+    import psutil
+    from dot_bridge import compute_machine, compute_top
+
+    w = windows
+    path = w.stage / "pending.json"
+    data = json.loads(path.read_bytes())
+    data["blocked"] = {"dot_bridge.exe": [21, 22]}
+    path.write_text(json.dumps(data))
+    monkeypatch.setattr(installer, "owner_counts", lambda pids: {"editor.exe": len(pids)})
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(exe=lambda: str(w.bins / "dot_bridge.exe")))
+    monkeypatch.setattr(timer, "alive", lambda home: fresh)
+    now = time.time()
+    row = admitted_row(lease, clock=now - 1800, timer={"last_tick": now} if fresh else {})
+    report = admission.derive(lease.m, HANDLE, row)
+    check = report["checks"]["R8"]
+    assert check["ok"] is fresh
+    listed = compute_machine.table({"resources": [{"kind": "lease", "name": HANDLE, "compute": report}], "errors": {}})
+    for message in [check["detail"], listed]:
+        assert "editor.exe (2)" in message and "Close" in message and "update" in message
+        assert "up --resume" not in message and timer.HELD not in message
+        assert ("renewal continues" if fresh else "unconfirmed") in message
+    top = compute_top.machine(lease.m.home, "default", HANDLE, row, now)
+    if fresh:
+        assert not any(f["reason"] == "timer_silent" for f in top["warnings"])
+    else:
+        assert "editor.exe (2)" in top["warnings"][0]["text"] and "up --resume" not in str(report["causes"])
