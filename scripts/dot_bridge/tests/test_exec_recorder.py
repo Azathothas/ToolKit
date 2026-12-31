@@ -398,7 +398,8 @@ def test_ws_proxy_loopback_validation_forwarding_policy_and_connect_error(tmp_pa
 
             async with ws_connect(bad_proxy.listen_url) as ws:
                 with pytest.raises(ConnectionClosed):
-                    await asyncio.wait_for(ws.recv(), timeout=2.0)
+                    # Windows takes 2 s to refuse a loopback connection. The proxy closes only after that.
+                    await asyncio.wait_for(ws.recv(), timeout=10.0)
 
         asyncio.run(_connect_closed())
         time.sleep(0.15)
