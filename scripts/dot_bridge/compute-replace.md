@@ -108,6 +108,7 @@ Use guests started with the current kit.
 For a confirmed deleted disk, preview the original handle with `dot_bridge compute replace HANDLE --dry-run`.
 A release receipt recording the machine kind allows one fresh two-hour lease. Repeat with `--yes` to buy it.
 The old files, login identity, sessions and services cannot be recovered from that receipt. Restore saved work on the fresh lease.
+
 A silent guest can return with its disk. Silence alone authorizes no purchase.
 
 It leases nothing when `/workspace` holds entries that a copy cannot carry over. It names them with their owner.
@@ -123,10 +124,12 @@ Each selected machine has its own journal. An interrupted batch keeps its select
 
 Giving up needs a source that answers and still has its files. Otherwise the new machine can hold the only copy.
 `compute down CANDIDATE --yes --skip-copy` ends it all the same.
+
 After setup, the replacement records new entries on the winner. A conflicting entry without a matching receipt stays in place.
 The winner keeps each verified entry under its original workspace name. A checked replacement takes that name in one exchange.
 The installer records both names, inodes and digests on disk before the exchange.
 If a save coincides with the exchange and the installer dies, a keeper restores the name, usually within milliseconds.
+
 If both die, recovery waits for the next command on that machine, login or job keeper startup, whichever comes first.
 After a restart, the same check runs at the first such opportunity once the machine is up again.
 It runs before the requested work. If recovery fails, commands stop and an interactive login warns you.
@@ -137,6 +140,7 @@ Inspect both disks before continuing.
 The source file `/workspace/MOVED-TO-THE-NEW-MACHINE.txt` identifies the winner by handle.
 A login to the previous handle shows the destination and the latest finding.
 After a clean scan, the timer checks again about 15 minutes before expiry.
+
 Changes keep the source for another paid grant. Check `compute list` or `compute status NAME-old` for affected workspace entries.
 Copy newer work yourself. A write after the final clean check can disappear when the lease expires.
 

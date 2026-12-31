@@ -3236,6 +3236,7 @@ Copy names links whose targets are missing or outside the tree. Machine-specific
 The receipt lists excluded files and directories in `omitted_state`, including PID and port files.
 The final warning counts omitted entries and names up to three. Use `--json` for the full lists.
 Special files and top-level symbolic links are refused.
+
 Copy accepts a file with hard links outside the source. Names inside the copied tree remain linked to one another.
 Hard links to known machine state stay behind. If copy cannot check machine state, it omits hard links with unaccounted names and warns you.
 

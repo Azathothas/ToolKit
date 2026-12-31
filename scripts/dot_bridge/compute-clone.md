@@ -5,6 +5,7 @@ Clone is gated for version 0.2.3 pending Windows checks and paid live drills.
 Preview the source inventory with `dot_bridge compute clone OLD --dry-run`.
 This buys 4 machines when confirmed. The preview costs nothing.
 Running programs, memory and sessions stay on the original machine. Start required programs on the verified clone.
+
 Check the listed credential paths, package managers, unreadable files and external mounts.
 Use `--with-secrets` to include eligible credential files. Each machine keeps its own login and network identity.
 Use `--compare-to FRESH` to compare with a fresh lease of the same publication and kind.
@@ -12,6 +13,7 @@ Use `--compare-to FRESH` to compare with a fresh lease of the same publication a
 Run `dot_bridge compute clone OLD --yes` to start.
 The fastest suitable candidate stays after the other three releases are confirmed.
 The copy measures available paths and stream counts. Add `--via LEASE` to measure a third lease as a hop.
+
 A second pass copies changes. The command checks live files, enabled services and fresh logins before moving the name.
 The guest router must restart on the same guest before its new login is accepted.
 The active lease timer renews the original under the reported source name until you end it.
@@ -19,6 +21,7 @@ Use `dot_bridge compute down SOURCE_NAME` when you have finished with it.
 
 Run `dot_bridge compute clone OLD --name NEW --yes` for a fork. Both names remain usable.
 After interruption, repeat the same command from the initiating profile.
+
 To cancel an open fork, run `dot_bridge compute clone OLD --name NEW --cancel`.
 For a clone without a fork name, run `dot_bridge compute clone OLD --cancel`.
 Cancellation checks candidate ownership, confirms releases and clears abandoned source archives. A private receipt prevents delayed transfers from reopening a cancelled copy. Open leases continue to cost until their release.
@@ -33,6 +36,7 @@ The report lists unconfirmed starts separately.
 Use a disposable source and an active lease timer. Each drill requires explicit authorization to buy four machines.
 The copy drill needs apt, systemd and sudo inside the disposable guest.
 It enables a test unit and marks one installed dependency manual. A successful drill removes both test changes.
+
 Run `python tests/live_clone_copy.py --buy-four OLD` to interrupt and resume a move.
 Add an unused name after OLD to exercise a fork.
 Run `python tests/live_clone_cancel.py --buy-four OLD NEW` to interrupt staging and cancel.
