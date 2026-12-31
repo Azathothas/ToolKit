@@ -666,8 +666,16 @@ def restart_router(clock=time.monotonic, sleep=time.sleep):
 
     pid = VM / "run/passt.pid"
     before = pid.read_text()
-    (VM / "run/router-asked").touch()  # So the installer does not take it for a router that dies again and again.
-    os.kill(int(before), signal.SIGTERM)
+    import endpoint
+
+    fd = os.pidfd_open(int(before))
+    try:
+        if endpoint.router(LEASE, verify.read_pins())["pid"] != int(before):
+            raise ValueError("The recorded process is not this guest's router. Check the guest status.")
+        (VM / "run/router-asked").touch()
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+    finally:
+        os.close(fd)
     until = clock() + ROUTER_AGAIN_S
     while True:
         sleep(1)

@@ -269,7 +269,19 @@ def test_the_kit_waits_for_the_supervisor_to_start_the_router_again(tmp_path, mo
     pid, killed, looks = tmp_path / "run/passt.pid", [], []
     pid.write_text("41")
     monkeypatch.setattr(guest_up, "VM", tmp_path)
-    monkeypatch.setattr(guest_up.os, "kill", lambda *a: killed.append(a[0]))
+    import endpoint
+    import signal
+
+    monkeypatch.setattr(endpoint, "router", lambda *_: {"pid": int(pid.read_text())})
+    opened = {}
+
+    def open_router(number):
+        fd = os.open(os.devnull, os.O_RDONLY)
+        opened[fd] = number
+        return fd
+
+    monkeypatch.setattr(guest_up.os, "pidfd_open", open_router)
+    monkeypatch.setattr(signal, "pidfd_send_signal", lambda fd, sig: killed.append(opened[fd]))
 
     def identity():
         looks.append(1)
@@ -289,3 +301,18 @@ def test_the_kit_waits_for_the_supervisor_to_start_the_router_again(tmp_path, mo
     assert killed == [41] and len(looks) == 3 and (tmp_path / "run/router-asked").exists()
     with pytest.raises(RuntimeError, match="did not come back"):
         guest_up.restart_router(clock=lambda: 100 * len(waits), sleep=waits.append)
+
+
+@LINUX
+def test_restart_requires_the_pid_of_the_verified_router(tmp_path, monkeypatch):
+    import signal
+    import endpoint
+
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run/passt.pid").write_text(str(os.getpid()))
+    monkeypatch.setattr(guest_up, "VM", tmp_path)
+    monkeypatch.setattr(endpoint, "router", lambda *_: {"pid": os.getppid()})
+    monkeypatch.setattr(guest_up.os, "kill", lambda *_: pytest.fail("unrelated process selected"))
+    monkeypatch.setattr(signal, "pidfd_send_signal", lambda *_: pytest.fail("unrelated process selected"))
+    with pytest.raises(ValueError, match="router"):
+        guest_up.restart_router()
