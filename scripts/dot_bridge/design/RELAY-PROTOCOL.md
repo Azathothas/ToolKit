@@ -32,32 +32,52 @@ See `Worker:730`, `Worker:1333`, `Worker:1522`, `rendezvous/rdvlib.py:894`, `ren
 
 The bridge checks the installed podnet binary against its pinned SHA-256 digest and calls its executable. This checkout supplies the commands below and one HTTP status request.
 The bridge invokes the executable for pairing and resumption. Its interface exposes commands, streams, exit statuses and relay status.
+This checkout pins podnet v0.4.0-beta.32. See `guest_kit/vm/kit.pin`.
 See `compute_group.py:146`, `relay_copy.py:70`, `relay_copy.py:270` and `relay_copy.py:335`.
 
 | Caller → callee | Request | Result and ordering |
 | --- | --- | --- |
-| Source → podnet | `podnet relay pair --json -q` | Read one JSON object on successful exit. Example below. Copy waits 40 s. Group omits `-q` and allows 60 s. `relay_copy.py:270`, `group_door.py:73`, `group_door.py:140` |
+| Source → podnet | `podnet relay pair --json -q` | Read one JSON object on successful exit. Example below. Copy waits 40 s. Group omits `-q` and allows 60 s. For a two-way pair, group also requests a relay-only pair with `--no-derp`. `relay_copy.py:270`, `group_door.py:73`, `group_door.py:140` |
 | Source → podnet | `podnet relay node <name> --to unix:<socket> --resume --json -q` | For each incoming stream, connect to the existing Unix listener. Signal readiness on stdout. Copy accepts any nonempty readline result within one shared 20 s deadline. Group checks stripped text. `relay_copy.py:289`, `group_door.py:95`, `group_door.py:420` |
 | Target → podnet | `podnet relay connect <name> --token-file <file> --resume -q` | Read the connect token from the file. Carry stdin toward the node and return its bytes on stdout. Keep diagnostics on stderr. Group adds `--wait <seconds>` when the installed parser supports it. `relay_copy.py:335`, `group_door.py:104`, `group_door.py:116` |
-| Target → relay | `GET /v1/status/<name>` with `X-Relay-Token: <relay token>` and `User-Agent: podnet` | Example reply `{"sessions":16}`. After a silent exit 0, copy can read up to 4096 bytes with a five-second timeout. This diagnostic does not authorize replay. `relay_copy.py:413` |
+| Target → relay | `GET /v1/status/<name>` with `X-Relay-Token: <relay token>` and `User-Agent: podnet` | Example reply `{"online":true,"sessions":3,"expires":1800000000000}`. The bridge reads only `sessions`. After a silent exit 0, copy can read up to 4096 bytes with a five-second timeout. This diagnostic does not authorize replay. `relay_copy.py:413` |
 | Owner → podnet | `podnet relay stop <name> -q` | Copy waits up to 15 s. Group leave omits `-q`. Both attempt cleanup even when stopping fails. `relay_copy.py:208`, `group_door.py:439` |
 
 ```json
 {"name":"example-pair","connect_token":"<connect token>","relay":"<relay origin>","expires":1800000000000}
 ```
 
+From v0.4.0-beta.32, `pair` gives two ways by default: the relay and DERP.
+`connect_token` is then two lines, and the first is `layer-ways1+`. Pass both lines unchanged in a `--token-file`.
+
+A two-way token is not a value for `X-Relay-Token`. Use `relay_token` for the status request.
+`pair --no-derp` gives a bare token. Beta.31 does not know `--no-derp`, and an operator of beta.31 or older cannot read a two-way token.
+
 Copy leaves the name syntax to podnet. Group validates it before distributing a roster.
-Copy consumes `name`, `connect_token`, `relay` and optional `relay_token`. The status request uses `relay_token`, defaulting to `connect_token` when absent. Group consumes `name`, `connect_token` and epoch milliseconds `expires`.
+Copy consumes `name`, `connect_token`, `relay` and optional `relay_token`. The status request uses `relay_token`, defaulting to `connect_token` when absent. Group consumes `name`, `connect_token` and `expires`.
+
+`expires` from podnet is in epoch milliseconds. The group door converts it to seconds, and the roster carries seconds. `group_door.py:73`
 The node credential stays in podnet's state directory. Copy forwards the connection credential under the field `token`.
 See `relay_copy.py:144`, `relay_copy.py:270` and `group_door.py:73`.
 
 For a CLI stand-in, `pair` also leaves `state/relay/pair-<name>.json` under the temporary copy folder.
-Cleanup discovers owned node names from these filenames. A fixture emits `{"pair":"example-pair"}` as its node readiness line.
+Cleanup discovers owned node names from these filenames.
+
+The readiness line of `relay node --json` is one JSON object. It appears when the node is connected to the relay.
+Its fields are `event` (`"ready"`), `pair`, `relay`, `target`, `expires` and `expires_in`. The test fixture emits only `pair`.
 The fixture’s private loopback transport is only a test implementation. See `relay_copy.py:208` and `tests/fixtures/relay_podnet.py:21`, `tests/fixtures/relay_podnet.py:86`.
 
 **Copy lifetime.** The source requests one pair per four streams, rounded up. Partial pair creation and partial connection success are allowed.
 The target chooses usable pairs round-robin for its requested streams. Each stream may retry a silent connector exit. Four determines how many pairs to request.
-The bridge models 16 places per node. A killed connection can occupy one for about ten minutes.
+
+A relay node has 64 places in podnet v0.4.0-beta.31. `relay node --sessions COUNT` sets 1 to 1024, and the bridge does not pass it.
+A DERP node has 16 places. The copy diagnostic calls a node full at 16, which is below the relay limit. See `relay_copy.py:27`.
+
+The end of stdin, a closed stdout, SIGHUP, SIGINT and SIGTERM free a place at once.
+An end without a word keeps it: SIGKILL, a lost host, or a signal while no relay is reachable.
+The place then stays for the `--keep` time, 600 s by default, plus at most 10 s.
+A shell between SSH and podnet must run podnet with `exec`.
+
 Default streams use the larger of total bytes per 4 MiB and manifest entries per 64, both rounded up.
 The minimum is one. The cap is 16, or twice the available CPU count on machines with at most two CPUs.
 See `relay_copy.py:27`, `relay_copy.py:47`, `relay_copy.py:289` and `copy_peer.py:251`, `copy_peer.py:304`.
@@ -70,7 +90,7 @@ See `relay_copy.py:164`, `relay_copy.py:208`, `relay_copy.py:227`, `relay_copy.p
 **Group lifetime.** Group names contain 1–40 lowercase letters, digits or hyphens, with alphanumeric ends. `none` opts out.
 The member label is its alias or handle, subject to replacement handling. The PC distributes a private roster keyed by member label.
 Group pair names match `[A-Za-z0-9][A-Za-z0-9-]{7,79}`. A simple token matches `[A-Za-z0-9_.~+/=-]{16,512}`.
-A two-way token starts with literal `layer-ways1+`, then LF and 16–64000 base64url characters.
+A two-way token, from podnet v0.4.0-beta.32, starts with literal `layer-ways1+`, then LF and 16–64000 base64url characters.
 Its optional relay-only login pair has a distinct name and a simple token.
 See `compute_group.py:31`, `compute_group.py:62`, `compute_group.py:79`, `compute_group.py:162` and `compute_group.py:236`.
 
@@ -365,12 +385,19 @@ See `direct_tailnet.py:70`, `direct_tailnet.py:159`, `direct_tailnet.py:312`, `d
 
 | Who returned it | What the caller knows | Next step |
 | --- | --- | --- |
-| Group connector 69 | A missing group member returns 69 before launch. Podnet can also return 69 after cutting a live SSH stream. | Check the remote outcome before repeating a command. For a login greeting, the bridge may switch pairs before receiving any server byte. `group_door.py:499`, `group_door.py:531` |
+| Group connector 69 | A missing group member returns 69 before launch. Podnet also returns 69 when the relay is away, the target failed or a live SSH stream was cut. | Exit 69 does not prove that nothing was sent. Check the remote outcome before repeating a command. For a login greeting, the bridge may switch pairs before receiving any server byte. `group_door.py:531` |
+| Connector 75 | The node is offline or full, or the relay limits requests (429). | Try again soon. A group login with a relay-only pair moves to its other pair. Other group connections and the copy connector return without a retry. `group_door.py:531`, `relay_copy.py:391` |
+| Connector 77 | The key is one that `--seal` does not allow. | Correct the key before connecting again. |
+| Connector 78 | The token is refused, or the two ends disagree on the resume layer. | Do not repeat with the same pair and options. |
+| Connector 66, from v0.4.0-beta.32 | An operator file, such as the token file, is missing. No connection opened. | Repeat the copy. For a group, join the lease again. `group_door.py:531`, `relay_copy.py:413` |
 | Copy helper 69 | An explicit setup refusal before any payload permits a route change. A bare process exit cannot establish that. During greeting, any received byte disqualifies silent-close retries. | Before a byte arrives, connector exit 0 or 69 can retry within six seconds. A 25 s answer timeout ends the route. Automatic route selection can then try rendezvous. `relay_copy.py:391`, `compute_copy.py:241`, `compute_copy.py:694` |
 | Share helper 69 | Expired before opening, **or** the keeper ended without writing its success byte. A session could have run and expired. | Check share state before repeating a command. `share_door.py:255`, `share_door.py:295` |
 | Copy helper or command 75 | Interrupted control or data stream. Some files may already be published. | Repeat the verified copy. The receiver checks saved data. Never infer that an arbitrary remote command did nothing. `copy_peer.py:166`, `copy_peer.py:436`, `copy_files.py:923` |
 | SSH 255 | Connection or authentication can fail before execution. A disconnect can also hide completion, and a remote command can itself return 255. | Check the target before repeating. A confirmed remote exit preserves the command status. Otherwise the structured result marks 255 as a transport failure. `compute_calls.py:411`, `compute_each.py:43` |
 | Target receipt and exit 0 | The destination confirmed verified publication. Bare connector exit 0 conveys no such assurance. | Use the receipt. Failure to revoke a rendezvous lease after publication requires checking the pairing. `compute_copy.py:209`, `compute_copy.py:466`, `relay_copy.py:413` |
+
+The connector statuses 75, 77 and 78 and the two causes of 69 are those of podnet v0.4.0-beta.31.
+Without `--wait`, the connector waits 5 s for an offline node. With `--wait 0` it answers within 2 s.
 
 A 180-second progress deadline covers setup and transfer. After both helpers answer, a timeout can count as a break.
 The PC retries verified copies using a stable copy identifier and fresh setup credentials.
