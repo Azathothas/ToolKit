@@ -500,7 +500,19 @@ if asked.get("inputs") and older() and (sys.argv[3]=="restart" or not runs()):
     print("The lease has the files of an earlier kit.",file=sys.stderr); sys.exit(77)
 import runpy
 sys.argv=[str(root/"guest_up.py"),*sys.argv[3:],"--lease",sys.argv[1]]
-runpy.run_path(str(root/"guest_up.py"))["main"](receipt=True)
+main=runpy.run_path(str(root/"guest_up.py"))["main"]
+if asked.get("read_wish") and whole!=asked["kits"][0]:
+    import contextlib,io
+    output=io.StringIO()
+    with contextlib.redirect_stdout(output):
+        main(receipt=True)
+    data=json.loads(output.getvalue())
+    if "host_key" in data and "wish" not in data:
+        with contextlib.suppress(OSError,ValueError):
+            data["wish"]=json.loads((root.parent/"settings.json").read_bytes()).get("via","out")
+    print(json.dumps(data))
+else:
+    main(receipt=True)
 # A running guest keeps its inputs, so they name its kernel. The kit of an earlier version cannot tell it.
 try:
     engine=(root.parent/"vm/engine").read_text().strip()
@@ -600,6 +612,8 @@ def control(manager, worker, row, action, *options, staged=False, **environment)
     kits = {"files": FILES, "kits": known_kits(row["compute"])}
     if action in {"up", "restart"} and not staged:
         kits["inputs"] = input_digests(payload())
+    if "via" not in row["compute"].get("guest_options", {}):
+        kits["read_wish"] = True
     argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(kits), action, *options]
     # A kit of an earlier build ignores a variable that it does not know. An unknown option would refuse the guest.
     extra = {"environment": environment} if environment else {}

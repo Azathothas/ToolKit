@@ -10,8 +10,8 @@ import pytest
 
 from dot_bridge import compute_guest
 
-# The local history has a tag for 0.2.1 and the version commit for 0.2.2.
-RELEASES = ("dot-bridge-v0.2.1", "d59e44d1")
+# Include the last whole kit from before route policies were recorded.
+RELEASES = ("dot-bridge-v0.2.1", "d59e44d1", "92c0ed714")
 HANDLE = "env-" + "1" * 32
 
 WRITE = """

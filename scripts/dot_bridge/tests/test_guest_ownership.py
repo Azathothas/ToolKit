@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -845,3 +846,43 @@ def test_warp_only_leaves_proxy_out_of_system_and_docker_trust(machine):
         assert machine.root("/usr/local/share/compute-proxy.pem").is_file()
         assert not machine.root("/usr/local/share/ca-certificates/compute-proxy.crt").exists()
         assert not machine.root("/etc/docker/certs.d/registry-1.docker.io/compute-proxy.crt").exists()
+
+
+@posix
+@pytest.mark.parametrize("saved,way", [({}, "out"), ({"via": "warp"}, "warp"), ({"via": "warp"}, "out")])
+def test_legacy_route_receipt_reads_disk_policy_without_restart(tmp_path, saved, way, monkeypatch):
+    from dot_bridge import compute_tls
+    from dot_bridge.compute_replace_candidates import guest_options
+
+    root = tmp_path / HANDLE
+    kit = root / "kit"
+    kit.mkdir(parents=True)
+    (root / "settings.json").write_text(json.dumps(saved))
+    program = (
+        "import json,sys\ndef main(receipt):\n"
+        "    assert receipt and sys.argv[1:] == ['up', '--lease', " + repr(HANDLE) + "]\n"
+        "    print(json.dumps(" + repr({"network": "podnet", "route": way, "host_key": "key"}) + "))\n"
+    )
+    (kit / "guest_up.py").write_text(program)
+    (kit / "guest_up.py").chmod(0o600)
+    digest = guest.kit_digest({"guest_up.py": hashlib.sha256(program.encode()).hexdigest()})
+    monkeypatch.setattr(guest, "FILES", ["guest_up.py"])
+    monkeypatch.setattr(guest, "known_kits", lambda member: [guest.KIT_DIGEST, digest])
+    monkeypatch.setattr(guest, "local", lambda *args: None)
+
+    def execute(manager, row, argv, timeout):
+        argv[3] = argv[3].replace('Path("/workspace")', f"Path({str(tmp_path)!r})")
+        return subprocess.check_output([sys.executable, *argv[1:]], text=True)
+
+    monkeypatch.setattr(guest, "execute", execute)
+    member = {"guest_options": {"net": "podnet"}}
+    monkeypatch.chdir(root)
+    with socket.socket(socket.AF_UNIX) as supervisor:  # It runs, so it keeps its kit.
+        supervisor.bind("guest.sock")
+        supervisor.listen()
+        receipt = guest.control(None, HANDLE, {"compute": member}, "up")
+    guest.record_network(member, receipt)
+    expected = saved.get("via", "out")
+    assert member["guest_options"]["via"] == expected
+    assert guest_options(member)["via"] == expected
+    assert bool(compute_tls.warning(member, "test")) == (expected != way)
