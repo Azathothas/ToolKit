@@ -8,6 +8,7 @@ from contextlib import closing
 
 from conftest import write_auth_json
 from ports import free_port
+from test_gateway_restart import worker_startup
 
 from dot_bridge import updater
 from dot_bridge.distribution import installed_command
@@ -16,6 +17,17 @@ from dot_bridge.install_mcp import update_codex_provider_config
 
 
 def test_idle_update_preserves_a_request_two_generations_back(tmp_path, monkeypatch):
+    # The last byte releases the old handler after maintenance. Keep this intentional partial body open.
+    worker_startup(
+        tmp_path,
+        monkeypatch,
+        "    from http.server import BaseHTTPRequestHandler\n"
+        "    original = BaseHTTPRequestHandler.handle_expect_100\n"
+        "    def expect(handler):\n"
+        "        handler.connection.settimeout(None)\n"
+        "        return original(handler)\n"
+        "    BaseHTTPRequestHandler.handle_expect_100 = expect\n",
+    )
     home = tmp_path / "profile"
     write_auth_json(home)
     port = free_port()
@@ -47,7 +59,9 @@ def test_idle_update_preserves_a_request_two_generations_back(tmp_path, monkeypa
             assert previous["healthy"] and previous["owned"]
             result = updater.maintenance(home, launcher, previous, "dot-bridge-v9.9.9")
             slow.send(body[-1:])
-            assert json.loads(slow.getresponse().read())["id"] == 7
+            response = slow.getresponse()
+            assert response.status == 200
+            assert json.loads(response.read())["id"] == 7
             assert result["restart_pending"]
         # The remaining generation becomes eligible for ordinary maintenance.
         end = time.monotonic() + 20

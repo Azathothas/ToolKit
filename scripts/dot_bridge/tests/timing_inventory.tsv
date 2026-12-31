@@ -1113,8 +1113,8 @@ test_gateway_share.py	335	test_share_timeout_names_the_local_writer_and_recovery
 test_gateway_share.py	353	test_machine_waits_for_its_client_share	SHARE_WAIT_S	0.15
 test_gateway_share.py	354	test_machine_waits_for_its_client_share	POLL_S	0.05
 test_gateway_share.py	392	test_machine_gets_temporary_zero_client_share_immediately	Harness(limit_wait_seconds)	1.0
-test_gateway_update_drain.py	45	test_idle_update_preserves_a_request_two_generations_back	time.sleep	5.5
-test_gateway_update_drain.py	56	test_idle_update_preserves_a_request_two_generations_back	time.sleep	0.1
+test_gateway_update_drain.py	57	test_idle_update_preserves_a_request_two_generations_back	time.sleep	5.5
+test_gateway_update_drain.py	70	test_idle_update_preserves_a_request_two_generations_back	time.sleep	0.1
 test_group_door.py	29	<module>	embedded time.sleep	0.1
 test_group_door.py	29	<module>	embedded time.sleep	0.3
 test_group_door.py	29	<module>	embedded time.sleep	16.0
