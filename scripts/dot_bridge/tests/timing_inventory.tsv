@@ -2080,8 +2080,7 @@ test_stuck_conversations.py	428	test_new_message_after_a_disconnect_stops_the_ol
 test_stuck_conversations.py	599	test_receipt_lock_of_another_request_is_retryable.Quick.acquire	acquire(timeout)	0.05
 test_stuck_conversations.py	651	test_closed_call_does_not_hide_the_open_calls	Harness(confirm_wait_seconds)	0.0
 test_stuck_conversations.py	707	test_silent_turn_after_a_closed_call_is_bounded	MAX_OUTAGE_S	1.0
-test_stuck_conversations.py	843	test_repeated_reasoning_does_not_prove_that_the_turn_goes_on	MAX_OUTAGE_S	1.5
-test_stuck_conversations.py	877	test_only_new_output_proves_that_the_turn_goes_on	MAX_OUTAGE_S	1.5
+test_stuck_conversations.py	839	silence_after_output	ATTACH_WAIT_S	0.0
 test_stuck_conversations.py	933	env	Harness(confirm_wait_seconds)	0.0
 test_stuck_conversations.py	963	start_and_leave	time.sleep	0.01
 test_stuck_conversations.py	1250	test_success_and_error_for_an_open_call_are_refused	time.sleep	0.02
@@ -2252,6 +2251,7 @@ test_wait_any.py	102	test_iterator_single_scan	iter_completed(timeout)	0.0
 test_wait_any.py	118	test_deadline_exhausted_during_scan	wait_any(timeout)	0.1
 test_wait_moves.py	329	test_running_pool_can_move_new_work_after_clock_rollback	before + offset	1.0
 test_wait_placement.py	355	test_earlier_version_can_commit_beside_an_open_release	sqlite3.connect(timeout)	2.0
+test_windows_gateway_task.py	261	test_real_task_upgrade_run_result_and_cleanup	time.sleep	0.25
 test_windows_process_ownership.py	23	<module>	embedded time.sleep	30.0
 test_windows_process_ownership.py	31	_shim	embedded time.sleep	0.02
 test_windows_process_ownership.py	31	_shim	embedded time.sleep	0.6
