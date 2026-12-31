@@ -107,7 +107,28 @@ def machine_state(path):
     return False
 
 
-def inventory(root, metadata=None, omitted=None, omitted_state=None):
+def replacement_archive(path, operation):
+    if not operation:
+        return False
+    expected = Path.home() / ".cache" / "dot-bridge" / ("replace-" + operation)
+    if (
+        not re.fullmatch("[a-f0-9]{24}", operation)
+        or path.parent != expected
+        or path.resolve() != path
+        or not re.fullmatch(r"[a-f0-9]{64}\.tar", path.name)
+    ):
+        raise ValueError("Unexpected replacement archive path.")
+    directory = expected.stat()
+    if directory.st_mode & 0o077 or directory.st_uid != os.getuid():
+        raise ValueError("The replacement archive directory is not private.")
+    if path.exists():
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != directory.st_uid:
+            raise ValueError("Unexpected replacement archive file.")
+    return True
+
+
+def inventory(root, metadata=None, omitted=None, omitted_state=None, *, replacement=None):
     rows = []
     metadata = {} if metadata is None else metadata
     omitted = [] if omitted is None else omitted
@@ -116,7 +137,7 @@ def inventory(root, metadata=None, omitted=None, omitted_state=None):
     link_names = {}
     root = root.absolute()
     resolved_root = root.resolve()
-    if machine_state(resolved_root):
+    if not replacement_archive(root, replacement) and machine_state(resolved_root):
         raise ValueError("Source is machine state. Choose a work file or folder.")
 
     def visit(path, parts):
@@ -680,12 +701,13 @@ def apply_metadata(fd, path, metadata):
         os.utime(fd, ns=tuple(metadata["times"]))
 
 
-def receive(channels, target, manifest, event):
-    if machine_state(target.absolute()):
+def receive(channels, target, manifest, event, *, replacement=None):
+    archive = replacement_archive(target, replacement)
+    if not archive and machine_state(target.absolute()):
         raise ValueError("Destination is machine state. Choose a work file or folder.")
     rows = manifest["entries"]
     tree = rows[0][1] is None
-    if rows[0][0] or (not tree and len(rows) != 1):
+    if rows[0][0] or (not tree and len(rows) != 1) or (archive and tree):
         raise ValueError("Invalid source manifest root")
     with contextlib.ExitStack() as stack:
         parent, name = stack.enter_context(parent_of(target))
@@ -698,7 +720,16 @@ def receive(channels, target, manifest, event):
         if tree or (info and stat.S_ISDIR(info.st_mode)):
             parent = stack.enter_context(parent.subdir(name))
             name = "." if tree else child(Path(), [manifest["name"]]).name
-        receive_at(channels, parent, name, rows, event, existing_tree=existing_tree, metadata=manifest.get("metadata"))
+        receive_at(
+            channels,
+            parent,
+            name,
+            rows,
+            event,
+            existing_tree=existing_tree,
+            metadata=manifest.get("metadata"),
+            archive=target if archive else None,
+        )
 
 
 def destination_files(directory, progress):
@@ -724,7 +755,7 @@ def destination_files(directory, progress):
     return total
 
 
-def receive_at(channels, root, name, rows, event, *, existing_tree=False, metadata=None):
+def receive_at(channels, root, name, rows, event, *, existing_tree=False, metadata=None, archive=None):
     """Fetch all files over all channels. Each channel takes the next piece of work as soon as it is free, so many files
     of a middle size are as fast as one large file."""
     metadata = metadata or {}
@@ -733,7 +764,9 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
     for index, (parts, size) in enumerate(rows):
         relative = child(Path(), parts)
         destination = root.path / (relative if parts else name)
-        if machine_state(destination) or (size is not None and pid_or_port(destination.name)):
+        if (destination != archive and machine_state(destination)) or (
+            size is not None and pid_or_port(destination.name)
+        ):
             raise ValueError("Destination is machine state. Choose a work file or folder.")
         if tuple(parts) in entries:
             raise ValueError("Duplicate source entry")

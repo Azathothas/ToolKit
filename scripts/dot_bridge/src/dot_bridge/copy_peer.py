@@ -197,9 +197,9 @@ def place(cfg):
     return Path(path)
 
 
-def listed(root):
+def listed(root, replacement=None):
     metadata, omitted, state = {}, [], []
-    rows = files.inventory(root, metadata, omitted, state)
+    rows = files.inventory(root, metadata, omitted, state, replacement=replacement)
     return rows, {
         "name": root.resolve().name,
         "source_path": str(root.resolve()),
@@ -210,9 +210,9 @@ def listed(root):
     }
 
 
-def fetch(channels, root, manifest):
+def fetch(channels, root, manifest, replacement=None):
     try:
-        files.receive(channels, root, manifest, files.message)
+        files.receive(channels, root, manifest, files.message, replacement=replacement)
     except Exception as exc:
         report(exc)  # At once: the streams can take a while to close.
         raise
@@ -239,7 +239,9 @@ def over_relay(cfg):
 
     root = place(cfg)
     if cfg["source"]:
-        cfg["rows"], cfg["manifest"] = listed(root)  # A wrong path is said before anything else happens.
+        cfg["rows"], cfg["manifest"] = listed(
+            root, cfg.get("replacement")
+        )  # A wrong path is said before anything else happens.
     program = relay.podnet(cfg["podnet"]["sha256"], cfg["podnet"]["sources"], busy)
     relay.guarded(program, work)
 
@@ -316,7 +318,7 @@ def relay_target(relay, cfg, program, folder, leave):
         if not found:
             raise tried[0]
         files.message({"open": len(found), "pairs": len(opened)})
-        fetch([channel for _, channel in found], place(cfg), peer["manifest"])
+        fetch([channel for _, channel in found], place(cfg), peer["manifest"], cfg.get("replacement"))
         list(pool.map(lambda one: one[0].close(), found))
 
 
@@ -324,7 +326,7 @@ def endpoint(cfg):
     root = place(cfg)
     rows, ready = None, {}
     if cfg["source"]:
-        rows, ready["manifest"] = listed(root)
+        rows, ready["manifest"] = listed(root, cfg.get("replacement"))
     with contextlib.ExitStack() as resources:
         ctx = None
         if cfg["server"]:
@@ -374,7 +376,7 @@ def endpoint(cfg):
         with ThreadPoolExecutor(max_workers=cfg["streams"]) as pool:
             channels = list(pool.map(open_stream, range(cfg["streams"])))
             if rows is None:
-                fetch(channels, root, peer["manifest"])
+                fetch(channels, root, peer["manifest"], cfg.get("replacement"))
             else:
                 sums = files.Sums([size for _, size, _ in rows])
 

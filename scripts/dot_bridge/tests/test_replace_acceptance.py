@@ -99,3 +99,26 @@ def test_tools_and_seven_work_folders(tmp_path, monkeypatch):
     print(
         f"386 MB logical tools, seven repositories, two dirty. Copy and verification {copied:.2f} s. Trial {trial:.2f} s."
     )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="The replacement archive lives on a Linux guest.")
+def test_copy_the_reserved_archive_through_the_regular_peers(tmp_path, monkeypatch):
+    import sys
+    from dot_bridge import compute_copy as copy
+    from test_compute_copy import boot
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    operation = "a" * 24
+    directory = tmp_path / ".cache" / "dot-bridge" / ("replace-" + operation)
+    directory.mkdir(parents=True, mode=0o700)
+    left, right = (directory / (letter * 64 + ".tar") for letter in "bc")
+    left.write_bytes(b"archive")
+    ends = [copy.Endpoint("lease", str(path)) for path in (left, right)]
+    for end in ends:
+        end.replacement = operation
+    argv = [sys.executable, "-IB", "-c", boot()]
+    with relay() as (_, grant):
+        result = copy.transfer(ends, [argv, argv], None, grant, 1)
+    assert result["bytes"] == len(b"archive")
+    assert right.read_bytes() == left.read_bytes()

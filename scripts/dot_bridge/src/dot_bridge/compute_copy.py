@@ -61,6 +61,7 @@ class Endpoint:
     host: str = ""
     port: int | None = None
     missing: bool = field(default=False, compare=False, init=False)
+    replacement: str = field(default="", compare=False)
     copy: str = field(default="", compare=False)  # The same in all tries of one copy.
 
 
@@ -384,6 +385,8 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
                 relay=way == RENDEZVOUS,
                 copy=end.copy if end.kind != "local" else "",
             )
+            if end.replacement:
+                cfg["replacement"] = end.replacement
             if way == RENDEZVOUS:
                 role = "container" if i == server else "client"
                 cfg.update(url=grant["urls"][role], token=grant[role + "_token"])
@@ -640,7 +643,14 @@ def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None, v
         result, code = _one(ends, argv, forward, streams, show, say, stop, via)
         source, destination = ends
         worker = source.host.removesuffix(".dbr")
-        if not code and source.kind == "lease" and worker in held and source.host != destination.host and result:
+        if (
+            not code
+            and not source.replacement
+            and source.kind == "lease"
+            and worker in held
+            and source.host != destination.host
+            and result
+        ):
             try:
                 remember_copy(manager, worker, destination, result)
             except (OSError, BridgeError) as exc:
@@ -973,6 +983,10 @@ def command(manager, args):
                     ):
                         raise compute_session.missing_lease(name)
         options = {"replacement_copy": args.replacement_copy} if getattr(args, "replacement_copy", None) else {}
+        if options:
+            for _, ends in pairs:
+                for end in ends:
+                    end.replacement = args.replacement_copy[1]
         with routes(manager, **options) as (argv, forward):
             if len(pairs) > 1:
                 return several(args, pairs, argv, forward, manager)
