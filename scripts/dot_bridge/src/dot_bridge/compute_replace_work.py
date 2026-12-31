@@ -305,6 +305,10 @@ def movable(manager, item):
         return dict(
             count=1, first=f"The source cannot create {path}", lines=["Make /workspace writable before retrying."]
         )
+    if found.get("external_links"):
+        item["external_links"] = found["external_links"]
+    else:
+        item.pop("external_links", None)
     if not found["count"]:
         return None
     entries, owner = found["entries"], found["owner"]

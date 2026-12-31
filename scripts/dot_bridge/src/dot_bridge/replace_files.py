@@ -135,9 +135,15 @@ def survey(root, exclude=(), *, whole=True):
         except FileNotFoundError:
             continue  # The sums tell about a change of that moment.
         folder, link = stat.S_ISDIR(info.st_mode), stat.S_ISLNK(info.st_mode)
-        if whole and stat.S_ISREG(info.st_mode):
-            name = path.relative_to(root).parts[0]
-            sizes[name] = sizes.get(name, 0) + info.st_size
+        if stat.S_ISREG(info.st_mode):
+            top = path.relative_to(root).parts[0] if whole else root.name
+            first = True
+            if info.st_nlink > 1:
+                key = top, info.st_dev, info.st_ino
+                first = key not in linked
+                linked[key] = linked.get(key, info.st_nlink) - 1
+            if whole and first:
+                sizes[top] = sizes.get(top, 0) + info.st_size
         why = []
         if machine_state(path) or not folder and pid_or_port(path.name):
             why.append(("machine_state", "is machine state excluded from file copies"))
@@ -167,11 +173,6 @@ def survey(root, exclude=(), *, whole=True):
             why.append(("unreadable", "cannot be read"))
         elif folder and (path.parent == root if whole else path == root) and not os.access(path, os.W_OK):
             why.append(("fixed", "is a read-only folder directly in /workspace, which cannot be put in place"))
-        if not why and stat.S_ISREG(info.st_mode) and getattr(info, "st_nlink", 1) > 1:
-            top = path.relative_to(root).parts[0] if whole else root.name
-            key = (top, info.st_dev, info.st_ino)
-            first, observed, expected = linked.get(key, (path, 0, info.st_nlink))
-            linked[key] = first, observed + 1, expected
         if why:
             count += 1
             if not inside or any(kind not in ("owner", "service") for kind, _ in why):
@@ -187,16 +188,11 @@ def survey(root, exclude=(), *, whole=True):
                 stack += [(child, below) for child in sorted(children(path), reverse=True)]
             except OSError:
                 pass  # Named above: such a folder has another owner or cannot be read.
-    for first, observed, expected in linked.values():
-        if observed != expected:
-            count += 1
-            entries.append(
-                dict(path=str(first), kinds=["hard_link"], why="has another hard link outside this workspace entry")
-            )
     disk = shutil.disk_usage(root)
     return dict(
         writable_root=whole and os.access(root, os.W_OK | os.X_OK),
         size=sum(sizes.values()),
+        external_links=sum(n > 0 for n in linked.values()),
         largest=max(sizes.items(), key=lambda item: item[1], default=("", 0)),
         disk=[disk.total, disk.free],
         owner=named(*me),

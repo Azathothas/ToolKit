@@ -2,6 +2,7 @@ import os
 import sys
 
 import pytest
+from linked_venv import linked_venv
 from guest_files import guest_files  # noqa: F401
 from dot_bridge.replace_files import publish as guest_publish
 
@@ -504,10 +505,42 @@ def test_survey_names_a_hard_link_outside_the_workspace_entry(tmp_path):
     source = root / "work" / "file"
     source.write_text("data")
     os.link(source, tmp_path / "outside")
+    os.link(source, source.with_name("second"))
     findings = files.survey(root)
-    assert any("another hard link" in entry["why"] and entry["path"] == str(source) for entry in findings["entries"])
-    with pytest.raises(files.Unmovable, match="hard link"):
-        files.pack(root / "work", tmp_path / "copy.tar", files.digest(root / "work"))
+    assert not findings["entries"] and findings["external_links"] == 1
+    assert findings["size"] == 4 and findings["largest"] == ("work", 4)
+    archive = tmp_path / "copy.tar"
+    digest = files.digest(root / "work")
+    files.pack(root / "work", archive, digest)
+    target = tmp_path / "winner"
+    files.install(target, archive, digest)
+    assert (target / "file").samefile(target / "second")
+    assert not (target / "file").samefile(source)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux workspace publication")
+def test_replacement_copies_a_cache_linked_environment(tmp_path):
+    from dot_bridge import replace_files as files
+
+    root = tmp_path / "workspace"
+    source = root / "project"
+    source.mkdir(parents=True)
+    linked_venv(source)
+    found = files.survey(root)
+    assert found["external_links"] and not found["entries"]
+    archive = tmp_path / "copy.tar"
+    target = tmp_path / "winner"
+    digest = files.digest(source)
+    files.pack(source, archive, digest)
+    files.install(target, archive, digest)
+
+    def contents(tree):
+        return {p.relative_to(tree): p.read_bytes() for p in tree.rglob("*") if not p.is_symlink() and p.is_file()}
+
+    original = contents(source)
+    assert contents(target) == original
+    assert found["size"] == sum(map(len, original.values()))
+    print("Verified", len(original), "files and", found["size"], "bytes")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Linux guest inode and hard-link accounting")

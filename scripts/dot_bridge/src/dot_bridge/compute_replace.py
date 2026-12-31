@@ -632,6 +632,7 @@ def machine(item, rows, manager=None):
         **{
             k: item[k]
             for k in (
+                "external_links",
                 "copy_seconds",
                 "trial_seconds",
                 "tailnet_handover_seconds",
@@ -1181,6 +1182,8 @@ def display(report):
     lines = []
     for m in report["machines"]:
         lines.append(f"{m['source_name']} ({m['source']}), {m['stage']}: {m['detail']}")
+        if m.get("external_links") and m.get("state") == "replaced":
+            lines.append(f"  {m['external_links']} files had other names outside /workspace; they are copies now.")
         if m.get("old_notice"):
             lines.append("  " + m["old_notice"])
         lines += ["  " + text for text in (m.get("unmovable") or {}).get("lines", [])]
