@@ -418,31 +418,31 @@ def test_models_cache_is_parsed_once_per_file_version(tmp_path, monkeypatch):
 # --- M4: idle bindings are released by the janitor, never on a request --------------------------
 
 
-def _idle_bridge(n: int) -> tuple[WorkerBridge, Any]:
+def _idle_bridge(home: Path, n: int) -> tuple[WorkerBridge, Any]:
     pool = Mock()
     bridge = WorkerBridge(lambda pctx, bundle: pool, clock=lambda: 10**9, janitor=False)
-    st = bridge.state(SimpleNamespace(codex_home=Path("unused-home")), None)
+    st = bridge.state(SimpleNamespace(codex_home=home), None)
     for i in range(n):
         b = st.store.create(f"k{i}", "prefix", "scope")
         b.updated_at = 0.0
     return bridge, pool
 
 
-def test_janitor_pass_is_bounded():
-    bridge, pool = _idle_bridge(20)
+def test_janitor_pass_is_bounded(tmp_path):
+    bridge, pool = _idle_bridge(tmp_path, 20)
     assert bridge.sweep_all(max_releases=3) == 3
     assert pool.release.call_count == 3
     assert bridge.sweep_all(max_releases=50) == 17
     assert bridge.sweep_all() == 0
 
 
-def test_janitor_thread_runs_and_stops_on_close(monkeypatch):
+def test_janitor_thread_runs_and_stops_on_close(monkeypatch, tmp_path):
     import dot_bridge.provider_bridge as pb
 
     monkeypatch.setattr(pb, "SWEEP_INTERVAL_S", 0.05)
     pool = Mock()
     bridge = WorkerBridge(lambda pctx, bundle: pool, clock=lambda: 10**9)
-    st = bridge.state(SimpleNamespace(codex_home=Path("unused-home")), None)
+    st = bridge.state(SimpleNamespace(codex_home=tmp_path), None)
     st.store.create("k", "prefix", "scope").updated_at = 0.0
     _until(lambda: pool.release.call_count == 1)
     bridge.close()
