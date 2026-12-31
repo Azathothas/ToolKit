@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from dot_bridge import pricing as pricing_mod
@@ -540,6 +541,15 @@ def _litellm_fixture(n: int = 60) -> bytes:
     return json.dumps(body).encode()
 
 
+PUBLISHED_PRICE_LIST = pricing_mod.LITELLM_PRICES_URL
+
+
+def price_download(url: str) -> bytes:
+    if url != PUBLISHED_PRICE_LIST:
+        httpx.Response(404, request=httpx.Request("GET", url)).raise_for_status()
+    return _litellm_fixture()
+
+
 def test_pricebook_priority_override_then_litellm_then_bundled(tmp_path: Path) -> None:
     sd = tmp_path / ".dot_bridge"
     sd.mkdir()
@@ -547,7 +557,7 @@ def test_pricebook_priority_override_then_litellm_then_bundled(tmp_path: Path) -
         json.dumps({"schema_version": 1, "models": {"gpt-6.2-sol": {"input": 100.0, "output": 100.0}}}),
         encoding="utf-8",
     )
-    book = load_pricebook(sd, offline=False, now=NOW, http_get=lambda url: _litellm_fixture())
+    book = load_pricebook(sd, offline=False, now=NOW, http_get=price_download)
     src, rates = book.lookup("gpt-6.2-sol")
     assert (src.name, rates["input"]) == ("override", 100.0)
     src, rates = book.lookup("openai/gpt-y")
@@ -566,7 +576,7 @@ def test_pricing_cache_refreshes_only_when_stale_and_online(tmp_path: Path) -> N
 
     def fetch(url: str) -> bytes:
         calls.append(url)
-        return _litellm_fixture()
+        return price_download(url)
 
     load_pricebook(sd, offline=False, now=NOW, http_get=fetch)
     load_pricebook(sd, offline=False, now=NOW + dt.timedelta(days=6), http_get=fetch)
@@ -594,19 +604,11 @@ def test_failed_refresh_falls_back_and_says_so(tmp_path: Path) -> None:
 
 
 def test_default_fetch_goes_through_httpx(monkeypatch: pytest.MonkeyPatch) -> None:
-    import httpx
-
     seen: list[str] = []
 
-    class Resp:
-        content = _litellm_fixture()
-
-        def raise_for_status(self) -> None:
-            return None
-
-    def fake_get(url: str, **kw: Any) -> Resp:
+    def fake_get(url: str, **kw: Any) -> httpx.Response:
         seen.append(url)
-        return Resp()
+        return httpx.Response(200, content=price_download(url), request=httpx.Request("GET", url))
 
     monkeypatch.setattr(httpx, "get", fake_get)
     models = pricing_mod.fetch_litellm()
@@ -848,10 +850,14 @@ def _run(home: Path, argv: list[str], backend: FakeBackend | None = None) -> tup
     pctx = resolve_profile(codex_home=args.codex_home)
     out = io.StringIO()
     fb = backend or FakeBackend()
-    rc = run_usage(
-        args, pctx, out=out, backend_factory=lambda p, a: fb, now=NOW, tz=dt.UTC, http_get=lambda u: _litellm_fixture()
-    )
+    rc = run_usage(args, pctx, out=out, backend_factory=lambda p, a: fb, now=NOW, tz=dt.UTC, http_get=price_download)
     return rc, out.getvalue()
+
+
+def test_usage_fixture_refuses_unknown_price_path(usage_home, monkeypatch):
+    monkeypatch.setattr(pricing_mod, "LITELLM_PRICES_URL", pricing_mod.LITELLM_PRICES_URL + ".missing")
+    with pytest.raises(BridgeError, match="404"):
+        _run(usage_home, ["--refresh-pricing", "--json"])
 
 
 @pytest.mark.parametrize(
