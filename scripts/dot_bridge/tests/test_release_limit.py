@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: 0BSD
+from datetime import datetime, timezone
 import io
 import json
 from urllib.error import HTTPError
@@ -30,7 +31,8 @@ def test_exhausted_core_quota_reports_reset_and_immediate_install(monkeypatch):
     monkeypatch.setattr(release_archive.release_opener, "open", limited)
     with pytest.raises(ValueError) as error:
         release_archive.release_metadata(release_archive.COMMIT_API)
-    assert "2026-12-31 13:46 UTC" in str(error.value)
+    local = datetime.fromtimestamp(1798724817, timezone.utc).astimezone()
+    assert local.strftime("%Y-%m-%d %H:%M %Z (%z)") in str(error.value)
     assert "local" in str(error.value) and "SHA-256" in str(error.value)
     assert address not in str(error.value)
 
@@ -43,3 +45,18 @@ def test_invalid_reset_still_reports_the_limit(monkeypatch, reset):
     monkeypatch.setattr(release_archive.release_opener, "open", limited)
     with pytest.raises(ValueError, match="rate limit.*local"):
         release_archive.release_metadata(release_archive.COMMIT_API)
+
+
+def test_reset_uses_local_timezone(monkeypatch):
+    import time
+
+    if not hasattr(time, "tzset"):
+        pytest.skip("changing the process time zone requires tzset")
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", "EST5")
+        time.tzset()
+        try:
+            assert "08:46" in release_archive.limit_message({"X-RateLimit-Reset": "1798724817"})
+        finally:
+            patch.undo()
+            time.tzset()

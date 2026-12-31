@@ -136,7 +136,7 @@ def limit_message(headers):
         else:
             stamp = None
         if stamp is not None:
-            minute = datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            minute = datetime.fromtimestamp(stamp, timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M %Z (%z)")
             when = f"{when} ({minute})" if seconds else f"after the reset at {minute}"
     except (OverflowError, OSError, ValueError):
         pass
