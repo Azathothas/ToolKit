@@ -821,6 +821,37 @@ def test_receipt_without_the_winner_disk_identity_cannot_end_its_only_copy(swapp
 real_inventory = swap.work.inventory
 
 
+@pytest.mark.parametrize("change", ["index", "edit", "no manifest", "unread"])
+def test_the_timer_compares_the_previous_disk_as_the_end_does(swapped, disks, tmp_path, monkeypatch, change):
+    roots, git = disks
+    swapped.seen = CLEAN
+    monkeypatch.setattr(compute_unsaved, "look", lambda *a: dict(complete=True, data=[], repositories=[]))
+    index = roots[OLD] / "project/.git/index"
+    before = index.read_bytes()
+    assert not git(OLD, "status", "--porcelain") and index.read_bytes() != before
+    if change == "edit":
+        (roots[OLD] / "project/tracked").write_bytes(b"late")
+    if change == "no manifest":
+        (tmp_path / "handover-files.json").unlink()
+    probe = swap.work.remote
+
+    def remote(manager, note, worker, verb, *args):
+        if verb == "changes" or verb == "retirement" and change == "unread":
+            raise BridgeError("No answer.", code="replacement_unverified")
+        return probe(manager, note, worker, verb, *args)
+
+    monkeypatch.setattr(swap.work, "remote", remote)
+    row = swapped.rows[OLD]
+    found = swap.compute_replace_old.check(swapped.manager, OLD, row, row["compute"]["replacement_old"])
+    expected = {
+        "index": None,
+        "edit": "workspace changed: /workspace/project/tracked",
+        "no manifest": "workspace changed: /workspace/project",
+        "unread": "incomplete inspection",
+    }
+    assert found == expected[change]
+
+
 @pytest.mark.parametrize(
     "action", ["index", "source-index", "commit", "delete", "old-only", "old-commit", "old-staged"]
 )

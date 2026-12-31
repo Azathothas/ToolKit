@@ -182,6 +182,7 @@ def other_finding(manager, worker, row, note):
 
 def check(manager, worker, row, note):
     from . import compute_replace_end as end, compute_replace_work as work, compute_writers
+    from .compute_replace_finish import workspace_changes
     from .compute_record import quiet_deadline
 
     if quiet_deadline(row["compute"]) > compute_draft.service_time():
@@ -191,9 +192,8 @@ def check(manager, worker, row, note):
             end.holdings(manager, row, note["files"], kept=True)
             finding = other_finding(manager, worker, row, note)
             if note.get("handover_manifest"):
-                from .compute_replace_finish import workspace_changes
-
-                # Compare the source to its own receipt. other_finding checked the surviving disk separately.
+                # Compare the source to its own receipt, as the end does: a refreshed Git index is no work there.
+                # other_finding checked the surviving disk separately.
                 changed, _, _ = workspace_changes(manager, note, worker, verified=True, after_handover=True)
                 if changed:
                     names = "workspace changed: " + work.named_entries(changed)
