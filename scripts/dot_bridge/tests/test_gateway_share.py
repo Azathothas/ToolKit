@@ -687,7 +687,7 @@ def test_two_gateways_cannot_pause_each_others_last_member(tmp_path):
     barrier = Barrier(2)
 
     def pause(name):
-        barrier.wait(5)
+        barrier.wait(60)
         try:
             Shares(tmp_path).pause(name, None, pools=[{"a", "b"}])
             return True

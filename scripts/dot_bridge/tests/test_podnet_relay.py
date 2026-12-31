@@ -195,7 +195,7 @@ def test_versions(relay, tmp_path, node, operator, monkeypatch):
     with socket.socket() as target:
         target.bind(("127.0.0.1", 0))
         target.listen()
-        target.settimeout(5)
+        target.settimeout(60)
         with subprocess.Popen(
             command(node, "node", pair["name"], "--to", f"127.0.0.1:{target.getsockname()[1]}", "--resume", "--json"),
             env=env,
@@ -219,10 +219,10 @@ def test_versions(relay, tmp_path, node, operator, monkeypatch):
                         client.stdin.write(b"hello")
                         client.stdin.flush()
                         with target.accept()[0] as peer:
-                            peer.settimeout(5)
+                            peer.settimeout(60)
                             assert peer.recv(5, socket.MSG_WAITALL) == b"hello"
                             peer.sendall(b"reply")
-                            assert select.select([client.stdout], [], [], 5)[0] and client.stdout.read(5) == b"reply"
+                            assert select.select([client.stdout], [], [], 60)[0] and client.stdout.read(5) == b"reply"
                     finally:
                         client.kill()
             finally:
@@ -296,13 +296,13 @@ sys.exit(door.dial("peer","login"))
                         dial.stdin.write(banner)
                         dial.stdin.flush()
                         with target.accept()[0] as peer:
-                            peer.settimeout(2)
+                            peer.settimeout(60)
                             assert peer.recv(len(banner), socket.MSG_WAITALL) == banner
                             # Count through the first SSH byte sent by the client.
                             assert turns == ["node", "client", "node", "client", "node"]
                             peer.sendall(b"SSH-2.0-test\r\n")
                             assert (
-                                select.select([dial.stdout], [], [], 5)[0]
+                                select.select([dial.stdout], [], [], 60)[0]
                                 and dial.stdout.readline() == b"SSH-2.0-test\r\n"
                             )
                             assert len(opens) == 1

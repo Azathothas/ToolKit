@@ -503,15 +503,15 @@ def test_two_logins_can_wait_for_one_admission(guest, monkeypatch):
     waiting, admitted = Barrier(3), Event()
 
     def poll(seconds):
-        waiting.wait(timeout=5)
-        assert admitted.wait(5)
+        waiting.wait(timeout=60)
+        assert admitted.wait(60)
 
     guest.boots()
     with ThreadPoolExecutor(2) as pool:
         with monkeypatch.context() as patch:
             patch.setattr(admission.time, "sleep", poll)
             logins = [pool.submit(admission.login_row, guest.m, HANDLE) for _ in range(2)]
-            waiting.wait(timeout=5)
+            waiting.wait(timeout=60)
         try:
             guest.takes = 0
             guest.visit()

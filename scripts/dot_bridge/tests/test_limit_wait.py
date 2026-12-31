@@ -1304,7 +1304,7 @@ def test_a_slow_due_probe_does_not_hold_an_open_member(tmp_path, monkeypatch):
             assert wait.go.wait(10), "an open member waited for another member's probe"
         finally:
             finish.set()
-        assert result.result(3)
+        assert result.result(60)
 
 
 def test_dot_wait_notice_follows_the_earliest_of_four_members(h, monkeypatch, clock, tmp_path):

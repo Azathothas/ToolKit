@@ -477,11 +477,10 @@ test_compute_top.py	93	facts	dict(answer_s)	0.6
 test_compute_top.py	179	test_thirty_machines_on_three_profiles_and_one_that_cannot_be_read	dot_bridge.env_access.REGISTRY_READ_WAIT_S	0.0
 test_compute_top.py	310	test_watch_shows_it_again_until_ctrl_c	compute_top.time.sleep	replacement
 test_compute_top.py	444	test_the_growth_of_the_disk_is_never_that_of_a_moment	dict(answer_s)	1.0
-test_compute_top.py	530	test_fleet_capture_deadline_includes_ssh_helpers	embedded time.sleep	3.0
+test_compute_top.py	530	test_fleet_capture_deadline_includes_ssh_helpers	embedded time.sleep	60.0
 test_compute_top.py	536	test_fleet_capture_deadline_includes_ssh_helpers	Capture(timeout_s)	0.6
 test_compute_top.py	537	test_fleet_capture_deadline_includes_ssh_helpers	time.monotonic() - started	2.5
 test_compute_top.py	543	test_fleet_capture_deadline_includes_ssh_helpers	Capture(timeout_s)	0.6
-test_compute_top.py	546	test_fleet_capture_deadline_includes_ssh_helpers	wait(timeout)	1.0
 test_compute_top.py	656	test_machine_warning_command_selects_the_affected_lease	dict(observed_seconds_ago)	0.0
 test_concurrency_lifecycle.py	58	test_interrupt_reserves_idle_assignment	started.wait	2.0
 test_concurrency_lifecycle.py	62	test_interrupt_reserves_idle_assignment	replaced.wait	2.0
@@ -1495,7 +1494,6 @@ test_platform_portability.py	436	test_windows_tree_requires_the_original_root	ti
 test_platform_portability.py	481	test_slot_release_during_windows_reader	REPLACE_BACKOFF_SECONDS	0.0
 test_platform_portability.py	531	test_exec_kill_counts_a_match_that_ended_with_an_earlier_one	embedded time.sleep	30.0
 test_podnet_relay.py	158	relay	dict(poll_interval)	0.05
-test_podnet_relay.py	299	test_login_reaches_the_ssh_banner_in_two_relay_round_trips	peer.settimeout	2.0
 test_podssh_login.py	75	daemon	time.sleep	0.02
 test_podssh_login.py	114	shared	time.sleep	0.05
 test_podssh_login.py	510	test_terminal_resize_interrupt	time.sleep	0.2
@@ -2005,11 +2003,9 @@ test_small_watcher.py	60	test_a_plain_gateway_has_a_small_watcher_and_restarts	t
 test_ssh_family.py	20	<module>	embedded time.sleep	60.0
 test_ssh_family.py	20	<module>	embedded time.sleep	0.005
 test_ssh_family.py	20	<module>	embedded time.sleep	60.0
-test_ssh_family.py	49	gone	psutil.wait_procs(timeout)	1.0
 test_ssh_family.py	67	test_hundred_failed_connections	BEAT_S	0.1
 test_ssh_family.py	78	test_hundred_failed_connections.run	asyncio.sleep	0.0
 test_ssh_family.py	132	test_supervisor_killed	time.sleep	0.02
-test_ssh_family.py	139	test_supervisor_killed	psutil.wait_procs(timeout)	2.0
 test_ssh_family.py	252	test_cancel_stopped_login.freeze	embedded time.sleep	60.0
 test_ssh_family.py	259	test_cancel_stopped_login.freeze	asyncio.sleep	0.01
 test_ssh_retirement.py	27	test_ssh_command_that_starts_after_commit_delays_the_final_copy	shell sleep	30.0

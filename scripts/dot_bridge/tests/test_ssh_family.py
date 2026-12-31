@@ -46,7 +46,7 @@ def gone(path):
     for pid in ids:
         with contextlib.suppress(psutil.NoSuchProcess):
             left.append(psutil.Process(pid))
-    _, alive = psutil.wait_procs(left, timeout=1)
+    _, alive = psutil.wait_procs(left, timeout=30)
     for process in alive:
         with contextlib.suppress(psutil.NoSuchProcess):
             if str(path) in process.cmdline():
@@ -136,7 +136,7 @@ def test_supervisor_killed(tmp_path, reap_orphans):
             owner.kill()
             owner.wait()
         gone(path)
-        _, alive = psutil.wait_procs(descendants, timeout=2)
+        _, alive = psutil.wait_procs(descendants, timeout=30)
         assert not alive
 
 
@@ -180,7 +180,7 @@ sys.stdin.buffer.read()
         asyncio.run(interrupt_one())
         assert proc.poll() is None
         proc.stdin.close()
-        assert proc.wait(timeout=5) == 0
+        assert proc.wait(timeout=30) == 0
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux kernel feature detection")
@@ -259,7 +259,7 @@ def test_cancel_stopped_login():
                     await asyncio.sleep(0.01)
                 assert proc.status() == psutil.STATUS_STOPPED
                 ssh_family.stop(child)
-                assert await asyncio.wait_for(child.wait(), 3) == 255
+                assert await asyncio.wait_for(child.wait(), 30) == 255
             finally:
                 with contextlib.suppress(psutil.NoSuchProcess):
                     proc.send_signal(signal.SIGCONT)

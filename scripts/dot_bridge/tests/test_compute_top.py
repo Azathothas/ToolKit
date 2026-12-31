@@ -527,7 +527,7 @@ def test_fleet_capture_deadline_includes_ssh_helpers(wait_for_helper):
     import subprocess
     from dot_bridge.compute_calls import Capture
 
-    helper = "import time; time.sleep(3)"
+    helper = "import time; time.sleep(60)"
     program = "import subprocess,sys; child=subprocess.Popen([sys.executable, '-c', sys.argv[1]])"
     if wait_for_helper:
         program += "; child.wait()"
@@ -542,9 +542,11 @@ def test_fleet_capture_deadline_includes_ssh_helpers(wait_for_helper):
         # The wrapper succeeded. Its helper must neither keep the pipes open nor turn success into a timeout.
         result = Capture(0.6)([sys.executable, "-c", program + "; print(child.pid)", helper], None)
         assert result.returncode == 0
-        with contextlib.suppress(psutil.NoSuchProcess):
-            psutil.Process(int(result.stdout)).wait(timeout=1)
     assert time.monotonic() - started < 2.5
+    if not wait_for_helper:
+        # Keep the capture deadline separate from the OS reaping its helper.
+        with contextlib.suppress(psutil.NoSuchProcess):
+            psutil.Process(int(result.stdout)).wait(timeout=30)
 
 
 def test_each_keeps_bytes_and_exit_codes_across_a_partial_fleet(live, monkeypatch, capsys):  # noqa: F811

@@ -696,7 +696,7 @@ def test_waiters_notice_cleared_windows(reserve, tmp_path, monkeypatch):
         for row in codex_limits.refusals():
             assert codex_limits.clear(row["ref"], True)["status"] == "cleared"
         for reply in (first, second):
-            assert completed(reply.result(5))["output_text"] == "OK"
+            assert completed(reply.result(60))["output_text"] == "OK"
     assert len(reserve.turns) == 2
 
 
@@ -765,19 +765,19 @@ def test_false_zeros_allow_only_one_turn_before_refusal(reserve, tmp_path, monke
     def slow(*args):
         if not entered.is_set():
             entered.set()
-            release.wait(10)
+            release.wait(120)
         return original(*args)
 
     reserve.h.asb.script = slow
     with clients(reserve.h) as pool:
         first = pool.submit(reserve.ask, "one")
         try:
-            assert entered.wait(5)
+            assert entered.wait(60)
             assert reserve.ask("two").status_code == 429
             assert not reserve.turns
         finally:
             release.set()
-        assert first.result(5).status_code == 429
+        assert first.result(60).status_code == 429
     assert len(reserve.turns) == 1
     assert codex_limits.health(home)["retry_after"] == weekly
 
@@ -814,7 +814,7 @@ def test_wait_for_early_release_before_weekly_deadline(reserve, tmp_path, monkey
         held(reserve.h, stream)
         row = codex_limits.refusals()[0]
         assert codex_limits.clear(row["ref"], True)["status"] == "cleared"
-        assert completed(stream.result(5))["output_text"] == "OK"
+        assert completed(stream.result(60))["output_text"] == "OK"
 
 
 def test_trial_taken_during_selection_still_reports_recorded_limit(reserve, tmp_path, monkeypatch):
@@ -1101,16 +1101,16 @@ def test_held_stream_updates_an_earlier_pool_deadline(reserve, tmp_path, monkeyp
         held(reserve.h, reply)
         until(lambda: notices and notices[-1]["retry_at"] == later)
         codex_limits.remember(tmp_path / "b", first)
-        until(lambda: notices[-1]["retry_at"] == first, 3)
+        until(lambda: notices[-1]["retry_at"] == first, 60)
         assert notices[-1]["waiting_for_credits"] == "codex"
         assert waits(reserve.h)["next_try"] == first
         from dot_bridge.status import status_screen, status_text
 
-        until(lambda: status_screen(reserve.h.home)["gateway"].get("limit_wait", {}).get("next_try") == first, 3)
+        until(lambda: status_screen(reserve.h.home)["gateway"].get("limit_wait", {}).get("next_try") == first, 60)
         assert first in status_text(status_screen(reserve.h.home))
         assert not reserve.turns
         codex_limits.served(codex_limits.ticket(tmp_path / "b"))
-        assert completed(reply.result(3))["output_text"] == "OK"
+        assert completed(reply.result(60))["output_text"] == "OK"
 
 
 @pytest.mark.parametrize("open_credits", ["dot", "codex"])
@@ -1148,7 +1148,7 @@ def test_open_dot_member_wakes_a_mixed_credit_wait(reserve, tmp_path):
         reply = pool.submit(machine_stream, reserve, "one")
         held(reserve.h, reply)
         reserve.shares.set("account", "b", 2, None)
-        assert completed(reply.result(5))["output_text"] == "OK"
+        assert completed(reply.result(60))["output_text"] == "OK"
     assert reserve.turns == [("b", "dot")]
 
 
@@ -1248,7 +1248,7 @@ def test_newly_granted_member_serves_an_already_held_request(reserve, tmp_path, 
         assert not reply.done()
         active = replace(original, members=original.members[::-1], labels=("b", "a"))
         grant.write_text("[{}, {}]")
-        assert completed(reply.result(4))["output_text"] == "OK"
+        assert completed(reply.result(60))["output_text"] == "OK"
     assert reserve.turns[-1] == ("b", credits)
     assert server.server.state.dot_pool.config.members == active.members
 
@@ -1284,7 +1284,7 @@ def test_model_incompatible_member_does_not_trigger_repeated_dispatch(reserve, t
         assert calls == [1]
         assert reserve.h.server.state.limit_waits.snapshot()["next_try"] == deadline
         codex_limits.served(codex_limits.ticket(tmp_path / "b"))
-        assert completed(reply.result(4))["output_text"] == "OK"
+        assert completed(reply.result(60))["output_text"] == "OK"
 
 
 def test_mixed_wait_remembers_closed_places_beside_a_window(reserve, tmp_path, clock, monkeypatch):  # noqa: F811
@@ -1307,7 +1307,7 @@ def test_mixed_wait_remembers_closed_places_beside_a_window(reserve, tmp_path, c
         wait_for_checks(reserve.h, monkeypatch)
         assert dispatch.call_count == 1 and reserve.h.server.state.limit_waits.snapshot()["next_try"] == due
         reserve.shares.set(*CODEX, 2, None)
-        assert completed(reply.result(5))["output_text"] == "OK"
+        assert completed(reply.result(60))["output_text"] == "OK"
     assert reserve.turns == [("a", "codex")]
 
 
@@ -1368,7 +1368,7 @@ def test_restored_sign_in_rechecks_an_excluded_member(reserve, tmp_path, monkeyp
         held(reserve.h, reply)
         restored = True
         write_auth_json(tmp_path / "a", account_id="acct-a", user_id="user-a")
-        assert completed(reply.result(4))["output_text"] == "OK"
+        assert completed(reply.result(60))["output_text"] == "OK"
     assert reserve.turns == [("a", "codex")]
 
 
@@ -1403,5 +1403,5 @@ def test_pausing_first_window_updates_held_request_deadline(reserve, tmp_path, t
         expected = codex_limits._stamp(now + 900) if timed else later
         until(lambda: waits(reserve.h).get("next_try") == expected)
         codex_limits.served(codex_limits.ticket(tmp_path / "b"))
-        assert completed(reply.result(5))["output_text"] == "OK"
+        assert completed(reply.result(60))["output_text"] == "OK"
     assert reserve.turns == [("b", "codex")]

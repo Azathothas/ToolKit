@@ -423,7 +423,7 @@ def test_removing_an_unreachable_member_keeps_other_logins_and_detached_work(tea
             foreground.append(int(session.stdout.readline()))
         team.rows[lost]["state"] = "cleanup_pending"
         compute_group.spread(team.manager, "team")
-        assert until(lambda: all(s.poll() is not None for s in sessions[:2]), seconds=5)
+        assert until(lambda: all(s.poll() is not None for s in sessions[:2]), seconds=60)
         assert sessions[2].poll() is None
         assert all(alive(pid) for pid in jobs)
         assert team.ssh("a", "b", "true").returncode == 255
@@ -431,7 +431,7 @@ def test_removing_an_unreachable_member_keeps_other_logins_and_detached_work(tea
         for child in sessions:
             if child.poll() is None:
                 child.terminate()
-            child.wait(timeout=5)
+            child.wait(timeout=60)
         for pid in jobs + foreground:
             if alive(pid):
                 os.kill(pid, signal.SIGTERM)

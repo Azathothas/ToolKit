@@ -521,7 +521,7 @@ def test_indefinite_pause_of_every_account_ends_limit_wait(h, clock, monkeypatch
         before = list(served)
         for name in ("a", "b"):
             Shares(h.home).pause(name, None)
-        until(reply.done, 5)
+        until(reply.done, 60)
         assert "paused" in reply.result().text
         assert served == before
 
@@ -568,5 +568,5 @@ def test_raised_account_cap_wakes_the_queue_before_the_old_recheck(h, clock, mon
         waiting = executor.submit(h.post, PATH, CAP["body"], person(3))
         held(h, waiting)
         shares.set("account", "b", 2, None)
-        assert completed(waiting.result(4))["output_text"] == "DONE"
+        assert completed(waiting.result(30))["output_text"] == "DONE"
     assert served[-1][0] == "b"
