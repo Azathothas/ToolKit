@@ -1353,6 +1353,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         "it, too.",
     )
     keep.add_argument("handle", help=lease_help)
+    keep.add_argument("--renew-below", metavar="DURATION", help="Renew this lease with 30m to 330m left (default: 3h).")
     span = keep.add_mutually_exclusive_group()
     span.add_argument("--for", dest="keep_for", metavar="DURATION", help="Keep it from now, for example 48h.")
     span.add_argument("--until", metavar="TIME", help="Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.")
@@ -4769,7 +4770,12 @@ def main(argv: list[str] | None = None) -> int:
                     from .compute_lifecycle import keep as keep_lease
 
                     report, code = keep_lease(
-                        manager, args.handle, duration=args.keep_for, until=args.until, off=args.off
+                        manager,
+                        args.handle,
+                        duration=args.keep_for,
+                        until=args.until,
+                        off=args.off,
+                        renew_below=args.renew_below,
                     )
                 elif args.compute_action == "save":
                     from .compute_save import save

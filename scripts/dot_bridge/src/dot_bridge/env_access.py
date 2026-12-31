@@ -3487,7 +3487,7 @@ class Environments:
                 if clocked_guest and not member.get("replaced"):
                     from .compute_lifecycle import guest_deadline, renewal_due, warn_guest
 
-                    if renewal_due(row, member["grant"], time.time()):
+                    if renewal_due(row, member["grant"], time.time(), 0, self.home):
                         try:
                             renewed = guest_deadline(self, worker, row, member["grant"], time.time)
                             AdmissionEvidence.partial(member, renewed).apply(self, worker, row, renew_grant=True)

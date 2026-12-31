@@ -229,9 +229,47 @@ def checkpoint_margin(row):
     return max(60, 2 * receipt.get("duration_seconds", 0))
 
 
-KEEP_LEAD_S = 5400
+KEEP_LEAD_S = 10800
+KEEP_QUEUE_S = 60
+QUIET_LEAD_S = 5400
 KEEP_RETRY_S = 600
 FOREVER = float("inf")
+
+
+def parse_keep_lead(value):
+    from .compute_admission import seconds
+
+    message = (
+        "Choose a renewal lead from 30m to 330m. A grant lasts at most 6 hours, "
+        "and a lead near that limit would renew at every visit."
+    )
+    try:
+        lead = seconds(str(value))
+    except BridgeError as exc:
+        raise BridgeError(message, code="invalid_input") from exc
+    if not 1800 <= lead <= 19800:
+        raise BridgeError(message, code="invalid_input")
+    return lead
+
+
+@functools.lru_cache(maxsize=64)
+def profile_keep_lead(home, stamp):
+    from .podssh_login import settings
+
+    return parse_keep_lead(settings(home).get("keep_lead", KEEP_LEAD_S))
+
+
+def keep_lead(keep, home=None):
+    if "lead_seconds" in keep:
+        return keep["lead_seconds"]
+    if home is not None:
+        try:
+            info = (home / "config.toml").stat()
+        except FileNotFoundError:
+            pass
+        else:
+            return profile_keep_lead(home, (info.st_ino, info.st_mtime_ns, info.st_size))
+    return KEEP_LEAD_S
 
 
 def another_machine(member):
@@ -289,7 +327,7 @@ def lifetime_text(row, grant, now):
     )
 
 
-def renewal_due(row, grant, now, ahead=0):
+def renewal_due(row, grant, now, ahead=0, home=None):
     """`ahead`: how much time to allow for work that begins now."""
     from .compute_admission import was_admitted
 
@@ -308,13 +346,15 @@ def renewal_due(row, grant, now, ahead=0):
     # Compare the grant and absolute promises on the same clock after a PC clock step.
     current = service_time(now)
     left = grant - current
+    lead = lead + ahead if grant < requested else 0
     if is_kept(row, current):
         requested = max(requested, kept_until(row))
-        lead = max(lead, KEEP_LEAD_S)
+        # The dedicated thread keeps running during repairs. Allow a minute for paced
+        # starts without adding the entire repair budget to a five-hour lead.
+        lead = max(lead, keep_lead(member["keep"], home) + min(ahead, KEEP_QUEUE_S))
     if quiet_deadline(member) > current:
         requested = max(requested, member["quiet_until"])
-        lead = max(lead, KEEP_LEAD_S)
-    lead += ahead
+        lead = max(lead, QUIET_LEAD_S + ahead)
     if ahead and (previous.get("unanswered") or previous.get("reauth_required")):
         return grant < requested and 0 < left <= lead  # The timer puts its long work off until one try gets through.
     if left > 1800 and 0 <= now - previous.get("attempt_at", 0) < KEEP_RETRY_S:
@@ -354,7 +394,7 @@ def renew_if_due(manager, worker, row, grant, now, ahead=0):
     from .compute_admission import authority_check
 
     member = row["compute"]
-    due = renewal_due(row, grant, now, ahead)
+    due = renewal_due(row, grant, now, ahead, manager.home)
     if not due:
         if not expired_grant_needs_read(member, grant, now):
             return grant
@@ -394,7 +434,7 @@ def renew_if_due(manager, worker, row, grant, now, ahead=0):
     return resume_grant(manager, worker, row, grant, now, automatic_ahead=ahead)
 
 
-def timer_renewal_due(row, now, ahead):
+def timer_renewal_due(row, now, ahead, home=None):
     """Test the timer's local snapshot before allocating a renewal thread."""
     if row is None or row.get("state") != "running" or "ttl_seconds" not in row["compute"]:
         return False
@@ -413,7 +453,7 @@ def timer_renewal_due(row, now, ahead):
         from .compute_admission import was_admitted
 
         return "admission" not in member or was_admitted(row)
-    return renewal_due(row, grant, now, ahead) or clock_needed(row)
+    return renewal_due(row, grant, now, ahead, home) or clock_needed(row)
 
 
 def clock_needed(row):
@@ -439,7 +479,7 @@ def renew(manager, worker, now=None, ahead=0):
         local(manager, worker, row)
         renewal_clock(manager, row)
     now = time.time() if now is None else now
-    if not timer_renewal_due(row, now, ahead):
+    if not timer_renewal_due(row, now, ahead, manager.home):
         return False
     member = row["compute"]
     if member.get("replacement_old"):
@@ -578,7 +618,7 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
         # Ownership requests can supply the first corrected service date after a PC clock change.
         if automatic_ahead is not None and (
             manager._stop_request(worker).exists()
-            or not renewal_due(row, grant, now + (time.time() - wall), automatic_ahead)
+            or not renewal_due(row, grant, now + (time.time() - wall), automatic_ahead, manager.home)
         ):
             return grant
         warning = lease_space.marker(manager.home, worker)
@@ -593,7 +633,7 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
             if observed > grant or automatic_ahead is None and observed != grant:
                 return observed
             if automatic_ahead is not None:
-                if not renewal_due(row, observed, now + (time.time() - wall), automatic_ahead):
+                if not renewal_due(row, observed, now + (time.time() - wall), automatic_ahead, manager.home):
                     return observed
                 if observed < grant:
                     # Do not put this off until the next timer pass: there may
@@ -907,12 +947,14 @@ def parse_until(value):
         ) from exc
 
 
-def keep_request(duration=None, until=None, off=False, now=None):
+def keep_request(duration=None, until=None, off=False, now=None, *, home=None):
     from .compute_admission import seconds
 
     now = service_time() if now is None else now
     if off:
         return {"off": True, "set_at": now}
+    if home is not None:
+        keep_lead({}, home)  # Refuse an invalid setting before allocating a kept lease.
     end = None if duration is None else now + seconds(duration)
     if until is not None:
         end = parse_until(until)
@@ -984,7 +1026,7 @@ def quiet(manager, lease, until):
         return _refused(out, exc), 1
 
 
-def keep(manager, lease, *, duration=None, until=None, off=False, request=None):
+def keep(manager, lease, *, duration=None, until=None, off=False, request=None, renew_below=None):
     """`compute keep`: the timer renews the service grant until the given time, or until --off."""
     from .compute_draft import state
     from .compute_maintenance import ensure
@@ -993,6 +1035,9 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None):
     out = result(manager.home)
     worker = None
     try:
+        if off and renew_below is not None:
+            raise BridgeError("Use --renew-below when enabling keep. Omit it with --off.", code="invalid_input")
+        lead = None if renew_below is None else parse_keep_lead(renew_below)
         worker = resolve_handle(manager, lease)
         out["handle"] = worker
         if request is None:
@@ -1002,6 +1047,10 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None):
                     local(manager, worker, snapshot)
                     request = keep_request(duration, until, now=renewal_clock(manager, snapshot))
             request = request or keep_request(duration, until, off)
+        if lead is not None:
+            request = {**request, "lead_seconds": lead}
+        elif not request.get("off"):
+            keep_lead(request, manager.home)  # Validate the profile setting before storing the request.
         with state(manager, worker):
             row = manager.record(worker)
             if row is None:
@@ -1092,7 +1141,7 @@ def expiry_warning(row, deadline, now, worker="LEASE"):
         if not was_admitted(row):
             return f"{text} The timer cannot renew an unfinished start. Run dot_bridge compute up --resume {worker}."
     if is_kept(row, deadline):
-        # The timer has tried since KEEP_LEAD_S before the end.
+        # The timer has tried since the keep threshold before the end.
         failure = (row["compute"].get("renewal") or {}).get("failure_type")
         why = f" (last attempt: {failure})" if failure else ""
         return f"{text} It is to be kept, but the timer has not renewed it{why}. Run dot_bridge compute extend {worker} --ttl 1h."
@@ -1261,7 +1310,7 @@ def maintain(manager, worker, row, *, now=None):
 
     clock = time.time if clock_override is None else lambda: clock_override
     cached = member.get("grant") if "guest_options" in member else None
-    urgent = cached is not None and renewal_due(row, cached, clock())
+    urgent = cached is not None and renewal_due(row, cached, clock(), 0, manager.home)
     try:
         grant = guest_deadline(manager, worker, row, cached, clock) if urgent else grant_deadline(manager, row)
     except FAILURES as exc:

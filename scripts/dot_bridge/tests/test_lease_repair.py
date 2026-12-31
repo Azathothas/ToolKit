@@ -1982,7 +1982,7 @@ def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeyp
     start = 1_000_000
     clock = [start]
     # All 30 enter the three-hour renewal window after four checks are already stuck.
-    original = start + 3 * 3600 + maintenance.PASS_S
+    original = start + lifecycle.KEEP_LEAD_S + lifecycle.KEEP_QUEUE_S + maintenance.PASS_S
     rows = {
         str(i): dict(
             state="running",

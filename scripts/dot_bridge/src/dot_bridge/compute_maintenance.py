@@ -768,8 +768,8 @@ class Visits:
             return False
         # A malformed lease must fail inside its own attempt, never end this profile's timer.
         try:
-            due = timer_renewal_due(row, now, VISIT_WORK_S)
-        except (AttributeError, KeyError, TypeError, ValueError):
+            due = timer_renewal_due(row, now, VISIT_WORK_S, self.home)
+        except (AttributeError, BridgeError, KeyError, OSError, TypeError, ValueError):
             due = True
         if not due:
             self.renewals.pop(worker, None)

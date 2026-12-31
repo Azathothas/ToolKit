@@ -92,7 +92,8 @@ def test_day_of_thirty_renewable_leases(tmp_path, monkeypatch, jump, record_prop
             refusals[worker].append(("signed out", now))
             raise BridgeError("sign in again", code="reauth_required")
         # A second successful dispatch for the same grant would renew far too early.
-        if grants[worker] - now > 3 * hour:
+        # The independent timer can start one queue allowance before the configured floor.
+        if grants[worker] - now > compute_lifecycle.KEEP_LEAD_S + compute_lifecycle.KEEP_QUEUE_S:
             premature.append((worker, now, grants[worker]))
         grants[worker] = now + 6 * hour
         successful[worker].append(now)
