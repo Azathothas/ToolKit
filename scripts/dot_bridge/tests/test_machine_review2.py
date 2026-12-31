@@ -402,3 +402,10 @@ def test_a_simulated_pc_starts_outside_the_test_runners_turn(request, monkeypatc
     monkeypatch.setenv(TURN_ENV, "a" * 32)
     request.getfixturevalue("farm")
     assert os.environ.get(TURN_ENV) is None
+
+
+def test_orphan_cleanup_ignores_an_unmarked_record_with_matching_birth(orphaned, monkeypatch):
+    agent, folder, path, state, began, _ = orphaned
+    agent.write(path / "state.json", json.dumps(dict(state, child=agent.proof(began["stranger"].pid))))
+    monkeypatch.setattr(agent, "ORPHANS_S", -1)
+    assert began["stranger"].pid not in agent.end_orphans(folder)

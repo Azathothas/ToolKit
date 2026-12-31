@@ -680,8 +680,7 @@ def launch(root, folder, program):
 def end_orphans(folder):
     """End what a killed runner left of its turn. Caller holds the lock and has seen that no runner lives.
 
-    Two proofs count, and nothing else: the client by the process id and start time that its runner recorded, and
-    programs that carry the random id of the turn in their environment. Returns the processes that do not end.
+    Select live programs carrying the turn id. After a reported end, also match the recorded client identity. Returns the processes that do not end.
     """
     stuck = []
     for _, name, path in turns_of(folder):
@@ -691,9 +690,11 @@ def end_orphans(folder):
         # After a reported end only the client must go. Its programs may stay, as after every finished turn.
         reported, end = bool(conclusion(path)), time.monotonic() + ORPHANS_S
         while True:
-            left = {} if reported else marked(name)
-            if alive(state.get("child")):
-                left[state["child"]["pid"]] = state["child"]["start"]
+            left = marked(name)
+            if reported:
+                child = state.get("child") or {}
+                pid = child.get("pid")
+                left = {pid: left[pid]} if pid in left and alive(child) and left[pid] == child["start"] else {}
             if not left or time.monotonic() > end:
                 break
             signal_all(left, signal.SIGKILL)
