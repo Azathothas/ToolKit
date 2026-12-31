@@ -1111,6 +1111,18 @@ def _member_status(info, default="completed"):
     return status
 
 
+def _check_named_model_refusals(observations):
+    # Suppress back-to-back submissions for one minute. A later named call can test recovery.
+    for observation in observations:
+        if observation["age_s"] < 60:
+            alternative = observation.get("accepted_alternative")
+            step = f"Use {alternative}." if alternative else "Call bridge_capabilities for alternatives."
+            raise ValidationError(
+                f"Dot refused {observation['model']} for this account {observation['age_s']}s ago. {step}",
+                code="model_unavailable",
+            )
+
+
 def _member_error_text(info):
     """A member's error message; batch_aborted names the sibling whose failed start stopped the batch."""
     if info["error_code"] == "cyber_policy" and info.get("policy_error"):
@@ -4808,6 +4820,10 @@ class AgentTeam:
                 and (helper in row.get("omitted_models", {}) or helper in row.get("configured_default_helpers", ()))
             ):
                 guard_args = self.root.parent.parent, helper_settings(row, helper)["model"], self._catalog(bundle)
+
+            elif message_id and dots and row.get("_kind") in ADMITTED_KINDS:
+                model = helper_settings(row, helper)["model"]
+                _check_named_model_refusals(model_health.explicit_refusals(self.root.parent.parent, [model], []))
 
             def publish():
                 current = self._load(self._path(name))
@@ -10659,6 +10675,7 @@ class AgentTeam:
                         if task.get("model", args.get("model")) is not None
                     ]
                     if named_models and (refusals := explicit_refusals(home, named_models, rows)):
+                        _check_named_model_refusals(refusals)
                         original_call["model_refusals"] = refusals
                     if environment["mode"] == "managed":
                         # A stale snapshot cannot be fixed by waiting for the slot. Verify outside

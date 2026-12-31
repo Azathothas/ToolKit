@@ -138,12 +138,13 @@ def test_a_named_model_is_never_replaced(tmp_path, monkeypatch, source):
             d.team.default_model = MODEL
         models = account(d, bundle, d.team.root.parent.parent, MODEL)
         named = {"model": MODEL} if source == "call" else {}
-        for name in ("one", "two"):  # The second call runs with a remembered refusal.
-            page = call(d, "spawn", name=name, prompt="work", **named)
-            assert page["model"] == MODEL
-            finish_batch(d, name)
-            assert tool(d, "result", name=name, turn=1)["structuredContent"]["error_code"] == "model_unavailable"
-        assert models() == ([MODEL, MODEL] if source == "call" else [MODEL])
+        page = call(d, "spawn", name="one", prompt="work", **named)
+        assert page["model"] == MODEL
+        finish_batch(d, "one")
+        assert tool(d, "result", name="one", turn=1)["structuredContent"]["error_code"] == "model_unavailable"
+        refused = tool(d, "spawn", name="two", prompt="work", **named)
+        assert refused["isError"] and refused["structuredContent"]["code"] == "model_unavailable"
+        assert models() == [MODEL]
         if source != "call":
             defaults = call(d, "capabilities")["defaults"]
             assert defaults["model"] == defaults["effective_model"] == MODEL

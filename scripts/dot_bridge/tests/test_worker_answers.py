@@ -28,3 +28,28 @@ def test_known_limit_refuses_before_acceptance(dispatcher, tmp_path, action):
     accepted = tool(d, action, name="job", force=True, **args)
     assert not accepted["isError"]
     finish_batch(d, "job", 1 if action == "spawn" else 2)
+
+
+def test_named_model_refusal_expires_and_names_accepted_alternative(dispatcher):
+    from test_default_model import ALT, MODEL, account
+    from dot_bridge import model_health
+
+    d, bundle = dispatcher
+    home = d.team.root.parent.parent
+    models = account(d, bundle, home, MODEL)
+    tool(d, "spawn", name="one", prompt="work", model=ALT)
+    finish_batch(d, "one")
+    tool(d, "spawn", name="two", prompt="work", model=MODEL)
+    finish_batch(d, "two")
+    error = tool(d, "spawn", name="three", prompt="work", model=MODEL)
+    assert error["isError"] and error["structuredContent"]["code"] == "model_unavailable"
+    assert ALT in error["structuredContent"]["error"]
+    assert models() == [ALT, MODEL]
+    with pytest.MonkeyPatch.context() as patch:
+        from unittest.mock import Mock
+
+        patch.setattr(model_health, "time", Mock(time=lambda: time.time() + 61))
+        accepted = tool(d, "spawn", name="three", prompt="work", model=MODEL)
+        assert not accepted["isError"]
+        finish_batch(d, "three")
+        assert models() == [ALT, MODEL, MODEL]

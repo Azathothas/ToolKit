@@ -223,7 +223,7 @@ def test_model_cost_observations(tmp_path, services, capsys):
 
 
 @pytest.mark.parametrize("batch", [False, True])
-def test_explicit_spawn_warning(dispatcher, tmp_path, batch):
+def test_explicit_spawn_warning(dispatcher, tmp_path, batch, monkeypatch):
     d, b = dispatcher
     home = tmp_path / "home"
     write_auth_json(home)
@@ -234,6 +234,10 @@ def test_explicit_spawn_warning(dispatcher, tmp_path, batch):
     args = dict(name="job", model=MODEL, prompt="run", request_key="once")
     if batch:
         args["assignments"] = [dict(name="a", prompt="run"), dict(name="b", model=ALT, prompt="run")]
+    refusal = tool(d, "spawn", **args)
+    assert refusal["isError"] and ALT in refusal["structuredContent"]["error"]
+    now = model_health.time.time()
+    monkeypatch.setattr(model_health, "time", Mock(time=lambda: now + 61))
     reply = tool(d, "spawn", **args)
     finish_batch(d, "job")
     for receipt in (reply, tool(d, "spawn", **args)):
