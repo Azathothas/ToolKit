@@ -79,7 +79,7 @@ def prepare(project, work, *, timer_handover=False):
     archive = work / "candidate.zip"
     subprocess.run(["git", "-C", repo, "archive", "--format=zip", "--prefix=source/", "-o", archive, base], check=True)
     tree = subprocess.check_output(["git", "-C", repo, "rev-parse", base + "^{tree}"], text=True).strip()
-    projects = {"0.2.4": unpack_project(archive, work / "candidate", expected_tree=tree)}
+    projects = {"0.2.5": unpack_project(archive, work / "candidate", expected_tree=tree)}
     for version, (commit, tree) in RELEASES.items():
         if timer_handover and version != "0.2.2":
             continue
@@ -92,7 +92,7 @@ def prepare(project, work, *, timer_handover=False):
         wheel_in(out, "dot-bridge-v" + version)
     packages = work / "packages"
     packages.mkdir()
-    locked_wheels(projects["0.2.4"], packages)
+    locked_wheels(projects["0.2.5"], packages)
     # uv can install every runtime dependency from the lock after the release mirror disconnects.
     (work / "uv-test.toml").write_text(
         "no-index = true\nfind-links = [" + json.dumps(str(packages)) + "]\n", encoding="utf-8"

@@ -1,4 +1,4 @@
-# dot-bridge 0.2.4
+# dot-bridge 0.2.5
 
 Apps connect faster, especially when they reconnect.
 You can pause new gateway conversations on one account while its running answers finish.

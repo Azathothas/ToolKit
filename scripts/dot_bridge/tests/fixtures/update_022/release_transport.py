@@ -13,7 +13,7 @@ from pathlib import Path
 def mirror(protect):
     wheels = {
         "dot-bridge-v0.2.2": os.environ["UPGRADE_TEST_PREVIOUS"],
-        "dot-bridge-v0.2.4": os.environ["UPGRADE_TEST_CANDIDATE"],
+        "dot-bridge-v0.2.5": os.environ["UPGRADE_TEST_CANDIDATE"],
     }
 
     urlopen = urllib.request.urlopen

@@ -27,6 +27,6 @@ with store.lock(
         assert __version__ == "0.2.2" and not conversation.generation
         conversation.save(route, response="first")
     else:
-        assert mode == "resume" and __version__ == "0.2.4"
+        assert mode == "resume" and __version__ == "0.2.5"
         assert conversation.route == route and conversation.response == "first"
         conversation.save(conversation.route, response="next")

@@ -28,16 +28,16 @@ def test_verified_mirror_wheel_is_built_once_and_checks_requested_version(tmp_pa
         assert (argv[-1] / "pyproject.toml").read_bytes() == b"approved project"
         output = argv[-2]
         output.mkdir()
-        with zipfile.ZipFile(output / "dot_bridge-0.2.4-py3-none-any.whl", "w") as wheel:
-            wheel.writestr("dot_bridge-0.2.4.dist-info/METADATA", "Name: dot-bridge\nVersion: 0.2.4\n")
+        with zipfile.ZipFile(output / "dot_bridge-0.2.5-py3-none-any.whl", "w") as wheel:
+            wheel.writestr("dot_bridge-0.2.5.dist-info/METADATA", "Name: dot-bridge\nVersion: 0.2.5\n")
 
     monkeypatch.setattr(release_archive.subprocess, "run", build)
     args = "uv", str(archive), digest, cache
     with pytest.raises(ValueError, match="requested release"):
         release_archive.prepared_wheel(*args, "dot-bridge-v0.2.9")
     assert not (cache / digest).exists()
-    wheel = release_archive.prepared_wheel(*args, "dot-bridge-v0.2.4")
-    assert release_archive.prepared_wheel(*args, "dot-bridge-v0.2.4") == wheel
+    wheel = release_archive.prepared_wheel(*args, "dot-bridge-v0.2.5")
+    assert release_archive.prepared_wheel(*args, "dot-bridge-v0.2.5") == wheel
     assert len(calls) == 2 and wheel.is_file()
     archive.write_bytes(b"changed")
     with pytest.raises(ValueError, match="SHA-256 mismatch"):

@@ -118,7 +118,7 @@ from pathlib import Path
 from dot_bridge import __version__, affinity, compute_group
 from dot_bridge.compute_guest_bake import inputs
 from dot_bridge.profiles import load_dot_pool, resolve_profile, MANAGED_PRINCIPAL
-assert __version__ == "0.2.4"
+assert __version__ == "0.2.5"
 home = Path(sys.argv[1])
 inbox = home / "guest-inbox"
 inbox.mkdir()
@@ -194,6 +194,6 @@ def test_installed_return_preserves_the_populated_home(pc):
     }
     (pc.tmp / "round-trip-evidence.json").write_text(json.dumps(proof, indent=2))
     assert (
-        back["version"] == back["path_version"] == "0.2.2" and forward["version"] == forward["path_version"] == "0.2.4"
+        back["version"] == back["path_version"] == "0.2.2" and forward["version"] == forward["path_version"] == "0.2.5"
     ), proof
     assert not lost_back and not lost_forward, proof

@@ -333,7 +333,7 @@ def test_windows_release_command_runs_from_the_verified_script_folder(tmp_path):
     import re
     import subprocess
 
-    tag = "dot-bridge-v0.2.4"
+    tag = "dot-bridge-v0.2.5"
     (tmp_path / "install.ps1").write_text("param([string]$Ref)\nWrite-Output $Ref\n", encoding="utf-8")
     for skill in (False, True):
         guide = docs.release_install({"bridge.tag": tag}, skill=skill)

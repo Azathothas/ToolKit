@@ -65,7 +65,7 @@ def test_idle_released_timer_hands_over_after_selection(pc):
         deadline = time.monotonic() + 30
         while True:
             lines = (home / "timer-visits").read_text().splitlines()
-            if new := next((line.split() for line in lines if line.startswith("0.2.4 ")), None):
+            if new := next((line.split() for line in lines if line.startswith("0.2.5 ")), None):
                 break
             assert time.monotonic() < deadline
             time.sleep(0.05)
@@ -96,9 +96,9 @@ def test_purchase_waits_for_released_timer_to_finish_renewal(pc):
             reply = json.loads(stdout)
             assert command.returncode == 0 and reply["state"] == "ready", (reply.get("reason"), reply.get("detail"))
         guest = json.loads((home / ".dot_bridge/env/leases.json").read_bytes())[reply["handle"]]["compute"]
-        assert guest["admission"] == "admitted" and guest["timer"]["visitor"] == "0.2.4"
+        assert guest["admission"] == "admitted" and guest["timer"]["visitor"] == "0.2.5"
         assert log.read_text().count("handover") == 1
-        assert (home / "purchases").read_text().splitlines() == ["0.2.4"]
+        assert (home / "purchases").read_text().splitlines() == ["0.2.5"]
         assert timer.wait(15) == 0
 
 

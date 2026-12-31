@@ -19,7 +19,7 @@ def test_separate_inventories_after_updating(pc):
     assert expected["left"].isdisjoint(expected["right"])
     assert len(set(json.loads(before[0])) & set(json.loads(before[1]))) == 28
     result = json.loads(pc.run(pc.launcher, "update", "--to", TAG, "--json").stdout)
-    assert result["path_version"] == "0.2.4" and not result["profile_errors"]
+    assert result["path_version"] == "0.2.5" and not result["profile_errors"]
 
     def inventory(name):
         cli = [pc.launcher, "--codex-home", homes[name]]

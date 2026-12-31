@@ -34,7 +34,7 @@ if action == "stale":
         assign(home, first, "retained-client")
     print("stored", flush=True)
 elif action == "extend-schema":
-    assert __version__ == "0.2.4"
+    assert __version__ == "0.2.5"
     row = manager.record(first)
     row["future_fields"] = row["compute"]["future_fields"] = marker
     manager._store(first, row)

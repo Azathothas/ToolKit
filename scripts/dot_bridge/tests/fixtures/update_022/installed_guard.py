@@ -53,7 +53,7 @@ def install():
         if "update" in sys.argv and fault and fault != "network":
             from faults import arm
 
-            arm(fault, "dot-bridge-v0.2.4")
+            arm(fault, "dot-bridge-v0.2.5")
     if os.environ.get("UPGRADE_TEST_PURCHASE") and "up" in sys.argv:
         from timer_purchase import install as install_purchase
 
