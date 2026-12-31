@@ -229,18 +229,22 @@ def test_warp_is_closed_when_the_guest_did_not_join(monkeypatch, wish, node, sai
 def test_an_admission_without_a_tailnet_ends_with_warp_closed(lease, monkeypatch, outcome):  # noqa: F811
     """The real certification: the enrollment is skipped or refused, and then the router hears it."""
     row = admitted_row(lease, admission="certifying", guest_options={"persistent": False, "enrollment_optional": True})
+    row["compute"]["guest_route"] = {"way": "warp", "since": 1}
     row["compute"].update(tailnet_wish="yes", ssh={**LISTENER, "origin": "https://lease.chatgpt.site"})
     lease.m._store(HANDLE, row)
     enroll = Mock(return_value="unconfigured", side_effect=None if outcome == "unconfigured" else REFUSED)
     said = []
     monkeypatch.setattr(tailnet, "enroll", enroll)
-    monkeypatch.setattr(guest, "seen", lambda *a, **env: said.append(env) or dict(LISTENER))
+    monkeypatch.setattr(
+        guest, "seen", lambda *a, **env: said.append(env) or dict(LISTENER, network="podnet", route="out")
+    )
     monkeypatch.setattr(admission, "owner_check", lambda *a: {"ok": True})
     monkeypatch.setattr(admission, "certify", lambda *a: None)
-    monkeypatch.setattr(admission, "guest_checks", lambda *a, **k: {})
+    monkeypatch.setattr(admission, "guest_checks", lambda *a, **k: {"tls": {"state": "whole", "at": 1}})
     monkeypatch.setattr(admission, "remote", lambda *a, **k: "")
     monkeypatch.setattr(admission.subprocess, "run", Mock())
     admission.certification(lease.m, HANDLE, row)
+    assert "tls" not in row["compute"]  # The certificate belonged to the route before settlement.
     assert said == [{"DOT_BRIDGE_GUEST_TAILNET": "no"}] and row["compute"]["tailnet_wish"] == "no"
 
 

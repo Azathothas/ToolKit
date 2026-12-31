@@ -1655,6 +1655,8 @@ def certification(manager, worker, row):
             # The portal is closed. Its fault stays in `routes`, and compute up --resume checks it again.
             available, complete, routes[compute_platform.ROUTE] = [compute_platform.ROUTE], True, instead
     checks["R2"] = dict(ok=complete, at=time.time(), reason="verified" if complete else "route_unverified")
+    observed_route = member.get("guest_route")
+    observed_life = (member.get("ssh") or {}).get("life")
     if complete:
         step("checking tools, network and clock")
         checks.update(guest_checks(manager, worker, row, available[0], observe_check=observed_check))
@@ -1753,7 +1755,12 @@ def certification(manager, worker, row):
 
         observe_road(manager, worker, row, first=True)
     local(manager, worker, row)
-    if observed_tls := checks.pop("tls", None):
+    observed_tls = checks.pop("tls", None)
+    if (
+        observed_tls
+        and member.get("guest_route") == observed_route
+        and (member.get("ssh") or {}).get("life") == observed_life
+    ):
         member["tls"] = observed_tls
     member["core_checks"], member["tool_checks"] = check_groups(member, checks)
     member.update(routes=routes, checks=checks, checks_completed_at=time.time())
