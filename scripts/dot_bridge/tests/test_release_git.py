@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: 0BSD
+import hashlib
+import io
+import zlib
+
+import pytest
+
+from dot_bridge import release_archive as archive
+
+
+TAG = "dot-bridge-v1.2.3"
+TREE = "1" * 40
+OBJECT = f"tree {TREE}\n\nfixture\n".encode()
+COMMIT = hashlib.sha1(b"commit " + str(len(OBJECT)).encode() + b"\0" + OBJECT).hexdigest()
+
+
+def packet(data):
+    return f"{len(data) + 4:04x}".encode() + data
+
+
+def advertisement(*refs):
+    records = [(COMMIT, "HEAD"), *refs]
+    return (
+        packet(b"# service=git-upload-pack\n")
+        + b"0000"
+        + b"".join(
+            packet(f"{oid} {name}".encode() + (b"\0shallow filter" if name == "HEAD" else b"") + b"\n")
+            for oid, name in records
+        )
+        + b"0000"
+    )
+
+
+def pack(oid, body):
+    assert 16 <= len(body) < 128
+    data = b"PACK\0\0\0\2\0\0\0\1" + bytes((0x90 + len(body) % 16, len(body) // 16)) + zlib.compress(body)
+    return packet(b"shallow " + oid.encode()) + b"0000" + packet(b"NAK\n") + data + hashlib.sha1(data).digest()
+
+
+@pytest.mark.parametrize("annotated", [True, False])
+def test_git_verifies_tree_of_exact_advertised_tag(monkeypatch, annotated):
+    name = "refs/tags/" + TAG
+    refs = [("2" * 40, name), (COMMIT, name + "^{}")] if annotated else [(COMMIT, name)]
+
+    def fetch(request, timeout):
+        if isinstance(request, str):
+            return io.BytesIO(advertisement(*refs))
+        assert request.full_url == archive.REPOSITORY + "/git-upload-pack"
+        assert packet(b"want " + COMMIT.encode() + b" filter\n") in request.data
+        return io.BytesIO(pack(COMMIT, OBJECT))
+
+    monkeypatch.setattr(archive, "open_release", fetch)
+    assert archive.git_tag_commit(TAG) == COMMIT
+    assert archive.git_commit_tree(COMMIT) == TREE
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        advertisement((COMMIT, "refs/heads/" + TAG)),
+        advertisement((COMMIT, "refs/tags/" + TAG + "^{}")),
+        b"<html>",
+        advertisement()[:-1],
+    ],
+)
+def test_missing_wrong_or_incomplete_tag_ref_fails(monkeypatch, response):
+    monkeypatch.setattr(archive, "open_release", lambda *_a, **_kw: io.BytesIO(response))
+    with pytest.raises(ValueError):
+        archive.git_tag_commit(TAG)
+
+
+def test_pack_with_different_commit_cannot_supply_a_tree(monkeypatch):
+    wrong = "3" * 40
+    monkeypatch.setattr(archive, "open_release", lambda *_a, **_kw: io.BytesIO(pack(wrong, OBJECT)))
+    with pytest.raises(ValueError, match="commit"):
+        archive.git_commit_tree(wrong)

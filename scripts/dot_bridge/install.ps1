@@ -159,9 +159,11 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from email.parser import BytesParser
 from http.client import HTTPException, IncompleteRead
+from io import BytesIO
 from pathlib import Path, PureWindowsPath
 
 
@@ -243,6 +245,102 @@ def release_metadata(url):
         raise ValueError("The release site sent an incomplete reply. Retry the download.") from None
     except (HTTPException, OSError, ValueError):
         raise ValueError("Could not read release metadata. Check access to the release site, then retry.") from None
+
+
+def git_reply(request, limit):
+    with open_release(request, timeout=20) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("Oversized Git release reply. Check the release site and retry.")
+    return data
+
+
+def packet(line):
+    return f"{len(line) + 4:04x}".encode("ascii") + line
+
+
+def read_packet(stream):
+    size = stream.read(4)
+    if size == b"0000":
+        return None
+    if not re.fullmatch(b"[0-9a-f]{4}", size):
+        raise ValueError("Invalid Git packet. Check the release site and retry.")
+    count = int(size, 16) - 4
+    if count < 0 or len(line := stream.read(count)) != count:
+        raise ValueError("Incomplete Git packet. Retry the release download.")
+    return line
+
+
+def git_tag_commit(tag):
+    """Read the protocol v0 advertisement, including annotated tags' peeled IDs."""
+    stream = BytesIO(git_reply(REPOSITORY + "/info/refs?service=git-upload-pack", 8 * 1024**2))
+    if read_packet(stream) != b"# service=git-upload-pack\n" or read_packet(stream) is not None:
+        raise ValueError("Invalid Git ref advertisement. Check the release site and retry.")
+    ref = b"refs/tags/" + tag.encode("ascii")
+    matches = {}
+    while (line := read_packet(stream)) is not None:
+        oid, _, name = line.rstrip(b"\n").partition(b"\0")[0].partition(b" ")
+        if name in (ref, ref + b"^{}"):
+            if name in matches or not re.fullmatch(b"[0-9a-f]{40}", oid):
+                raise ValueError("Invalid release tag identity. Check the tag and retry.")
+            matches[name] = oid.decode("ascii")
+    if stream.read(1) or ref not in matches:
+        raise ValueError(f"Cannot find the exact Git tag {tag}. Check the requested release.")
+    return matches.get(ref + b"^{}", matches[ref])
+
+
+def git_commit_tree(commit):
+    """Ask for one shallow commit with no trees or blobs. Bind its tree to the requested object ID."""
+    oid = commit.encode("ascii")
+    body = packet(b"want " + oid + b" filter\n") + packet(b"deepen 1\n") + packet(b"filter tree:0\n")
+    request = urllib.request.Request(
+        REPOSITORY + "/git-upload-pack",
+        data=body + b"0000" + packet(b"done\n"),
+        headers={"Content-Type": "application/x-git-upload-pack-request"},
+    )
+    stream = BytesIO(git_reply(request, 2 * 1024**2))
+    line = read_packet(stream)
+    if line == b"shallow " + oid or line == b"shallow " + oid + b"\n":
+        line = read_packet(stream)
+    if line is None:
+        line = read_packet(stream)
+    pack = stream.read()
+    error = "Cannot verify the Git commit. Check the requested release and retry."
+    if (
+        line != b"NAK\n"
+        or len(pack) < 34
+        or pack[:12] != b"PACK\0\0\0\2\0\0\0\1"
+        or hashlib.sha1(pack[:-20]).digest() != pack[-20:]
+    ):
+        raise ValueError(error)
+    # Pack v2 encodes the type and four size bits first, then seven size bits per byte.
+    first = pack[12]
+    if (first >> 4) & 7 != 1:
+        raise ValueError(error)
+    size, byte, offset, shift = first & 15, first, 13, 4
+    while byte & 128:
+        if offset >= len(pack) - 20 or shift > 25:
+            raise ValueError(error)
+        byte = pack[offset]
+        size |= (byte & 127) << shift
+        shift += 7
+        offset += 1
+    if size > 2 * 1024**2:
+        raise ValueError(error)
+    decoder = zlib.decompressobj()
+    try:
+        contents = decoder.decompress(pack[offset:-20], size + 1)
+    except zlib.error:
+        raise ValueError(error) from None
+    if (
+        len(contents) != size
+        or not decoder.eof
+        or decoder.unused_data
+        or git_object(b"commit", contents).hex() != commit
+        or not (tree := re.match(rb"tree ([0-9a-f]{40})\n", contents))
+    ):
+        raise ValueError(error)
+    return tree[1].decode("ascii")
 
 
 def resolve_archive(ref, read=None):
