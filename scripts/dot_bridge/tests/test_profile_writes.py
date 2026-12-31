@@ -231,3 +231,47 @@ def test_doctor_names_legacy_windows_folder_once_and_its_command_closes_it(tmp_p
     command = advice[0].split("Run in PowerShell: ", 1)[1]
     subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], check=True)
     assert not owner_only.shared(folder)
+
+
+def test_legacy_windows_mkdir_never_inherits_the_parent(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import sys
+
+    calls = []
+
+    class Folder:
+        def absolute(self):
+            return self
+
+        parts = (".dot_bridge",)
+
+        def mkdir(self, mode):
+            pytest.fail("legacy mkdir ignores mode")
+
+    folder = Folder()
+    with monkeypatch.context() as m:
+        m.setattr(user_scheduler, "_windows_private_directory", calls.append, raising=False)
+        m.setattr(sys, "version_info", (3, 11, 9))
+        m.setitem(sys.modules, "os", SimpleNamespace(name="nt"))
+        user_scheduler.make_directory(folder)
+    assert calls == [folder]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows ACLs")
+def test_private_windows_creation_under_shared_folder(tmp_path):
+    import subprocess
+    from dot_bridge import owner_only
+
+    parent = tmp_path / ".dot_bridge"
+    parent.mkdir()
+    subprocess.run(["icacls", str(parent), "/grant", "*S-1-5-32-545:(OI)(CI)RX"], check=True, capture_output=True)
+    legacy = parent / "legacy"
+    user_scheduler._windows_private_directory(legacy)
+    nested = parent / "private" / "nested"
+    user_scheduler.make_directory(nested, parents=True)
+    for path in (legacy, nested.parent, nested):
+        child = path / "file"
+        child.touch()
+        assert not owner_only.shared(path) and not owner_only.shared(child)
+    user_scheduler.make_directory(parent, exist_ok=True)
+    assert owner_only.shared(parent)

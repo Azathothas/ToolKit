@@ -60,6 +60,29 @@ def restrict_profile_directory(path, expected):
         os.close(fd)
 
 
+def _windows_private_directory(path):
+    """Create with a protected inheritable ACL even where mkdir ignores 0700."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("descriptor", ctypes.c_void_p), ("inherit", wintypes.BOOL)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    descriptor = ctypes.c_void_p()
+    # System, administrators and the owner, as for mkdir(0700) on newer Python.
+    acl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(acl, 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attributes = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+        if not kernel.CreateDirectoryW(str(path), ctypes.byref(attributes)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.LocalFree(descriptor)
+
+
 def make_directory(path, mode=0o777, *, parents=False, exist_ok=False, dir_fd=None):
     """Path.mkdir with private intermediate directories inside a profile."""
     # Transfer writers already hold the parent open. Keep the mkdir relative to that handle.
@@ -77,6 +100,11 @@ def make_directory(path, mode=0o777, *, parents=False, exist_ok=False, dir_fd=No
     import stat
 
     try:
+        if os.name == "nt":
+            import sys
+
+            if sys.version_info < (3, 11, 10) or (3, 12) <= sys.version_info < (3, 12, 4):
+                return _windows_private_directory(path)
         path.mkdir(mode=wanted)
     except FileNotFoundError:
         if not parents:
@@ -87,7 +115,7 @@ def make_directory(path, mode=0o777, *, parents=False, exist_ok=False, dir_fd=No
         if exist_ok and path.is_dir():
             return
         raise
-    # Python 3.13 creates the Windows ACL at mkdir. POSIX owner bits may need restoration.
+    # POSIX owner bits may need restoration.
     if os.name == "nt":
         return
     created = path.lstat()

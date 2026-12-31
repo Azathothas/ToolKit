@@ -727,7 +727,10 @@ def plan(
     args = (remote, stage, port, config, skill_hash, stamp, payload, bundle_hash, legacy, old_hint)
     from .profile_paths import creation_mode, make_directory, restrict_profile_directory
 
+    from .user_scheduler import _windows_private_directory
+
     program = f"""{inspect.getsource(creation_mode)}
+{inspect.getsource(_windows_private_directory)}
 {inspect.getsource(restrict_profile_directory)}
 {inspect.getsource(make_directory)}
 {inspect.getsource(reconcile)}
