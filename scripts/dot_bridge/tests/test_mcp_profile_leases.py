@@ -262,16 +262,16 @@ def test_duplicate_env_handles_adopt_and_stop_only_in_named_account(tmp_path, mo
 @pytest.mark.parametrize(
     "offered, compute, full",
     [
-        # Pin both tool listings, including the skip_copy option on compute_down.
+        # Pin both tool listings, including route options on compute_up and skip_copy on compute_down.
         (
             False,
-            "50c301b4462dfaa4ce4e6221a891c0d4d8dee8fbae48e2c05ea94953b018b1ed",  # PinnedSha256
-            "f933298524339e14da1404d6e6991de72ef8461a207476f6158c1c9392ced422",  # PinnedSha256
+            "44b6b32fb0769c5c7bed3c22e23a952ecfbd7ce6fb7ac1560880b1a59f65c555",  # PinnedSha256
+            "ece6118cba9812fcef2580fa8048e2fbe04e7409d8f3eab839b2d073d1d5c3f2",  # PinnedSha256
         ),
         (
             True,
-            "dd7e48fefc23fe5c2813286360985a87de7356775df6c5e76e128ce70825cf17",  # PinnedSha256
-            "b365375a0a1d8ac15109d70379b84fe167f65903ee8c584946d35711233b36bd",  # PinnedSha256
+            "76776d5d86aab1e8866b2ef42b968aa194a4bf28f2fc6ac7599e5eb39426dd49",  # PinnedSha256
+            "60b6bcf765f2ccec51c2485521f6879a74c954a3ef39b4d52a0e5a4b0e6cfd0c",  # PinnedSha256
         ),
     ],
 )

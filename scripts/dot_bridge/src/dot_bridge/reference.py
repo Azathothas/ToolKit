@@ -3564,14 +3564,39 @@ The container has the file `/workspace/HANDLE/vm/user.rules` for your own rules,
 No rule opens the private networks: the router keeps every guest away from them.
 
 The credential is tried first. If the guest does not join, because it is skipped or refused, its router starts again
-without the session. Without credentials or a request to join, the guest opens no WARP session and registers no device. To join later, run
+without the session. On the out route, a guest without credentials or a request to join opens no WARP session and
+registers no device. To join later, run
 `compute up --resume LEASE --tailscale-credential-file FILE`: its router starts again with the session, and the guest goes on.
 
-Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select `via: warp`: guest TCP, UDP and DNS then travel end
-to end inside WARP, so guest tools and stock tailscaled see public certificates. Behind a TLS-intercepting proxy,
-podnet carries WARP through its relay. A state directory of its own keeps the WARP device across guest restarts. When
-the WARP route fails to start or loses egress, the guest moves to `via: out`, then to passt. Startup or egress failure
-of `via: out` selects passt automatically.
+On the default route, `out`, the platform proxy ends each TLS connection and opens another one to the destination.
+It can read the address, headers and body, including access tokens. We have no evidence that it keeps any of them.
+Plain machines always use this proxy. The passt route also uses it.
+
+On one guest with podnet beta.32, `out` was faster for one large download.
+A single 25 MB download reached 35 to 56 MB/s on `out`.
+WARP reached 10 to 11 MB/s on one stream and 41 to 43 MB/s downloading 1 GB across 16 streams.
+
+For a new guest, run `dot_bridge compute up dev --via warp`. WARP carries TCP, UDP and DNS through a tunnel.
+On this route, TLS stays intact between the guest and the destination. The platform proxy cannot read the headers or body.
+Podnet uses its relay behind the proxy and keeps the WARP device across restarts.
+Choose `--via out` to use the proxy directly. The MCP tool `compute_up` takes `via` and `no_fallback`.
+An explicit route overrides DOT_BRIDGE_GUEST_PODNET_VIA, which overrides `guest_via` in `[dot_bridge.compute]`.
+An existing disk keeps its route. A replacement inherits the original choice.
+
+If WARP fails at startup or loses connectivity, the guest tries out, then passt.
+Run `dot_bridge compute up dev --via warp --no-fallback` to keep the guest offline when WARP fails.
+This guest does not trust the proxy certificate. With `--via out`, `--no-fallback` rules out passt.
+Set `guest_fallback = false` in the same table to disable fallback for new guests.
+After an outage, try `dot_bridge compute guest restart dev`.
+
+The TLS column in `dot_bridge compute top` shows the result of a handshake from inside the machine.
+`READABLE` means the proxy certificate verified the connection. `whole` means public roots verified it without that certificate.
+`?` means the check could not tell. A check covers the tested connection only.
+It runs at admission, every six hours and after a guest start or route change.
+Use `dot_bridge compute status dev --json` to see the issuer, check time, actual route and requested route under `tls`.
+The same details appear in `compute top --json` and `compute check dev --json`.
+Top and check flag a fallback or a certificate that disagrees with the router.
+`dot_bridge events` reports a fallback and the return to the chosen route. `dot_bridge doctor` counts readable machines.
 
 When the router ends, its supervisor starts it again alone. The guest connects its network link to it by itself, and
 programs in the guest go on. Connections through the router end. If the guest has no network after 60 s, or the router
