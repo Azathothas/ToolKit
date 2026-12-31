@@ -120,6 +120,10 @@ def remote(manager, item, handle, verb, *args):
         require_recovery(manager, row)
     ((kind, mark),) = expected.items()
     script = Path(replace_files.__file__).read_text(encoding="utf-8")
+    if verb == "pack":
+        from . import compute_clone_sparse
+
+        script = Path(compute_clone_sparse.__file__).read_text(encoding="utf-8") + "\n" + script
     if verb == "repos":
         script = Path(replace_repos.__file__).read_text(encoding="utf-8") + "\n" + script
     argv = ["python3", "-IB", "-c", script, verb, item["id"], kind, mark, *args]

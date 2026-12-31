@@ -450,3 +450,33 @@ def test_mapped_writer_keeps_its_name_after_closing_the_descriptor(tmp_path, mon
         for mapping in mappings:
             mapping.close()
     assert target.read_bytes() == b"map" and src.read_bytes() == b"new"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The replacement filesystem is Linux")
+def test_replacement_preserves_sparse_allocation_links_and_nanosecond_times(tmp_path):
+    from dot_bridge import replace_files as files
+
+    tree = tmp_path / "original"
+    tree.mkdir()
+    sparse = tree / "disk"
+    with sparse.open("wb") as output:
+        output.write(b"begin")
+        output.seek(16 << 20)
+        output.write(b"end")
+    os.link(sparse, tree / "alias")
+    (tree / "link").symlink_to("disk")
+    when = 1700000000123456789
+    os.utime(sparse, ns=(when, when))
+    os.utime(tree / "link", ns=(when, when), follow_symlinks=False)
+    os.utime(tree, ns=(when, when))
+    archive = tmp_path / "entry.tar"
+    restored = tmp_path / "restored"
+    expected = files.digest(tree)
+    files.pack(tree, archive, expected)
+    files.install(restored, archive, expected)
+    assert archive.stat().st_size < 128 << 10
+    disk = restored / "disk"
+    assert disk.stat().st_blocks == sparse.stat().st_blocks
+    assert disk.samefile(restored / "alias")
+    assert disk.stat().st_mtime_ns == restored.stat().st_mtime_ns == (restored / "link").lstat().st_mtime_ns == when
+    assert disk.read_bytes() == sparse.read_bytes()

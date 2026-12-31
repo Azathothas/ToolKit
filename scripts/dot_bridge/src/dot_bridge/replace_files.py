@@ -238,13 +238,60 @@ def changed_paths(root, manifest, selected=(), notice=None):
     )
 
 
+class ExtentReader:
+    """Present consecutive archive bytes from the allocated ranges of one sparse file."""
+
+    def __init__(self, stream, extents):
+        self.stream = stream
+        self.extents = iter(extents)
+        self.remaining = 0
+
+    def read(self, size):
+        chunks = []
+        while size:
+            if not self.remaining:
+                extent = next(self.extents, None)
+                if extent is None:
+                    break
+                offset, self.remaining = extent
+                self.stream.seek(offset)
+            count = min(self.remaining, size)
+            data = self.stream.read(count)
+            if len(data) != count:
+                raise Changed("The source changed during copy.")
+            chunks.append(data)
+            self.remaining -= count
+            size -= count
+        return b"".join(chunks)
+
+
 class Archive(tarfile.TarFile):
     def gettarinfo(self, name=None, arcname=None, fileobj=None):
-        self.inodes.clear()  # Else a second hard link has no content of its own in the archive.
         member = super().gettarinfo(name, arcname, fileobj)
+        info = os.lstat(name)
+        member.pax_headers.update(atime_ns=str(info.st_atime_ns), mtime_ns=str(info.st_mtime_ns))
         if privileged() and (attrs := attributes(name)):
             member.pax_headers["dot_bridge.xattrs"] = json.dumps(attrs)
         return member
+
+    def addfile(self, member, fileobj=None):
+        if fileobj is not None:
+            info = os.fstat(fileobj.fileno())
+            if getattr(info, "st_blocks", float("inf")) * 512 < member.size:
+                if __package__:
+                    from .compute_clone_sparse import data_extents as extents_of
+                elif "data_extents" in globals():  # The inline guest program includes the extent reader.
+                    extents_of = globals()["data_extents"]
+                else:
+                    from compute_clone_sparse import data_extents as extents_of
+
+                extents = extents_of(fileobj, member.size)
+                if extents is not None:
+                    member.pax_headers["GNU.sparse.size"] = str(member.size)
+                    member.pax_headers["GNU.sparse.map"] = ",".join(str(n) for pair in extents for n in pair) or "0,0"
+                    member.size = sum(size for _, size in extents)
+                    fileobj = ExtentReader(fileobj, extents)
+        return super().addfile(member, fileobj)
 
 
 def pack(root, archive, expected):
@@ -500,7 +547,7 @@ def install(target, archive, expected, previous=None, *, intent=None):
     scratch = [folder.name, target.name, info.st_dev, info.st_ino, expected, previous]
     write_receipt(receipt, scratch)
     try:
-        links, files, seen = [], [], set()
+        links, files, seen = [], [], {}
         with tarfile.open(archive, mode="r:") as tar:
             members = tar.getmembers()
             for member in members:
@@ -510,15 +557,19 @@ def install(target, archive, expected, previous=None, *, intent=None):
                     or path.parts[0] != "tree"
                     or ".." in path.parts
                     or path in seen
-                    or not (member.isfile() or member.isdir() or member.issym())
+                    or not (member.isfile() or member.isdir() or member.issym() or member.islnk())
                     or not privileged()
                     and member.mode & 0o7000
                 ):
                     raise ValueError("Unsupported archive entry.")
-                seen.add(path)
+                if member.islnk():
+                    original = seen.get(PurePosixPath(member.linkname))
+                    if not original or not original.isfile():
+                        raise ValueError("Invalid archive hard link.")
+                seen[path] = member
                 if privileged() and not (0 <= member.uid < 2**32 - 1 and 0 <= member.gid < 2**32 - 1):
                     raise ValueError("Unsupported numeric owner.")
-                (links if member.issym() else files).append(member)
+                (links if member.issym() or member.islnk() else files).append(member)
 
             def checked(member, destination):
                 safe = tarfile.data_filter(member, destination)
@@ -534,7 +585,10 @@ def install(target, archive, expected, previous=None, *, intent=None):
             mode = stat.S_IMODE(times.st_mode)
             if not mode & stat.S_IWUSR:  # The folder has its final mode already.
                 os.chmod(place.parent, mode | stat.S_IWUSR)
-            os.symlink(member.linkname, place)
+            if member.islnk():
+                os.link(Path(folder) / member.linkname, place, follow_symlinks=False)
+            else:
+                os.symlink(member.linkname, place)
             if not mode & stat.S_IWUSR:
                 os.chmod(place.parent, mode)
             os.utime(place, (member.mtime, member.mtime), follow_symlinks=False)
@@ -550,6 +604,10 @@ def install(target, archive, expected, previous=None, *, intent=None):
                 os.removexattr(place, key, follow_symlinks=False)
             for key, value in attrs.items():
                 os.setxattr(place, key, bytes.fromhex(value), follow_symlinks=False)
+        for member in reversed(members):
+            if "mtime_ns" in member.pax_headers:
+                times = (int(member.pax_headers["atime_ns"]), int(member.pax_headers["mtime_ns"]))
+                os.utime(Path(folder) / member.name, ns=times, follow_symlinks=False)
         tree = Path(folder) / "tree"
         if digest(tree) != expected:
             raise ValueError("The copied content or permissions changed.")

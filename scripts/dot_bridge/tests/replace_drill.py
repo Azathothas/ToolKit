@@ -66,6 +66,7 @@ def run(drill, names):
             for file in (
                 SOURCE / "replace_files.py",
                 SOURCE / "replace_repos.py",
+                SOURCE / "compute_clone_sparse.py",
                 SOURCE / "job_remote.py",
                 HERE / "replace_probe.py",
             ):
