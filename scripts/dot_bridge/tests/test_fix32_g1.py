@@ -2,6 +2,7 @@
 """Network loss during provider tool delivery, with the real HTTP and worker paths."""
 
 import json
+import math
 import socket
 import ssl
 import threading
@@ -166,7 +167,8 @@ def test_outage_cap_survives_reload_without_isolation(h, monkeypatch):
 def test_hold_expires_as_one_typed_stream(h, monkeypatch, rate):
     body, headers, _, _ = interrupt(h, monkeypatch)
     elapsed = 0
-    wall, mono = time.time(), time.monotonic()
+    # At an uptime crossing a power of two, (mono + 900) - mono can round below 900.
+    wall, mono = time.time(), math.ceil(time.monotonic())
     clock = Mock(wraps=time)
     clock.time.side_effect = lambda: wall + elapsed * rate
     clock.monotonic.side_effect = lambda: mono + elapsed
