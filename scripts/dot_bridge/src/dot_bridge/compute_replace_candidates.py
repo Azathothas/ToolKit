@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Admission, comparison and guarded cleanup for the four leases in a replacement batch."""
 
+from contextvars import ContextVar
 import threading
 import time
 from types import SimpleNamespace
@@ -11,6 +12,10 @@ from .compute_draft import create_unconfirmed, service_time
 from .compute_job import disk_mark
 from .compute_session import alias_of
 from .errors import BridgeError
+
+
+# HTTP gateways set this for the current call. A direct client has no gateway account policy.
+purchase_check = ContextVar("replacement_purchase_check", default=None)
 
 
 def owned(rows, name, ident):
@@ -104,7 +109,7 @@ def select(source, speeds, causes, *, expected=None, clone=False):
     return min(choices)[1] if choices else None
 
 
-def resume_start(manager, worker, name, ident):
+def resume_start(manager, worker, name, ident, *, before_purchase=None):
     """Only a positive create receipt or proof that the request never left permits progress here."""
     from . import compute_draft
 
@@ -132,6 +137,8 @@ def resume_start(manager, worker, name, ident):
                     code="cleanup_pending",
                 )
             with compute_admission.authority_check(manager, worker, row):
+                if before_purchase:
+                    before_purchase()
                 manager._create(None, row, lambda: manager._store(worker, row))
         row["draft_id"], row["environment_id"] = compute_draft.identities(row)
         manager._store(worker, row)
@@ -192,6 +199,7 @@ def admit(manager, item, save, say=lambda text: None):
         from .compute_exchange import require_recovery
 
         require_recovery(manager, row)
+    before_purchase = purchase_check.get()
     guest = guest_options(member)
     writing = threading.RLock()  # One receipt for all four. Each start writes its handle there before it is sent.
     broken = {}
@@ -230,7 +238,9 @@ def admit(manager, item, save, say=lambda text: None):
         row = manager.record(handle) if handle else None
         if row and row.get("state") == "starting":
             write(handle=handle)
-            resume_start(manager, handle, name, item["id"])
+            resume_start(
+                manager, handle, name, item["id"], **({"before_purchase": before_purchase} if before_purchase else {})
+            )
         if handle and slot.get("ready"):
             return
         if not handle and item.get("target") == "--unfit":
@@ -274,6 +284,8 @@ def admit(manager, item, save, say=lambda text: None):
 
             launcher = copy(manager)
             launcher.tailscale_credential_file = member["tailscale_credential_file"]
+        if before_purchase and not handle:
+            before_purchase()
         report, code = compute_admission.launch(launcher, args)
         handle = owned(manager.records(), name, item["id"])
         write(**({"handle": handle} if handle else {}))

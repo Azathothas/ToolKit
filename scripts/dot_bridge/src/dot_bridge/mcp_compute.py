@@ -904,6 +904,32 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         report, code = compute_calls.reap(m, lease, dry_run=bool(args.get("dry_run")), visible=owned)
         return finish("compute_reap", args, ctx, report, code, lease)
 
+    def check_candidate_purchases(handler):
+        def call(args, ctx):
+            shares = getattr(dispatcher, "gateway_shares", None)
+            if (
+                not shares
+                or ctx.http_client is None
+                or not args.get("yes")
+                or args.get("dry_run")
+                or args.get("cancel")
+            ):
+                return handler(args, ctx)
+            from .compute_replace_candidates import purchase_check
+
+            def check():
+                if refusal := shares.paused(ctx.profile_ctx.name, "both"):
+                    raise refusal
+
+            token = purchase_check.set(check)
+            try:
+                return handler(args, ctx)
+            finally:
+                purchase_check.reset(token)
+
+        return call
+
+    @check_candidate_purchases
     def h_replace(args, ctx):
         from .compute_replace import command
 
@@ -1145,6 +1171,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
     ]
     if compute_clone.OFFERED:
 
+        @check_candidate_purchases
         def h_clone(args, ctx):
             owner = http_owner(dispatcher, ctx)
             paid = args.get("cancel") is True or args.get("yes") is True and not args.get("dry_run")

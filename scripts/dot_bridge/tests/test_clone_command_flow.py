@@ -88,3 +88,38 @@ def test_replayed_mcp_clone_receipt_keeps_other_sessions_owners(tmp_path, monkey
         assert not failed and owners == {"old": own, "taken": other, "released": other, "new": own}
     finally:
         dispatcher.close()
+
+
+@pytest.mark.parametrize("tool", ["compute_replace", "compute_clone"])
+def test_paused_gateway_account_cannot_start_reserved_candidates(tmp_path, monkeypatch, tool):
+    from types import SimpleNamespace
+    from dot_bridge import compute_clone, compute_replace, compute_replace_gate, mcp_compute
+    from dot_bridge.gateway_share import Shares
+    from test_mcp_compute import call, scope, server
+
+    monkeypatch.setattr(compute_clone, "OFFERED", True)
+    monkeypatch.setattr(compute_replace_gate, "OFFERED", True)
+    dispatcher = server(tmp_path)
+    dispatcher.gateway_shares = Shares(tmp_path)
+    dispatcher.gateway_shares.pause(dispatcher.profile_ctx.name, None)
+    owner = scope("session")
+    mcp_compute._owners(dispatcher, tmp_path)["old"] = owner
+    launched = []
+
+    def start(manager, args):
+        launched.append(args.name)
+        return {"reason": "no_capacity"}, 1
+
+    def apply(*args, **options):
+        manager = SimpleNamespace(record=lambda _: {"compute": {}}, records=lambda: {})
+        item = dict(handle="old", id="batch", names=["spare"], candidates={}, deadline=10**10)
+        candidates.admit(manager, item, lambda: None)
+        return {"machines": [], "candidates": []}, 0
+
+    monkeypatch.setattr(candidates.compute_admission, "launch", start)
+    monkeypatch.setattr(compute_clone if tool == "compute_clone" else compute_replace, "command", apply)
+    try:
+        report, failed = call(dispatcher, tool, http=True, scope=owner, lease="old", yes=True)
+        assert failed and report["code"] == "gateway_share_limit" and not launched
+    finally:
+        dispatcher.close()
