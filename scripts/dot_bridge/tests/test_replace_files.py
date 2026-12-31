@@ -527,3 +527,27 @@ def test_recopied_entry_verifies_links_and_modification_times(tmp_path):
     before = files.digest(tmp_path)
     os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns - 1000000000))
     assert files.digest(tmp_path) != before
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux guest access timestamps")
+def test_workspace_transfer_preserves_file_and_directory_access_times(tmp_path):
+    from dot_bridge import replace_files as files
+
+    source = tmp_path / "work"
+    source.mkdir()
+    path = source / "input"
+    path.write_bytes(b"input")
+    accessed = 1600000000123456789
+    modified = 1700000000987654321
+    for entry in (path, source):
+        os.utime(entry, ns=(accessed, modified))
+
+    expected = files.digest(source)
+    archive = tmp_path / "work.tar"
+    files.pack(source, archive, expected)
+    target = tmp_path / "winner"
+    files.install(target, archive, expected)
+    assert files.digest(target) == expected
+    for entry in (target / "input", target):
+        assert entry.stat().st_atime_ns == accessed
+        assert entry.stat().st_mtime_ns == modified

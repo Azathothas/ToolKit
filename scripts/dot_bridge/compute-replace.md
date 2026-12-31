@@ -190,6 +190,7 @@ A downgrade can warn about indefinite renewal on machines retained by a previous
 - Close an open share, replace the lease and share again.
 - `compute replace` reports progress and checks for active terminal programs, open workspace writers and unsupported files before leasing candidates.
 - Workspace copies preserve symbolic link targets, hard links within one entry, file modes and modification times.
+- Verification preserves access times on regular files and directories when the guest filesystem allows it. Reading a symbolic link can advance its access time.
 - Sparse allocations are preserved on filesystems that expose data extents.
 - The report lists examples of work left on the previous machine and gives a copy command when a recovery archive is available.
 - To replace the same name again after a successful handover, run `compute measure NAME` first.

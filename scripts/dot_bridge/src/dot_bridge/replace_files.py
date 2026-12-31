@@ -83,6 +83,29 @@ def attributes(path):
     }
 
 
+def inspection_fd(path, flags):
+    """Reading a user's file to verify a transfer should preserve its access time when the filesystem allows it."""
+    noatime = getattr(os, "O_NOATIME", 0)
+    if noatime:
+        try:
+            return os.open(path, flags | noatime)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EINVAL, errno.EOPNOTSUPP):
+                raise
+    return os.open(path, flags)
+
+
+def children(path):
+    if not hasattr(os, "O_NOATIME") or os.listdir not in os.supports_fd:
+        return path.iterdir()
+    fd = inspection_fd(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        names = os.listdir(fd)
+    finally:
+        os.close(fd)
+    return (path / name for name in names)
+
+
 def survey(root, exclude=(), *, whole=True):
     """Every entry that a copy would not bring over as it is: {"owner", "count", "entries", "tops", "services"}. No content is read.
 
@@ -101,7 +124,7 @@ def survey(root, exclude=(), *, whole=True):
     linked = {}
     entries, tops, services, count, sizes = [], [], [], 0, {}
     stack = (
-        [(p, False) for p in sorted(root.iterdir(), reverse=True) if p.name not in exclude]
+        [(p, False) for p in sorted(children(root), reverse=True) if p.name not in exclude]
         if whole
         else [(root, False)]
     )
@@ -161,7 +184,7 @@ def survey(root, exclude=(), *, whole=True):
         if folder:
             try:
                 below = kind if foreign else inside
-                stack += [(child, below) for child in sorted(path.iterdir(), reverse=True)]
+                stack += [(child, below) for child in sorted(children(path), reverse=True)]
             except OSError:
                 pass  # Named above: such a folder has another owner or cannot be read.
     for first, observed, expected in linked.values():
@@ -209,7 +232,7 @@ def digest(root, observed=None, *, ignored=(), entries=None):
             if info.st_nlink > 1 and key in links:
                 content = ["hardlink", links[key]]
             else:
-                with path.open("rb") as stream:
+                with open(path, "rb", opener=inspection_fd) as stream:
                     content = hashlib.file_digest(stream, "sha256").hexdigest()
                 if info.st_nlink > 1:
                     links[key] = path.relative_to(root).as_posix()
@@ -223,7 +246,7 @@ def digest(root, observed=None, *, ignored=(), entries=None):
         if entries is not None:
             entries[path.relative_to(root.parent).as_posix()] = hashlib.sha256(encoded).hexdigest()
         if directory:
-            for child in sorted(path.iterdir()):
+            for child in sorted(children(path)):
                 if child not in ignored:
                     visit(child)
 
@@ -238,7 +261,7 @@ def inventory(root, exclude=(), selected=(), *, additions=(), entries=None):
     observed = {root: stamp(root)}
     entries = {
         p.name: digest(p, observed, ignored=ignored, entries=entries)
-        for p in sorted(root.iterdir())
+        for p in sorted(children(root))
         if p not in ignored and p.name not in exclude and (not selected or p.name in selected)
     }
     unchanged(observed)
