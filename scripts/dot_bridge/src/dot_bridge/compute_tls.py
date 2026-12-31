@@ -2,6 +2,7 @@
 """The router observed on a lease and its effect on TLS."""
 
 import time
+from pathlib import PurePosixPath
 
 from .compute_errors import printable, redact_addresses
 from .errors import redact_text, ValidationError
@@ -94,8 +95,9 @@ def warning(member, name):
 
 INTERVAL = 6 * 3600
 DEFAULT = ("https://api.github.com/", "https://pypi.org/")
-PROXY_CA = "/usr/local/share/ca-certificates/compute-proxy.crt"
-PUBLIC = "/usr/share/ca-certificates/mozilla"
+LOCAL_SHARE = PurePosixPath("/usr/local") / "share"
+PROXY_CA = LOCAL_SHARE / "ca-certificates" / "compute-proxy.crt"
+PUBLIC = PurePosixPath("/usr") / "share" / "ca-certificates" / "mozilla"
 
 # A daemon thread bounds DNS too. This is the last work of the short-lived observation program.
 REMOTE = r"""
@@ -169,7 +171,7 @@ def tls_bounded(*args):
 
 
 def program(addresses, proxy_ca=PROXY_CA, public=PUBLIC):
-    return REMOTE + f"\ntls_result=tls_bounded({addresses!r},{proxy_ca!r},{public!r})\n"
+    return REMOTE + f"\ntls_result=tls_bounded({addresses!r},{str(proxy_ca)!r},{str(public)!r})\n"
 
 
 def due(member, now):
@@ -187,7 +189,7 @@ def source(member):
     except (ValueError, TypeError, AttributeError, ValidationError):
         return 'tls_result=dict(state="unknown",reason="invalid TLS targets")\n'
     strict = wish(member) == "warp" and not member["guest_options"].get("fallback", True)
-    return program(addresses, "/usr/local/share/compute-proxy.pem" if strict else PROXY_CA)
+    return program(addresses, LOCAL_SHARE / "compute-proxy.pem" if strict else PROXY_CA)
 
 
 def observation(result, now):

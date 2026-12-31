@@ -237,7 +237,7 @@ def main():
     # Until its first setup is complete, only the bridge has touched this machine. Later it belongs to its user, who
     # may add login keys and change the SSH server: the pinned session that carries this program is the proof then.
     if net == "warp":
-        target = Path("/usr/local/share/compute-proxy.pem")
+        target = target.parent.parent / "compute-proxy.pem"
     first = not target.exists()
     if first:
         exchange_hook()
