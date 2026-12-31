@@ -152,12 +152,12 @@ def test_mcp_default_clone_previews_cost_and_inventory(monkeypatch):
 
 
 def test_incomplete_inventory_receipt_is_a_typed_refusal(monkeypatch):
-    from dot_bridge import compute_fleet_look, compute_session
+    from dot_bridge import compute_fleet_look, compute_session, ssh_family
 
     monkeypatch.setattr(compute_fleet_look, "running", lambda *args: ("old", {}))
     monkeypatch.setattr(compute_session, "ssh_invocation", lambda *args: (["stub"], None))
     monkeypatch.setattr(
-        compute_clone.ssh_family,
+        ssh_family,
         "run",
         lambda *args, **kwargs: SimpleNamespace(
             returncode=0, stdout=b'{"schema":"compute-clone-inventory/1","extra":"private fixture"}'
@@ -166,3 +166,19 @@ def test_incomplete_inventory_receipt_is_a_typed_refusal(monkeypatch):
     with pytest.raises(BridgeError) as exc:
         compute_clone.inspect(None, "old", False)
     assert exc.value.code == "clone_inventory_failed" and "private fixture" not in str(exc.value)
+
+
+def test_reading_closed_clone_gate_skips_guest_inventory_import():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import sys; from dot_bridge import compute_clone; "
+            "assert not compute_clone.OFFERED and 'dot_bridge.compute_clone_guest' not in sys.modules",
+        ],
+        check=True,
+    )

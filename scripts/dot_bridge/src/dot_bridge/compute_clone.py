@@ -4,7 +4,6 @@
 import json
 import subprocess
 
-from . import compute_clone_guest, ssh_family
 from .errors import BridgeError
 
 OFFERED = False
@@ -63,8 +62,10 @@ def host_pins(row):
 
 
 def inspect(manager, old, with_secrets, *, compare=False):
+    from . import compute_clone_guest
     from .compute_fleet_look import running
     from .compute_session import ssh_invocation
+    from . import ssh_family
 
     handle, row = running(manager, old)
     argv, env = ssh_invocation(
@@ -127,7 +128,7 @@ def differences(current, fresh):
         settings[field] = dict(
             added=[json.loads(v) for v in sorted(a - b)], removed=[json.loads(v) for v in sorted(b - a)]
         )
-    from .compute_clone_guest import observed
+    from .compute_clone_guest import BASELINE, observed
 
     a, b = observed(current["packages"]), observed(fresh["packages"])
     return dict(
@@ -138,11 +139,12 @@ def differences(current, fresh):
         packages_added=sorted(a - b),
         packages_removed=sorted(b - a),
         settings=settings,
-        reference_unknown=[item for item in fresh["unknown"] if item != compute_clone_guest.BASELINE],
+        reference_unknown=[item for item in fresh["unknown"] if item != BASELINE],
     )
 
 
 def compare_machines(manager, old, reference, with_secrets):
+    from .compute_clone_guest import BASELINE
     from .compute_fleet_look import running
 
     a, source = running(manager, old)
@@ -168,7 +170,7 @@ def compare_machines(manager, old, reference, with_secrets):
     found["comparison"] = dict(reference=reference, **differences(found, base))
     for row in found["files"]:
         row.pop("fingerprint", None)
-    found["unknown"] = [item for item in found["unknown"] if item != compute_clone_guest.BASELINE]
+    found["unknown"] = [item for item in found["unknown"] if item != BASELINE]
     return found
 
 
@@ -393,6 +395,7 @@ def verify_activation(manager, item, proof, *, node_command, restart, control_lo
     import re
     from . import compute_replace_work as work
     from .compute_session import ssh_invocation
+    from . import ssh_family
 
     require_offered()
     if (
