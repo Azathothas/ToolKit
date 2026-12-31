@@ -1987,3 +1987,21 @@ def test_received_bytes_are_verified_with_one_hash_and_a_readback(tmp_path, monk
     with pytest.raises(OSError, match="target gave back other bytes"):
         files.receive([Source()], tmp_path / "bad", manifest, lambda event: None)
     assert not (tmp_path / "bad").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "O_PATH"), reason="requires directory search without read permission")
+def test_merge_into_writable_directory_without_list_permission(folders):
+    source, target = folders
+    (source / "note").write_bytes(b"copied")
+    target.chmod(0o300)
+    try:
+        if os.access(target, os.R_OK):
+            pytest.skip("directory read permission is bypassed")
+        with relay() as (_, grant):
+            result = run_pair(source, target, grant)
+        assert result["bytes"] == 6 and "extra_files_error" in result
+        assert (target / "note").read_bytes() == b"copied"
+        assert target.stat().st_mtime_ns == source.stat().st_mtime_ns
+        assert target.stat().st_mode & 0o777 == 0o300
+    finally:
+        target.chmod(0o700)

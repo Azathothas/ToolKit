@@ -1250,14 +1250,13 @@ def receive_at(channels, root, name, rows, event, *, existing_tree=False, metada
                         raise OSError("Destination directory changed during copy")
                     if os.name == "nt":
                         apply_metadata(directory.fd, directory.path, detail)
+                    elif index in existing_folders:
+                        # A writable directory need only grant search permission for a merge.
+                        os.utime(".", ns=tuple(detail["times"]), dir_fd=directory.fd)
                     else:
                         fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=directory.fd)
                         try:
-                            if index in existing_folders:
-                                # A merge must not expose unrelated files or remove the sticky bit.
-                                os.utime(fd, ns=tuple(detail["times"]))
-                            else:
-                                apply_metadata(fd, directory.path, detail)
+                            apply_metadata(fd, directory.path, detail)
                         finally:
                             os.close(fd)
     for channel in channels:
