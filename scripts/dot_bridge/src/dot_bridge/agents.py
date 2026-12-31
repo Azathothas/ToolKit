@@ -1160,7 +1160,9 @@ QUEUE_EXPIRED = "The queue wait expired before admission."
 def _turn_error(t, advice):
     """A turn's cause is independent of the current delivery decision."""
     code = t.get("error_code")
-    if code in ("model_unavailable", "cyber_policy"):
+    if code == dot_limits.WORKER and (data := t.get("diagnostics") or {}).get("retry_after"):
+        return dot_limits.refusal_text(data)
+    if code in ("model_unavailable", "cyber_policy", dot_limits.WORKER):
         return t.get("error") or spec_mod.error_text(code)
     if t.get("failed_members") and not t.get("assignment"):
         return f"Every assignment failed ({code})." if t["status"] == "failed" else "Some assignments failed."
@@ -1236,7 +1238,7 @@ def _batch_failure(row, number, parts, settings):
         error = spec_mod.error_text(code, row.get("backend", "codex"))
         if code == "cancelled":
             status = "cancelled"
-        elif code == "model_unavailable":
+        elif code in ("model_unavailable", dot_limits.WORKER):
             error = " ".join(dict.fromkeys(_member_error_text(confirmed[m["name"]]) for m in failed))
         elif code != "batch_failed":
             error = f"Every assignment failed ({code}). " + error

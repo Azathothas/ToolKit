@@ -68,3 +68,20 @@ def test_empty_failed_export_and_real_draft(dispatcher):
         d.team._save(row)
     saved = tool(d, "result", name="team", save_to="answer", allow_partial=True)["structuredContent"]
     assert saved["outcome"] == "usable_draft" and saved["written"]
+
+
+def test_batch_account_limit_uses_member_explanation():
+    from dot_bridge import agents
+    from dot_bridge.dots_workers import result_diagnostics
+
+    diag = dict(
+        error_code=dot_limits.WORKER,
+        retry_after=dot_limits._stamp(time.time() + 3600),
+        error_detail="<redacted> limit <redacted>",
+    )
+    member = dict(error_code=dot_limits.WORKER, diagnostics=diag)
+    settings = dict(confirmed={"one": member, "two": member})
+    turn = agents._batch_failure({"id": "gen"}, 1, {"one": "", "two": ""}, settings)
+    turn.update(diagnostics=diag, settings=settings)
+    assert agents._turn_error(turn, {}) == agents._member_error_text(member)
+    assert "error_detail" not in result_diagnostics(turn, verbose=True)

@@ -932,7 +932,7 @@ def receipt_evidence(receipt):
     """Embedded receipts describe past events. Only the current selector can supply the next call."""
     guidance = ("next_call", "suggested_action", "retryable", "retry_safe", "request_key_reusable")
     data = {k: v for k, v in receipt.items() if k not in guidance}
-    if data.get("error_detail") == "<redacted>":
+    if data.get("error_detail") == "<redacted>" or data.get("error_code") == dot_limits.WORKER:
         data.pop("error_detail")
     for field in ("prior_attempts", "helper_diagnostics"):
         if data.get(field):
@@ -967,7 +967,7 @@ def result_diagnostics(turn, *, verbose=False, compact=False):
     ):
         # The primary diagnostic describes one member, not the author of the whole answer.
         hidden.update(("worker", "inputs_used", "input_note", "input_commit", "turn_deadline", "staging_ms"))
-    if data.get("error_detail") == "<redacted>":
+    if data.get("error_detail") == "<redacted>" or data.get("error_code") == dot_limits.WORKER:
         hidden.add("error_detail")
     result = {k: v for k, v in data.items() if k not in hidden}
     for field in ("helper_diagnostics", "prior_attempts"):
