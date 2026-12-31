@@ -155,3 +155,38 @@ def test_healthy_check_reuses_snapshot_and_skips_work_files(tmp_path, monkeypatc
     monkeypatch.setattr(compute_draft, "service_time", lambda t: pytest.fail("no quiet lease needs the service clock"))
     assert auto.Leases.check(tmp_path, None)["timer"] == "running"
     assert reads == [tmp_path]
+
+
+def test_restart_waits_for_progress_but_not_forever_for_renewal(tmp_path, monkeypatch):
+    import os
+    import json
+
+    worker = "env-" + "c" * 32
+    now = time.time()
+    rows = {worker: row(now)}
+    timer.restart_path(tmp_path).parent.mkdir(parents=True)
+    request = dict(pid=os.getpid(), since=now - 4000, workers=[worker])
+    timer.restart_path(tmp_path).write_text(json.dumps(request))
+    monkeypatch.setattr(
+        timer,
+        "holder",
+        lambda path: dict(request, action="lease timer") if str(path).endswith("compute-timer.lock") else None,
+    )
+    manager = SimpleNamespace(home=tmp_path, records=lambda **kw: rows)
+    visits = timer.Visits(lambda: manager)
+    attempt = SimpleNamespace(is_alive=lambda: True, begun=now)
+    visits.renewals[worker] = attempt
+    assert not timer.restart_due(tmp_path, visits)
+    attempt.begun -= 1500
+    assert timer.restart_due(tmp_path, visits)
+    visits.renewals.clear()
+    visits.threads[worker] = attempt
+    visits.started[worker] = time.monotonic() - 3000
+    progress = visits.progress[worker] = {"step": "copying the declared outputs", "protected": time.monotonic() - 1}
+    copy = rows[worker]["compute"]["copy_progress"] = {"archive": "archive", "hashes": ["a"]}
+    assert not timer.restart_due(tmp_path, visits)
+    progress["protected"] = time.monotonic() - 1
+    copy["hashes"].append("b")
+    assert not timer.restart_due(tmp_path, visits)
+    progress["protected"] = time.monotonic() - 1
+    assert timer.restart_due(tmp_path, visits)

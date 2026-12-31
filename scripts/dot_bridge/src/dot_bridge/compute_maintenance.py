@@ -277,14 +277,26 @@ def restart_due(home, visits):
         if request["pid"] != os.getpid():
             return False
         now = time.monotonic()
-        if any(r.is_alive() for r in visits.renewals.values()):
+        if any(
+            r.is_alive() and time.time() - r.begun <= RENEW_BUDGET_S + LOCK_WAIT_S for r in visits.renewals.values()
+        ):
             return False
+        rows = visits.leases()
         for key, thread in visits.threads.items():
-            if thread.is_alive() and (
-                now - visits.started[key] < VISIT_BUDGET_S or now < visits.progress[key].get("protected", 0)
-            ):
+            if not thread.is_alive():
+                continue
+            progress = visits.progress[key]
+            if now - visits.started[key] < VISIT_BUDGET_S or now < progress.get("protected", 0):
                 return False
-        problem = silent(home, visits.leases())
+            if "protected" in progress:
+                # A repair can span several steps. Copies commit one hash per verified part.
+                # Even beyond the work deadline, never interrupt a step that is still advancing.
+                copy = rows.get(key, {}).get("compute", {}).get("copy_progress") or {}
+                mark = progress["step"], copy.get("archive"), len(copy.get("hashes", ()))
+                if progress.get("last_progress") != mark:
+                    progress.update(last_progress=mark, protected=now + VISIT_BUDGET_S)
+                    return False
+        problem = silent(home, rows)
         return bool(
             problem and problem[0]["since"] == request["since"] and set(problem[1]).intersection(request["workers"])
         )
