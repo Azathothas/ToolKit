@@ -17,6 +17,7 @@ from dot_bridge import compute_session as session
 from dot_bridge import install_mcp, login_entry, updater
 from dot_bridge.compute_keys import binary
 from dot_bridge.errors import ValidationError
+from dot_bridge.fileio import atomic_write_bytes
 from dot_bridge.release_layout import TAG, VERSIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -312,7 +313,8 @@ def test_openssh_includes_only_the_named_bracketed_profile(tmp_path):
     for profile, port in ((home, 2101), (tmp_path / "profilea", 2102)):
         names = session.names_file(profile)
         names.parent.mkdir(parents=True)
-        names.write_text(f"Host box.dbr\n    Port {port}\n", encoding="utf-8")
+        # As the bridge writes it. Windows OpenSSH refuses an included file that inherited the rights of a test folder.
+        atomic_write_bytes(names, f"Host box.dbr\n    Port {port}\n".encode(), require_private=True)
     saved = tmp_path / "saved.conf"
     saved.write_text(session.ssh_config(home, "portal"), encoding="utf-8")
     ssh = os.environ.get("DOT_BRIDGE_TEST_SSH") or binary("ssh")
