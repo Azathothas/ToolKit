@@ -70,15 +70,14 @@ def _refusal(words):
 
 def examine(entry, launcher):
     """(row, new entry or None) for an entry that starts this command, else None."""
-    from .install_mcp import OLD_TOOL_SET, _configured_option, desktop_command, public_command, without_old_tool_set
+    from .install_mcp import OLD_TOOL_SET, _configured_option, without_old_tool_set
 
     if not isinstance(entry, dict) or "url" in entry:
         return None
-    command, args = public_command(entry)
-    args = [] if "args" not in entry else args
+    args = entry.get("args", [])
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
         args = None
-    owner = _owner(command, args or [], launcher)
+    owner = _owner(entry.get("command"), args or [], launcher)
     if owner is None:
         return None
     if args is None:
@@ -95,15 +94,10 @@ def examine(entry, launcher):
     except ValidationError as exc:
         return dict(row, problem=str(exc)), None
     understood, row["problem"] = _refusal(fixed)
-    if understood and not row["problem"]:
-        public, argv = desktop_command(launcher, fixed)
-        if public != launcher and (entry["command"] != public or entry["args"] != argv):
-            row.update(action="repair", change="Start this MCP server without a console window.")
-            return row, {**entry, "command": public, "args": argv}
     if fixed == words or not understood:
         return row, None  # Arguments that this release does not understand stay as the user wrote them.
     row.update(action="repair", change=f"It has the old name {OLD_TOOL_SET}.")
-    return row, {**entry, "args": [*entry["args"][: len(entry["args"]) - len(words)], *fixed]}
+    return row, {**entry, "args": [*prefix, *fixed]}
 
 
 def _groups(doc):

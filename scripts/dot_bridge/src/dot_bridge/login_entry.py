@@ -31,11 +31,9 @@ def hand_over(argv):
         if os.name == "nt":
             if _selected(versions) != tag:
                 return None
-            from dot_bridge.windows_console import BACKGROUND
-
             import subprocess
 
-            return subprocess.call(command, **BACKGROUND)
+            return subprocess.call(command)
         import fcntl
 
         fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)

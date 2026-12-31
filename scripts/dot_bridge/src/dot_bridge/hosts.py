@@ -11,7 +11,6 @@ import sys
 from pathlib import Path
 
 
-from .windows_console import BACKGROUND
 from .profile_locks import FileLock
 from .profile_paths import make_directory
 from .fileio import SettingsFile, read_shared, read_shared_bytes
@@ -28,7 +27,6 @@ from .install_mcp import (
     build_mcp_server_entry,
     inspect_server,
     launcher_directory,
-    public_command,
     without_old_tool_set,
 )
 from .native_exe import windows_image_problem
@@ -61,7 +59,7 @@ def checkout_moves(plan, source_root):
             entries.append(_provider_entry(config).get("auth"))
         previous = set()
         for entry in entries:
-            if isinstance(entry, dict) and (directory := launcher_directory(public_command(entry)[0])):
+            if isinstance(entry, dict) and (directory := launcher_directory(entry.get("command"))):
                 previous.add(directory)
         for source in previous - {source_root}:
             counts[source] = counts.get(source, 0) + 1
@@ -177,7 +175,7 @@ def claude_entry(
         profile_config=profile_config,
     )
     args = local["args"]
-    if command or not CHECKOUT or sys.platform == "win32":
+    if command or not CHECKOUT:
         return {"type": "stdio", "command": local["command"], "args": args}
     # Direct argv avoids a second Windows command parser for checkout batch files.
     return {"type": "stdio", "command": sys.executable, "args": ["-P", "-m", "dot_bridge", *args]}
@@ -245,7 +243,6 @@ def find_claude_cli(explicit=None):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=5,
-            **BACKGROUND,
         )
     except subprocess.TimeoutExpired as exc:
         raise ValidationError(f"{path} --version timed out after {exc.timeout} seconds. {retry}") from exc
@@ -342,12 +339,12 @@ def install_claude(
         if MCP_SERVER_NAME in servers:
             if current is None:
                 raise ValidationError(f"The dot_bridge launcher entry is null. Review {path} before retrying.")
-            executable, args = public_command(current) if isinstance(current, dict) else (None, None)
+            args = current.get("args") if isinstance(current, dict) else None
             if not isinstance(args, list) or not all(isinstance(a, str) for a in args) or "mcp" not in args:
                 raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")
             if args[:3] == ["-P", "-m", "dot_bridge"]:
                 args = args[3:]
-            elif not launcher_directory(executable) and executable not in BARE_LAUNCHERS:
+            elif not launcher_directory(current.get("command")) and current.get("command") not in BARE_LAUNCHERS:
                 raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")
             if (
                 len(args) < 2
@@ -479,7 +476,7 @@ def install_claude(
                 else:
                     env["CLAUDE_CONFIG_DIR"] = str(resolved)
             try:
-                subprocess.run(cli_command, env=env, check=True, capture_output=True, timeout=30, **BACKGROUND)
+                subprocess.run(cli_command, env=env, check=True, capture_output=True, timeout=30)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise ValidationError("Claude MCP command failed. Check the selected scope and backup.") from exc
             # The CLI may reformat the file. Restore the original layout only

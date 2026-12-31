@@ -8,7 +8,7 @@ TEXT = (Path(__file__).parents[1] / "install.ps1").read_text(encoding="utf-8")
 
 def test_uninstall_checks_running_processes_and_replacement_stages_separately():
     main = TEXT.split("function Assert-BridgeIdle", 1)[1].split("\n}\n", 1)[1]
-    removal = main.split("if ($Uninstall) {", 1)[1].split("Invoke-BridgeProgram $uv @('tool','uninstall'", 1)[0]
+    removal = main.split("if ($Uninstall) {", 1)[1].split("& $uv tool uninstall", 1)[0]
     assert "Assert-BridgeIdle" in removal
     assert "check_handles(active / " in main
     assert "install(candidate, private_bin)" in main

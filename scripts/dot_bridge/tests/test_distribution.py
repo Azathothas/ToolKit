@@ -32,7 +32,7 @@ def test_public_command_uses_uv_receipt_even_without_bin_on_path(tmp_path, monke
     receipt.write_text(f"[[tool.entrypoints]]\ninstall-path = {json.dumps(str(public))}\n")
     assert Path(install_mcp.launcher_command()) == public
     assert install_mcp.project_root() == public.parent
-    assert install_mcp.public_command(install_mcp.managed_auth(tmp_path))[0] == str(public)
+    assert install_mcp.managed_auth(tmp_path)["command"] == str(public)
 
 
 def test_git_source_exposes_only_revision(monkeypatch):
@@ -119,11 +119,11 @@ print(json.dumps([sys.path, str(hosts.SKILL), str(distribution.resource("cg_prof
     def command(*args):
         return json.loads(run(bridge, "--codex-home", home, *args, "--json"))
 
-    assert Path(install_mcp.public_command(command("install-mcp", "--dry-run")["results"][0]["entry"])[0]) == bridge
+    assert Path(command("install-mcp", "--dry-run")["results"][0]["entry"]["command"]) == bridge
     claude = ["install-mcp", "--target", "claude-desktop", "--claude-desktop-dir", str(tmp_path)]
     for changed in (True, False):
         row = command(*claude)["results"][0]
-        assert row["changed"] == changed and Path(install_mcp.public_command(row["entry"])[0]) == bridge
+        assert row["changed"] == changed and Path(row["entry"]["command"]) == bridge
     assert command(*claude, "--uninstall")["results"][0]["changed"]
     remote = command("remote-mcp", "example.org")
     assert str(bridge) in remote["serve"] and skill in remote["transfer"]
@@ -148,7 +148,7 @@ print(json.dumps([sys.path, str(hosts.SKILL), str(distribution.resource("cg_prof
     assert config.read_bytes() == original
     assert command("setup-profile")["changed"]
     entry = tomllib.loads(config.read_text())["mcp_servers"]["dot_bridge"]
-    assert Path(install_mcp.public_command(entry)[0]) == bridge and Path(entry["cwd"]) == scripts
+    assert Path(entry["command"]) == bridge and Path(entry["cwd"]) == scripts
     assert "full" in entry["args"] and not entry["required"]
     assert command("setup-profile")["status"] == "no change"
     assert len(list(home.glob("config.toml.dot_bridge-backup-*"))) == 1

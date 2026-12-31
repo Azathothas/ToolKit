@@ -81,6 +81,8 @@ def test_ssh_proxy_command_opens_no_console(tmp_path, record_property):
     args = [ssh, "-F", "none", "-o", "BatchMode=yes", "-o", "ProxyCommand=" + command, "localhost"]
     desktop = probe.Windows()
     try:
+        if not desktop.interactive():
+            pytest.skip("Session without an interactive desktop")
 
         def run():
             with ssh_family.open_ssh(args, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **BACKGROUND) as child:

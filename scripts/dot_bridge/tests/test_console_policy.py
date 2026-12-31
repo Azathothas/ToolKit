@@ -55,6 +55,14 @@ EMBEDDED = re.compile(
 )
 # Each exception identifies a particular launch, by its module, function and API.
 EXCEPTIONS = {
+    ("install_mcp", "inspect_server", "subprocess.run"): "fixed launcher, started by the client",
+    ("hosts", "find_claude_cli", "subprocess.run"): "fixed launcher, started by the client",
+    ("hosts", "update", "subprocess.run"): "fixed launcher, started by the client",
+    ("login_entry", "hand_over", "subprocess.call"): "fixed launcher, started by the client",
+    ("user_scheduler", "run", "subprocess.run"): "fixed launcher, started by the client",
+    ("user_scheduler", "last_task_result", "subprocess.run"): "fixed launcher, started by the client",
+    ("user_scheduler", "check", "subprocess.run"): "fixed launcher, started by the client",
+    ("release_layout", "forward", "subprocess.call"): "fixed launcher, started by the client",
     ("copy_peer", "certificate", "subprocess.run"): "The TLS server certificate is generated on the lease.",
     ("compute_spare", "unit_of_its_own", "subprocess.run"): "busctl follows a successful Linux cgroup read.",
     ("machine_link", "_computer", "subprocess.run"): "ioreg runs only on Darwin.",

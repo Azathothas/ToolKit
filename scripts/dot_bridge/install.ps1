@@ -15,50 +15,6 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
     $inbox = [IO.Path]::Combine($PSHOME, 'Modules')
     $env:PSModulePath = $inbox + [IO.Path]::PathSeparator + $env:PSModulePath
 }
-# A windowless host can still supply pipes. With a terminal, keep native prompts and Ctrl-C.
-function Invoke-BridgeProgram {
-    param([string]$Program, [string[]]$Words, [string]$InputText, [switch]$Capture)
-    $hasInput = $PSBoundParameters.ContainsKey('InputText')
-    $terminal = $false
-    try { $terminal = [Console]::WindowHeight -gt 0 } catch {}
-    if ($terminal -and !$Capture) {
-        if ($hasInput) { $InputText | & $Program @Words } else { & $Program @Words }
-        $global:LASTEXITCODE = $LASTEXITCODE
-        return
-    }
-    $start = New-Object Diagnostics.ProcessStartInfo
-    $start.FileName = $Program
-    $start.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = !$terminal
-    # Windows PowerShell 5.1 lacks ArgumentList. Quote with the Windows C runtime rules.
-    $start.Arguments = ($Words | ForEach-Object {
-        '"' + (($_ -replace '(\\*)"','$1$1\"') -replace '(\\+)$','$1$1') + '"'
-    }) -join ' '
-    $start.RedirectStandardInput = $hasInput
-    $start.RedirectStandardOutput = $true
-    $start.StandardOutputEncoding = New-Object Text.UTF8Encoding $false
-    $process = [Diagnostics.Process]::Start($start)
-    try {
-        if ($hasInput) {
-            $bytes = [Text.Encoding]::UTF8.GetBytes($InputText)
-            $pipe = $process.StandardInput.BaseStream
-            $sending = $pipe.WriteAsync($bytes, 0, $bytes.Length)
-            # Close stdin at EOF while the caller drains stdout. Both pipes can exceed the Windows pipe buffer.
-            $onSent = [Delegate]::CreateDelegate([Action], $pipe, 'Close')
-            $sending.ConfigureAwait($false).GetAwaiter().OnCompleted($onSent)
-        }
-        if ($Capture) {
-            $output = $process.StandardOutput.ReadToEnd()
-        } else {
-            while ($null -ne ($line = $process.StandardOutput.ReadLine())) { Write-Output $line }
-        }
-        if ($hasInput) { $null = $sending.GetAwaiter().GetResult() }
-        $process.WaitForExit()
-        $global:LASTEXITCODE = $process.ExitCode
-        if ($Capture) { $output.TrimEnd([char[]]"`r`n") }
-    } finally { $process.Dispose() }
-}
 function Confirm-BridgeAction([string]$Message) {
     Write-Output $Message
     if (!$Yes) {
@@ -103,7 +59,7 @@ $uv = @($privateUv
 $pin = '0.13.15'
 $old = $false
 if ($uv) {
-    $info = Invoke-BridgeProgram $uv @('--version') -Capture
+    $info = & $uv --version
     if ($LASTEXITCODE -ne 0 -or $info -notmatch '^uv (\d+\.\d+\.\d+)') { Write-Output 'uv probe failed.'; exit 2 }
     $version = [version]$Matches[1]
     $old = $version -lt [version]'0.12.0'
@@ -163,21 +119,30 @@ if ($DryRun) {
 }
 # uv writes UTF-8. PowerShell reads a command with the code page of the console, which damages a path with an umlaut.
 function Read-Uv([string]$Arguments) {
-    Invoke-BridgeProgram $uv ($Arguments -split ' ') -Capture
+    $start = New-Object System.Diagnostics.ProcessStartInfo $uv, $Arguments
+    $start.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.StandardOutputEncoding = New-Object System.Text.UTF8Encoding $false
+    $process = [Diagnostics.Process]::Start($start)
+    $text = $process.StandardOutput.ReadToEnd()
+    $process.WaitForExit()
+    $global:LASTEXITCODE = $process.ExitCode
+    return $text.Trim()
 }
 function Resolve-BridgeSource {
     if ($Sha256 -or $Ref) {
         $digest = if ($Sha256) { $Sha256 } else { 'resolve' }
         $python = Read-Uv 'python find 3.13'
         if ($LASTEXITCODE -ne 0) {
-            Invoke-BridgeProgram $uv @('python','install','3.13')
+            & $uv python install 3.13 | Out-Host
             if ($LASTEXITCODE -ne 0) { throw 'Cannot provision Python 3.13. Check uv and retry.' }
             $python = Read-Uv 'python find 3.13'
             if ($LASTEXITCODE -ne 0) { throw 'Cannot find Python 3.13. Check uv and retry.' }
         }
         $cache = Join-Path $env:LOCALAPPDATA 'DotBridge/wheels'
         $OutputEncoding = New-Object System.Text.UTF8Encoding $false
-        $builder = @'
+        $name = @'
 # SPDX-License-Identifier: 0BSD
 """Verify a caller-pinned release ZIP before running its build. Also embedded in the two bootstrap scripts."""
 
@@ -196,12 +161,6 @@ import zipfile
 from email.parser import BytesParser
 from http.client import HTTPException, IncompleteRead
 from pathlib import Path, PureWindowsPath
-
-# This builder is embedded in both standalone installers.
-if __package__:
-    from .windows_console import BACKGROUND
-else:
-    BACKGROUND = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 
 def file_hash(path):
@@ -414,10 +373,7 @@ def _prepare(uv, source, expected, cache, revision):
             raise ValueError("Release ZIP SHA-256 mismatch. Check the archive against the published checksum.")
         project = unpack_project(archive_file, scratch / "src", tree)
         subprocess.run(
-            [uv, "build", "--wheel", "--python", "3.13", "--out-dir", output, project],
-            stdout=sys.stderr,
-            check=True,
-            **BACKGROUND,
+            [uv, "build", "--wheel", "--python", "3.13", "--out-dir", output, project], stdout=sys.stderr, check=True
         )
         wheel = wheel_in(output, revision)
         # The build child can outlive a killed installer. Only the parent writes into the cache.
@@ -444,8 +400,7 @@ if __name__ == "__main__":
         print(wheel.relative_to(cache).as_posix())
     except (OSError, ValueError, HTTPException, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"Cannot prepare the release wheel: {exc}") from None
-'@
-        $name = Invoke-BridgeProgram $python @('-IB','-',$uv,$Source,$digest,$cache,$Ref) -InputText $builder -Capture
+'@ | & $python -IB - $uv $Source $digest $cache $Ref
         if ($LASTEXITCODE -ne 0) { exit 4 }
         return Join-Path $cache $name
     }
@@ -570,7 +525,7 @@ function Assert-BridgeTool {
     }
     $python = Join-Path $root 'Scripts/python.exe'
     $check = 'import sys; from dot_bridge.distribution import verify_tool; print(verify_tool(*sys.argv[1:]))'
-    $current = Invoke-BridgeProgram $python @('-IB','-c',$check,$root,$bin) -Capture
+    $current = & $python -IB -c $check $root $bin
     if ($LASTEXITCODE -ne 0 -or !$current -or ($script:Receipt -and $script:Receipt -cne $current)) {
         Write-Output 'Cannot verify the selected uv tool or its receipt changed.'
         exit 5
@@ -613,7 +568,7 @@ function Invoke-BridgeReplacement([string]$InstallSource) {
     # Windows PowerShell 5.1 pipes text to native commands with a byte-order mark by default.
     $OutputEncoding = New-Object System.Text.UTF8Encoding $false
     # Standalone copy of upgrade_install.py, checked by the installer regression.
-    $publication = @'
+    @'
 # SPDX-License-Identifier: 0BSD
 """Windows bootstrap transaction. Runs with a Python outside the tool being replaced."""
 
@@ -631,21 +586,6 @@ import tomllib
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-
-# The bootstrap and the publication guard also execute this file before importing the installed package.
-if __package__:
-    from .windows_console import BACKGROUND, terminal_options
-else:
-    BACKGROUND = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-
-    def terminal_options():
-        if BACKGROUND:
-            import ctypes
-
-            if not ctypes.windll.kernel32.GetConsoleCP():
-                return BACKGROUND
-        return {}
-
 
 NAMES = {"dot_bridge.exe", "dot-bridge.exe", "cg_profile.exe"}
 GENERATION_ID = re.compile(r"[0-9a-f]{16}(?:[0-9a-f]{16})?")
@@ -987,9 +927,7 @@ def folder_busy(folder, inspector):
             "from dot_bridge.upgrade_install import process_users; import sys; from pathlib import Path; "
             "print(*process_users(Path(sys.argv[1])))"
         )
-        done = subprocess.run(
-            [inspector, "-IB", "-c", probe, folder], capture_output=True, text=True, timeout=30, **BACKGROUND
-        )
+        done = subprocess.run([inspector, "-IB", "-c", probe, folder], capture_output=True, text=True, timeout=30)
         return [int(pid) for pid in done.stdout.split()] if done.returncode == 0 else [0]
 
 
@@ -1256,7 +1194,6 @@ def owner_names(pids):
                 errors="replace",
                 check=True,
                 timeout=8,
-                **BACKGROUND,
             )
             rows = {row["ProcessId"]: row for row in csv.DictReader(listed.stdout.splitlines())}
             for pid in pids:
@@ -1342,7 +1279,6 @@ def holders(target):
             capture_output=True,
             text=True,
             timeout=8,
-            **BACKGROUND,
         )
         found.update(int(pid) for pid in result.stdout.split() if pid.isdecimal())
     except (OSError, subprocess.TimeoutExpired):
@@ -1395,7 +1331,7 @@ def start_detached(argv, cwd):
     options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=cwd)
     if os.name != "nt":
         return subprocess.Popen(argv, start_new_session=True, **options)
-    flags = BACKGROUND["creationflags"] | subprocess.CREATE_NEW_PROCESS_GROUP
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     try:
         return subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
     except OSError as exc:
@@ -1461,7 +1397,7 @@ def publication_guard(anchor, bins):
             selected = generation(anchor, plan["new"]) / "tools/dot-bridge"
             command = [selected / "Scripts" / exe, *args]
             if args[:1] == ["version"] and "--json" in args:
-                result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8", **BACKGROUND)
+                result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8")
                 if not result.returncode:
                     print(
                         json.dumps(
@@ -1475,17 +1411,15 @@ def publication_guard(anchor, bins):
                 return result.returncode
             if updating and pending and not help_requested:
                 print(message, file=sys.stderr)
-            return subprocess.call(command, **terminal_options())
+            return subprocess.call(command)
         command = [selected / "Scripts" / exe, *args]
         if plan.get("finish") or help_requested:
-            return subprocess.call(
-                command, **terminal_options()
-            )  # Recovery finished while this public launcher was starting.
+            return subprocess.call(command)  # Recovery finished while this public launcher was starting.
         if pending or mixed:
             state = "mixed" if mixed else "publication_deferred"
             print(f"dot_bridge: {state}: {message}", file=sys.stderr)
             if args[:1] == ["version"] and exe != "cg_profile.exe":
-                result = subprocess.run(command, capture_output=True, text=True, **BACKGROUND)
+                result = subprocess.run(command, capture_output=True, text=True)
                 if result.returncode:
                     sys.stderr.write(result.stderr)
                 elif "--json" in args:
@@ -1508,7 +1442,7 @@ def publication_guard(anchor, bins):
                     )
                 )
                 return int(deferred)
-        return subprocess.call(command, **terminal_options())
+        return subprocess.call(command)
 
     entry.run = entry.cg_profile = launch
 
@@ -1717,13 +1651,12 @@ def install_candidate(uv, source, candidate, private_bin, *, environment=None):
         env=environment,
         stdout=sys.stderr,
         check=True,
-        **BACKGROUND,
     )
 
 
 def bind_candidate(candidate, private_bin, bins, source):
     version_json = [private_bin / ("dot_bridge.exe" if os.name == "nt" else "dot_bridge"), "version", "--json"]
-    result = subprocess.check_output(version_json, encoding="utf-8", **BACKGROUND)
+    result = subprocess.check_output(version_json, encoding="utf-8")
     version = json.loads(result)["version"]
     if "@dot-bridge-v" in source and version != source.split("@dot-bridge-v")[1].split("#")[0]:
         raise ValueError("Installed version differs from the requested tag.")
@@ -1757,7 +1690,6 @@ receipt.write_bytes(tomli_w.dumps(data).encode())
             bins,
         ],
         check=True,
-        **BACKGROUND,
     )
     return version
 
@@ -1861,9 +1793,7 @@ if __name__ == "__main__":
             main(*sys.argv[1:])
     except (PublicationDeferred, BlockingIOError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
-'@
-    $entry = 'import sys; STANDALONE_SOURCE=sys.stdin.buffer.read().decode(''utf-8-sig''); exec(STANDALONE_SOURCE)'
-    Invoke-BridgeProgram $externalPython @('-IB','-c',$entry,$uv,$toolDir,$bin,$InstallSource,$env:LOCALAPPDATA,$Ref) -InputText $publication
+'@ | & $externalPython -IB -c 'import sys; STANDALONE_SOURCE=sys.stdin.buffer.read().decode(''utf-8-sig''); exec(STANDALONE_SOURCE)' $uv $toolDir $bin $InstallSource $env:LOCALAPPDATA $Ref
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 function Open-BridgeWriter([string]$Path, [IO.FileMode]$Mode) {
@@ -1904,7 +1834,7 @@ $abandoned = !$Uninstall -and !$commands -and (Test-Path -LiteralPath (Join-Path
 if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-receipt.toml'))) {
     if ($Uninstall) {
         Assert-BridgeTool
-        Invoke-BridgeProgram $bridge @('post-install','--uninstall','--dry-run')
+        & $bridge post-install --uninstall --dry-run
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $schedules = Join-Path $env:USERPROFILE '.local/state/dot_bridge/autostart'
         if (Test-Path -LiteralPath $schedules) { Invoke-BridgeReplacement '--preview-schedules' }
@@ -1921,7 +1851,7 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
             exit 12
         }
         Assert-BridgeTool
-        Invoke-BridgeProgram $bridge @('post-install','--uninstall')
+        & $bridge post-install --uninstall
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Assert-BridgeTool
         if (Test-Path -LiteralPath $schedules) { Invoke-BridgeReplacement '--schedules' }
@@ -1930,7 +1860,7 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
         $savedTools = $env:UV_TOOL_DIR
         try {
             $env:UV_TOOL_DIR = $activeTools
-            Invoke-BridgeProgram $uv @('tool','uninstall','dot-bridge')
+            & $uv tool uninstall dot-bridge
         } finally { $env:UV_TOOL_DIR = $savedTools }
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $pointer = Join-Path $toolDir '.dot-bridge-active'
@@ -1960,7 +1890,7 @@ if (!$abandoned -and (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-rec
     if ($DryRun) {
         Assert-BridgeTool
         Write-Output 'The setup preview uses the currently installed tool only.'
-        if ($Yes) { Invoke-BridgeProgram $bridge @('post-install','--dry-run','--yes') } else { Invoke-BridgeProgram $bridge @('post-install','--dry-run') }
+        if ($Yes) { & $bridge post-install --dry-run --yes } else { & $bridge post-install --dry-run }
         exit $LASTEXITCODE
     }
     Assert-BridgeTool
@@ -1989,7 +1919,7 @@ if (!$replaced) {
     $savedPath = $env:PATH
     try {
         if ($needsPath) { $env:PATH += ";$bin" }
-        Invoke-BridgeProgram $uv (@('tool','install','--python','3.13') + $flags + $Source)
+        & $uv tool install --python 3.13 @flags $Source
     } finally { $env:PATH = $savedPath }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
@@ -1997,15 +1927,15 @@ Assert-BridgeTool
 if (!$replaced) { Invoke-BridgeReplacement '--orphans' }
 Write-Output "Tool directory: $bin"
 Set-BridgeUserPath
-if ($Yes) { Invoke-BridgeProgram $bridge @('post-install','--yes') } else { Invoke-BridgeProgram $bridge @('post-install') }
+if ($Yes) { & $bridge post-install --yes } else { & $bridge post-install }
 $code = $LASTEXITCODE
 # This script stops no program. It names those that still run the previous version, and older skills.
 $check = 'import sys; import dot_bridge.updater as u; getattr(u, ''leftovers'', lambda *_: None)(*sys.argv[1:])'
-Invoke-BridgeProgram (Join-Path (Get-BridgeRoot) 'Scripts/python.exe') @('-IB','-c',$check,$toolDir,$bridge)
+& (Join-Path (Get-BridgeRoot) 'Scripts/python.exe') -IB -c $check $toolDir $bridge
 if ($code -eq 15) {
     Write-Output 'dot_bridge is installed. The Codex CLI download failed. Run dot_bridge post-install when the release site is reachable.'
 } elseif ($code -ne 0) {
-    Write-Output "The installation is complete: $(Invoke-BridgeProgram $bridge @('version') -Capture). Only the setup check above has something left (exit $code)."
+    Write-Output "The installation is complete: $(& $bridge version). Only the setup check above has something left (exit $code)."
     # 10 is the sign-in and 11 a decision. Every other code would look like a failed installation.
     if ($code -ne 10 -and $code -ne 11) { $code = 13 }
 }

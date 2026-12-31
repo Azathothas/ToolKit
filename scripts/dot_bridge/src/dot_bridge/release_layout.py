@@ -261,11 +261,7 @@ def forward(name):
                         return
                 prefix = folder / "tools/dot-bridge"
                 python = prefix / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-                from dot_bridge.windows_console import terminal_options
-
-                code = subprocess.call(
-                    [python, "-I", __file__, name, public_launcher(versions.parent), *args], **terminal_options()
-                )
+                code = subprocess.call([python, "-I", __file__, name, public_launcher(versions.parent), *args])
             if "--dry-run" not in args and selected(versions) != tag:
                 reconcile_releases(versions)
             raise SystemExit(code)

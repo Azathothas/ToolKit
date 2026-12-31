@@ -90,7 +90,7 @@ def test_checkout_move_migrates_only_launcher_cwd(tmp_path, monkeypatch, custom,
     assert path.read_text() == text
     assert install_mcp.setup_profile(tmp_path)["changed"]
     entry = tomllib.loads(path.read_text())["mcp_servers"]["dot_bridge"]
-    assert install_mcp.public_command(entry)[0] == install_mcp.launcher_command()
+    assert entry["command"] == install_mcp.launcher_command()
     assert Path(entry["cwd"]) == (cwd if custom else install_mcp.project_root())
     assert not entry["required"]
     assert not install_mcp.setup_profile(tmp_path)["changed"]

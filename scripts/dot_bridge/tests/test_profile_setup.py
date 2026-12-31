@@ -99,7 +99,7 @@ def test_profile_setup_migrates_preserving_user_settings_and_bytes(tmp_path, mon
     assert cfg["model"] == "custom"
     assert cfg["mcp_servers"]["other"] == {"command": "another"}
     entry = cfg["mcp_servers"]["dot_bridge"]
-    assert install_mcp.public_command(entry)[1] == [
+    assert entry["args"] == [
         "--codex-home",
         str(tmp_path.resolve()),
         "mcp",
