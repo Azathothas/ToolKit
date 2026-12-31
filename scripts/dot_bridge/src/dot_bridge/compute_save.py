@@ -336,24 +336,18 @@ def collector():
     return program_of(save_rules) + "\n" + program_of(save_collect)
 
 
-def same_syntax(left, right):
-    """Compare parsed fields without rendering the trees or comparing their source locations."""
-    pending = [(left, right)]
-    while pending:
-        left, right = pending.pop()
-        if left is right:
-            continue
-        if type(left) is not type(right):
-            return False
-        if isinstance(left, ast.AST):
-            pending.extend((getattr(left, key), getattr(right, key)) for key in left._fields)
-        elif isinstance(left, list):
-            if len(left) != len(right):
+def _same_tree(left, right):
+    """Compare syntax fields directly, ignoring source positions as ast.dump does."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, ast.AST):
+        for field in left._fields:
+            if not _same_tree(getattr(left, field), getattr(right, field)):
                 return False
-            pending.extend(zip(left, right))
-        elif left != right:
-            return False
-    return True
+        return True
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_tree(a, b) for a, b in zip(left, right))
+    return left == right
 
 
 def tight(text):
@@ -361,7 +355,7 @@ def tight(text):
     lines = (re.sub("^( {4})+", lambda steps: " " * (len(steps[0]) // 4), line) for line in text.splitlines())
     short = "\n".join(lines)
     try:
-        return short if same_syntax(ast.parse(short), ast.parse(text)) else text
+        return short if _same_tree(ast.parse(short), ast.parse(text)) else text
     except SyntaxError:
         return text
 
@@ -1046,8 +1040,6 @@ def check_before_discard(manager, worker, row):
         manager._store(worker, row, cancel_saved_retirement=source)
         if isinstance(source, dict) and "replacement" in source:
             target = source["replacement"].get("target") or worker
-            retained = source["replacement"].get("retained") is True
-            option = " --end-old" if retained else ""
             changed = isinstance(exc, BridgeError) and exc.code == "saved_source_changed"
             detail = (
                 "Files changed after the verified replacement copy."
@@ -1055,13 +1047,9 @@ def check_before_discard(manager, worker, row):
                 else "The replacement copy or shutdown checks could not be verified."
             )
             raise BridgeError(
-                f"{detail} Retirement was cancelled. The previous machine is unchanged. Repeat dot_bridge compute replace {target}{option} --yes.",
+                f"{detail} Retirement was cancelled. The previous machine is unchanged. Repeat dot_bridge compute replace {target} --yes.",
                 code="saved_source_changed" if changed else "saved_source_unverified",
-                details={
-                    "changed_paths": paths,
-                    "replacement_target": target,
-                    **({"end_old": True} if retained else {}),
-                },
+                details={"changed_paths": paths, "replacement_target": target},
             ) from exc
         if path is not None:
             with suppress(Exception):

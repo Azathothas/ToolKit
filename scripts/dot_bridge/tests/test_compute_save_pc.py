@@ -787,3 +787,10 @@ def test_compressing_a_guest_program_does_not_format_two_debug_trees(monkeypatch
     text = "def read(value):\n    return [item for item in value if item]\n"
     monkeypatch.setattr(ast, "dump", lambda *args, **kwargs: pytest.fail("formatted the entire syntax tree"))
     assert compute_save.tight(text) == "def read(value):\n return [item for item in value if item]"
+
+
+def test_compaction_compares_trees_without_rendering_them(monkeypatch):
+    import ast
+
+    monkeypatch.setattr(ast, "dump", lambda *a, **kw: pytest.fail("rendered a syntax tree"))
+    assert compute_save.tight("if True:\n    pass") == "if True:\n pass"
