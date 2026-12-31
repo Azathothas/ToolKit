@@ -55,15 +55,15 @@ def test_failed_command_never_passes_or_discloses_its_output():
 @pytest.mark.skipif(os.name != "nt", reason="Windows OpenSSH and console host")
 def test_ssh_proxy_command_opens_no_console(tmp_path, record_property):
     import json
-    import shutil
     import subprocess
     import sys
 
     from dot_bridge import ssh_family
     from dot_bridge.windows_console import BACKGROUND
 
-    ssh = shutil.which("ssh.exe")
-    if not ssh:
+    # The ssh of Git can stand first in PATH. It gives the command to a shell, which drops each backslash.
+    ssh = Path(os.environ["SystemRoot"], "System32/OpenSSH/ssh.exe")
+    if not ssh.is_file():
         pytest.skip("Windows OpenSSH client is not installed")
     script = tmp_path / "proxy.py"
     receipt = tmp_path / "console.json"
@@ -78,7 +78,7 @@ def test_ssh_proxy_command_opens_no_console(tmp_path, record_property):
         "Path(sys.argv[1]).write_text(json.dumps([bool(u.IsWindowVisible(k.GetConsoleWindow())), list(pids[:count])]))\n"
     )
     command = subprocess.list2cmdline([sys.executable, "-I", str(script), str(receipt)]).replace("%", "%%")
-    args = [ssh, "-F", "none", "-o", "BatchMode=yes", "-o", "ProxyCommand=" + command, "localhost"]
+    args = [str(ssh), "-F", "none", "-o", "BatchMode=yes", "-o", "ProxyCommand=" + command, "localhost"]
     desktop = probe.Windows()
     try:
         if not desktop.interactive():
