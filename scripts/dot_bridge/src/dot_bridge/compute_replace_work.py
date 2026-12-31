@@ -114,6 +114,10 @@ def remote(manager, item, handle, verb, *args):
     from .compute_errors import printable
 
     row, expected = recorded_disk(manager, item, handle)
+    if verb == "install" and len(args) == 3:
+        from .compute_exchange import require_recovery
+
+        require_recovery(manager, row)
     ((kind, mark),) = expected.items()
     script = Path(replace_files.__file__).read_text(encoding="utf-8")
     if verb == "repos":

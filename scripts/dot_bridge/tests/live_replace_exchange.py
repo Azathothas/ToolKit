@@ -3,10 +3,14 @@
 
 import sys
 
-from replace_drill import run
+from dot_bridge.compute_exchange import probe_argv
+from replace_drill import MissingRecovery, run
 
 
 def drill(left, right):
+    for guest in (left, right):
+        if guest.ssh(*probe_argv()) != "ready":
+            raise MissingRecovery
     for source, winner in ((left, right), (right, left)):
         source.run("seed-save")
         digest = source.send(winner, "input")

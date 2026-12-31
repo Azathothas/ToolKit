@@ -22,6 +22,10 @@ def test_two_guest_drill(tmp_path, monkeypatch, capsys, case):
 
     for name in ("left", "right"):
         (tmp_path / name / "workspace").mkdir(parents=True)
+        etc = tmp_path / name / "etc"
+        (etc / "profile.d").mkdir(parents=True)
+        (etc / "profile.d/01-dot-bridge-exchange.sh").write_bytes(EXCHANGE)
+        (etc / "bash.bashrc").write_bytes(EXCHANGE + b"# shell defaults")
 
     def local(name, path):
         return tmp_path / name / path.lstrip("/")
@@ -42,7 +46,7 @@ def test_two_guest_drill(tmp_path, monkeypatch, capsys, case):
         assert action == "ssh"
         name, separator, *command = args
         assert separator == "--"
-        command = [str(local(name, a)) if a.startswith("/workspace/") else a for a in command]
+        command = [str(local(name, a)) if a.startswith(("/workspace/", "/etc/")) else a for a in command]
         env = dict(os.environ, HOME=str(tmp_path / name))
         env.pop("SUDO_UID", None)
         return subprocess.check_output(
@@ -64,3 +68,11 @@ def test_bad_arguments_fail_without_a_connection(monkeypatch, capsys):
     monkeypatch.setattr(replace_drill, "compute", lambda *a: pytest.fail("unexpected connection"))
     assert replace_drill.run(live_replace_copy.drill, ["same", "same"]) == 1
     assert capsys.readouterr().out.rstrip().endswith("FAIL")
+
+
+def test_old_guest_drill_names_missing_login_recovery(monkeypatch, capsys):
+    monkeypatch.setattr(replace_drill, "compute", lambda *args: "missing")
+    assert replace_drill.run(live_replace_exchange.drill, ["left", "right"]) == 1
+    output = capsys.readouterr()
+    assert "exchange recovery" in output.err
+    assert output.out.strip() == "FAIL"

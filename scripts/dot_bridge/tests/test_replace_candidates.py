@@ -158,6 +158,7 @@ def test_guest_without_recorded_enrollment_keeps_optional_admission(monkeypatch)
         guest_options=dict(net="podnet", ram_percent=80), guest_allocation=dict(cpus=1, mem_mib=100, disk_bytes=1)
     )
     dest = dict(source, guest_options=dict(source["guest_options"], persistent=False, enrollment_optional=True))
+    monkeypatch.setattr(candidates.look, "on_machine", lambda *args: {"exit_code": 0, "stdout": "ready"})
     assert candidates.same_kind(source, dest)
     manager = SimpleNamespace(records=lambda: {}, record=lambda h: {"compute": source})
     item = dict(handle="old", names=["candidate"], candidates={}, id="op", deadline=1000)
@@ -329,3 +330,19 @@ def test_unbound_release_receipt_cannot_confirm_end_of_paid_candidate():
     slot = {"handle": "paid"}
     candidates.mark_gone(manager, {"id": "active"}, slot)
     assert slot == {"handle": "paid", "unconfirmed": True}
+
+
+def test_missing_login_recovery_stops_before_a_candidate_purchase(monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_fleet_look, compute_replace_candidates as candidates
+    from dot_bridge.errors import BridgeError
+
+    row = {"compute": {"guest_options": {}, "guest_allocation": {}}}
+    manager = SimpleNamespace(record=lambda _: row, records=lambda: {})
+    item = dict(handle="old", names=["candidate"], candidates={}, id="op", deadline=1000)
+    monkeypatch.setattr(compute_fleet_look, "on_machine", lambda *args: {"exit_code": 0, "stdout": "missing"})
+    monkeypatch.setattr(candidates.compute_admission, "launch", lambda *args: pytest.fail("purchased a candidate"))
+    with pytest.raises(BridgeError, match="exchange recovery") as caught:
+        candidates.admit(manager, item, lambda: None)
+    assert caught.value.code == "exchange_recovery_unverified"
+    assert item["candidates"] == {}

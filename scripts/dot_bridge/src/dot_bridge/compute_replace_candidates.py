@@ -188,6 +188,10 @@ def admit(manager, item, save, say=lambda text: None):
         item["outcome"] = "source_gone"
         return
     member = row["compute"]
+    if item.get("operation") != "clone":
+        from .compute_exchange import require_recovery
+
+        require_recovery(manager, row)
     guest = guest_options(member)
     writing = threading.RLock()  # One receipt for all four. Each start writes its handle there before it is sent.
     broken = {}

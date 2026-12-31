@@ -22,6 +22,10 @@ def compute(*args):
     return result.stdout.strip()
 
 
+class MissingRecovery(Exception):
+    """A guest cannot restore a displaced save at the next login."""
+
+
 class Guest:
     def __init__(self, name, root):
         self.name, self.root = name, root
@@ -69,6 +73,13 @@ def run(drill, names):
         drill(*pair)
         for guest in pair:
             guest.ssh("python3", "-IB", "-c", "import shutil,sys; shutil.rmtree(sys.argv[1])", root)
+    except MissingRecovery:
+        print(
+            "Both guests need login-time exchange recovery, so use two guests started with the current kit.",
+            file=sys.stderr,
+        )
+        print("FAIL")
+        return 1
     except (Exception, KeyboardInterrupt) as exc:
         print(f"Drill stopped ({type(exc).__name__}). Inspect the drill paths before retrying.", file=sys.stderr)
         print("FAIL")
