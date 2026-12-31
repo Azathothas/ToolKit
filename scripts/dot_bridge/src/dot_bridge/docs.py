@@ -1738,9 +1738,10 @@ def requirements_text(known):
             "The POSIX installer checks the published commands and uses the original uv receipt for uninstall.",
             "If an installation was interrupted, update and doctor list unowned staging directories with a removal command. "
             "An earlier updater can report no change for client entries it repairs. "
-            "From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version. "
+            "From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version.",
             "Preview client repairs and automatic gateway restarts with `dot_bridge update --dry-run`. "
             "Use `dot_bridge update --keep-gateways` to leave gateways running and list profiles still using earlier versions. "
+            "While a launcher replacement is pending, running gateways keep their current versions. "
             "Run `dot_bridge gateway autostart enable` to re-enable a task disabled in Task Scheduler.",
             "On Windows, the update moves the enabled, unedited gateway check from 0.2.2 to pythonw.exe. "
             "The gateway and lease checks run without opening a console window.",
