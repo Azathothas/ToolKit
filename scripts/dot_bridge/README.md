@@ -781,6 +781,7 @@ dot_bridge events --until machine.back=NAME
 | Wait for | Event kinds for `--until` |
 | --- | --- |
 | Machine | `machine.lost`, `machine.back`, `machine.restarted`, `machine.replaced`, `machine.new_disk`, `machine.disk_unknown`, `machine.unfit`, `machine.fit` |
+| Work or an incomplete check on the previous machine | `machine.replaced_has_changes` |
 | Service, one event for many machines | `service.outage`, `service.outage_ended` |
 | Quiet measurement window | `lease.quiet`, `lease.quiet_ended` |
 | Lease | `lease.renewed`, `lease.renewal_failed`, `lease.ended`, `lease.ending`, `lease.closing` |

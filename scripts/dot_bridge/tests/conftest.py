@@ -217,18 +217,6 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-@pytest.fixture(autouse=True)
-def swap_gate(request, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`compute replace` is not offered yet. Its own tests go on running with the gate open, all others as a user has it."""
-    from dot_bridge import compute_replace_gate
-
-    if Path(str(request.node.path)).name.startswith("test_replace_"):
-        # These make their lists once, at the import. Made with the gate open they would stay so for every later test.
-        from dot_bridge import mcp_compute, recipes, reference  # noqa: F401
-
-        monkeypatch.setattr(compute_replace_gate, "OFFERED", True)
-
-
 @pytest.fixture
 def two_profiles_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     """Create two isolated cg_profile homes ('alpha' and 'beta') with distinct auth.json files."""

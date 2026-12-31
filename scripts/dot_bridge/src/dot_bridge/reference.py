@@ -3106,6 +3106,53 @@ $names = ($reply | ConvertFrom-Json).given_out
    The lease registry records a transition intent before publishing its new state. The next visit delivers any
    committed transition left by an interrupted writer. The fitness journal deduplicates delivery on restart.
 
+"""
+    + (
+        """
+   **Replace a lease**
+
+   When the timer reports a slow or unreliable machine, preview the move with `dot_bridge compute replace NAME --dry-run`.
+   Use `--unfit` instead of NAME to select all affected leases. Review the cost for each source before you agree.
+
+   Budget for four new machines side by side for about half an hour while you still pay for the original.
+   One measured run took 24 minutes. After the move you pay for two machines until the old lease ends.
+
+   Close shares and terminals, stop writers and wait for jobs. Back up work outside `/workspace`.
+   Running jobs, active writers, open terminal sessions, containers or volumes can block the purchase.
+   The bridge also stops for incomplete checks, files it cannot move, insufficient archive or disk space, or fewer than four free configurations.
+
+   A direct tailnet connection or a group membership change also blocks replacement.
+   A silent source, an incompatible lease timer or an unverified setup can also stop the purchase.
+   Guests need login-time exchange recovery. The bridge checks tailnet access before purchase.
+
+   Run `dot_bridge compute replace NAME --yes` to start four candidates of the same kind.
+   The bridge measures them and keeps the best qualifying machine. If none qualifies, the original keeps its name.
+   For a slow processor it requires 20 percent less CPU time. For slow downloads it requires 25 percent more throughput.
+   Use `--trial PROGRAM`, repeated `--input NAME` and `--expect FILE` to check a program on the candidate.
+
+   The bridge verifies the files in `/workspace`, including links, modes, modification times and owners.
+   It moves the name, group membership, keep setting, quiet time and tailnet name. Check the new device ID and SSH key.
+   The previous lease becomes `NAME-old`. Check `dot_bridge compute list` for a numbered name if that name was taken.
+
+   The move leaves running programs, memory, open sessions, containers, installed packages and the home folder behind.
+   The report lists files found in selected folders outside the workspace. It does not compare packages.
+   When an archive is available, run the single `compute copy` command in the report (`copy_left` in JSON).
+   Choose an unused destination and check the archive. Save skipped files and container data separately before expiry.
+
+   After an interruption, repeat the same command with the original options on the same PC.
+   Before handover, use the candidate named in the recovery message to give up with `dot_bridge compute down CANDIDATE --yes`.
+   This ends the candidates and leaves the source in place. The source must answer and still have its files.
+
+   Run `dot_bridge compute replace NAME --end-old --yes` after checking the new machine.
+   This refuses to end the old lease if work remains only there. Stop writers first. A save in the last seconds can escape detection.
+   Use `dot_bridge compute keep NAME-old` if you need more time.
+
+   Add `--json` for handles and timings. In MCP, preview with `compute_replace` and set `yes=true` only after review.
+"""
+        if compute_replace_gate.OFFERED
+        else ""
+    )
+    + """
    **Move your work to another machine**
 
    The [clone guide](compute-clone.md) describes the gated command and its live checks.

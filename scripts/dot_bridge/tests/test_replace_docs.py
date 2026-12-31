@@ -6,26 +6,32 @@ from pathlib import Path
 from dot_bridge import recipes, registry
 
 
-OPEN = """
+SURFACES = """
+import sys
 from dot_bridge import compute_replace_gate
-compute_replace_gate.OFFERED = True
+compute_replace_gate.OFFERED = offered = sys.argv[1]=="open"
 from dot_bridge import mcp_compute, recipes, reference
 owner = next(s for s in recipes.OWNERS.values() if "compute up" in s["examples"])
-assert owner["examples"]["compute replace"].startswith("compute replace ")
-assert "compute_replace" in owner["tools"] and "compute_replace" in mcp_compute.TOOLS
-assert any("compute_replace" in tools for _, tools in reference.TOOL_GROUPS)
+assert ("compute replace" in owner["examples"]) == offered
+if offered:
+    assert owner["examples"]["compute replace"].startswith("compute replace ")
+assert ("compute_replace" in owner["tools"]) == offered
+assert ("compute_replace" in mcp_compute.TOOLS) == offered
+assert ("**Replace a lease**" in reference.COMPUTE) == offered
+assert any("compute_replace" in tools for _, tools in reference.TOOL_GROUPS) == offered
 """
 
 
 def waiting(part):
-    """The guide and the notes for users wait beside the design until the command is offered."""
+    """Check the detailed examples in the design document."""
     text = (Path(__file__).resolve().parents[1] / "compute-replace.md").read_text(encoding="utf8")
     return text.split(f"## {part} for users\n")[1].split("\n## ")[0]
 
 
 def test_replace_has_callable_cli_and_tool_examples():
-    # The lists are made once, at the import. Another process sees them with the gate open.
-    subprocess.run([sys.executable, "-c", OPEN], check=True, timeout=60)
+    # Import-time lists need a fresh process for each gate state.
+    for state in ("open", "closed"):
+        subprocess.run([sys.executable, "-c", SURFACES, state], check=True, timeout=60)
     assert recipes.ARGUMENTS["compute_replace"].get("lease")
     assert "D/env/compute-replace.json[.lock]" in registry.FILES
 
@@ -83,3 +89,36 @@ def test_guide_names_runtime_loss_and_guest_recovery_requirement():
     guide = waiting("Guide").lower()
     for term in ("running programs", "memory", "sessions", "login-time exchange recovery", "deleted disk"):
         assert term in guide
+
+
+def test_released_guide_covers_cost_scope_and_recovery():
+    from dot_bridge.reference import COMPUTE
+
+    section = COMPUTE.split("**Replace a lease**")[1].split("**Move your work")[0]
+    for word in (
+        "24 minutes",
+        "four",
+        "half an hour",
+        "two",
+        "owners",
+        "links",
+        "modes",
+        "times",
+        "tailnet",
+        "group",
+        "keep",
+        "quiet",
+        "running programs",
+        "memory",
+        "open sessions",
+        "containers",
+        "installed packages",
+        "home folder",
+        "copy_left",
+        "--yes",
+        "--dry-run",
+        "--end-old",
+        "compute down CANDIDATE",
+        "NAME-old",
+    ):
+        assert word in section, word

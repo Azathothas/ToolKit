@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""`compute replace` is in the program and not offered. Nobody can start it, and no text sends a person there."""
+"""Check the released gate and the fallback when replacement is disabled."""
 
 import json
 import os
@@ -27,6 +27,8 @@ FORMS = [
 @pytest.fixture
 def untouched(tmp_path, monkeypatch):
     """A home without anything, and an error for everything that would look at a lease."""
+
+    monkeypatch.setattr(gate, "OFFERED", False)
 
     def never(*args, **options):
         raise AssertionError("a closed command looked at something")
@@ -67,7 +69,8 @@ def test_every_form_is_refused_before_anything_is_read(untouched, capsys, words,
 def test_a_real_process_refuses_without_a_traceback(tmp_path, shell):
     """Under Git Bash another parser reads the words before main() does."""
     home = tmp_path / "home"
-    argv = [sys.executable, "-m", "dot_bridge", "--codex-home", str(home), "compute", "replace", "dev", "--yes"]
+    closed = "from dot_bridge import compute_replace_gate as g; g.OFFERED=False; import runpy; runpy.run_module('dot_bridge',run_name='__main__')"
+    argv = [sys.executable, "-c", closed, "--codex-home", str(home), "compute", "replace", "dev", "--yes"]
     done = subprocess.run(argv, env={**os.environ, **shell}, capture_output=True, text=True, timeout=60)
     assert done.returncode == 2 and not done.stdout and "Traceback" not in done.stderr and not home.exists()
     assert done.stderr.splitlines()[-1] == printed("dev", ["--codex-home", str(home)])[-1]
@@ -133,19 +136,31 @@ def test_no_client_sees_or_can_call_the_tool(untouched, tmp_path, tool_set):
     assert "error" in reply or reply["result"]["isError"]
 
 
-def test_help_and_guide_do_not_name_it(capsys):
+def test_released_commands_and_guides(capsys):
+    assert gate.OFFERED
+    with pytest.raises(SystemExit):
+        cli.main(["compute", "--help"])
+    help_text = capsys.readouterr().out
+    assert "replace" in help_text and "clone" not in help_text
+    root = Path(__file__).resolve().parents[1]
+    skills = root.parents[1] / "skills"
+    for path in [root / "README.md", *(skills.glob("*/SKILL.md"))]:
+        text = path.read_text(encoding="utf8")
+        for word in ("compute clone", "compute_clone", "clone_inventory_failed", "compute-clone-{digest}"):
+            assert word not in text, f"{path.name}: {word}"
+        if path == root / "README.md" or path.parent.name == "dot-bridge-compute":
+            assert "compute replace" in text and "compute_replace" in text and "--end-old" in text
+
+
+def test_closed_help(monkeypatch, capsys):
+    monkeypatch.setattr(gate, "OFFERED", False)
     with pytest.raises(SystemExit):
         cli.main(["compute", "--help"])
     assert "replace" not in capsys.readouterr().out.replace("replaced", "")
-    root = Path(__file__).resolve().parents[1]
-    texts = [root / "README.md", root / "NOTES-new.md", *(root.parents[1] / "skills").glob("*/SKILL.md")]
-    for path in texts:
-        text = path.read_text(encoding="utf8")
-        for word in ("compute replace", "compute_replace", "--end-old", "NAME-old", "replacement_pending"):
-            assert word not in text, f"{path.name}: {word}"
 
 
-def test_an_unfit_machine_is_named_with_the_way_by_hand():
+def test_an_unfit_machine_is_named_with_the_way_by_hand(monkeypatch):
+    monkeypatch.setattr(gate, "OFFERED", False)
     text = compute_replace_plan.notice(
         "dev", {"since": 0, "causes": {"slow": {"seconds": 9.0, "ratio": 2.0, "since": 0}}}
     )
@@ -223,6 +238,16 @@ def test_named_journals_follow_the_document_gate(monkeypatch):
 
     names = [n for n in registry.FILES if n.startswith("D/env/compute-replace")]
     assert len(names) >= 5
+    monkeypatch.setattr(gate, "OFFERED", False)
     assert not any(docs.printed(n) for n in names)
     monkeypatch.setattr(gate, "OFFERED", True)
     assert all(docs.printed(n) for n in names)
+
+
+def test_only_offered_operations_publish_their_registry_entries(monkeypatch):
+    from dot_bridge import compute_clone, docs, registry
+
+    names = [n for n in (*registry.FILES, *registry.FAILURES) if n.startswith("clone_") or "-clone" in n]
+    assert names and not any(map(docs.printed, names))
+    monkeypatch.setattr(compute_clone, "OFFERED", True)
+    assert all(map(docs.printed, names))

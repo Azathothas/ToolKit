@@ -1,6 +1,6 @@
 # Compute replacement
 
-This command is not offered yet. `compute_replace_gate.py` is the one place that opens it. The guide and the notes for its users wait at the end of this file.
+Preview the move with `dot_bridge compute replace NAME --dry-run`. See the [guide](README.md#standalone-compute-and-checkpoints) for costs and recovery.
 
 | State | Workspace location and charges | What a repeat does |
 |---|---|---|

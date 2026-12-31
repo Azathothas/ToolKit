@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 import json
 
+import pytest
+
 from test_compute_fleet import cloud  # noqa: F401
 
 from dot_bridge import cli, compute_fleet_look as look
@@ -209,10 +211,14 @@ def test_detection_simulation():
     assert len(detected) >= 1950 and alarms < months
 
 
-def test_status_list_top_check_doctor_and_event_share_the_verdict(cloud, monkeypatch, capsys):  # noqa: F811
+@pytest.mark.parametrize("offered", [True, False])
+def test_status_list_top_check_doctor_and_event_share_the_verdict(cloud, monkeypatch, capsys, offered):  # noqa: F811
     import time
     from dot_bridge import compute_autostart, compute_lifecycle, compute_machine, compute_top, events, mcp_compute
 
+    from dot_bridge import compute_replace_gate
+
+    monkeypatch.setattr(compute_replace_gate, "OFFERED", offered)
     name = cloud.lease("box")
     now = time.time()
     record = cloud.manager.record(name)
@@ -231,7 +237,10 @@ def test_status_list_top_check_doctor_and_event_share_the_verdict(cloud, monkeyp
     assert row["unfit"] == lease["unfit"] and "slow" in compute_top.cells(row)
     monkeypatch.setattr(compute_autostart, "leases", lambda home: cloud.manager.records())
     for text in (compute_autostart.timer_health(cloud.home)["unfit"][0], lease["warning"]):
-        assert "compute down box" in text and "compute replace" not in text
+        if offered:
+            assert "dot_bridge compute replace box" in text and "compute down" not in text
+        else:
+            assert "compute down box" in text and "compute replace" not in text
     args = cli._build_parser().parse_args(["compute", "check", "box", "--json"])
     report, code = look.check_command(cloud.manager, args)
     assert code == 1 and report["machines"][0]["unfit"] == lease["unfit"]
@@ -241,7 +250,7 @@ def test_status_list_top_check_doctor_and_event_share_the_verdict(cloud, monkeyp
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     [alarm] = [r for r in rows if r["kind"] == "machine.unfit"]
     assert alarm["slow"] == {"since": now, "at": now, "ratio": 2.0, "seconds": 4.5}
-    assert alarm["next_argv"][-2:] == ["status", name]
+    assert alarm["next_argv"][-2:] == ["replace" if offered else "status", name]
     cli._build_parser().parse_args(alarm["next_argv"][1:])
     assert "machine.unfit" not in [r["kind"] for r in events.read(cloud.home, None)]  # Legacy journal
     look.change(cloud.manager, name, lambda m: m.update(test_field=1))

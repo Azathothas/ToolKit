@@ -568,10 +568,6 @@ def test_replacement_keeps_both_leases(tmp_path):
 
 
 if __name__ == "__main__":
-    # The fixture that opens the gate (conftest.py) does not reach a process of its own.
-    from dot_bridge import compute_replace_gate
-
-    compute_replace_gate.OFFERED = True
     emulate(Path(sys.argv[1]), sys.argv[2])
 
 

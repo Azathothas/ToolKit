@@ -357,12 +357,16 @@ def test_malformed_ordinary_save_still_cancels_retirement(tmp_path):
     assert manager.record(worker)["state"] == "running"
 
 
-def test_copy_proxy_option_has_an_internal_description(monkeypatch):
-    from dot_bridge import compute_replace_gate
-    from dot_bridge.doc_spec import commands
-
-    monkeypatch.setattr(compute_replace_gate, "OFFERED", False)  # As the documents are made today.
-    assert "--replacement-copy" in {row[0] for row in commands()["compute proxy"].options}
+@pytest.mark.parametrize("offered", [False, True])
+def test_copy_proxy_option_has_an_internal_description(offered):
+    # Recipes capture the gate when imported. Build the parser with the same setting.
+    check = f"""
+from dot_bridge import compute_replace_gate
+compute_replace_gate.OFFERED = {offered}
+from dot_bridge.doc_spec import commands
+assert "--replacement-copy" in {{row[0] for row in commands()["compute proxy"].options}}
+"""
+    subprocess.run([sys.executable, "-c", check], check=True, timeout=60)
 
 
 def test_candidate_vanishing_before_setup_returns_disk_refusal():

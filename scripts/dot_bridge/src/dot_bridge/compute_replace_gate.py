@@ -1,15 +1,11 @@
 # SPDX-License-Identifier: 0BSD
-"""`compute replace` is in the program and not offered yet. This is the one place that opens it.
-
-While it is closed, the command line does not know the command, the MCP server does not list the tool, and the documents,
-the notices and the events name the way by hand. What a replacement leaves behind for `compute down`, the lease timer and
-the update is only looked at where a lease record or a journal of one exists, so nobody meets it."""
+"""Control replacement discovery and provide manual steps when replacement is disabled."""
 
 import re
 
 from .errors import ValidationError
 
-OFFERED = False
+OFFERED = True
 CODE = "not_in_this_version"
 PROFILE = (("cg_config", "--config"), ("profile", "--profile"), ("codex_home", "--codex-home"))
 
