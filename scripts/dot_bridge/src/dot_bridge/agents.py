@@ -8315,7 +8315,7 @@ class AgentTeam:
             # The request is valid and the turn is over. Answer with its state, as a plain read does.
             page = self._page(row, t, full_settings=False, verbose=args.get("verbose") is True, ack=args.get("ack"))
             page["error"] = " ".join(filter(None, [page.get("error"), _no_export_reason(t, page)]))
-            return dict(page, written=[], available=False)
+            return dict(page, written=[], available=False, has_answer_text=False)
         if failure:
             if not args.get("allow_partial"):
                 failure.update(self._guidance(row))

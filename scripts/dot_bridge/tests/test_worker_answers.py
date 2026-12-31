@@ -53,3 +53,18 @@ def test_named_model_refusal_expires_and_names_accepted_alternative(dispatcher):
         assert not accepted["isError"]
         finish_batch(d, "three")
         assert models() == [ALT, MODEL, MODEL]
+
+
+def test_empty_failed_export_and_real_draft(dispatcher):
+    from test_fix20_g2a import _failure
+
+    d = _failure(dispatcher, "asb_rpc_error", "unknown")
+    result = tool(d, "result", name="team", save_to="answer")["structuredContent"]
+    assert result["available"] is False and result["written"] == []
+    assert result["outcome"] == "worker_failure"
+    with d.team.lock:
+        row = d.team._load(d.team._path("team"))
+        row["turns"][0]["text"] = "draft"
+        d.team._save(row)
+    saved = tool(d, "result", name="team", save_to="answer", allow_partial=True)["structuredContent"]
+    assert saved["outcome"] == "usable_draft" and saved["written"]
