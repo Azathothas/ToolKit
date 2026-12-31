@@ -435,7 +435,7 @@ def post_install(
             _render(plan)
         return code
     plan["mode"] = "apply"
-    selected = codex_plan["selected"]
+    selected = codex_plan.get("selected")
     if not as_json and selected and not selected["version"] and codex_plan["action"] == "install_private":
         print(codex_plan["message"])
     try:
