@@ -82,6 +82,8 @@ def test_end_racing_failed_precondition(h, monkeypatch, status):
         assert len(h.asb.added) == 2
     else:
         assert reply is None and len(h.asb.added) == 1
+        assert "still running after the stop request" in client.message
+        assert "Run dot_bridge" in client.message
 
 
 @pytest.mark.parametrize("advance", [False, True])

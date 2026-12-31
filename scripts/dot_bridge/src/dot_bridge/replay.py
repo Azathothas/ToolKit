@@ -1212,7 +1212,7 @@ class Receipt:
             except (BridgeError, OSError) as exc:
                 raise self.unresolved(schedule=False) from exc
             if result.turn_id != saved["turn_id"] or result.status not in TERMINAL_STATUSES:
-                raise self.prior_error("was asked to stop but is not confirmed stopped")
+                raise self.stop_unconfirmed(result, saved["turn_id"])
             interrupted = result.status != "completed"
         timed_out = self.data.get("stop_at_deadline") and result.status == "interrupted"
         if expired and not interrupted and not timed_out:
@@ -1288,7 +1288,7 @@ class Receipt:
             return None
         action = self.command()
         final = BridgeError(
-            f"The gateway could not verify the prior turn within {MAX_OUTAGE_S:g} seconds. Run {action} to check it.",
+            f"The gateway could not verify whether the earlier turn ended within {MAX_OUTAGE_S:g} seconds. Run {action}.",
             code="conversation_conflict",
             details={"operator_action": action},
         )
@@ -1387,12 +1387,18 @@ class Receipt:
         )
         return error
 
+    def stop_unconfirmed(self, result, turn_id, *, waited=None):
+        error = self.prior_error("has no confirmed end after the stop request", waited=waited)
+        if result and result.turn_id == turn_id and result.status == "in_progress":
+            error.args = (f"The earlier turn is still running after the stop request. Run {self.command()}.",)
+        return error
+
     def prior_error(self, cause, *, waited=None):
         if final := self.wait_limit(waited=waited):
             return final
         action = self.command()
         error = BridgeError(
-            f"Prior request ({self.age()} seconds old) {cause}. Check the result and run {action}.",
+            f"The earlier request ({self.age()} seconds old) {cause}. Run {action}.",
             code="upstream_unavailable",
             details={"operator_action": action, "reconcile_after": OUTAGE_RETRY_S},
         )

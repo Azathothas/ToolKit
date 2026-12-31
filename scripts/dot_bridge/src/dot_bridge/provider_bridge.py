@@ -3250,6 +3250,7 @@ class WorkerBridge:
         """A known running turn must actually stop before its replacement can be submitted."""
         from .upstream import request_deadline
 
+        checked = None
         if thread and turn_id:
             try:
                 with request_deadline(time.monotonic() + 2):
@@ -3261,7 +3262,7 @@ class WorkerBridge:
                 raise
             except (BridgeError, OSError):
                 pass
-        error = prior.prior_error("could not be confirmed stopped", waited=waited)
+        error = prior.stop_unconfirmed(checked, turn_id, waited=waited)
         if error.reason != "recovery_wait_expired":
             error.reason = "prior_request_open"
         raise error
