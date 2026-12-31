@@ -1744,3 +1744,33 @@ def test_unreadable_state_only_withholds_unaccounted_links(tmp_path, monkeypatch
     assert manifest["state_unreadable"]
     assert manifest["omitted_links"] == ["alone"]
     assert sorted(parts for parts, _ in manifest["entries"]) == [[], ["inside"], ["plain"]]
+
+
+def test_inventory_stats_each_state_and_work_file_once(tmp_path, monkeypatch):
+    from collections import Counter
+    from dot_bridge import copy_files
+
+    src = tmp_path / "tree"
+    src.mkdir()
+    work = src / "file"
+    work.touch()
+    os.link(work, tmp_path / "outside")
+    pid = src / "listener.pid"
+    pid.touch()
+    state = src / ".dot_bridge"
+    state.mkdir()
+    token = state / "state"
+    token.touch()
+    watched = {work, pid, token}
+    calls = Counter()
+    original = Path.stat
+
+    def count(path, *args, **kwargs):
+        if path in watched:
+            calls[path] += 1
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", count)
+    rows = copy_files.inventory(src)
+    assert [parts for parts, _, _ in rows] == [[], ["file"]]
+    assert calls == dict.fromkeys(watched, 1)

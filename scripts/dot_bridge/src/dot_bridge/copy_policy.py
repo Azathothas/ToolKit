@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 """Machine-owned paths omitted by file transfers."""
 
+import functools
+from pathlib import Path
 import re
 
 
@@ -42,26 +44,38 @@ def pid_or_port(name):
     return name in {"pid", "port"} or name.endswith((".pid", ".port"))
 
 
+def machine_name(name, parents):
+    if (
+        name in MACHINE_NAMES
+        or name.startswith("ssh_host_")
+        or (name.startswith((".dot-bridge-", "dot-bridge-")) and MACHINE_TEMP.fullmatch(name))
+    ):
+        return True
+    if not parents:
+        return False
+    parent = parents[-1]
+    if name in STATE_DIRS and (
+        parent in {".config", ".cache"} or parents[-2:] in ((".local", "state"), (".local", "share"))
+    ):
+        return True
+    if parent == ".ssh" and name in {"dot-bridge-group.conf", "authorized_keys", "authorized_keys2"}:
+        return True
+    if name == "authorized_keys" and len(parents) == 4 and parents[1:] == ("workspace", "lease", "in"):
+        return bool(Path(parents[0]).anchor)
+    return (parent == "opt" and name == "dot-bridge-cloud-worker") or (
+        parent == "relay" and name.startswith("pair-") and name.endswith(".json")
+    )
+
+
+@functools.lru_cache(maxsize=256)
+def machine_parent(parts):
+    # All siblings share the same lexical classification. Never cache filesystem metadata.
+    folded = tuple(part.casefold() for part in parts)
+    return folded, any(machine_name(part, folded[:i]) for i, part in enumerate(folded))
+
+
 def machine_state(path):
-    parts = tuple(part.casefold() for part in path.parts)
-    for i, part in enumerate(parts):
-        if parts[: i + 1] == (path.anchor.casefold(), "workspace", "lease", "in", "authorized_keys"):
-            return True
-        if part in MACHINE_NAMES or MACHINE_TEMP.fullmatch(part) or part.startswith("ssh_host_"):
-            return True
-        if part == "dot-bridge-cloud-worker" and i and parts[i - 1] == "opt":
-            return True
-        if (
-            part in STATE_DIRS
-            and i
-            and (
-                parts[i - 1] in {".cache", ".config"}
-                or parts[max(i - 2, 0) : i] in ((".local", "state"), (".local", "share"))
-            )
-        ):
-            return True
-        if i and parts[i - 1] == ".ssh" and part in {"dot-bridge-group.conf", "authorized_keys", "authorized_keys2"}:
-            return True
-        if i and parts[i - 1] == "relay" and part.startswith("pair-") and part.endswith(".json"):
-            return True
-    return False
+    if not path.parts:
+        return False
+    parents, protected = machine_parent(path.parts[:-1])
+    return protected or machine_name(path.name.casefold(), parents)

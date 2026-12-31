@@ -110,7 +110,7 @@ def state_identities(root, skipped):
     while pending:
         path = pending.pop()
         try:
-            info = path.lstat()
+            info = skipped.get(path) or path.lstat()
             if redirects(info):
                 info = path.stat()
                 # A directory link inside state can refer back to the user's work tree.
@@ -136,7 +136,7 @@ def inventory(root, metadata=None, omitted=None, omitted_state=None, warnings=No
     metadata = {} if metadata is None else metadata
     omitted = [] if omitted is None else omitted
     omitted_state = [] if omitted_state is None else omitted_state
-    skipped = set()
+    skipped = {}
     inodes = {}
     link_names = {}
     root = root.absolute()
@@ -150,7 +150,7 @@ def inventory(root, metadata=None, omitted=None, omitted_state=None, warnings=No
         if not directory and pid_or_port(path.name):
             if not parts:
                 raise ValueError("Source is a machine PID or port file. Choose a work file.")
-            skipped.add(path)
+            skipped[path] = info
             omitted_state.append("/".join(parts))
             return
         size = None if directory else info.st_size
@@ -192,7 +192,7 @@ def inventory(root, metadata=None, omitted=None, omitted_state=None, warnings=No
         if directory:
             for child in sorted(path.iterdir()):
                 if machine_state(child):
-                    skipped.add(child)
+                    skipped[child] = None
                     omitted_state.append("/".join([*parts, child.name]))
                 else:
                     visit(child, [*parts, child.name])
