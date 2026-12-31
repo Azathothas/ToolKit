@@ -781,6 +781,8 @@ def test_stop_verified_by_the_janitor_frees_the_name(managed_client, managed, mo
     d = managed_client
     # This case exercises explicit close after pool GC. Drive the team cleaner separately.
     monkeypatch.setattr(d.team, "_start_cleaner", lambda: None)
+    # The idle watcher releases the same slot, and a close during that release answers "busy".
+    monkeypatch.setattr(d.team, "_keep_slot", lambda row: None)
     stuck_container(d, managed)
     pool = d.team._pool
     managed.asb.stopped.update(managed.asb.container_of.values())
