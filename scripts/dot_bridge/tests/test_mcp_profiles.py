@@ -1061,6 +1061,53 @@ def test_wait_goes_on_while_a_profile_is_slow(tmp_path, monkeypatch):
         server.close()
 
 
+@pytest.mark.parametrize("first, peer, complete", [(0.6, 1.5, True), (0.01, 1.0, False)])
+def test_capacity_counts_the_first_reply_during_dispatch(tmp_path, monkeypatch, first, peer, complete):
+    from concurrent.futures import ALL_COMPLETED, wait
+    from threading import Event
+    from types import SimpleNamespace
+    from dot_bridge import mcp_profiles
+
+    server, _ = multi(tmp_path, 2)
+    router = server.router
+    now, release = 0.0, Event()
+
+    class Homes(list):
+        def __iter__(self):
+            nonlocal now
+            yield "p0"
+            # Let the first answer arrive while the caller is still dispatching the reads.
+            router.capacity_reads["p0", "test"].result(timeout=30)
+            now = 0.75
+            yield "p1"
+
+    def read(label):
+        nonlocal now
+        if label == "p0":
+            now = first
+        else:
+            release.wait()
+        return label
+
+    def timed_wait(futures, *, timeout, return_when=ALL_COMPLETED):
+        nonlocal now
+        if return_when == ALL_COMPLETED and now + timeout >= peer:
+            now = peer
+            release.set()
+            return wait(futures, timeout=30)
+        return wait(futures, timeout=0, return_when=return_when)
+
+    monkeypatch.setattr(mcp_profiles, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(mcp_profiles, "wait", timed_wait)
+    try:
+        found, incomplete = router.sample_capacity(Homes(["p0", "p1"]), "test", read)
+        assert found == ({"p0": "p0", "p1": "p1"} if complete else {"p0": "p0"})
+        assert incomplete is not complete
+    finally:
+        release.set()
+        server.close()
+
+
 def test_a_slow_computer_is_no_busy_account(tmp_path):
     """Each account of a busy computer needed longer than 0.35 s, and all of them were reported as busy."""
     import time

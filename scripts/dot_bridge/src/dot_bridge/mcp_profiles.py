@@ -327,13 +327,18 @@ class ProfileRouter:
 
     def sample_capacity(self, candidates, kind, inspect, *, seconds=None):
         """Share identical in-flight observations. Limit outstanding reads per home."""
+        began = time.monotonic()
         reads = {}
 
         def read(label, key, future):
             try:
-                future.set_result(inspect(label))
+                value = inspect(label)
             except Exception as exc:
+                future.finished_at = time.monotonic()
                 future.set_exception(exc)
+            else:
+                future.finished_at = time.monotonic()
+                future.set_result(value)
             finally:
                 with self.read_lock:
                     del self.capacity_reads[key]
@@ -348,12 +353,14 @@ class ProfileRouter:
                     self.capacity_reads[key] = future = Future()
                     threading.Thread(target=copy_context().run, args=(read, label, key, future), daemon=True).start()
                 reads[label] = future
-        began = time.monotonic()
         limit = _patience(None) if seconds is None else seconds
-        done, late = wait(reads.values(), timeout=limit, return_when=FIRST_COMPLETED)
+        left = max(0, began + limit - time.monotonic())
+        done, late = wait(reads.values(), timeout=left, return_when=FIRST_COMPLETED)
         if done and late:
-            spent = time.monotonic() - began
-            done, _ = wait(reads.values(), timeout=max(0, _patience(spent) - spent))
+            # A read may finish during dispatch, or before this caller joins a shared observation.
+            first = max(0, min(f.finished_at for f in done) - began)
+            left = max(0, began + _patience(min(first, limit)) - time.monotonic())
+            done, _ = wait(reads.values(), timeout=left)
         if not done:
             raise BridgeError("Profile capacity is busy. Retry the same request.", code="busy")
         return {label: f.result() for label, f in reads.items() if f in done}, len(done) < len(candidates)
