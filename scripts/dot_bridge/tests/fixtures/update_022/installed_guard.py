@@ -23,6 +23,11 @@ def protect(prefix):
             f"{Path(__file__).parent}\nimport installed_guard; installed_guard.install()\n", encoding="utf-8"
         )
 
+    if folder := os.environ.get("UPGRADE_TEST_SHARED"):
+        (site / "upgrade-turn-service.pth").write_text(
+            f"import mixed_runtime; mixed_runtime.install({folder!r})\n", encoding="utf-8"
+        )
+
 
 def install():
     for (module, attr), replacement in db_offline_guard.replacements().items():
