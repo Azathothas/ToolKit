@@ -510,3 +510,22 @@ def test_doctor_reports_last_task_result(desk, monkeypatch, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["lease_timer"]["last_task_result"] == 17
     assert any("17" in note and "autostart check" in note for note in report["advisories"])
+
+
+def test_login_timer_state_needs_no_gateway_management(tmp_path):
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from pathlib import Path
+from dot_bridge import compute_autostart
+assert compute_autostart.state(Path(sys.argv[1])) == compute_autostart.NONE
+assert 'dot_bridge.updater' not in sys.modules
+assert 'xml.sax.saxutils' not in sys.modules
+""",
+            str(tmp_path),
+        ],
+        check=True,
+    )

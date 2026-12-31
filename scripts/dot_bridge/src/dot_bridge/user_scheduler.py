@@ -16,7 +16,6 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from xml.sax.saxutils import escape
 
 TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 GATEWAY, LEASES = "gateway", "leases"
@@ -125,6 +124,8 @@ def units(spec):
 
 
 def win_xml(spec):
+    from xml.sax.saxutils import escape
+
     account, sid = next(csv.reader(io.StringIO(run(["whoami", "/user", "/fo", "csv", "/nh"]).stdout)))
     exe, *args = arguments(spec)
     return f"""<Task version="1.2" xmlns="{TASK_NS}">

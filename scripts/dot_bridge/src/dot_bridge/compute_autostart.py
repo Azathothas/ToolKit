@@ -16,9 +16,7 @@ from filelock import Timeout
 from .profile_locks import FileLock
 from .profile_paths import make_directory
 from .fileio import read_shared_bytes
-from . import autostart
 from . import user_scheduler as scheduler
-from .autostart import registration
 from .errors import BridgeError, ValidationError
 from .install_mcp import launcher_command
 
@@ -26,6 +24,12 @@ ON, OFF, NONE = "registered", "off", "not_registered"
 OUTDATED = "outdated"  # Registered by another installation, whose check does nothing here. compute up repairs it.
 LOCK_WAIT_S = 60
 FAILURES = (BridgeError, OSError, ValueError, Timeout)
+
+
+def registration(*args, **kwargs):
+    from .autostart import registration as register
+
+    return register(*args, **kwargs)
 
 
 def folder(home):
@@ -60,6 +64,8 @@ def state(home):
     except (OSError, ValueError):
         return OUTDATED
     # The check trusts only the command that registered it. Another installation has to register itself.
+    from . import autostart
+
     return ON if saved.get("launcher") == str(autostart.installed_command().absolute()) else OUTDATED
 
 
@@ -136,6 +142,8 @@ def register(home, say, *, off=False):
                     f"Lease timer autostart is off. To restart it automatically after sign-in or a crash, run {hint(home, 'enable')}."
                 )
                 return OFF
+            from . import autostart
+
             Leases.require_ready(home, autostart.installed_command().absolute())
             plan = registration(home, "enable", dry_run=True, service=Leases)
             if not plan["registered"] or plan["drift"]:
