@@ -6,6 +6,7 @@ import sqlite3
 import time
 from contextlib import closing
 from datetime import datetime
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -205,6 +206,12 @@ def test_a_tool_result_that_lost_its_place_goes_on_elsewhere(h, clock, monkeypat
 def test_the_old_turn_ends_when_its_tool_result_moves(h, clock, monkeypatch, tmp_path, reader):  # noqa: F811
     """Its timer went on. The first worker was told that the call had timed out, although it had succeeded."""
     clock.return_value = now = time.time()
+    from dot_bridge import asb, worker_plane
+
+    turn_clock = Mock(return_value=time.monotonic())
+    monkeypatch.setattr(worker_plane, "AsbTurnDriver", partial(asb.AsbTurnDriver, clock=turn_clock))
+    # This turn emits a single tool call, so it needs no batching interval.
+    monkeypatch.setattr(asb, "TOOL_SETTLE_S", 0)
     h.tool_deadline_s = 3
     limited, served = pooled(h, monkeypatch, tmp_path)
     shares, answer = Shares(h.home), h.asb.script
@@ -242,9 +249,9 @@ def test_the_old_turn_ends_when_its_tool_result_moves(h, clock, monkeypatch, tmp
     if reader != "in another process, no interrupt":
         assert h.asb.interrupts == [driver.turn_id]  # The service has ended the turn, wherever its reader is.
         until(lambda: driver.status in ("interrupted", "failed"))
-    time.sleep(3.5)  # The deadline of the call is over now.
+    turn_clock.return_value += h.tool_deadline_s + 1
+    until(lambda: driver.status in ("interrupted", "failed"))
     assert not h.asb.responses, "the first worker got a second answer to its call"
-    assert driver.status in ("interrupted", "failed")
     if reader == "here":
         until(lambda: thread in h.asb.archived)
         assert thread not in {s.thread_id for p in h.pools for s in p._sessions.values()}

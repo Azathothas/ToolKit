@@ -1559,7 +1559,7 @@ test_pool_accounts.py	94	test_a_request_waits_for_a_place	time.sleep	0.5
 test_pool_accounts.py	156	test_a_tool_result_for_a_limited_account_goes_on_elsewhere	time.time() + offset	2.0
 test_pool_accounts.py	175	test_a_tool_result_that_lost_its_place_goes_on_elsewhere	dot_bridge.http_server.SHARE_WAIT_S	0.1
 test_pool_accounts.py	193	test_a_tool_result_that_lost_its_place_goes_on_elsewhere	time.time() + offset	2.0
-test_pool_accounts.py	245	test_the_old_turn_ends_when_its_tool_result_moves	time.sleep	3.5
+test_pool_accounts.py	214	test_the_old_turn_ends_when_its_tool_result_moves	TOOL_SETTLE_S	0.0
 test_pool_accounts.py	261	test_who_waits_longest_gets_the_next_place	dot_bridge.http_server.SHARE_WAIT_S	0.4
 test_pool_accounts.py	390	test_request_waits_for_timed_reopening_beside_indefinite_closure	dot_bridge.http_server.SHARE_WAIT_S	0.01
 test_pool_accounts.py	445	test_voluntary_move_needs_no_catalog_fetch	dot_bridge.http_server.SHARE_WAIT_S	0.05
