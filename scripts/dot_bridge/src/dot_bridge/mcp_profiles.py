@@ -137,14 +137,16 @@ class ProfileRouter:
                         first = time.monotonic() - began
                     changed.notify_all()
 
+        busy = {}
+        for label in labels:
+            with self.read_lock:
+                if self.reading[operation, label] >= concurrency:
+                    busy[label] = BridgeError("Profile is busy.", code="busy")
+                    continue
+                self.reading[operation, label] += 1
+            threading.Thread(target=copy_context().run, args=(run, label), daemon=True).start()
         with changed:
-            for label in labels:
-                with self.read_lock:
-                    if self.reading[operation, label] >= concurrency:
-                        errors[label] = BridgeError("Profile is busy.", code="busy")
-                        continue
-                    self.reading[operation, label] += 1
-                threading.Thread(target=copy_context().run, args=(run, label), daemon=True).start()
+            errors.update(busy)
             while len(values) + len(errors) < len(labels):
                 left = began + (_patience(first) if seconds is None else seconds) - time.monotonic()
                 if left <= 0:

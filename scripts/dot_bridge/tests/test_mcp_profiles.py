@@ -1061,6 +1061,40 @@ def test_wait_goes_on_while_a_profile_is_slow(tmp_path, monkeypatch):
         server.close()
 
 
+def test_finished_profile_read_is_delivered_during_dispatch(tmp_path, monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+    from dot_bridge import mcp_profiles
+    from dot_bridge.agents import on_delivery
+
+    server, _ = multi(tmp_path, 2)
+    delivered, release = Event(), Event()
+    now = 0.0
+
+    class Homes(list):
+        def __iter__(self):
+            nonlocal now
+            yield self[0]
+            assert delivered.wait(30), "Dispatch prevented the first profile from publishing its reply"
+            now = 2.0
+            yield self[1]
+
+    def read(label):
+        if label == "p0":
+            on_delivery(lambda success: delivered.set() if success else None)
+        else:
+            release.wait()
+        return label
+
+    monkeypatch.setattr(mcp_profiles, "time", SimpleNamespace(monotonic=lambda: now))
+    try:
+        found, errors = server.router._sample(Homes(["p0", "p1"]), "test", read, seconds=1)
+        assert found == {"p0": "p0"} and errors == {"p1": "busy"}
+    finally:
+        release.set()
+        server.close()
+
+
 @pytest.mark.parametrize("first, peer, complete", [(0.6, 1.5, True), (0.01, 1.0, False)])
 def test_capacity_counts_the_first_reply_during_dispatch(tmp_path, monkeypatch, first, peer, complete):
     from concurrent.futures import ALL_COMPLETED, wait
