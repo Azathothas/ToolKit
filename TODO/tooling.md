@@ -8721,3 +8721,57 @@ pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=364 passed=3
 - MEASURED with the full suite on Linux: b2150aad: whole suite with umask 022 and again with 077, each on 24 of 24 machines: 21,210 tests, 20,999 passed, 211 skipped, 0 failed. ShellCheck and the Go tests passed on the same tree. These are the second runs. Each first run had one red test, another one each time, green when it ran alone: test_hold_expires_as_one_typed_stream (umask 022) shortens a hold of 15 minutes to 0.35 s, and test_a_late_repeat_leaves_the_newer_turn_of_another_gateway_alone (umask 077) shortens an uncertain time of 20 s to 1 s. A pause of the machine uses that up. Both causes were forced and give exactly these errors, and the program did the right thing. GitHub: all 12 parts and ci are green on this commit, two of them (ubuntu 6/6 and windows 2/6) at the second try, and ubuntu 5/6 twice. The two red tests of the first try: test_real_signal_and_loss, where podssh could not start, so nothing was sent and OpenSSH took the command (forced; a lost session is never reported as good), and test_waiting_conversations_survive_a_restart on Windows, where the stand-in very probably could not delete a file that the test still had open (both halves checked, not forced as a whole).
 - MEASURED with the full suite on Windows: b2150aad: two whole runs in 6 parts, each 19,013 passed, 1,895 skipped, 1 failed. The red test was another one each time and passed alone at the end of the same run. First run: test_running_work_is_refused_once_after_the_deadline; a slow disk uses up the 1 s to which the test shortens 20 s, so the one warning comes a request earlier. Second run: test_routing_and_network; it allows one request at a time, and the place of the request before was not free yet. Both causes were forced and give exactly these errors, and the program did the right thing. 23 of 25 rules passed, 0 failed; go and shellcheck did not run there.
 - Not tried live: podssh on macOS, on ARM, from a Linux PC, over a tailnet or for a whole night. A PC that sleeps while a request waits for its earlier turn. An update on Windows beside a running `job wait` or more than thirty open connections. The way back to 0.2.1 with a running job or behind a company proxy, and the lines that it prints in cmd.exe.
+
+## TOOL-114. Stamp 0.2.3: machine replacement, faster connections and a pause for one account
+
+**Source** The operator.
+**Category** tooling, **Priority** P1, **Effort** XL, **Status** done
+
+---
+
+## Problem
+
+With 0.2.2 an app waited about a quarter of a second for each connection. One account could not be paused while its running answers finished. A directory copy did not keep links and did not name all that it left out. An update could meet the old lease timer still at work. On Windows, background programs could open a window.
+
+## Approach
+
+- Faster start of an app connection, above all of a repeat one, and a gateway that answers parallel requests faster.
+- `compute replace`: four new machines, the best one takes over the work and the name. An interrupted run goes on.
+- `gateway share pause` and `resume` for one account, for one or both credit types.
+- Directory copies that keep internal links, empty directories and sparse files, and name what they skipped.
+- An updater that waits for the old lease timer.
+- A scheduled gateway check without a console window, changed by the update.
+- A release ZIP, checked against the release commit, for the Windows installer and updater.
+
+## Consumers
+
+Everybody who updates from 0.2.2. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py inventory --tree rel020
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree rel020
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_names_020.py tests/test_setup_recipe.py tests/test_lease_names.py tests/test_lease_repair.py tests/test_release_homes.py tests/test_distribution.py tests/test_release_notes.py
+```
+
+Require exit zero from every command.
+
+## Closing
+
+**Closed 2026-12-31 12:13 UTC.** Joined, reviewed and tested. One whole replacement of a leased guest succeeded in 24 minutes. The trial found one fault, a crash when a replacement was taken up while its candidates were starting. It is repaired and has a test. A scheduled gateway check of 0.2.2 on a Windows 11 PC opened a window at each of five runs. Changed to pythonw.exe it ran without one.
+
+```text
+-m dot_bridge.docs --check: exit 0. Bridge coverage 100%: 180 commands, 364 options, 29 profile verbs, 71 tools, 160 variants, 25 routes, 189 inputs, 340 files, 283 codes, 1546 examples
+-I -B tools/naming_check.py inventory --tree rel020: exit 0. verdict: PASS
+-I -B tools/naming_check.py fixtures --tree rel020: exit 0. 133 fixtures verified
+pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=367 passed=362 failed=0 errors=0 skipped=5
+```
+
+- MEASURED live: Two fresh guests with the installed program: copy and comparison of 386 MB and seven repositories in 65 s, and five kinds of interruption of the exchange in both directions. One replacement: killed once in the copy and taken up by the same command, a changed and a new file came over, 3,035 files equal in content, mode and time, the name moved, 19 other candidates ended. An earlier one was given up whole.
+- MEASURED with the full suite on Linux: d674d260: 22,254 passed, 256 skipped and none failed, under umask 022 and under 077. ShellCheck and the Go tests passed in the proof.
+- MEASURED with the full suite on Windows: d674d260: all six Windows parts of the GitHub run passed. The run on the Windows host was one commit earlier, f75b2578: 20,131 passed, 2,065 skipped and two failed, both in tests/test_naming_check.py. Cause: a stand-in in tools/naming_fixtures.py had no interpreter entry. Both passed on d674d260, and 23 of 25 rules passed there. The other two rules, go and shellcheck, passed in the proof.
+- Not tried live: compute clone, which stays closed. A real update over an open launcher on a user PC before publication. A second route of a group login over a public relay.
