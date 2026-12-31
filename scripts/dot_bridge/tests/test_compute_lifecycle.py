@@ -320,3 +320,28 @@ def test_existing_profile_timer_prevents_second_spawn(tmp_path, monkeypatch):
     with FileLock(str(directory / "compute-timer.lock")):
         monkeypatch.setattr(compute_maintenance.subprocess, "Popen", lambda *a, **kw: pytest.fail("duplicate timer"))
         assert compute_maintenance.spawn(tmp_path) is None
+
+
+def test_status_keeps_utc_and_adds_local_offset_for_each_deadline(lease, monkeypatch):  # noqa: F811
+    from datetime import datetime
+    import time
+    from dot_bridge import mcp_compute
+
+    lease.row.update(create_at=1_800_000_000)
+    lease.row["compute"]["ttl_seconds"] = 7200
+    lease.m._store(HANDLE, lease.row)
+    lease.m.asb.unary.return_value = spec(lease.row, 1_800_006_400)
+    try:
+        with monkeypatch.context() as env:
+            if hasattr(time, "tzset"):
+                env.setenv("TZ", "NPT-5:45")
+                time.tzset()
+            report, code = lifecycle.command(lease.m, "status", HANDLE)
+            web = mcp_compute.compact(report, code, http=True)
+            for key in ("allocated_at", "requested_expires_at", "service_expires_at", "expires_at"):
+                assert report[key].endswith("Z")
+                expected = datetime.fromisoformat(report[key]).astimezone().isoformat()
+                assert report[key + "_local"] == web[key + "_local"] == expected
+    finally:
+        if hasattr(time, "tzset"):
+            time.tzset()

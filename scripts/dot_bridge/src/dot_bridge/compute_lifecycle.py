@@ -1651,7 +1651,30 @@ def retired_report(manager, worker, retired):
     return out
 
 
+STATUS_TIMES = (
+    "observed_at",
+    "allocated_at",
+    "requested_expires_at",
+    "service_expires_at",
+    "expires_at",
+    "kept_until",
+    "quiet_until",
+)
+
+
 def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=False, saved_source=None):
+    report, code = _command(manager, action, worker, dry_run, visible, skip_copy, saved_source)
+    if action == "status":
+        for key in STATUS_TIMES:
+            value = report.get(key)
+            if isinstance(value, str) and value.endswith("Z"):
+                # Extreme UTC dates can fall outside the local calendar on this PC.
+                with suppress(ValueError, OverflowError, OSError):
+                    report[key + "_local"] = datetime.fromisoformat(value).astimezone().isoformat()
+    return report, code
+
+
+def _command(manager, action, worker, dry_run, visible, skip_copy, saved_source):
     from .compute_session import GUEST_NAME, SUFFIX, resolve_handle, valid_alias
 
     if isinstance(worker, str) and (
