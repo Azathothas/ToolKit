@@ -24,7 +24,7 @@ SEEN = dict(paths=["/home/user/notes.txt"], more=0, complete=True, home="/home/u
 @pytest.fixture
 def swapped(tmp_path, monkeypatch):
     """dev was replaced: NEW has the name and OLD lives on as dev-old."""
-    note = dict(id="op", handle=OLD, disk="d", files={"kept": "1", "edited": "1"}, new=NEW, new_disk="new")
+    note = dict(id="op", handle=OLD, disk="d", files={"kept": "1"}, new=NEW, new_disk="new")
     rows = {
         NEW: dict(state="running", compute=dict(schema=2, alias="dev", generation=NEW, replacement_receipt="op")),
         OLD: dict(state="running", compute=dict(schema=2, alias="dev-old", generation=OLD, replacement_old=note)),
@@ -152,6 +152,8 @@ def test_it_ends_a_machine_that_has_nothing_of_its_own(swapped, target):
     ],
 )
 def test_with_yes_it_ends_nothing_that_exists_only_there(swapped, outside, files, word, copies):
+    if "edited" in files:
+        swapped.rows[OLD]["compute"]["replacement_old"]["files"]["edited"] = "1"
     swapped.seen, swapped.files = {**CLEAN, **outside}, {"kept": "1", **files}
     report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True, say=swapped.order.append)
     machine = report["machines"][0]
@@ -416,7 +418,7 @@ def test_second_swap_uses_the_direct_predecessor(swapped):
     swapped.rows[older] = dict(compute=dict(alias="dev-old", replacement_old=dict(id="first", new=OLD)))
     swapped.rows[OLD]["compute"].update(alias="dev-old-2", replacement_receipt="first")
     swapped.rows[NEW]["compute"]["alias"] = "renamed"
-    swapped.seen, swapped.files = CLEAN, {}
+    swapped.seen, swapped.files = CLEAN, {"kept": "1"}
     report, code = swap.command(swapped.manager, "renamed", yes=True, end_old=True)
     assert not code and report["machines"][0]["source_name"] == "dev-old-2"
     assert set(swapped.rows) == {older, NEW}
@@ -973,3 +975,13 @@ def test_timer_uses_the_verified_manifest_after_git_refresh(swapped, disks, monk
     assert old.check(swapped.manager, OLD, row, note) is None
     (roots[OLD] / "project/tracked").write_text("new work")
     assert "/workspace/project/tracked" in old.check(swapped.manager, OLD, row, note)
+
+
+def test_retirement_reports_a_top_level_deletion_from_a_legacy_handover(swapped, disks):
+    roots, _ = disks
+    swapped.rows[OLD]["compute"]["replacement_old"].pop("handover_manifest")
+    shutil.rmtree(roots[OLD] / "project")
+    result, code = swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    assert code == 1 and OLD in swapped.rows
+    assert result["machines"][0]["left_behind"]["changed_paths"] == ["project"]
+    assert not result["machines"][0]["copy_commands"]

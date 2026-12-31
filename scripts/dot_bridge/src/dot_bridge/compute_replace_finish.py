@@ -75,7 +75,6 @@ def checked_changes(delta, worker):
 def workspace_changes(manager, note, worker, verified, after_handover):
     from . import compute_replace_work as work
 
-    missing = set()
     if after_handover and verified and note.get("handover_manifest"):
         delta = work.remote(
             manager, note, worker, "retirement", note["handover_manifest"], note.get("notice_digest") or ""
@@ -83,12 +82,12 @@ def workspace_changes(manager, note, worker, verified, after_handover):
         if not isinstance(delta, dict) or delta.keys() != {"files"}:
             return checked_changes(delta, worker)
         files = work.checked_inventory(note, worker, delta["files"])
-        missing = note["files"].keys() - files.keys()
     else:
         files = work.inventory(manager, note, worker)
     changed = {name for name, digest in files.items() if not verified or note["files"].get(name) != digest}
     same = [name for name in files if name not in changed]
     sources = sorted(changed)
+    missing = note["files"].keys() - files.keys() if after_handover else set()
     changed = sorted(changed | missing)
     return changed, same, sources
 
