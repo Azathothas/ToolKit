@@ -73,6 +73,19 @@ def test_old_directory_stays_as_found_and_doctor_quotes_repair(tmp_path):
     assert mode(lock) == 0o644
 
 
+@pytest.mark.parametrize("name", ["compute-spare.lock", "compute-spare.start"])
+def test_doctor_reports_the_connection_helper_locks_of_022_and_024(tmp_path, name):
+    folder = tmp_path / ".dot_bridge/env"
+    folder.mkdir(parents=True)
+    lock = folder / name
+    lock.touch(mode=0o600)
+    lock.chmod(0o644)
+    repair = shlex.join(["chmod", "600", "--", str(lock)])
+    assert any(repair in message for message in doctor.profile_permissions(tmp_path))
+    lock.chmod(0o600)
+    assert all(str(lock) not in message for message in doctor.profile_permissions(tmp_path))
+
+
 def test_first_lock_without_directory_setup_waits_until_acquisition(tmp_path, ordinary_umask):
     from dot_bridge.profile_locks import FileLock
 

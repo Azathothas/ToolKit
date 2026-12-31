@@ -1832,12 +1832,6 @@ suspect = "compute-option"
 files = ["scripts/dot_bridge/src/dot_bridge/env_access.py"]
 line = 'VERBS|_allow\("ls"\)|_audited\("ls"'
 why = "env ls lists a folder."
-[[keep]]
-suspect = "compute-option"
-files = ["scripts/dot_bridge/tests/test_compute_spare.py"]
-line = '\("export", False\), \("host", False\)'
-why = "The kind of a pass, not the option."
-
 [[suspect]]
 id = "guest-order"
 files = ["scripts/dot_bridge/src/dot_bridge/*.py", "scripts/dot_bridge/README.md", "skills/*"]

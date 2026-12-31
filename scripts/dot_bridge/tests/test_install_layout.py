@@ -223,12 +223,29 @@ def test_installer_names_a_program_that_runs_the_previous_version(installed, cap
     assert not capsys.readouterr().out
 
 
-def test_installer_does_not_name_the_helper_that_ends_by_itself(installed, monkeypatch, capsys):
-    root, home, _ = installed
-    words = ["python", "-I", "-m", "dot_bridge.compute_spare", str(home), "env-" + "a" * 32]
-    monkeypatch.setattr(updater, "older_processes", lambda _: {7: SimpleNamespace(info={"cmdline": words})})
-    updater.leftovers(str(root.parent), "dot_bridge")
-    assert not capsys.readouterr().out
+@pytest.mark.parametrize("suffix", [[], ["--by-windows"]], ids=["direct", "scheduled"])
+def test_installer_ends_only_the_old_connection_helper(installed, suffix):
+    """0.2.2 and 0.2.4 use the same isolated module invocation, optionally from the scheduler."""
+    root, home, other = installed
+    python = Path(other.args[0])
+    purelib = subprocess.check_output(
+        [python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True
+    )
+    package = Path(purelib.strip()) / "dot_bridge"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "compute_spare.py").write_text("print('ready', flush=True)\ninput()\n")
+    argv = [python, "-I", "-m", "dot_bridge.compute_spare", str(home), "env-" + "a" * 32, *suffix]
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as helper:
+        try:
+            assert helper.stdout.readline().strip() == "ready"
+            future = time.time() + 5
+            os.utime(root / "uv-receipt.toml", (future, future))
+            updater.leftovers(str(root.parent), "dot_bridge")
+            helper.wait(timeout=3)
+            assert other.poll() is None
+        finally:
+            helper.terminate()
 
 
 def test_installer_names_a_gateway_that_runs_the_previous_version(installed, monkeypatch, capsys):

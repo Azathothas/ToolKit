@@ -82,7 +82,6 @@ class PortalSocket:
     """Blocking send, recv and close for the threads that copy stdio."""
 
     def __init__(self, uri, **options):
-        self.first = None  # The answer to the first byte of a login that is still to come.
         self.receiving = None  # Since when a recv waits. Without one, silence is our own.
         self.sending = 0
         self.silent = None  # For how many seconds the peer was silent when it was given up.
@@ -169,19 +168,7 @@ class PortalSocket:
             self.receiving = None
 
     def recv(self):
-        first, self.first = self.first, None
-        return self._result(first) if first else self._wait(self._recv())
-
-    def wait_ahead(self):
-        """Wait for a login that is still to come, or False: this server has reached its target already."""
-        if self.ws.response.headers.get("X-Podportal-Dial") != "lazy":
-            return False
-        self.first = asyncio.run_coroutine_threadsafe(self._recv(), self.loop)
-        return True
-
-    def fresh(self, quiet):
-        """Still waiting, and the server was heard in the last `quiet` seconds."""
-        return not self.first.done() and time.monotonic() - self.ws.heard < quiet
+        return self._wait(self._recv())
 
     async def _send(self, data):
         self.ws.sent += len(data)

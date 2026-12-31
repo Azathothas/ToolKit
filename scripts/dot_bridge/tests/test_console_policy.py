@@ -71,7 +71,6 @@ EXCEPTIONS = {
     ("user_scheduler", "check", "subprocess.run --codex-home"): "fixed launcher, started by the client",
     ("release_layout", "forward", "subprocess.call"): "fixed launcher, started by the client",
     ("copy_peer", "certificate", "subprocess.run"): "The TLS server certificate is generated on the lease.",
-    ("compute_spare", "unit_of_its_own", "subprocess.run"): "busctl follows a successful Linux cgroup read.",
     ("machine_link", "_computer", "subprocess.run"): "ioreg runs only on Darwin.",
     ("worker_plane", "_process_start", "subprocess.check_output"): "ps is the POSIX process identity fallback.",
     ("exec_wrapper", "passthrough_exec", "os.execve"): "Only the POSIX branch replaces itself.",

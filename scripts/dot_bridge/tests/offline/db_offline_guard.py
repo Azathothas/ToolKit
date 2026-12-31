@@ -89,8 +89,6 @@ def replacements() -> dict[tuple[Any, str], Any]:
         # compute_maintenance.spawn. A test that waits for its own timer process runs it without -I.
         if isinstance(args, (list, tuple)) and list(args[1:4]) == ["-I", "-m", "dot_bridge.compute_maintenance"]:
             raise RuntimeError("dot_bridge tests start no lease timer: replace compute_maintenance.spawn")
-        if isinstance(args, (list, tuple)) and "dot_bridge.compute_spare" in args:
-            raise RuntimeError("dot_bridge tests start no helper for connections: replace compute_spare.start")
         # compute_autostart. Its scheduler entry would stay on the PC that runs the tests.
         if isinstance(args, (list, tuple)) and any(LEASE_ENTRY in str(word) for word in args):
             raise RuntimeError("dot_bridge tests register no lease timer: replace user_scheduler.run")

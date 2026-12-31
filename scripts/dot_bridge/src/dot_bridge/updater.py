@@ -1045,7 +1045,7 @@ def older_processes(tools):
 
 
 def leftovers(tools, launcher):
-    """Print what an installer leaves to the user. It stops nothing and changes nothing.
+    """Retire obsolete connection helpers and report programs still using the previous installation.
 
     That is a gateway or a client that still runs the previous version, and older skills beside the default home."""
     import psutil
@@ -1060,8 +1060,21 @@ def leftovers(tools, launcher):
         gateways, clients_ = set(homes), {}
         for proc in found.values():
             words = proc.info["cmdline"] or []
-            if "dot_bridge.compute_spare" in words:
-                continue  # It ends when the next login asks it, and nobody can close and reopen it.
+            if (
+                words[1:4] == ["-I", "-m", "dot_bridge.compute_spare"]
+                and len(words) >= 6
+                and Path(words[4]).is_absolute()
+                and re.fullmatch(r"env-[0-9a-f]{32}", words[5])
+                and words[6:] in ([], ["--by-windows"])
+            ):
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                except psutil.NoSuchProcess:
+                    pass
+                except (psutil.AccessDenied, psutil.TimeoutExpired):
+                    print(f"The old connection helper (process {proc.pid}) may still be running. Close that process.")
+                continue
             if "--codex-home" in words and any("dot_bridge.gateway" in word for word in words):
                 gateways.add(Path(words[words.index("--codex-home") + 1]))
                 continue

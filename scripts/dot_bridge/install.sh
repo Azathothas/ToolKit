@@ -1599,7 +1599,7 @@ set --
 if [ "$yes" = yes ]; then set -- --yes; fi
 code=0
 "$bridge" post-install "$@" || code=$?
-# This script stops no program. It names those that still run the previous version, and older skills.
+# Retire obsolete connection helpers and report other users of the previous installation.
 "$tools/dot-bridge/bin/python" -IB -c \
     'import sys; import dot_bridge.updater as u; getattr(u, "leftovers", lambda *_: None)(*sys.argv[1:])' \
     "$tools" "$bridge" || :

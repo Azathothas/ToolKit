@@ -33,7 +33,6 @@ from dot_bridge import (
     compute_maintenance,
     compute_rendezvous,
     compute_socket,
-    compute_spare,
     container_lock,
     env_access,
     renewal,
@@ -42,7 +41,6 @@ from dot_bridge import compute_admission as admission
 from dot_bridge import compute_keys as keys
 from dot_bridge import compute_session as session
 from dot_bridge.auth import AuthManager
-from dot_bridge.compute_spare import start as start_helper
 from dot_bridge.errors import AuthError, BridgeError, ValidationError
 from dot_bridge.profile_paths import make_directory
 
@@ -223,7 +221,7 @@ def note(event, args):
         seen.add(event + " " + str(args[1 if event.startswith("socket.") else 0]))
 sys.addaudithook(note)
 from dot_bridge import compute_transport as t
-t.portal_socket = lambda *a, **k: type("Socket", (), {"wait_ahead": 1, "close": lambda self: None})()
+t.portal_socket = lambda *a, **k: type("Socket", (), {"close": lambda self: None})()
 def pump(*args):
     here = {line for line in seen if HOME in line and not line.endswith(".tmp") or not line.startswith("open ")}
     ours = [name for name in sys.modules if name.startswith("dot_bridge.")]
@@ -272,21 +270,14 @@ def test_the_helper_that_this_release_leaves_out_changes_nothing(standing, peer,
 
     files = listing()
     monkeypatch.setattr(renewal, "start_outside", started)
-    assert compute_ask.HELPER is False
     assert watched(home, handle) == before
-    monkeypatch.setenv("PEER_HELPER", "1")  # Else the stand-in would have no start of a helper.
     portal = peer(lambda peer, sock: sock.sendall(frame(2, read_frame(sock)[1]) + frame(8, b"\x03\xe8")))
-    portal.lazy = True
     done = helper(home, "compute", "proxy", handle, peer=portal, stdin=b"hello")
-    assert (done.returncode, done.stdout, done.stderr) == (0, b"hello", b"") and portal.ahead == 0
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"hello", b"") and portal.paths == [b"/ws"]
     assert helper(home, "compute", "known-host", handle, peer=portal).stdout.split()[:2] == [
         handle.encode(),
         b"ssh-ed25519",
     ]
-    for verb in ("proxy", "known-host"):
-        assert compute_ask.login(["--codex-home", str(home), "compute", verb, handle]) is None
-    start_helper(home, handle, "boot-1")
-    compute_spare.main([str(home), handle, "--by-windows"])
     with server:
         server.settimeout(0.5)
         with pytest.raises(TimeoutError):

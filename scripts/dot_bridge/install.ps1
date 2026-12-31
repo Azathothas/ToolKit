@@ -2339,7 +2339,7 @@ Write-Output "Tool directory: $bin"
 Set-BridgeUserPath
 if ($Yes) { & $bridge post-install --yes } else { & $bridge post-install }
 $code = $LASTEXITCODE
-# This script stops no program. It names those that still run the previous version, and older skills.
+# Retire obsolete connection helpers and report other users of the previous installation.
 $check = 'import sys; import dot_bridge.updater as u; getattr(u, ''leftovers'', lambda *_: None)(*sys.argv[1:])'
 & (Join-Path (Get-BridgeRoot) 'Scripts/python.exe') -IB -c $check $toolDir $bridge
 if ($code -eq 15) {

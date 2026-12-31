@@ -64,7 +64,6 @@ tests/test_compute_save.py 265.0
 tests/test_compute_save_pc.py 25.4
 tests/test_compute_share.py 21.5
 tests/test_compute_socket.py 83.2
-tests/test_compute_spare.py 68.6
 tests/test_compute_switch.py 7.3
 tests/test_compute_top.py 6.8
 tests/test_concurrency_lifecycle.py 10.9

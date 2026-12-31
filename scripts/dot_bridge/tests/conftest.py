@@ -166,14 +166,6 @@ def no_real_tunnel(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def no_helper_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A login over the portal starts a helper that opens the next connection. Its process would ask the service."""
-    from dot_bridge import compute_spare
-
-    monkeypatch.setattr(compute_spare, "start", lambda *args: None)
-
-
-@pytest.fixture(autouse=True)
 def no_host_gateways(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never read the start lines of gateways that run on this computer. Their own test starts one and looks."""
     from dot_bridge import gateway_lines, updater

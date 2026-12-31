@@ -21,7 +21,6 @@ from urllib.request import ProxyHandler, build_opener
 import pytest
 from portal_peer import Peer, frame, read_frame
 from test_compute_proxy_contract import closed_port, helper_argv, standing  # noqa: F401
-from test_compute_spare import placed, ready
 
 from dot_bridge import compute_keys as keys
 from dot_bridge.cloud_worker_env import SOURCE_DIR
@@ -222,13 +221,12 @@ def working_portal(lab, places=1000):
     def relay(peer, sock):
         try:
             with contextlib.suppress(ConnectionError):
-                carry(sock, read_frame(sock)[1] if peer.lazy else b"")
+                carry(sock)
         finally:
             free.release()
 
-    def carry(sock, first):
+    def carry(sock):
         with socket.create_connection(("127.0.0.1", lab.ports["lease"])) as server:
-            server.sendall(first)
 
             def down():
                 with contextlib.suppress(OSError):
@@ -283,27 +281,6 @@ def test_a_login_gets_past_a_portal_that_never_answers(lab, monkeypatch):
         assert timed(lab, portal.port)[0] == b"" and (counted(lab), len(portal.upgrades)) == (3, 2)
     finally:
         portal.close()
-
-
-def test_logins_over_the_connection_that_waits(lab, monkeypatch):
-    """The helper of the profile holds it. The machine's own server is reached at the first byte of the login."""
-    monkeypatch.setenv("PEER_PROOF_S", "0.1")
-    monkeypatch.setenv("PEER_HOLDS", "1")
-    ready(lab.home)
-    portal = working_portal(lab)
-    portal.lazy = True
-    argv = [*helper_argv(lab.home, portal)[:3], "--helper", str(lab.home), lab.handle]
-    data = os.urandom(8 << 20)
-    with subprocess.Popen(argv, stdin=subprocess.DEVNULL) as helper:
-        try:
-            for turn in (1, 2, 3):
-                placed(lab.home, turn)
-                done = login(lab, "cat", port=portal.port, input=data)
-                assert (done.returncode, done.stderr, done.stdout == data) == (0, b"", True)
-            assert len(portal.upgrades) == portal.ahead >= 3 and counted(lab) == 0
-        finally:
-            helper.kill()
-            portal.close()
 
 
 def test_a_login_past_a_full_relay_says_nothing(lab):
