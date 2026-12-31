@@ -3533,6 +3533,8 @@ Each profile's timer renews every due grant independently, even during a repair 
 at once, taking the least recently checked due leases first. Status reports `lease_timer_down` when the timer is down. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 
 After an update, a new purchase waits for the previous lease timer to finish its work and hand over.
+If another installation holds the profile with an incompatible timer, the command returns `lease_busy` before requesting a machine.
+Follow its process-specific recovery command, then repeat the purchase.
 
 Two installations can share a profile. The timer that runs visits the machines of both if it reads their records. If it
 does not, `compute up`, `status`, `list` and `doctor` say so. They name its process if it is known, or a command that

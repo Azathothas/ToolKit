@@ -127,6 +127,22 @@ def ensure(home):
     return "running" if spawn(home) is None else "started"
 
 
+def timer_from_other_installation(owner, home):
+    """Released timers have no version in their note. Only our own release switch can wake one."""
+    import psutil
+    from .release_layout import install_root
+
+    try:
+        words = psutil.Process(owner["pid"]).cmdline()
+        if "-m" in words and words[-2:-1] == ["dot_bridge.compute_maintenance"] and Path(words[-1]) == home.resolve():
+            python = Path(words[0])
+            prefix = python.parent.parent
+            return python.is_absolute() and (prefix / "pyvenv.cfg").is_file() and install_root(prefix) != install_root()
+    except (psutil.Error, OSError, ValueError):
+        pass
+    return False
+
+
 def before_purchase(home, say):
     """Let a released timer finish its renewals and yield its lock before dispatching a new guest."""
     from .compute_draft import SCHEMA
@@ -156,6 +172,10 @@ def before_purchase(home, say):
             compatible = owner.get("version") == __version__ and owner.get("schema") == SCHEMA
             if compatible and owner.get("build") == running_build():
                 return
+            if timer_from_other_installation(owner, home):
+                if compatible:
+                    return  # The same timer release installed elsewhere has a different file fingerprint.
+                break
         elapsed = time.monotonic() - began
         if time.monotonic() >= until:
             break
@@ -175,11 +195,11 @@ def before_purchase(home, say):
         time.sleep(0.2)
 
     command = [launcher_command(), "--codex-home", str(home.resolve()), "compute", "autostart"]
-    if owner:
-        next_argv = [*command, "status"]
+    if owner and owner.get("action") == "lease timer":
+        next_argv = [*command, "stop"]
         detail = (
-            f"Lease timer process {owner['pid']} has not finished handover. No machine was requested. "
-            f"Check progress with {command_text(next_argv)} before retrying."
+            f"Lease timer process {owner['pid']} has not handed this profile to {__version__}. No machine was requested. "
+            f"After its active work finishes, stop that timer with {command_text(next_argv)}, then repeat the command."
         )
     elif alive(home):
         next_argv = None

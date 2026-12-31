@@ -23,7 +23,7 @@ def wait_for(path):
 
 
 @contextmanager
-def released_timer(pc, *, renewing):
+def released_timer(pc, *, renewing, python=None):
     home = Path(pc.env["CODEX_HOME"])
     write_auth_json(home)
     registry = home / ".dot_bridge/env/leases.json"
@@ -34,7 +34,7 @@ def released_timer(pc, *, renewing):
     records = {WORKER: dict(mode="draft", state="running", create_at=now, compute=member)}
     registry.write_text(json.dumps(records))
     with subprocess.Popen(
-        [pc.root / pc.python, "-m", "dot_bridge.compute_maintenance", home],
+        [python or pc.root / pc.python, "-m", "dot_bridge.compute_maintenance", home],
         env=pc.env | {"UPGRADE_TEST_RENEWAL": "1" if renewing else ""},
         cwd=pc.tmp,
     ) as timer:
@@ -100,3 +100,32 @@ def test_purchase_waits_for_released_timer_to_finish_renewal(pc):
         assert log.read_text().count("handover") == 1
         assert (home / "purchases").read_text().splitlines() == ["0.2.3"]
         assert timer.wait(15) == 0
+
+
+def test_foreign_timer_refuses_purchase_and_keeps_renewing(pc):
+    # Updating the selected installation cannot change this installation's files or launcher.
+    tools, bins = pc.tmp / "other-tools", pc.tmp / "other-bin"
+    pc.run(
+        "uv",
+        "tool",
+        "install",
+        "--python",
+        "3.13",
+        pc.env["UPGRADE_TEST_PREVIOUS"],
+        extra={"UV_TOOL_DIR": str(tools), "UV_TOOL_BIN_DIR": str(bins)},
+    )
+    old = tools / "dot-bridge" / pc.python
+    pc.run(
+        old,
+        "-c",
+        "import sys; from pathlib import Path; from installed_guard import protect; protect(Path(sys.prefix))",
+    )
+    with released_timer(pc, renewing=True, python=old) as (home, timer, owner):
+        pc.run(pc.launcher, "update", "--to", TAG, "--json")
+        pc.env["UPGRADE_TEST_PURCHASE"] = "count"
+        report = json.loads(pc.run(pc.launcher, *UP, expected=1).stdout)
+        assert report["reason"] == "lease_busy" and report["cause"] == "lease_timer_incompatible"
+        assert str(owner) in report["detail"] and report["next_argv"][-2:] == ["autostart", "stop"]
+        assert not (home / "purchases").exists() and timer.poll() is None
+        (home / "finish-renewal").touch()
+        wait_for(home / "renewed")
