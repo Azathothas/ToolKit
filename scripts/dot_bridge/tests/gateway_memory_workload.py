@@ -55,6 +55,10 @@ def measure(folder):
 
         with ThreadPoolExecutor(4) as callers:
             list(callers.map(send, range(30)))
+        # A client can read its final byte before its handler appends the terminal ledger row.
+        server = gateway.server
+        with server._drain:
+            assert server._drain.wait_for(lambda: not server._connections, timeout=120)
         for worker in threading.enumerate():
             if worker.name == "quota-estimate":
                 worker.join(120)
