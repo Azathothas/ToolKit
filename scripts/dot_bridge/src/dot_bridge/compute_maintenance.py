@@ -860,7 +860,8 @@ class Visits:
         try:
             if renewal is not None:
                 compute_record.step("waiting for renewal")
-                renewal.join(RENEW_BUDGET_S)
+                if renewal.is_alive():
+                    renewal.join(RENEW_BUDGET_S)
                 if renewal.is_alive():
                     note(
                         manager,

@@ -190,3 +190,14 @@ def test_restart_waits_for_progress_but_not_forever_for_renewal(tmp_path, monkey
     assert not timer.restart_due(tmp_path, visits)
     progress["protected"] = time.monotonic() - 1
     assert timer.restart_due(tmp_path, visits)
+
+
+def test_finished_renewal_does_not_block_the_visit(tmp_path):
+    calls = []
+    manager = SimpleNamespace(home=tmp_path, _check_lease=lambda *a, **kw: calls.append("checked"))
+    visits = timer.Visits(lambda: manager)
+    renewal = SimpleNamespace(
+        join=lambda timeout: calls.append("joined"), is_alive=lambda: False, failed=None, unavailable=False
+    )
+    visits.visit("box", row(time.time()), renewal)
+    assert calls == ["checked"]
