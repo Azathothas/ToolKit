@@ -46,6 +46,8 @@ KEEP_LISTS = 20
 LEAVE = os._exit  # After Ctrl-C the starts still wait for the service. Their records hold what the next command needs.
 # What a call for several machines passes on to each start, and stores for `--continue`.
 OPTIONS = (
+    "via",
+    "no_fallback",
     *("net", "size", "ram_percent", "persistent_tailnet", "tailscale_credential_file", "plain", "direct_tailnet"),
     *("ttl", "keep", "output", "route", "group", "no_autostart", "add_configuration"),
 )

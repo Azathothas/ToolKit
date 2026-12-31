@@ -1496,3 +1496,20 @@ def test_a_later_key_keeps_the_kind_that_was_asked_for(tmp_path, persistent):
     assert options == (persistent, not persistent)
     assert compute_admission.joining_options({"persistent": False}, None, None) == (True, False)
     assert compute_admission.joining_options({"persistent": True}, False, "/home/user/key") == (False, True)
+
+
+def test_continue_preserves_guest_route_policy(cloud, monkeypatch):
+    launch = compute_admission.launch
+    calls = []
+
+    def observe(manager, args):
+        calls.append((args.via, args.no_fallback))
+        return launch(manager, args)
+
+    monkeypatch.setattr(compute_admission, "launch", observe)
+    cloud.at = ("start", "work-1")
+    out, code = cloud.up("work", "--count", "1", "--over", "1", "--via", "warp", "--no-fallback")
+    assert code == 130
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0
+    assert calls == [("warp", True), ("warp", True)]
