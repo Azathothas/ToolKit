@@ -1072,8 +1072,9 @@ def check_before_discard(manager, worker, row):
             )
             if retained and changed and exc.details.get("changed_paths"):
                 paths = exc.details["changed_paths"]
-                more = exc.details.get("changed_more", 0)
-                detail = "Changed on the previous machine: " + ", ".join(map(printable, paths))
+                # The end cuts a long message. Few names keep the sentences after them, which say how to go on.
+                more = exc.details.get("changed_more", 0) + max(0, len(paths) - 3)
+                detail = "Changed on the previous machine: " + ", ".join(map(printable, paths[:3]))
                 detail += f" and {more} more." if more else "."
             raise BridgeError(
                 f"{detail} Retirement was cancelled. The previous machine is unchanged. Repeat dot_bridge compute replace {target}{option} --yes.",

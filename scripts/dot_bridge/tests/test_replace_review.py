@@ -357,6 +357,31 @@ def test_malformed_ordinary_save_still_cancels_retirement(tmp_path):
     assert manager.record(worker)["state"] == "running"
 
 
+def test_a_late_change_of_many_files_keeps_the_way_to_go_on(tmp_path, monkeypatch):
+    from dot_bridge import compute_replace_end, compute_save
+    from dot_bridge.env_access import Environments
+    from dot_bridge.errors import BridgeError
+
+    manager = Environments(tmp_path, None, None)
+    worker = "env-" + "a" * 32
+    source = dict(replacement=dict(id="b" * 24, handle=worker, target="work", retained=True))
+    row = dict(mode="draft", state="cleanup_pending", compute=dict(saved_source=source, schema=2, generation=worker))
+    manager._save({worker: row})
+    paths = [f"/workspace/project/late-{number:02}" for number in range(10)]
+
+    def changed(*args):
+        details = dict(changed_paths=paths, changed_more=0)
+        raise BridgeError("Unverified work.", code="saved_source_changed", details=details)
+
+    monkeypatch.setattr(compute_replace_end, "before_discard", changed)
+    with pytest.raises(BridgeError) as caught:
+        compute_save.check_before_discard(manager, worker, manager.record(worker))
+    shown = str(caught.value)[:400]  # What compute_lifecycle keeps.
+    assert "late-02 and 7 more. Retirement was cancelled." in shown and "late-03" not in shown
+    assert "Repeat dot_bridge compute replace work --end-old --yes." in shown
+    assert caught.value.details["changed_paths"] == paths
+
+
 @pytest.mark.parametrize("offered", [False, True])
 def test_copy_proxy_option_has_an_internal_description(offered):
     # Recipes capture the gate when imported. Build the parser with the same setting.
