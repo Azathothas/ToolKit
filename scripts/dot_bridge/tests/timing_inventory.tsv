@@ -1719,6 +1719,7 @@ test_reader_stop.py	319	test_damaged_marker_does_not_disable_reader_deadline	REA
 test_reader_stop.py	380	test_crash_between_the_index_and_the_receipt	READER_TIMEOUT_S	0.0
 test_reader_stop.py	422	test_a_repeat_at_another_gateway_of_the_home	time.sleep	0.3
 test_reader_stop.py	457	test_failed_repeat_keeps_unread_turn_deadline	READER_TIMEOUT_S	0.0
+test_real_addresses.py	45	no_network	time.sleep	1.0
 test_receipt_locks.py	24	<module>	embedded time.sleep	computed
 test_receipt_locks.py	24	<module>	embedded time.sleep	0.002
 test_receipt_locks.py	72	repeat	time.sleep	0.05
