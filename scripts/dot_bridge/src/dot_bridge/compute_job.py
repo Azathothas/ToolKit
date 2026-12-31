@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .profile_locks import FileLock
 from .profile_paths import make_directory
-from .upstream import request_deadline
+from .upstream import current_deadline, request_deadline
 from . import compute_calls
 from .compute_errors import printable
 from .errors import BridgeError, ValidationError
@@ -413,10 +413,17 @@ def save_place(home, job_id, offset, *, invalid_offset=None):
 # --- one connection that stays ----------------------------------------------------------------------------------------
 
 
+def wait_budget(seconds):
+    """Start the wait budget before looking up the lease or its timer."""
+    return request_deadline(time.monotonic() + seconds)
+
+
 def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=None, on_identified=None, mcp=False):
     """Watch a job to its end: (state, 0), or (None, code) when time is over or the machine refused.
 
     A connection that breaks is made again, and it goes on at the byte where the last one stopped."""
+    if until is not None and (outer := current_deadline()) is not None:
+        until = min(until, outer)
     spec = {"name": name, "since": since, "output": on_output is not None, "identify": True, "for_s": FOLLOW_S}
     if job_id:
         spec["id"] = job_id

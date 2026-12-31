@@ -4561,7 +4561,13 @@ def main(argv: list[str] | None = None) -> int:
             "proxy",
             "known-host",
         )
+        budget = nullcontext()
+        if args.command == "compute" and getattr(args, "job_action", None) == "wait" and args.timeout:
+            from .compute_job import seconds_of, wait_budget
+
+            budget = wait_budget(seconds_of(args.timeout))
         with (
+            budget,
             nullcontext() if streams else _sign_in_note(pctx.codex_home),
             _defer_json(args.as_json and not streams) as after_json,
             DotsBackendClient(auth, base_url=args.base_url) as backend,

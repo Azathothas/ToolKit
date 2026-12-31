@@ -1370,3 +1370,36 @@ def test_skip_copy_protects_the_only_replacement(monkeypatch, tmp_path):
         assert failed and result["reason"] == "unsaved_work"
     finally:
         d.close()
+
+
+def test_job_wait_counts_http_lease_authorization(lease, monkeypatch):  # noqa: F811
+    from dot_bridge.upstream import current_deadline
+
+    ready_lease(lease, monkeypatch)
+    dispatcher = server(lease.m.home)
+    now = [10.0]
+    authorize = mcp_compute._authorize
+
+    def checked(*args):
+        handle = authorize(*args)
+        now[0] = min(now[0] + 15, current_deadline() or float("inf"))
+        return handle
+
+    monkeypatch.setattr(mcp_compute, "_authorize", checked)
+    monkeypatch.setattr(mcp_compute.compute_job, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(compute_calls, "_connect", lambda *args: pytest.fail("deadline restarted after authorization"))
+    try:
+        dispatcher._compute_owners = {HANDLE: scope("first")}
+        report, failed = call(
+            dispatcher,
+            "compute_job",
+            http=True,
+            scope=scope("first"),
+            lease=HANDLE,
+            action="wait",
+            name="run",
+            timeout_s=1,
+        )
+        assert not failed and (report["reason"], now[0]) == ("wait_timeout", 11.0)
+    finally:
+        dispatcher.close()

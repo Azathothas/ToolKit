@@ -410,3 +410,19 @@ def test_unconfirmed_setup_keeps_the_launching_profile(run, monkeypatch, tmp_pat
         "--setup",
         str(script),
     ]
+
+
+def test_job_wait_counts_the_cli_timer_preflight(run, monkeypatch):
+    from dot_bridge import compute_calls, compute_job
+    from dot_bridge.upstream import current_deadline
+
+    now = [10.0]
+    monkeypatch.setattr(compute_job, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def timer(_manager):
+        now[0] = min(now[0] + 15, current_deadline() or float("inf"))
+
+    monkeypatch.setattr(maintenance, "ensure_for_leases", timer)
+    monkeypatch.setattr(compute_calls, "_connect", lambda *args: pytest.fail("deadline restarted after preflight"))
+    result, code = run("compute", "job", "wait", "dev", "run", "--timeout", "1s")
+    assert (result["reason"], code, now[0]) == ("wait_timeout", compute_job.STILL_RUNS, 11.0)

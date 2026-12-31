@@ -858,6 +858,14 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             report.pop("next_argv", None)  # The session already has a compute_job list call.
         return finish("compute_job", args, ctx, report, code, lease)
 
+    job_with_hint = draft_hint(h_job, "env_exec")
+
+    def job_request(args, ctx):
+        if args.get("action") == "wait":
+            with compute_job.wait_budget(args.get("timeout_s", compute_job.WAIT_S)):
+                return job_with_hint(args, ctx)
+        return job_with_hint(args, ctx)
+
     def h_push(args, ctx):
         m, lease = target(args, ctx, use=True)
         local = _local(dispatcher, ctx, "compute_push", args["local"])
@@ -1102,7 +1110,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             },
             ("lease", "action"),
             destructive,
-            draft_hint(h_job, "env_exec"),
+            job_request,
         ),
         tool_spec(
             "compute_push",
