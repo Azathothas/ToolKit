@@ -4607,10 +4607,12 @@ def create_http_server(
                     code="conversation_conflict",
                 )
             if result.status in replay.TERMINAL_STATUSES or result.outcome == "not_admitted":
-                raise BridgeError(
-                    "The service ended this turn. Retrieve the original writer's answer with the same request.",
-                    code="conversation_conflict",
+                error = BridgeError(
+                    "The original writer still owns this request. Its receipt is pending. Retry the same request.",
+                    code="server_busy",
                 )
+                error.reason, error.retry_after = "same_request_running", 2
+                raise error
             if elapsed >= replay.MAX_OUTAGE_S and result.status != "in_progress":
                 raise BridgeError(
                     "The writer still owns this request and its turn could not be verified. Check the original result.",
