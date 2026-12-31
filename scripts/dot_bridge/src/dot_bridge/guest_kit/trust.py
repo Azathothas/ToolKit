@@ -231,11 +231,13 @@ def main():
     disk = disk_for(engine)
     if not disk or os.getuid() != 0 or not (Path("/sys/block") / disk).is_dir():
         raise ValueError("guest trust setup requires the UML guest")
-    if net not in {"podnet", "passt"}:
+    if net not in {"podnet", "passt", "warp"}:
         raise ValueError("invalid guest network")
     target = Path("/usr/local/share/ca-certificates/compute-proxy.crt")
     # Until its first setup is complete, only the bridge has touched this machine. Later it belongs to its user, who
     # may add login keys and change the SSH server: the pinned session that carries this program is the proof then.
+    if net == "warp":
+        target = Path("/usr/local/share/compute-proxy.pem")
     first = not target.exists()
     if first:
         exchange_hook()
@@ -275,17 +277,24 @@ def main():
         subprocess.run(["systemctl", "reload", "ssh"], check=first)
     follow_router(engine)
     bundle = Path(BUNDLE)
-    if digests(target) != {fingerprint} or fingerprint not in digests(bundle):
-        pem = anchor(sys.stdin.buffer.read(), fingerprint)
-        install(target, pem)
-        subprocess.run(["update-ca-certificates"], check=True)
-        # Check presence and validity in the actual trust store, including after an interrupted install.
-        anchor(bundle.read_bytes(), fingerprint)
-        subprocess.run(["openssl", "verify", "-CAfile", BUNDLE, str(target)], check=True)
-    pem = target.read_bytes()
-    refresh_tailscaled(target)
-    registry = Path("/etc/docker/certs.d/registry-1.docker.io/compute-proxy.crt")
-    install(registry, pem)
+    if net == "warp":
+        # Keep a diagnostic copy outside the system and Docker trust stores.
+        if fingerprint in digests(bundle):
+            raise ValueError("Proxy CA already trusted. Start a new guest with --via warp --no-fallback.")
+        if digests(target) != {fingerprint}:
+            install(target, anchor(sys.stdin.buffer.read(), fingerprint))
+    else:
+        if digests(target) != {fingerprint} or fingerprint not in digests(bundle):
+            pem = anchor(sys.stdin.buffer.read(), fingerprint)
+            install(target, pem)
+            subprocess.run(["update-ca-certificates"], check=True)
+            # Check presence and validity in the actual trust store, including after an interrupted install.
+            anchor(bundle.read_bytes(), fingerprint)
+            subprocess.run(["openssl", "verify", "-CAfile", BUNDLE, str(target)], check=True)
+        pem = target.read_bytes()
+        refresh_tailscaled(target)
+        registry = Path("/etc/docker/certs.d/registry-1.docker.io/compute-proxy.crt")
+        install(registry, pem)
     cfg = Path("/etc/environment")
     settings = VARIABLES.copy()
     proxy = "http://127.0.0.1:3128"

@@ -387,10 +387,14 @@ def boot(network, config):
     ]
     if (VM / "root.ext4").exists() and not (VM / "conf").is_file():
         raise RuntimeError("existing guest disk has no configuration")
-    seed_ca(config)
+    if network != "warp" or config.get("fallback", True):
+        seed_ca(config)
     if network in ROUTES:
         podnet.save_settings(
-            VM, os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy", ""), via=ROUTES[network]
+            VM,
+            os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy", ""),
+            via=ROUTES[network],
+            fallback=config.get("fallback", True),
         )
         kit = LEASE / "router-kit"
         kit.mkdir(mode=0o700, exist_ok=True)
@@ -596,8 +600,9 @@ def check_guest(network, config, observed=None):
             raise ValueError("invalid guest login key")
         allowed.append(hashlib.sha256(base64.b64decode(fields[1], validate=True)).hexdigest())
     argv = ["/usr/bin/python3", "-I", "-c", program, config["ca_sha256"], "passt" if network == "passt" else "podnet"]
+    if network == "warp" and not config.get("fallback", True):
+        argv[-1] = "warp"
     try:
-        # The CA stays installed on every route, so a fallback to `out` or passt is ready at once.
         ssh(
             shlex.join([*argv, engine, *allowed]),
             input=cert,
@@ -989,6 +994,7 @@ def main(*, receipt=False):
     parser.add_argument("--ram-percent", type=int, choices=(80, 90))
     parser.add_argument("--size")
     parser.add_argument("--ca-sha256")
+    parser.add_argument("--no-fallback", dest="fallback", action="store_false", default=None)
     parser.add_argument("--via", choices=podnet.VIAS)
     args = parser.parse_args()
     if not re.fullmatch("env-[0-9a-f]{32}", args.lease):
@@ -1034,14 +1040,16 @@ def answer(root, args, *, receipt=False):
         raise SystemExit(BUSY_EXIT) from None
 
 
-SETTINGS = ("net", "size", "ram_percent", "ca_sha256", "via")
+SETTINGS = ("net", "size", "ram_percent", "ca_sha256", "via", "fallback")
 
 
 def check_settings(config, args):
     # Settings saved before the route choice existed used podnet via the host proxy.
     for key in SETTINGS:
-        saved = config.get(key, "out" if key == "via" else None)
+        saved = config.get(key, {"via": "out", "fallback": True}.get(key))
         if getattr(args, key, None) is not None and getattr(args, key) != saved:
+            if key == "fallback":
+                raise ValueError("This disk allows fallback. Use compute up --no-fallback on a new lease.")
             if key == "via":
                 raise ValueError(
                     "Guest route settings differ from the existing lease. Use compute up --via on a new lease to change routes, or omit --via to keep this disk’s route."
@@ -1059,6 +1067,8 @@ def chain(config, failed=None):
     if config["net"] != "podnet":
         return ["passt"]
     networks = (["warp"] if config.get("via", "out") == "warp" else []) + ["podnet", "passt"]
+    if not config.get("fallback", True):
+        return [] if failed else networks[:1]
     if failed is not None:
         networks = networks[networks.index(failed) + 1 :] if failed in networks else ["passt"]
     return networks
@@ -1126,6 +1136,7 @@ def lifecycle(root, args):
             ram_percent=args.ram_percent or 80,
             ca_sha256=args.ca_sha256,
             via=getattr(args, "via", None) or DEFAULT_VIA,
+            fallback=getattr(args, "fallback", None) is not False,
         )
         if (root / "vm/root.ext4").exists():
             raise ValueError("existing guest disk lost its settings")
@@ -1174,6 +1185,10 @@ def lifecycle(root, args):
                 causes = "; ".join(f"podnet via {f['route']} failed: {f['detail']}" for f in failures)
                 raise RuntimeError(f"{causes[:280]}; {net} fallback failed: {str(exc)[:240]}. {inspect_exit}") from exc
             raise RuntimeError(f"{net} startup failed: {str(exc)[:400]}. {inspect_exit}") from exc
+    if not config.get("fallback", True):
+        raise RuntimeError(
+            f"Guest has no network. {failures[-1]['detail']}. Run dot_bridge compute guest restart {root.name}."
+        )
     raise RuntimeError(f"Guest failed on all configured networks. {inspect_exit}")
 
 

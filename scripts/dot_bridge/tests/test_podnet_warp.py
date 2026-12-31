@@ -300,6 +300,9 @@ def test_trust_is_installed_on_every_route(monkeypatch, tmp_path):
     result = guest_up.check_guest("warp", {"ca_sha256": "c" * 64}, observed={"name": "g"})
     assert result == {"name": "g", "network": "podnet", "route": "warp", "engine": "inproc"}
     assert " podnet inproc " in commands[0]
+    commands.clear()
+    guest_up.check_guest("warp", {"ca_sha256": "c" * 64, "fallback": False}, observed={"name": "g"})
+    assert " warp inproc " in commands[0]
     assert commands[-1].endswith("https://pypi.org/simple/pip/")
 
 
@@ -383,3 +386,30 @@ def test_the_kit_notes_the_road_for_the_next_start_of_the_router(tmp_path, monke
     monkeypatch.delenv("DOT_BRIDGE_GUEST_TAILNET", raising=False)
     assert guest_up.tailnet_changed(tmp_path, "stop") is False and not noted
     assert guest_up.tailnet_changed(tmp_path, "up") is False and noted == [(podnet.ROAD, b"tail1234.ts.net")]
+
+
+def test_via_strict_router(posix_paths):
+    spec = podnet.route(ARGV, RUN, "warp", RUN / "state", fallback=False)
+    assert set(spec["networks"]) == {"warp"}
+
+
+@pytest.mark.parametrize("via,network", [("warp", "warp"), ("out", "podnet")])
+def test_via_no_fallback(tmp_path, monkeypatch, via, network):
+    _lease(tmp_path, monkeypatch)
+    calls = []
+
+    def call(root, action):
+        calls.append(action)
+        if action == "check":
+            raise ConnectionRefusedError
+        if action != "kill":
+            raise guest_up.PodnetUnavailable("egress", network=network)
+
+    monkeypatch.setattr(guest_up, "call", call)
+    monkeypatch.setattr(guest_up, "spawn", lambda root: None)
+    with pytest.raises(RuntimeError, match="compute guest restart"):
+        guest_up.lifecycle(tmp_path, _args(via=via, fallback=False))
+    saved = json.loads((tmp_path / "settings.json").read_bytes())
+    assert saved["fallback"] is False
+    assert calls == ["check", network, "kill"]
+    assert guest_up.chain(saved, network) == []

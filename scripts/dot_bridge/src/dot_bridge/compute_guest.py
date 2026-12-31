@@ -95,16 +95,24 @@ KIT_OLDER_EXIT = 77
 def route_settings(home, args):
     from .podssh_login import settings
 
-    via = getattr(args, "via", None) or (route_option() or [None])[-1] or settings(home).get("guest_via", "out")
+    profile = settings(home)
+    via = getattr(args, "via", None) or next(iter(route_option()[1:]), profile.get("guest_via", "out"))
+    fallback = getattr(args, "guest_fallback", profile.get("guest_fallback", True))
+    if getattr(args, "no_fallback", False):
+        fallback = False
+    require(type(fallback) is bool, "Invalid guest_fallback. Use true or false.")
     require(via in ("warp", "out"), "Invalid guest_via. Choose warp or out.")
     require(getattr(args, "net", None) != "passt" or via != "warp", "WARP needs podnet. Omit --net passt.")
-    return {"via": via}
+    return {"via": via, "fallback": fallback}
 
 
 def route_option(cfg=None):
     """A legacy lease with no recorded wish must defer to the disk."""
     if cfg is not None:
-        return ["--via", cfg["via"]] if "via" in cfg else []
+        options = ["--via", cfg["via"]] if "via" in cfg else []
+        if not cfg.get("fallback", True):
+            options.append("--no-fallback")
+        return options
     from .registry import process as bridge_env
 
     via = (bridge_env.get("DOT_BRIDGE_GUEST_PODNET_VIA") or "").strip().lower()

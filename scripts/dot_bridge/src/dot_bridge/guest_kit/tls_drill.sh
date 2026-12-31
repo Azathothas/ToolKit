@@ -24,11 +24,17 @@ client() { # NAME PROGRAM COMMAND...
 }
 # shellcheck disable=SC2329  # client calls it by name
 certificate() {
+    if test "${2:-}" = strict; then
+        anchor=/usr/local/share/compute-proxy.pem
+        actual=$(openssl x509 -in "$anchor" -outform DER | sha256sum)
+        test "${actual%% *}" = "$1" && ! openssl verify -CAfile "$bundle" "$anchor" 2>/dev/null
+        return
+    fi
     actual=$(openssl x509 -in "$anchor" -outform DER | sha256sum)
     test "${actual%% *}" = "$1" && openssl verify -CAfile "$bundle" "$anchor"
 }
 python=/usr/bin/python3
-client certificate openssl certificate "$2"
+client certificate openssl certificate "$2" "${3:-}"
 client curl curl curl --fail --silent --show-error --max-time 30 --output /dev/null "$url"
 client python $python $python -c 'import urllib.request,sys; assert urllib.request.urlopen(sys.argv[1],timeout=30).status == 200' "$url"
 client requests $python $python -c 'import requests,sys; requests.get(sys.argv[1],timeout=30).raise_for_status()' "$url"

@@ -70,10 +70,14 @@ def proxy_settings(proxy):
 VIAS = ("warp", "out")
 
 
-def save_settings(directory, proxy, via="out"):
+def save_settings(directory, proxy, via="out", *, fallback=True):
     if via not in VIAS:
         raise ValueError("invalid podnet route")
-    atomic_data(directory, "podnet-net.env", json.dumps({**proxy_settings(proxy), "via": via}).encode())
+    atomic_data(
+        directory,
+        "podnet-net.env",
+        json.dumps({**proxy_settings(proxy), "via": via, **({} if fallback else {"fallback": False})}).encode(),
+    )
 
 
 # The platform's proxy refuses what tailscaled needs, so under `out` its names go through a WARP session. tailscaled
@@ -157,7 +161,19 @@ def road(folder, address=NODE, tries=5):
     return None, ""
 
 
-def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, layered=False, closed=(), node=None):
+def route(
+    argv,
+    run,
+    via="out",
+    state=None,
+    *,
+    fallback=True,
+    tailscale=False,
+    previous=False,
+    layered=False,
+    closed=(),
+    node=None,
+):
     """The route file. `previous` leaves out what the first build, 952bd393, does not know; `layered` uses what
     only the builds after TRIAL_BUILDS know. The state folder of this guest is kept on its disk. `closed`: addresses
     that route.rules closes. `node`: the direct road into the tailnet."""
@@ -205,8 +221,8 @@ def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, 
             guest["tailscale"] = "warp"
             extra["optional"] = {"warp": "out"}  # The router is ready at once. WARP joins later, and may fail.
     elif via == "warp":
-        # Four sessions: several flows together get faster, one flow stays on one session. `out` stays declared, so
-        # it remains available.
+        if not fallback:
+            networks.clear()
         networks = {"warp": "warp" if previous else "warp:lanes=4", **networks}
     if node:
         networks["road"] = node
@@ -268,7 +284,7 @@ def accepted(pins):
     return {pins["PIN_PODNET"], *(value for name, value in pins.items() if name.startswith(older))}
 
 
-def prepare(run, argv, via, *, previous=False, waits=True, layered=False):
+def prepare(run, argv, via, *, fallback=True, previous=False, waits=True, layered=False):
     """Write the route file of this start and return the router's arguments. `waits`: the installer waits for READY.
 
     A router with a WARP session that does not come up ends, and the guest would have no network. TRIAL marks a start
@@ -298,7 +314,16 @@ def prepare(run, argv, via, *, previous=False, waits=True, layered=False):
     private_directory(state)
     cfg = run / "podnet-route.yml"
     spec = route(
-        argv, run, via, state, tailscale=tailscale, previous=previous, layered=layered, closed=closed, node=node
+        argv,
+        run,
+        via,
+        state,
+        fallback=fallback,
+        tailscale=tailscale,
+        previous=previous,
+        layered=layered,
+        closed=closed,
+        node=node,
     )
     atomic_data(run, cfg.name, block_yaml(spec).encode())
     if not waits:
@@ -337,6 +362,7 @@ def main():
             run,
             sys.argv[1:],
             saved.get("via", "out"),
+            fallback=saved.get("fallback", True),
             previous=digest.startswith(TRIAL_BUILDS[1]),
             # The installer of an older snapshot starts the guest a few seconds after the router, ready or not.
             waits=READY in (vm / "dot-bridge-guest").read_text(encoding="utf8"),

@@ -246,3 +246,10 @@ def test_via_choice(tmp_path, monkeypatch):
     cfg = guest.route_settings(tmp_path, args)
     assert guest.route_option(cfg) == ["--via", "warp"]
     assert guest.route_option({}) == []
+
+
+def test_via_fallback_profile_and_kit(tmp_path):
+    (tmp_path / "config.toml").write_text("[dot_bridge.compute]\nguest_fallback=false\n")
+    args = SimpleNamespace(via="warp")
+    assert guest.route_option(guest.route_settings(tmp_path, args)) == ["--via", "warp", "--no-fallback"]
+    assert "cf6820c8e42a7604966406d74b76449d4708e1c7025e73bdff425cce0da30314" in guest.known_kits({})

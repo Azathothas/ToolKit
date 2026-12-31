@@ -1654,7 +1654,16 @@ def certification(manager, worker, row):
                     worker,
                     row,
                     available[0],
-                    ["sh", "-s", "--", member.get("guest_engine", "inproc"), member.get("guest_ca_sha256", "")],
+                    [
+                        "sh",
+                        "-s",
+                        "--",
+                        member.get("guest_engine", "inproc"),
+                        member.get("guest_ca_sha256", ""),
+                        "strict"
+                        if member.get("guest_net") == "warp" and not member["guest_options"].get("fallback", True)
+                        else "normal",
+                    ],
                     input=FOLDER_DRILL + CONTAINER_DRILL + (KIT / "tls_drill.sh").read_bytes(),
                     timeout=300,
                 )
@@ -2174,6 +2183,8 @@ def validate_options(args, worker):
             for k in ("size", "net", "ram_percent", "via")
             if getattr(args, k, None) is not None
         ]
+        if getattr(args, "no_fallback", False):
+            flags.append("--no-fallback")
         if enrollment is not None:
             flags.append("--persistent-tailnet" if enrollment else "--ephemeral-tailnet")
         if flags:
