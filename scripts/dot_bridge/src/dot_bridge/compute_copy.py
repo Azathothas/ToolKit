@@ -409,6 +409,8 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
         for end, proc in zip(ends, processes):
             word = heard(proc, progress)
             if word is None:
+                if end.missing:
+                    raise compute_session.missing_lease(end.host.removesuffix(".dbr"))
                 raise TransferError(no_start(end), [proc.wait()])
             if "error" in word:
                 raise TransferError(reason_of(word, end), [word["exit"]], unreached=word["exit"] == UNREACHED)
@@ -737,7 +739,14 @@ def attempts(way, ends, argv, forward, streams, show, say, stop):
         opening = {RELAY: over_relay, PC: over_pc, RENDEZVOUS: lambda: pairing(streams), None: contextlib.nullcontext}
         commands = [argv(end) for end in ends]
         try:
-            with opening[way]() as grant:
+            with contextlib.ExitStack() as stack:
+                try:
+                    grant = stack.enter_context(opening[way]())
+                except OSError:
+                    missing = next((end for end in ends if end.missing), None)
+                    if missing:
+                        raise compute_session.missing_lease(missing.host.removesuffix(".dbr")) from None
+                    raise
                 result = transfer(ends, commands, forward, grant, streams, show, stop=stop)
                 if warning := result.get("endpoint_warning"):
                     say(warning)
@@ -1041,5 +1050,6 @@ def command(manager, args):
         print(f"compute copy: {exc}", file=sys.stderr)
         return {"reason": exc.code, "detail": str(exc)}, 1
     except (ValueError, OSError, RuntimeError) as exc:
-        print(f"compute copy: {copy_error(exc)}", file=sys.stderr)
-        return None, 1
+        detail = copy_error(exc)
+        print(f"compute copy: {detail}", file=sys.stderr)
+        return ({"reason": "copy_failed", "detail": detail} if args.as_json else None), 1
