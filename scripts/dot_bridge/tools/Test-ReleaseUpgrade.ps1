@@ -31,13 +31,15 @@ function Invoke-RehearsalFile([string]$Name, [string]$TestFile, [int]$Expected, 
     $testPath = Join-Path (Join-Path $project 'tests') $TestFile
     $baseTemp = Join-Path $work ("t-" + $Name.Substring(0, 1))
     & $python -m pytest -p no:cacheprovider -o addopts= -q --tb=short "--basetemp=$baseTemp" "--junitxml=$xmlPath" $testPath @Selection *> $logPath
-    if ($LASTEXITCODE -ne 0) { return "BAD (see $logPath)" }
-    [xml]$xml = Get-Content -LiteralPath $xmlPath -Raw
-    $cases = @($xml.SelectNodes('//testcase'))
-    if ($cases.Count -ne $Expected -or $xml.SelectNodes('//skipped|//failure|//error').Count -ne 0) {
-        return "BAD (see $xmlPath)"
+    if ($LASTEXITCODE -eq 0) {
+        [xml]$xml = Get-Content -LiteralPath $xmlPath -Raw
+        $cases = @($xml.SelectNodes('//testcase'))
+        if ($cases.Count -eq $Expected -and $xml.SelectNodes('//skipped|//failure|//error').Count -eq 0) {
+            return "ok ($Expected passed)"
+        }
     }
-    return "ok ($Expected passed)"
+    Get-Content -LiteralPath $logPath -Tail 30 | ForEach-Object { Write-Host $_ }
+    return "BAD (see $logPath)"
 }
 
 try {
