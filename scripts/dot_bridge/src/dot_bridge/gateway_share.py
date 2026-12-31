@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Profile-local conversation limits shared by the command and serving processes."""
 
+import errno
 import hashlib
 import json
 import logging
@@ -109,12 +110,22 @@ _SLOT = 65536
 
 
 class _Activity:
-    def __init__(self, path, zero_caps):
+    def __init__(self, path, file, zero_caps):
         self.zero_caps = zero_caps
         self.path = path
-        with open(path, "x+b", opener=lambda p, flags: os.open(p, flags, 0o600)) as file:
-            file.truncate(3 + 2 * _SLOT)
-            self.page = mmap.mmap(file.fileno(), 0)
+        size = 3 + 2 * _SLOT
+        # A mapped write into an unallocated hole can terminate the gateway on a full disk.
+        if hasattr(os, "posix_fallocate"):
+            try:
+                os.posix_fallocate(file.fileno(), 0, size)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+                    raise
+                file.write(bytes(size))
+        else:
+            file.write(bytes(size))
+        file.flush()
+        self.page = mmap.mmap(file.fileno(), 0)
         self.runs = {}
         self.last = {}
 
@@ -303,16 +314,22 @@ class Shares:
                 self._mapped.page.close()
                 self._mapped = None
                 path.unlink(missing_ok=True)
-            db.execute("INSERT INTO activity_pages VALUES(?)", (holder,))
             zero_caps = db.execute("SELECT 1 FROM limits WHERE kind='account' AND maximum=0 LIMIT 1").fetchone()
-            page = _Activity(path, bool(zero_caps))
+            file = page = None
             try:
+                with open(path, "x+b", opener=lambda p, flags: os.open(p, flags, 0o600)) as file:
+                    page = _Activity(path, file, bool(zero_caps))
+                db.execute("INSERT INTO activity_pages VALUES(?)", (holder,))
                 # No other thread may publish until operators can see the registration.
                 db.commit()
-            except BaseException:
-                page.page.close()
-                with suppress(OSError):
-                    path.unlink()
+            except BaseException as exc:
+                if page is not None:
+                    page.page.close()
+                if file is not None:  # Exclusive creation succeeded. Only this attempt owns the name.
+                    with suppress(OSError):
+                        path.unlink()
+                if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+                    return  # Admission still records this turn in the database.
                 raise
             self._mapped = page
 

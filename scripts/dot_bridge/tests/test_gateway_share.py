@@ -1181,3 +1181,55 @@ def test_uncapped_pool_checks_open_members_without_writer(tmp_path, monkeypatch)
         assert shares.closed("account", "member") is None
     finally:
         h.stop()
+
+
+@pytest.mark.skipif(not hasattr(os, "posix_fallocate"), reason="requires filesystem space reservation")
+def test_activity_storage_fits_before_a_turn_is_admitted(tmp_path, monkeypatch):
+    from dot_bridge import gateway_share
+
+    # Reject any sparse mapped file, as its first write could fail after admission.
+    map_file = gateway_share.mmap.mmap
+
+    def reserved(fd, size):
+        info = os.fstat(fd)
+        assert info.st_blocks * 512 >= info.st_size
+        return map_file(fd, size)
+
+    shares = Shares(tmp_path, serving=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway_share.mmap, "mmap", reserved)
+        shares.start()
+    assert shares._mapped is not None
+    shares.close()
+
+
+@pytest.mark.parametrize("stage", ["reserve", "map"])
+def test_failed_activity_file_keeps_database_admission_available(tmp_path, monkeypatch, stage):
+    import errno
+
+    from dot_bridge import gateway_share
+
+    if stage == "reserve" and not hasattr(os, "posix_fallocate"):
+        pytest.skip("filesystem has no separate allocation step")
+
+    def full(*args):
+        raise OSError(errno.ENOSPC, "No space for the activity file")
+
+    shares = Shares(tmp_path, serving=True)
+    try:
+        with monkeypatch.context() as patch:
+            if stage == "reserve":
+                patch.setattr(os, "posix_fallocate", full)
+            else:
+                patch.setattr(gateway_share.mmap, "mmap", full)
+            shares.start()
+            with shares.use("member", "dot"):
+                admin = Shares(tmp_path)
+                admin.pause("member", None)
+                assert admin.list()[0]["running"] == {"dot": 1}
+            assert not list(shares.path.parent.glob("*.activity"))
+        admin.resume("member")
+        with shares.use("member", "dot"):
+            assert shares._mapped is not None
+    finally:
+        shares.close()
