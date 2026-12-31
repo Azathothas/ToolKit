@@ -502,11 +502,9 @@ def spawn(home):
 def start_installed(home):
     """The timer of the installation that a new command would run now."""
     from .install_mcp import launcher_command
-    from .distribution import running_build
     from .release_layout import install_root
 
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    quiet["env"] = dict(os.environ, _BRIDGE_TIMER_FROM=running_build())
     command = launcher_command()
     if os.name == "nt":
         quiet["creationflags"] = NO_WINDOW
@@ -988,12 +986,12 @@ class Home:
 class Program:
     """The program of this timer, and whether an update has replaced it."""
 
-    def __init__(self):
+    def __init__(self, predecessor=None):
         from . import distribution
 
         self.own = self.seen = distribution.program_files()
         build = distribution.running_build()
-        self.returned = bool(build) and os.environ.pop("_BRIDGE_TIMER_FROM", None) == build
+        self.returned = bool(build) and (predecessor or {}).get("build") == build
         self.again = 0
         if self.returned:
             self.selection = self.target()
@@ -1050,7 +1048,10 @@ def hand_over(home, lock, visits, *, restart=False):
         until = time.monotonic() + SUCCESSOR_S
         while time.monotonic() < until:
             if alive(home):
-                return True
+                # Keep our note until the successor has read it under the lock and written its own.
+                owner = holder(lock.lock_file)
+                if not owner or owner.get("pid") != os.getpid():
+                    return True
             time.sleep(0.2)
         try:
             lock.acquire()
@@ -1116,12 +1117,13 @@ def run(home):
 
         _in_timer = compute_record.in_timer = True
         auth = AuthManager(home)
+        predecessor = holder(lock.lock_file)
         own = noted(lock.lock_file, "lease timer", schema=SCHEMA, version=__version__, build=running_build())
         with own, DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
             visits = Visits(lambda: Environments(home, backend, asb))
             prepare_handover(visits.manager())
             readable, empty = time.monotonic(), 0
-            files, program = Home(lock), Program()
+            files, program = Home(lock), Program(predecessor)
             while not files.gone():
                 restart = time.monotonic() >= program.again and restart_due(home, visits)
                 if restart or program.replaced():

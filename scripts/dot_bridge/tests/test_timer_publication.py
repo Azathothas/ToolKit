@@ -100,13 +100,12 @@ def test_same_successor_waits_for_a_change(windows, tmp_path, monkeypatch):
     public.unlink()
     public.write_bytes(b"another launcher")
     assert timer.Program().replaced()
-    options = {}
-    monkeypatch.setattr(subprocess, "run", lambda command, **kw: options.update(kw))
-    timer.start_installed(tmp_path)
-    for key, value in options.get("env", {}).items():
-        if os.environ.get(key) != value:
-            monkeypatch.setenv(key, value)
-    successor = timer.Program()
+    from dot_bridge.compute_record import noted
+
+    lock = timer.timer_lock(tmp_path)
+    Path(lock.lock_file).parent.mkdir(parents=True, exist_ok=True)
+    with noted(lock.lock_file, "lease timer", build=distribution.running_build()), lock:
+        successor = timer.Program(timer.holder(lock.lock_file))
     assert not any(successor.replaced() for _ in range(10))
     public.write_bytes(b"changed")
     assert not successor.replaced() and successor.replaced()
