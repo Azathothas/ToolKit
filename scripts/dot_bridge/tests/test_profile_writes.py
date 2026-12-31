@@ -95,6 +95,8 @@ def test_first_profile_lock_blocks_inherited_users_acl(tmp_path):
     subprocess.run(["icacls", str(profile), "/grant", f"*{users}:(OI)(CI)RX"], check=True, capture_output=True)
     path = profile / ".dot_bridge" / "env" / "first.lock"
     with FileLock(path):
+        # Windows PowerShell cannot load Get-Acl with the module path of a newer PowerShell that started the tests.
+        env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
         acl = subprocess.run(
             [
                 "powershell.exe",
@@ -104,7 +106,7 @@ def test_first_profile_lock_blocks_inherited_users_acl(tmp_path):
                 "(Get-Acl -LiteralPath $env:PROFILE_TEST_PATH).GetAccessRules("
                 "$true,$true,[System.Security.Principal.SecurityIdentifier]).IdentityReference.Value",
             ],
-            env={**os.environ, "PROFILE_TEST_PATH": str(path)},
+            env={**env, "PROFILE_TEST_PATH": str(path)},
             capture_output=True,
             text=True,
             check=True,
