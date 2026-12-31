@@ -198,33 +198,47 @@ def test_our_own_deadline_is_not_an_upstream_fault():
 
 
 @pytest.mark.parametrize("kind", ["attach", "asb"])
-def test_a_follow_up_start_waits_out_a_briefly_open_circuit(tmp_path, kind):
+def test_a_follow_up_start_waits_out_a_briefly_open_circuit(tmp_path, monkeypatch, kind):
     asb = FakeAsb(tmp_path)
     circuit = upstream.Circuit()
-    circuit.failures, circuit.until = 3, time.monotonic() + 0.8
+    clock = Mock(wraps=time)
+    clock.monotonic.return_value = time.monotonic()
+    opens = clock.monotonic() + 0.8
+    circuit.failures, circuit.until = 3, opens
+
+    def advance(seconds):
+        assert 0 < seconds <= opens - clock.monotonic()
+        clock.monotonic.return_value += seconds
+
+    monkeypatch.setattr(asb_module, "time", clock)
+    monkeypatch.setattr(upstream, "time", clock)
+    monkeypatch.setattr(circuit.changed, "wait", advance)
     setattr(asb, "_circuit_" + kind, circuit)
     driver = _driver(asb)
-    began = time.monotonic()
     # Neither the caller nor the Attach reader thread holds a request_deadline: the start supplies it.
     driver.start("interrupt follow-up", model="m", effort=None)
     assert driver.status == TURN_RUNNING and asb.messages == ["interrupt follow-up"]
-    assert 0.6 <= time.monotonic() - began < 5
+    assert clock.monotonic() == opens
     driver.interrupt()
     driver.wait(5)
     _join_readers(driver)
 
 
-def test_a_start_still_fails_fast_when_the_circuit_outlasts_its_connect_window(tmp_path):
+def test_a_start_still_fails_fast_when_the_circuit_outlasts_its_connect_window(tmp_path, monkeypatch):
     asb = FakeAsb(tmp_path)
-    asb._circuit_attach = upstream.Circuit()
-    asb._circuit_attach.failures, asb._circuit_attach.until = 3, time.monotonic() + 8
+    circuit = asb._circuit_attach = upstream.Circuit()
+    clock = Mock(wraps=time)
+    clock.monotonic.return_value = time.monotonic()
+    monkeypatch.setattr(asb_module, "time", clock)
+    monkeypatch.setattr(upstream, "time", clock)
+    circuit.failures, circuit.until = 3, clock.monotonic() + 8
+    monkeypatch.setattr(circuit.changed, "wait", Mock(side_effect=AssertionError("waited on a refused start")))
     driver = AsbTurnDriver(asb, "thr-1", connect_timeout_s=1)
-    began = time.monotonic()
     with pytest.raises(BridgeError) as err:
         driver.start("x", model="m", effort=None)
     assert err.value.code == "upstream_unavailable" and err.value.retry_after >= 1
     assert err.value.details["circuit"] == "attach" and "nothing was sent" in str(err.value)
-    assert time.monotonic() - began < 1 and asb.messages == []
+    assert asb.messages == []
 
 
 def test_a_start_waits_behind_a_reopening_circuit_no_longer_than_its_connect_window(tmp_path, monkeypatch):
