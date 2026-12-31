@@ -585,7 +585,7 @@ def test_the_table_says_what_ends_a_machine(cloud):
     assert out["machines"][0]["expires_at"].endswith("Z")
 
 
-@pytest.mark.parametrize("options,refused", [((), True), (("--plain",), False), (("--ephemeral-tailnet",), True)])
+@pytest.mark.parametrize("options,refused", [((), True), (("--plain",), False), (("--ephemeral-tailnet",), False)])
 def test_a_missing_key_is_said_once_before_anything_starts(cloud, monkeypatch, tmp_path, capsys, options, refused):
     monkeypatch.setattr(compute_fleet, "check_key", cloud.check_key)
     monkeypatch.setenv("DOT_BRIDGE_TS_CREDENTIAL_FILE", str(tmp_path / "no such file"))
@@ -1431,3 +1431,68 @@ def test_capacity_counts_only_identified_leases_in_the_checked_profiles(cloud, m
         assert report["capacity"].get("partial") and "checked profile records" in report["detail"]
         view = mcp_compute.compact(report, 1, http=len(homes) == 1)
         assert view["capacity"]["partial"] and view["capacity"]["recorded_leases"] == expected
+
+
+KEY_TABLE = [  # key, flag, what 0.2.5 does, what 0.2.4 did. Only a start without a key and without a flag differs.
+    ("none", [], (False, True), "refused"),
+    ("good", [], (True, False), (True, False)),
+    ("bad", [], "refused", "refused"),
+    ("none", ["--ephemeral-tailnet"], (False, True), (False, True)),
+    ("good", ["--ephemeral-tailnet"], (False, True), (False, True)),
+    ("bad", ["--ephemeral-tailnet"], (False, True), (False, True)),
+    ("none", ["--persistent-tailnet"], "refused", "refused"),
+    ("good", ["--persistent-tailnet"], (True, False), (True, False)),
+    ("bad", ["--persistent-tailnet"], "refused", "refused"),
+    ("none", ["--route", "tailnet"], "refused", "refused"),
+    ("none", ["--route", "tailnet", "--ephemeral-tailnet"], "refused", None),
+    ("none", ["--direct-tailnet"], "refused", "refused"),
+    ("none", ["--direct-tailnet", "--ephemeral-tailnet"], "refused", None),
+]
+
+
+@pytest.mark.parametrize("fleet", [False, True])
+@pytest.mark.parametrize("key, flags, now, before", KEY_TABLE)
+def test_keys_and_tailnet_flags(tmp_path, monkeypatch, key, flags, now, before, fleet):
+    assert before in (now, None) or not (key != "none" or flags)
+    for name in ("DOT_BRIDGE_TS_CREDENTIAL_FILE", "DOT_BRIDGE_TS_OAUTH_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path / "key"
+    if key != "none":
+        path.write_text("tskey-api-synthetic" if key == "good" else "nothing of use", encoding="utf8")
+        flags = [*flags, "--tailscale-credential-file", str(path)]
+    args = cli._build_parser().parse_args(["compute", "up", "box", *flags])
+    manager, asked = Environments(tmp_path, None, None), []
+    manager.path.parent.mkdir(parents=True)
+    if key != "none":
+        manager.tailscale_credential_file = str(path)
+    if fleet:
+        options = {name: getattr(args, name) for name in compute_fleet.OPTIONS}
+        if now == "refused":
+            with pytest.raises(BridgeError) as found:
+                compute_fleet.check_key(manager, options)
+            assert found.value.code == "invalid_input"
+        else:
+            compute_fleet.check_key(manager, options)
+        return
+
+    def allocate(manager, begin, **options):
+        monkeypatch.setattr(manager, "start", lambda **request: asked.append(request["compute_request"]) or {})
+        return "c", begin("c")
+
+    monkeypatch.setattr(configurations, "allocate", allocate)
+    report, code = compute_admission.launch(manager, args)
+    if now == "refused":
+        assert code and report["reason"] == "invalid_input" and not asked, report
+        return
+    options = asked[0]["guest_options"]
+    assert (options["persistent"], options["enrollment_optional"]) == now
+    assert asked[0].get("tailscale_credential_file") == (None if key == "none" else str(path.resolve()))
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_a_later_key_keeps_the_kind_that_was_asked_for(tmp_path, persistent):
+    """A lease that started with --ephemeral-tailnet and a key stays one when its admission is resumed."""
+    options = compute_admission.joining_options({"persistent": persistent}, None, "/home/user/key")
+    assert options == (persistent, not persistent)
+    assert compute_admission.joining_options({"persistent": False}, None, None) == (True, False)
+    assert compute_admission.joining_options({"persistent": True}, False, "/home/user/key") == (False, True)

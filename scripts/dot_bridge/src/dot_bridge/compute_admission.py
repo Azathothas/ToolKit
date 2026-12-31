@@ -2134,26 +2134,36 @@ def launch(manager, args):
     return out, code
 
 
-def enrollment_credential(given, enrollment, route, direct, *, optional=False):
+def enrollment_credential(given, enrollment, route, direct):
+    """The key file for the tailnet, or None to start without one. Refuses before anything is bought.
+
+    With --ephemeral-tailnet (`enrollment` False) the tailnet is optional, so its key is not checked here."""
     from .tailnet_worker import TailnetConfig
 
     path = TailnetConfig.credential_path(given)
+    asks = (("--persistent-tailnet", enrollment), ("--route tailnet", route == "tailnet"), ("--direct-tailnet", direct))
+    needed = next((flag for flag, asked_for in asks if asked_for), None)
     if path is None:
-        if enrollment is not None and not optional or route == "tailnet" or direct:
-            flag = (
-                ("--persistent-tailnet" if enrollment else "--ephemeral-tailnet")
-                if enrollment is not None
-                else ("--direct-tailnet" if direct else "--route tailnet")
-            )
+        if needed:
             raise BridgeError(
-                f"{flag} needs a credential. Supply --tailscale-credential-file FILE.", code="invalid_input"
+                f"{needed} needs a credential. Supply --tailscale-credential-file FILE.", code="invalid_input"
             )
         return None
-    try:
-        TailnetConfig.from_env(path).credentials()
-    except BridgeError as exc:
-        raise BridgeError(str(exc), code="invalid_input") from exc
+    if needed or enrollment is not False:
+        try:
+            TailnetConfig.from_env(path).credentials()
+        except BridgeError as exc:
+            raise BridgeError(str(exc), code="invalid_input") from exc
     return path.resolve()
+
+
+def joining_options(options, enrollment, earlier_key):
+    """(persistent, optional) for a guest that gets its key with `up --resume`. Without a flag, a lease that had a key
+    before keeps the kind of its start, and any other one joins for good."""
+    persistent = enrollment is not False
+    if enrollment is None and earlier_key:
+        persistent = bool(options.get("persistent"))
+    return persistent, not persistent
 
 
 def validate_options(args, worker):
@@ -2244,14 +2254,9 @@ def launched(manager, args):
             if not getattr(args, "replacement_id", None):
                 direct = asked(manager.home, direct, getattr(args, "net", None))
             if not getattr(args, "plain", True):
-                optional = getattr(args, "enrollment_optional", False)
-                path = enrollment_credential(
-                    getattr(manager, "tailscale_credential_file", None),
-                    enrollment,
-                    args.route,
-                    direct,
-                    optional=optional,
-                )
+                given = getattr(manager, "tailscale_credential_file", None)
+                path = enrollment_credential(given, enrollment, args.route, direct)
+                optional = getattr(args, "enrollment_optional", enrollment is False)
                 if path:
                     request["tailscale_credential_file"] = str(path)
                 size = getattr(args, "size", None)
@@ -2376,9 +2381,13 @@ def launched(manager, args):
                 and "guest_options" in row["compute"]
                 and not row["compute"].get("guest_node")
             ):
-                path = enrollment_credential(given, enrollment, args.route, False)
-                row["compute"]["tailscale_credential_file"] = str(path)
-                row["compute"]["guest_options"].update(persistent=enrollment is not False, enrollment_optional=False)
+                member = row["compute"]
+                persistent, optional = joining_options(
+                    member["guest_options"], enrollment, member.get("tailscale_credential_file")
+                )
+                path = enrollment_credential(given, persistent, args.route, False)
+                member["tailscale_credential_file"] = str(path)
+                member["guest_options"].update(persistent=persistent, enrollment_optional=optional)
                 manager._store(worker, row)
             timer = spawn(manager.home)
             with compute_repeat.telling(say):

@@ -392,7 +392,7 @@ def test_cmp32_default_guest_enrollment_checks_the_credential_before_allocation(
     manager = SimpleNamespace(
         home=tmp_path, backend=None, asb=None, start=Mock(side_effect=BridgeError("Synthetic allocation refused."))
     )
-    for options in ({"persistent_tailnet": True}, {"persistent_tailnet": False}, {"route": "tailnet"}):
+    for options in ({"persistent_tailnet": True}, {"route": "tailnet"}):
         report, code = up(manager, **options)
         assert code and "--tailscale-credential-file" in report["detail"]
         manager.start.assert_not_called()

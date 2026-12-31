@@ -3567,7 +3567,9 @@ ends again within 60 s, the guest and the router both start again. In a guest wi
 dot-bridge-link, connects the link.
 
 The reply of `compute guest` lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt
-directly or `--plain` for the container. A configured credential selects persistent enrollment by default. Explicit persistent or ephemeral enrollment requires a credential and a confirmed tagged node before READY.
+directly or `--plain` for the container. A configured credential selects persistent enrollment by default.
+`--persistent-tailnet`, `--route tailnet` and `--direct-tailnet` need a credential before anything starts. With
+`--ephemeral-tailnet` and no credential, the guest starts without the tailnet, as it does with no option at all.
 
 Persistent enrollment uses device posture attribute write access to mark the node and device posture attribute read
 access to recover its ID after an interrupted join. Reap can also cancel an armed handoff on the original guest and
