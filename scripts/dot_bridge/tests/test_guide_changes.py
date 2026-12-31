@@ -1,7 +1,15 @@
 # SPDX-License-Identifier: 0BSD
 """Regression checks for operator decisions that option tables alone cannot explain."""
 
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import textwrap
 from types import SimpleNamespace
+
+import pytest
 
 from dot_bridge import doc_spec, docs, reference
 
@@ -357,3 +365,47 @@ def test_optional_client_download_has_a_recovery_row_in_the_exit_table():
     rows = docs.exit_codes_text().splitlines()
     row = next((line for line in rows if line.startswith(f"| `{CODEX_DOWNLOAD_FAILED}` |")), "")
     assert "dot_bridge post-install" in row and "download" in row
+
+
+def move_blocks():
+    guide = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    section = guide.split("**Move your work to another machine**", 1)[1].split("During measurement", 1)[0]
+    return [textwrap.dedent(block) for block in re.findall(r"```powershell\n(.*?)\n *```", section, re.S)]
+
+
+def test_moving_work_ends_the_old_machine_in_its_own_block():
+    *moving, ending = move_blocks()
+    assert ending.split() == ["dot_bridge", "compute", "down", "dev"]
+    assert not any("compute down" in block for block in moving)
+    steps = "\n".join(moving)
+    assert "sha256sum -c" in steps and "diff /tmp/dot-bridge-move-dev.old.list" in steps
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("sha256sum"), reason="The lines run on a Linux machine.")
+def test_moving_work_commands_tell_a_good_copy_from_a_bad_one(tmp_path):
+    def local(word, machine):
+        return re.sub("/workspace|/tmp", lambda found: str(tmp_path / machine) + found[0], word)
+
+    def run(line):
+        words = shlex.split(line)
+        if words[2] == "copy":
+            source, target = (operand.split(".dbr:") for operand in words[3:5])
+            shutil.copy(local(source[1], source[0]), local(target[1], target[0]))
+        if words[2] != "ssh":
+            return ""
+        argv = [local(word, words[3]) for word in words[5:]]
+        return subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+
+    for name in ("dev", "dev-2"):
+        (tmp_path / name / "workspace").mkdir(parents=True)
+        (tmp_path / name / "tmp").mkdir()
+        (tmp_path / name / "workspace/.dot-bridge-lease").write_text(name)
+    (tmp_path / "dev/workspace/src").mkdir()
+    (tmp_path / "dev/workspace/src/a file").write_text("work")
+    (tmp_path / "dev/workspace/link").symlink_to("src/a file")
+    *moving, _ = move_blocks()
+    lines = "\n".join(moving).splitlines()
+    said = "".join(run(line) for line in lines if "ls -la" not in line)
+    assert said.count("SAME") == 2 and "NOT SAME" not in said
+    (tmp_path / "dev-2/workspace/src/a file").write_text("something else")
+    assert "NOT SAME" in run(lines[-1])

@@ -3157,26 +3157,58 @@ $names = ($reply | ConvertFrom-Json).given_out
     + """
    **Move your work to another machine**
 
-   The [clone guide](compute-clone.md) describes the gated command and its live checks.
+   The [clone guide](compute-clone.md) describes a command that this version does not have.
+   The timer names an unfit lease and never moves anything by itself.
 
-   The timer names an unfit lease and never moves anything by itself. This moves the work of `dev` to `dev-2`:
+   Use `compute replace` first where it fits. It compares every file and keeps the old machine as `NAME-old`.
+   It buys four machines, so preview the cost with `dot_bridge compute replace dev --dry-run`.
+   For one folder, `dot_bridge compute copy dev:/workspace/project dev-2:/workspace/project` compares SHA-256 at both ends.
+   It names what it leaves behind.
+
+   To move all of `/workspace` to a machine that you start yourself, use the steps below.
+   The same lines work in PowerShell and in a POSIX shell. Use the installed `dot_bridge` command.
+   The checkout's `dot_bridge.cmd` reads `&` and `|` itself.
+
+   First stop everything that writes in `/workspace` on `dev`: jobs, containers and terminals.
+   Then start `dev-2`, pack the files and record their checksum and list:
 
    ```powershell
    dot_bridge compute up dev-2
    dot_bridge compute ssh dev -- tar -C /workspace --exclude=./.dot-bridge-lease --exclude=./.dot-bridge-setup --exclude=./.dot-bridge-setup.json --exclude=./compute-guest-in -cf /tmp/dot-bridge-move-dev.tar .
-   dot_bridge compute copy dev.dbr:/tmp/dot-bridge-move-dev.tar dev-2.dbr:/tmp/dot-bridge-move-dev.tar
-   dot_bridge compute ssh dev-2 -- tar -C /workspace --no-overwrite-dir -xpf /tmp/dot-bridge-move-dev.tar
-   dot_bridge compute ssh dev-2 -- ls -la /workspace
-   dot_bridge compute down dev
+   dot_bridge compute ssh dev -- sh -c 'cd /tmp && sha256sum dot-bridge-move-dev.tar > dot-bridge-move-dev.sha256'
+   dot_bridge compute ssh dev -- sh -c 'cd /workspace && find . \\( -path ./.dot-bridge-lease -o -path ./.dot-bridge-setup -o -path ./.dot-bridge-setup.json -o -path ./compute-guest-in \\) -prune -o ! -type d -printf %y\\\\t%s\\\\t%P\\\\t%l\\\\n > /tmp/dot-bridge-move-dev.old.list; LC_ALL=C sort -o /tmp/dot-bridge-move-dev.old.list /tmp/dot-bridge-move-dev.old.list'
    ```
 
-   Stop what writes there first. The four entries that tar leaves out belong to the first machine.
-   The tar file needs as much free room as the workspace. It keeps links and executable bits.
-
-   Go on after the pack step only when tar has reported no error, or when you do not need what it named.
+   Go on only when `tar` reported no error, or when you do not need the files that it named.
    It cannot read some files of containers, for example those of a database.
-   Your home folder, installed packages and containers stay behind.
-   Look at the copy before the last command.
+   The tar file needs as much free room as the workspace. It keeps links and executable bits.
+   The four entries that tar leaves out belong to the first machine.
+   Copy the tar file, its checksum and the list, then check the tar file:
+
+   ```powershell
+   dot_bridge compute copy dev.dbr:/tmp/dot-bridge-move-dev.tar dev-2.dbr:/tmp/dot-bridge-move-dev.tar
+   dot_bridge compute copy dev.dbr:/tmp/dot-bridge-move-dev.sha256 dev-2.dbr:/tmp/dot-bridge-move-dev.sha256
+   dot_bridge compute copy dev.dbr:/tmp/dot-bridge-move-dev.old.list dev-2.dbr:/tmp/dot-bridge-move-dev.old.list
+   dot_bridge compute ssh dev-2 -- sh -c 'cd /tmp && sha256sum -c dot-bridge-move-dev.sha256 && echo SAME || echo NOT SAME'
+   ```
+
+   Go on only when it prints `SAME`. Unpack, then compare the list of files and sizes of both machines:
+
+   ```powershell
+   dot_bridge compute ssh dev-2 -- tar -C /workspace --no-overwrite-dir -xpf /tmp/dot-bridge-move-dev.tar
+   dot_bridge compute ssh dev-2 -- ls -la /workspace
+   dot_bridge compute ssh dev-2 -- sh -c 'cd /workspace && find . \\( -path ./.dot-bridge-lease -o -path ./.dot-bridge-setup -o -path ./.dot-bridge-setup.json -o -path ./compute-guest-in \\) -prune -o ! -type d -printf %y\\\\t%s\\\\t%P\\\\t%l\\\\n > /tmp/dot-bridge-move-dev.new.list; LC_ALL=C sort -o /tmp/dot-bridge-move-dev.new.list /tmp/dot-bridge-move-dev.new.list; diff /tmp/dot-bridge-move-dev.old.list /tmp/dot-bridge-move-dev.new.list && echo SAME || echo NOT SAME'
+   ```
+
+   It prints `SAME` or `NOT SAME`. Above `NOT SAME`, a line that starts with `<` is only in the old list.
+   A line that starts with `>` is only on `dev-2`.
+
+   End `dev` only when both checks printed `SAME`, or when you do not need what differs.
+   Your home folder, installed packages and containers stay on `dev`, so save what you need from them first.
+
+   ```powershell
+   dot_bridge compute down dev
+   ```
 
    During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
    With `env_bad_response`, the benchmark returned unusable measurements.
