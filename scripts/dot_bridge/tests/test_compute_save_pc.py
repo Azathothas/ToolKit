@@ -779,3 +779,11 @@ def test_distant_fallback_groups_four_mebibytes(tmp_path):
     assert len(requests) == 8  # At two seconds per request, 16 seconds of latency for the payload.
     for item in manifest["files"]:
         assert (tmp_path / item["sha256"]).read_bytes() == source[item["sha256"]]
+
+
+def test_compressing_a_guest_program_does_not_format_two_debug_trees(monkeypatch):
+    import ast
+
+    text = "def read(value):\n    return [item for item in value if item]\n"
+    monkeypatch.setattr(ast, "dump", lambda *args, **kwargs: pytest.fail("formatted the entire syntax tree"))
+    assert compute_save.tight(text) == "def read(value):\n return [item for item in value if item]"

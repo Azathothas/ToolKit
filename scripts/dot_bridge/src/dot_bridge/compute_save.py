@@ -336,12 +336,32 @@ def collector():
     return program_of(save_rules) + "\n" + program_of(save_collect)
 
 
+def same_syntax(left, right):
+    """Compare parsed fields without rendering the trees or comparing their source locations."""
+    pending = [(left, right)]
+    while pending:
+        left, right = pending.pop()
+        if left is right:
+            continue
+        if type(left) is not type(right):
+            return False
+        if isinstance(left, ast.AST):
+            pending.extend((getattr(left, key), getattr(right, key)) for key in left._fields)
+        elif isinstance(left, list):
+            if len(left) != len(right):
+                return False
+            pending.extend(zip(left, right))
+        elif left != right:
+            return False
+    return True
+
+
 def tight(text):
     """The same program with one space for each step of indentation, or as it was if that would change anything."""
     lines = (re.sub("^( {4})+", lambda steps: " " * (len(steps[0]) // 4), line) for line in text.splitlines())
     short = "\n".join(lines)
     try:
-        return short if ast.dump(ast.parse(short)) == ast.dump(ast.parse(text)) else text
+        return short if same_syntax(ast.parse(short), ast.parse(text)) else text
     except SyntaxError:
         return text
 

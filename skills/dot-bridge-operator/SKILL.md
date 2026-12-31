@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=dc34c22302b59650bcffb4466c3a39e88ead040405eda4add934af5a526a2b51 -->
+<!-- bridge-sha256: PinnedSha256=7fb5b989cdb8dacee87a9b0e11c75d4c7d8712699c01dbbad5def1d411fc9d3b -->
 
 # dot-bridge-operator
 
@@ -2941,6 +2941,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.jsonl` | `Workers and cloud` | `env_access` | `Direct access ledger` |
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/autostart.{off\|lock}` | `Workers and cloud` | `compute_autostart` | `The user turned the start of the lease timer off; one registration at a time` |
+| `D/env/compute-clone-{digest}.json[.lock]` | `Workers and cloud` | `compute_clone_operation` | `Candidate handles, release receipts, the selected copy and the next clone step.` |
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
 | `D/env/compute-timer.{lock\|work}` | `Workers and cloud` | `compute_maintenance` | `The one lease timer of a profile; which process it is and which records it reads` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
@@ -3165,6 +3166,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{exec log dir}/exec-control.json` | `Sessions and reporting` | `exec_proxy` | `WebSocket control discovery, private` |
 | `{install}/AppxManifest.xml and app/resources/*.ico` | `Profile` | `PS` | `MSIX discovery and icon input` |
 | `{local-parent}/.{dest}.{unique}.dot_bridge-partial` | `Workers and cloud` | `env_access` | `Pull scratch` |
+| `{remote-home}/.cache/dot-bridge-clone/` | `Workers and cloud` | `compute_clone_wire` | `Private transfer receipts, archive blocks and staging trees. Temporary login keys stay inside their private session folders.` |
 | `{remote-home}/.cache/dot-bridge/podnet-{sha256}` | `Workers and cloud` | `relay_copy` | `The relay program for compute copy between two machines. You can delete it, and the next copy downloads it again` |
 | `{remote-home}/.local/state/dot-bridge-group/` | `Workers and cloud` | `group_door` | `Group keys, members, podnet and relay pairing. ssh-files records the original SSH paths and managed include line.` |
 | `{remote-home}/.local/state/dot-bridge-shares/` | `Workers and cloud` | `share_door` | `On a shared lease: keys, ends and connections of its receivers` |
@@ -3229,6 +3231,14 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `catalog_busy` | `catalog` | `Respect any retry delay. Repeat the same request when the model catalog is available.` |
 | `cleanup_pending` | `agent_spec` | `Cleanup or a close receipt remains unconfirmed. Follow retry_advice. Retry worker_close or use env gc for standalone leases.` |
 | `client_disconnected` | `provider_bridge` | `Inspect worker status before starting another turn.` |
+| `clone_activation_unverified` | `compute` | `Check the copy report before resuming the clone.` |
+| `clone_closed` | `compute` | `Use compute list to inspect the completed operation's leases.` |
+| `clone_disk_changed` | `compute` | `Check the candidate handles with compute list.` |
+| `clone_inventory_failed` | `compute` | `Inspect the source inventory with compute clone OLD --dry-run.` |
+| `clone_response_unconfirmed` | `compute` | `Resume the clone to check its disk receipts.` |
+| `clone_source_changed` | `compute` | `Stop the writer and repeat the same clone.` |
+| `clone_staging_conflict` | `compute` | `Check the reported files and permissions before resuming the clone.` |
+| `clone_transport_failed` | `compute` | `Resume the clone to measure the available paths again.` |
 | `closed` | `agent_spec` | `This MCP session is shutting down.` |
 | `closed_generation` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check key_expires_at when present. Call worker_spawn with a fresh request_key.` |
 | `cloud_env_busy` | `agent_spec` | `The requested fork or draft slot is busy or cooling down. Check worker_list and dot_bridge doctor. Close an idle worker with worker_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
@@ -3271,6 +3281,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `environment_unsupported` | `agent_spec` | `That environment is not available to workers. Use environment=managed or none.` |
 | `environment_unverified` | `agent_spec` | `The bridge could not verify the cloud environment's identity or receipt, so it did not use it. Run dot_bridge configuration verify. Check pending items after dot_bridge env gc.` |
 | `error` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
+| `exchange_recovery_unverified` | `compute` | `Use a guest started with the current kit.` |
 | `exec_control_error` | `exec_proxy` | `Inspect the redacted cause and operation status before retrying.` |
 | `exec_control_missing_target` | `exec_proxy` | `Correct the input or enable the required server feature.` |
 | `exec_control_unknown_method` | `exec_proxy` | `Inspect the redacted cause and operation status before retrying.` |
