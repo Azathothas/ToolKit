@@ -322,7 +322,7 @@ def _register_xml(name, xml, existing):
 
 
 def shipped_check(content):
-    shipped = "6a45aa43e2c78b93f31276e55febcf2664bed4075d6a3373d133b48b5fb1efdf"
+    shipped = "6a45aa43e2c78b93f31276e55febcf2664bed4075d6a3373d133b48b5fb1efdf"  # PinnedSha256
     return hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest() == shipped
 
 
