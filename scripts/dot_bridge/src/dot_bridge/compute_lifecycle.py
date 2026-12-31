@@ -923,8 +923,8 @@ WARN_LEAD_S = 1800
 def needs_warning(row, deadline):
     member = row["compute"]
     seen = member.get("unsaved")
-    if not seen:
-        return True  # Keep the earlier advice for an unknown machine.
+    if not seen or member.get("replaced"):
+        return True  # A renewal request cannot keep a replaced machine alive.
     renewing = is_kept(row, deadline) or max(renewal_target(row), quiet_deadline(member)) > deadline
     renewal = member.get("renewal") or {}
     return not renewing or bool(
@@ -942,20 +942,22 @@ def expiry_warning(row, deadline, now, worker="LEASE"):
     if not needs_warning(row, deadline):
         return None
     text = f"Compute lease ends at {utc(deadline)}."
-    if seen := measurement(row["compute"], now):
-        return f"{text} {amount(seen)} Run dot_bridge compute save {worker}."
-    text += " Unsaved work has not been measured."
+    seen = measurement(row["compute"], now)
+    text += f" {amount(seen)}" if seen else " Unsaved work has not been measured."
     if row["compute"].get("replaced"):
-        return f"{text} The machine was replaced. Retry the final copy with compute down LEASE."
-    from .compute_admission import was_admitted
+        return f"{text} The machine was replaced. Retry the final copy with dot_bridge compute down {worker}."
+    if row["compute"].get("admission") == "incomplete":
+        from .compute_admission import was_admitted
 
-    if row["compute"].get("admission") == "incomplete" and not was_admitted(row):
-        return f"{text} The timer cannot renew an unfinished start. Run dot_bridge compute up --resume {worker}."
+        if not was_admitted(row):
+            return f"{text} The timer cannot renew an unfinished start. Run dot_bridge compute up --resume {worker}."
     if is_kept(row, deadline):
         # The timer has tried since KEEP_LEAD_S before the end.
         failure = (row["compute"].get("renewal") or {}).get("failure_type")
         why = f" (last attempt: {failure})" if failure else ""
         return f"{text} It is to be kept, but the timer has not renewed it{why}. Run dot_bridge compute extend {worker} --ttl 1h."
+    if seen:
+        return f"{text} Run dot_bridge compute save {worker}."
     return f"{text} Save declared outputs now, or keep it for an hour with dot_bridge compute keep {worker} --for 1h."
 
 

@@ -293,3 +293,17 @@ def test_guest_skips_a_deadline_extended_after_the_visit_read_it(running, monkey
     life.warn_guest(manager, HANDLE, row, row["compute"]["grant"], lambda: 1100)
     wall.assert_not_called()
     assert not manager.record(HANDLE)["compute"].get("deadline_warnings")
+
+
+@pytest.mark.parametrize(
+    ("change", "action"),
+    [
+        ({"keep": {"until": 3000}, "renewal": {"failure_type": "timeout"}}, "compute extend dev --ttl 1h"),
+        ({"replaced": {"at": 850}, "quiet_until": 3000}, "compute down dev"),
+    ],
+)
+def test_measured_work_keeps_the_expiry_recovery(change, action):
+    row = {"compute": member() | change}
+    warning = life.expiry_warning(row, 2500, 1000, "dev")
+    assert "24 bytes in 2 files" in warning
+    assert action in warning
