@@ -34,7 +34,7 @@ def test_verified_mirror_wheel_is_built_once_and_checks_requested_version(tmp_pa
     monkeypatch.setattr(release_archive.subprocess, "run", build)
     args = "uv", str(archive), digest, cache
     with pytest.raises(ValueError, match="requested release"):
-        release_archive.prepared_wheel(*args, "dot-bridge-v0.2.4")
+        release_archive.prepared_wheel(*args, "dot-bridge-v0.2.9")
     assert not (cache / digest).exists()
     wheel = release_archive.prepared_wheel(*args, "dot-bridge-v0.2.4")
     assert release_archive.prepared_wheel(*args, "dot-bridge-v0.2.4") == wheel
