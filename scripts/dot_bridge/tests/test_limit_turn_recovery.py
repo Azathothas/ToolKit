@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: 0BSD
+"""An admitted pooled turn loses its reader during a usage limit."""
+
+import httpx
+import pytest
+
+from test_pool_recovery import (
+    Client,
+    COMPLETED,
+    FAILED,
+    INTERRUPTED,
+    LIMIT,
+    PATH,
+    RPC_METHODS,
+    TOKEN,
+    AsbRpcError,
+    h as h,
+    intents,
+    replay,
+)
+
+
+def cut_at_limit(h, client, monkeypatch):
+    monkeypatch.setattr(replay, "READER_GRACE_S", 0)
+    monkeypatch.setattr(replay, "POLL_S", 0.05)
+    h.service.steps = 0
+
+    def partial(turn):
+        turn["row"]["error"] = LIMIT
+        h.asb.feed(turn["thread"]).put(h.service.text(turn, "partial answer"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(h.service, "step", partial)
+        headers = {**client.headers, "Authorization": "Bearer " + TOKEN}
+        with httpx.stream("POST", h.base + PATH, json=client.body, headers=headers) as response:
+            assert response.status_code == 200
+            assert any("partial answer" in line for line in response.iter_lines())
+        assert h.log(1)[0]["status"] == 499
+    (intent,) = intents(h).values()
+    home = next(m.profile.codex_home for m in h.members if m.account == intent["account"])
+    receipt = replay.Receipt(home / ".dot_bridge" / "replay" / (intent["receipt_key"] + ".json"))
+    assert receipt.detached()
+    return h.service.running()[0], home, receipt
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("status", [INTERRUPTED, FAILED, "TURN_STATUS_CANCELLED", COMPLETED])
+def test_repeat_of_ended_limit_turn(h, monkeypatch, status, restart):
+    client = Client(h).say()
+    turn, _, _ = cut_at_limit(h, client, monkeypatch)
+    turn["row"]["status"] = status
+    if status == COMPLETED:
+        turn["row"]["items"] = [{"agentMessage": {"text": "original answer"}}]
+    if restart:
+        h.restart()
+    reply = client.post()
+    assert reply, client.stuck()
+    assert reply["output_text"] == ("original answer" if status == COMPLETED else "finished after 0")
+    assert client.post()["id"] == reply["id"]
+    assert len(h.asb.added) == (1 if status == COMPLETED else 2)
+    assert client.say().post()["output_text"] == "finished after 0"
+
+
+@pytest.mark.parametrize("status", [INTERRUPTED, "TURN_STATUS_IN_PROGRESS"])
+def test_end_racing_failed_precondition(h, monkeypatch, status):
+    client = Client(h).say()
+    turn, _, _ = cut_at_limit(h, client, monkeypatch)
+    h.restart()
+    stops = []
+
+    def too_late(thread, turn_id=None):
+        assert (thread, turn_id) == (turn["thread"], turn["row"]["id"])
+        stops.append(turn_id)
+        turn["row"]["status"] = status
+        raise AsbRpcError("race", method=RPC_METHODS["INTERRUPT_TURN"], rpc_code="FAILED_PRECONDITION")
+
+    monkeypatch.setattr(h.asb, "interrupt_turn", too_late)
+    reply = client.say().post()
+    assert stops == [turn["row"]["id"]]
+    if status == INTERRUPTED:
+        assert reply and reply["output_text"] == "finished after 0", client.stuck()
+        assert len(h.asb.added) == 2
+    else:
+        assert reply is None and len(h.asb.added) == 1
+
+
+@pytest.mark.parametrize("advance", [False, True])
+def test_resolve_interrupted_limit_turn(h, monkeypatch, advance):
+    client = Client(h).say()
+    turn, home, receipt = cut_at_limit(h, client, monkeypatch)
+    turn["row"]["status"] = INTERRUPTED
+    assert replay.resolve(home, receipt.reference(), h.asb)["status"] == "retired"
+    h.restart()
+    if advance:
+        client.say()
+    reply = client.post()
+    assert reply and reply["output_text"] == "finished after 0", client.stuck()
+    assert len(h.asb.added) == 2
+
+
+def test_changed_turn_header_checks_the_ended_turn_immediately(h, monkeypatch):
+    client = Client(h).say()
+    turn, _, _ = cut_at_limit(h, client, monkeypatch)
+    turn["row"]["status"] = INTERRUPTED
+    client.turn_id("another-try")
+    answer = client.post()
+    assert answer and answer["output_text"] == "finished after 0", client.stuck()
+    assert len(h.asb.added) == 2
+
+
+def test_same_request_after_status_settled_the_turn(h, monkeypatch):
+    client = Client(h).say()
+    turn, home, _ = cut_at_limit(h, client, monkeypatch)
+    turn["row"]["status"] = INTERRUPTED
+    assert replay.status(home, h.asb)["retired"] == 1
+    reply = client.post()
+    assert reply and reply["output_text"] == "finished after 0", client.stuck()
+    assert len(h.asb.added) == 2
