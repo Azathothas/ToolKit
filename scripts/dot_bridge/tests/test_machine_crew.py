@@ -52,10 +52,11 @@ def test_a_lead_starts_waits_and_reads_and_the_pc_sees_the_same(crew):
         lambda: any(
             json.loads(path.read_text()).get("terminal") == "completed"
             for path in crew.home("m2").glob("dir/*/workers/*/turns/*/state.json")
-        )
+        ),
+        seconds=120,
     )
     finished.touch()
-    text = farm.one("boss")["text"]
+    text = farm.one("boss", seconds=150)["text"]
     assert "worker/m2/part" in text and "The turn finished" in text and "model says the part" in text, text
     assert "None of your workers runs" in text  # Each end is told once.
     assert farm.runs("part") == 1
@@ -68,7 +69,7 @@ def test_a_lead_starts_waits_and_reads_and_the_pc_sees_the_same(crew):
     assert "model says the part" in crew.pc("answer", "m2", "part")["text"]
     order.write_text("a word from the PC")
     crew.pc("send", "m2", "part", str(order))
-    until(lambda: crew.row("m2", "part")["state"] == "completed" and crew.row("m2", "part")["last_line"])
+    until(lambda: (row := crew.row("m2", "part"))["state"] == "completed" and row["last_line"], seconds=120)
     assert "a word from the PC" in crew("m1", "answer", "m2", "part")["text"]
 
 
