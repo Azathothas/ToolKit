@@ -356,8 +356,9 @@ class Wave:
             renewal.task = Task(target=real_run, args=(renewal,))
             renewal.task.start()
 
-        def join(renewal):
-            while renewal.task.is_alive():
+        def join(renewal, timeout):
+            until = ours.time() + timeout
+            while renewal.task.is_alive() and ours.time() < until:
                 ours.sleep(0.5)
 
         monkeypatch.setattr(compute_maintenance, "threading", SimpleNamespace(Thread=Task))

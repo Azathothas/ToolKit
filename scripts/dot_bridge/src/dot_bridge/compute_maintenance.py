@@ -227,6 +227,45 @@ def time_for_repair():
 
 
 @contextmanager
+def bounded_dns():
+    """Only in the standalone timer. Socket timeouts start after the system resolver returns."""
+    import socket
+    from concurrent.futures import Future
+
+    resolve = socket.getaddrinfo
+    slots = threading.BoundedSemaphore(MAX_VISITS + max(limit for _, limit in RENEWAL_PACE.values()))
+
+    def lookup(*args, **kwargs):
+        reply = Future()
+
+        def run():
+            try:
+                reply.set_result(resolve(*args, **kwargs))
+            except BaseException as exc:
+                reply.set_exception(exc)
+            finally:
+                slots.release()
+
+        # A single lookup must fit inside a 20 s lease RPC, including on a short final attempt.
+        until = current_deadline()
+        wait = 20 if until is None else min(20, until - time.monotonic())
+        if wait <= 0 or not slots.acquire(blocking=False):
+            raise TimeoutError("No time or capacity left for lease timer DNS resolution.")
+        try:
+            threading.Thread(target=run, daemon=True, name="timer-dns").start()
+        except BaseException:
+            slots.release()
+            raise
+        return reply.result(timeout=wait)
+
+    socket.getaddrinfo = lookup
+    try:
+        yield
+    finally:
+        socket.getaddrinfo = resolve
+
+
+@contextmanager
 def long_work():
     """A repair or an output copy that a short check started gets its own deadline, in the timer only. The budget of the
     check stands still meanwhile. Else its last step, which admits the repaired lease, would come too late each time."""
@@ -389,6 +428,7 @@ class Visits:
         self.manager = manager
         self.threads, self.started, self.due, self.failures = {}, {}, {}, {}
         self.renewals, self.calm_at = {}, 0
+        self.progress = {}
         self.home = None  # Known since the first look at the leases.
         self.looked = {}
         self.asked = set()  # Leases whose connection ended just now (look_soon).
@@ -437,7 +477,14 @@ class Visits:
             return limit, waited, time_left, worker
 
         wanted = sorted(turn(worker) for worker, row in leases.items() if self.renewal_wanted(worker, row, now))
-        begun, run = 0, sum(attempt.is_alive() for attempt in self.renewals.values())
+        begun, run = (
+            0,
+            sum(
+                attempt.is_alive()
+                for key, attempt in self.renewals.items()
+                if key in leases and now - attempt.begun <= RENEW_BUDGET_S
+            ),
+        )
         for limit, _, _, worker in wanted:
             pace = RENEWAL_PACE.get(limit)
             if pace is None:
@@ -483,25 +530,38 @@ class Visits:
                 del self.signed_out[worker]
                 self.due.pop(worker, None)
         self.requests(leases)
-        self.tell_outage(leases, now)
         # Renewals come before the work slots, also those of leases under repair.
         self.begin_renewals(leases, now)
+        with suppress(AttributeError, KeyError, TypeError, ValueError, OSError, BridgeError):
+            self.tell_outage(leases, now)
         if elapsed >= self.next_comparison:
             from .compute_fitness import assess
 
             self.next_comparison = elapsed + 30
             # A comparison is a hint. A malformed record in it must never end this profile's timer.
             with suppress(AttributeError, KeyError, TypeError, ValueError, OSError, BridgeError):
-                assess(self.manager(), leases, now=now)
-        available = MAX_VISITS - sum(thread.is_alive() for thread in self.threads.values())
+                with request_deadline(time.monotonic() + PASS_S):
+                    assess(self.manager(), leases, now=now)
+        # A stuck thread still owns its generation. It must neither be duplicated nor
+        # reserve a place indefinitely against a different generation of the same name.
+        available = MAX_VISITS
+        for worker, thread in self.threads.items():
+            if worker not in leases or not thread.is_alive():
+                continue
+            if elapsed - self.started[worker] < VISIT_BUDGET_S:
+                available -= 1
+                continue
+            progress = self.progress[worker]
+            step = progress["step"]
+            if progress.get("reported") != step:
+                skipped = dict(at=now, reason="lease_visit_overdue", detail=f"Visit still working on {step}.")
+                with request_deadline(time.monotonic()):
+                    note(self.manager(), worker, skipped=skipped)
+                progress["reported"] = step
         for worker in sorted(leases, key=lambda key: self.started.get(key, float("-inf"))):
             row = leases[worker]
             thread = self.threads.get(worker)
             if thread is not None and thread.is_alive():
-                late = elapsed - self.started[worker]
-                if late > REPAIR_BUDGET_S + LOCK_WAIT_S:
-                    self.started[worker] = elapsed
-                    note(self.manager(), worker, skipped=dict(at=now, reason="lease_visit_overdue"))
                 continue
             if available <= 0 or (
                 row.get("state") == "running"
@@ -521,8 +581,9 @@ class Visits:
             ):
                 continue
             self.started[worker] = elapsed
+            self.progress[worker] = {"step": "starting the visit"}
             self.threads[worker] = threading.Thread(
-                target=self.visit,
+                target=self.tracked_visit,
                 args=(worker, row, self.renewals.get(worker)),
                 daemon=True,
                 name="lease-" + worker[-8:],
@@ -537,6 +598,7 @@ class Visits:
                 for record in (
                     *(self.threads, self.renewals, self.started, self.due, self.failures, self.signed_out),
                     self.looked,
+                    self.progress,
                 ):
                     record.pop(worker, None)
         return bool(leases) or self.active()
@@ -582,6 +644,13 @@ class Visits:
             publish(home, "service.outage_ended", "machines", since=start)
             self.outage = None
 
+    def tracked_visit(self, worker, row, renewal):
+        token = compute_record.waiting.set(self.progress[worker])
+        try:
+            self.visit(worker, row, renewal)
+        finally:
+            compute_record.waiting.reset(token)
+
     def visit(self, worker, row, renewal):
         from .compute_draft import CONTAINER_STOPPED
         from .compute_lifecycle import must_renew_first, out_of_reach
@@ -594,7 +663,21 @@ class Visits:
         sign_in = auth_stamp(manager.home)
         try:
             if renewal is not None:
-                renewal.join()
+                compute_record.step("waiting for renewal")
+                renewal.join(RENEW_BUDGET_S)
+                if renewal.is_alive():
+                    note(
+                        manager,
+                        worker,
+                        failed=dict(
+                            at=time.time(),
+                            step="renewal",
+                            reason="renewal_overdue",
+                            detail="Renewal has not answered. The timer will check again.",
+                        ),
+                    )
+                    self.due[worker] = time.time() + PASS_S
+                    return
                 failed = renewal.failed
                 put_off = renewal.unavailable and must_renew_first(manager, worker, VISIT_WORK_S)
             if not put_off:
@@ -604,6 +687,7 @@ class Visits:
                             from .compute_fleet import recover_rejection
 
                             recover_rejection(manager, worker, row)
+                        compute_record.step("taking the lease lock")
                         manager._check_lease(worker, row, wait=LOCK_WAIT_S)
                     except compute_record.LeaseBusy as exc:
                         if (exc.work or {}).get("action") != "saving work":
@@ -861,4 +945,5 @@ if __name__ == "__main__":
     # The other modules import this one by its name. Run that copy, or they never see `_in_timer`.
     from dot_bridge.compute_maintenance import run as run_timer
 
-    run_timer(Path(sys.argv[1]))
+    with bounded_dns():
+        run_timer(Path(sys.argv[1]))
