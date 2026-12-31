@@ -44,6 +44,11 @@ if sys.argv[1:2] == ["install"]:
 """
 
 
+def restore_original(target):
+    target.write_text("old")
+    os.utime(target, ns=(1700000000000000000, 1700000000000000000))
+
+
 def guest(tmp_path, victim, cut):
     env = {**os.environ, "HOME": str(tmp_path), "VICTIM": victim, "CUT": cut}
     env.pop("SUDO_UID", None)
@@ -52,7 +57,7 @@ def guest(tmp_path, victim, cut):
     (root / ".dot-bridge-lease").write_text("disk")
     src, target = tmp_path / "source", root / "work"
     src.write_text("incoming")
-    target.write_text("old")
+    restore_original(target)
     before, expected = files.digest(target), files.digest(src)
     batch = tmp_path / ".cache/dot-bridge" / ("replace-" + IDENT)
     batch.mkdir(mode=0o700, parents=True)
@@ -150,7 +155,7 @@ def test_replay_keeps_later_writes_on_both_inodes(tmp_path):
     target.write_text("another save")
     assert command("inventory", "work").returncode == 0
     assert target.read_text() == "independent save"
-    target.write_text("old")
+    restore_original(target)
     result = command("release", "work", digest)
     assert result.returncode == files.DISPLACED_CHANGED
     assert Path(json.loads(result.stdout)).read_text() == "another save"
@@ -159,7 +164,7 @@ def test_replay_keeps_later_writes_on_both_inodes(tmp_path):
 def test_clean_supervised_exchange(tmp_path):
     target, _, command = guest(tmp_path, "both", "forward-before")
     assert command("inventory", "work").returncode == 0
-    target.write_text("old")
+    restore_original(target)
     source = tmp_path / "source"
     result = command("install", "work", files.digest(source), files.digest(target))
     assert result.returncode == 0 and target.read_text() == "incoming"
@@ -191,7 +196,7 @@ def test_recovery_refuses_substituted_folder(tmp_path):
 def test_sync_failure_prevents_publication(tmp_path, monkeypatch):
     src, target, archive = (tmp_path / n for n in ("source", "work", "archive.tar"))
     src.write_text("incoming")
-    target.write_text("old")
+    restore_original(target)
     expected = files.digest(src)
     files.pack(src, archive, expected)
 

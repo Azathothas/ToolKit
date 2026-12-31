@@ -258,6 +258,7 @@ def setup(manager, item):
 
 
 ADVICE = {
+    "hard_link": "Group every hard link to {paths} under one workspace entry before retrying.",
     "machine_state": "Move {paths} outside the workspace before retrying.",
     "special": "Stop the program that made {paths} and remove it.",
     "bits": "Take the bits away: chmod a-s,-t {paths}",

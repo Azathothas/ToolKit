@@ -493,3 +493,37 @@ def test_machine_state_inside_a_tree_cannot_travel_in_a_replacement_archive(tmp_
     with pytest.raises(files.Unmovable, match="machine state"):
         files.pack(root, archive, files.digest(root))
     assert not archive.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux guest inode and hard-link accounting")
+def test_survey_names_a_hard_link_outside_the_workspace_entry(tmp_path):
+    from dot_bridge import replace_files as files
+
+    root = tmp_path / "workspace"
+    (root / "work").mkdir(parents=True)
+    source = root / "work" / "file"
+    source.write_text("data")
+    os.link(source, tmp_path / "outside")
+    findings = files.survey(root)
+    assert any("another hard link" in entry["why"] and entry["path"] == str(source) for entry in findings["entries"])
+    with pytest.raises(files.Unmovable, match="hard link"):
+        files.pack(root / "work", tmp_path / "copy.tar", files.digest(root / "work"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux guest inode and hard-link accounting")
+def test_recopied_entry_verifies_links_and_modification_times(tmp_path):
+    from dot_bridge import replace_files as files
+
+    path = tmp_path / "file"
+    path.write_bytes(b"version")
+    alias = tmp_path / "alias"
+    os.link(path, alias)
+    before = files.digest(tmp_path)
+    original = path.stat()
+    alias.unlink()
+    alias.write_bytes(path.read_bytes())
+    os.utime(alias, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert files.digest(tmp_path) != before
+    before = files.digest(tmp_path)
+    os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns - 1000000000))
+    assert files.digest(tmp_path) != before

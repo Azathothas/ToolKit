@@ -98,6 +98,7 @@ def survey(root, exclude=(), *, whole=True):
 
     elevated = privileged()
     me = os.getuid(), os.getgid()
+    linked = {}
     entries, tops, services, count, sizes = [], [], [], 0, {}
     stack = (
         [(p, False) for p in sorted(root.iterdir(), reverse=True) if p.name not in exclude]
@@ -143,6 +144,11 @@ def survey(root, exclude=(), *, whole=True):
             why.append(("unreadable", "cannot be read"))
         elif folder and (path.parent == root if whole else path == root) and not os.access(path, os.W_OK):
             why.append(("fixed", "is a read-only folder directly in /workspace, which cannot be put in place"))
+        if not why and stat.S_ISREG(info.st_mode) and getattr(info, "st_nlink", 1) > 1:
+            top = path.relative_to(root).parts[0] if whole else root.name
+            key = (top, info.st_dev, info.st_ino)
+            first, observed, expected = linked.get(key, (path, 0, info.st_nlink))
+            linked[key] = first, observed + 1, expected
         if why:
             count += 1
             if not inside or any(kind not in ("owner", "service") for kind, _ in why):
@@ -158,6 +164,12 @@ def survey(root, exclude=(), *, whole=True):
                 stack += [(child, below) for child in sorted(path.iterdir(), reverse=True)]
             except OSError:
                 pass  # Named above: such a folder has another owner or cannot be read.
+    for first, observed, expected in linked.values():
+        if observed != expected:
+            count += 1
+            entries.append(
+                dict(path=str(first), kinds=["hard_link"], why="has another hard link outside this workspace entry")
+            )
     disk = shutil.disk_usage(root)
     return dict(
         writable_root=whole and os.access(root, os.W_OK | os.X_OK),
@@ -175,12 +187,12 @@ def survey(root, exclude=(), *, whole=True):
 
 
 def digest(root, observed=None, *, ignored=(), entries=None):
-    """Content, mode and owner of a tree. A symbolic link counts by its text and is never followed. Names of one file
-    that are hard links count as files of their own, which is what the copy makes of them."""
+    """Verify contents, metadata and hard-link relationships. A symbolic link counts by its own text."""
     local = observed is None
     if local:
         observed = {}
     result = hashlib.sha256()
+    links = {}
 
     def visit(path):
         info = path.lstat()
@@ -193,9 +205,17 @@ def digest(root, observed=None, *, ignored=(), entries=None):
             raise Unmovable(path, "has special permissions")
         content = "link:" + os.fsencode(os.readlink(path)).hex() if link else ""
         if not directory and not link:
-            with path.open("rb") as stream:
-                content = hashlib.file_digest(stream, "sha256").hexdigest()
+            key = info.st_dev, info.st_ino
+            if info.st_nlink > 1 and key in links:
+                content = ["hardlink", links[key]]
+            else:
+                with path.open("rb") as stream:
+                    content = hashlib.file_digest(stream, "sha256").hexdigest()
+                if info.st_nlink > 1:
+                    links[key] = path.relative_to(root).as_posix()
         entry = [str(path.relative_to(root)), info.st_mode, info.st_uid, info.st_gid, content]
+        if not directory:
+            entry.append(info.st_mtime_ns)
         if attrs:
             entry.append(attrs)
         encoded = json.dumps(entry).encode()
@@ -359,6 +379,10 @@ def move_notice(root, destination):
         try:
             os.link(ready, target)
         except FileExistsError:
+            # The earlier notice has its original publication time.
+            info = target.lstat()
+            os.utime(ready, ns=(info.st_atime_ns, info.st_mtime_ns))
+            expected = digest(ready)
             if digest(target) != expected:
                 raise ValueError("The move notice name is occupied. Preserve the existing entry.")
         return expected
