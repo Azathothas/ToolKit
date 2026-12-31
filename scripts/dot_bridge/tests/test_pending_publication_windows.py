@@ -86,7 +86,6 @@ def test_open_clients_across_install_preview_and_pin(pc, windows_installer):
             "-Source",
             candidate,
             "-Yes",
-            expected=(0, 10),
         )
         stage = Path((pc.root.parent / ".dot-bridge-store").read_text()) / ".dot-bridge-rollback"
         prefix = stage.parent / json.loads((stage / "plan.json").read_bytes())["new"] / "tools/dot-bridge"
