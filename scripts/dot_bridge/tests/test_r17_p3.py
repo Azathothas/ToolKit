@@ -492,18 +492,19 @@ def test_a11_question_is_negotiated(tmp_path, dots, opt, monkeypatch):
 
     def script(t, n, p):
         if p == "slow":
-            gate.wait(5)
+            gate.wait()
         return response(t, n, literal if p == "ask" else "finished")
 
     dots.asb.script = script
     d = server(tmp_path, dots, result_root=tmp_path)
     try:
-        published = threading.Event()
+        published_at = None
         publish = d.team._publish_part
 
         def observe(*args, **kwargs):
+            nonlocal published_at
             publish(*args, **kwargs)
-            published.set()
+            published_at = d.team._changes.sequence
 
         monkeypatch.setattr(d.team, "_publish_part", observe)
         args = {"expect_input": True} if opt else {}
@@ -518,11 +519,11 @@ def test_a11_question_is_negotiated(tmp_path, dots, opt, monkeypatch):
             assert page["status"] == "needs_input" and page["question"] == "Color?"
         else:
             # Release the sibling only after wait-all chose to keep waiting.
-            assert published.wait(3)
             wait = d.team._changes.wait
 
             def release(observed, timeout):
-                gate.set()
+                if published_at is not None and observed >= published_at:
+                    gate.set()
                 wait(observed, timeout)
 
             monkeypatch.setattr(d.team._changes, "wait", release)
