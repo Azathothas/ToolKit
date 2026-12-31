@@ -122,3 +122,27 @@ def test_single_profile_serve_reports_waits(tmp_path, monkeypatch):
     assert cli.main(["--codex-home", str(tmp_path), "serve", "--port", "0", "--token", "fixture-token"]) == 0
     server.state.limit_waits.report()
     assert status.status_screen(tmp_path)["gateway"]["limit_wait"]["waiting"] == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "header", "key"),
+    [
+        (["profiles"], "PROFILE", "profiles"),
+        (["machine", "list"], "MACHINE", "machines"),
+        (["fleet", "list"], "WORKER", "agents"),
+        (["doctor", "--local-only"], "CHECK", "ok"),
+    ],
+)
+def test_terminal_summary_and_piped_json(command, header, key, tmp_path, monkeypatch, capsys):
+    import sys
+
+    monkeypatch.setattr(cli, "_run_doctor", lambda *args: {"ok": True, "issues": [], "advisories": []})
+    argv = ["--codex-home", str(tmp_path), *command]
+    for tty, flags in [(True, []), (True, ["--json"]), (False, [])]:
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
+        assert cli.main([*argv, *flags]) == 0
+        output = capsys.readouterr().out
+        if tty and not flags:
+            assert header in output and not output.lstrip().startswith("{")
+        else:
+            assert key in json.loads(output)

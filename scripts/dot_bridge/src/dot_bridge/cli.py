@@ -2611,6 +2611,40 @@ def _emit(payload: Any, *, as_json: bool, ascii_only: bool = False) -> None:
     sys.stdout.flush()
 
 
+def _emit_listing(report, *, as_json):
+    if as_json or not sys.stdout.isatty():
+        _emit(report, as_json=True)
+        return
+    from .machine_rules import printable
+
+    if "profiles" in report:
+        header = ("PROFILE", "CODEX HOME", "EMAIL", "ALIASES")
+        rows = [
+            (p["name"], p["codex_home"], p.get("email") or "-", ", ".join(p["aliases"]) or "-")
+            for p in report["profiles"]
+        ]
+    elif "machines" in report:
+        header = ("MACHINE", "TUNNEL", "DETAIL")
+        rows = [
+            (m["name"], m["tunnel"]["state"], m.get("problem") or m.get("lease") or m.get("host") or "-")
+            for m in report["machines"]
+        ]
+    elif "agents" in report:
+        header = ("WORKER", "STATUS", "DETAIL")
+        rows = [(a["name"], a["status"], a.get("error") or a.get("last_activity") or "-") for a in report["agents"]]
+    else:
+        header = ("CHECK", "RESULT")
+        rows = [("Overall", "OK" if report["ok"] else "Attention required")]
+        rows.extend(("Issue", issue) for issue in report.get("issues", []))
+        rows.extend(("Advisory", note) for note in report.get("advisories", []))
+    cells = [header, *(tuple(map(printable, row)) for row in rows)]
+    widths = [max(map(len, column)) for column in zip(*cells, strict=True)]
+    for row in cells:
+        print("  ".join(value.ljust(width) for value, width in zip(row, widths, strict=True)).rstrip())
+    if not rows:
+        print("(none)")
+
+
 def _profile_quotas(pctx, args):
     from .analytics import codex_text
     from .gateway_share import Shares
@@ -3737,7 +3771,7 @@ def main(argv: list[str] | None = None) -> int:
             profs = [
                 p.to_dict() for p in discover_profiles(args.cg_config, require_config_exists=args.cg_config is not None)
             ]
-            _emit({"profiles": profs if args.show_ids else hide_identity(profs)}, as_json=args.as_json)
+            _emit_listing({"profiles": profs if args.show_ids else hide_identity(profs)}, as_json=args.as_json)
             return 0
 
         if args.command == "watch-codex":
@@ -4047,11 +4081,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "fleet":
             from . import fleet
 
-            return fleet.run(args, pctx.codex_home, _emit)
+            return fleet.run(args, pctx.codex_home, _emit_listing if args.fleet_action == "list" else _emit)
         if args.command == "machine":
             from . import machines
 
-            return machines.run(args, pctx.codex_home, _emit)
+            return machines.run(args, pctx.codex_home, _emit_listing if args.machine_action == "list" else _emit)
         if args.command == "remote-mcp":
             from .remote_mcp import instructions, plan
 
@@ -4264,6 +4298,9 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 shell = " in PowerShell" if os.name == "nt" else ""
                 print(f"No usable sign-in found for this profile. Run{shell} `{command}`.", file=sys.stderr)
+                if not sys.stdout.isatty():
+                    _emit(report, as_json=True)
+                    return 1
                 if report.get("codex"):
                     _emit_quota_report(report, False, summary_only=True)
                 for issue in report.get("issues", []):
@@ -4271,7 +4308,10 @@ def main(argv: list[str] | None = None) -> int:
                         print(issue)
                 print("Repeat this command with --json for the full report.")
                 return 1
-            _emit_quota_report(report, args.as_json)
+            if args.as_json:
+                _emit_quota_report(report, True)
+            else:
+                _emit_listing(report, as_json=False)
             return 0 if report["ok"] else 1
 
         if args.command == "mcp":
