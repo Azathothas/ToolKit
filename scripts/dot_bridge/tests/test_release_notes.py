@@ -64,4 +64,4 @@ def test_the_notes_name_what_the_guides_name():
 def test_upgrade_from_git_based_updater():
     notes = NOTES.split("# dot-bridge 0.2.2")[0]
     assert "0.2.5" in notes and "0.2.2" in notes and "Git" in notes
-    assert "ZIP" in notes and "install.ps1 -Yes" in notes
+    assert "ZIP" in notes and "install.ps1 -Ref dot-bridge-v0.2.5 -Yes" in notes

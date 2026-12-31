@@ -1420,7 +1420,7 @@ def release_install(known, *, skill=False, profile=False):
             f"On Windows, verify the setup script. From its folder, run `{installer}`. "
             "The installer registers its command directory on the user PATH. "
             "Start a fresh terminal after installation.\n\n"
-            "Upgrading from 0.2.2 requires Git or the verified release ZIP. "
+            "Upgrading from 0.2.2 requires Git or the verified `install.ps1`. "
             "Preview changes with `dot_bridge update --dry-run`. "
             "Use `dot_bridge update` to apply them. "
             "Explicit removal cleans up idle installations and unregisters the directory added during setup.\n\n"
@@ -1433,8 +1433,9 @@ def release_install(known, *, skill=False, profile=False):
         "[dot_bridge installation guide](../dot_bridge/README.md#install)."
         if profile
         else "The Windows installer and updater use ZIP archives from 0.2.4. Each archive matches the release commit. "
-        "The 0.2.2 updater still needs Git. Install Git first or extract the verified 0.2.5 ZIP. "
-        "Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`."
+        "The 0.2.2 updater still needs Git. Without Git, run the verified `install.ps1` above with `-Yes`. "
+        "The release page gives the script's hash, not a ZIP's. "
+        "A ZIP's copy has CRLF line ends and another hash."
     )
     return (
         f'Install the release with `uv tool install --python 3.13 "{url}"`. '

@@ -51,7 +51,7 @@ These are the middle values from nine alternating pairs of Linux runs.
 ## What changes on update
 
 - Preview with `dot_bridge update --dry-run`, then run `dot_bridge update`.
-- On Windows, the 0.2.2 updater needs Git. To upgrade without Git, extract the verified 0.2.4 ZIP. From its root, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`.
+- On Windows, the 0.2.2 updater needs Git. To upgrade without Git, download `install.ps1` from the link on this page and check its SHA-256. Then run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.5 -Yes`. The copy inside a ZIP has CRLF line ends, so its hash differs.
 - The 0.2.4 Windows installer and updater use a verified release ZIP without Git. The installer adds the command directory to your user PATH. Open a new terminal to use it. Uninstall removes the PATH entry it added.
 - New Windows installations use a shorter path. The installer can reuse a verified wheel when it already has one.
 - Windows can update while Claude or Codex is open. Restart clients to load the new version. If a launcher is still in use, close the listed programs and rerun the update.
