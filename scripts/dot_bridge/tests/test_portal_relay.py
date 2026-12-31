@@ -112,9 +112,9 @@ class Machine:
         assert done.returncode == 0, done.stderr
         return done.stdout
 
-    def plain(self, pid, pin=None, baked=None):
+    def plain(self, pid, pin=None, baked=None, *, port=20480):
         words = [*([f"baked={baked}"] if baked else []), "podportal=" + (self.digest if pin is None else pin)]
-        return self.run("plain", LEASE, ORIGIN, 20480, pid, birth(pid), VERIFIER, *words)
+        return self.run("plain", LEASE, ORIGIN, port, pid, birth(pid), VERIFIER, *words)
 
     def start(self, pid, pin, baked=None):
         """The call for a guest, whose folder lies in the home here."""
@@ -215,6 +215,51 @@ def test_podportal_gets_its_settings_and_nothing_of_the_platform(machine, router
     assert b"HOME" in names and not names & {b"RUST_LOG", b"CODEX_HOME"}
     for name in ("portal-lease.json", "portal-token.sha256", "guest-portal.json", "portal.log"):
         assert (m.root / name).stat().st_mode & 0o777 == 0o600, name
+
+
+@LINUX
+@pytest.mark.parametrize("baked", [False, True], ids=["current", "previous-bake"])
+def test_release_relay_checks_the_live_owner(machine, monkeypatch, baked):
+    """Run with local copies of the current release and the previous bake's pinned binary."""
+    from websockets.exceptions import InvalidStatus
+    from websockets.sync.client import connect
+
+    variable = "DOT_BRIDGE_TEST_PODPORTAL_PREVIOUS" if baked else "DOT_BRIDGE_TEST_PODPORTAL"
+    if not (program := os.environ.get(variable)):
+        pytest.skip(f"Set {variable} to the downloaded executable")
+    monkeypatch.setenv("DOT_BRIDGE_TEST_PODPORTAL", program)
+    m = machine()
+    if baked:
+        assert m.digest != cwe.portal_pin()
+    target = """import socket
+with socket.create_server(("127.0.0.1", 0)) as server:
+    print(server.getsockname()[1], flush=True)
+    while True:
+        client, _ = server.accept()
+        with client:
+            client.sendall(b"ready")
+"""
+    with subprocess.Popen([sys.executable, "-c", target], stdout=subprocess.PIPE) as listener:
+        try:
+            port = int(listener.stdout.readline())
+            assert m.plain(listener.pid, cwe.portal_pin(), m.bake() if baked else None, port=port) == ""
+            assert m.record["digest"] == m.digest
+            uri = f"ws://127.0.0.1:{m.port}/ws"
+            options = dict(origin=ORIGIN, additional_headers={"X-Dot-Lease-Token": TOKEN}, proxy=None)
+            with connect(uri, **options) as ws:
+                assert ws.recv(timeout=5) == b"ready"
+        finally:
+            listener.kill()
+            listener.wait(timeout=5)
+    with pytest.raises(InvalidStatus) as refused:
+        with connect(uri, **options):
+            pass
+    assert refused.value.response.status_code == 502
+    assert json.loads(refused.value.response.body)["error"] == "owner_changed"
+    status = [m.record["argv"][0], "status", "--socket", "portal.sock", "--json"]
+    assert json.loads(subprocess.check_output(status, cwd=m.root))["pid"] == m.record["pid"]
+    m.close()
+    assert subprocess.run(status, cwd=m.root, capture_output=True).returncode != 0
 
 
 @LINUX
