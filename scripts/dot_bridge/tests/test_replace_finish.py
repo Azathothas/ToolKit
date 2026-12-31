@@ -681,3 +681,16 @@ def test_empty_workspace_still_protects_home_files_when_the_winner_grant_ends(sw
     item = report["machines"][0]
     assert code and item["state"] == "kept" and OLD in swapped.rows
     assert item["left_behind"]["paths"] == ["~/note"] and not item["copy_commands"]
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_retirement_reports_earlier_copies_without_counting_them_as_current(swapped, scoped):
+    member = swapped.rows[OLD]["compute"]
+    member["verified_copies"] = [{"source": "/home/user/notes.txt", "destination": "/private/location"}]
+    report, code = swap.command(
+        swapped.manager, "dev", end_old=True, yes=True, visible=set(swapped.rows) if scoped else None
+    )
+    machine = report["machines"][0]
+    assert code == 1 and machine["reason"] == "unsaved_work" and OLD in swapped.rows
+    assert "Earlier copies were not rechecked" in machine["detail"]
+    assert ("/private/location" in json.dumps(report)) == (not scoped)

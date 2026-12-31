@@ -53,7 +53,7 @@ def ways(manager, worker, new, seen):
     return lines, command_text([*prefix(manager), "down", kept, "--yes"])
 
 
-def last_look(manager, worker, *, limit=60, ending=True):
+def last_look(manager, worker, *, limit=60, ending=True, locations=False):
     """What only this previous machine has: (lines for people, whether there is anything, unchanged workspace names)."""
     from .compute_lifecycle import utc
     from . import compute_replace as replace, compute_replace_work as work
@@ -88,6 +88,11 @@ def last_look(manager, worker, *, limit=60, ending=True):
             more = f" and {len(entries) - 8} more" if len(entries) > 8 else ""
             lines.append(f"{words} only on {name}: {', '.join(map(printable, entries[:8]))}{more}")
     changed += lost
+    from . import compute_unsaved
+
+    paths = [*seen["paths"], *("/workspace/" + name for name in changed)]
+    found.update(compute_unsaved.prior_copies(member, paths, locations=locations))
+    lines += compute_unsaved.copy_history(found)
     lines += finished_jobs(manager, worker, name)
     only = bool(found["count"] or found["stopped"] or changed or not found["complete"])
     return lines, only, [n for n in files if n not in changed], found
@@ -272,7 +277,9 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         raise BridgeError(replace.silent(kept, member), code="replacement_unverified")
     buys = f"This buys 0 machines. It ends {kept}, the machine before the last replacement of {name}, and deletes its disk."
     if preview_only:
-        lines, only, _, seen = last_look(manager, old, ending=False) if not begun else ([], False, [], None)
+        lines, only, _, seen = (
+            last_look(manager, old, ending=False, locations=visible is None) if not begun else ([], False, [], None)
+        )
         after = f"To end it, repeat with --yes. {name} stays."
         if only:
             after = (
@@ -291,7 +298,7 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         with compute_writers.activity(manager, old, "inspection", exclusive=True):
             end.holdings(manager, manager.record(old), note["files"], kept=True)
             work.workspace_idle(manager, note, sessions=True)
-            lines, only, _, seen = last_look(manager, old, ending=False)
+            lines, only, _, seen = last_look(manager, old, ending=False, locations=visible is None)
             extra = {"left_behind": public(seen)}
             if only:
                 copies, down = ways(manager, old, new, seen)

@@ -365,18 +365,28 @@ def look(manager, row, outputs, limit=None):
         raise Undecided("search_failed", "its list of files could not be read") from exc
     found.pop("verified_copies", None)
     found.pop("copy_warning", None)
-    paths = [PurePosixPath(item["path"]) for item in [*found["data"], *found["repositories"]]]
+    paths = [item["path"] for item in [*found["data"], *found["repositories"]]]
+    found.update(prior_copies(row["compute"], paths))
+    return found
+
+
+def prior_copies(member, paths, *, locations=True):
+    paths = [PurePosixPath(path) for path in paths]
     copies = []
-    for entry in row["compute"].get("verified_copies", []):
+    for entry in member.get("verified_copies", []):
         source = PurePosixPath(entry["source"])
         if any(path.is_relative_to(source) or source.is_relative_to(path) for path in paths):
-            copies.append(entry)
-    if copies:
-        found["verified_copies"] = copies
-        found["copy_warning"] = (
-            "Earlier copies were not rechecked. They may cover only part of this work, have changed or be gone. Check them before stopping."
-        )
-    return found
+            copies.append(
+                entry
+                if locations
+                else dict(source=entry["source"], destination="location recorded on the operator's PC")
+            )
+    if not copies:
+        return {}
+    return dict(
+        verified_copies=copies,
+        copy_warning="Earlier copies were not rechecked. They may cover only part of this work, have changed or be gone. Check them before stopping.",
+    )
 
 
 def copy_history(found):
