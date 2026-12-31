@@ -8994,7 +8994,7 @@ A stand-in service that renames one field, moves one address and answers 404 giv
 ## TOOL-119. Renew leases while the PC is off
 
 **Source** A team that uses leased machines, 2026-12-31.
-**Category** tooling, **Priority** P2, **Effort** L, **Status** blocked
+**Category** tooling, **Priority** P2, **Effort** L, **Status** open
 
 ---
 
@@ -9008,26 +9008,33 @@ The team asks for a keeper as a feature. It is a second small guest beside the l
 
 The team reports that its own keeper renewed a lease without the PC on 2026-12-31. Nobody here repeated it. A whole night with the PC off is not proven, by the team either.
 
-**Blocked by** a ruling of the operator. The keeper sends account keys around the provider's proxy on purpose. Read the provider's rules before anything is built.
+The operator ruled on 2026-12-31 that these are own accounts on own leased machines, and that nothing blocks this entry. The release already has the network way that the keeper uses: `DOT_BRIDGE_GUEST_PODNET_VIA=warp`.
 
 ## Approach
 
-Open points before a design:
+Build it as a command of `compute keep` or beside it. The PC installs the keeper, fills it after a restart and shows it in `compute top` and `doctor`.
 
-- Whoever controls the container can read the memory of the keeper, and the key opens the whole account for up to 10 days.
-- The PC cannot prove that it seals the key for the real keeper.
-- A keeper that restarts is empty and does not come back while the PC is off.
+- It renews listed leases, itself and the other keepers. New, replaced and ended leases reach its list by themselves.
+- It gets only the access key, never the refresh token, and holds it only in memory.
+- Its addresses, methods and field names come from the wire table of the bridge. A new table reaches a running keeper signed.
+- It never follows a redirect with a key.
+
+What the design has to solve:
+
+- The PC seals the key only for a keeper that it started itself.
+- Another user in the container must not read the memory of the keeper.
+- A keeper that restarts is empty. Run two, and let the PC say which one is empty.
+- The key ends after at most 10 days. Show that date.
 - Does anything act on the old end when another computer renewed a lease? Look at warnings, drain, checkpoint and replacement.
 
-Useful without a keeper: `compute keep` says until when the machines live when the PC goes off, and renews earlier on request. Today `compute extend LEASE --to-most` before the PC goes off gives the most time.
-
+Useful at once, without a keeper: `compute keep` says until when the machines live when the PC goes off, and renews earlier on request. Today `compute extend LEASE --to-most` before the PC goes off gives the most time.
 ## Consumers
 
 Everybody who keeps leased machines longer than a day.
 
 ## Prove
 
-After the ruling: a leased machine lives through 12 hours with the PC off, and its files have the same digests.
+A leased machine lives through 12 hours with the PC off, and its files have the same digests.
 
 ---
 

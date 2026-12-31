@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 367  open 27  blocked 1  done 339
+total 367  open 28  blocked 0  done 339
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
 | P1 | 7 | 0 | 134 | 141 |
-| P2 | 12 | 1 | 154 | 167 |
+| P2 | 13 | 0 | 154 | 167 |
 | P3 | 8 | 0 | 39 | 47 |
-| **all** | **27** | **1** | **339** | **367** |
+| **all** | **28** | **0** | **339** | **367** |
 
 ---
 
@@ -190,7 +190,7 @@ total 367  open 27  blocked 1  done 339
 | TOOL-116 | P1 | XL | open | Repair what testers of 0.2.4 found | [`tooling.md`](tooling.md) |
 | TOOL-117 | P1 | L | open | Reach leased machines through podssh and retire the interim SSH program | [`tooling.md`](tooling.md) |
 | TOOL-118 | P2 | M | open | Say early when the service changes an address, a method or a field | [`tooling.md`](tooling.md) |
-| TOOL-119 | P2 | L | blocked | Renew leases while the PC is off | [`tooling.md`](tooling.md) |
+| TOOL-119 | P2 | L | open | Renew leases while the PC is off | [`tooling.md`](tooling.md) |
 | TOOL-120 | P3 | S | open | Choose the network way of a guest at `compute up` and show a fallback | [`tooling.md`](tooling.md) |
 | TOOL-121 | P2 | L | open | Shorten machine start and replacement, and tell others about a lost lease | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
