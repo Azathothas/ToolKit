@@ -423,14 +423,24 @@ def _emulate(folder, stop):
     else:
         assert len(manager.records()) == 1 and machine["replacement"] in manager.records()
     dest = disk(machine["replacement"])
-    source_files = replace_files.inventory(disk(old))
+
+    # Each disk installs its own setup script. Check its contents and mode independently of installation time.
+    def setup_files(root):
+        return {
+            path.relative_to(root): (path.read_bytes(), path.stat().st_mode)
+            for path in (root / ".dot-bridge-setup").rglob("*")
+            if path.is_file()
+        }
+
+    assert setup_files(disk(old)) == setup_files(dest)
+    source_files = replace_files.inventory(disk(old), exclude=replace_files.OWN)
     if retained:
         assert machine["replacement"] in (disk(old) / replace_files.MOVE_NOTICE).read_text()
         assert (
             source_files.pop(replace_files.MOVE_NOTICE)
             == manager.record(old)["compute"]["replacement_old"]["notice_digest"]
         )
-    assert source_files == replace_files.inventory(dest, additions=["first/trial-result"])
+    assert source_files == replace_files.inventory(dest, exclude=replace_files.OWN, additions=["first/trial-result"])
     assert (dest / "first" / "trial-result").read_text() == "pass"
     assert len(list((dest.parent / "jobs").iterdir())) == 2
 
