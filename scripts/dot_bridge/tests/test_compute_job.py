@@ -893,18 +893,26 @@ def test_wait_never_claims_an_unobserved_job_is_running(lease):
 
 
 def test_capture_delivers_short_frame_before_writer_exits():
-    import threading
+    received = []
 
-    ready = threading.Event()
-    r, w = os.pipe()
-    with os.fdopen(r, "rb") as reader, os.fdopen(w, "wb", buffering=0) as writer:
-        drain = compute_calls._Drain(reader, 0, lambda data: ready.set())
-        drain.start()
-        writer.write(b"data\n")
-        delivered = ready.wait(0.5)
-        writer.close()
-        drain.join(2)
-        assert delivered
+    class Pipe(io.RawIOBase):
+        def readable(self):
+            return True
+
+        def readinto(self, buffer):
+            if self.sent:
+                # The writer closes only after the caller receives its short frame.
+                assert received == [b"data\n"]
+                return 0
+            self.sent = True
+            buffer[:5] = b"data\n"
+            return 5
+
+        sent = False
+
+    with io.BufferedReader(Pipe()) as reader:
+        compute_calls._Drain(reader, 0, received.append).run()
+    assert received == [b"data\n"]
 
 
 def test_wait_reconnects_to_the_run_it_saw(lease):
