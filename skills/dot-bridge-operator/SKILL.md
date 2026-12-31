@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=5ea6198eabf672651c4c93456a2e5e763752371671b540e4b1aa6b9d488473ef -->
+<!-- bridge-sha256: PinnedSha256=5d09a98b0c80c5611387254a0a9310035386bdfe55984e67a0a9edbc7ac9ad91 -->
 
 # dot-bridge-operator
 
@@ -2941,8 +2941,12 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.jsonl` | `Workers and cloud` | `env_access` | `Direct access ledger` |
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/autostart.{off\|lock}` | `Workers and cloud` | `compute_autostart` | `The user turned the start of the lease timer off; one registration at a time` |
-| `D/env/compute-clone-{digest}.json[.lock]` | `Workers and cloud` | `compute_clone_operation` | `Candidate handles, release receipts, the selected copy and the next clone step.` |
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
+| `D/env/compute-replace-batch.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `The pinned selection for an unfit batch.` |
+| `D/env/compute-replace-claims.lock` | `Workers and cloud` | `compute_replace_plan` | `Serialize selection of overlapping lease handles before purchase.` |
+| `D/env/compute-replace-members/{id}.json` | `Workers and cloud` | `compute_replace_plan` | `The journal for one source in an unfit batch.` |
+| `D/env/compute-replace-{digest}.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `The named replacement and its operation lock.` |
+| `D/env/compute-replace.json[.lock]` | `Workers and cloud` | `compute_replace_plan` | `One explicit replacement batch, its immutable lease handles, current step and verified copy receipts.` |
 | `D/env/compute-timer.{lock\|work}` | `Workers and cloud` | `compute_maintenance` | `The one lease timer of a profile; which process it is and which records it reads` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.look` | `Workers and cloud` | `compute_maintenance` | `A connection that broke: the timer looks now` |
@@ -2954,6 +2958,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/env/managed-usage/{digest}.json` | `Sessions and reporting` | `managed_usage` | `Completed standalone managed lease intervals, keyed by a digest.` |
 | `D/env/{handle}.renewal-warning` | `Workers and cloud` | `lease_space` | `Empty. The PC had no space to record a renewal, and commands warn until the next one is stored.` |
+| `D/env/{handle}.replacement-grant.lock` | `Workers and cloud` | `compute_replace_old` | `Serialize recovery grant decisions between the timer and handover.` |
 | `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. events-fitness.jsonl and events-fitness.1 carry fitness notices. machine.{unfit,fit}.stamp keep each of them from being written twice. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fitness-outbox/{prepare.json,*.ready,sender.lock}` | `Local changes` | `fitness_delivery` | `Fitness notices between the lease list and their journal. A damaged one is dropped.` |
@@ -3166,8 +3171,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{exec log dir}/exec-control.json` | `Sessions and reporting` | `exec_proxy` | `WebSocket control discovery, private` |
 | `{install}/AppxManifest.xml and app/resources/*.ico` | `Profile` | `PS` | `MSIX discovery and icon input` |
 | `{local-parent}/.{dest}.{unique}.dot_bridge-partial` | `Workers and cloud` | `env_access` | `Pull scratch` |
-| `{remote-home}/.cache/dot-bridge-clone/` | `Workers and cloud` | `compute_clone_wire` | `Private transfer receipts, archive blocks and staging trees. Temporary login keys stay inside their private session folders.` |
 | `{remote-home}/.cache/dot-bridge/podnet-{sha256}` | `Workers and cloud` | `relay_copy` | `The relay program for compute copy between two machines. You can delete it, and the next copy downloads it again` |
+| `{remote-home}/.cache/dot-bridge/replace-{id}/*.tar` | `Workers and cloud` | `compute_replace_work and replace_left` | `Workspace transfers use {digest}.tar and {digest}.receipt. A temporary .incoming receipt identifies unfinished extraction by directory and inode. Optional left.tar holds selected files outside the workspace.` |
 | `{remote-home}/.local/state/dot-bridge-group/` | `Workers and cloud` | `group_door` | `Group keys, members, podnet and relay pairing. ssh-files records the original SSH paths and managed include line.` |
 | `{remote-home}/.local/state/dot-bridge-shares/` | `Workers and cloud` | `share_door` | `On a shared lease: keys, ends and connections of its receivers` |
 | `{remote-home}/.ssh/dot-bridge-group.conf` | `Workers and cloud` | `group_door` | `On a lease in a group: the names of the others for ssh, scp and rsync` |
@@ -3231,14 +3236,6 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `catalog_busy` | `catalog` | `Respect any retry delay. Repeat the same request when the model catalog is available.` |
 | `cleanup_pending` | `agent_spec` | `Cleanup or a close receipt remains unconfirmed. Follow retry_advice. Retry worker_close or use env gc for standalone leases.` |
 | `client_disconnected` | `provider_bridge` | `Inspect worker status before starting another turn.` |
-| `clone_activation_unverified` | `compute` | `Check the copy report before resuming the clone.` |
-| `clone_closed` | `compute` | `Use compute list to inspect the completed operation's leases.` |
-| `clone_disk_changed` | `compute` | `Check the candidate handles with compute list.` |
-| `clone_inventory_failed` | `compute` | `Inspect the source inventory with compute clone OLD --dry-run.` |
-| `clone_response_unconfirmed` | `compute` | `Resume the clone to check its disk receipts.` |
-| `clone_source_changed` | `compute` | `Stop the writer and repeat the same clone.` |
-| `clone_staging_conflict` | `compute` | `Check the reported files and permissions before resuming the clone.` |
-| `clone_transport_failed` | `compute` | `Resume the clone to measure the available paths again.` |
 | `closed` | `agent_spec` | `This MCP session is shutting down.` |
 | `closed_generation` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check key_expires_at when present. Call worker_spawn with a fresh request_key.` |
 | `cloud_env_busy` | `agent_spec` | `The requested fork or draft slot is busy or cooling down. Check worker_list and dot_bridge doctor. Close an idle worker with worker_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
@@ -3407,6 +3404,15 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `refresh_unavailable` | `auth runtime_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `registry_busy` | `agent_spec` | `Another process holds the worker registry. Retry shortly.` |
 | `registry_unavailable` | `agent_spec` | `The bridge could not save worker state. Restore storage access. End this session and use worker_adopt from a new session.` |
+| `replacement_access_in_use` | `compute` | `Inspect the existing access with compute status LEASE.` |
+| `replacement_busy` | `compute` | `Wait for the current replacement to finish.` |
+| `replacement_conflict` | `compute` | `Rename the named entry on the machine that you replace, then repeat the command.` |
+| `replacement_copy_incomplete` | `compute` | `Repeat the replacement to resume its verified copy.` |
+| `replacement_disk_changed` | `compute` | `See both leases in dot_bridge compute list.` |
+| `replacement_group_pending` | `compute` | `Wait for the group timers, then repeat compute replace.` |
+| `replacement_name_propagating` | `compute` | `Wait for the tailnet name, then repeat compute replace.` |
+| `replacement_pending` | `compute` | `Resume the replacement named in the receipt.` |
+| `replacement_unverified` | `compute` | `Look on the machine that you replace. The message names the entry and the command.` |
 | `request_key_conflict` | `agent_spec` | `This key identifies another request. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Use a new request_key for new work with worker_spawn or worker_send.` |
 | `request_key_retired` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Call worker_spawn with a fresh request_key.` |
 | `request_timeout` | `agent_spec http_server` | `Check pending work and retry only after the indicated delay.` |
