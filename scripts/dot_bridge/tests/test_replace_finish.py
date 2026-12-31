@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -23,7 +24,7 @@ SEEN = dict(paths=["/home/user/notes.txt"], more=0, complete=True, home="/home/u
 @pytest.fixture
 def swapped(tmp_path, monkeypatch):
     """dev was replaced: NEW has the name and OLD lives on as dev-old."""
-    note = dict(id="op", handle=OLD, disk="d", files={"kept": "1", "edited": "1"}, new=NEW)
+    note = dict(id="op", handle=OLD, disk="d", files={"kept": "1", "edited": "1"}, new=NEW, new_disk="new")
     rows = {
         NEW: dict(state="running", compute=dict(schema=2, alias="dev", generation=NEW, replacement_receipt="op")),
         OLD: dict(state="running", compute=dict(schema=2, alias="dev-old", generation=OLD, replacement_old=note)),
@@ -461,24 +462,23 @@ def test_an_unconfirmed_down_refuses_the_only_copy(unconfirmed, monkeypatch):
 
 
 @pytest.mark.parametrize("yes", [False, True])
-def test_end_old_names_a_workspace_entry_that_the_new_machine_lost(swapped, yes):
+def test_end_old_accepts_removal_of_a_received_workspace_entry(swapped, yes):
     swapped.seen, swapped.files, swapped.there = CLEAN, {"kept": "1"}, []
     report, code = swap.command(swapped.manager, "dev", yes=yes, end_old=True)
-    assert code == 1 and OLD in swapped.rows
-    assert report["machines"][0]["left_behind"]["changed"] == ["kept"]
-    assert "no longer identical on the new machine, only on dev-old: kept" in swap.display(report)
-    assert not yes or "/workspace/kept-from-dev-old" in swap.display(report)
+    assert (code, OLD in swapped.rows) == (int(not yes), not yes)
+    machine = report["machines"][0]
+    assert machine["left_behind"]["changed"] == []
+    assert machine["state"] == ("replaced" if yes else "preview")
 
 
 def test_end_old_ends_nothing_while_the_new_machine_is_silent(swapped, monkeypatch):
-    def silent(manager, item, worker):
-        if worker == OLD:
-            return swapped.files
-        assert worker == NEW
+    def silent(*args):
         raise BridgeError("No answer.", code="service_unavailable")
 
     swapped.seen, swapped.files = CLEAN, {"kept": "1"}
-    monkeypatch.setattr(swap.work, "inventory", silent)
+    swapped.rows[NEW]["compute"]["workspace_id"] = "new"
+    monkeypatch.setattr(left, "has_copy", has_copy)
+    monkeypatch.setattr(left.compute_fleet_look, "on_machine", silent)
     with pytest.raises(BridgeError):
         swap.command(swapped.manager, "dev", yes=True, end_old=True)
     assert OLD in swapped.rows
@@ -609,14 +609,15 @@ def test_content_decides_whose_unit_and_log_identity_it_is(tmp_path, monkeypatch
     assert log not in ours()  # Without an enrollment nothing of it is here.
 
 
-def test_nested_winner_deletion_keeps_the_only_remaining_copy(swapped, monkeypatch):
+def test_down_still_names_a_nested_winner_deletion(swapped, monkeypatch):
     swapped.seen, swapped.files = CLEAN, {"kept": "1"}
     # The top-level directory still exists, but a file was removed from inside it.
     monkeypatch.setattr(
         swap.work, "inventory", lambda m, note, worker, *args, **kw: swapped.files if worker == OLD else {"kept": "2"}
     )
-    report, code = swap.command(swapped.manager, "dev", yes=True, end_old=True)
-    assert code and report["machines"][0]["reason"] == "unsaved_work"
+    lines, only, copied, seen = finish.before_end(swapped.manager, "dev-old", swapped.order.append)
+    assert only and not copied and seen["changed"] == ["kept"]
+    assert "no longer identical" in " ".join(lines)
     assert OLD in swapped.rows and NEW in swapped.rows
 
 
@@ -633,7 +634,7 @@ def test_delayed_retirement_rechecks_the_winner_at_discard(swapped, monkeypatch,
         row["state"] = "cleanup_pending"
         row["compute"]["saved_source"] = saved_source
         if lost:
-            swapped.there = []
+            swapped.files["late"] = "2"
         compute_save.check_before_discard(manager, worker, row)
         swapped.rows.pop(worker)
         return {}, 0
@@ -695,3 +696,235 @@ def test_retirement_reports_earlier_copies_without_counting_them_as_current(swap
     assert "Earlier copies were not rechecked" in machine["detail"]
     assert "has what no other machine has" not in machine["detail"]
     assert ("/private/location" in json.dumps(report)) == (not scoped)
+
+
+@pytest.fixture
+def disks(swapped, tmp_path, monkeypatch, request):
+    """Run the workspace probes against two local disks. Only transport and lease operations are doubles."""
+    from guest_files import linux_files
+    from dot_bridge import replace_files
+
+    roots = {h: tmp_path / h / "workspace" for h in (OLD, NEW)}
+    project = roots[OLD] / "project"
+    project.mkdir(parents=True)
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+    def git(handle, *args):
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=fixture",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "gc.auto=0",
+                "-C",
+                str(roots[handle] / "project"),
+                *args,
+            ],
+            env=env,
+        )
+
+    if hasattr(request, "param"):
+        algorithm, version, skip_hash = request.param
+        git(OLD, "init", "-q", "--object-format=" + algorithm)
+        git(OLD, "config", "index.version", str(version))
+        git(OLD, "config", "index.skipHash", str(skip_hash).lower())
+    else:
+        git(OLD, "init", "-q")
+    (project / "tracked").write_bytes(b"first")
+    git(OLD, "add", "tracked")
+    git(OLD, "commit", "-qm", "base")
+    os.utime(project / "tracked", (1_600_000_000, 1_600_000_000))
+    shutil.copytree(roots[OLD], roots[NEW])
+    manifest = tmp_path / "handover-files.json"
+
+    def remote(manager, note, worker, verb, *args):
+        if verb == "baseline":
+            return replace_files.save_baseline(roots[worker], manifest, *args)
+        if verb == "retirement":
+            return replace_files.retirement_changes(roots[worker], manifest, *args)
+        assert verb == "inventory"
+        return replace_files.inventory(roots[worker], selected=args)
+
+    monkeypatch.setattr(swap.work, "remote", remote)
+    monkeypatch.setattr(swap.work, "inventory", real_inventory)
+    swapped.seen = CLEAN
+    note = swapped.rows[OLD]["compute"]["replacement_old"]
+    item = dict(note, stage="handover", renew_until_verified=True)
+    with linux_files():
+        item["files"] = real_inventory(swapped.manager, item, OLD)
+        source = swapped.rows[OLD]["compute"]
+        swap.compute_replace_old.retain(
+            swapped.rows,
+            dict(item, alias="dev", winner="slot", candidates={"slot": {"handle": NEW, "disk": "new"}}),
+            source,
+        )
+        source["alias"] = "dev-old"
+        yield roots, git
+
+
+@pytest.mark.parametrize("disks", [("sha1", 4, True), ("sha256", 4, True), ("sha256", 3, False)], indirect=True)
+def test_index_refresh_preserves_the_staged_tree_in_each_object_format(swapped, disks):
+    roots, git = disks
+    index = roots[OLD] / "project/.git/index"
+    before = index.read_bytes()
+    assert not git(OLD, "status", "--porcelain") and index.read_bytes() != before
+    report, code = swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    assert not code and OLD not in swapped.rows and NEW in swapped.rows, report
+
+
+@pytest.mark.parametrize("source_change", ["none", "edit", "delete"])
+def test_cleaned_handover_cache_falls_back_to_the_verified_tree(swapped, disks, tmp_path, source_change):
+    roots, _ = disks
+    (tmp_path / "handover-files.json").unlink()
+    if source_change == "edit":
+        (roots[OLD] / "project/tracked").write_bytes(b"late")
+    if source_change == "delete":
+        # Rename the whole tree out of the workspace to represent a deletion, including on Windows.
+        (roots[OLD] / "project").rename(tmp_path / "removed")
+    (roots[NEW] / "project/tracked").write_bytes(b"new work")
+    report, code = swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    machine = report["machines"][0]
+    assert (code, OLD in swapped.rows) == (int(source_change != "none"), source_change != "none")
+    if code:
+        assert machine["left_behind"]["changed"] == ["project"]
+        assert bool(machine["copy_commands"]) == (source_change == "edit")
+
+
+def test_receipt_without_the_winner_disk_identity_cannot_end_its_only_copy(swapped, disks, monkeypatch):
+    roots, _ = disks
+    swapped.rows[OLD]["compute"]["replacement_old"].pop("new_disk")
+    swapped.rows[NEW]["compute"]["workspace_id"] = "unbound-disk"
+    (roots[NEW] / "project/tracked").unlink()
+    monkeypatch.setattr(left, "has_copy", has_copy)
+    monkeypatch.setattr(left.compute_fleet_look, "on_machine", lambda *a: dict(exit_code=0, stdout="unbound-disk"))
+    with pytest.raises(BridgeError) as error:
+        swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    assert error.value.code == "replacement_disk_changed"
+    assert OLD in swapped.rows and (roots[OLD] / "project/tracked").read_bytes() == b"first"
+
+
+real_inventory = swap.work.inventory
+
+
+@pytest.mark.parametrize(
+    "action", ["index", "source-index", "commit", "delete", "old-only", "old-commit", "old-staged"]
+)
+def test_end_old_uses_the_verified_git_copy(swapped, disks, action):
+    roots, git = disks
+    winner = roots[NEW] / "project"
+    if action in ("index", "source-index"):
+        handle = OLD if action == "source-index" else NEW
+        index = roots[handle] / "project/.git/index"
+        before = index.read_bytes()
+        assert not git(handle, "status", "--porcelain")
+        assert index.read_bytes() != before
+    elif action == "commit":
+        (winner / "tracked").write_bytes(b"second")
+        git(NEW, "commit", "-qam", "second")
+    elif action == "delete":
+        (winner / "tracked").unlink()
+    elif action == "old-only":
+        (roots[OLD] / "project/late").write_bytes(b"old only")
+    elif action == "old-commit":
+        git(OLD, "commit", "--allow-empty", "-qm", "late")
+    else:
+        git(OLD, "update-index", "--assume-unchanged", "tracked")
+    report, code = swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    kept = action.startswith("old-")
+    assert (code, OLD in swapped.rows) == (int(kept), kept), report
+    assert NEW in swapped.rows
+
+
+@pytest.mark.parametrize("received", [False, True])
+def test_retirement_remembers_which_home_files_the_new_machine_received(swapped, disks, monkeypatch, received):
+    name = "/home/user/notes"
+    there = {name: "first"} if received else {}
+
+    def ask(manager, handle, verb, *args, **kwargs):
+        if handle == NEW:
+            assert verb == "digests"
+            return there
+        return dict(files={name: "first"}, more=0, complete=True, home="/home/user", stopped=[])
+
+    monkeypatch.setattr(left, "ask", ask)
+    monkeypatch.setattr(left, "look", real_look)
+    source = swapped.rows[OLD]["compute"]
+    item = dict(
+        source["replacement_old"],
+        stage="handover",
+        alias="dev",
+        winner="slot",
+        candidates={"slot": {"handle": NEW, "disk": "new"}},
+    )
+    swap.end.left_behind(swapped.manager, swapped.rows[OLD], item)
+    swap.compute_replace_old.retain(swapped.rows, item, source)
+    source["alias"] = "dev-old"
+    there[name] = "new version"
+    report, code = swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    assert (code, OLD in swapped.rows) == (int(not received), not received), report
+
+
+real_look = left.look
+
+
+@pytest.mark.parametrize("count", [1, 7])
+def test_conflicting_files_are_named_with_a_way_to_keep_both_versions(swapped, disks, count):
+    roots, _ = disks
+    names = ["tracked", *(f"tracked-{i}" for i in range(1, count))]
+    for name in names:
+        for handle, data in ((OLD, b"old edit"), (NEW, b"new edit")):
+            (roots[handle] / "project" / name).write_bytes(data)
+    report, code = swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    result = report["machines"][0]
+    assert code == 1 and result["reason"] == "unsaved_work" and set(swapped.rows) == {OLD, NEW}
+    shown = ["project/" + name for name in names[:3]]
+    assert result["left_behind"]["changed"] == shown
+    assert result["left_behind"]["changed_more"] == max(0, count - 3)
+    text = swap.display(report)
+    assert all(name in text for name in shown)
+    source = "project" if count > 3 else shown[0]
+    assert len(result["copy_commands"]) == 1
+    cmd = result["copy_commands"][0]
+    assert f"dev-old.dbr:/workspace/{source}" in cmd and f"dev.dbr:/workspace/{source}-from-dev-old" in cmd
+    if count > 3:
+        assert "and 4 more" in text and names[-1] not in text
+    assert (roots[OLD] / "project/tracked").read_bytes() == b"old edit"
+    assert (roots[NEW] / "project/tracked").read_bytes() == b"new edit"
+
+
+def test_an_old_deletion_offers_no_copy_of_the_absent_file(swapped, disks):
+    roots, _ = disks
+    (roots[OLD] / "project/tracked").unlink()
+    report, code = swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    result = report["machines"][0]
+    assert code and result["left_behind"]["changed"] == ["project/tracked"]
+    assert not result["copy_commands"] and "down dev-old --yes" in result["end_command"]
+
+
+def test_refusal_limits_workspace_and_outside_paths_together(swapped):
+    swapped.files = {"kept": "1", "late": "1"}
+    swapped.seen = dict(CLEAN, paths=[f"/opt/app-{i}/config" for i in range(9)])
+    report, code = swap.command(swapped.manager, "dev", end_old=True, yes=True)
+    result = report["machines"][0]
+    assert code and result["left_behind"]["changed"] == ["late"]
+    assert result["left_behind"]["paths"] == ["/opt/app-0/config", "/opt/app-1/config", "and 7 more"]
+
+
+def test_silent_old_disk_keeps_its_receipt_and_both_leases(swapped, disks, monkeypatch):
+    old, new = disks[0][OLD], disks[0][NEW]
+    before = json.dumps(swapped.rows, sort_keys=True)
+    monkeypatch.setattr(swap, "answers", lambda *args: False)
+    monkeypatch.setattr(left, "has_copy", lambda *a, **kw: pytest.fail("inspected an unreachable source"))
+    with pytest.raises(BridgeError) as error:
+        swap.command(swapped.manager, "dev", yes=True, end_old=True)
+    assert error.value.code == "replacement_unverified"
+    assert "does not answer" in str(error.value) and "nothing was ended" in str(error.value)
+    assert json.dumps(swapped.rows, sort_keys=True) == before
+    assert (old / "project/.git/index").read_bytes() == (new / "project/.git/index").read_bytes()

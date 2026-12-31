@@ -301,6 +301,8 @@ def left_behind(manager, row, item):
         # Only the comparison reported before publishing the aliases can authorize retirement.
         require_outside_scan(found)
         item["outside_at_handover"] = found["fingerprints"]
+    if not item.get("end_old") and item.get("stage") == "handover":
+        item["received_outside"] = found.get("received", [])
     path = None if item.get("end_old") or not found["paths"] else left.pack(manager, item, found)
     return dict(
         paths=left.short(found),
@@ -468,6 +470,7 @@ def before_discard(manager, worker, row, item):
         note = row["compute"].get("replacement_old") or {}
         if (
             worker != item["handle"]
+            or not note.get("new_disk")
             or note.get("id") != item["id"]
             or note.get("disk") != item["disk"]
             or note.get("new") != work.candidate(item)
@@ -476,9 +479,14 @@ def before_discard(manager, worker, row, item):
             refuse("replacement_disk_changed", "The retained disks changed. Inspect compute list.")
         holdings(manager, row, note["files"], kept=True)
         work.workspace_idle(manager, note, sessions=True)
-        _, only, _, _ = last_look(manager, worker, ending=False)
+        _, only, _, seen = last_look(manager, worker, ending=False, after_handover=True)
         if only:
-            refuse("saved_source_changed", "The previous machine holds unverified work. Check compute list.")
+            paths = ["/workspace/" + path for path in seen["changed"]]
+            raise BridgeError(
+                "The previous machine holds unverified work. Check compute list.",
+                code="saved_source_changed",
+                details={"changed_paths": paths, "changed_more": seen["changed_more"]},
+            )
         work.workspace_idle(manager, note, sessions=True)
         return
     if worker != item["handle"] or row["compute"].get("replacement_retire") != item["id"]:

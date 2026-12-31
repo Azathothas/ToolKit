@@ -7,6 +7,7 @@ import ctypes
 import errno
 import hashlib
 import json
+import mmap
 import os
 import re
 import shutil
@@ -205,6 +206,63 @@ def survey(root, exclude=(), *, whole=True):
     )
 
 
+def index_digest(data, database):
+    """Ignore the cached ctime and mtime of Git index entries. Keep flags, paths, stages and extensions."""
+    if data[:4] != b"DIRC" or len(data) < 12:
+        return None
+    version = int.from_bytes(data[4:8], "big")
+    if version not in (2, 3, 4):
+        return None
+    # With index.skipHash the trailer is zero-filled. Ask Git for the OID width instead of guessing.
+    if data[-20:] == bytes(20):
+        try:
+            fmt = subprocess.check_output(
+                ["git", "--git-dir", str(database), "rev-parse", "--show-object-format"],
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
+        size = {b"sha1": 20, b"sha256": 32}.get(fmt)
+        if not size or data[-size:] != bytes(size):
+            return None
+        payload = memoryview(data)[:-size]
+    else:
+        for algorithm in (hashlib.sha1, hashlib.sha256):
+            size = algorithm().digest_size
+            payload = memoryview(data)[:-size]
+            if algorithm(payload).digest() == data[-size:]:
+                break
+        else:
+            return None
+    result = hashlib.sha256()
+    pos = 12
+    result.update(payload[:pos])
+    for _ in range(int.from_bytes(data[8:12], "big")):
+        start = pos
+        flags = pos + 40 + size
+        pos = flags + 2
+        if pos > len(payload):
+            return None
+        if data[flags] & 0x40:
+            pos += 2  # Extended flags.
+        if version == 4:
+            while pos < len(payload) and data[pos] & 0x80:
+                pos += 1
+            pos += 1  # Prefix compression length.
+        end = data.find(b"\0", pos, len(payload))
+        if end < 0:
+            return None
+        pos = end + 1
+        if version < 4:
+            pos += (start - pos) % 8
+        if pos > len(payload):
+            return None
+        result.update(payload[start + 16 : pos])
+    result.update(payload[pos:])
+    return result.hexdigest()
+
+
 def digest(root, observed=None, *, ignored=(), entries=None):
     """Verify contents, metadata and hard-link relationships. A symbolic link counts by its own text."""
     local = observed is None
@@ -223,13 +281,25 @@ def digest(root, observed=None, *, ignored=(), entries=None):
         if not privileged() and (info.st_mode & 0o7000 or os.listxattr(path, follow_symlinks=False)):
             raise Unmovable(path, "has special permissions")
         content = "link:" + os.fsencode(os.readlink(path)).hex() if link else ""
+        index = None
         if not directory and not link:
             key = info.st_dev, info.st_ino
             if info.st_nlink > 1 and key in links:
                 content = ["hardlink", links[key]]
             else:
                 with open(path, "rb", opener=inspection_fd) as stream:
-                    content = hashlib.file_digest(stream, "sha256").hexdigest()
+                    if (
+                        entries is not None
+                        and info.st_size >= 32
+                        and path.name == "index"
+                        and (path.parent / "HEAD").is_file()
+                        and (path.parent.name == ".git" or (path.parent / "objects").is_dir())
+                    ):
+                        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                            content = hashlib.sha256(data).hexdigest()
+                            index = index_digest(data, path.parent)
+                    else:
+                        content = hashlib.file_digest(stream, "sha256").hexdigest()
                 if info.st_nlink > 1:
                     links[key] = path.relative_to(root).as_posix()
         entry = [str(path.relative_to(root)), info.st_mode, info.st_uid, info.st_gid, content]
@@ -240,6 +310,9 @@ def digest(root, observed=None, *, ignored=(), entries=None):
         encoded = json.dumps(entry).encode()
         result.update(encoded + b"\n")
         if entries is not None:
+            if index is not None:
+                entry[4:6] = [["git-index", index]]  # Atomic index refresh also changes the index file's own mtime.
+                encoded = json.dumps(entry).encode()
             entries[path.relative_to(root.parent).as_posix()] = hashlib.sha256(encoded).hexdigest()
         if directory:
             for child in sorted(children(path)):
@@ -264,12 +337,14 @@ def inventory(root, exclude=(), selected=(), *, additions=(), entries=None):
     return entries
 
 
-def save_baseline(root, manifest, notice=None):
+def save_baseline(root, manifest, notice=None, proof=None):
     entries = {}
     files = inventory(root, exclude=OWN, entries=entries)
     if notice and files.get(MOVE_NOTICE) == notice:
         entries.pop(MOVE_NOTICE)
-    write_receipt(manifest, entries)
+    encoded = write_receipt(manifest, entries)
+    if proof == "receipt":
+        return dict(files=files, manifest=hashlib.sha256(encoded).hexdigest())
     return files
 
 
@@ -283,6 +358,34 @@ def changed_paths(root, manifest, selected=(), notice=None):
         name
         for name in before.keys() | after.keys()
         if (not selected or name.split("/", 1)[0] in selected) and before.get(name) != after.get(name)
+    )
+
+
+def retirement_changes(root, manifest, expected, notice):
+    """Compare this disk to the entry hashes verified at handover, including changes below a copied folder."""
+    try:
+        encoded = manifest.read_bytes()
+    except OSError:
+        encoded = None
+    if encoded is None or hashlib.sha256(encoded).hexdigest() != expected:
+        # Cache cleanup cannot erase the verified top-level hashes held on the operator's PC.
+        return dict(files=inventory(root, exclude=OWN))
+    before = json.loads(encoded)
+    after = {}
+    files = inventory(root, exclude=OWN, entries=after)
+    if notice and files.get(MOVE_NOTICE) == notice:
+        after.pop(MOVE_NOTICE, None)
+        files.pop(MOVE_NOTICE)
+    changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+    tops = {name.split("/", 1)[0] for name in changed}
+    sources = [name for name in changed if name in after]
+    # Preserve a whole repository when a ref or a staged object changed. A folder can also cover many late files.
+    if len(changed) > 3 or any(
+        ".git" in name.split("/") or (name.split("/", 1)[0] + "/HEAD") in after for name in sources
+    ):
+        sources = sorted({name.split("/", 1)[0] for name in sources})
+    return dict(
+        changed=changed[:3], more=max(0, len(changed) - 3), sources=sources[:3], copied=sorted(files.keys() - tops)
     )
 
 
@@ -776,12 +879,14 @@ def archive_stamp(path):
 
 
 def write_receipt(receipt, value):
+    encoded = json.dumps(value).encode()
     with tempfile.TemporaryDirectory(dir=receipt.parent) as folder:
         temp = Path(folder) / "receipt"
-        temp.write_text(json.dumps(value))
+        temp.write_bytes(encoded)
         if privileged():
             os.chown(temp, login_uid(), -1)
         os.replace(temp, receipt)
+    return encoded
 
 
 def remember_archive(path):
@@ -837,17 +942,30 @@ def main(verb, ident, disk_kind, disk, *args):
     if marker.is_symlink() or marker.read_text().strip() != disk or not disk:
         raise ValueError("Disk identity changed.")
     # A bind mount can have the same device number as the files it hides.
-    if verb in ("survey", "inventory", "recovered", "pack", "install", "release", "notice", "baseline", "changes"):
+    if verb in (
+        "survey",
+        "inventory",
+        "recovered",
+        "pack",
+        "install",
+        "release",
+        "notice",
+        "baseline",
+        "changes",
+        "retirement",
+    ):
         mounts = Path("/proc/self/mountinfo").read_bytes().splitlines()
         if not mounts or any(len(line.split()) < 6 for line in mounts):
             raise ValueError("Incomplete mount inventory.")
         if root.is_symlink() or any(line.split()[4].startswith(b"/workspace/") for line in mounts):
             raise NestedMount("A workspace mount or redirect can hide local files.")
-    if verb in ("baseline", "changes"):
+    if verb in ("baseline", "changes", "retirement"):
         folder = batch_folder(ident)
         manifest = folder / "handover-files.json"
         if verb == "baseline":
             return save_baseline(root, manifest, *args)
+        if verb == "retirement":
+            return retirement_changes(root, manifest, *args)
         changed = changed_paths(root, manifest, notice=args[0])
         report = folder / "changed-paths.json"
         write_receipt(report, changed)

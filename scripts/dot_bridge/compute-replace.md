@@ -167,7 +167,8 @@ After the copy, `--end-old` still refuses, because the files arrive under anothe
 It also refuses when the new machine has ended or lost its disk, because the workspace then exists only on `NAME-old`.
 Until you end one of them, both machines live and cost.
 
-Before retirement, both machines are checked against the saved workspace digests. A changed or missing nested file keeps the previous machine.
+Before retirement, the bridge verifies the replacement disk and checks the previous workspace against the verified copy.
+Edits, commits and deletions on the new machine can continue after handover.
 Login keys that you added count as yours. After two replacements the answer also names an older `NAME-old`.
 
 The output of finished jobs also stays there. Read it with `compute job log NAME-old JOB`.

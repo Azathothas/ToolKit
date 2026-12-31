@@ -49,6 +49,8 @@ def retain(rows, item, source):
         trial_additions=item.get("trial_additions", []),
         renew_until_verified=item.get("renew_until_verified") is True,
         new=(item.get("candidates", {}).get(item.get("winner")) or {}).get("handle"),
+        handover_manifest=item.get("handover_manifest"),
+        received_outside=item.get("received_outside", []),
         path_baseline=item.get("path_baseline") is True,
         notice_digest=item.get("notice_digest"),
         new_disk=(item.get("candidates", {}).get(item.get("winner")) or {}).get("disk"),

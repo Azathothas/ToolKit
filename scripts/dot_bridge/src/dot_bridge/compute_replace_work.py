@@ -146,6 +146,7 @@ def remote(manager, item, handle, verb, *args):
             "release",
             "baseline",
             "changes",
+            "retirement",
             "notice",
         )
     ):
@@ -377,10 +378,16 @@ def inventory(manager, item, worker, names=()):
         and item.get("renew_until_verified")
         and not names
     ):
-        found = remote(manager, item, worker, "baseline", item.get("notice_digest") or "")
+        baseline = remote(manager, item, worker, "baseline", item.get("notice_digest") or "", "receipt")
+        found = baseline["files"]
+        item["handover_manifest"] = baseline["manifest"]
         item["path_baseline"] = True
     else:
         found = remote(manager, item, worker, "inventory", *names)
+    return checked_inventory(item, worker, found, names)
+
+
+def checked_inventory(item, worker, found, names=()):
     if not isinstance(found, dict) or not all(
         isinstance(name, str)
         and name not in ("", ".", "..")

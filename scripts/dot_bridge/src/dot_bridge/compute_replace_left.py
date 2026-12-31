@@ -76,25 +76,35 @@ def own_keys(manager, *handles):
     return [hashlib.sha256(compute_keys.identity(manager.home, handle).encode()).hexdigest() for handle in made]
 
 
-def look(manager, old, new=None, *, limit=60):
+def look(manager, old, new=None, *, limit=60, received=()):
     """{"paths", "more", "complete", "home"}. Without `new` nothing is compared: every changed file is named."""
     options = {} if limit == 60 else {"limit": limit}
     # Both keys for both machines: a user can add the lines of one file to the other.
     own = json.dumps(own_keys(manager, old, new))
     seen = ask(manager, old, "list", old, json.dumps(OWN_HOME), own, **options)
     files = seen["files"]
+    fingerprints = {
+        name: hashlib.sha256(json.dumps([name, value]).encode()).hexdigest() for name, value in files.items()
+    }
+    received = set(received) if new else set()
+    pending = [name for name in files if fingerprints[name] not in received]
     other = {}
     if new:
-        for part in chunks(files):
+        for part in chunks(pending):
             other.update(ask(manager, new, "digests", json.dumps(part), own, **options))
     paths = [
         name
-        for name, value in files.items()
-        if not value or value in ("unreadable", "special") or value.startswith("size:") or other.get(name) != value
+        for name in pending
+        if not (value := files[name])
+        or value in ("unreadable", "special")
+        or value.startswith("size:")
+        or other.get(name) != value
     ]
+    unseen = set(paths)
     return dict(
+        received=[fp for name, fp in fingerprints.items() if name not in unseen],
         # Keep paths and their contents out of the retirement record.
-        fingerprints=[hashlib.sha256(json.dumps([name, files[name]]).encode()).hexdigest() for name in paths],
+        fingerprints=[fingerprints[name] for name in paths],
         paths=paths,
         more=seen["more"],
         complete=seen["complete"],
@@ -123,19 +133,29 @@ def pack(manager, item, found):
     return path
 
 
-def short(found):
+def short(found, limit=SHOWN):
     """Lines for people. A folder with many files is one line."""
     home, groups = found["home"], {}
     for name in found["paths"]:
         path = PurePosixPath(name)
         depth = len(PurePosixPath(home).parts) + 1 if path.is_relative_to(home) else 3
         groups.setdefault("/".join(path.parts[:depth]).replace("//", "/"), []).append(name)
-    lines = [f"stopped container {printable(name)}, with what was written in it" for name in found.get("stopped", [])]
+    entries = [
+        (f"stopped container {printable(name)}, with what was written in it", 1) for name in found.get("stopped", [])
+    ]
+    rest = found["more"]
+    if limit < SHOWN:  # The retirement budget counts workspace and outside paths together.
+        rest += max(0, len(entries) - 3)
+        entries = entries[:3]
+        limit += len(entries)
     for top, names in groups.items():
-        lines += names if len(names) <= 3 else [f"{top}/ ({len(names)} files)"]
-    lines = ["~" + line[len(home) :] if line.startswith(home + "/") else line for line in lines]
-    rest = found["more"] + sum(1 for _ in lines[SHOWN:])
-    return [printable(line) for line in lines[:SHOWN]] + ([f"and {rest} more"] if rest else [])
+        if len(names) <= 3:
+            entries.extend((name, 1) for name in names)
+        else:
+            entries.append((f"{top}/ ({len(names)} files)", len(names)))
+    lines = ["~" + line[len(home) :] if line.startswith(home + "/") else line for line, _ in entries[:limit]]
+    rest += sum(count for _, count in entries[limit:])
+    return [printable(line) for line in lines] + ([f"and {rest} more"] if rest else [])
 
 
 def named(found):

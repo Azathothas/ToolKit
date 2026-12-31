@@ -1070,6 +1070,11 @@ def check_before_discard(manager, worker, row):
                 if changed
                 else "The replacement copy or shutdown checks could not be verified."
             )
+            if retained and changed and exc.details.get("changed_paths"):
+                paths = exc.details["changed_paths"]
+                more = exc.details.get("changed_more", 0)
+                detail = "Changed on the previous machine: " + ", ".join(map(printable, paths))
+                detail += f" and {more} more." if more else "."
             raise BridgeError(
                 f"{detail} Retirement was cancelled. The previous machine is unchanged. Repeat dot_bridge compute replace {target}{option} --yes.",
                 code="saved_source_changed" if changed else "saved_source_unverified",

@@ -46,37 +46,83 @@ def ways(manager, worker, new, seen):
         except (BridgeError, OSError, ValueError):
             path = None
         lines.append(left.command(manager, kept, name, path, seen["raw"]["home"]))
-    for entry in seen["changed"][:3] if name else ():
+    for entry in seen["raw"]["sources"] if name else ():
         # Beside the entry of the new machine, which can have changed too.
         ends = f"{kept}.dbr:/workspace/{entry}", f"{name}.dbr:/workspace/{entry}-from-{kept}"
         lines.append(command_text([*prefix(manager), "copy", *ends]))
     return lines, command_text([*prefix(manager), "down", kept, "--yes"])
 
 
-def last_look(manager, worker, *, limit=60, ending=True, locations=False):
+def checked_changes(delta, worker):
+    def path_list(key):
+        values = delta.get(key)
+        return isinstance(values, list) and all(
+            isinstance(path, str) and all(part not in ("", ".", "..") for part in path.split("/")) for path in values
+        )
+
+    if not (
+        isinstance(delta, dict)
+        and all(path_list(key) for key in ("changed", "copied", "sources"))
+        and len(delta["changed"]) <= 3
+        and len(delta["sources"]) <= 3
+        and type(delta.get("more")) is int
+        and delta["more"] >= 0
+        and (delta["more"] == 0 or len(delta["changed"]) == 3)
+    ):
+        raise BridgeError(
+            f"The previous workspace check was incomplete. Inspect it with dot_bridge compute status {worker}.",
+            code="replacement_unverified",
+        )
+    return delta["changed"], delta["copied"], delta["sources"], delta["more"]
+
+
+def workspace_changes(manager, note, worker, verified, after_handover):
+    from . import compute_replace_work as work
+
+    missing = set()
+    if after_handover and verified and note.get("handover_manifest"):
+        delta = work.remote(
+            manager, note, worker, "retirement", note["handover_manifest"], note.get("notice_digest") or ""
+        )
+        if not isinstance(delta, dict) or delta.keys() != {"files"}:
+            return checked_changes(delta, worker)
+        files = work.checked_inventory(note, worker, delta["files"])
+        missing = note["files"].keys() - files.keys()
+    else:
+        files = work.inventory(manager, note, worker)
+    changed = {name for name, digest in files.items() if not verified or note["files"].get(name) != digest}
+    same = [name for name in files if name not in changed]
+    sources = sorted(changed)[:3]
+    changed = sorted(changed | missing)
+    if after_handover:
+        return changed[:3], same, sources, max(0, len(changed) - 3)
+    return changed, same, sources, 0
+
+
+def last_look(manager, worker, *, limit=60, ending=True, locations=False, after_handover=False):
     """What only this previous machine has: (lines for people, whether there is anything, unchanged workspace names)."""
     from .compute_lifecycle import utc
-    from . import compute_replace as replace, compute_replace_work as work
+    from . import compute_replace as replace
 
     member = manager.record(worker)["compute"]
     note = member["replacement_old"]
     new = note.get("new")
     verified = left.has_copy(manager, note, limit=limit)
-    seen = left.look(manager, worker, new if verified else None, limit=limit)
-    files = work.inventory(manager, note, worker)
-    copied = not files or verified
-    changed = sorted(name for name, digest in files.items() if not copied or note["files"].get(name) != digest)
-    # A directory can still exist after a nested file changes or disappears.
-    same = [name for name in files if name not in changed]
-    lost = left.missing(manager, note, same) if same else []
+    received = note.get("received_outside", ()) if after_handover else ()
+    seen = left.look(manager, worker, new if verified else None, limit=limit, received=received)
+    changed, same, sources, changed_more = workspace_changes(manager, note, worker, verified, after_handover)
+    # A plain down still warns when the current winner no longer holds the old version.
+    lost = left.missing(manager, note, same) if same and not after_handover else []
     found = dict(
-        paths=left.short(seen),
+        paths=left.short(seen, 3 - len(changed) if after_handover else left.SHOWN),
         count=len(seen["paths"]) + seen["more"],
         stopped=len(seen.get("stopped", [])),
         complete=seen["complete"],
         changed=[*changed, *lost],
-        raw=dict(seen, verified_winner=new if verified else None),
+        raw=dict(seen, sources=sources, verified_winner=new if verified else None),
     )
+    if after_handover:
+        found["changed_more"] = changed_more
     from . import compute_unsaved
 
     paths = [*seen["paths"], *("/workspace/" + entry for entry in found["changed"])]
@@ -85,18 +131,19 @@ def last_look(manager, worker, *, limit=60, ending=True, locations=False):
     until = utc(member["grant"]) if member.get("grant") else None
     lines = replace.left_text(dict(left_behind=found, source_name=name, end_old=ending, source_grant=until))
     why = "Changed in /workspace since the replacement, and in this state"
-    if not copied:
+    if not verified:
         why = "The new disk or its current grant could not be verified. The confirmed copy is"
     for entries, words in ((changed, why), (lost, "In /workspace, and no longer identical on the new machine,")):
         if entries:
-            more = f" and {len(entries) - 8} more" if len(entries) > 8 else ""
+            remaining = max(0, len(entries) - 8) + changed_more
+            more = f" and {remaining} more" if remaining else ""
             location = "on" if found.get("verified_copies") else "only on"
             lines.append(f"{words} {location} {name}: {', '.join(map(printable, entries[:8]))}{more}")
     changed += lost
     lines += compute_unsaved.copy_history(found)
     lines += finished_jobs(manager, worker, name)
     only = bool(found["count"] or found["stopped"] or changed or not found["complete"])
-    return lines, only, [n for n in files if n not in changed], found
+    return lines, only, [n for n in same if n not in lost], found
 
 
 def public(seen):
@@ -242,6 +289,7 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
     kept = compute_session.alias_of(member) or old
     if (
         not note.get("id")
+        or not note.get("new_disk")
         or note.get("handle") != old
         or note.get("new") != new
         or old == new
@@ -279,7 +327,9 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
     buys = f"This buys 0 machines. It ends {kept}, the machine before the last replacement of {name}, and deletes its disk."
     if preview_only:
         lines, only, _, seen = (
-            last_look(manager, old, ending=False, locations=visible is None) if not begun else ([], False, [], None)
+            last_look(manager, old, ending=False, locations=visible is None, after_handover=True)
+            if not begun
+            else ([], False, [], None)
         )
         after = f"To end it, repeat with --yes. {name} stays."
         if only:
@@ -299,7 +349,7 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         with compute_writers.activity(manager, old, "inspection", exclusive=True):
             end.holdings(manager, manager.record(old), note["files"], kept=True)
             work.workspace_idle(manager, note, sessions=True)
-            lines, only, _, seen = last_look(manager, old, ending=False, locations=visible is None)
+            lines, only, _, seen = last_look(manager, old, ending=False, locations=visible is None, after_handover=True)
             extra = {"left_behind": public(seen)}
             if only:
                 copies, down = ways(manager, old, new, seen)
@@ -327,6 +377,8 @@ def command(manager, plan, target, *, visible, preview_only, dry_run, say):
         text = done.get("detail") or f"The end of {kept} is not confirmed yet. Repeat the command."
         if done["reason"] in ("saved_source_changed", "saved_source_unverified"):
             text += f" Both {kept} and {name} still cost."
+            if done.get("changed_paths"):
+                extra["changed_paths"] = done["changed_paths"]
             return report(
                 "kept", **fields, **extra, stage="complete", detail=text, reason=done["reason"], next_argv=again
             ), 1

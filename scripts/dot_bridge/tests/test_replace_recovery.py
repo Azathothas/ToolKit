@@ -24,7 +24,7 @@ from dot_bridge.env_access import Environments
 
 def emulate(folder, stop):
     with linux_files():
-        _emulate(folder, stop)
+        return _emulate(folder, stop)
 
 
 def _emulate(folder, stop):
@@ -81,6 +81,8 @@ def _emulate(folder, stop):
         script_dir = disk(old) / ".dot-bridge-setup" / digest
         script_dir.mkdir(parents=True)
         (script_dir / "init.sh").write_bytes(script)
+        if (folder / "seed").is_dir():
+            shutil.copytree(folder / "seed", disk(old) / "project")
         for name in ("first", "second"):
             tree = disk(old) / name
             tree.mkdir()
@@ -135,6 +137,8 @@ def _emulate(folder, stop):
             result = "/workspace/.dot-bridge-setup/" + args[0] + "/init.sh"
         elif verb == "baseline":
             result = replace_files.save_baseline(root, root.parent / "baseline.json", *args)
+        elif verb == "retirement":
+            result = replace_files.retirement_changes(root, root.parent / "baseline.json", *args)
         elif verb == "changes":
             paths = replace_files.changed_paths(root, root.parent / "baseline.json", notice=args[0])
             result = dict(paths=paths[:5], total=len(paths))
@@ -188,6 +192,8 @@ def _emulate(folder, stop):
             if receipt["replacement"].get("retained"):
                 assert row["compute"]["replacement_old"]["id"] == receipt["replacement"]["id"]
                 if stop == "delayed-loss":
+                    (disk(old) / "first" / "untracked").write_text("late work")
+                elif stop == "delayed-delete":
                     (disk(receipt["replacement"]["winner"]) / "first" / "untracked").unlink()
             else:
                 assert row["compute"]["replacement_retire"]
@@ -197,14 +203,16 @@ def _emulate(folder, stop):
             assert not replace.end.compute_draft.other_build(m.record(handle)), (
                 "A later timer must recognize this retirement"
             )
+        if row["compute"].get("saved_source"):
             from dot_bridge.errors import BridgeError
 
             try:
                 compute_save.check_before_discard(m, handle, row)
+                die("delayed-kill")  # Both checks passed; the discard has not been sent.
             except BridgeError as exc:
-                if stop != "delayed-loss":
+                if stop not in ("delayed-loss", "resume-end"):
                     raise
-                return {"reason": exc.code, "detail": str(exc)}, 1
+                return {"reason": exc.code, "detail": str(exc), "changed_paths": exc.details["changed_paths"]}, 1
         else:
             assert row["compute"].get("fleet")
         if access:
@@ -340,6 +348,16 @@ def _emulate(folder, stop):
                     return rig.service()
 
                 mp.setattr(compute_guest_tailnet, "workers", credentials)
+        if stop == "try-unfinished":
+            from dot_bridge.errors import ValidationError
+
+            before = manager.records()
+            with pytest.raises(ValidationError, match="original options"):
+                replace.command(manager, "work", yes=True, end_old=True)
+            assert manager.records() == before
+            return
+        if stop == "resume-end":
+            return replace.command(manager, "work", yes=True, end_old=True)
         report, code = replace.command(
             manager,
             "work",
@@ -349,7 +367,7 @@ def _emulate(folder, stop):
             expect=["first/trial-result"],
             inputs=["first"],
         )
-        if stop in ("delayed-loss", "delayed-clean"):
+        if stop in ("delayed-loss", "delayed-clean", "delayed-delete", "delayed-kill"):
             assert not code, report
             new = report["machines"][0]["replacement"]
             # The winner actually contains a nested trial addition absent from the source.
@@ -571,6 +589,68 @@ if __name__ == "__main__":
     emulate(Path(sys.argv[1]), sys.argv[2])
 
 
-@pytest.mark.parametrize("case", ["delayed-clean", "delayed-loss"])
+@pytest.mark.parametrize("case", ["delayed-clean", "delayed-loss", "delayed-delete"])
 def test_deferred_end_checks_the_two_workspaces_after_the_trial(tmp_path, case):
     emulate(tmp_path, "retain-" + case)
+
+
+def local_git(path, *args):
+    return subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(path),
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=fixture",
+            *args,
+        ],
+        env=dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull),
+    )
+
+
+@pytest.mark.parametrize("case", ["unfinished", "new-commit", "old-edit"])
+def test_retained_git_disks_survive_process_death(tmp_path, case):
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    local_git(seed, "init", "-q")
+    (seed / "tracked").write_bytes(b"first")
+    local_git(seed, "add", "tracked")
+    local_git(seed, "commit", "-qm", "base")
+    head = local_git(seed, "rev-parse", "HEAD")
+
+    stop = "before-handover" if case == "unfinished" else "delayed-kill"
+    args = [sys.executable, str(Path(__file__).resolve()), str(tmp_path), "retain-" + stop]
+    assert subprocess.run(args, timeout=25).returncode == (-signal.SIGKILL if sys.platform.startswith("linux") else 73)
+    manager = Environments(tmp_path, None, None)
+    old, new = sorted(manager.records(), key=lambda h: "replacement_old" not in manager.record(h)["compute"])
+    projects = {h: tmp_path / h / "workspace/project" for h in (old, new)}
+    assert all(local_git(path, "rev-parse", "HEAD") == head for path in projects.values())
+    if case == "unfinished":
+        emulate(tmp_path, "try-unfinished")
+        emulate(tmp_path, "resume")
+        assert set(manager.records()) == {old, new}
+        return
+    row = manager.record(old)
+    assert row["state"] == "cleanup_pending" and row["compute"]["saved_source"]["replacement"]["retained"]
+    (projects[new] / "tracked").write_bytes(b"new version")
+    local_git(projects[new], "commit", "-qam", "after the check")
+    if case == "old-edit":
+        (projects[old] / "tracked").write_bytes(b"late save")
+    report, code = emulate(tmp_path, "resume-end")
+    machine = report["machines"][0]
+    if case == "old-edit":
+        assert code and machine["state"] == "kept" and machine["reason"] == "saved_source_changed"
+        assert manager.record(old)["state"] == "running" and "saved_source" not in manager.record(old)["compute"]
+        assert (projects[old] / "tracked").read_bytes() == b"late save"
+        assert machine["changed_paths"] == ["/workspace/project/tracked"]
+        assert "/workspace/project/tracked" in machine["detail"]
+        assert machine["next_argv"][-3:] == ["replace", "work", "--end-old"]
+    else:
+        assert not code and machine["state"] == "replaced" and set(manager.records()) == {new}
+    assert local_git(projects[new], "rev-parse", "HEAD") != head
