@@ -21,6 +21,7 @@ import zlib
 from filelock import Timeout
 from httpx import TimeoutException, TransportError
 
+from .windows_console import BACKGROUND
 from .profile_locks import FileLock
 from .profile_paths import make_directory
 from .owner_only import shared
@@ -512,7 +513,9 @@ def verify_repos(manifest, objects):
             def git(*args, **kw):
                 command = ["git", "-c", "core.hooksPath=/dev/null", "-C", stage, *args]
                 kw = {"stdin": subprocess.DEVNULL, **kw} if "input" not in kw else kw
-                return subprocess.run(command, check=True, capture_output=True, timeout=SECONDS, **kw).stdout
+                return subprocess.run(
+                    command, check=True, capture_output=True, timeout=SECONDS, **kw, **BACKGROUND
+                ).stdout
 
             git("init", "--bare", "--template=", "--object-format=" + fmt)
             if repo["shallow"]:

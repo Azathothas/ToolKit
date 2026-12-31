@@ -392,10 +392,12 @@ def test_pending_launcher_requires_old_link_and_new_image(layout):
 
 def test_installer_registers_the_verified_public_bin_and_keeps_private_bins_temporary():
     installer = (ROOT / "install.ps1").read_text(encoding="utf-8")
-    assert installer.index('$env:PATH += ";$bin"') < installer.index("& $uv tool install")
+    assert installer.index('$env:PATH += ";$bin"') < installer.index("Invoke-BridgeProgram $uv (@('tool','install'")
     assert "tool update-shell" not in installer
     assert installer.index("Assert-BridgeTool\nif (!$replaced)") < installer.index("Set-BridgeUserPath\n")
-    assert installer.index("& $uv tool uninstall dot-bridge") < installer.index("Set-BridgeUserPath -Remove")
+    assert installer.index("Invoke-BridgeProgram $uv @('tool','uninstall','dot-bridge')") < installer.index(
+        "Set-BridgeUserPath -Remove"
+    )
     assert 'destinations["PATH"]' in installer and "os.pathsep + str(private_bin)" in installer
 
 
@@ -590,7 +592,7 @@ def test_uninstall_restores_the_callers_tool_directory(tmp_path, old):
     probe.write_text(
         "$ErrorActionPreference = 'Stop'\n"
         "function Get-BridgeRoot { Join-Path $PSScriptRoot 'tools/dot-bridge' }\n"
-        "function Invoke-TestUv { if ($env:UV_TOOL_DIR -ne (Join-Path $PSScriptRoot tools)) { throw 'wrong tool' }; $global:LASTEXITCODE = 0 }\n"
+        "function Invoke-BridgeProgram($program, $words) { if ($program -ne 'Invoke-TestUv' -or ($words -join ' ') -ne 'tool uninstall dot-bridge') { throw 'wrong command' }; if ($env:UV_TOOL_DIR -ne (Join-Path $PSScriptRoot tools)) { throw 'wrong tool' }; $global:LASTEXITCODE = 0 }\n"
         "$uv = 'Invoke-TestUv'\n"
         f"$env:UV_TOOL_DIR = '{old}'\n"
         "& (Join-Path $PSScriptRoot 'uninstall.ps1')\n"

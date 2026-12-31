@@ -15,6 +15,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from .windows_console import BACKGROUND
 from .profile_locks import FileLock
 from .profile_paths import make_directory
 from . import compute_keys
@@ -117,6 +118,7 @@ def own_key(folder, ident):
             capture_output=True,
             check=True,
             timeout=20,
+            **BACKGROUND,
         )
     if not restrict_to_owner(private):
         raise BridgeError("Cannot secure the key of the receiver.", code="local_io")
@@ -127,6 +129,7 @@ def own_key(folder, ident):
         text=True,
         check=True,
         timeout=20,
+        **BACKGROUND,
     )
     return public_key(shown.stdout)
 

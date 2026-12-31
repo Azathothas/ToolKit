@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from .windows_console import BACKGROUND
 from . import ssh_family
 from . import compute_keys, compute_session
 from .compute_errors import printable, said
@@ -372,7 +373,7 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
             # its proxies belong to the transport process group.
             peer = argv[0] == sys.executable and argv[-1] in (BOOT, "dot_bridge.copy_peer")
             launch = subprocess.Popen if peer else ssh_family.open_ssh
-            process = stack.enter_context(launch(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+            process = stack.enter_context(launch(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, **BACKGROUND))
             stack.callback(shutdown, process)
             processes.append(process)
             progress()

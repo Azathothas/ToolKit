@@ -21,17 +21,20 @@ WINDOWS_POWERSHELL = shutil.which("powershell.exe") if os.name == "nt" else None
 def _pipe_block(installer_text):
     lines = installer_text.replace("\r\n", "\n").split("\n")
     start = next(i for i, line in enumerate(lines) if line.lstrip().startswith("# Windows PowerShell 5.1 pipes"))
-    end = next(i for i in range(start, len(lines)) if lines[i].startswith("'@ | & $externalPython"))
+    end = next(
+        i for i in range(start, len(lines)) if lines[i].lstrip().startswith("Invoke-BridgeProgram $externalPython")
+    )
     block = lines[start : end + 1]
-    pipe = block[-1]
+    pipe = block[-2]
     assert pipe.count("exec(STANDALONE_SOURCE)") == 1, pipe
     # No quote characters: Windows PowerShell 5.1 mangles them in native arguments.
     probe = (
         "import hashlib; "
         "print(hashlib.sha256(str().join(STANDALONE_SOURCE.split(chr(13))).strip().encode()).hexdigest())"
     )
-    block[-1] = pipe.replace("exec(STANDALONE_SOURCE)", probe)
-    return "\n".join(block)
+    block[-2] = pipe.replace("exec(STANDALONE_SOURCE)", probe)
+    helper = installer_text.split("function Invoke-BridgeProgram", 1)[1].split("function Confirm-BridgeAction", 1)[0]
+    return "function Invoke-BridgeProgram" + helper + "\n".join(block)
 
 
 def _run_under_windows_powershell(block, tmp_path, preset=""):

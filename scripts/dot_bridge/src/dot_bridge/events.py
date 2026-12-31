@@ -19,6 +19,7 @@ from ipaddress import ip_address
 from pathlib import Path
 
 
+from .windows_console import BACKGROUND
 from . import compute_replace_gate
 from .profile_locks import FileLock
 from .profile_paths import make_directory
@@ -316,6 +317,7 @@ $n.Dispose()"""
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=10,
+                **BACKGROUND,
             )
         except (OSError, subprocess.TimeoutExpired):
             pass

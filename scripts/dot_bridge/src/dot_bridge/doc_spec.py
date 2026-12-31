@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
 
+from .windows_console import BACKGROUND
 from . import agent_spec, cli, faults, msys_paths, registry
 from .arguments import check
 from .capabilities import CAPABILITIES
@@ -255,6 +256,7 @@ def profile(commands):
         capture_output=True,
         encoding="utf8",
         timeout=40,
+        **BACKGROUND,
     )
     ps = json.loads(proc.stdout)
     ps["CommandSpec"] = dict(sorted(ps["CommandSpec"].items()))

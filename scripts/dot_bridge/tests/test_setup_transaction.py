@@ -31,6 +31,7 @@ def test_g02_setup_can_preview_guarded_port_move(tmp_path):
 @pytest.mark.parametrize("custom", ["signed", "helper", "other-home"])
 def test_s04_preserves_credentials_outside_managed_home(tmp_path, custom, monkeypatch):
     auth = install_mcp.managed_auth(tmp_path)
+    _, auth["args"] = install_mcp.public_command(auth)
     auth["command"] = install_mcp.launcher_command(root=tmp_path / "other")
     if custom == "helper":
         auth["command"] = str(tmp_path / "different")

@@ -13,6 +13,7 @@ from pathlib import Path, PureWindowsPath
 from typing import BinaryIO
 from uuid import uuid4
 
+from .windows_console import BACKGROUND
 from .registry import process as bridge_env
 from .workspace_turn import _command_remaining
 
@@ -90,6 +91,7 @@ def _stop_container(process, prefix, kill_script, name, root, env):
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                **BACKGROUND,
             )
             return
         except (OSError, subprocess.SubprocessError):
@@ -157,6 +159,7 @@ def execute(root: Path, command: str) -> dict:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            **BACKGROUND,
         ) as process,
         ThreadPoolExecutor(max_workers=1) as reader,
     ):

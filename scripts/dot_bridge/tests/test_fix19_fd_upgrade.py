@@ -87,7 +87,7 @@ def test_i66_default_install(home):
     status, receipt = run("post-install")
     assert status == 0
     entry = mcp(home)
-    assert entry["args"] == ["--codex-home", str(home), "mcp"]
+    assert install_mcp.public_command(entry)[1] == ["--codex-home", str(home), "mcp"]
     assert entry["required"] and receipt["mcp"]["changed"]
     codex = codex_mcp_check(entry)
     code, report = run("doctor")
@@ -100,6 +100,7 @@ def test_i66_default_install(home):
 def legacy_install(home):
     """Recreate the exact MCP table from 0.1.2 without depending on Git at test time."""
     entry = install_mcp.build_mcp_server_entry(home)
+    entry["command"], entry["args"] = install_mcp.public_command(entry)
     entry["env_vars"] = ["CODEX_HOME"]
     (home / "config.toml").write_text(tomli_w.dumps({"mcp_servers": {"dot_bridge": entry}}), encoding="utf8")
     return entry
@@ -108,7 +109,7 @@ def legacy_install(home):
 def test_i67_upgrade_with_overrides(home):
     entry = legacy_install(home)
     before = (home / "config.toml").read_bytes()
-    assert entry["required"] and entry["args"][:2] == ["--codex-home", str(home)]
+    assert entry["required"] and install_mcp.public_command(entry)[1][:2] == ["--codex-home", str(home)]
     assert codex_mcp_check(entry) == "fail"
     _, report = run("doctor")
     assert report["mcp_config"]["has_env_vars_codex_home"]
@@ -174,7 +175,7 @@ def test_i67_generated_and_custom_names(home, command, monkeypatch):
 def test_i66_explicit_pin(home, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(home.parent / "other"))
     entry = install_mcp.build_mcp_server_entry(home)
-    assert entry["args"][:2] == ["--codex-home", str(home)]
+    assert install_mcp.public_command(entry)[1][:2] == ["--codex-home", str(home)]
     assert "CODEX_HOME" not in entry["env_vars"]
 
 

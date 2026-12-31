@@ -16,6 +16,7 @@ from pathlib import Path
 
 import tomli_w
 
+from .windows_console import BACKGROUND
 from .profile_locks import FileLock
 from .agent_spec import DEFAULT_MODEL, SKILL_PATH, skill_stamp
 from .analytics import _ensure_private_dir
@@ -248,6 +249,7 @@ def prepare_tls(directory: Path, *, days: int = 1):
                     [openssl, "x509", "-checkend", str(days * 86400), "-noout", "-in", str(directory / "server.pem")],
                     capture_output=True,
                     timeout=10,
+                    **BACKGROUND,
                 ).returncode
                 # Python 3.13 verifies strictly and refuses a leaf without an authority key identifier.
                 # Certificates made before that was added are replaced, not only expiring ones.
@@ -264,12 +266,15 @@ def prepare_tls(directory: Path, *, days: int = 1):
                     ],
                     capture_output=True,
                     timeout=10,
+                    **BACKGROUND,
                 ).stdout
             ):
                 with tempfile.TemporaryDirectory(dir=directory) as tmp:
 
                     def generate(*args):
-                        subprocess.run([openssl, *args], cwd=tmp, check=True, capture_output=True, timeout=30)
+                        subprocess.run(
+                            [openssl, *args], cwd=tmp, check=True, capture_output=True, timeout=30, **BACKGROUND
+                        )
 
                     (Path(tmp) / "req.cnf").write_text("[req]\ndistinguished_name=dn\n[dn]\n")
                     key = [

@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 from filelock import Timeout
 
+from .windows_console import BACKGROUND
 from . import ssh_family
 from . import (
     compute_draft,
@@ -1567,6 +1568,7 @@ def certification(manager, worker, row):
             capture_output=True,
             check=True,
             timeout=20,
+            **BACKGROUND,
         )
         prepare = {"portal": portal}
         if "guest_options" in member and (member.get("guest_node") or {}).get("node_sha"):
@@ -1656,6 +1658,7 @@ def certification(manager, worker, row):
                         capture_output=True,
                         check=True,
                         timeout=20,
+                        **BACKGROUND,
                     )
                     routes["tailnet"] = observed_check(
                         lambda: certify(

@@ -17,10 +17,10 @@ from pathlib import Path
 import httpx
 from filelock import FileLock, Timeout
 
+from .windows_console import NO_WINDOW
 from .fileio import _ensure_private_dir, atomic_write_bytes
 
 EXE = "podssh.exe" if os.name == "nt" else "podssh"
-HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 KEEP_S = 24 * 3600
 VERSION = re.compile(r"[0-9][\w.-]{0,63}-[a-f0-9]{64}")
 
@@ -155,7 +155,11 @@ def install(home):
                 return none(gone)
         if not known:
             check = subprocess.run(
-                [str(exe), "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=5, creationflags=HIDDEN
+                [str(exe), "--version"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+                creationflags=NO_WINDOW,
             )
             known = check.returncode == 0 and check.stdout.split()[:2] == [b"podssh", version.encode()]
             if known:

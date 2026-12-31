@@ -168,7 +168,7 @@ def test_a_crlf_config_keeps_crlf_and_its_bom(tmp_path):
     assert text.count("\n") == text.count("\r\n"), "every line ends CRLF"
     assert text.startswith("# mine\r\n") and '[[skills]]\r\nname = "a"' in text
     parsed = tomllib.loads(text)
-    assert parsed["mcp_servers"]["dot_bridge"]["args"] == [
+    assert install_mcp.public_command(parsed["mcp_servers"]["dot_bridge"])[1] == [
         "--codex-home",
         str(home.resolve()),
         "mcp",

@@ -36,6 +36,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from .windows_console import terminal_options
 from . import ssh_family
 from . import machine_rules
 from .profile_locks import FileLock
@@ -45,7 +46,6 @@ from .machine_link import (
     BOOT,
     CONNECT_S,
     LINE_LIMIT,
-    NO_WINDOW,
     config_argv,
     conflicts,
     foreground_gateway,
@@ -114,15 +114,6 @@ PASSED_FAMILY = "x-codex-"
 TURN_HEADER = "x-dot-bridge-machine-turn"
 
 log = logging.getLogger("dot_bridge.machines")
-
-
-def quiet():
-    """No window for a child. With a (hidden) console of our own, the child shares it: a new one costs 7 MB each."""
-    if os.name == "nt":
-        import ctypes
-
-        return {} if ctypes.windll.kernel32.GetConsoleCP() else NO_WINDOW
-    return {}
 
 
 class HttpError(Exception):
@@ -248,7 +239,7 @@ class Gateway:
                 return  # Another request has already started it.
             argv = [sys.executable, "-P", "-m", "dot_bridge.machines", str(self.home)]
             pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
-            child = await asyncio.create_subprocess_exec(*argv, **pipes, **quiet())
+            child = await asyncio.create_subprocess_exec(*argv, **pipes, **terminal_options())
             try:
                 code = await asyncio.wait_for(child.wait(), GATEWAY_WAIT_S)
                 log.info("gateway_start exit=%s", code)
@@ -365,7 +356,7 @@ class Supervisor:
 
         pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
-            async with ssh_family.connect(config_argv(row), env=own_pipes(), **pipes, **quiet()) as child:
+            async with ssh_family.connect(config_argv(row), env=own_pipes(), **pipes, **terminal_options()) as child:
                 output, _ = await asyncio.wait_for(child.communicate(), 20)
         except (TimeoutError, OSError, subprocess.SubprocessError):
             return []
@@ -433,7 +424,7 @@ class Supervisor:
         options = ("-o", "ExitOnForwardFailure=yes", "-o", "ClearAllForwardings=no", *forward)
         pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
         argv = ssh_argv(row, BOOT, *options)
-        async with ssh_family.connect(argv, limit=LINE_LIMIT, **pipes, **quiet()) as child:
+        async with ssh_family.connect(argv, limit=LINE_LIMIT, **pipes, **terminal_options()) as child:
             return await self.exchange(name, row, port, child)
 
     async def exchange(self, name, row, port, child):

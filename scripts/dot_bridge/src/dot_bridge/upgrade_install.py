@@ -16,6 +16,21 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+# The bootstrap and the publication guard also execute this file before importing the installed package.
+if __package__:
+    from .windows_console import BACKGROUND, terminal_options
+else:
+    BACKGROUND = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+    def terminal_options():
+        if BACKGROUND:
+            import ctypes
+
+            if not ctypes.windll.kernel32.GetConsoleCP():
+                return BACKGROUND
+        return {}
+
+
 NAMES = {"dot_bridge.exe", "dot-bridge.exe", "cg_profile.exe"}
 GENERATION_ID = re.compile(r"[0-9a-f]{16}(?:[0-9a-f]{16})?")
 STORE_POINTER = ".dot-bridge-store"
@@ -356,7 +371,9 @@ def folder_busy(folder, inspector):
             "from dot_bridge.upgrade_install import process_users; import sys; from pathlib import Path; "
             "print(*process_users(Path(sys.argv[1])))"
         )
-        done = subprocess.run([inspector, "-IB", "-c", probe, folder], capture_output=True, text=True, timeout=30)
+        done = subprocess.run(
+            [inspector, "-IB", "-c", probe, folder], capture_output=True, text=True, timeout=30, **BACKGROUND
+        )
         return [int(pid) for pid in done.stdout.split()] if done.returncode == 0 else [0]
 
 
@@ -623,6 +640,7 @@ def owner_names(pids):
                 errors="replace",
                 check=True,
                 timeout=8,
+                **BACKGROUND,
             )
             rows = {row["ProcessId"]: row for row in csv.DictReader(listed.stdout.splitlines())}
             for pid in pids:
@@ -708,6 +726,7 @@ def holders(target):
             capture_output=True,
             text=True,
             timeout=8,
+            **BACKGROUND,
         )
         found.update(int(pid) for pid in result.stdout.split() if pid.isdecimal())
     except (OSError, subprocess.TimeoutExpired):
@@ -760,7 +779,7 @@ def start_detached(argv, cwd):
     options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=cwd)
     if os.name != "nt":
         return subprocess.Popen(argv, start_new_session=True, **options)
-    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    flags = BACKGROUND["creationflags"] | subprocess.CREATE_NEW_PROCESS_GROUP
     try:
         return subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
     except OSError as exc:
@@ -826,7 +845,7 @@ def publication_guard(anchor, bins):
             selected = generation(anchor, plan["new"]) / "tools/dot-bridge"
             command = [selected / "Scripts" / exe, *args]
             if args[:1] == ["version"] and "--json" in args:
-                result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8")
+                result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8", **BACKGROUND)
                 if not result.returncode:
                     print(
                         json.dumps(
@@ -840,15 +859,17 @@ def publication_guard(anchor, bins):
                 return result.returncode
             if updating and pending and not help_requested:
                 print(message, file=sys.stderr)
-            return subprocess.call(command)
+            return subprocess.call(command, **terminal_options())
         command = [selected / "Scripts" / exe, *args]
         if plan.get("finish") or help_requested:
-            return subprocess.call(command)  # Recovery finished while this public launcher was starting.
+            return subprocess.call(
+                command, **terminal_options()
+            )  # Recovery finished while this public launcher was starting.
         if pending or mixed:
             state = "mixed" if mixed else "publication_deferred"
             print(f"dot_bridge: {state}: {message}", file=sys.stderr)
             if args[:1] == ["version"] and exe != "cg_profile.exe":
-                result = subprocess.run(command, capture_output=True, text=True)
+                result = subprocess.run(command, capture_output=True, text=True, **BACKGROUND)
                 if result.returncode:
                     sys.stderr.write(result.stderr)
                 elif "--json" in args:
@@ -871,7 +892,7 @@ def publication_guard(anchor, bins):
                     )
                 )
                 return int(deferred)
-        return subprocess.call(command)
+        return subprocess.call(command, **terminal_options())
 
     entry.run = entry.cg_profile = launch
 
@@ -1080,12 +1101,13 @@ def install_candidate(uv, source, candidate, private_bin, *, environment=None):
         env=environment,
         stdout=sys.stderr,
         check=True,
+        **BACKGROUND,
     )
 
 
 def bind_candidate(candidate, private_bin, bins, source):
     version_json = [private_bin / ("dot_bridge.exe" if os.name == "nt" else "dot_bridge"), "version", "--json"]
-    result = subprocess.check_output(version_json, encoding="utf-8")
+    result = subprocess.check_output(version_json, encoding="utf-8", **BACKGROUND)
     version = json.loads(result)["version"]
     if "@dot-bridge-v" in source and version != source.split("@dot-bridge-v")[1].split("#")[0]:
         raise ValueError("Installed version differs from the requested tag.")
@@ -1119,6 +1141,7 @@ receipt.write_bytes(tomli_w.dumps(data).encode())
             bins,
         ],
         check=True,
+        **BACKGROUND,
     )
     return version
 

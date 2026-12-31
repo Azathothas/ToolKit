@@ -16,11 +16,11 @@ from pathlib import Path
 import psutil
 from filelock import FileLock, Timeout
 
+from .windows_console import NO_WINDOW
 from . import compute_switch
 from .errors import BridgeError
 from .fileio import _ensure_private_dir, atomic_write_bytes, read_shared_bytes
 from .podssh_login import Mux, Unavailable, binding, environment
-from .podssh_package import HIDDEN
 
 IDLE = 300
 MAX_MACHINES = 60
@@ -163,7 +163,7 @@ def forgotten(mux, name):
 
 def launch(home, exe, token):
     flags = (
-        {"creationflags": HIDDEN | subprocess.CREATE_NEW_PROCESS_GROUP}
+        {"creationflags": NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
         if os.name == "nt"
         else {"start_new_session": True}
     )

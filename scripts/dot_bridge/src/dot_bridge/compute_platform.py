@@ -28,6 +28,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from filelock import Timeout
 from websockets.exceptions import ConnectionClosedError
 
+from .windows_console import BACKGROUND
 from . import ssh_family
 from .profile_paths import make_directory
 from . import compute_keys, compute_transport
@@ -189,10 +190,9 @@ class Stream:
     caller can still take another way."""
 
     def __init__(self, argv, env, limit, started=lambda stream: None):
-        apart = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
         self.said, self.writing, self.late, self.family = b"", threading.Lock(), False, ExitStack()
-        self.proc = self.family.enter_context(ssh_family.open_ssh(argv, env=env, **pipes, **apart))
+        self.proc = self.family.enter_context(ssh_family.open_ssh(argv, env=env, **pipes, **BACKGROUND))
         self.listener = threading.Thread(target=self._listen, daemon=True)
         self.listener.start()
         timer = threading.Timer(limit, self.abandon)

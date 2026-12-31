@@ -24,6 +24,7 @@ if __name__ == "__main__":
     # A checkout may be newer than the installed wheel. Use this exact package under -I.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from dot_bridge.windows_console import NO_WINDOW
 from dot_bridge.media import (
     MAX_AUDIO_SECONDS,
     MAX_CONVERTED_PARTS,
@@ -578,7 +579,7 @@ def _run_decoder(data, mime, convert, *, batch_count=0):
                 timeout=_TIMEOUT,
                 check=False,
                 env={key: bridge_env[key] for key in ("SYSTEMROOT", "WINDIR") if key in bridge_env},
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                creationflags=NO_WINDOW,
             )
         if batch_count:
             failure = _decoder_error(child.returncode) if child.returncode else None

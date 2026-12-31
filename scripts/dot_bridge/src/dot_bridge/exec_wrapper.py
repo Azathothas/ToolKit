@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .windows_console import BACKGROUND, terminal_options
 from .errors import ValidationError, redact_text
 from .exec_proxy import ExecWsProxy, short_hash
 from .exec_recorder import ExecPolicyGuard, default_exec_log_dir
@@ -86,7 +87,7 @@ def passthrough_exec(real_codex: str, argv: list[str], env: dict[str, str], *, p
         sys.stdout.flush()
         sys.stderr.flush()
         os.execve(real_codex, [real_codex, *argv], env)
-    res = subprocess.run([real_codex, *argv], env=env, check=False)
+    res = subprocess.run([real_codex, *argv], env=env, check=False, **terminal_options())
     return int(res.returncode)
 
 
@@ -368,6 +369,7 @@ def run_exec_wrapper(
             stdout=subprocess.PIPE,
             stderr=sys.stderr,
             **popen_extra,
+            **BACKGROUND,
         )
         job.assign(listen_proc)
         assert listen_proc.stdout is not None
@@ -391,6 +393,7 @@ def run_exec_wrapper(
             stdout=sys.stdout,
             stderr=sys.stderr,
             **popen_extra,
+            **BACKGROUND,
         )
         job.assign(forward_proc)
 

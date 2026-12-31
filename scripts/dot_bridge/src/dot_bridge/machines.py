@@ -18,6 +18,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from .windows_console import BACKGROUND
 from . import ssh_family
 from .profile_locks import FileLock
 from .analytics import _ensure_private_dir
@@ -26,7 +27,6 @@ from .fileio import atomic_write_text, read_shared
 from .machine_link import (
     BOOT,
     LINE_LIMIT,
-    NO_WINDOW,
     accept,
     config_conflicts,
     foreground_gateway,
@@ -352,7 +352,7 @@ def _by_ssh(name, row, request, timeout):
     pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
     argv = ssh_argv(row, BOOT, "-o", "ClearAllForwardings=yes")
     try:
-        with ssh_family.open_ssh(argv, env=own_pipes(), bufsize=0, **pipes, **NO_WINDOW) as child:
+        with ssh_family.open_ssh(argv, env=own_pipes(), bufsize=0, **pipes, **BACKGROUND) as child:
             return _exchange(child, name, request, timeout)
     except OSError as exc:
         raise BridgeError(f"Cannot start ssh: {exc}", code="machine_not_ready") from None

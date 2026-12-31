@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .windows_console import BACKGROUND, NO_WINDOW
 from .catalog import local_catalog_path, read_local_catalog, resolve_alias, supported_efforts
 from .desktop_usage import blocked, rpc_blocked
 from .gateway import _reusable_token, gateway_refusal, managed_request, verified_gateway
@@ -284,12 +285,7 @@ class StdioRpc:
         # Pin the provider the app-server loads. A later config change must not redirect verification.
         self.provider_base = None if jsonrpc else gateway_base(read_home_config(self.home), None)
         self.proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-            cwd=cwd,
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=cwd, **BACKGROUND
         )
         self.messages: queue.Queue[dict[str, Any]] = queue.Queue()
         self.notifications: list[dict[str, Any]] = []
@@ -473,7 +469,7 @@ $app = $instances[0]
             capture_output=True,
             timeout=15,
             check=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=NO_WINDOW,
         )
         instance = json.loads(proc.stdout)
         return _composer_verdict(Path(env["LOCALAPPDATA"]) / "Packages", int(instance["pid"]), instance["start"] / 1000)
@@ -789,7 +785,7 @@ def _codex_cli(
 
     def version() -> tuple[bool, str]:
         res = subprocess.run(
-            [exe, "--version"], capture_output=True, text=True, timeout=30, env=_child_env(home, token)
+            [exe, "--version"], capture_output=True, text=True, timeout=30, env=_child_env(home, token), **BACKGROUND
         )
         return res.returncode == 0, (res.stdout or res.stderr).strip()[:80]
 
@@ -823,6 +819,7 @@ def _codex_cli(
                 env=_child_env(home, token),
                 cwd=str(work),
                 stdin=subprocess.DEVNULL,
+                **BACKGROUND,
             )
             events = []
             for line in (res.stdout or "").splitlines():
@@ -1549,6 +1546,7 @@ def _wire_client(client, case, timeout, binary, evidence):
                         stdout=subprocess.PIPE if probe else output if case == "long" else subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         check=False,
+                        **BACKGROUND,
                     )
                     if case == "long" and not probe:
                         output.seek(max(0, output.tell() - 8192))

@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 
 from filelock import Timeout
 
+from .windows_console import BACKGROUND
 from .profile_locks import FileLock
 from .auth import AuthManager
 from .backend import DotsBackendClient
@@ -108,7 +109,9 @@ def _isolation(bwrap):
 
 def _probe(command, env=None):
     try:
-        result = run(command, env=env, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, timeout=5, check=False)
+        result = run(
+            command, env=env, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, timeout=5, check=False, **BACKGROUND
+        )
         return result.returncode == 0
     except (OSError, SubprocessError):
         return False
@@ -214,7 +217,9 @@ def _pair(state, auth, stop, commands):
     with ExitStack() as stack:
 
         def launch(cmd, child_env, stdout):
-            proc = Popen(cmd, env=child_env, stdin=DEVNULL, stdout=stdout, stderr=DEVNULL, start_new_session=True)
+            proc = Popen(
+                cmd, env=child_env, stdin=DEVNULL, stdout=stdout, stderr=DEVNULL, start_new_session=True, **BACKGROUND
+            )
             stack.callback(_stop, proc)
             return proc
 

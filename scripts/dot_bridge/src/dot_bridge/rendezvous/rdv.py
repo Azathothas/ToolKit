@@ -38,6 +38,8 @@ import urllib.request
 
 from dot_bridge.rendezvous import rdvlib as R
 
+from dot_bridge.windows_console import terminal_options
+
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
@@ -51,7 +53,15 @@ def wrangler(*args, stdin: bytes | None = None, timeout: int = 300):
     env["CF_API_TOKEN"] = ""
     env["WRANGLER_SEND_METRICS"] = "false"
     try:
-        r = subprocess.run([exe, *args], input=stdin, capture_output=True, cwd=R.WORKER_DIR, env=env, timeout=timeout)
+        r = subprocess.run(
+            [exe, *args],
+            input=stdin,
+            capture_output=True,
+            cwd=R.WORKER_DIR,
+            env=env,
+            timeout=timeout,
+            **terminal_options(),
+        )
     finally:
         # wrangler caches the account (identifier and name) under worker/.wrangler; keep none of it here.
         shutil.rmtree(R.WORKER_DIR / ".wrangler", ignore_errors=True)

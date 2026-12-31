@@ -19,6 +19,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from .windows_console import NO_WINDOW
 from . import compute_record
 from .auth import AuthManager
 from .compute_record import HandedOver, clock_text, describe, holder, leaving, noted
@@ -171,7 +172,7 @@ def spawn(home):
     argv = [sys.executable, "-I", "-m", "dot_bridge.compute_maintenance", str(home.resolve())]
     if os.name != "nt":
         return subprocess.Popen(argv, start_new_session=True, **options)
-    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    flags = NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     try:
         # An app can end its whole process job when it closes. The timer has to outlive the app that started it.
         return subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
@@ -185,7 +186,7 @@ def start_installed(home):
 
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if os.name == "nt":
-        quiet["creationflags"] = subprocess.CREATE_NO_WINDOW
+        quiet["creationflags"] = NO_WINDOW
     try:
         subprocess.run([launcher_command(), "_lease-timer", str(home.resolve())], timeout=SUCCESSOR_S, **quiet)
     except (OSError, subprocess.SubprocessError):

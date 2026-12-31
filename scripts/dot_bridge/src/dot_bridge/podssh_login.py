@@ -13,11 +13,12 @@ import tomllib
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from .windows_console import NO_WINDOW
 from . import ssh_family
 from . import compute_keys, compute_switch
 from .compute_draft import local, require, state
 from .errors import BridgeError
-from .podssh_package import HIDDEN, install, telling
+from .podssh_package import install, telling
 from .registry import process as bridge_env
 
 
@@ -118,7 +119,7 @@ class Mux:
             capture_output=True,
             env=environment(),
             timeout=45 if args[0] == "start" else timeout,
-            creationflags=HIDDEN,
+            creationflags=NO_WINDOW,
         )
         if proc.returncode:
             failure = Unavailable(proc.returncode, "SSH client unavailable")

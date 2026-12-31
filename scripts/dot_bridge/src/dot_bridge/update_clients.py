@@ -24,6 +24,14 @@ def _read(path):
     return read_shared_bytes(path)
 
 
+def _public_command(entry):
+    from dot_bridge import install_mcp
+
+    if hasattr(install_mcp, "public_command"):
+        return install_mcp.public_command(entry)[0]
+    return entry.get("command")
+
+
 def other_installation(command, launcher):
     """A surviving absolute bridge launcher owns its client. Missing old launchers can still be repaired."""
     if not isinstance(command, str):
@@ -57,7 +65,7 @@ def _claude_binding(config):
         raise ValueError("Expected an absolute --codex-home in the managed entry.")
     if any(a.split("=")[0] == "--codex-home" for a in args[2:]):
         raise ValueError("Ambiguous --codex-home in the managed entry.")
-    return Path(args[1]).resolve(), args, entry.get("command")
+    return Path(args[1]).resolve(), args, _public_command(entry)
 
 
 def _discover_claude(homes, launcher, out, *, skip_other=True):
@@ -185,7 +193,7 @@ def repair(homes, launcher, apply, force, unattended, documents=None):
                 data = tomllib.loads(config.read_text(encoding="utf-8-sig"))
                 servers = data.get("mcp_servers", {})
                 entry = servers.get("dot_bridge") if isinstance(servers, dict) else None
-                command = entry.get("command") if isinstance(entry, dict) else None
+                command = _public_command(entry) if isinstance(entry, dict) else None
                 if other_installation(command, launcher):
                     out[name] = dict(config_path=str(config), skipped="other_installation", launcher=command)
                     continue

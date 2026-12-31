@@ -848,7 +848,8 @@ def test_held_windows_launcher_finishes_without_another_command(layout, monkeypa
 
 def test_publication_helper_outlives_the_launcher_job(monkeypatch):
     monkeypatch.setattr(upgrade_install, "os", SimpleNamespace(name="nt"))
-    for name, value in (("CREATE_NO_WINDOW", 1), ("CREATE_NEW_PROCESS_GROUP", 2), ("CREATE_BREAKAWAY_FROM_JOB", 4)):
+    monkeypatch.setattr(upgrade_install, "BACKGROUND", {"creationflags": 1})
+    for name, value in (("CREATE_NEW_PROCESS_GROUP", 2), ("CREATE_BREAKAWAY_FROM_JOB", 4)):
         monkeypatch.setattr(upgrade_install.subprocess, name, value, raising=False)
     calls = []
 

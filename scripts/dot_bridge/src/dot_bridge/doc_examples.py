@@ -11,6 +11,7 @@ from functools import cache
 from pathlib import Path
 from urllib.parse import unquote
 
+from .windows_console import BACKGROUND
 from . import agent_spec
 from .arguments import check
 from .doc_spec import HERE, PROFILE, ROOT, example_arguments, parse
@@ -146,6 +147,7 @@ def bind_profiles(commands):
         text=True,
         encoding="utf8",
         timeout=40,
+        **BACKGROUND,
     )
     if proc.returncode:
         raise ValueError(f"Profile example: {proc.stderr[:800]}")
@@ -154,7 +156,9 @@ def bind_profiles(commands):
 @cache
 def repository():
     # Match the gate's tracked and non-ignored working tree. Preserve exact case even on Windows.
-    files = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT)
+    files = subprocess.check_output(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT, **BACKGROUND
+    )
     paths = {name.decode("utf8") for name in files.split(b"\0") if name}
     return paths | {p.as_posix() for name in paths for p in Path(name).parents}
 

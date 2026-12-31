@@ -20,6 +20,7 @@ from typing import NamedTuple
 
 from filelock import Timeout
 
+from .windows_console import BACKGROUND
 from .profile_locks import FileLock
 from .profile_paths import make_directory
 from .errors import AuthError, ValidationError
@@ -490,7 +491,7 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
 
     command = [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home), "configuration"]
     try:
-        check = subprocess.run([*command, "verify", "--json"], capture_output=True, timeout=90)
+        check = subprocess.run([*command, "verify", "--json"], capture_output=True, timeout=90, **BACKGROUND)
         if check.returncode not in (0, 1):
             return 0
         report = json.loads(check.stdout)
@@ -529,7 +530,7 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
         return 0
     try:
         result = subprocess.run(
-            [*command, "update", "--if-release", revision, "--json"], capture_output=True, timeout=1900
+            [*command, "update", "--if-release", revision, "--json"], capture_output=True, timeout=1900, **BACKGROUND
         )
         data = json.loads(result.stdout) if result.returncode == 0 else {}
         status = data.get("status")
@@ -638,6 +639,7 @@ def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
             [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home), "doctor", "--local-only", "--json"],
             capture_output=True,
             timeout=90,
+            **BACKGROUND,
         )
         status = check.returncode
         report = json.loads(check.stdout)

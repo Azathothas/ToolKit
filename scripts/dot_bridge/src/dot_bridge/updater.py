@@ -18,6 +18,7 @@ from functools import partial
 from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 
+from .windows_console import BACKGROUND
 from . import __version__, release_archive
 from .release_archive import release_metadata
 from .distribution import verify_tool
@@ -139,7 +140,7 @@ def gateway_matches(running, version, python):
     if not Path(python).is_file():
         return False  # A preview can precede the download.
     probe = "from dot_bridge import gateway; print(getattr(gateway, '_code_version', lambda: '')())"
-    return subprocess.check_output([python, "-IB", "-c", probe], text=True, timeout=30).strip() == running
+    return subprocess.check_output([python, "-IB", "-c", probe], text=True, timeout=30, **BACKGROUND).strip() == running
 
 
 def gateway_plan(home, row, tag, candidate):
@@ -212,6 +213,7 @@ def clients(python, homes, launcher, args, apply=False, documents=None):
         input=json.dumps(dict(params, documents=documents)),
         text=True,
         capture_output=True,
+        **BACKGROUND,
     )
     from .settings_text import REWRITE_NOTICE
 
@@ -230,7 +232,9 @@ def serve_gateways(python, homes):
         "rows = check(sys.argv[1:]); print(json.dumps(dict(version=__version__, gateways=rows, notes=advice(rows))))"
     )
     try:
-        done = subprocess.run([python, "-IB", "-c", code, *homes], capture_output=True, text=True, timeout=120)
+        done = subprocess.run(
+            [python, "-IB", "-c", code, *homes], capture_output=True, text=True, timeout=120, **BACKGROUND
+        )
         if done.returncode == 0:
             return json.loads(done.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -276,7 +280,7 @@ def launcher_info(launcher, timeout=30):
             raise ValueError("PowerShell is required to verify the PATH wrapper.")
         argv = [shell, "-NoProfile", "-NonInteractive", "-File", *argv]
     # 30 s as in 0.1.15: a fresh launcher can take seconds on a cold start (rev-h10 Minor 1).
-    info = json.loads(subprocess.check_output(argv, encoding="utf-8", timeout=timeout, shell=False))
+    info = json.loads(subprocess.check_output(argv, encoding="utf-8", timeout=timeout, shell=False, **BACKGROUND))
     if not isinstance(info, dict):
         raise ValueError(f"{launcher} returned an invalid version report.")
     return info
@@ -606,11 +610,7 @@ def _populate_release(folder, command, tree=None):
         environment.update(UV_TOOL_DIR=str(folder / "tools"), UV_TOOL_BIN_DIR=str(folder / "bin"))
         environment["PATH"] = os.pathsep.join([*os.get_exec_path(environment), str(folder / "bin")])
         installer = subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            env=environment,
-            **options,
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment, **options, **BACKGROUND
         )
     with installer:
         try:
@@ -631,6 +631,7 @@ def _populate_release(folder, command, tree=None):
         subprocess.check_output(
             [python, "-X", "utf8", "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
             encoding="utf-8",
+            **BACKGROUND,
         ).strip()
     )
     (site / "_dot_bridge_version_lease.pth").write_text(
@@ -648,7 +649,7 @@ def guarded_start_available(python):
         "import inspect; from dot_bridge.gateway import manage; "
         "print('maintenance' in inspect.signature(manage).parameters)"
     )
-    return subprocess.check_output([python, "-IB", "-c", probe], text=True, timeout=30).strip() == "True"
+    return subprocess.check_output([python, "-IB", "-c", probe], text=True, timeout=30, **BACKGROUND).strip() == "True"
 
 
 def start_checked(python, home):
@@ -656,7 +657,7 @@ def start_checked(python, home):
         "import sys; from pathlib import Path; from dot_bridge.gateway import manage; "
         "r=manage(Path(sys.argv[1]),'start',maintenance='start',environ={}); sys.exit(0 if r.get('healthy') else 1)"
     )
-    subprocess.run([python, "-IB", "-c", script, home], check=True, capture_output=True, timeout=90)
+    subprocess.run([python, "-IB", "-c", script, home], check=True, capture_output=True, timeout=90, **BACKGROUND)
 
 
 def maintenance(home, launcher, previous, tag, *, python=None, stopped=None):
@@ -711,7 +712,9 @@ def base_version(root, launcher):
         f"distribution.verify_tool(*sys.argv[1:]{', allow_pending=True' if pending else ''}); "
         "print(json.dumps([__version__, getattr(distribution, 'build_commit', lambda: None)()]))"
     )
-    return tuple(json.loads(subprocess.check_output([python_for(root), "-IB", "-c", code, root, launcher.parent])))
+    return tuple(
+        json.loads(subprocess.check_output([python_for(root), "-IB", "-c", code, root, launcher.parent], **BACKGROUND))
+    )
 
 
 def number(tag):
@@ -789,7 +792,7 @@ def replace_first(root, launcher, uv, tag, source=None):
     if os.name == "nt":
         anchor = root
         if len(root.parents) > 2 and GENERATION.fullmatch(root.parts[-3]):
-            tools = Path(subprocess.check_output([uv, "tool", "dir"], text=True).strip())
+            tools = Path(subprocess.check_output([uv, "tool", "dir"], text=True, **BACKGROUND).strip())
             anchor = tools.resolve() / "dot-bridge"
         data = bridge_env.get("LOCALAPPDATA")
         if not data or anchor.name != "dot-bridge" or upgrade_install.current(anchor)[1] != root:

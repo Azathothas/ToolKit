@@ -141,7 +141,7 @@ def test_a_saved_entry_is_reported_and_rewritten(tmp_path, selection):
     # The default set is left out: the entry also starts the release that wrote the old one.
     assert entry["args"] == [*saved["args"], "--disable-file-tools"]
     assert not install_mcp.update_codex_config(tmp_path, bootstrap=True)["changed"]
-    assert cli._build_parser().parse_args(entry["args"]).tool_set == "workers"
+    assert cli._build_parser().parse_args(install_mcp.public_command(entry)[1]).tool_set == "workers"
 
 
 @pytest.mark.parametrize("selection", OLD_SETS)

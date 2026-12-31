@@ -25,6 +25,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
+from .windows_console import NO_WINDOW
 from . import ssh_family
 from . import compute_keys, compute_lifecycle
 from .compute_maintenance import ensure_for_leases
@@ -106,7 +107,7 @@ def _spawn(argv, env, stdin):
     pipes = dict(stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if os.name == "nt":
         _check_windows_command(argv)
-        pipes["creationflags"] = subprocess.CREATE_NO_WINDOW
+        pipes["creationflags"] = NO_WINDOW
     with ssh_family.open_ssh(argv, launch=subprocess, env=compute_keys.own_pipes(env), **pipes) as proc:
         yield proc, lambda: ssh_family.stop(proc)
 

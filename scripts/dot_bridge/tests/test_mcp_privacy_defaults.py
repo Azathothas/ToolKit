@@ -48,7 +48,9 @@ def test_install_explicit_tool_set(tmp_path, capsys, selection):
         result = json.loads(capsys.readouterr().out)["results"][0]
         assert result["changed"] is changed
         entry = result["entry"]
-        assert entry["args"][2:] == (["mcp", "--tool-set", "full"] if selection == "full" else ["mcp"])
+        assert install_mcp.public_command(entry)[1][2:] == (
+            ["mcp", "--tool-set", "full"] if selection == "full" else ["mcp"]
+        )
         assert install_mcp.inspect_server(entry, tmp_path)["tool_set"] == selection
 
 
@@ -66,7 +68,7 @@ def test_migrate_once_without_losing_policy(tmp_path, monkeypatch, previous, exp
     assert path.read_text() == original and list(tmp_path.iterdir()) == [path]
     assert install_mcp.setup_profile(tmp_path)["changed"]
     entry = tomllib.loads(path.read_text())["mcp_servers"]["dot_bridge"]
-    assert entry["args"] == [
+    assert install_mcp.public_command(entry)[1] == [
         "--codex-home",
         str(tmp_path.resolve()),
         "mcp",

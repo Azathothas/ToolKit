@@ -13,6 +13,7 @@ import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
+from .windows_console import terminal_options
 from .fileio import read_shared_bytes
 from . import gateway, hosts
 from .agent_spec import DEFAULT_MODEL
@@ -180,7 +181,7 @@ def launch(home, args):
     _start(home, env["ANTHROPIC_BASE_URL"])
     command = [str(candidate[0]), "--setting-sources", "", "--settings", json.dumps(plan), *argv[1:]]
     try:
-        return subprocess.run(command, env=env, check=False).returncode
+        return subprocess.run(command, env=env, check=False, **terminal_options()).returncode
     except OSError as exc:
         raise ValidationError("Cannot launch Claude Code. Check claude --version and retry dot_bridge claude.") from exc
 

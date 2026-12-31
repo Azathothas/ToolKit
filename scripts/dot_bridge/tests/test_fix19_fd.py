@@ -603,7 +603,10 @@ esac""",
         $DryRun=$Yes=$true
         $toolDir='tools'
         function Assert-BridgeTool {}
-        function Invoke-TestBridge { $args -join ' '; $global:LASTEXITCODE=0 }
+        function Invoke-BridgeProgram($program, $words) {
+            if ($program -ne 'Invoke-TestBridge') { throw 'unexpected launcher' }
+            $words -join ' '; $global:LASTEXITCODE=0
+        }
         $bridge='Invoke-TestBridge'
         """
             + source[source.index("$flags = @()") : source.index("if (!$replaced) {")]

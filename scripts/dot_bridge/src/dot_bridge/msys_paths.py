@@ -27,6 +27,7 @@ import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from .windows_console import BACKGROUND
 from .errors import ValidationError
 from .registry import process as bridge_env
 
@@ -97,7 +98,9 @@ def to_windows_path(value: str, *, cygpath: Callable[[str], str | None] | None =
 def run_cygpath(executable: str) -> Callable[[str], str | None]:
     def convert(value: str) -> str | None:
         try:
-            res = subprocess.run([executable, "-w", value], capture_output=True, text=True, timeout=5, check=False)
+            res = subprocess.run(
+                [executable, "-w", value], capture_output=True, text=True, timeout=5, check=False, **BACKGROUND
+            )
         except (OSError, subprocess.SubprocessError):
             return None
         out = (res.stdout or "").strip()

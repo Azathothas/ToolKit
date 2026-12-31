@@ -85,6 +85,12 @@ from email.parser import BytesParser
 from http.client import HTTPException, IncompleteRead
 from pathlib import Path, PureWindowsPath
 
+# This builder is embedded in both standalone installers.
+if __package__:
+    from .windows_console import BACKGROUND
+else:
+    BACKGROUND = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
 
 def file_hash(path):
     with path.open("rb") as stream:
@@ -296,7 +302,10 @@ def _prepare(uv, source, expected, cache, revision):
             raise ValueError("Release ZIP SHA-256 mismatch. Check the archive against the published checksum.")
         project = unpack_project(archive_file, scratch / "src", tree)
         subprocess.run(
-            [uv, "build", "--wheel", "--python", "3.13", "--out-dir", output, project], stdout=sys.stderr, check=True
+            [uv, "build", "--wheel", "--python", "3.13", "--out-dir", output, project],
+            stdout=sys.stderr,
+            check=True,
+            **BACKGROUND,
         )
         wheel = wheel_in(output, revision)
         # The build child can outlive a killed installer. Only the parent writes into the cache.
@@ -1077,9 +1086,13 @@ def installer_action(action, root, location, installer_pid, uv, source, bind_can
             continue
 
 
+# This installer runs only on POSIX. The shared verification function needs no Windows creation flags here.
+BACKGROUND = {}
+
+
 def bind_candidate(candidate, private_bin, bins, source):
     version_json = [private_bin / ("dot_bridge.exe" if os.name == "nt" else "dot_bridge"), "version", "--json"]
-    result = subprocess.check_output(version_json, encoding="utf-8")
+    result = subprocess.check_output(version_json, encoding="utf-8", **BACKGROUND)
     version = json.loads(result)["version"]
     if "@dot-bridge-v" in source and version != source.split("@dot-bridge-v")[1].split("#")[0]:
         raise ValueError("Installed version differs from the requested tag.")
@@ -1113,6 +1126,7 @@ receipt.write_bytes(tomli_w.dumps(data).encode())
             bins,
         ],
         check=True,
+        **BACKGROUND,
     )
     return version
 

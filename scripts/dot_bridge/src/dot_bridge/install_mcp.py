@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 import tomli_w
 from filelock import Timeout
 
+from .windows_console import BACKGROUND
 from .profile_locks import FileLock
 from .profile_paths import make_directory
 from .catalog import (
@@ -83,6 +84,38 @@ def launcher_command(*, root: Path | None = None, platform_name: str | None = No
     if plat == "nt":
         return str(base / "dot_bridge.cmd")
     return str(base / "dot_bridge")
+
+
+def desktop_command(launcher, args):
+    """Run the selected installation directly when a Windows desktop client owns the first process."""
+    if sys.platform != "win32":
+        return launcher or launcher_command(), args
+    installed = launcher_command()
+    if launcher is None or Path(launcher) == Path(installed):
+        python = Path(sys.executable).with_name("pythonw.exe")
+        script = Path(__file__).with_name("release_layout.py")
+        return str(python), ["-I", str(script), "dot_bridge", str(installed), *args]
+    return launcher, args
+
+
+def public_command(entry):
+    """Recover the public launcher and its arguments from a saved windowless client entry."""
+    command, args = entry.get("command"), entry.get("args")
+    if (
+        isinstance(command, str)
+        and Path(command).is_absolute()
+        and Path(command).name.lower() == "pythonw.exe"
+        and isinstance(args, list)
+        and len(args) >= 4
+        and all(isinstance(word, str) for word in args[:4])
+        and args[0] == "-I"
+        and Path(args[1]).is_absolute()
+        and Path(args[1]).parts[-2:] == ("dot_bridge", "release_layout.py")
+        and args[2] == "dot_bridge"
+        and launcher_directory(args[3])
+    ):
+        return args[3], args[4:]
+    return command, args
 
 
 def probe_spec(info: dict[str, Any]) -> dict[str, Any]:
@@ -239,15 +272,17 @@ def inspect_server(
             status["missing_generated_env_vars"] = missing
     expected = build_mcp_server_entry(home, tool_set=tool_set, default_effort=effort, default_model=model)
     direct_command = options[:3] == ["-P", "-m", "dot_bridge"]
+    expected_public, expected_args = public_command(expected)
+    saved_public, saved_args = public_command(entry)
     expected_command = sys.executable if direct_command else expected["command"]
     status["different_install"] = bool(command and Path(str(command)) != Path(expected_command))
     status["pinned_home"] = bool(
-        isinstance(args, list) and (args[:2] == expected["args"][:2] or args[3:5] == expected["args"][:2])
+        isinstance(saved_args, list) and (saved_args[:2] == expected_args[:2] or saved_args[3:5] == expected_args[:2])
     )
     if not resolved or not probe:
         return status
     # Only probe one of our own complete argv patterns. Never run arbitrary commands from config.
-    patterns = [expected["args"]]
+    patterns = [expected_args]
     if labels := _configured_option(options, "--profiles"):
         config = cg_profiles_config_path(profile_config)
         try:
@@ -261,18 +296,24 @@ def inspect_server(
                 default_effort=effort,
                 default_model=model,
             )
-            patterns.append(generated["args"])
+            patterns.append(public_command(generated)[1])
         except ValidationError:
             pass
     if tool_set == "workers":
         # An entry may name the default set. Never admit other flags to a probe.
-        patterns.append([*expected["args"][:3], "--tool-set", tool_set, *expected["args"][3:]])
+        patterns.append([*expected_args[:3], "--tool-set", tool_set, *expected_args[3:]])
     known = without_old_tool_set(options)
-    launcher = Path(resolved).resolve() == Path(expected["command"]).resolve() and known in patterns
+    launcher = Path(resolved).resolve() == Path(expected_public).resolve() and known in patterns
+    desktop = (
+        saved_public != command
+        and Path(resolved).resolve() == Path(expected["command"]).resolve()
+        and options[:4] == expected["args"][:4]
+        and without_old_tool_set(saved_args) in patterns
+    )
     direct = Path(resolved).resolve() == Path(sys.executable).resolve() and known in [
         ["-P", "-m", "dot_bridge", *pattern] for pattern in patterns
     ]
-    if not (launcher or direct):
+    if not (launcher or desktop or direct):
         status["probe_skipped"] = "Only the pinned bridge launcher can be probed."
         return status
     messages = [
@@ -298,6 +339,7 @@ def inspect_server(
             encoding="utf-8",
             env={**bridge_env.copy(), "CODEX_HOME": str(home)},
             check=True,
+            **BACKGROUND,
         )
         replies = [json.loads(line) for line in proc.stdout.splitlines()]
         init, listing = replies
@@ -331,7 +373,6 @@ def build_mcp_server_entry(
     startup_timeout_sec: int = DEFAULT_STARTUP_TIMEOUT_SEC,
     required: bool = True,
 ) -> dict[str, Any]:
-    cmd = command or launcher_command()
     args = ["--codex-home", str(codex_home.resolve())]
     if allow_cross_profile:
         args.append("--allow-cross-profile")
@@ -349,6 +390,7 @@ def build_mcp_server_entry(
         args.extend(["--default-effort", validate_worker_effort(default_effort)])
     if default_model is not None:
         args.extend(["--default-model", validate_worker_model(default_model)])
+    cmd, args = desktop_command(command, args)
     return {
         "command": cmd,
         "args": args,
@@ -713,10 +755,10 @@ def _bridge_arguments(current: dict[str, Any]) -> tuple[list[str], int]:
 
     if not isinstance(current, dict) or "url" in current:
         raise ValidationError("The dot_bridge MCP entry is not a local launcher.")
-    args = current.get("args", [])
+    command, args = public_command(current)
+    args = [] if "args" not in current else args
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
         raise ValidationError("Expected a list of arguments for dot_bridge MCP.")
-    command = current.get("command")
     refusal = "Another command owns this MCP entry. Review config.toml."
     native = launcher_directory(command) or command in BARE_LAUNCHERS
     if (native or command is None) and not args:
@@ -758,8 +800,8 @@ def _merge_mcp_entry(current: dict[str, Any], desired: dict[str, Any]) -> dict[s
         current = {**current, "env_vars": list(dict.fromkeys([*retained, *wanted]))}
     cwd = current.get("cwd")
     if isinstance(cwd, str):
-        previous = launcher_directory(current.get("command"))
-        destination = launcher_directory(desired["command"])
+        previous = launcher_directory(public_command(current)[0])
+        destination = launcher_directory(public_command(desired)[0])
         if destination and previous != destination and Path(cwd) == previous:
             current = {**current, "cwd": str(destination)}
     if not args:
@@ -786,7 +828,7 @@ def _merge_mcp_entry(current: dict[str, Any], desired: dict[str, Any]) -> dict[s
         **desired,
         **current,
         "command": desired["command"],
-        "args": [*defaults[:2], *options, *wanted],
+        "args": [*defaults[: defaults.index("--codex-home") + 2], *options, *wanted],
     }
 
 
@@ -877,10 +919,10 @@ def update_codex_config(
     current = servers_dict.get(MCP_SERVER_NAME)
     if current is not None:
         _bridge_arguments(current)
-    previous = launcher_directory(current.get("command")) if isinstance(current, dict) else None
+    previous = launcher_directory(public_command(current)[0]) if isinstance(current, dict) else None
     if bootstrap and uninstall and MCP_SERVER_NAME in servers_dict:
         args, _ = _bridge_arguments(current)
-        if not previous or not args or Path(current["command"]) != Path(launcher_command()):
+        if not previous or not args or Path(public_command(current)[0]) != Path(launcher_command()):
             raise ValidationError("This MCP entry belongs to another installation. Review config.toml.")
 
     if uninstall:
@@ -994,10 +1036,15 @@ def update_codex_config(
     if not uninstall and not preserve_settings:
         from .client_entries import repair_codex_file
 
-        others = repair_codex_file(resolved_home, desired["command"], apply=not dry_run, managed=False)
-    status_changed = changed or any(row["action"] in ("repair", "repaired") for row in others)
+        others = repair_codex_file(resolved_home, public_command(desired)[0], apply=not dry_run, managed=False)
+    task_changed = False
+    if sys.platform == "win32" and bootstrap and not uninstall:
+        from .user_scheduler import upgrade_gateway_task
+
+        task_changed = upgrade_gateway_task(resolved_home, Path(public_command(desired)[0]), preview=dry_run)
+    status_changed = task_changed or changed or any(row["action"] in ("repair", "repaired") for row in others)
     switching = None
-    if desired and previous and Path(current["command"]) != Path(desired["command"]):
+    if desired and previous and public_command(current)[0] != public_command(desired)[0]:
         switching = f"Switching MCP from {current['command']} to {desired['command']}"
     return {
         "codex_home": str(resolved_home),
@@ -1098,9 +1145,10 @@ def install_mcp_for_targets(
 
 def managed_auth(home: Path) -> dict[str, Any]:
     """Codex invokes this command for the current bearer, including after rotation."""
+    command, args = desktop_command(None, ["--codex-home", str(home.resolve()), "gateway", "token"])
     return {
-        "command": launcher_command(),
-        "args": ["--codex-home", str(home.resolve()), "gateway", "token"],
+        "command": command,
+        "args": args,
         "timeout_ms": 45000,
         "refresh_interval_ms": 1000,
         "cwd": str(project_root()),
@@ -1114,13 +1162,13 @@ def _custom_credentials(entry: dict[str, Any]) -> bool:
         return False
     # Recognize a prior checkout's managed command so setup can repin it.
     auth = entry["auth"]
-    args = auth.get("args") if isinstance(auth, dict) else None
+    command, args = public_command(auth) if isinstance(auth, dict) else (None, None)
     return not (
         isinstance(args, list)
         and len(args) == 4
         and args[0] == "--codex-home"
         and args[-2:] == ["gateway", "token"]
-        and launcher_directory(auth.get("command")) is not None
+        and launcher_directory(command) is not None
     )
 
 
@@ -1128,10 +1176,12 @@ def _repinned_auth(entry: dict[str, Any], home: Path) -> dict[str, Any] | None:
     if "auth" not in entry or entry.get("requires_openai_auth") or _custom_credentials(entry):
         return None
     auth = entry["auth"]
-    if auth["args"] != managed_auth(home)["args"]:
+    desired = managed_auth(home)
+    previous, args = public_command(auth)
+    if args != public_command(desired)[1]:
         return None
-    updated = dict(auth, command=launcher_command())
-    if isinstance(auth.get("cwd"), str) and Path(auth["cwd"]) == launcher_directory(auth["command"]):
+    updated = dict(auth, command=desired["command"], args=desired["args"])
+    if isinstance(auth.get("cwd"), str) and Path(auth["cwd"]) == launcher_directory(previous):
         updated["cwd"] = str(project_root())
     return updated
 

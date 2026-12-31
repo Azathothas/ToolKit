@@ -21,6 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .windows_console import BACKGROUND
 from . import ssh_family
 from .fileio import read_shared
 
@@ -31,7 +32,7 @@ CONNECT_S = 150
 # One reply holds at most 1.25 MiB of a worker's text, and control characters grow sixfold as JSON.
 LINE_LIMIT = 12 << 20
 ANSWER_CAP = 1 << 20
-NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
 
 _HEX = re.compile("[0-9a-f]{32}")
 _STATES = ("queued", "running", "finished", "stopped", "timed_out", "interrupted", "dropped")
@@ -175,7 +176,7 @@ def config_conflicts(row):
     try:
         argv = config_argv(row)
         pipes = dict(capture_output=True, stdin=subprocess.DEVNULL, env=own_pipes())
-        done = ssh_family.run(argv, timeout=20, **pipes, **NO_WINDOW)
+        done = ssh_family.run(argv, timeout=20, **pipes, **BACKGROUND)
     except (OSError, subprocess.SubprocessError):
         return []
     return conflicts(done.stdout)

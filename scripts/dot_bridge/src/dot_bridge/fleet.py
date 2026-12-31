@@ -21,6 +21,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from .windows_console import NO_WINDOW
 from .profile_locks import FileLock
 from .profile_paths import make_directory
 from .activity import preview
@@ -253,7 +254,7 @@ def _start(argv, cwd, home, guard, source):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=os.name != "nt",
-        creationflags=(0x00000004 | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0,
+        creationflags=(0x00000004 | NO_WINDOW) if os.name == "nt" else 0,
     )
     if os.name == "nt":
         try:
@@ -768,7 +769,7 @@ def launch(folder, row):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=os.name != "nt",
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            creationflags=NO_WINDOW,
         )
         end = time.monotonic() + 15
         while time.monotonic() < end:

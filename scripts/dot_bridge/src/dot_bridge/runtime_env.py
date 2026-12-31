@@ -25,6 +25,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .cache import remember
+
+
+from .windows_console import NO_WINDOW
 from .native_exe import windows_image_problem
 from .registry import process as bridge_env
 
@@ -1187,7 +1190,7 @@ def run_subprocess_tree_safe(
         popen_kwargs["start_new_session"] = True
     else:
         # Suspended (0x4): owned before it can start or exit. A caller without a console gets no window for it.
-        popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | 0x4
+        popen_kwargs["creationflags"] = NO_WINDOW | 0x4
     proc: subprocess.Popen[str] = subprocess.Popen(
         args,
         stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,

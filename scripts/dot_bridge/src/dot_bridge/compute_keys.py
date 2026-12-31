@@ -10,6 +10,7 @@ import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
+from .windows_console import BACKGROUND
 from .compute_draft import require
 from .env_access import _HANDLE
 from .fileio import restrict_to_owner
@@ -89,6 +90,7 @@ def identity(home, worker):
                 capture_output=True,
                 check=True,
                 timeout=20,
+                **BACKGROUND,
             )
         info = parent.inspect("client")
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Invalid local client identity.")
@@ -101,6 +103,7 @@ def identity(home, worker):
                 stdin=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=20,
+                **BACKGROUND,
             ).strip()
         fingerprint(public)
         return public

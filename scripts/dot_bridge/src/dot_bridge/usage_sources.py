@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .windows_console import BACKGROUND
 from .analytics import STATE_DIR_NAME, AnalyticsLedger, hash_id, response_digest
 from .credits import CODEX_CREDIT_NAMES, workspace_exhausted
 from .fileio import atomic_write_text
@@ -244,7 +245,7 @@ def _decoder_cli() -> Callable[[Path], bytes] | None:
 
 
 def _run_decoder(argv: list[str]) -> bytes:
-    proc = subprocess.run(argv, capture_output=True, timeout=DECOMPRESS_TIMEOUT_SECONDS, check=False)
+    proc = subprocess.run(argv, capture_output=True, timeout=DECOMPRESS_TIMEOUT_SECONDS, check=False, **BACKGROUND)
     if proc.returncode != 0:
         raise OSError(f"{Path(argv[0]).name} exited {proc.returncode}")
     return proc.stdout

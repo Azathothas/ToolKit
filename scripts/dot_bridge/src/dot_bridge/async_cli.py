@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 
+from .windows_console import NO_WINDOW
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE
 from .credits import require_codex_credits
 from .errors import BridgeError, ValidationError
@@ -76,7 +77,7 @@ def submit(args, home):
         stderr=subprocess.DEVNULL,
         encoding="utf-8",
         start_new_session=os.name != "nt",
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        creationflags=NO_WINDOW,
     )
     replies = queue.Queue()
 

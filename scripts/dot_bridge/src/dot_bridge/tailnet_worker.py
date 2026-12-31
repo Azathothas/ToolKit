@@ -48,6 +48,7 @@ from typing import Any
 
 from filelock import Timeout
 
+from .windows_console import BACKGROUND
 from .profile_locks import FileLock
 from .analytics import _ensure_private_dir
 from .cloud_env import EnvService
@@ -697,6 +698,7 @@ class PcTailscale:
                 encoding="utf-8",
                 errors="replace",
                 timeout=30,
+                **BACKGROUND,
             )
             data = json.loads(res.stdout or "{}")
         except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -720,6 +722,7 @@ class PcTailscale:
                 encoding="utf-8",
                 errors="replace",
                 timeout=90,
+                **BACKGROUND,
             )
         except (OSError, subprocess.TimeoutExpired):
             return False
@@ -733,7 +736,9 @@ class PcTailscale:
             return None
         options = dict(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
         try:
-            text = self.run([self.cli, "ping", "-c", "5", "--timeout", "3s", addr], **options).stdout or ""
+            text = (
+                self.run([self.cli, "ping", "-c", "5", "--timeout", "3s", addr], **options, **BACKGROUND).stdout or ""
+            )
         except (OSError, subprocess.TimeoutExpired):
             return None
         ways = re.findall(r"pong from .* via (\S+) in ", text)

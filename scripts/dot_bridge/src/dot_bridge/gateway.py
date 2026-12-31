@@ -41,6 +41,7 @@ from typing import Any
 
 import httpx
 
+from .windows_console import BACKGROUND, NO_WINDOW
 from .clean_stop import STOP_TIMEOUT_SECONDS, clean_stop  # noqa: F401 - callers use it from here
 from .profile_locks import FileLock
 from . import __version__
@@ -633,7 +634,7 @@ def _supervise(root, instance, argv):
             *argv,
         ]
         try:
-            listener = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+            listener = subprocess.Popen(cmd, stdin=subprocess.PIPE, **BACKGROUND)
         except OSError:
             result = -1
         else:
@@ -1060,7 +1061,7 @@ def _listener_pid(port: int, host: str | None = None) -> int | None:
             text=True,
             errors="replace",
             timeout=2,
-            creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
+            creationflags=NO_WINDOW if windows else 0,
         ).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -1096,7 +1097,7 @@ def _process_name(pid: int) -> str | None:
             text=True,
             errors="replace",
             timeout=2,
-            creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
+            creationflags=NO_WINDOW if windows else 0,
             check=True,
         )
         name = result.stdout.strip()
@@ -1565,7 +1566,7 @@ def _spawn_child(argv: list[str], log: Any, env: dict[str, str]) -> tuple[subpro
     common: dict[str, Any] = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env)
     if os.name != "nt":
         return subprocess.Popen(argv, start_new_session=True, **common), None
-    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    flags = NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     try:
         return subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **common), True
     except OSError as exc:
@@ -2578,6 +2579,12 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 
         if not args.registration:
             raise ValidationError("Choose gateway autostart enable, disable or status.")
+        if os.name == "nt" and args.registration in {"enable", "disable"} and not args.dry_run:
+            # Serialize task edits with the 0.2.2 action migration in the config writer.
+            from .install_mcp import config_lock
+
+            with config_lock(home):
+                return registration(home, args.registration)
         return registration(home, args.registration, dry_run=args.dry_run)
     if getattr(args, "registration", None) or getattr(args, "dry_run", False):
         raise ValidationError("Registration options require gateway autostart.")

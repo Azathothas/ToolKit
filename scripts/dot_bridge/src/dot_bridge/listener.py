@@ -10,6 +10,7 @@ from contextlib import contextmanager
 
 import psutil
 
+from .windows_console import NO_WINDOW
 from .errors import BridgeError
 
 
@@ -30,7 +31,7 @@ def _windows_listeners(port):
             errors="replace",
             timeout=5,
             check=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=NO_WINDOW,
         ).stdout.splitlines()
         table = [fields for fields in map(str.split, rows) if fields[:1] == ["TCP"]]
         # Windows always has TCP listeners. Output that cannot be read must not look like a free port.

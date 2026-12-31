@@ -31,6 +31,8 @@ def cg_profile() -> int:
     import json
     import subprocess
 
+    from dot_bridge.windows_console import terminal_options
+
     from .registry import process as bridge_env
     from .release_layout import forward
 
@@ -49,7 +51,7 @@ def cg_profile() -> int:
         args, extra["CG_PROFILE_RUN"] = args[:at], json.dumps(args[at + 1 :])
     command = ["pwsh", "-NoProfile", "-File", str(resource("cg_profile.ps1")), *args]
     try:
-        return subprocess.call(command, env=dict(bridge_env.copy(), **extra))
+        return subprocess.call(command, env=dict(bridge_env.copy(), **extra), **terminal_options())
     except FileNotFoundError:
         print("Install PowerShell 7.5+ and put pwsh on PATH.", file=sys.stderr)
         return 2

@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import Timeout as FileLockTimeout
 
+from .windows_console import NO_WINDOW
 from .profile_locks import FileLock
 from . import __version__
 from .diagnostic_state import (
@@ -617,7 +618,8 @@ _DETACH = """
 import json, subprocess, sys
 ways = [{"start_new_session": True}]
 if sys.platform == "win32":  # No window, a group of its own, and out of the job if the job allows it.
-    ways = [{"creationflags": 0x09000200}, {"creationflags": 0x08000200}]
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    ways = [{"creationflags": flags | subprocess.CREATE_BREAKAWAY_FROM_JOB}, {"creationflags": flags}]
 for way in ways:
     try:
         program = subprocess.Popen(sys.argv[1:], stdin=0, stdout=1, stderr=subprocess.DEVNULL, **way)
@@ -640,7 +642,7 @@ sys.stderr.write("\\n" + json.dumps(said))
 def _start_app_server(argv: list[str], env: dict[str, str]) -> tuple[subprocess.Popen, int, bool]:
     """The pipes, the PID, and whether a Windows job of the caller holds the program and can end it."""
     pipes: dict[str, Any] = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "env": env}
-    pipes.update({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
+    pipes.update({"creationflags": NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
     try:
         starter = subprocess.Popen([sys.executable, "-I", "-S", "-c", _DETACH, *argv], stderr=subprocess.PIPE, **pipes)
     except OSError:

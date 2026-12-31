@@ -15,7 +15,10 @@ from pathlib import Path
 TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 GATEWAY, LEASES = "gateway", "leases"
 # The check itself has no console on Windows. Its children would each open a window without this flag.
-QUIET = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+if __package__:
+    from .windows_console import BACKGROUND as QUIET
+else:  # Task Scheduler runs check.py outside the installation.
+    QUIET = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 
 def read(path):
@@ -49,7 +52,7 @@ def settings(home, launcher, kind=GATEWAY):
     name = user_id(home, kind)
     path = state_dir(name)
     python = Path(sys.base_prefix) / ("python.exe" if os.name == "nt" else "bin/python3")
-    if os.name == "nt" and kind != GATEWAY:
+    if os.name == "nt":
         python = python.with_name("pythonw.exe")  # python.exe opens a window at every check
     from .registry import process as bridge_env
 
@@ -240,6 +243,42 @@ def inspect(spec):
     return present or live, not live or any(
         not path.is_file() or path.read_bytes() != data for path, data in files.items()
     )
+
+
+def upgrade_gateway_task(home, launcher, *, preview=False):
+    """Change only the action of a verified 0.2.2 task. A retry can finish an interrupted receipt write."""
+    spec = settings(home, launcher)
+    helper = Path(spec["helper"])
+    receipt = helper.with_name("receipt.json")
+    if helper.is_symlink() or receipt.is_symlink() or helper.parent.is_symlink():
+        return False
+    try:
+        old = json.loads(read(receipt))
+    except FileNotFoundError:
+        return False
+    if not isinstance(old, dict) or not isinstance(old.get("python"), str):
+        return False
+    prior_python = Path(old["python"])
+    if not prior_python.is_absolute() or prior_python.name.lower() != "python.exe":
+        return False
+    if "kind" in old or any(old.get(key) != spec[key] for key in ("name", "home", "launcher", "helper")):
+        return False
+    spec = dict(old, python=spec["python"])
+    if inspect(spec) != (True, False):
+        if inspect(old) != (True, False):
+            return False  # Foreign, edited, removed or disabled.
+        if preview:
+            return True
+        run(["schtasks.exe", "/Change", "/TN", spec["name"], "/TR", subprocess.list2cmdline(arguments(spec))])
+        if inspect(spec) != (True, False):
+            raise OSError("The scheduled gateway action differs after registration. Check the task in Task Scheduler.")
+    if not preview:
+        # The 0.2.2 check already hides its children. Preserve a locally edited check during an unattended update.
+        shipped = "6a45aa43e2c78b93f31276e55febcf2664bed4075d6a3373d133b48b5fb1efdf"
+        if not helper.exists() or hashlib.sha256(read(helper).replace(b"\r\n", b"\n")).hexdigest() == shipped:
+            atomic(helper, Path(__file__).read_bytes())
+        atomic(receipt, json.dumps(spec).encode())
+    return True
 
 
 def enable(spec, existing):

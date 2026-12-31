@@ -19,7 +19,7 @@ from dot_bridge import acceptance, gateway
 from dot_bridge.catalog import ModelCatalog, resolve_alias
 from dot_bridge.cli import main
 from dot_bridge.desktop import use_backend
-from dot_bridge.install_mcp import install_launchers, setup_profile, update_codex_provider_config
+from dot_bridge.install_mcp import install_launchers, public_command, setup_profile, update_codex_provider_config
 from dot_bridge.tailnet_worker import TailnetConfig
 
 
@@ -34,7 +34,7 @@ def test_setup_own_token_migration_and_explicit_sign_in(tmp_path):
     assert not {"env_key", "experimental_bearer_token"} & provider.keys()
     auth = provider["auth"]
     assert Path(auth["command"]).is_absolute() and Path(auth["cwd"]).is_absolute()
-    assert auth["args"] == ["--codex-home", str(tmp_path.resolve()), "gateway", "token"]
+    assert public_command(auth)[1] == ["--codex-home", str(tmp_path.resolve()), "gateway", "token"]
     assert json.loads(Path(config["model_catalog_json"]).read_text())["models"][1]["slug"].endswith("-max")
     assert not setup_profile(tmp_path, port=18537)["changed"]
     use_backend(tmp_path, "dots", signed_in=True, gateway_fetch=None)

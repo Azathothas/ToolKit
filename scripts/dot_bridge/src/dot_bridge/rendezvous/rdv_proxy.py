@@ -45,6 +45,8 @@ import subprocess
 import sys
 import time
 
+from dot_bridge.windows_console import BACKGROUND, NO_WINDOW
+
 WORKER_ARG = "--rdv-worker"
 R = None  # rdvlib, loaded by _lib()
 
@@ -276,7 +278,7 @@ def launch_worker(env=None, portal=()) -> int | None:
     kw = {}
     if os.name == "nt":
         kw["creationflags"] = (
-            subprocess.CREATE_NEW_PROCESS_GROUP
+            NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
         )  # no console Ctrl-C; ssh's TerminateProcess hits us only
     else:
         kw["start_new_session"] = True  # ssh's SIGHUP (and a terminal's) reaches only this launcher
@@ -383,7 +385,9 @@ def run(detached: bool, env=None, portal=()) -> int:
         print("Rendezvous pairing failed. Opening the owner portal.", file=sys.stderr)
         clean = {k: v for k, v in env.items() if k not in ("DBR_RDV_URL", "DBR_RDV_TOKEN")}
         return subprocess.call(
-            [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", home, "compute", "proxy", handle], env=clean
+            [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", home, "compute", "proxy", handle],
+            env=clean,
+            **BACKGROUND,
         )
     except Exception as exc:  # noqa: BLE001
         msg = f"rdv_proxy: {type(exc).__name__}: {R.redact(str(exc))[:200]} (cause: {R.cause_of(exc)})"

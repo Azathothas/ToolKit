@@ -37,7 +37,12 @@ def prepare():
 
 def _command(argv, options):
     if os.name == "nt":
-        options["creationflags"] = options.get("creationflags", 0) | 4  # CREATE_SUSPENDED
+        from dot_bridge.windows_console import NO_WINDOW, terminal_options
+
+        flags = options.get("creationflags", 0)
+        if not (flags & NO_WINDOW):
+            flags |= terminal_options().get("creationflags", 0)
+        options["creationflags"] = flags | 4  # CREATE_SUSPENDED
     elif sys.platform == "linux":
         script = Path(__file__).with_name("ssh_guard.py")
         if script.is_file():

@@ -17,11 +17,12 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .windows_console import NO_WINDOW
 from .profile_paths import make_directory
 from .fileio import retry_sharing_violation
 from .registry import process as bridge_env
 
-NO_WINDOW, NEW_GROUP, BREAKAWAY, SUSPENDED = 0x08000000, 0x200, 0x01000000, 0x4
+NEW_GROUP, BREAKAWAY, SUSPENDED = 0x200, 0x01000000, 0x4
 # How long Windows may take to start a process for us.
 START_SECONDS = 20.0
 # So long no process of this PC asks Windows again after a start that brought no process.
@@ -34,7 +35,7 @@ _BY_WINDOWS = (
     "$line = $env:DOT_BRIDGE_RENEWAL_COMMAND; Remove-Item Env:DOT_BRIDGE_RENEWAL_COMMAND;"
     "$all = [string[]](Get-ChildItem Env: | ForEach-Object { $_.Name + '=' + $_.Value });"
     "$start = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly"
-    " -Property @{ ShowWindow = [uint16]0; EnvironmentVariables = $all };"
+    f" -Property @{{ CreateFlags = [uint32]{NO_WINDOW}; ShowWindow = [uint16]0; EnvironmentVariables = $all }};"
     "$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create"
     " -Arguments @{ CommandLine = $line; CurrentDirectory = $env:SystemRoot; ProcessStartupInformation = $start };"
     "if ($made.ReturnValue -eq 0) { $made.ProcessId }"
