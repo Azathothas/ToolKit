@@ -665,17 +665,13 @@ def test_upload_guide_explains_the_slot_wait():
     assert "without a slot" in reference.COMPUTE
 
 
-def test_update_guide_describes_saved_home_coverage():
+@pytest.mark.parametrize("owner", [None, "dot-bridge-remote"])
+def test_update_guide_describes_saved_home_coverage(owner):
     from types import SimpleNamespace
 
-    section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### update\n")[1].split("### ")[0]
-    from dot_bridge import __version__
-
-    previous = "0.2.0" if __version__ == "0.2.1" else "0.2.1"
-    assert (
-        "oldest is from 0.1.20. The newest is from 0.2.1." in section
-        and f"update --to dot-bridge-v{previous}`" in section
-    )
+    section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands()), owner).split("### update\n")[1].split("### ")[0]
+    assert "oldest is from 0.1.20. The newest is from 0.2.1." in section
+    assert "update --to dot-bridge-v0.2.2`" in section
 
 
 def test_quota_reference_names_recovery_fields():
