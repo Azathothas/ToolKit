@@ -215,3 +215,19 @@ def test_serial_room_turns_reuse_one_file_lock(tmp_path, monkeypatch):
             ledger.record_turn(profile="default", plane="room", status=status, response_id=f"turn-{turn}")
     assert factory.call_count == 1
     assert len(ledger.ledger_path.read_bytes().splitlines()) == 6
+
+
+def test_existing_ledger_needs_one_path_stat_per_append(tmp_path, monkeypatch):
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.record_turn(profile="default", plane="room", status="started")
+    stat = os.stat
+    calls = []
+
+    def counted(path, *args, **kwargs):
+        if path == ledger.ledger_path or path == str(ledger.ledger_path):
+            calls.append(path)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counted)
+    ledger.record_turn(profile="default", plane="room", status="completed")
+    assert len(calls) <= 1

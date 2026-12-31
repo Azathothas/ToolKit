@@ -1270,7 +1270,11 @@ class AnalyticsLedger:
             self._writer.release()
 
     def _append(self, line_bytes):
-        if self.ledger_path.exists() and self.ledger_path.stat().st_size >= LEDGER_ROTATE_BYTES:
+        try:
+            size = self.ledger_path.stat().st_size
+        except FileNotFoundError:
+            size = None
+        if size is not None and size >= LEDGER_ROTATE_BYTES:
             # Writers hold the same lock across rollover and append. Never reuse a segment.
             segments = self._segments()
             serial = int(segments[-1].stem.split(".")[-1]) + 1 if segments else 1
@@ -1279,7 +1283,8 @@ class AnalyticsLedger:
             except PermissionError:
                 # Windows readers can hold the file open. Retry on the next append.
                 log.debug("Postponing analytics rotation while file is open")
-        created = not self.ledger_path.exists()
+            else:
+                size = None
         flags = os.O_RDWR | os.O_CREAT | os.O_APPEND
         if hasattr(os, "O_BINARY"):
             flags |= os.O_BINARY
@@ -1298,7 +1303,7 @@ class AnalyticsLedger:
                 pass
         finally:
             os.close(fd)
-        if created:
+        if size is None:
             _chmod_private(self.ledger_path)
 
     def _quota_warning(self, entry, quota_log):
