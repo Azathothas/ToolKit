@@ -87,7 +87,10 @@ class Rig:
     def machine(self, worker):
         if worker not in self.doors:
             machine = Machine()
-            machine.says = answer(worker[-2:])
+            seed = worker[-2:]
+            machine.says = answer(
+                seed, token="layer-ways1+\n" + seed * 16, login={"name": "login-" + seed * 8, "token": seed * 16}
+            )
             path = self.home / (worker + ".door")
             machine.list = json.loads(path.read_text()) if path.exists() else None
             self.doors[worker] = machine
@@ -147,6 +150,9 @@ class Rig:
         newkey = self.machine(candidate).says["host"]
         for w in (LOCAL, FOREIGN, candidate):
             spec = self.machine(w).list
+            winner_pair = self.machine(candidate).says["pair"]
+            assert spec["pairs"]["work"]["token"] == winner_pair["token"]
+            assert spec["pairs"]["work"]["login"] == winner_pair["login"]
             assert "work " + newkey in spec["known_hosts"] and oldkey not in spec["known_hosts"]
         assert self.machine(self.old).list is None
         assert self.inventory()["n" + candidate[4:]]["hostname"] == "published"

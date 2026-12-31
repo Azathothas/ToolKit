@@ -176,7 +176,7 @@ def transfer(rows, item):
             dest["group"].setdefault("replacement_label", old)
         if note.get("revision") or note.get("client"):
             source["replacement_door"] = {
-                k: note[k] for k in ("expires", "others", "host", "client", "pair") if k in note
+                k: note[k] for k in ("expires", "others", "host", "client", "pair", "login_pair") if k in note
             }
     for key in ("assigned_to", "quiet_until", "keep", "probe_urls", "download_url"):
         if key in source:
@@ -363,7 +363,10 @@ def confirm_group(manager, item, *, publish=False):
     wanted = compute_group.digest(crew)
     source = manager.record(item["handle"])
     door = ((source or {}).get("compute") or {}).get("replacement_door", {})
-    if any(door.get(k) and door[k] == note.get(k) for k in ("client", "host", "pair")):
+    previous_pairs = {door.get("pair"), door.get("login_pair")} - {None}
+    if previous_pairs.intersection((note.get("pair"), note.get("login_pair"))) or any(
+        door.get(k) and door[k] == note.get(k) for k in ("client", "host")
+    ):
         refuse(
             "replacement_unverified",
             "The replacement door must publish its own keys and pair. Check the candidate group.",

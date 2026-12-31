@@ -279,6 +279,10 @@ def heard(manager, worker, said, name, number=None, **told):
         with compute_keys.directory(manager.home, worker) as folder, folder.stage(PAIR, data, overwrite=True) as staged:
             staged[0]()
         facts = {**keys, "pair": pair["name"], "expires": pair["expires"], "why": why, "at": time.time()}
+        if login := pair.get("login"):
+            facts["login_pair"] = login["name"]
+        else:
+            note.pop("login_pair", None)
         note.update(facts, failed=None, **(told if note.get("revision") == number else {}))
 
     row = edit(manager, worker, store)

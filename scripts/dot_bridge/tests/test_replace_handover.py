@@ -251,6 +251,31 @@ def test_replayed_group_publication_requires_distinct_candidate_keys(monkeypatch
         end.confirm_group(svc, item)
 
 
+@pytest.mark.parametrize(
+    "old_route,new_route", [("login_pair", "login_pair"), ("login_pair", "pair"), ("pair", "login_pair")]
+)
+def test_replacement_rejects_a_reused_login_route(monkeypatch, old_route, new_route):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace_end as end
+    from dot_bridge.errors import BridgeError
+
+    rows, item = records(), receipt()
+    item["group"] = {"name": "team"}
+    rows["old"]["compute"]["group"] = dict(name="team", revision=3, **{old_route: "reused-route"})
+    end.transfer(rows, item)
+    rows["new"]["compute"]["group"].update(
+        host="fresh-host", client="fresh-client", told="ready", **{new_route: "reused-route"}
+    )
+    manager = SimpleNamespace(home="profile", record=rows.get)
+    crew = {"dev": dict(worker="new", place="profile", host="fresh-host")}
+    monkeypatch.setattr(end.compute_group, "members", lambda *a: (crew, True))
+    monkeypatch.setattr(end.compute_group, "leases", lambda *a: ([("profile", "new", rows["new"])], True))
+    monkeypatch.setattr(end.compute_group, "digest", lambda *a: "ready")
+    with pytest.raises(BridgeError, match="own keys and pair") as caught:
+        end.confirm_group(manager, item)
+    assert caught.value.code == "replacement_unverified"
+
+
 def test_publish_checks_the_ack_returned_by_this_sync(monkeypatch):
     from types import SimpleNamespace
     from copy import deepcopy
