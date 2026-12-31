@@ -16,11 +16,25 @@ def release(monkeypatch):
     data = b"test executable"
     pin = dict(version="1.1.0", PinnedSha256=hashlib.sha256(data).hexdigest(), url="https://invalid/podssh")
     monkeypatch.setattr(package, "pin", lambda: pin)
-    monkeypatch.setattr(package, "download", lambda url: data)
+    published = pin["url"]
+
+    def download(url):
+        if url != published:
+            response = package.httpx.Response(404, request=package.httpx.Request("GET", url))
+            response.raise_for_status()
+        return data
+
+    monkeypatch.setattr(package, "download", download)
     monkeypatch.setattr(
         package.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, b"podssh 1.1.0 (build)")
     )
     return pin
+
+
+def test_release_download_refuses_an_unknown_asset(tmp_path, monkeypatch):
+    pin = release(monkeypatch)
+    pin["url"] += "-missing"
+    assert package.install(tmp_path) is None
 
 
 def test_parallel_offline_and_quarantine(tmp_path, monkeypatch):
