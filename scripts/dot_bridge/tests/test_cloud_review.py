@@ -86,20 +86,20 @@ def test_busy_before_admission_with_files_keeps_retries(client, managed, monkeyp
     assert len(managed.asb.forks) == len(managed.asb.archived) == 3
 
 
-def block_rpc(monkeypatch, asb, method):
+def block_rpc(monkeypatch, asb, method, *, guard=6):
     entered, release = threading.Event(), threading.Event()
     unary, read = asb.unary, asb.read_thread
 
     def blocked(name, *args, **kwargs):
         if name.endswith(method):
             entered.set()
-            release.wait(6)
+            release.wait(guard)
         return unary(name, *args, **kwargs)
 
     def blocked_read(thread):
         if method == "ReadThread" and thread in asb.container_of:
             entered.set()
-            release.wait(6)
+            release.wait(guard)
         return read(thread)
 
     monkeypatch.setattr(asb, "unary", blocked)
@@ -109,15 +109,23 @@ def block_rpc(monkeypatch, asb, method):
 
 
 def test_staging_timeout_during_write(client, managed, monkeypatch):
-    from dot_bridge import input_staging
+    from dot_bridge import dots_workers, input_staging
 
-    monkeypatch.setattr(input_staging, "TOTAL_S", 0.5)
-    entered, release = block_rpc(monkeypatch, managed.asb, "WriteFile")
+    # Admission and upload start at different times. Advance the staging
+    # deadline and its elapsed-time measurement only once WriteFile blocks.
+    entered, release = block_rpc(monkeypatch, managed.asb, "WriteFile", guard=120)
+    clock = Mock(wraps=time)
+    offset = 0
+    clock.monotonic.side_effect = lambda: time.monotonic() + offset
+    monkeypatch.setattr(input_staging, "time", clock)
+    monkeypatch.setattr(dots_workers, "time", clock)
     try:
-        spawn(client, files=FILES, timeout_s=1)
-        assert entered.wait(3)
+        spawn(client, files=FILES, timeout_s=120)
+        assert entered.wait(60)
+        offset = input_staging.TOTAL_S + 1
         page = wait(client)
-        assert page["error_code"] == "input_upload_failed" and page["staging_ms"] >= 400
+        assert page["error_code"] == "input_upload_failed"
+        assert page["staging_ms"] >= input_staging.TOTAL_S * 1000
     finally:
         release.set()
 

@@ -167,8 +167,7 @@ test_cloud_env.py	763	test_exec_caps_output_and_records_a_zero_pii_audit_row	acc
 test_cloud_env.py	944	test_turn_driver_sends_sandbox_policy_only_when_given	time.sleep	0.0
 test_cloud_env.py	975	test_silent_managed_turn_reports_the_polled_container_phase	dot_bridge.provider_bridge.CONTAINER_POLL_S	0.0
 test_cloud_review.py	25	client	CONTAINER_STOP_WAIT_S	0.05
-test_cloud_review.py	113	test_staging_timeout_during_write	TOTAL_S	0.5
-test_cloud_review.py	116	test_staging_timeout_during_write	spawn(timeout_s)	1.0
+test_cloud_review.py	119	test_staging_timeout_during_write	time.monotonic() + offset	0.0
 test_cloud_review.py	292	test_connection_cannot_overrun_during_slow_progress	CONNECT_S	0.02
 test_cloud_review.py	298	test_connection_cannot_overrun_during_slow_progress.slow_read	time.sleep	0.04
 test_cloud_review.py	303	test_connection_cannot_overrun_during_slow_progress.slow_progress	time.sleep	0.12
