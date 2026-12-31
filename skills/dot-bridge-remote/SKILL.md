@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=b9f512b7338752cde516b10dde5b2195a594273184dca2a4173adf8f5532c183 -->
+<!-- bridge-sha256: PinnedSha256=0e4e420550952964780bd62c60e033ab10b60305f21f8d010cdfd21f15db5756 -->
 
 # dot-bridge-remote
 
@@ -11,7 +11,7 @@ Use dot-bridge for worker_spawn. Choose dot-bridge-operator for gateways. Choose
 
 Before delegation, check tools/list and bridge_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script and run `install.ps1 -Ref dot-bridge-v0.2.3`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
+For a direct installation, run `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. On Windows, verify the setup script. From its folder, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.3`. The installer registers its command directory on the user PATH. Start a fresh terminal after installation.
 
 Upgrading from 0.2.2 requires Git or the verified release ZIP. Preview changes with `dot_bridge update --dry-run`. Use `dot_bridge update` to apply them. Explicit removal cleans up idle installations and unregisters the directory added during setup.
 

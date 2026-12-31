@@ -201,7 +201,7 @@ The server cannot disable its own collaboration tools. The worker thread runs wi
 <!-- bridge-docs:begin requirements -->
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.3`.
+On Windows, open PowerShell in the folder containing the verified installer. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.3`.
 
 The Windows installer and updater use ZIP archives from 0.2.3. Each archive matches the release commit. The 0.2.2 updater still needs Git. Install Git first or extract the verified 0.2.3 ZIP. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`.
 
@@ -1954,6 +1954,7 @@ A timeout or a disconnected terminal does not prove that remote work stopped.
 | `12` | The installer found a process using the installation. Close the listed programs and retry. |
 | `13` | The release is installed and doctor or a client profile has something left. Read the last lines and follow them. |
 | `14` | The POSIX installer timed out waiting for another writer. Wait for the named operation to finish and retry. |
+| `15` | The optional Codex CLI download failed. When the release site is reachable, run `dot_bridge post-install`. |
 | `70` | The job was lost. Check its last recorded output. |
 | `75` | A wait has no final result, a connection is temporarily unavailable or copy retries ran out. Check state before resuming. |
 | `77` | The lease refused the connection. Check its status. |
@@ -8255,6 +8256,7 @@ Copy names links whose targets are missing or outside the tree. Machine-specific
 The receipt lists excluded files and directories in `omitted_state`, including PID and port files.
 The final warning counts omitted entries and names up to three. Use `--json` for the full lists.
 Special files and top-level symbolic links are refused.
+
 Copy accepts a file with hard links outside the source. Names inside the copied tree remain linked to one another.
 Hard links to known machine state stay behind. If copy cannot check machine state, it omits hard links with unaccounted names and warns you.
 
@@ -8537,7 +8539,7 @@ The service grant alone ends a lease; the requested `--ttl` never does. Status a
 The timer checks for unsaved work outside declared outputs at most once every 15 minutes.
 Each check has three seconds. A missed check leaves the previous measurement in place.
 Warnings show bytes, files, the age of the measurement and whether the check finished.
-The count covers the checked folders. Later writes, other folders, and container storage can hold additional work.
+The count covers the checked folders. Later writes, other folders, and container storage can hold more work.
 
 A zero count still warns before the lease ends.
 Before an unrenewed lease ends, look for `lease.ending` in `dot_bridge events` or a desktop notification.
@@ -8706,7 +8708,7 @@ controlled a lease, `--leave` is not enough, because the keys of the others were
 the group then.
 
 The group door accepts up to 64 connections per lease. `ControlMaster` of OpenSSH puts several sessions into one connection.
-Both login attempts share 12 seconds. If neither answers, ssh names the slower way through this PC:
+Both login tries share 12 seconds. If neither answers, ssh names the slower way through this PC:
 `scp -3 box1.dbr:FILE box2.dbr:FILE`, with the names of `compute ssh-config`. That needs no group and no relay.
 
 The lease timer also comes back by itself. The first `compute up` on the command line says so on stderr and registers a

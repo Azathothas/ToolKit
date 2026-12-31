@@ -53,9 +53,9 @@ Install uv and Git. Use PowerShell 7.5 or later (`winget install --id Microsoft.
 <!-- bridge-docs:begin installation -->
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.3#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-On Windows, take the current installer. Select a release with `install.ps1 -Ref dot-bridge-v0.2.3`.
+On Windows, open PowerShell in the folder containing the verified installer. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Ref dot-bridge-v0.2.3`.
 
-The Windows installer and updater use ZIP archives from 0.2.3. Each archive matches the release commit. The 0.2.2 updater still needs Git. Install Git first or extract the verified 0.2.3 ZIP. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dot_bridge/install.ps1 -Yes`.
+For Windows release archives and upgrades from 0.2.2, see the [dot_bridge installation guide](../dot_bridge/README.md#install).
 
 A Windows user folder can have non-ASCII letters. Then use the installer from 0.2.1 or later. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
