@@ -214,16 +214,20 @@ def test_timer_stops_inside_one_directory(tmp_path):
     work.mkdir()
     for i in range(40):
         (work / f"sample-{i}").touch()
-    # Advance the scan clock for each sampled file, independent of disk speed.
+    # Advance the scan clock for each listed file, independent of disk speed.
     clock = """
 import os,time
-from pathlib import Path
+from contextlib import contextmanager
 elapsed=[100.]
-lstat=os.lstat
-def sample(path,*args,**kwargs):
-    if Path(path).name.startswith("sample-"): elapsed[0]+=0.25
-    return lstat(path,*args,**kwargs)
-os.lstat=sample
+scandir=os.scandir
+@contextmanager
+def slow(path="."):
+    def entries(listing):
+        for entry in listing:
+            if entry.name.startswith("sample-"): elapsed[0]+=0.25
+            yield entry
+    with scandir(path) as listing: yield entries(listing)
+os.scandir=slow
 time.monotonic=lambda:elapsed[0]
 totals=True
 """
