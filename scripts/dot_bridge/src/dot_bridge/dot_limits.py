@@ -258,6 +258,8 @@ def refusal_text(data, *, option="force=true", pooled=False, routed=None):
         message += "Configure .dot_bridge/dot-pools.json and run dot_bridge serve --dot-pool <pool-id>. "
     if retry:
         message += ("Retry after " if reset else "Bridge will try the next request after ") + retry + ". "
+    if forced() or data.get("forced"):
+        return message.rstrip()
     return message + f"Force one try with {option}."
 
 
@@ -793,6 +795,8 @@ def remember_worker(home, error, *, turn=None, key=None):
         now = time.time()
         data = _state(home, key, WORKER, now)
         error.limit_fields = data | _workspace(home, data, now)
+        if forced():
+            error.limit_fields["forced"] = True
         if not getattr(error, "retry_after_from_header", False) and (retry := error.limit_fields.get("retry_after")):
             error.retry_after = max(1, datetime.fromisoformat(retry).timestamp() - time.time())
         return

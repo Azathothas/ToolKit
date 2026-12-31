@@ -5334,6 +5334,8 @@ class AgentTeam:
                     suggested_action=f"{QUEUE_ERROR} {spec_mod.MACHINE_HINT}" if managed else QUEUE_ERROR,
                 )
             if error_code == dot_limits.WORKER and diagnostics.get("retry_after"):
+                if row["_force_limit"]:
+                    diagnostics["forced"] = True
                 error = dot_limits.refusal_text(diagnostics)
             if cancel_archive == "not_needed" and isinstance(admission_error, CancelledError):
                 diagnostics.update(remote_turn_created=False, remote_archive="not_needed")

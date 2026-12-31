@@ -118,3 +118,16 @@ def test_inventory_requires_login_on_all_auth_errors(tmp_path, monkeypatch, http
         assert page["next_call"]["command"]
     finally:
         d.close()
+
+
+def test_forced_limit_does_not_suggest_another_force(dispatcher):
+    from test_fix29_m4b import typed
+
+    d, bundle = dispatcher
+    write_auth_json(d.team.root.parent.parent)
+    bundle.asb.add_error = typed()
+    tool(d, "spawn", name="job", prompt="work", force=True)
+    finish_batch(d, "job")
+    page = tool(d, "result", name="job")["structuredContent"]
+    assert page["error_code"] == dot_limits.WORKER and page["retry_after"]
+    assert "Force one try" not in page["error"]
