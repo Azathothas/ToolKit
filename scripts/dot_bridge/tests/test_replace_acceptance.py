@@ -122,3 +122,34 @@ def test_copy_the_reserved_archive_through_the_regular_peers(tmp_path, monkeypat
         result = copy.transfer(ends, [argv, argv], None, grant, 1)
     assert result["bytes"] == len(b"archive")
     assert right.read_bytes() == left.read_bytes()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Private files on a Linux guest")
+def test_retained_source_exports_only_its_recorded_recovery_archive(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from pathlib import Path
+    from dot_bridge import compute_copy as copy, compute_writers, copy_peer
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    operation = "b" * 24
+    folder = tmp_path / ".cache" / "dot-bridge" / ("replace-" + operation)
+    folder.mkdir(mode=0o700, parents=True)
+    archive = folder / "left.tar"
+    archive.write_bytes(b"recovery")
+    note = {"id": operation}
+    manager = SimpleNamespace(record=lambda _: {"compute": {"replacement_old": note}})
+    monkeypatch.setattr(copy.compute_session, "resolve_handle", lambda *a: "old")
+    monkeypatch.setattr(compute_writers, "activity", lambda *a: nullcontext())
+
+    def transfer(ends, *args):
+        _, manifest = copy_peer.listed(Path(ends[0].path), ends[0].replacement)
+        assert manifest["entries"] == [([], len(b"recovery"))]
+        return {}, 0
+
+    monkeypatch.setattr(copy, "_one", transfer)
+    ends = [copy.Endpoint("lease", str(archive), "old.dbr"), copy.Endpoint("local", str(tmp_path / "saved"))]
+    assert copy.one(ends, None, None, 1, manager=manager) == ({}, 0)
+    note["id"] = "c" * 24
+    with pytest.raises(ValueError, match="machine state"):
+        copy.one(ends, None, None, 1, manager=manager)

@@ -50,7 +50,7 @@ def redirects(info):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
 
 
-def replacement_archive(path, operation):
+def replacement_archive(path, operation, *, source=False):
     if not operation:
         return False
     expected = Path.home() / ".cache" / "dot-bridge" / ("replace-" + operation)
@@ -58,7 +58,7 @@ def replacement_archive(path, operation):
         not re.fullmatch("[a-f0-9]{24}", operation)
         or path.parent != expected
         or path.resolve() != path
-        or not re.fullmatch(r"[a-f0-9]{64}\.tar", path.name)
+        or not (re.fullmatch(r"[a-f0-9]{64}\.tar", path.name) or source and path.name == "left.tar")
     ):
         raise ValueError("Unexpected replacement archive path.")
     directory = expected.stat()
@@ -80,7 +80,7 @@ def inventory(root, metadata=None, omitted=None, omitted_state=None, *, replacem
     link_names = {}
     root = root.absolute()
     resolved_root = root.resolve()
-    if not replacement_archive(root, replacement) and machine_state(resolved_root):
+    if not replacement_archive(root, replacement, source=True) and machine_state(resolved_root):
         raise ValueError("Source is machine state. Choose a work file or folder.")
 
     def visit(path, parts):

@@ -640,7 +640,13 @@ def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None, v
             if worker not in held:
                 active.enter_context(activity(manager, worker, "copy"))
                 held.add(worker)
-            ends[index] = replace(end, host=worker + ".dbr")
+            replacement = end.replacement
+            if index == 0 and end.path.endswith("/left.tar"):
+                member = (manager.record(worker) or {}).get("compute") or {}
+                ident = (member.get("replacement_old") or {}).get("id")
+                if ident and end.path.endswith(f"/.cache/dot-bridge/replace-{ident}/left.tar"):
+                    replacement = ident
+            ends[index] = replace(end, host=worker + ".dbr", replacement=replacement)
         result, code = _one(ends, argv, forward, streams, show, say, stop, via)
         source, destination = ends
         worker = source.host.removesuffix(".dbr")
