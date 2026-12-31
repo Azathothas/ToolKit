@@ -857,7 +857,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None, closed_too=False)
         clone.add_argument(
             "--with-secrets",
             action="store_true",
-            help="Include eligible credential files in the copy. Preserve each machine’s own identity.",
+            help="Include eligible credential files in the copy. Preserve each machine's own identity.",
         )
         clone.add_argument("--via", metavar="LEASE", help="Also compare the path through this lease after allocation.")
         clone.add_argument(

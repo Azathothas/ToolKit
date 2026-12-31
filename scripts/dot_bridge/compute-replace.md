@@ -42,8 +42,8 @@ Billing follows each live lease through interruptions. A missing local record ca
 | PC stops | Repeat with the same profile. | Repeat and compare the public entries. | Registry receipts identify the committed owner. | A lost reply returns the recorded outcome. |
 | Silent source | Stop before buying when preflight cannot read it. | Keep both disks paid. | Stop at the first unverified step. | Inspect the previous disk before requesting retirement. |
 | Source permanently lost | Resolve candidate releases. | Keep the named winner with the entries that arrived. | Reconcile the registry and any confirmed release. | The winner retains its copy. |
-| Winner gone | Reconcile the pending allocation. | Keep the source and report any unconfirmed lease. | Check the handover receipt and restore access to the surviving source. | The timer checks the winner’s disk and grant before allowing the previous grant to expire. |
-| Winner grant expires | Reconcile its recorded handle before buying again. | Source keeps NAME and costs. Inspect the winner’s release status. | Check the committed names and use the surviving source handle. | The previous lease stays paid while its timer sees an equal or earlier winner deadline. |
+| Winner gone | Reconcile the pending allocation. | Keep the source and report any unconfirmed lease. | Check the handover receipt and restore access to the surviving source. | The timer checks the winner's disk and grant before allowing the previous grant to expire. |
+| Winner grant expires | Reconcile its recorded handle before buying again. | Source keeps NAME and costs. Inspect the winner's release status. | Check the committed names and use the surviving source handle. | The previous lease stays paid while its timer sees an equal or earlier winner deadline. |
 | Second PC | Require the existing lease reservation. | With a missing or unreadable receipt, the candidate stays paid. Use the PC that started the replacement. | Require matching disk and publication receipts. | Use the normal reservation and access checks. |
 
 ## Recovery and verification
@@ -190,6 +190,7 @@ A downgrade can warn about indefinite renewal on machines retained by a previous
 - Close an open share, replace the lease and share again.
 - `compute replace` reports progress and checks for active terminal programs, open workspace writers and unsupported files before leasing candidates.
 - Workspace copies preserve symbolic link targets, hard links within one entry, file modes and modification times.
+- A file with other names outside its entry becomes a separate copy. Names inside that entry stay linked.
 - Verification preserves access times on regular files and directories when the guest filesystem allows it. Reading a symbolic link can advance its access time.
 - Sparse allocations are preserved on filesystems that expose data extents.
 - The report lists examples of work left on the previous machine and gives a copy command when a recovery archive is available.
