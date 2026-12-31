@@ -147,3 +147,13 @@ def test_fork_capacity_excludes_workers_past_fork(dispatcher, monkeypatch):
     )
     monkeypatch.setattr(d.team, "_fork_limit", lambda: 2)
     assert d.team._fork_capacity([row], {"batch": list(states)}) == {"limit": 2, "running_now": 2, "queued": 1}
+
+
+def test_call_arguments_may_be_omitted_but_must_be_an_object(dispatcher):
+    d, _ = dispatcher
+    params = {"name": "worker_list"}
+    request = dict(id=1, method="tools/call", params=params)
+    assert "result" in d.handle_message(request)
+    for value in (None, []):
+        params["arguments"] = value
+        assert d.handle_message(request)["error"]["code"] == -32602

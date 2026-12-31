@@ -1154,9 +1154,7 @@ class McpDispatcher:
             from .new_names import tool_hint
 
             raise ValidationError(f"Unknown tool: {name!r}." + tool_hint(name))
-        arguments = params.get("arguments")
-        if arguments is None:
-            arguments = {}
+        arguments = params.get("arguments", {})
         if not isinstance(arguments, dict):
             raise ValidationError("tools/call arguments must be a JSON object.")
 
