@@ -92,8 +92,15 @@ def test_resolve_under_typed_limit_uses_git_without_changing_pin(monkeypatch):
         )
 
 
+def unavailable(url):
+    raise archive.ReleaseUnavailable("API unavailable")
+
+
 def test_moved_tag_aborts_before_download(monkeypatch):
+    monkeypatch.setattr(archive, "_observations", {}, raising=False)
+    monkeypatch.setattr(archive, "git_commit_tree", lambda commit: TREE)
     monkeypatch.setattr(archive, "git_tag_commit", lambda tag: "4" * 40)
+    archive.resolve_archive(TAG, read=unavailable)
     with pytest.raises(ValueError, match="tag.*differs"):
         archive.resolve_archive(TAG, read=lambda url: {"sha": COMMIT, "commit": {"tree": {"sha": TREE}}})
 
@@ -158,12 +165,7 @@ def test_api_success_survives_block_page_in_git_response(monkeypatch):
 
 
 def test_disagreeing_completed_tree_lookups_abort(monkeypatch):
-    start = archive.advertised_identity
-
-    def both_ready(tag, api_done):
-        advertised, verified = start(tag, api_done)
-        assert verified.result(timeout=3) == TREE
-        return advertised, verified
+    monkeypatch.setattr(archive, "_observations", {}, raising=False)
 
     def fetch(request, timeout):
         if isinstance(request, str):
@@ -171,6 +173,22 @@ def test_disagreeing_completed_tree_lookups_abort(monkeypatch):
         return io.BytesIO(pack(COMMIT, OBJECT))
 
     monkeypatch.setattr(archive, "open_release", fetch)
-    monkeypatch.setattr(archive, "advertised_identity", both_ready)
+    archive.resolve_archive(TAG, read=unavailable)
     with pytest.raises(ValueError, match="tree differs"):
         archive.resolve_archive(TAG, read=lambda url: {"sha": COMMIT, "commit": {"tree": {"sha": "2" * 40}}})
+
+
+@pytest.mark.parametrize("ref", [TAG, "main", "feature/release", COMMIT])
+def test_healthy_api_needs_one_request(monkeypatch, ref):
+    import json
+
+    urls = []
+
+    def fetch(request, timeout):
+        urls.append(request)
+        return io.BytesIO(json.dumps({"sha": COMMIT, "commit": {"tree": {"sha": TREE}}}).encode())
+
+    monkeypatch.setattr(archive, "open_release", fetch)
+    assert archive.resolve_archive(ref) == archive.archive_identity(COMMIT, TREE)
+    selector = "refs/tags/" + ref if ref == TAG else ref
+    assert urls == [archive.COMMIT_API + selector + "?per_page=1"]

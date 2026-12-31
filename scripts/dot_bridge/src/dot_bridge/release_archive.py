@@ -15,8 +15,7 @@ import urllib.error
 import urllib.request
 import zipfile
 import zlib
-from concurrent.futures import Future
-from threading import Event, Thread
+from threading import Lock
 from datetime import datetime, timezone
 from email.parser import BytesParser
 from http.client import HTTPException, IncompleteRead
@@ -221,23 +220,27 @@ def git_commit_tree(commit):
     return tree[1].decode("ascii")
 
 
-def advertised_identity(tag, api_done):
-    # The API can finish even when a proxy holds the advertisement or upload-pack open.
-    advertised, verified = Future(), Future()
+# Compare independent observations already made by this process without contacting a second server.
+_observations = {}
+_observation_lock = Lock()
 
-    def lookup():
-        try:
-            commit = git_tag_commit(tag)
-            advertised.set_result(commit)
-            if not api_done.is_set():
-                verified.set_result(git_commit_tree(commit))
-        except Exception as exc:
-            if not advertised.done():
-                advertised.set_exception(exc)
-            verified.set_exception(exc)
 
-    Thread(target=lookup, daemon=True).start()
-    return advertised, verified
+def checked_identity(tag, commit, tree, source):
+    values = [("tree", commit, tree)]
+    if tag:
+        values.append(("tag", tag, commit))
+    other = "Git" if source == "API" else "API"
+    with _observation_lock:
+        for kind, name, value in values:
+            if _observations.get((other, kind, name), value) != value:
+                raise ValueError(
+                    f"The Git {kind} differs from the release API {kind}. Check the release before installing."
+                )
+        for kind, name, value in values:
+            _observations[source, kind, name] = value
+        while len(_observations) > 256:
+            del _observations[next(iter(_observations))]
+    return archive_identity(commit, tree)
 
 
 def resolve_archive(ref, read=None):
@@ -246,26 +249,21 @@ def resolve_archive(ref, read=None):
     tag = re.fullmatch(r"dot-bridge-v[0-9]+\.[0-9]+\.[0-9]+", ref)
     selector = "refs/tags/" + ref if tag else ref
     url = COMMIT_API + selector + "?per_page=1"
-    api_done = Event()
-    advertised, verified = advertised_identity(ref, api_done) if tag else (None, None)
     try:
         row = (read or release_metadata)(url)
     except ReleaseUnavailable as exc:
         try:
             if tag:
-                commit, tree = advertised.result(), verified.result()
+                commit = git_tag_commit(ref)
+            elif re.fullmatch("[0-9a-f]{40}", ref):
+                commit = ref
             else:
-                if re.fullmatch("[0-9a-f]{40}", ref):
-                    commit = ref
-                else:
-                    name = ref if ref.startswith("refs/") else "refs/heads/" + ref
-                    commit = git_ref_commit(name)
-                tree = git_commit_tree(commit)
+                name = ref if ref.startswith("refs/") else "refs/heads/" + ref
+                commit = git_ref_commit(name)
+            tree = git_commit_tree(commit)
         except (ValueError, HTTPException, OSError) as git_error:
             raise ValueError(f"{exc} Git verification failed. {git_error}") from None
-        return archive_identity(commit, tree)
-    finally:
-        api_done.set()
+        return checked_identity(ref if tag else None, commit, tree, "Git")
     try:
         commit, tree = row["sha"], row["commit"]["tree"]["sha"]
         if not all(isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) for value in (commit, tree)):
@@ -274,11 +272,7 @@ def resolve_archive(ref, read=None):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         raise ValueError(f"Cannot verify the commit and tree for {ref}. Check the release site and retry.") from None
-    if advertised and advertised.done() and not advertised.exception() and advertised.result() != commit:
-        raise ValueError("The Git tag differs from the release API commit. Check the release before installing.")
-    if verified and verified.done() and not verified.exception() and verified.result() != tree:
-        raise ValueError("The Git tree differs from the release API tree. Check the release before installing.")
-    return archive_identity(commit, tree)
+    return checked_identity(ref if tag else None, commit, tree, "API")
 
 
 def archive_identity(commit, tree):
