@@ -89,6 +89,13 @@ def survey(root, exclude=(), *, whole=True):
     Without passwordless sudo, files must be reproducible by the login user. `whole`: `root` is the
     workspace, else one entry of it. Below a folder with another owner the entries are counted and not listed, but the folder of a
     service is: Docker makes the folders above the data of a database as root, and a chown of those would break it."""
+    if __package__:
+        from .copy_policy import machine_state, pid_or_port
+    elif "machine_state" in globals():
+        machine_state, pid_or_port = globals()["machine_state"], globals()["pid_or_port"]
+    else:
+        from copy_policy import machine_state, pid_or_port
+
     elevated = privileged()
     me = os.getuid(), os.getgid()
     entries, tops, services, count, sizes = [], [], [], 0, {}
@@ -108,6 +115,8 @@ def survey(root, exclude=(), *, whole=True):
             name = path.relative_to(root).parts[0]
             sizes[name] = sizes.get(name, 0) + info.st_size
         why = []
+        if machine_state(path) or not folder and pid_or_port(path.name):
+            why.append(("machine_state", "is machine state excluded from file copies"))
         if not (folder or link or stat.S_ISREG(info.st_mode)):
             why.append(("special", "is a socket, a pipe or a device"))
         if not elevated and not link and info.st_mode & 0o7000:

@@ -480,3 +480,16 @@ def test_replacement_preserves_sparse_allocation_links_and_nanosecond_times(tmp_
     assert disk.samefile(restored / "alias")
     assert disk.stat().st_mtime_ns == restored.stat().st_mtime_ns == (restored / "link").lstat().st_mtime_ns == when
     assert disk.read_bytes() == sparse.read_bytes()
+
+
+def test_machine_state_inside_a_tree_cannot_travel_in_a_replacement_archive(tmp_path):
+    from dot_bridge import replace_files as files
+
+    root = tmp_path / "work"
+    state = root / ".ssh" / "authorized_keys"
+    state.parent.mkdir(parents=True)
+    state.write_bytes(b"fixture")
+    archive = tmp_path / "transfer.tar"
+    with pytest.raises(files.Unmovable, match="machine state"):
+        files.pack(root, archive, files.digest(root))
+    assert not archive.exists()

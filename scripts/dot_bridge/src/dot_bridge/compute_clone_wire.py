@@ -28,6 +28,7 @@ MODULES = (
     "compute_clone_prepared",
     "compute_clone_routes",
     "compute_clone_proof",
+    "copy_policy",
     "replace_files",
     "replace_repos",
 )

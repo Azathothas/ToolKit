@@ -139,6 +139,7 @@ def bundle(way):
         for name in (
             "copy_peer.py",
             "copy_files.py",
+            "copy_policy.py",
             "copy_windows.py",
             "relay_copy.py",
             "ssh_family.py",

@@ -120,6 +120,10 @@ def remote(manager, item, handle, verb, *args):
         require_recovery(manager, row)
     ((kind, mark),) = expected.items()
     script = Path(replace_files.__file__).read_text(encoding="utf-8")
+    if verb in ("survey", "pack"):
+        from . import copy_policy
+
+        script = Path(copy_policy.__file__).read_text(encoding="utf-8") + "\n" + script
     if verb == "pack":
         from . import compute_clone_sparse
 
@@ -254,6 +258,7 @@ def setup(manager, item):
 
 
 ADVICE = {
+    "machine_state": "Move {paths} outside the workspace before retrying.",
     "special": "Stop the program that made {paths} and remove it.",
     "bits": "Take the bits away: chmod a-s,-t {paths}",
     "lists": "Take the lists away: setfacl -b {paths}. For other attributes use setfattr -x.",
