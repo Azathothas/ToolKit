@@ -3516,7 +3516,7 @@ The service grant alone ends a lease; the requested `--ttl` never does. Status a
 The timer checks for unsaved work outside declared outputs at most once every 15 minutes.
 Each check has three seconds. A missed check leaves the previous measurement in place.
 Warnings show bytes, files, the age of the measurement and whether the check finished.
-The count covers the checked folders. Later writes, other folders, and container storage can hold additional work.
+The count covers the checked folders. Later writes, other folders, and container storage can hold more work.
 
 A zero count still warns before the lease ends.
 Before an unrenewed lease ends, look for `lease.ending` in `dot_bridge events` or a desktop notification.
@@ -3685,7 +3685,7 @@ controlled a lease, `--leave` is not enough, because the keys of the others were
 the group then.
 
 The group door accepts up to 64 connections per lease. `ControlMaster` of OpenSSH puts several sessions into one connection.
-Both login attempts share 12 seconds. If neither answers, ssh names the slower way through this PC:
+Both login tries share 12 seconds. If neither answers, ssh names the slower way through this PC:
 `scp -3 box1.dbr:FILE box2.dbr:FILE`, with the names of `compute ssh-config`. That needs no group and no relay.
 
 The lease timer also comes back by itself. The first `compute up` on the command line says so on stderr and registers a
