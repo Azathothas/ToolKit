@@ -529,3 +529,22 @@ assert 'xml.sax.saxutils' not in sys.modules
         ],
         check=True,
     )
+
+
+def test_reading_timer_state_loads_no_platform_registration_formats(tmp_path):
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from pathlib import Path
+from dot_bridge import compute_autostart
+assert compute_autostart.state(Path(sys.argv[1])) == compute_autostart.NONE
+assert "plistlib" not in sys.modules
+assert "xml.etree.ElementTree" not in sys.modules
+""",
+            str(tmp_path),
+        ],
+        check=True,
+    )

@@ -3,18 +3,13 @@
 
 Two services use them, each with its own entry for each profile: the managed gateway and the lease timer ("leases")."""
 
-import csv
 import hashlib
-import io
 import json
 import os
-import plistlib
 import subprocess
 import sys
 import tempfile
 import time
-import xml.etree.ElementTree as ET
-import zipfile
 from pathlib import Path
 
 TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
@@ -101,6 +96,8 @@ def units(spec):
     name = spec["name"]
     command = arguments(spec)
     if sys.platform == "darwin":
+        import plistlib
+
         plist = {"Label": name, "ProgramArguments": command, "RunAtLoad": True, "StartInterval": 300}
         return {Path.home() / f"Library/LaunchAgents/{name}.plist": plistlib.dumps(plist)}
     root = Path(spec["unit_config"]) / "systemd/user"
@@ -124,6 +121,8 @@ def units(spec):
 
 
 def win_xml(spec):
+    import csv
+    import io
     from xml.sax.saxutils import escape
 
     account, sid = next(csv.reader(io.StringIO(run(["whoami", "/user", "/fo", "csv", "/nh"]).stdout)))
@@ -161,6 +160,8 @@ def last_task_result(home):
 
 
 def read_task(name):
+    import xml.etree.ElementTree as ET
+
     # A missing task is distinct from a scheduler or access failure.
     script = (
         "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); "
@@ -212,6 +213,8 @@ def inspect(spec):
         if task is None:
             return False, False
         actual, enabled = task
+        import xml.etree.ElementTree as ET
+
         expected = fields(ET.fromstring(win_xml(spec)))
         observed = fields(actual)
         if observed[3]:
@@ -302,6 +305,8 @@ def disable(spec):
 
 
 def missing_interpreter(launcher):
+    import zipfile
+
     try:
         with zipfile.ZipFile(launcher) as archive:
             line = archive.read("__main__.py").splitlines()[0]
