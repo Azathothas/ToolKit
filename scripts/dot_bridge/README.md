@@ -231,6 +231,8 @@ Updating to this release replaces the older first installation and leaves its op
 
 If an installation was interrupted, update and doctor list unowned staging directories with a removal command. An earlier updater can report no change for client entries it repairs. From 0.1.14 through 0.1.17, the scheduled gateway check can also start that first version. Preview client repairs and automatic gateway restarts with `dot_bridge update --dry-run`. Use `dot_bridge update --keep-gateways` to leave gateways running and list profiles still using earlier versions. Run `dot_bridge gateway autostart enable` to re-enable a task disabled in Task Scheduler.
 
+On Windows, the update moves the enabled, unedited gateway check from 0.2.2 to pythonw.exe. The gateway and lease checks run without opening a console window.
+
 For the bootstrap scripts below, use `--ref dot-bridge-v0.2.3` on Unix or `-Ref dot-bridge-v0.2.3` on Windows.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Repeat setup for each CLI home after an upgrade.
@@ -9915,7 +9917,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/uploads/*.lock` | `Workers and cloud` | `upload_slots` | `One place each among the uploads that all programs of this user run at once` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 | `~/.local/state/dot-bridge/jobs/{name}/ on the lease` | `Workers and cloud` | `job_remote` | `A job of compute job: job.json has the command and its processes, end.json the exit code, log-* the output.` |
-| `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json.` |
+| `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json. On Windows, last-log.json records the last failure digest and log time.` |
 | `~/dot-bridge-shares/{receiver}/` | `Workers and cloud` | `share_folder` | `ssh_config, known_hosts, key and README.md for a receiver of compute share` |
 
 The per-user file `~/.dot_bridge/accounts/codex_limit.json` records Codex refusals. The adjacent `codex_checks.json` stores usage check times and early retry evidence. `codex_limit.json.lock` serializes writes to both files. Pool routing files for these models live under `D/pools/*/codex/`.

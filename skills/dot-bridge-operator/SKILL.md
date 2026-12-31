@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=5d09a98b0c80c5611387254a0a9310035386bdfe55984e67a0a9edbc7ac9ad91 -->
+<!-- bridge-sha256: PinnedSha256=36fedac3009300ae63e653ab1d9d89db5f88b21d456892ce8fdaf26305737d5f -->
 
 # dot-bridge-operator
 
@@ -3201,7 +3201,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/uploads/*.lock` | `Workers and cloud` | `upload_slots` | `One place each among the uploads that all programs of this user run at once` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 | `~/.local/state/dot-bridge/jobs/{name}/ on the lease` | `Workers and cloud` | `job_remote` | `A job of compute job: job.json has the command and its processes, end.json the exit code, log-* the output.` |
-| `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json.` |
+| `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Each task keeps its registration in receipt.json and records persistent launcher failures in failures.json. On Windows, last-log.json records the last failure digest and log time.` |
 | `~/dot-bridge-shares/{receiver}/` | `Workers and cloud` | `share_folder` | `ssh_config, known_hosts, key and README.md for a receiver of compute share` |
 
 Check refusals in `~/.dot_bridge/accounts/codex_limit.json`. See `codex_checks.json` beside it for usage check times and evidence of an early reset. Both writers use `codex_limit.json.lock`. Look in `D/pools/*/codex/` for routing records.
