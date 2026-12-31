@@ -882,7 +882,7 @@ def test_supervisor_records_abrupt_listener_exit(tmp_path, monkeypatch, listened
 
 def test_managed_listener_starts_while_event_marker_disk_stalls(tmp_path, monkeypatch):
     import threading
-    import time
+    from concurrent.futures import ThreadPoolExecutor
     from dot_bridge import events
 
     root = tmp_path / ".dot_bridge"
@@ -894,18 +894,18 @@ def test_managed_listener_starts_while_event_marker_disk_stalls(tmp_path, monkey
     def stall(path, *args, **kwargs):
         if path.name == "gateway-listening.port":
             entered.set()
-            release.wait(2)
+            release.wait()
         return write(path, *args, **kwargs)
 
     monkeypatch.setattr(gw, "atomic_write_text", stall)
-    try:
-        start = time.monotonic()
-        gw.listener_started(tmp_path, 8000, managed=True)
-        assert time.monotonic() - start < 1
-        assert entered.wait(1)
-    finally:
-        release.set()
-        events._flush(5)
+    with ThreadPoolExecutor(max_workers=1) as caller:
+        started = caller.submit(gw.listener_started, tmp_path, 8000, managed=True)
+        try:
+            assert entered.wait(30), "Marker write never started"
+            started.result(timeout=30)  # The listener must return while the disk is still blocked.
+        finally:
+            release.set()
+    events._flush(30)
     gw._listener_ended(root)
     assert [r["kind"] for r in events.read(tmp_path, None)] == ["gateway.started", "gateway.stopped"]
 
