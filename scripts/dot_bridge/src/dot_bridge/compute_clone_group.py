@@ -11,6 +11,10 @@ def park(group):
         pair = group.stored("pair")
         for name in ("authorized_keys", "tokens", "pairs", "known_hosts"):
             group.door.clear(group.TOP / name)
+        if pair and group.PODNET.exists():
+            for route in (pair, pair.get("login")):
+                if route:
+                    group.podnet("stop", route["name"])
         if group.SYSTEMD.is_dir() and (Path("/etc/systemd/system") / group.UNIT).is_file():
             subprocess.run(
                 ["sudo", "-n", "systemctl", "disable", "--now", group.UNIT], check=True, capture_output=True, timeout=90
@@ -19,8 +23,6 @@ def park(group):
         group.door.end(lambda: group.door.descendants(group.dials()))
         if group.running() or any(group.dials()):
             raise RuntimeError("Group access is still open.")
-        if pair and group.PODNET.exists():
-            group.podnet("stop", pair["name"])
         group.door.clear(group.TOP / "pair")
         group.ssh_config(None)
 

@@ -80,12 +80,14 @@ def test_withdrawn_group_keeps_source_identity_for_cancellation(tmp_path):
     for name in ("host", "client", "authorized_keys", "pair", "known_hosts", "pairs"):
         (top / name).write_text("fixture")
     left = []
+    (top / "podnet").touch()
     group = SimpleNamespace(
         TOP=top,
         UNIT="fixture.service",
         SYSTEMD=tmp_path / "absent",
-        PODNET=top / "unused",
-        stored=lambda name: {},
+        PODNET=top / "podnet",
+        podnet=lambda *args: left.append(args) or SimpleNamespace(returncode=0),
+        stored=lambda name: {"name": "primary", "login": {"name": "login"}},
         alone=nullcontext,
         shut=lambda: left.append("stopped"),
         running=lambda: None,
@@ -98,4 +100,4 @@ def test_withdrawn_group_keeps_source_identity_for_cancellation(tmp_path):
     compute_clone_group.park(group)
     assert (top / "host").read_text() == (top / "client").read_text() == "fixture"
     assert not (top / "authorized_keys").exists() and not (top / "pairs").exists()
-    assert left == ["stopped", "config"]
+    assert left == [("stop", "primary"), ("stop", "login"), "stopped", "config"]
