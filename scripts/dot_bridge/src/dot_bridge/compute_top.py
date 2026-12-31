@@ -158,6 +158,7 @@ def machine(home, profile, handle, row, now, workers=None):
         "expires_at": lease["expires_at"],
         "remaining_seconds": lease["remaining_seconds"],
         "kept_until": lease["kept_until"],
+        **{k: lease[k] for k in ("ends_if_pc_off_at", "least_left_seconds") if k in lease},
         "assigned_to": row["compute"].get("assigned_to"),
         "given_out": not row["compute"].get("fleet"),
         "shares": lease["shares"] or [],
@@ -208,7 +209,9 @@ def look(home, *, only=False):
         machines.extend(rows)
         errors.update(unread)
     machines.sort(key=lambda m: (m["profile"], m["name"] or "~", m["handle"]))
-    return {"schema": SCHEMA, "at": utc(now), "machines": machines, "errors": errors}
+    from .compute_lifecycle import pause_summary
+
+    return {"schema": SCHEMA, "at": utc(now), "machines": machines, "errors": errors, **pause_summary(machines)}
 
 
 def work_text(row):
@@ -274,6 +277,8 @@ def table(answer):
         from .compute_guest import old_kernel_text
 
         lines.append(old_kernel_text(sorted(names)))
+    if pause := answer.get("before_pause"):
+        lines.append(pause)
     return "\n".join([*lines, *(f"Could not read {what}: {code}" for what, code in answer["errors"].items())])
 
 

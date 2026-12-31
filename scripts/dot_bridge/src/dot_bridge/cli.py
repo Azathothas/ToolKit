@@ -4316,6 +4316,8 @@ def main(argv: list[str] | None = None) -> int:
                 for issue in report.get("issues", []):
                     if issue != report["auth"]["error"]:
                         print(issue)
+                if pause := report.get("lease_timer", {}).get("before_pause"):
+                    print(pause)
                 print("Repeat this command with --json for the full report.")
                 return 1
             _emit_quota_report(report, args.as_json)

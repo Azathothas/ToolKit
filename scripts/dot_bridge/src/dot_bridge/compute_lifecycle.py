@@ -307,6 +307,32 @@ def promised(row):
     return kept_until(row) if "admission" not in row["compute"] or was_admitted(row) else None
 
 
+def pause_window(home, row, grant, now):
+    until = promised(row)
+    if row.get("state") != "running" or until is None or min(until, grant) <= service_time(now):
+        return {}
+    return {"ends_if_pc_off_at": utc(grant), "least_left_seconds": keep_lead(row["compute"]["keep"], home)}
+
+
+def pause_summary(rows, name=None):
+    kept = [row for row in rows if row.get("ends_if_pc_off_at")]
+    if not kept:
+        return {}
+    end = min((row["ends_if_pc_off_at"] for row in kept), key=datetime.fromisoformat)
+    least = min(row["least_left_seconds"] for row in kept)
+    hours, rest = divmod(least, 3600)
+    minutes, seconds = divmod(rest, 60)
+    duration = " ".join(f"{n} {unit}" for n, unit in ((hours, "h"), (minutes, "min"), (seconds, "s")) if n)
+    moment = datetime.fromisoformat(end).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+    who = "the machine" if name else "the earliest kept machine"
+    text = (
+        f"If this PC goes off now, {who} ends at {moment}. While keep is renewing on this PC, "
+        f"at least {duration} remain, within one timer visit. "
+        f"Before a longer pause: dot_bridge compute extend {name or '--all'} --to-most."
+    )
+    return {"ends_if_pc_off_at": end, "least_left_seconds": least, "before_pause": text}
+
+
 def lifetime_text(row, grant, now):
     """`kept until TIME` or `expires in 2 h 5 min`, for people. A grant that is shorter than the request is renewed."""
     from .compute_admission import was_admitted
@@ -1064,6 +1090,7 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None, 
         timer = ensure(manager.home)
         out = projection(manager.home, worker, row)
         out.update(reason="keep_off" if off else "lease_kept", timer_process=timer)
+        out.update(pause_summary([out], out.get("name") or worker))
         if off:
             out["detail"] = f"The timer no longer renews this lease: {out.get('lifetime')}."
         else:
@@ -1662,6 +1689,10 @@ def projection(home, worker, row, *, launcher=None, timer_state=None, holder_pro
         out.update(row_lifetime(row, member["grant"], now))
         out["lifetime"] = lifetime_text(row, deadline, now)
         if (until := promised(row)) is not None and until > service_time(now):
+            if row.get("state") == "running" and out["remaining_seconds"] > 0:
+                out.update(
+                    ends_if_pc_off_at=out["service_expires_at"], least_left_seconds=keep_lead(member["keep"], home)
+                )
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
         if warning := expiry_warning(row, deadline, now, worker):
             out["warning"] = warning
@@ -1887,6 +1918,9 @@ STATUS_TIMES = (
 def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=False, saved_source=None):
     report, code = _command(manager, action, worker, dry_run, visible, skip_copy, saved_source)
     if action == "status":
+        if report.get("ends_if_pc_off_at"):
+            report["ends_if_pc_off_at"] = report["service_expires_at"]
+            report.update(pause_summary([report], report.get("name") or worker))
         for key in STATUS_TIMES:
             value = report.get(key)
             if isinstance(value, str) and value.endswith("Z"):
