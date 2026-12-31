@@ -160,7 +160,7 @@ The look has limits: caches, files under 20 MB in `/tmp`, data in `/dev/shm` and
 Back these up yourself. Keep all names for one hard-linked file under a single top-level workspace entry.
 
 After a finished replacement, `compute replace NAME --end-old --yes` ends `NAME-old` and buys nothing.
-It refuses while something lies only there: files, stopped containers or late changes. It names them.
+It refuses while something lies only there: files, stopped containers or late changes. It names the changed entries in `/workspace` and counts other files or containers that do not fit the list.
 Copy what you need with the printed commands. Then end the machine with `compute down NAME-old --yes`.
 
 After the copy, `--end-old` still refuses, because the files arrive under another name.
