@@ -70,6 +70,37 @@ def test_release_archive_download_errors_identify_the_next_step(tmp_path, monkey
     def limited(url, timeout):
         raise HTTPError(url, 429, "limited", {"Retry-After": "15"}, None)
 
-    monkeypatch.setattr(release_archive.urllib.request, "urlopen", limited)
+    monkeypatch.setattr(release_archive.release_opener, "open", limited)
     with pytest.raises(ValueError, match="rate limit.*Retry in 15 seconds"):
         release_archive.prepared_wheel("uv", source, "tree-" + "a" * 40, tmp_path / "wheels")
+
+
+def test_same_tree_from_another_commit_stops_before_build(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    source = release_archive.REPOSITORY + "/archive/" + "a" * 40 + ".zip"
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.comment = b"b" * 40
+        archive.writestr("repo/scripts/dot_bridge/pyproject.toml", b"approved project")
+    monkeypatch.setattr(release_archive, "open_release", lambda *a, **kw: BytesIO(buf.getvalue()))
+    monkeypatch.setattr(release_archive.subprocess, "run", lambda *a, **kw: pytest.fail("built another commit"))
+    with pytest.raises(ValueError, match="ZIP commit mismatch"):
+        release_archive.prepared_wheel(
+            "uv", source, "tree-c8f57ae84f04fe445ac9513140095313bcc53e0e", tmp_path / "cache"
+        )
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://example.invalid/file",
+        "http://codeload.github.com/file",
+        "https://github.com:8080/file",
+        "https://guest@github.com/file",
+    ],
+)
+def test_redirect_is_refused_before_contacting_another_origin(target):
+    request = release_archive.urllib.request.Request(release_archive.REPOSITORY + "/archive/ref.zip")
+    with pytest.raises(ValueError, match="redirect"):
+        release_archive.ReleaseRedirect().redirect_request(request, None, 302, "", {}, target)

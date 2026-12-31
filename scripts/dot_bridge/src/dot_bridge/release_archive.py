@@ -75,9 +75,24 @@ def limit_message(headers):
     return f"The release site rate limit was reached. Retry {when}. To install now, use a local release ZIP with its trusted SHA-256."
 
 
+class ReleaseRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        origin = urllib.parse.urlsplit(req.full_url)
+        target = urllib.parse.urlsplit(newurl)
+        allowed = {origin.netloc}
+        if origin.netloc == "github.com" and "/archive/" in origin.path:
+            allowed.add("codeload.github.com")
+        if target.scheme != "https" or target.netloc not in allowed:
+            raise ValueError("Unexpected release redirect. Check the release site and retry.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+release_opener = urllib.request.build_opener(ReleaseRedirect())
+
+
 def open_release(url, timeout):
     try:
-        return urllib.request.urlopen(url, timeout=timeout)
+        return release_opener.open(url, timeout=timeout)
     except urllib.error.HTTPError as exc:
         headers = exc.headers or {}
         if exc.code == 429 or (exc.code == 403 and headers.get("X-RateLimit-Remaining") == "0"):
@@ -261,10 +276,12 @@ def tree_id(entries, normalized=False):
     return git_object(b"tree", b"".join(record for _, record in sorted(records)))
 
 
-def unpack_project(archive_file, tree, expected_tree=None):
+def unpack_project(archive_file, tree, expected_tree=None, expected_commit=None):
     entries = {}
     reserved = getattr(ntpath, "isreserved", lambda part: PureWindowsPath(part).is_reserved())
     with zipfile.ZipFile(archive_file) as archive:
+        if expected_commit and archive.comment != expected_commit.encode("ascii"):
+            raise ValueError("Release ZIP commit mismatch. Check the requested commit before installing.")
         roots = {
             n[: -len("scripts/dot_bridge/pyproject.toml")]
             for n in archive.namelist()
@@ -347,13 +364,18 @@ def _prepare(uv, source, expected, cache, revision):
         os.name == "posix" and (cache.stat().st_uid != os.getuid() or cache.stat().st_mode & 0o022)
     ):
         raise ValueError("The release wheel cache is writable by another user or linked. Check its permissions.")
-    folder = cache / expected
     remote = source.startswith("https://")
     if remote and not re.fullmatch(
         r"https://github\.com/Azathothas/ToolKit/archive/[A-Za-z0-9._/-]+\.zip(?:#subdirectory=scripts/dot_bridge)?",
         source,
     ):
         raise ValueError("Download the mirror ZIP and pass its local path to the installer.")
+
+    pin = re.fullmatch(re.escape(REPOSITORY) + r"/archive/([0-9a-f]{40})\.zip", source.partition("#")[0])
+    commit = pin[1] if pin else None
+    # A wheel from a ZIP with the same tree can belong to a different commit.
+    key = hashlib.sha256(f"{commit}/{expected}".encode("ascii")).hexdigest() if commit else expected
+    folder = cache / key
 
     def cached():
         wheel = wheel_in(folder, revision)
@@ -382,7 +404,7 @@ def _prepare(uv, source, expected, cache, revision):
                 destination.write(block)
         if not tree and digest.hexdigest() != expected:
             raise ValueError("Release ZIP SHA-256 mismatch. Check the archive against the published checksum.")
-        project = unpack_project(archive_file, scratch / "src", tree)
+        project = unpack_project(archive_file, scratch / "src", tree, commit)
         subprocess.run(
             [uv, "build", "--wheel", "--python", "3.13", "--out-dir", output, project], stdout=sys.stderr, check=True
         )

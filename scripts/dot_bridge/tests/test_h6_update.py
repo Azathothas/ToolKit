@@ -1169,7 +1169,7 @@ def test_install_pins_archive_before_starting_uv(tmp_path, monkeypatch, sha):
         assert url.endswith("/commits/refs/tags/" + tag + "?per_page=1")
         return BytesIO(json.dumps(dict(sha=sha, commit={"tree": {"sha": "b" * 40}})).encode())
 
-    monkeypatch.setattr(updater.urllib.request, "urlopen", commit)
+    monkeypatch.setattr(updater.release_archive.release_opener, "open", commit)
     monkeypatch.setattr(updater, "_populate_release", lambda folder, cmd, tree: calls.append((cmd[-1], tree)))
     cmd = [
         "uv",
@@ -1259,7 +1259,7 @@ def test_release_lookup_reports_retry_without_using_invalid_metadata(update, mon
         return BytesIO(b"<html>" if response == "html" else b"null")
 
     monkeypatch.setattr(updater, "release", actual_release)
-    monkeypatch.setattr(updater.urllib.request, "urlopen", answer)
+    monkeypatch.setattr(updater.release_archive.release_opener, "open", answer)
     result = updater.update_release(args)
     assert expected in result["error"].lower()
     assert "retry" in result["error"].lower()
@@ -1287,6 +1287,7 @@ def test_preview_then_apply_reuses_the_verified_archive(tmp_path, monkeypatch):
     tree = "tree-c8f57ae84f04fe445ac9" + "513140095313bcc53e0e"
     archive = tmp_path / "snapshot.zip"
     with zipfile.ZipFile(archive, "w") as package:
+        package.comment = b"a" * 40
         package.writestr("repo/scripts/dot_bridge/pyproject.toml", b"approved project")
     downloads = []
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "cache"))
@@ -1296,7 +1297,7 @@ def test_preview_then_apply_reuses_the_verified_archive(tmp_path, monkeypatch):
         downloads.append(url)
         return archive.open("rb")
 
-    monkeypatch.setattr(updater.urllib.request, "urlopen", fetch)
+    monkeypatch.setattr(updater.release_archive.release_opener, "open", fetch)
 
     def build(argv, **kwargs):
         output = argv[-2]

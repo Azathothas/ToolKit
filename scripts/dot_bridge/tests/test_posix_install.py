@@ -516,6 +516,7 @@ def test_uninstall_removes_only_schedules_for_its_launcher(published, monkeypatc
 
 @pytest.mark.parametrize("reply", ["a" * 40, "<html>temporarily unavailable</html>", "abcd"])
 def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
+    import hashlib
     import json
     import zipfile
 
@@ -526,6 +527,7 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
     tag = "dot-bridge-v0.2.5"
     archive_url = updater.archive_url("a" * 40).partition("#")[0]
     with zipfile.ZipFile(tmp_path / "archive.zip", "w") as z:
+        z.comment = b"a" * 40
         z.writestr("repo/scripts/dot_bridge/pyproject.toml", b"approved project")
     metadata = (
         json.dumps({"sha": reply, "commit": {"tree": {"sha": tree}}})
@@ -550,7 +552,7 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
         "    argv[-2].mkdir()\n"
         "    with zipfile.ZipFile(argv[-2] / 'dot_bridge-0.2.5-py3-none-any.whl', 'w') as wheel:\n"
         "        wheel.writestr('dot_bridge-0.2.5.dist-info/METADATA', 'Name: dot-bridge\\nVersion: 0.2.5\\n')\n"
-        "subprocess.run = build\nurllib.request.urlopen = fetch\nsys.argv = sys.argv[2:]\nexec(sys.stdin.read())\n"
+        "subprocess.run = build\nurllib.request.OpenerDirector.open = staticmethod(fetch)\nsys.argv = sys.argv[2:]\nexec(sys.stdin.read())\n"
     )
     python.chmod(0o755)
     executable(
@@ -571,7 +573,10 @@ def test_release_ref_installs_only_a_resolved_commit(tmp_path, reply):
     if reply == "a" * 40:
         assert result.returncode == 19, result.stderr
         wheel = Path(uv_log.read_text(encoding="utf-8").splitlines()[-1])
-        assert wheel.is_file() and wheel.parent.name == "tree-" + tree
+        assert wheel.is_file()
+        assert (wheel.parent / "archive.sha256").read_text() == hashlib.sha256(
+            (tmp_path / "archive.zip").read_bytes()
+        ).hexdigest()
     else:
         assert result.returncode != 0 and not uv_log.exists()
 

@@ -27,7 +27,7 @@ def test_exhausted_core_quota_reports_reset_and_immediate_install(monkeypatch):
             io.BytesIO(payload),
         )
 
-    monkeypatch.setattr(release_archive.urllib.request, "urlopen", limited)
+    monkeypatch.setattr(release_archive.release_opener, "open", limited)
     with pytest.raises(ValueError) as error:
         release_archive.release_metadata(release_archive.COMMIT_API)
     assert "2026-12-31 13:46 UTC" in str(error.value)
@@ -40,6 +40,6 @@ def test_invalid_reset_still_reports_the_limit(monkeypatch, reset):
     def limited(url, timeout):
         raise HTTPError(url, 429, "", {"X-RateLimit-Reset": reset}, None)
 
-    monkeypatch.setattr(release_archive.urllib.request, "urlopen", limited)
+    monkeypatch.setattr(release_archive.release_opener, "open", limited)
     with pytest.raises(ValueError, match="rate limit.*local"):
         release_archive.release_metadata(release_archive.COMMIT_API)
