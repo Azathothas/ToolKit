@@ -176,3 +176,43 @@ def test_failed_checks_log_once_per_streak_and_hour(windows, monkeypatch, kind, 
     assert len(lines) == 4
     assert all(f"ERROR dot_bridge.{logger} " in line and "must-stay-private" not in line for line in lines)
     assert ["first failure" in line for line in lines] == [True, True, False, False]
+
+
+@pytest.mark.parametrize("action", ["status", "enable", "disable", "uninstall"])
+@pytest.mark.parametrize("task_new,receipt_new", [(False, True), (True, False), (False, False), (True, True)])
+def test_gateway_operations_recognize_both_forms(task, monkeypatch, action, task_new, receipt_new):
+    from dot_bridge import autostart, upgrade_install
+
+    (home, launcher), spec, old, helper, receipt, state = task
+    launcher.parent.mkdir(parents=True)
+    launcher.touch()
+    monkeypatch.setattr(autostart, "installed_command", lambda: launcher)
+    monkeypatch.setattr(autostart.Gateway, "require_ready", lambda *_: None)
+    helper.write_bytes(Path(scheduler.__file__).read_bytes())
+    if receipt_new:
+        receipt.write_text(json.dumps(spec))
+    if task_new:
+        state["xml"] = ET.fromstring(scheduler.win_xml(spec))
+    run = scheduler.run
+
+    def delete(argv, **kw):
+        if "/Delete" in argv:
+            state["xml"] = None
+            return
+        return run(argv, **kw)
+
+    monkeypatch.setattr(scheduler, "run", delete)
+    if action == "uninstall":
+        upgrade_install.uninstall_schedules(launcher, preview=False)
+    else:
+        result = autostart.registration(home, action)
+        if action == "status":
+            assert not result["drift"]
+            assert ("update" in result.get("detail", "").lower()) == (not task_new)
+            assert receipt.exists() and not state["calls"]
+            return
+        if action == "enable":
+            assert json.loads(receipt.read_bytes()) == spec
+            assert scheduler.fields(state["xml"])[1] == spec["python"]
+            return
+    assert state["xml"] is None and not receipt.exists()

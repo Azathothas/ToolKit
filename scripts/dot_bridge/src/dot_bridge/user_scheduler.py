@@ -204,29 +204,41 @@ def fields(xml):
     ]
 
 
+def windows_gateway(spec):
+    return (
+        sys.platform == "win32"
+        and "kind" not in spec
+        and Path(spec["python"]).name.lower() in ("python.exe", "pythonw.exe")
+    )
+
+
+def windows_registration(spec):
+    """Return presence, definition drift and the observed action from one scheduler query."""
+    import xml.etree.ElementTree as ET
+
+    task = read_task(spec["name"])
+    if task is None:
+        return False, False, None
+    actual, enabled = task
+    expected = ET.fromstring(win_xml(spec))
+    path = "Actions/Exec/Command"
+    namespace = {"": TASK_NS}
+    command = actual.findtext(path, namespaces=namespace)
+    if (
+        windows_gateway(spec)
+        and command
+        and Path(command)
+        in (Path(spec["python"]).with_name("python.exe"), Path(spec["python"]).with_name("pythonw.exe"))
+    ):
+        expected.find(path, namespaces=namespace).text = command
+    drift = not enabled or _task_definition(actual, spec["name"]) != _task_definition(expected, spec["name"])
+    return True, drift, command
+
+
 def inspect(spec):
     name = spec["name"]
     if sys.platform == "win32":
-        task = read_task(name)
-        if task is None:
-            return False, False
-        actual, enabled = task
-        import xml.etree.ElementTree as ET
-
-        expected = fields(ET.fromstring(win_xml(spec)))
-        observed = fields(actual)
-        if observed[3]:
-            observed[3] = observed[3].casefold()
-        expected[3] = expected[3].casefold()
-        # The scheduler omits enabled=true and LeastPrivilege when exporting defaults.
-        for i, default in ((5, "LeastPrivilege"), (7, "true"), (8, "true"), (9, "true")):
-            observed[i] = observed[i] or default
-        return True, (
-            not enabled
-            or observed != expected
-            or len(actual.findall("{" + TASK_NS + "}Actions/*")) != 1
-            or len(actual.findall("{" + TASK_NS + "}Triggers/*")) != 2
-        )
+        return windows_registration(spec)[:2]
     files = units(spec)
     present = any(path.exists() for path in files)
     if sys.platform == "darwin":
@@ -291,6 +303,11 @@ def _register_xml(name, xml, existing):
         run(["schtasks.exe", "/Create", "/TN", name, "/XML", str(path), *(["/F"] if existing else [])])
 
 
+def shipped_check(content):
+    shipped = "6a45aa43e2c78b93f31276e55febcf2664bed4075d6a3373d133b48b5fb1efdf"
+    return hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest() == shipped
+
+
 def upgrade_gateway_task(home, launcher, *, preview=False):
     """Finish an owned Windows scheduler upgrade, including either interrupted receipt state."""
     import xml.etree.ElementTree as ET
@@ -319,12 +336,12 @@ def upgrade_gateway_task(home, launcher, *, preview=False):
         expected.find("Actions/Exec/Command", namespaces={"": TASK_NS}).text = legacy["python"]
         if actual != _task_definition(expected, name):
             return False
-    shipped = "6a45aa43e2c78b93f31276e55febcf2664bed4075d6a3373d133b48b5fb1efdf"
-    refresh = not helper.exists() or hashlib.sha256(read(helper).replace(b"\r\n", b"\n")).hexdigest() == shipped
+
+    refresh = not helper.exists() or shipped_check(read(helper))
     if not preview:
         if change_action:
             _register_xml(name, xml, True)
-            if inspect(spec) != (True, False):
+            if windows_registration(spec) != (True, False, spec["python"]):
                 raise OSError("The gateway task differs after registration.")
         if refresh:
             atomic(helper, Path(__file__).read_bytes())

@@ -65,7 +65,17 @@ def registration(home, action, *, dry_run=False, service=Gateway):
             if dry_run or not service.matches(saved, spec):
                 return {"refused": True, "reason": "Registration does not match this installation."}
             return service.check(home, launcher)
-        installed, drift = scheduler.inspect(spec)
+        windows = scheduler.windows_gateway(spec)
+        legacy_action = False
+        receipt_matches = saved == spec
+        if windows:
+            old = dict(spec, python=str(Path(spec["python"]).with_name("python.exe")))
+            receipt_matches = receipt_matches or saved == old
+            installed, drift, command = scheduler.windows_registration(spec)
+            legacy_action = installed and not drift and receipt_matches and command == old["python"]
+        else:
+            installed, drift = scheduler.inspect(spec)
+        content = helper.read_bytes() if helper.is_file() else None
         drift = bool(
             (installed or saved)
             and (
@@ -73,9 +83,8 @@ def registration(home, action, *, dry_run=False, service=Gateway):
                 or not installed
                 or not launcher.is_file()
                 or not home.is_dir()
-                or saved != spec
-                or not helper.is_file()
-                or helper.read_bytes() != source
+                or not receipt_matches
+                or (content != source and not (windows and content and scheduler.shipped_check(content)))
             )
         )
         out = dict(
@@ -89,18 +98,26 @@ def registration(home, action, *, dry_run=False, service=Gateway):
             dry_run=dry_run,
         )
         if action == "status":
+            if legacy_action:
+                out["detail"] = (
+                    "The scheduled gateway check still uses python.exe and can open a window. The next dot_bridge update switches it to pythonw.exe."
+                )
             return out
         if installed and not saved:
             raise ValidationError("A scheduler entry with this name has no matching ownership receipt.")
         if action == "enable":
             service.require_ready(home, launcher)
-            if dry_run or (installed and not drift):
+            if dry_run or (installed and not drift and not legacy_action and saved == spec and content == source):
                 return out
             scheduler.atomic(receipt, json.dumps(spec).encode())
             try:
                 scheduler.atomic(helper, source)
                 scheduler.enable(spec, installed)
-                registered, differs = scheduler.inspect(spec)
+                if windows:
+                    registered, differs, command = scheduler.windows_registration(spec)
+                    differs = differs or command != spec["python"]
+                else:
+                    registered, differs = scheduler.inspect(spec)
                 if not registered or differs:
                     raise ValidationError("The scheduler did not retain the expected registration.")
             except BaseException:

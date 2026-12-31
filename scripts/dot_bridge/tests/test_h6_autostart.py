@@ -28,6 +28,10 @@ def test_registration_drift_ownership_and_cleanup(profile, monkeypatch, capsys):
     monkeypatch.setattr(user_scheduler, "inspect", lambda spec: (spec["name"] in entries, False))
     monkeypatch.setattr(user_scheduler, "enable", lambda spec, existing: entries.update({spec["name"]: spec}))
 
+    monkeypatch.setattr(
+        user_scheduler, "windows_registration", lambda spec: (spec["name"] in entries, False, spec["python"])
+    )
+
     def remove(spec):
         entries.pop(spec["name"])
         root = user_scheduler.state_dir(spec["name"])
