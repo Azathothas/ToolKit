@@ -24,11 +24,11 @@ from pathlib import Path
 
 from .capabilities import INDEX
 from .cloud_env import TOOL_OUTPUT_NOTE
-from .distribution import resource
 from .errors import PolicyRefusal
 from .result_files import MAX_RESULT_FILE_BYTES
 
 # --- defaults ---
+DEFAULT_TOOL_TIMEOUT_SEC = 300
 
 DEFAULT_BACKEND = "dots"
 BACKENDS = ("dots", "codex")
@@ -775,7 +775,22 @@ def catalog_views(report):
 
 # --- SKILL.md generated blocks ---
 
-SKILL_PATH = resource("SKILL.md")
+
+def __getattr__(name):
+    # Tool listings need the specification, but only skill readers need package metadata.
+    if name == "SKILL_PATH":
+        from .distribution import resource
+
+        global SKILL_PATH
+        SKILL_PATH = resource("SKILL.md")
+        return SKILL_PATH
+    raise AttributeError(name)
+
+
+def _skill_path():
+    return sys.modules[__name__].SKILL_PATH
+
+
 _BLOCK = re.compile(
     r"(<!-- agent_spec:begin (?P<name>[a-z_]+) -->\n)(?P<body>.*?)(<!-- agent_spec:end (?P=name) -->)", re.S
 )
@@ -983,7 +998,6 @@ def input_limit_rows() -> list[str]:
 
 
 def _limits_block() -> str:
-    from .install_mcp import DEFAULT_TOOL_TIMEOUT_SEC
 
     o = OVERHEAD
     return "\n".join(
@@ -1086,7 +1100,7 @@ _STAMP = re.compile(r"<!-- agent_spec:begin stamp -->\nTool spec `(?P<hash>[0-9a
 
 def skill_stamp(paths: list[Path] | None = None) -> str | None:
     """The spec hash stamped in the skill (the first readable of `paths`, default the checkout's skill)."""
-    for path in paths or [SKILL_PATH]:
+    for path in paths or [_skill_path()]:
         try:
             m = _STAMP.search(Path(path).read_text(encoding="utf-8"))
         except OSError:
@@ -1120,7 +1134,7 @@ def main(argv: list[str] | None = None) -> int:
 
         print(run(write=True))
         return 0
-    path = Path(args[args.index("--path") + 1]) if "--path" in args else SKILL_PATH
+    path = Path(args[args.index("--path") + 1]) if "--path" in args else _skill_path()
     text = path.read_text(encoding="utf-8")
     new = render_skill(text)
     if "--write-skill" in args:

@@ -1361,15 +1361,20 @@ class AgentTeam:
         fork_seed=None,
         gateway_activity=None,
     ):
-        from .install_mcp import validate_worker_effort, validate_worker_model
         from .worker_plane import fork_seed_policy
 
         effort = default_effort or bridge_env.get("DOT_BRIDGE_DEFAULT_EFFORT", "").strip()
+        if effort:
+            from .install_mcp import validate_worker_effort
+
         self.default_effort = validate_worker_effort(effort) if effort else None
         self.codex_default_effort = codex_default_effort
         self.effort_source = "server --default-effort" if default_effort else "server DOT_BRIDGE_DEFAULT_EFFORT"
         # An operator's choice counts as a named model: a refusal is reported, never replaced.
         model = default_model or bridge_env.get("DOT_BRIDGE_DEFAULT_MODEL", "").strip()
+        if model:
+            from .install_mcp import validate_worker_model
+
         self.default_model = validate_worker_model(model) if model else None
         self.fork_seed = fork_seed_policy(fork_seed)
         self.client_roots = None
@@ -8449,12 +8454,14 @@ class AgentTeam:
         return {**page, "text_omitted": True, "written": written}
 
     @staticmethod
-    def version_info():
+    def version_info(*, check_skill=True):
         """This server's version and spec hash, and the checkout skill's stamp when it differs."""
         from . import __version__
 
         mine = spec_hash()
         out = {"server_version": f"{__version__}+{mine}"}
+        if not check_skill:
+            return out
         stamp = spec_mod.skill_stamp()
         if stamp != mine:
             out["advisory"] = (

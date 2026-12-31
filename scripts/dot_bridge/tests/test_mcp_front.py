@@ -51,6 +51,8 @@ def session(tmp_path):
         assert done.returncode == code, done.stderr[-2000:]
         if imports:
             modules = [line.split(b"|")[-1].strip() for line in done.stderr.splitlines()]
+            if imports == "modules":
+                return modules
             return modules.count(b"dot_bridge.agents"), modules.count(b"dot_bridge.cli")
         if wire:
             return done.stdout
@@ -287,3 +289,10 @@ def test_first_session_caches_before_any_call_in_a_new_profile(session, tmp_path
     again, loaded = session(HELLO, READY, LIST)
     assert again == first[:2]
     assert not loaded
+
+
+def test_listing_defers_unrelated_imports(session):
+    cold = session(HELLO, READY, LIST, imports="modules")
+    warm = session(HELLO, READY, LIST, imports="modules")
+    assert b"dot_bridge.distribution" not in cold
+    assert b"dot_bridge.profile_paths" not in warm

@@ -40,6 +40,7 @@ from .catalog import (
     is_managed_catalog,
     local_catalog_path,
 )
+from .agent_spec import DEFAULT_TOOL_TIMEOUT_SEC
 from .distribution import CHECKOUT, installed_command
 from .errors import ValidationError
 from .settings_text import REWRITE_NOTICE, Toml, parse_toml, same
@@ -60,7 +61,6 @@ DEFAULT_MODEL_PROVIDER_ENV_KEY = "DOT_BRIDGE_HTTP_TOKEN"
 # The gateway's usage route, relative to base_url (".../v1"). Codex calls it for account/rateLimits/read
 # when the provider authenticates with its own token (it refuses usage_url otherwise).
 USAGE_ROUTE = "/codex/usage"
-DEFAULT_TOOL_TIMEOUT_SEC = 300
 DEFAULT_STARTUP_TIMEOUT_SEC = 30
 SHIM_MODE = 0o755
 
