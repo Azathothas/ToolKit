@@ -139,6 +139,7 @@ def _emulate(folder, stop):
             result = replace_files.save_baseline(root, root.parent / "baseline.json", *args)
         elif verb == "retirement":
             result = replace_files.retirement_changes(root, root.parent / "baseline.json", *args)
+            die("timer-scan")
         elif verb == "changes":
             paths = replace_files.changed_paths(root, root.parent / "baseline.json", notice=args[0])
             result = dict(paths=paths[:5], total=len(paths))
@@ -492,13 +493,6 @@ def check_timer(manager, old, disk, mp, die, machine):
         return initial + 18000 if ledger.exists() else initial
 
     mp.setattr(life, "grant_deadline", grant_deadline)
-    inventory = replace.work.inventory
-
-    def scan(*args):
-        die("timer-scan")
-        return inventory(*args)
-
-    mp.setattr(replace.work, "inventory", scan)
     append = events._append
 
     def notice(*args, **kwargs):
