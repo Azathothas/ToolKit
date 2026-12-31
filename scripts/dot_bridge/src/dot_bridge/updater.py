@@ -851,7 +851,7 @@ def old_base_advice():
             if state.get("status") == "manual":
                 return state["message"]
             if state.get("status") == "pending":
-                return f"Replacement of the first installation ({TAG.fullmatch(base)[1]}) is pending."
+                return None  # Doctor reports the pending replacement as an issue.
         if row := old_base(base, f"dot-bridge-v{__version__}"):
             return f"{row['problem']} {row['command']}"
     return None

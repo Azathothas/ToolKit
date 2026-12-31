@@ -14,6 +14,40 @@ from .profiles import ProfileContext
 
 
 def unconfigured_gateway(profile: ProfileContext) -> str | None:
+    """Local issues affecting this profile's launcher or its managed gateway."""
+    gateway = _unused_gateway(profile)
+    publication = _pending_publication(profile.codex_home)
+    return " ".join(filter(None, (gateway, publication))) or None
+
+
+def _pending_publication(home):
+    import sys
+    from . import updater
+    from .compute_autostart import leases
+
+    root = updater.install_root()
+    tag = "dot-bridge-v" + updater.__version__
+    if updater.os.name == "nt" and (blocked := updater.pending_launchers(root)):
+        message = updater.publication_preview(blocked, updater.public_launcher(root).parent, tag)["message"]
+    else:
+        if root == Path(sys.prefix):
+            return None
+        try:
+            state = json.loads(read_shared(root / updater.VERSIONS / "first-publication.json"))
+        except FileNotFoundError:
+            return None
+        if state.get("tag") != tag or state.get("status") != "pending":
+            return None
+        message = (
+            f"{updater.__version__} is selected. Launcher replacement is pending. "
+            "Check progress with dot_bridge version --json."
+        )
+    if count := len(leases(home)):
+        message += f" This profile has {count} active lease(s). Leave the lease timer running."
+    return message
+
+
+def _unused_gateway(profile):
     """Only a cg_profile home has an expectation about the presence of a gateway."""
     home = profile.codex_home
     path = profile.config_path
@@ -28,10 +62,8 @@ def unconfigured_gateway(profile: ProfileContext) -> str | None:
     if any((registry.get(p.name) or {}).get("gateway") is not None for p in owners):
         return None
     owner = managed_owner(home)
-    if owner["running"]:
+    if owner["running"] and not owner.get("in_use"):
         message = f"Managed gateway on port {owner['port']} has no gateway entry."
-        if owner.get("in_use"):
-            message += " The active provider uses this gateway."
         from .remote_mcp import _quote
 
         return f"{message} Run dot_bridge --codex-home {_quote(str(home))} gateway stop --if-unused"

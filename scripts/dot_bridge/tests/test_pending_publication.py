@@ -410,3 +410,41 @@ def test_installer_verifies_a_held_022_candidate_with_the_bootstrap(pending, tmp
     (bins / "cg_profile.exe").write_text("unrelated")
     with pytest.raises(ValueError, match="launcher"):
         exec(code, {"print": answers.append})
+
+
+def test_doctor_names_holders_and_leases_as_issue(pending, monkeypatch, capsys):
+    from dot_bridge import cli, compute_autostart, updater
+
+    root, bins, _, _, _, _ = pending
+    home = root.parents[1]
+    monkeypatch.setattr(updater, "install_root", lambda: root)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(updater, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(updater, "public_launcher", lambda _: bins / "dot_bridge.exe")
+    monkeypatch.setattr(bootstrap, "holders", lambda target: [42] if target == bins / "dot_bridge.exe" else [])
+    monkeypatch.setattr(bootstrap, "owner_counts", lambda pids: {"editor.exe": 1} if pids else {})
+    monkeypatch.setattr(compute_autostart, "leases", lambda _: {"one": {"compute": {}}})
+    monkeypatch.setattr(compute_autostart, "timer_health", lambda _: dict(leases=1, running=True))
+    cli.main(["--codex-home", str(home), "doctor", "--local-only", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert any("editor.exe" in line and "lease" in line and "automatically" in line for line in report["issues"])
+    assert not any("editor.exe" in line for line in report["advisories"] if line)
+
+
+def test_queued_publication_is_not_just_advice(tmp_path, monkeypatch, capsys):
+    from dot_bridge import cli, updater
+
+    home = tmp_path / "home/user"
+    home.mkdir(parents=True)
+    versions = tmp_path / updater.VERSIONS
+    versions.mkdir()
+    (versions / "first-publication.json").write_text(
+        json.dumps(dict(tag="dot-bridge-v" + updater.__version__, status="pending"))
+    )
+    monkeypatch.setattr(updater, "install_root", lambda: tmp_path)
+    monkeypatch.setattr(updater, "installed_base_tag", lambda _: "dot-bridge-v0.2.2")
+    cli.main(["--codex-home", str(home), "doctor", "--local-only", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert any("Launcher replacement is pending" in line for line in report["issues"])
+    assert not any("first installation" in line for line in report["advisories"] if line)

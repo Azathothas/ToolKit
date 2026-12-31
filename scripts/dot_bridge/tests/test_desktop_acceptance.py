@@ -565,3 +565,23 @@ def test_doctor_repair_targets_the_exact_profile_path(tmp_path, monkeypatch):
     capture = "exec " + shlex.quote(sys.executable) + " -c 'import sys,json;print(json.dumps(sys.argv[1:]))' "
     args = json.loads(subprocess.check_output([shell, "-c", capture + command]))
     assert args == ["--codex-home", str(home), "gateway", "stop", "--if-unused"]
+
+
+def test_doctor_keeps_gateway_used_by_active_provider(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import doctor, gateway
+
+    home = tmp_path / "home/user"
+    root = home / ".dot_bridge"
+    root.mkdir(parents=True)
+    (root / "managed.json").write_text('{"port":18444,"instance":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mode":"worker"}')
+    (home / "config.toml").write_text(
+        'model_provider="local"\n[model_providers.local]\nbase_url="http://127.0.0.1:18444/v1"\n'
+    )
+    cfg = tmp_path / "profiles.json"
+    cfg.write_text('{"profiles":{"example":{}}}')
+    owner = SimpleNamespace(name="example", codex_home=home, share_codex_home=False)
+    profile = SimpleNamespace(codex_home=home, config_path=cfg, discovered=[owner])
+    monkeypatch.setattr(gateway, "_active", lambda *_: True)
+    assert gateway.managed_owner(home)["in_use"]
+    assert doctor.unconfigured_gateway(profile) is None
