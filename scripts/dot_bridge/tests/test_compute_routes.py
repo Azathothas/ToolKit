@@ -1809,3 +1809,19 @@ def test_transient_check_keeps_working_ssh_as_the_next_action(lease):  # noqa: F
     out = admission.derive(lease.m, HANDLE, row)
     assert out["state"] == "degraded" and out["ssh_argv"]
     assert out["next_argv"] == out["ssh_argv"]
+
+
+def test_successful_session_skips_status_projection_but_refusal_keeps_it(lease, monkeypatch):  # noqa: F811
+    admitted_row(lease)
+    monkeypatch.setattr(admission, "live_proof", Mock(return_value=({"boot_id": "boot-1"}, time.time() + 9000)))
+    ssh = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(session, "ssh", ssh)
+    projection = Mock(wraps=admission.compute_lifecycle.projection)
+    monkeypatch.setattr(admission.compute_lifecycle, "projection", projection)
+    assert admission.connect(lease.m, args_for()) == (None, 0)
+    projection.assert_not_called()
+
+    ssh.side_effect = BridgeError("Session ended")
+    result, code = admission.connect(lease.m, args_for())
+    assert code and result["handle"] == HANDLE and "autostart" in result
+    projection.assert_called_once()

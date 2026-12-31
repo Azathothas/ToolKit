@@ -630,9 +630,15 @@ def unfinished(row, name):
     )
 
 
-def derive(manager, worker, row):
+def derive(manager, worker, row, *, report=True):
     member = row["compute"]
-    out = compute_lifecycle.projection(manager.home, worker, row)
+    # A foreground login uses the same admission decision, but only displays the status details on refusal.
+    if report:
+        out = compute_lifecycle.projection(manager.home, worker, row)
+    else:
+        out = dict(name=compute_session.alias_of(member))
+        if "guest_options" in member:
+            out["guest_name"] = (member.get("uml_identity") or {}).get("name")
     checks = {k: v for k, v in member.get("checks", {}).items() if k != "R8"}
     checks["R8"] = lease_timer_check(manager, worker, row)
     core, tools = check_groups(member, checks)
@@ -2519,7 +2525,7 @@ def connect(manager, args, *, attempt=0):
             bulk = way in ("rendezvous", compute_platform.ROUTE)  # Not certified, and prepared on connect.
             verification_route = "auto" if bulk else args.route
             snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": verification_route}}
-            derived = derive(manager, worker, snapshot)
+            derived = derive(manager, worker, snapshot, report=getattr(args, "as_json", False))
             out = derived
             require(out["ssh_argv"], "Insufficient lifetime or no verified SSH route.")
             token = None if args.as_json else issue(member, "session")
@@ -2553,6 +2559,12 @@ def connect(manager, args, *, attempt=0):
         with compute_session.ticket(token):
             return attach_or_run(manager, worker, member, grant, chosen, args)
     except FAILURES as exc:
+        if derived is not None and not args.as_json:
+            # The SSH error remains authoritative if reading local display details also fails.
+            detail = compute_lifecycle.result(manager.home, worker)
+            with suppress(Exception):
+                detail = compute_lifecycle.projection(manager.home, worker, snapshot)
+            out = derived = {**detail, **derived}
         reason = getattr(exc, "code", type(exc).__name__)
         if reason == "command_outcome_unknown":
             if isinstance(exc, BridgeError) and exc.details.get("reason") == "timeout":
