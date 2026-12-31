@@ -367,7 +367,8 @@ def test_missing_recovery_releases_an_unspent_source_claim(tmp_path, monkeypatch
     assert swap.Plan.for_target(tmp_path, "work").read()["finished"]
 
 
-def test_resumed_batch_checks_reserved_guest_before_another_purchase(monkeypatch):
+@pytest.mark.parametrize("ready", [True, False])
+def test_resumed_batch_checks_reserved_guest_before_another_purchase(monkeypatch, ready):
     from types import SimpleNamespace
     from dot_bridge import compute_replace_candidates as candidates
     from dot_bridge.errors import BridgeError
@@ -383,7 +384,7 @@ def test_resumed_batch_checks_reserved_guest_before_another_purchase(monkeypatch
         handle="old",
         id="op",
         names=["first", "second"],
-        candidates={"first": {"handle": "paid", "ready": True}},
+        candidates={"first": {"handle": "paid", "ready": ready}},
         deadline=10**10,
     )
     monkeypatch.setattr(
@@ -395,3 +396,32 @@ def test_resumed_batch_checks_reserved_guest_before_another_purchase(monkeypatch
     with pytest.raises(BridgeError) as stopped:
         candidates.admit(manager, item, lambda: None)
     assert stopped.value.code == "exchange_recovery_unverified"
+
+
+def test_unfit_checks_later_guest_recovery_before_buying_for_first_source(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import compute_replace as swap
+
+    rows = {
+        name: dict(state="running", compute=dict(alias=name, guest_options={}, generation=name))
+        for name in ("first", "second")
+    }
+    manager = SimpleNamespace(home=tmp_path, path=tmp_path / "leases.json", records=lambda: rows, record=rows.get)
+    sources = [dict(handle=name, generation=name, alias=name, disk=name, deadline=10**10) for name in rows]
+    monkeypatch.setattr(swap, "snapshot", lambda *args: sources)
+    monkeypatch.setattr(swap.compute_fitness, "verdict", lambda *args: {"causes": {"cpu": {}}})
+    monkeypatch.setattr(swap, "reserve", lambda *args: None)
+    monkeypatch.setattr(
+        swap.candidates.look,
+        "on_machine",
+        lambda m, row, *args: dict(exit_code=0, stdout="ready" if row is rows["first"] else "missing"),
+    )
+    monkeypatch.setattr(
+        swap.candidates.compute_admission,
+        "launch",
+        lambda *args: pytest.fail("bought before checking the later source"),
+    )
+    report, code = swap.command(manager, "--unfit", yes=True)
+    assert code == 1
+    assert all(m["reason"] == "exchange_recovery_unverified" for m in report["machines"])
+    assert swap.Plan.for_target(tmp_path, "--unfit").read()["finished"]

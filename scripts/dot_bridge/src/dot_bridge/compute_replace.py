@@ -846,6 +846,38 @@ def preview(manager, sources, *, confirmation=False):
     return dict(schema="compute-replace/1", machines=machines), int(any(m["reason"] for m in machines))
 
 
+def batch_recovery_error(manager, sources):
+    """Check known guest disks before one source can spend on behalf of a multi-source request."""
+    if len(sources) < 2:
+        return None
+    from .compute_exchange import require_recovery
+
+    pending = [
+        item
+        for item in sources
+        if not item.get("outcome") and item["stage"] not in ("handover", "complete") and not stage_after_handover(item)
+    ]
+    if len(pending) < 2 or not any(item["stage"] in ("reserve", "admit") for item in pending):
+        return None
+    rows = manager.records()
+    operations = {item["id"] for item in pending}
+    handles = {item["handle"] for item in pending}
+    for handle, row in rows.items():
+        member = row.get("compute") or {}
+        if row.get("state") != "running" or "guest_options" not in member:
+            continue
+        if handle not in handles and not (
+            member.get("fleet") in operations and member.get("replacement_id") == member["fleet"]
+        ):
+            continue
+        try:
+            require_recovery(manager, row)
+        except (BridgeError, OSError, ValueError) as exc:
+            name = compute_session.alias_of(member) or handle
+            return BridgeError(f"{name}: {exc}", code=getattr(exc, "code", "exchange_recovery_unverified"))
+    return None
+
+
 def command(
     manager,
     target,
@@ -960,6 +992,7 @@ def command(
             if any(s["stage"] != "complete" and bool(s.get("end_old")) != end_old for s in data["sources"]):
                 raise ValidationError("The saved --end-old decision differs. Resume with the original options.")
             resume = ["replace", target, *(["--end-old"] if end_old else [])]
+            recovery_error = batch_recovery_error(manager, data["sources"])
             pause_admission = False
             for index, item in enumerate(data["sources"]):
                 if pause_admission and item["stage"] in ("reserve", "admit"):
@@ -982,6 +1015,8 @@ def command(
                 ):
                     raise ValidationError("The saved trial differs. Resume the original replacement.")
                 try:
+                    if recovery_error and item["stage"] in ("reserve", "admit"):
+                        raise recovery_error
                     if "released_machine" in item:
                         compute_replace_lost.advance(manager, item, lambda: plan.save(data), say)
                     elif (
