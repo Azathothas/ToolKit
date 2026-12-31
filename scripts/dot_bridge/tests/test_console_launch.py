@@ -51,3 +51,25 @@ def test_windows_entry_uses_the_public_launcher(tmp_path, monkeypatch):
     desired = install_mcp.build_mcp_server_entry(tmp_path)
     assert desired["command"] == public
     assert desired["args"] == ["--codex-home", str(tmp_path), "mcp"]
+
+
+def test_refused_ssh_job_closes_suspended_child_and_pipes(monkeypatch):
+    from unittest.mock import MagicMock, Mock
+
+    import pytest
+    from dot_bridge import exec_wrapper, ssh_family
+
+    child = MagicMock()
+    child.poll.return_value = 1
+    spawn = Mock(return_value=child)
+    monkeypatch.setattr(ssh_family, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(ssh_family, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(exec_wrapper, "_Win32JobGuard", lambda: SimpleNamespace(_handle=0, close=lambda: None))
+    with pytest.raises(OSError, match="Cannot own the SSH process tree"):
+        with ssh_family.open_ssh(["ssh"], launch=SimpleNamespace(Popen=spawn)):
+            pytest.fail("entered a refused job")
+    child.kill.assert_called_once_with()
+    child.wait.assert_called()
+    child._handle.Close.assert_called_once_with()
+    for stream in (child.stdin, child.stdout, child.stderr):
+        stream.close.assert_called_once_with()

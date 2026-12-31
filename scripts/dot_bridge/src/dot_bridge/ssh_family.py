@@ -111,8 +111,10 @@ def open_ssh(argv, *, launch=subprocess, **options):
         proc = keeper.Process(argv, **options)
     else:
         proc = launch.Popen(_command(argv, options), **options)
-    watcher = _job(proc) if os.name == "nt" else None
+    watcher = None
     try:
+        if os.name == "nt":
+            watcher = _job(proc)
         yield proc
     finally:
         if proc.poll() is None or sys.platform not in ("win32", "linux"):
@@ -120,6 +122,7 @@ def open_ssh(argv, *, launch=subprocess, **options):
         proc.wait()
         if watcher:
             watcher.join()
+        if os.name == "nt":
             proc._handle.Close()
         for stream in (proc.stdin, proc.stdout, getattr(proc, "stderr", None)):
             if stream:
