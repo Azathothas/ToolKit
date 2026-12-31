@@ -269,15 +269,24 @@ def test_late_eof(tmp_path):
     assert c.failures == 1
 
 
-def test_cancel_cooldown():
+def test_cancel_cooldown(monkeypatch):
     c = upstream.Circuit()
     stop = threading.Event()
-    c.until = time.monotonic() + 0.6
-    threading.Timer(0.05, stop.set).start()
-    start = time.monotonic()
-    with pytest.raises(BridgeError), upstream.request_deadline(start + 1, cancel=stop), c.call(None, "asb"):
-        pass
-    assert time.monotonic() - start < 0.4
+    clock = Mock(wraps=time)
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(upstream, "time", clock)
+    c.until = clock.monotonic() + 0.6
+
+    def cancel_during_wait(seconds):
+        assert not stop.is_set()
+        clock.monotonic.return_value += seconds
+        stop.set()
+
+    monkeypatch.setattr(c.changed, "wait", cancel_during_wait)
+    with pytest.raises(BridgeError) as error, upstream.request_deadline(101, cancel=stop), c.call(None, "asb"):
+        pytest.fail("admitted a cancelled call")
+    assert error.value.code == "cancelled"
+    assert stop.is_set() and clock.monotonic() < c.until
 
 
 def test_connect_deadline(tmp_path, monkeypatch):

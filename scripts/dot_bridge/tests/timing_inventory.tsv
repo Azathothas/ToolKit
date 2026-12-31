@@ -626,24 +626,22 @@ test_first_window.py	210	test_an_outgrown_history_goes_whole_to_a_member_that_ca
 test_first_window.py	354	test_an_old_request_does_not_end_the_newer_open_call	time.sleep	15.0
 test_first_window.py	393	test_a_compaction_during_the_wait_for_an_account	time.sleep	2.0
 test_fix19_fa.py	245	test_standalone_recovery	FORK_SETTLE_S	0.0
-test_fix19_fa.py	275	test_cancel_cooldown	time.monotonic() + offset	0.6
-test_fix19_fa.py	278	test_cancel_cooldown	start + offset	1.0
-test_fix19_fa.py	280	test_cancel_cooldown	time.monotonic() - start	0.4
-test_fix19_fa.py	285	test_connect_deadline	asb.AsbTurnDriver(connect_timeout_s)	0.5
-test_fix19_fa.py	332	test_reader_ownership.Stream.__iter__	sent.wait	1.0
-test_fix19_fa.py	362	test_reader_ownership	d.wait	2.0
-test_fix19_fa.py	364	test_reader_ownership	reader.join	1.0
-test_fix19_fa.py	464	test_rpc_envelope	client.timeout	1.0
-test_fix19_fa.py	475	test_queue_marks	queue_ms	0.01
-test_fix19_fa.py	489	test_marker_in_flight.slow	time.sleep	0.85
-test_fix19_fa.py	531	test_timing_split	dict(fork_queue_ms)	0.2
-test_fix19_fa.py	531	test_timing_split	dict(upload_ms)	1.0
-test_fix19_fa.py	605	test_busy_journal_deadline	start + offset	0.03
-test_fix19_fa.py	607	test_busy_journal_deadline	time.monotonic() - start	0.18
-test_fix19_fa.py	631	test_direct_close_is_local	done.wait	2.0
-test_fix19_fa.py	633	test_direct_close_is_local	t.join	1.0
-test_fix19_fa.py	665	test_source_gate_cancellation	queued.wait	2.0
-test_fix19_fa.py	666	test_source_gate_cancellation	time.sleep	0.1
+test_fix19_fa.py	278	test_cancel_cooldown	clock.monotonic() + offset	0.6
+test_fix19_fa.py	294	test_connect_deadline	asb.AsbTurnDriver(connect_timeout_s)	0.5
+test_fix19_fa.py	341	test_reader_ownership.Stream.__iter__	sent.wait	1.0
+test_fix19_fa.py	371	test_reader_ownership	d.wait	2.0
+test_fix19_fa.py	373	test_reader_ownership	reader.join	1.0
+test_fix19_fa.py	473	test_rpc_envelope	client.timeout	1.0
+test_fix19_fa.py	484	test_queue_marks	queue_ms	0.01
+test_fix19_fa.py	498	test_marker_in_flight.slow	time.sleep	0.85
+test_fix19_fa.py	540	test_timing_split	dict(fork_queue_ms)	0.2
+test_fix19_fa.py	540	test_timing_split	dict(upload_ms)	1.0
+test_fix19_fa.py	614	test_busy_journal_deadline	start + offset	0.03
+test_fix19_fa.py	616	test_busy_journal_deadline	time.monotonic() - start	0.18
+test_fix19_fa.py	640	test_direct_close_is_local	done.wait	2.0
+test_fix19_fa.py	642	test_direct_close_is_local	t.join	1.0
+test_fix19_fa.py	674	test_source_gate_cancellation	queued.wait	2.0
+test_fix19_fa.py	675	test_source_gate_cancellation	time.sleep	0.1
 test_fix19_fa_pass2.py	116	_exchange	finished.wait	0.5
 test_fix19_fa_pass2.py	118	_exchange	time.monotonic() + offset	1.0
 test_fix19_fa_pass2.py	121	_exchange	time.sleep	0.001
