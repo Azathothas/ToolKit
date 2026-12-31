@@ -191,7 +191,7 @@ def test_reconnect_duplicate_raw_and_snapshot(legacy, picture, files, monkeypatc
     else:
         driver = AsbTurnDriver(rpc, "t", files=files)
         driver.start([picture], model="m", effort=None)
-        events = list(driver.events(timeout=8))
+        events = list(driver.events())
         assert [e.type for e in events] == ["image_generation", "completed"]
         assert not events[-1].text
         verify([events[0].data], picture, files)
@@ -334,7 +334,7 @@ def test_handle_returns_images_without_registry_bytes(workers, picture, files):
     pool, rpc, primary = workers
     rpc.script = lambda t, n, _: [completed(generation(picture), thread=t, turn=n), done(t, n)]
     handle = primary.start_turn([picture], files=files, model="m", effort="high")
-    assert [e.type for e in handle.events(timeout=8)] == ["image_generation", "completed"]
+    assert [e.type for e in handle.events()] == ["image_generation", "completed"]
     verify(handle.images, picture, files)
     stored = json.dumps(pool.registry.load())
     assert "never-open-me" not in stored and "base64" not in stored
@@ -471,7 +471,7 @@ def test_terminal_stub_recovers_scoped_inline_copy(files, picture):
     rpc.list_items = Mock(return_value={"items": [{"turnId": "turn-1", "item": generation(picture)}]})
     driver = AsbTurnDriver(rpc, "t", files=files)
     driver.start("go", model="m", effort=None)
-    events = list(driver.events(timeout=8))
+    events = list(driver.events())
     assert [e.type for e in events] == ["image_generation", "completed"]
     verify([events[0].data], picture, files)
     rpc.list_items.assert_called_once_with("t", turn_id="turn-1", limit=200)
