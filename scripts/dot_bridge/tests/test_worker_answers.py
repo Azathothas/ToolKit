@@ -157,3 +157,9 @@ def test_call_arguments_may_be_omitted_but_must_be_an_object(dispatcher):
     for value in (None, []):
         params["arguments"] = value
         assert d.handle_message(request)["error"]["code"] == -32602
+
+
+def test_unknown_tool_points_to_discovery(dispatcher):
+    d, _ = dispatcher
+    error = d.handle_message(dict(id=1, method="tools/call", params={"name": "unknown_example"}))["error"]
+    assert error["code"] == -32602 and "tools/list" in error["message"]

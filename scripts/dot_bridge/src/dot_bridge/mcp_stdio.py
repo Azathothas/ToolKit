@@ -1149,11 +1149,11 @@ class McpDispatcher:
     ) -> dict[str, Any]:
         name = params.get("name")
         if name == "dot_supervise" and not self._supervise_enabled(profile_override):
-            raise ValidationError("Unknown tool: 'dot_supervise'")
+            raise ValidationError("Unknown tool: 'dot_supervise'. Check tools/list.")
         if not isinstance(name, str) or name not in self._tools:
             from .new_names import tool_hint
 
-            raise ValidationError(f"Unknown tool: {name!r}." + tool_hint(name))
+            raise ValidationError(f"Unknown tool: {name!r}." + (tool_hint(name) or " Check tools/list."))
         arguments = params.get("arguments", {})
         if not isinstance(arguments, dict):
             raise ValidationError("tools/call arguments must be a JSON object.")
@@ -1896,7 +1896,7 @@ class McpDispatcher:
         def h_dot_supervise(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             root = self._supervise_root
             if root is None or not self._supervise_enabled() or "profile" in args:
-                raise ValidationError("Unknown tool: 'dot_supervise'")
+                raise ValidationError("Unknown tool: 'dot_supervise'. Check tools/list.")
             from .supervise_store import checkpoint
 
             profile = ctx.profile_ctx
