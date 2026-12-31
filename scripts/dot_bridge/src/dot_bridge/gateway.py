@@ -2579,12 +2579,6 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
 
         if not args.registration:
             raise ValidationError("Choose gateway autostart enable, disable or status.")
-        if os.name == "nt" and args.registration in {"enable", "disable"} and not args.dry_run:
-            # Serialize task edits with the 0.2.2 action migration in the config writer.
-            from .install_mcp import config_lock
-
-            with config_lock(home):
-                return registration(home, args.registration)
         return registration(home, args.registration, dry_run=args.dry_run)
     if getattr(args, "registration", None) or getattr(args, "dry_run", False):
         raise ValidationError("Registration options require gateway autostart.")
