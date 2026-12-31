@@ -61,7 +61,7 @@
 // "X-DBR-Rx: <n>". On reattach the survivor gets "resume:<n>" and the new leg "resumed"; the survivor answers
 // "x.rx:<m>", which is forwarded. Until that answer the survivor's frames are stale and dropped (one "x.rx" per
 // "resume:", counted on every path, also while parked again; the count rides in the leg's attachment). With both
-// legs dead each reattacher gets "hold", then "resume:<other's rx>". A missed deadline closes the survivor with
+// legs dead the first reattacher gets "hold"; once both attach, each gets "resume:<other's rx>". A missed deadline closes the survivor with
 // 4002. A clean 1000 from one leg closes the other with 1000 once its queue is empty; a resume into a cleanly ended
 // session is answered 410 ("peer done"). An endpoint that gives up closes 4004; the peer is closed 4004 at once.
 // A stall watchdog (STALL_MS, a 1 s timer that runs only while some protocol-3 queue is non-empty) closes a leg
@@ -471,12 +471,17 @@ export class Lease extends DurableObject {
     if (this.peers) return this.peers;
     const byId = new Map();
     const v3ById = new Map();
+    const waiting = [];
     this.peers = new Map();
     const all = this.ctx.getWebSockets();
     if (this.t3.wokeWithLegs === null) this.t3.wokeWithLegs = all.length > 0;
     for (const ws of all) {
       const a = this.att(ws);
-      if (!a.id) continue;
+      if (!a.id) {
+        // Fresh protocol-3 PCs have no window yet and cannot send early data. Retired legs keep their window.
+        if (a.v === 3 && a.r === "p" && a.w === undefined && ws.readyState === 1) waiting.push([ws, a.t0]);
+        continue;
+      }
       if (a.v === 3) {
         // Only open legs count, and the newest per role: a retired leg whose close is still pending must never be
         // re-linked (its attachment no longer carries the sid, but an older build's might).
@@ -500,6 +505,11 @@ export class Lease extends DurableObject {
       e[a.r] = ws;
       byId.set(a.id, e);
     }
+    for (const [ws, opened] of waiting.sort((a, b) => a[1] - b[1])) {
+      const remaining = opened + this.cfg.waitMs - Date.now();
+      if (remaining > 0) this.waitForContainer(ws, remaining);
+      else this.close(ws, 1013, "no container leg");
+    }
     for (const [id, e] of v3ById) {
       // A protocol-3 session survives a wake: re-pair it, or park a lone leg (its peer may still resume).
       const a = this.att(e.c || e.p);
@@ -520,7 +530,8 @@ export class Lease extends DurableObject {
       if (S.c && S.p) this.link(S);
       else {
         this.t3.parks++; // a lone leg after a wake: its peer closed while the object slept, or is closing now
-        this.startPark(S);
+        if (a.rx !== undefined) S.rx[a.r] = a.rx;
+        this.startPark(S, a.until);
       }
     }
     for (const [id, e] of byId) {
@@ -690,6 +701,7 @@ export class Lease extends DurableObject {
     const client = pair[0];
     const server = pair[1];
     const now = Date.now();
+    this.map(); // restore waiters before accepting a new socket into the runtime listing
     this.ctx.acceptWebSocket(server, [kind]);
     const att = { r: kind, id: null, t0: now, v };
     // build 4: a protocol-3 container leg that will send "ready" once its target is dialed (SPEC-0.10.1-b4)
@@ -753,8 +765,12 @@ export class Lease extends DurableObject {
       this.pair(idle[idle.length - 1], P, sid); // the newest leg: the least likely to have gone stale
       return;
     }
+    this.waitForContainer(P, this.cfg.waitMs);
+  }
+
+  waitForContainer(P, remaining) {
     this.waiting.push(P);
-    this.early.set(P, { chunks: [], bytes: 0, timer: setTimeout(() => this.waitExpired(P), this.cfg.waitMs) });
+    this.early.set(P, { chunks: [], bytes: 0, timer: setTimeout(() => this.waitExpired(P), remaining) });
   }
 
   waitExpired(P) {
@@ -1092,7 +1108,15 @@ export class Lease extends DurableObject {
     if (n > 0) this.gate.set(ws, n);
     else this.gate.delete(ws);
     const a = this.att(ws);
-    if ((a.g || 0) !== n) this.setAtt(ws, { ...a, g: n });
+    const previous = a.g || 0;
+    if (previous === n) return;
+    // A new resume request consumes the offset this leg offered while waiting.
+    if (a.until !== undefined && n > previous) {
+      delete a.rx;
+      delete a.until;
+    }
+    a.g = n;
+    this.setAtt(ws, a);
   }
 
   // Activity stamps come from the attachments, not from now: after a wake the idle and silent-PC reaping must
@@ -1306,15 +1330,25 @@ export class Lease extends DurableObject {
   }
 
   // Start the park deadline (once per outage) and tell every attached, non-holding leg to stop sending.
-  startPark(S) {
+  startPark(S, until) {
     if (S.parked) return;
     S.parked = true;
-    S.until = Date.now() + this.cfg.parkMs;
-    S.timer = setTimeout(() => this.expire(S), this.cfg.parkMs);
+    const now = Date.now();
+    S.until = until ?? now + this.cfg.parkMs;
+    const remaining = S.until - now;
+    if (remaining <= 0) {
+      this.expire(S);
+      return;
+    }
+    S.timer = setTimeout(() => this.expire(S), remaining);
     for (const r of ["c", "p"]) {
       if (S[r] && S.rx[r] === undefined) {
         try {
-          this.send3(S[r], "hold");
+          const a = this.att(S[r]);
+          if (a.until !== S.until) {
+            this.send3(S[r], "hold");
+            this.setAtt(S[r], { ...a, until: S.until });
+          }
         } catch {}
       }
     }
@@ -1477,15 +1511,15 @@ export class Lease extends DurableObject {
     const client = pair[0];
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [kind]);
-    const ra = { r: kind, id: S.sid, t0: Date.now(), v: 3, w: S.W, last: Date.now(), lu: Date.now() };
+    // link() and lastActive() already use t0 until a later activity checkpoint.
+    const ra = { r: kind, id: S.sid, t0: Date.now(), v: 3, w: S.W };
     if (kind === "c" && S.pgOn) ra.pg = S.pg || ""; // build 4: the resumed leg carries the pairing generation on
-    server.serializeAttachment(ra);
     if (old) this.park(S, kind, old, 4006, "displaced");
-    this.attach3(S, kind, server, Number(rxHdr));
+    this.attach3(S, kind, server, Number(rxHdr), ra);
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  attach3(S, role, ws, rx) {
+  attach3(S, role, ws, rx, attachment) {
     const other = role === "c" ? "p" : "c";
     let O = S[other];
     if (O && O.readyState !== 1) {
@@ -1514,15 +1548,20 @@ export class Lease extends DurableObject {
       if (O && S.rx[other] !== undefined) {
         // Both legs had died: each reattacher resumes from the other's offset, and each is gated until its x.rx.
         this.send3(ws, `resume:${S.rx[other]}`);
-        this.setGate(ws, 1);
+        this.gate.set(ws, 1);
+        attachment.g = 1;
       } else if (O) {
         this.send3(ws, "resumed");
       } else {
         S.rx[role] = rx;
+        attachment.rx = rx;
+        attachment.until = S.parked ? S.until : Date.now() + this.cfg.parkMs;
+        ws.serializeAttachment(attachment);
         this.send3(ws, "hold");
-        if (!S.parked) this.startPark(S);
+        if (!S.parked) this.startPark(S, attachment.until);
         return; // parked until the other role reattaches
       }
+      ws.serializeAttachment(attachment);
     } catch {
       this.park(S, role, ws, 1011, "attach failed");
       return;
