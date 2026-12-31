@@ -18,26 +18,41 @@ def test_missing_selected_home_fails(tmp_path, monkeypatch, capsys, command, via
     run = status.quick_status if command == ["status"] else cli.main
     assert run([*flags, *command, "--json"]) != 0
     captured = capsys.readouterr()
-    assert str(home) in json.loads(captured.out or captured.err)["error"]
+    assert str(home) in json.loads(captured.out)["error"] and not captured.err
     assert not home.exists()
 
 
+@pytest.mark.parametrize("command", [["status"], ["backups", "list"]])
+def test_a_new_user_without_a_home_sees_what_is_there_and_the_setup(isolated_env, capsys, command):
+    run = status.quick_status if command == ["status"] else cli.main
+    assert run([*command, "--json"]) == 0
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["next_command"].endswith("post-install") and not captured.err
+    assert command != ["status"] or report["status"] == "partial"
+    assert run(command) == 0
+    assert report["next_command"].split()[-1] in capsys.readouterr().out
+    assert not (isolated_env / ".codex").exists()
+    (isolated_env / ".codex").mkdir()
+    assert run([*command, "--json"]) == 0
+    assert "next_command" not in json.loads(capsys.readouterr().out)
+
+
 @pytest.mark.parametrize("flags", [[], ["--json"]])
-def test_unknown_status_profile_uses_stderr(tmp_path, monkeypatch, capsys, flags):
+def test_unknown_status_profile_uses_the_stream_of_its_reader(tmp_path, monkeypatch, capsys, flags):
     config = tmp_path / "profiles.json"
     config.write_text("{}")
     assert status.quick_status(["status", "--profile", "missing", "--config", str(config), *flags]) == 1
     captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "dot_bridge profiles" in captured.err
+    report, other = (captured.out, captured.err) if flags else (captured.err, captured.out)
+    assert other == "" and "dot_bridge profiles" in report
     if flags:
-        assert json.loads(captured.err)["code"] == "profile_isolation_error"
+        assert json.loads(report)["code"] == "profile_isolation_error"
 
 
 @pytest.mark.parametrize(
     ("command", "next_step"),
     [
-        (["gateway", "share", "resume", "--account", "missing"], "gateway share list"),
         (["pool", "remove", "missing"], "pool list"),
         (["machine", "remove", "missing"], "machine list"),
     ],
@@ -46,6 +61,19 @@ def test_missing_target_diagnostic(tmp_path, capsys, command, next_step):
     assert cli.main(["--codex-home", str(tmp_path), *command, "--json"]) != 0
     reason = json.loads(capsys.readouterr().out)["error"]
     assert "missing" in reason and next_step in reason
+
+
+def test_resume_of_an_account_without_a_pause_is_no_failure(tmp_path, capsys):
+    def share(*argv):
+        assert cli.main(["--codex-home", str(tmp_path), "gateway", "share", *argv, "--account", "a", "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    report = share("resume")
+    assert report["changed"] is False and "gateway share list" in report["message"]
+    share("pause", "--allow-last")
+    report = share("resume")
+    assert report["changed"] is True and "message" not in report and report["shares"] == []
+    assert share("resume")["changed"] is False
 
 
 def test_first_share_list_leaves_database_absent(tmp_path, capsys):
@@ -146,3 +174,12 @@ def test_terminal_summary_and_piped_json(command, header, key, tmp_path, monkeyp
             assert header in output and not output.lstrip().startswith("{")
         else:
             assert key in json.loads(output)
+
+
+@pytest.mark.parametrize("detail", [{}, {"error_detail": "dot_worker_limit"}, {"error_detail": "<redacted>"}])
+def test_receipt_of_a_worker_limit_needs_no_detail(detail):
+    from dot_bridge.dots_workers import receipt_evidence
+
+    receipt = {"error_code": "dot_worker_limit", "worker": "w", **detail, "retryable": True}
+    assert receipt_evidence(receipt) == {"error_code": "dot_worker_limit", "worker": "w"}
+    assert receipt_evidence({"prior_attempts": [receipt]})["prior_attempts"][0]["worker"] == "w"

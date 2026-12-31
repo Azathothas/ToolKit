@@ -541,8 +541,7 @@ class Shares:
                 resumed = bool(db.execute("DELETE FROM codex_pauses WHERE name=?", (name,)).rowcount)
             if credits in ("both", "dot"):
                 resumed = self._resume(db, name) or resumed
-            if not resumed:
-                raise ValidationError(f"No matching pause for account {name!r}. Run dot_bridge gateway share list.")
+        return resumed
 
     @staticmethod
     def _paused(db, name, credits="dot"):
@@ -1035,7 +1034,7 @@ def command(home, args):
                 if not pools:
                     warning = "No saved pool lists this account. If it is the last serving account, new conversations on these credits will stop."
             elif not preview:
-                shares.resume(name, credits)
+                changed = shares.resume(name, credits)
             if preview:
                 plan = dict(
                     dry_run=True, operation=op, account=name, credits=credits, until=timestamp(until) if until else None
@@ -1050,6 +1049,12 @@ def command(home, args):
                 raise ValidationError("--max and --until require gateway share set.")
             shares.remove(kind, name)
     result = {"warning": warning} if warning else {}
+    if op == "resume":  # Scripts call it to be sure, so an account without a pause is no failure.
+        result["changed"] = changed
+        if not changed:
+            result["message"] = (
+                f"Account {name!r} had no matching pause. dot_bridge gateway share list shows the pauses."
+            )
     result["shares"] = shares.list() if op != "list" or shares.exists() else []
     if op == "pause":
         result["message"] = (
