@@ -278,3 +278,12 @@ def test_cached_handshake_reports_why_it_ended(tmp_path, monkeypatch, capsys, fa
     assert mcp_front.quick(["mcp"]) == code
     assert json.loads(wire.buffer.getvalue())["id"] == LIST["id"]
     assert capsys.readouterr().err.splitlines() == [f"MCP server closed: {reason}."]
+
+
+def test_first_session_caches_before_any_call_in_a_new_profile(session, tmp_path):
+    (tmp_path / "codex" / ".dot_bridge").rmdir()
+    first, loaded = session(HELLO, READY, LIST, CALL)
+    assert loaded
+    again, loaded = session(HELLO, READY, LIST)
+    assert again == first[:2]
+    assert not loaded

@@ -189,6 +189,7 @@ def _prepare_listing(path, dispatcher):
 def _save(path, known):
     from .fileio import atomic_write_text
 
+    path.parent.parent.mkdir(mode=0o700, exist_ok=True)
     path.parent.mkdir(exist_ok=True)
     atomic_write_text(path, json.dumps({"answers": known, "checksum": _checksum(known)}), private=True)
     cached = (
