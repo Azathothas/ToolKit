@@ -179,7 +179,20 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
     monkeypatch.setattr(gateway, "_wired", lambda *_: True)
     monkeypatch.setattr(updater, "maintenance", lambda *_a, **_kw: pytest.fail("attempted a gateway restart"))
 
-    def install(folder, command):
+    from test_release_git import COMMIT, TREE
+
+    def limited(url):
+        assert url.startswith(updater.release_archive.COMMIT_API)
+        raise updater.release_archive.ReleaseLimit("Commit API quota reached.")
+
+    monkeypatch.setattr(updater, "release_metadata", limited)
+    monkeypatch.setattr(updater.release_archive, "git_tag_commit", lambda tag: COMMIT)
+    monkeypatch.setattr(
+        updater.release_archive, "git_commit_tree", lambda oid: TREE if oid == COMMIT else pytest.fail(oid)
+    )
+
+    def install(folder, command, tree):
+        assert (command[-1], tree) == updater.release_archive.archive_identity(COMMIT, TREE)
         (folder / "bin").mkdir(parents=True)
         (folder / "bin" / launcher.name).write_text(folder.name)
         (folder / "lease").touch()
@@ -195,7 +208,7 @@ def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
             tag = path.read_text()
         return {"version": tag.removeprefix("dot-bridge-v")}
 
-    monkeypatch.setattr(updater, "install_version", install)
+    monkeypatch.setattr(updater, "_populate_release", install)
     monkeypatch.setattr(updater, "launcher_info", version)
     args = SimpleNamespace(
         to=None, profile=None, cg_config=None, codex_home=home, force=False, unattended=False, dry_run=True
