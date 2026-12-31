@@ -226,7 +226,13 @@ def test_release_relay_checks_the_live_owner(machine, monkeypatch, baked):
 
     variable = "DOT_BRIDGE_TEST_PODPORTAL_PREVIOUS" if baked else "DOT_BRIDGE_TEST_PODPORTAL"
     if not (program := os.environ.get(variable)):
-        pytest.skip(f"Set {variable} to the downloaded executable")
+        pins = (
+            "git show dot-bridge-v0.2.4:scripts/dot_bridge/cloud_worker/pins.tsv" if baked else "cloud_worker/pins.tsv"
+        )
+        pytest.skip(
+            f"Download the podportal URL in the podportal row of {pins}, verify its PINNED_SHA256 "
+            f"with sha256sum, and set {variable} to the downloaded file's path"
+        )
     monkeypatch.setenv("DOT_BRIDGE_TEST_PODPORTAL", program)
     m = machine()
     if baked:
