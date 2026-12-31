@@ -214,7 +214,7 @@ def repair(homes, launcher, apply, force, unattended, documents=None):
             out[name] = {
                 "documents": rows,
                 "mcp": mcp["status"],
-                **{k: mcp[k] for k in ("provider_advice", "other_entries") if mcp.get(k)},
+                **{k: mcp[k] for k in ("provider_advice", "other_entries", "gateway_task") if mcp.get(k)},
                 "config_path": str(config),
                 "config_sha256": hashlib.sha256(_read(config)).hexdigest() if apply else None,
             }

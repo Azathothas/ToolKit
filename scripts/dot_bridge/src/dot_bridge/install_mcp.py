@@ -20,6 +20,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from contextlib import ExitStack, nullcontext, suppress
 from contextvars import ContextVar
@@ -995,6 +996,30 @@ def update_codex_config(
         from .client_entries import repair_codex_file
 
         others = repair_codex_file(resolved_home, desired["command"], apply=not dry_run, managed=False)
+    task_note = None
+    task_changed = False
+    if sys.platform == "win32" and bootstrap and not uninstall:
+        from .user_scheduler import upgrade_gateway_task
+
+        try:
+            task_changed = upgrade_gateway_task(resolved_home, Path(desired["command"]), preview=dry_run)
+            if task_changed:
+                task_note = (
+                    "Would update the scheduled gateway check. Preview made no changes."
+                    if dry_run
+                    else "Updated the scheduled gateway check."
+                )
+        except Exception as exc:
+            # Scheduler diagnostics may contain private command lines. Keep the result safe and the update usable.
+            task_note = f"Gateway task upgrade incomplete ({type(exc).__name__}). The next update will retry."
+            if not dry_run:
+                try:
+                    path = resolved_home / ".dot_bridge/logs/bridge.log"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with path.open("a", encoding="utf-8") as log:
+                        log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')},000 WARNING dot_bridge.gateway {task_note}\n")
+                except OSError:
+                    pass
     status_changed = changed or any(row["action"] in ("repair", "repaired") for row in others)
     switching = None
     if desired and previous and Path(current["command"]) != Path(desired["command"]):
@@ -1003,6 +1028,7 @@ def update_codex_config(
         "codex_home": str(resolved_home),
         "config_path": str(config_path),
         "switching": switching,
+        **({"gateway_task": task_note} if task_note else {}),
         "mcp_changed": mcp_changed,
         "provider_changed": provider is not None,
         "provider_changes": provider_changes,

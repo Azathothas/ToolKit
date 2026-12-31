@@ -240,27 +240,116 @@ def inspect(spec):
     )
 
 
+def _task_definition(xml, name):
+    """Compare the whole definition, allowing defaults Task Scheduler inserts or omits on export."""
+    defaults = {
+        "RegistrationInfo/URI": "\\" + name,
+        "Principals/Principal/RunLevel": "LeastPrivilege",
+        "Triggers/LogonTrigger/Enabled": "true",
+        "Triggers/TimeTrigger/Enabled": "true",
+        "Triggers/TimeTrigger/Repetition/StopAtDurationEnd": "false",
+        "Settings/Enabled": "true",
+        "Settings/AllowHardTerminate": "true",
+        "Settings/AllowStartOnDemand": "true",
+        "Settings/ExecutionTimeLimit": "PT72H",
+        "Settings/Hidden": "false",
+        "Settings/Priority": "7",
+        "Settings/RunOnlyIfIdle": "false",
+        "Settings/RunOnlyIfNetworkAvailable": "false",
+        "Settings/WakeToRun": "false",
+        "Settings/IdleSettings/Duration": "PT10M",
+        "Settings/IdleSettings/WaitTimeout": "PT1H",
+        "Settings/IdleSettings/StopOnIdleEnd": "true",
+        "Settings/IdleSettings/RestartOnIdle": "false",
+    }
+
+    def tree(node, path):
+        value = (node.text or "").strip()
+        if path == "Triggers/LogonTrigger/UserId":
+            value = value.casefold()
+        children = []
+        for child in node:
+            child_path = (path + "/" if path else "") + child.tag.removeprefix("{" + TASK_NS + "}")
+            item = tree(child, child_path)
+            if item is not None:
+                children.append(item)
+        if (
+            not node.attrib
+            and not children
+            and (defaults.get(path) == value or path == "Settings/IdleSettings" and not value)
+        ):
+            return None
+        return node.tag, sorted(node.attrib.items()), value, sorted(children)
+
+    return tree(xml, "")
+
+
+def _register_xml(name, xml, existing):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "task.xml"
+        path.write_text(xml, encoding="utf-16")
+        run(["schtasks.exe", "/Create", "/TN", name, "/XML", str(path), *(["/F"] if existing else [])])
+
+
+def upgrade_gateway_task(home, launcher, *, preview=False):
+    """Finish an owned Windows scheduler upgrade, including either interrupted receipt state."""
+    import xml.etree.ElementTree as ET
+
+    spec = settings(home, launcher)
+    helper = Path(spec["helper"])
+    receipt = helper.with_name("receipt.json")
+    if helper.is_symlink() or receipt.is_symlink() or helper.parent.is_symlink():
+        return False
+    try:
+        saved = json.loads(read(receipt))
+    except FileNotFoundError:
+        return False
+    legacy = dict(spec, python=str(Path(spec["python"]).with_name("python.exe")))
+    if saved not in (legacy, spec):
+        return False
+    name = spec["name"]
+    task = read_task(name)
+    if not task or not task[1]:
+        return False
+    xml = win_xml(spec)
+    expected = ET.fromstring(xml)
+    actual = _task_definition(task[0], name)
+    change_action = actual != _task_definition(expected, name)
+    if change_action:
+        expected.find("Actions/Exec/Command", namespaces={"": TASK_NS}).text = legacy["python"]
+        if actual != _task_definition(expected, name):
+            return False
+    shipped = "6a45aa43e2c78b93f31276e55febcf2664bed4075d6a3373d133b48b5fb1efdf"
+    refresh = not helper.exists() or hashlib.sha256(read(helper).replace(b"\r\n", b"\n")).hexdigest() == shipped
+    if not preview:
+        if change_action:
+            _register_xml(name, xml, True)
+            if inspect(spec) != (True, False):
+                raise OSError("The gateway task differs after registration.")
+        if refresh:
+            atomic(helper, Path(__file__).read_bytes())
+        if saved != spec:
+            atomic(receipt, json.dumps(spec).encode())
+    return change_action or refresh or saved != spec
+
+
 def enable(spec, existing):
     name = spec["name"]
     if sys.platform == "win32":
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "task.xml"
-            path.write_text(win_xml(spec), encoding="utf-16")
-            command = ["schtasks.exe", "/Create", "/TN", name, "/XML", str(path), *(["/F"] if existing else [])]
-            try:
-                run(command)
-                if existing and (task := read_task(name)) and not task[1]:
-                    run(["schtasks.exe", "/Change", "/TN", name, "/ENABLE"])
-                else:
-                    return
-            except OSError as exc:
-                if existing and (task := read_task(name)) and not task[1]:
-                    raise OSError(
-                        f"The task {name} is still disabled ({exc}). Check its permissions in Task Scheduler."
-                    ) from exc
-                raise
-            if (task := read_task(name)) and not task[1]:
-                raise OSError(f"The task {name} is still disabled. Check its settings in Task Scheduler.")
+        try:
+            _register_xml(name, win_xml(spec), existing)
+            if existing and (task := read_task(name)) and not task[1]:
+                run(["schtasks.exe", "/Change", "/TN", name, "/ENABLE"])
+            else:
+                return
+        except OSError as exc:
+            if existing and (task := read_task(name)) and not task[1]:
+                raise OSError(
+                    f"The task {name} is still disabled ({exc}). Check its permissions in Task Scheduler."
+                ) from exc
+            raise
+        if (task := read_task(name)) and not task[1]:
+            raise OSError(f"The task {name} is still disabled. Check its settings in Task Scheduler.")
         return
     files = units(spec)
     for path, data in files.items():

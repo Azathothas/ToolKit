@@ -282,6 +282,8 @@ def plan_post_install(home: Path, *, yes: bool, uninstall: bool, no_agents_md=Fa
         "documents": None,
         "sign_in": None if uninstall else {"action": "check", "detail": "After setup, doctor checks sign-in."},
     }
+    if mcp.get("gateway_task"):
+        plan["gateway_task"] = mcp["gateway_task"]
     if mcp.get("provider_advice"):
         plan["provider_advice"] = mcp["provider_advice"]
     if not uninstall and plan["codex_cli"]["error"]:
@@ -337,6 +339,8 @@ def _render_entries(plan):
 
 
 def _render(plan: dict) -> None:
+    if plan.get("gateway_task"):
+        print(plan["gateway_task"])
     if plan.get("provider_advice"):
         print(plan["provider_advice"])
     if plan["mcp"]["switching"]:
@@ -457,6 +461,11 @@ def post_install(
         result = update_codex_config(home, bootstrap=True)
         plan["mcp"] = {key: result[key] for key in plan["mcp"]}
         plan["documents"] = _documents(refresh(home, no_agents_md=no_agents_md, force=force))
+    plan.pop("gateway_task", None)
+    if result.get("gateway_task"):
+        plan["gateway_task"] = result["gateway_task"]
+        if not as_json:
+            print(result["gateway_task"])
     if result.get("provider_advice") and not as_json:
         print(result["provider_advice"])
     if result["switching"] and not as_json:
