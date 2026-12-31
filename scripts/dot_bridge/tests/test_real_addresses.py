@@ -45,10 +45,16 @@ def no_network():
     time.sleep(1)
 
 
-def fetch(url, method="GET", **headers):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def fetch(url, method="GET", *, redirects=True, **headers):
     request = urllib.request.Request(url, method=method, headers=headers)
     try:
-        response = urllib.request.urlopen(request, timeout=60)
+        open_request = urllib.request.urlopen if redirects else urllib.request.build_opener(NoRedirect()).open
+        response = open_request(request, timeout=60)
     except urllib.error.HTTPError as exc:
         exc.close()
         pytest.fail(f"{method} {url} returned HTTP {exc.code}", pytrace=False)
@@ -170,7 +176,7 @@ def test_pricing():
 def test_download_sample():
     size = compute_download.SIZE
     with fetch(
-        compute_download.DEFAULT_URL, Range=f"bytes=0-{size - 1}", **{"Accept-Encoding": "identity"}
+        compute_download.DEFAULT_URL, redirects=False, Range=f"bytes=0-{size - 1}", **{"Accept-Encoding": "identity"}
     ) as response:
         assert response.url == compute_download.DEFAULT_URL
         assert response.status == 206
@@ -181,7 +187,7 @@ def test_download_sample():
 
 @pytest.mark.parametrize("url", compute_network.DEFAULT)
 def test_network_head(url):
-    with fetch(url, method="HEAD") as response:
+    with fetch(url, method="HEAD", redirects=False) as response:
         assert response.status == 200
         assert response.url == url
 
@@ -201,13 +207,13 @@ def test_windows_recovery_script(monkeypatch):
 
 def connectivity_urls():
     admission = (SRC / "compute_admission.py").read_text(encoding="utf-8")
-    yield re.search(r'HTTPS_PROBE, "(https://[^"]+)"', admission)[1]
-    yield re.search(r"'(https://[^']+)' 2>/dev/null", INSTALL_SCRIPT)[1]
+    yield re.search(r'HTTPS_PROBE, "(https://[^"]+)"', admission)[1], True
+    yield re.search(r"'(https://[^']+)' 2>/dev/null", INSTALL_SCRIPT)[1], False
 
 
-@pytest.mark.parametrize("url", list(connectivity_urls()) if LIVE else [])
-def test_guest_connectivity(url):
-    with fetch(url) as response:
+@pytest.mark.parametrize("url,redirects", list(connectivity_urls()) if LIVE else [])
+def test_guest_connectivity(url, redirects):
+    with fetch(url, redirects=redirects) as response:
         assert response.status == 200
 
 
@@ -417,14 +423,20 @@ def guest_checksums():
     return releases
 
 
+def checksums(body):
+    sums = {}
+    for line in body.decode().splitlines():
+        digest, filename = line.split()
+        name = filename.removeprefix("*")
+        assert name not in sums, f"Duplicate checksum name {name}"
+        sums[name] = digest
+    return sums
+
+
 @pytest.mark.parametrize("url,pins", list(guest_checksums().items()) if LIVE else [])
 def test_guest_checksums(url, pins):
     with fetch(url) as response:
-        sums = {}
-        for line in response.read().decode().splitlines():
-            fields = line.split()
-            if len(fields) == 2:
-                sums[fields[1].lstrip("*")] = fields[0]
+        sums = checksums(response.read())
     for name, digest in pins.items():
         assert sums[name] == digest
 
@@ -544,10 +556,7 @@ def check_tailbridge_release(repo, tag, names):
         with fetch(f"{url}{query}-{i}", **headers) as response:
             if name == "SHA256SUMS":
                 body = response.read()
-                sums = {
-                    filename.lstrip("*"): digest
-                    for digest, filename in (line.split() for line in body.decode().splitlines())
-                }
+                sums = checksums(body)
                 actual = hashlib.sha256(body).hexdigest()
             elif name == "SHA256SUMS.sigstore.json":
                 body = response.read()
