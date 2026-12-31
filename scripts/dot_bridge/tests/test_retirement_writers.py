@@ -24,6 +24,9 @@ def transfer(*args, **kwargs):
     return {}, 0
 compute_copy.attempts = transfer
 args = cli._build_parser().parse_args(['compute','copy','local',sys.argv[2]+':/out'])
+print("ready", flush=True)
+if sys.stdin.readline() != "go\\n":
+    sys.exit(2)
 report, code = compute_copy.command(manager, args)
 print(report, flush=True)
 sys.exit(code)
@@ -31,12 +34,21 @@ sys.exit(code)
 
 
 def child(manager):
-    return subprocess.Popen(
+    proc = subprocess.Popen(
         [sys.executable, "-c", COPY, str(manager.home), HANDLE],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     )
+    try:
+        assert proc.stdout.readline().strip() == "ready"
+        proc.stdin.write("go\n")
+        proc.stdin.flush()
+    except BaseException:
+        proc.kill()
+        proc.communicate()
+        raise
+    return proc
 
 
 def test_retirement_checks_another_process_and_recovers_after_kill(lease):  # noqa: F811
