@@ -2110,6 +2110,54 @@
       }
     },
     {
+      "name": "compute_replace",
+      "description": "Preview replacement of one lease or the unfit leases. Set yes after review. The original stays until expiry unless end_old is true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "string",
+            "description": "Handle or name."
+          },
+          "unfit": {
+            "type": "boolean"
+          },
+          "end_old": {
+            "type": "boolean"
+          },
+          "yes": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "Preview access handover without leasing candidates."
+          },
+          "trial": {
+            "type": "string"
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expect": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
       "name": "compute_list",
       "description": "List profile leases, cloud resources and bridge records.",
       "inputSchema": {
