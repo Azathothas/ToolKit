@@ -34,6 +34,7 @@ fixtures/podssh_standin.py	95	main	time.sleep	0.02
 fixtures/relay_podnet.py	54	node.passed	time.sleep	0.01
 fixtures/relay_podnet.py	56	node.passed	time.sleep	size / 4000000.0
 fixtures/relay_podnet.py	98	connect	time.sleep	0.05
+fixtures/update_022/installed_guard.py	90	install.renew	time.sleep	0.05
 fixtures/update_022/mixed_lease.py	50	wait_for_reader	time.sleep	0.02
 fixtures/update_022/mixed_runtime.py	32	install.turn	time.sleep	0.02
 fixtures/update_022/mixed_runtime.py	39	install.turn	time.sleep	0.02
@@ -102,6 +103,9 @@ test_agent_tools.py	174	test_cancel_wait_only_and_validate	started.wait	2.0
 test_agent_tools.py	185	test_cancel_wait_only_and_validate.wait	timeout	2.0
 test_agent_tools.py	193	test_cancel_wait_only_and_validate	notified.wait	1.0
 test_agent_tools.py	195	test_cancel_wait_only_and_validate	thread.join	2.0
+test_allocation_timer_022.py	22	wait_for	time.sleep	0.05
+test_allocation_timer_022.py	71	test_idle_released_timer_hands_over_after_selection	time.sleep	0.05
+test_allocation_timer_022.py	91	test_purchase_waits_for_released_timer_to_finish_renewal	time.sleep	0.05
 test_attach_circuit_cancel.py	33	HeldStream.__iter__	time.sleep	self.fail_after
 test_attach_circuit_cancel.py	83	_driver	AsbTurnDriver(interrupt_grace_s)	0.05
 test_attach_circuit_cancel.py	158	test_a_cancelled_half_open_probe_releases_the_circuit	circuit.until	0.0
@@ -1232,6 +1236,7 @@ test_lease_repair.py	2090	test_timer_renews_with_a_faulty_journal	time.monotonic
 test_leases_beside_gateway.py	96	test_the_slot_goes_to_queued_work_and_never_takes_a_lease	RELEASE_GRACE_S	0.3
 test_leases_beside_gateway.py	106	test_the_slot_goes_to_queued_work_and_never_takes_a_lease	time.sleep	1.5
 test_ledger_window.py	91	test_edit_in_one_clock_tick_is_visible_even_on_a_later_read	parametrize(delay)	0.0
+test_ledger_window.py	255	test_failed_unlock_does_not_turn_the_next_append_into_a_nested_hold	acquire(timeout)	0.0
 test_limit_wait.py	93	make	POLL_S	0.02
 test_limit_wait.py	94	make	SPACING_S	0.02
 test_limit_wait.py	97	make	Gateway(confirm_wait_seconds)	0.2
@@ -1632,6 +1637,8 @@ test_process_watch.py	143	test_a_program_of_somebody_else_is_never_taken	time.sl
 test_profile_modes.py	53	test_lock_creator_and_contender	acquire(timeout)	0.0
 test_profile_modes.py	169	test_lock_fallback_on_mount_without_flock_or_chmod	acquire(timeout)	0.0
 test_provider_bridge.py	436	test_client_disconnect_interrupts_the_turn_and_the_next_request_recovers	time.sleep	0.05
+test_provider_bridge.py	636	test_completed_room_stream_uses_the_dispatch_model	Harness(sse_keepalive_seconds)	0.0
+test_provider_bridge.py	649	test_completed_room_stream_writes_ready_events_together	Harness(sse_keepalive_seconds)	0.0
 test_qa2_fix.py	38	test_mixed_batch	dict(timeout_s)	1.0
 test_qa2_fix.py	49	test_mixed_batch	tool(timeout)	0.0
 test_qa2_fix.py	73	test_mixed_batch	dict(timeout_s)	1.0
