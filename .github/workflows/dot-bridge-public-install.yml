@@ -1,7 +1,10 @@
 # Proves that a PUBLISHED dot-bridge tag installs on Windows as a user installs it: install.ps1 from the tag, under
 # Windows PowerShell, in a user folder whose name has a blank and two umlauts. Nothing comes from a checkout.
-# Run it by hand after a release:
+# Run it by hand BEFORE a release with the full commit, and after it with the tag:
+#   gh workflow run dot-bridge-public-install.yml --ref BRANCH -f tag=COMMIT
 #   gh workflow run dot-bridge-public-install.yml -f tag=dot-bridge-vX.Y.Z
+# Both then update to an earlier public release. Only GitHub itself can show that it knows the address of a tag: the
+# tests have a stand-in for it, and the stand-in once agreed with a wrong address.
 #
 # ci.yml says why actions are pinned. This workflow uses none.
 
@@ -11,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: the published dot-bridge tag
+        description: the published dot-bridge tag, or a full commit before its release
         required: true
         type: string
 
@@ -28,11 +31,16 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ inputs.tag }}
+          EARLIER: dot-bridge-v0.2.2
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          if ($env:TAG -notmatch '^dot-bridge-v(\d+\.\d+\.\d+)$') { throw 'Give a tag dot-bridge-vX.Y.Z' }
-          $version = $Matches[1]
+          if ($env:TAG -match '^dot-bridge-v(\d+\.\d+\.\d+)$') { $version = $Matches[1] }
+          elseif ($env:TAG -cmatch '^[0-9a-f]{40}$') {
+            $init = Invoke-RestMethod "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:TAG/scripts/dot_bridge/src/dot_bridge/__init__.py"
+            if ($init -notmatch '(?m)^__version__ = "([^"]+)"') { throw 'No version at this commit' }
+            $version = $Matches[1]
+          } else { throw 'Give a tag dot-bridge-vX.Y.Z or a full commit' }
           # A name with a blank and two umlauts, written by code so that no file encoding matters.
           $user = Join-Path $env:RUNNER_TEMP ('T' + [char]0x00FC + 'r ' + [char]0x00D6 + 'ffnung')
           $env:USERPROFILE = $user
@@ -72,4 +80,42 @@ jobs:
 
           & $bridge update --dry-run
           if ($LASTEXITCODE -ne 0) { throw "update --dry-run ended with $LASTEXITCODE" }
+
+          # 13 is "done, and a launcher in use is replaced later".
+          & $bridge update --to $env:EARLIER
+          if ($LASTEXITCODE -notin 0, 13) { throw "update --to $env:EARLIER ended with $LASTEXITCODE" }
+          $now = (& $bridge version --json | ConvertFrom-Json).version
+          if ("dot-bridge-v$now" -ne $env:EARLIER) { throw "version is $now after update --to $env:EARLIER" }
           'PASS'
+  linux:
+    name: install on Linux from the public tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: install.sh, version, update to an earlier release
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          EARLIER: dot-bridge-v0.2.2
+        run: |
+          set -euo pipefail
+          raw="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$TAG/scripts/dot_bridge"
+          case "$TAG" in
+            dot-bridge-v*) version=${TAG#dot-bridge-v} ;;
+            *) [[ $TAG =~ ^[0-9a-f]{40}$ ]] || { echo 'Give a tag dot-bridge-vX.Y.Z or a full commit'; exit 1; }
+               version=$(curl -fsSL "$raw/src/dot_bridge/__init__.py" | sed -n 's/^__version__ = "\(.*\)"$/\1/p') ;;
+          esac
+          export HOME="$RUNNER_TEMP/a user" CODEX_HOME="$RUNNER_TEMP/a user/.codex"
+          unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+          mkdir -p "$CODEX_HOME" && cd "$HOME"
+          curl -fsSL "$raw/install.sh" -o install.sh
+          sha256sum install.sh
+          code=0; sh install.sh --ref "$TAG" --yes || code=$?
+          [[ $code == 0 || $code == 10 ]] || { echo "install.sh ended with $code"; exit 1; }
+          export PATH="$HOME/.local/bin:$PATH"
+          of() { dot_bridge version --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])'; }
+          [[ $(of) == "$version" ]] || { echo "version is $(of), expected $version"; exit 1; }
+          code=0; dot_bridge update --to "$EARLIER" || code=$?
+          [[ $code == 0 || $code == 13 ]] || { echo "update --to $EARLIER ended with $code"; exit 1; }
+          [[ dot-bridge-v$(of) == "$EARLIER" ]] || { echo "version is $(of) after update --to $EARLIER"; exit 1; }
+          echo PASS
