@@ -4,7 +4,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -303,6 +302,7 @@ def test_the_scripts_for_the_guest(tmp_path, right):
     (tmp_path / "block/ubda").mkdir(parents=True)
     (tmp_path / "blocks").write_text("1000 4096\n")
     for name, body in {
+        "sleep": f'echo "$1" >> "{tmp_path}/polls"; echo "2000 4096" > "{tmp_path}/blocks"',
         "findmnt": "echo /dev/ubda",
         "stat": f"cat {tmp_path}/blocks",
         "sudo": 'shift; exec "$@"' if right else "exit 1",
@@ -322,12 +322,14 @@ def test_the_scripts_for_the_guest(tmp_path, right):
     (tmp_path / "block/ubda/rescan").touch()
     found = run(compute_grow.CHECK)
     assert (found.returncode, found.stdout.split()) == (0, ["1000", "4096"])
-    if not right:
-        subprocess.Popen(["sh", "-c", f'sleep 2; echo "2000 4096" > {tmp_path}/blocks'])
-    started = time.monotonic()
+    polls = tmp_path / "polls"
+    polls.touch()
     done = run(compute_grow.TAKE, str(2000 * 4096), "30")
-    assert done.stdout.split()[-1] == str(2000 * 4096) and (time.monotonic() - started > 1) != right
+    assert (done.returncode, done.stdout.split()) == (0, [str(2000 * 4096)])
+    assert polls.read_text().splitlines() == ([] if right else ["1"])
+    polls.write_text("")
     assert run(compute_grow.TAKE, str(3000 * 4096), "1").stdout.split()[-1] == str(2000 * 4096)
+    assert polls.read_text().splitlines() == ["1"]
 
 
 def test_a_lost_answer_is_told_as_what_it_is(guest, monkeypatch):

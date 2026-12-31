@@ -308,8 +308,6 @@ test_compute_fleet_look.py	576	test_side_by_side_keeps_every_result_and_its_limi
 test_compute_fleet_look.py	596	test_speed_comparison_preserves_measured_precision	seconds	0.0
 test_compute_group.py	224	test_a_look_starts_what_ended_and_learns_a_new_pair	time.time() + offset	1.0
 test_compute_group.py	509	test_a_cut_session_is_an_error_and_is_not_repeated	group_door.time.sleep	replacement
-test_compute_grow.py	323	test_the_scripts_for_the_guest	shell sleep	2.0
-test_compute_grow.py	326	test_the_scripts_for_the_guest	time.monotonic() - started	1.0
 test_compute_guest_reboot.py	457	test_manual_restart_and_first_login_join_the_same_recovery	admission.time.sleep	replacement
 test_compute_guest_reboot.py	475	test_manual_restart_and_first_login_join_the_same_recovery	admission.time.sleep	replacement
 test_compute_guest_reboot.py	512	test_two_logins_can_wait_for_one_admission	admission.time.sleep	replacement
