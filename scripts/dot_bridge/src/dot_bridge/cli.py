@@ -3634,6 +3634,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in ("analytics", "stats") and args.as_json and args.table:
             raise ValidationError("--table conflicts with --json. Omit --table for JSON output.")
         if args.command == "serve":
+            if not 0 <= args.port <= 65535:
+                raise ValidationError("Invalid --port. Choose a port from 0 to 65535 (0 selects a free port).")
             if args.hedge_first_output is not None and not 0 < args.hedge_first_output < math.inf:
                 raise ValidationError("--hedge-first-output requires positive finite seconds.")
             if args.force_plane == "echo":
@@ -4497,7 +4499,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "env" and args.env_verb == "history":
             from .env_access import history
 
-            _emit(history(pctx.codex_home, max(1, int(args.limit))), as_json=args.as_json)
+            if not 1 <= args.limit <= 1000:
+                raise ValidationError("Invalid --limit. Choose a history limit from 1 to 1000.")
+            _emit(history(pctx.codex_home, args.limit), as_json=args.as_json)
             return 0
 
         if args.command == "usage":

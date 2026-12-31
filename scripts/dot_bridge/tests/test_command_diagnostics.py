@@ -59,3 +59,26 @@ def test_gateway_help_describes_returning_conversations(capsys):
         cli.main(["gateway", "share", "set", "--help"])
     words = " ".join(capsys.readouterr().out.split())
     assert "returning conversations" in words and "both credit types" in words
+
+
+@pytest.mark.parametrize("limit", [0, -1, 1001, 1, 1000])
+def test_history_bounds(tmp_path, capsys, limit):
+    rc = cli.main(["--codex-home", str(tmp_path), "env", "history", "--limit", str(limit), "--json"])
+    if 1 <= limit <= 1000:
+        assert rc == 0
+    else:
+        assert rc != 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["code"] == "validation_error" and "1 to 1000" in result["error"]
+
+
+@pytest.mark.parametrize("port", [-1, 65536])
+def test_invalid_serve_port(tmp_path, capsys, port):
+    token = tmp_path / "token"
+    token.write_text("fixture-only")
+    assert (
+        cli.main(["--codex-home", str(tmp_path), "serve", "--port", str(port), "--token-file", str(token), "--json"])
+        != 0
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert result["code"] == "validation_error" and "0 to 65535" in result["error"]
