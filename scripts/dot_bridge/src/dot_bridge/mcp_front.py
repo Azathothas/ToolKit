@@ -43,7 +43,7 @@ def _place(args):
         return None
     if any(bridge_env.get(k) for k in ("MSYSTEM", "DOT_BRIDGE_MSYS_ARGS", "DOT_BRIDGE_WORKSPACE_ROOT")):
         return None
-    from .profiles import _expand_path, cg_profiles_config_path, default_codex_home
+    from .profile_locations import _expand_path, cg_profiles_config_path, default_codex_home
 
     state = (_expand_path(home) if home and home.strip() else default_codex_home()) / ".dot_bridge"
     if not state.parent.is_dir() or (state.exists() and not state.is_dir()):

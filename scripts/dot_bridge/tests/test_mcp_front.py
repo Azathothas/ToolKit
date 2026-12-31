@@ -296,3 +296,4 @@ def test_listing_defers_unrelated_imports(session):
     warm = session(HELLO, READY, LIST, imports="modules")
     assert b"dot_bridge.distribution" not in cold
     assert b"dot_bridge.profile_paths" not in warm
+    assert b"dot_bridge.profiles" not in warm

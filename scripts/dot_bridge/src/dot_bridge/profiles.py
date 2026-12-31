@@ -18,9 +18,7 @@ from .errors import ProfileIsolationError, ValidationError
 from .registry import process as bridge_env
 
 
-def _expand_path(raw: str) -> Path:
-    expanded = os.path.expandvars(os.path.expanduser(raw.strip()))
-    return Path(expanded).resolve()
+from .profile_locations import _expand_path, cg_profiles_config_path, default_codex_home
 
 
 def has_auth_file(codex_home: Path) -> bool:
@@ -31,21 +29,6 @@ def _setup(home):
     from .post_install import sign_in_step
 
     return f"Run `{sign_in_step(home, None).command}`."
-
-
-def default_codex_home() -> Path:
-    return (Path.home() / ".codex").resolve()
-
-
-def cg_profiles_config_path(override: str | Path | None = None) -> Path:
-    if override is not None:
-        return _expand_path(str(override))
-    env_path = bridge_env.get("CG_PROFILES_CONFIG")
-    if env_path and env_path.strip():
-        return _expand_path(env_path)
-    from .registry import registered_path
-
-    return registered_path(Path.home(), "~/.cg_profiles.json").resolve()
 
 
 @dataclass(frozen=True)
