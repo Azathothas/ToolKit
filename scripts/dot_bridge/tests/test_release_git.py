@@ -274,3 +274,39 @@ def test_plain_forbidden_is_terminal(monkeypatch):
     monkeypatch.setattr(archive.release_opener, "open", forbidden)
     with pytest.raises(ValueError, match="HTTP 403"):
         archive.resolve_archive("main")
+
+
+@pytest.mark.parametrize("git", ["hung", "refused", "html"])
+def test_update_request_budget_matches_released_api_path(monkeypatch, git):
+    import json
+    from threading import Event
+    from urllib.error import URLError
+    from dot_bridge import updater
+
+    stop = Event()
+    replies = {
+        updater.API + "/tags/" + TAG: json.dumps(dict(tag_name=TAG, draft=False, prerelease=False)).encode(),
+        archive.COMMIT_API + "refs/tags/" + TAG + "?per_page=1": json.dumps(
+            {"sha": COMMIT, "commit": {"tree": {"sha": TREE}}}
+        ).encode(),
+    }
+    calls = []
+
+    def open_url(url, timeout):
+        calls.append(url)
+        if url in replies:
+            return io.BytesIO(replies[url])
+        assert url == archive.REPOSITORY + "/info/refs?service=git-upload-pack"
+        if git == "hung":
+            stop.wait(timeout)
+            raise TimeoutError()
+        if git == "refused":
+            raise URLError("refused")
+        return io.BytesIO(b"<html>blocked</html>")
+
+    monkeypatch.setattr(archive.release_opener, "open", open_url)
+    try:
+        assert updater.pinned_archive(updater.release(TAG)) == archive.archive_identity(COMMIT, TREE)
+        assert calls == list(replies)
+    finally:
+        stop.set()
