@@ -1,5 +1,7 @@
 """`compute down` tells what would be lost before it ends a machine."""
 
+import base64
+import hashlib
 import io
 import json
 import os
@@ -906,3 +908,168 @@ def test_stop_discloses_unexamined_home_folders_without_start_mark(work):
     found = work.look()
     assert not found["complete"]
     assert ".config" in str(found["unfinished"]) and ".local" in str(found["unfinished"])
+
+
+PIP_SCRIPT = """#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+import re
+import sys
+from cowsay.__main__ import cli
+if __name__ == '__main__':
+    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])
+    sys.exit(cli())
+"""
+PATH_SCRIPT = """#!/bin/sh
+# add binaries to PATH if they aren't added yet
+# affix colons on either side of $PATH to simplify matching
+case ":${PATH}:" in
+    *:"$HOME/.local/bin":*)
+        ;;
+    *)
+        # Prepending path in case a system-installed binary needs to be overridden
+        export PATH="$HOME/.local/bin:$PATH"
+        ;;
+esac
+"""
+PATH_FISH = """if not contains "$HOME/.local/bin" $PATH
+    # Prepending path in case a system-installed binary needs to be overridden
+    set -x PATH "$HOME/.local/bin" $PATH
+end
+"""
+ELF = b"\x7fELF of a large program"  # made() makes it 21 MB.
+WHEEL = b"\x7fELF of a wheel"
+BY_TOOLS = {
+    # The installer of uv, a tool of uv, pip and npm.
+    ".config/uv/uv-receipt.json": '{"binaries":["uv","uvx"],"version":"0.13.9"}',
+    ".config/fish/conf.d/uv.env.fish": 'source "$HOME/.local/bin/env.fish"\n',
+    ".local/bin/uv": ELF,
+    ".local/bin/uvx": b"\x7fELF",
+    ".local/bin/env": PATH_SCRIPT,
+    ".local/bin/env.fish": PATH_FISH,
+    ".local/share/uv/tools/ruff/bin/ruff": ELF,
+    ".local/share/uv/python/cpython-3.13/bin/python3.13": ELF,
+    ".local/lib/python3.12/site-packages/cowsay/__init__.py": "",
+    ".local/lib/python3.12/site-packages/wheel_tool-1.dist-info/RECORD": "../../../bin/wheel-tool,sha256="
+    + base64.urlsafe_b64encode(hashlib.sha256(WHEEL).digest()).decode().rstrip("=")
+    + f",{len(WHEEL)}\nwheel_tool/__init__.py,,\n",
+    ".local/bin/cowsay": PIP_SCRIPT,
+    ".local/bin/wheel-tool": WHEEL,
+    ".local/lib/node_modules/prettier/bin/prettier.cjs": "x",
+    ".config/configstore/update-notifier-npm.json": "{}",
+    # gh and git, code-server, nvim, fish, zsh, tmux, and the enrollment of the guest.
+    ".config/gh/config.yml": "git_protocol: https\n",
+    ".config/gh/hosts.yml": "github.com:\n",
+    ".local/state/gh/state.yml": "x",
+    ".local/share/gh/extensions/gh-x/manifest.yml": "x",
+    ".local/share/gh/extensions/gh-x/gh-x": ELF,
+    ".config/git/config": '[credential "https://github.com"]\n\thelper = !/usr/bin/gh auth git-credential\n[user]\n\tname = x\n',
+    ".config/code-server/config.yaml": "auth: password\n",
+    ".local/share/code-server/User/globalStorage/state.vscdb": "x",
+    ".local/share/code-server/extensions/a.b-1/package.json": "{}",
+    ".local/share/nvim/lazy/plugin/init.lua": "x",
+    ".local/state/nvim/shada/main.shada": "x",
+    ".local/state/nvim/lsp.log": "x",
+    ".config/fish/config.fish": "if status is-interactive\n    # Commands to run in interactive sessions can go here\nend\n",
+    ".config/fish/fish_variables": "x",
+    ".local/share/fish/fish_history": "x",
+    ".config/zsh/.zcompdump-host-5.9": "x",
+    ".local/state/zsh/history": "x",
+    ".local/share/tmux/resurrect/last.txt": "x",
+    ".config/systemd/user/cloud-agent-0123456789ab.service": "[Service]\nExecStart=/home/user/.dtn/bridge.sh run\n",
+    ".cache/uv/sdists-v11/.git": "",
+}
+LINKS = {
+    ".local/bin/ruff": "../share/uv/tools/ruff/bin/ruff",
+    ".local/bin/python3.13": "../share/uv/python/cpython-3.13/bin/python3.13",
+    ".local/bin/prettier": "../lib/node_modules/prettier/bin/prettier.cjs",
+    ".config/systemd/user/default.target.wants/cloud-agent-0123456789ab.service": "../cloud-agent-0123456789ab.service",
+}
+BY_THE_USER = {
+    ".config/myapp/settings.json": "{}",
+    ".config/git/ignore": "*.tmp\n",
+    ".config/nvim/init.lua": "x",
+    ".config/tmux/tmux.conf": "set -g mouse on\n",
+    ".config/systemd/user/mine.service": "[Service]\nExecStart=/bin/true\n",
+    ".local/bin/my-script": "#!/bin/sh\necho hello\n",
+    ".local/bin/my-python": "#!/usr/bin/env python3\nimport sys\nfrom cowsay import cow\nprint(cow(sys.argv[1]))\n",
+    ".local/bin/big-program": ELF,
+    ".local/share/code-server/User/settings.json": "{}",
+    ".local/state/nvim/swap/%home%user%draft.swp": "x",
+    ".local/share/notes/plan": "x",
+}
+
+
+def made(home, files):
+    for name, content in files.items():
+        path = home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        if content is ELF:
+            os.truncate(path, 21_000_000)
+
+
+def large_files(work):
+    from dot_bridge.compute_fleet_end import HOLDINGS
+
+    argv = [sys.executable, "-IB", "-c", HOLDINGS, HANDLE, "30", str(work.home / "no.sock"), str(work.folder)]
+    env = {**os.environ, "HOME": str(work.home)}
+    found = json.loads(subprocess.run(argv, env=env, capture_output=True, text=True, check=True).stdout)
+    return {path for path, _ in found["files"]}
+
+
+def test_what_tools_write_into_the_home_is_no_work(work):
+    made(work.home, BY_TOOLS)
+    for name, target in LINKS.items():
+        (work.home / name).parent.mkdir(parents=True, exist_ok=True)
+        (work.home / name).symlink_to(target)
+    found = work.look()
+    assert found["complete"] and not found["data"] and not found["repositories"], found
+    assert not large_files(work)
+
+
+@pytest.mark.parametrize("name", BY_THE_USER)
+def test_files_of_the_user_beside_them_count(work, name):
+    made(work.home, BY_TOOLS)
+    made(work.home, {name: BY_THE_USER[name]})
+    found = work.look()
+    top = str(work.home / name.split("/")[0])
+    assert [(row["path"], row["files"]) for row in found["data"]] == [(top, 1)], found
+    assert large_files(work) == ({str(work.home / name)} if BY_THE_USER[name] is ELF else set())
+
+
+@pytest.mark.parametrize(
+    "name, content",
+    [
+        (".local/bin/wheel-tool", WHEEL.replace(b"wheel", b"other")),
+        (".local/bin/cowsay", PIP_SCRIPT + "print('mine')\n"),
+        (".local/bin/env", PATH_SCRIPT + "export TOKEN=1\n"),
+        (".config/git/config", "[alias]\n\tst = status\n"),
+        (".config/fish/config.fish", "if status is-interactive\n    set -x EDITOR vim\nend\n"),
+        (".config/fish/conf.d/uv.env.fish", 'source "$HOME/mine.fish"\n'),
+    ],
+)
+def test_a_file_of_a_tool_that_the_user_changed_counts(work, name, content):
+    made(work.home, {**BY_TOOLS, name: content})
+    found = work.look()
+    assert [row["files"] for row in found["data"]] == [1], found
+
+
+def test_a_guest_dates_its_home_by_its_own_first_start(work, monkeypatch):
+    """No other mark is in a guest. So its settings were never looked at, and an empty one had no end without --yes."""
+    seen = []
+
+    def direct(manager, row, argv, **options):
+        seen.append(argv[3])
+        return {"exit_code": 0, "stdout": "{}"}
+
+    monkeypatch.setattr("dot_bridge.compute_guest.direct", direct)
+    compute_unsaved.ask_machine(None, {"compute": {"guest_options": {}, "generation": HANDLE}}, [])
+    work.key.unlink()
+    made(work.home, {".config/myapp/settings.json": "{}"})
+    ssh = Path("/etc/ssh/ssh_host_ed25519_key")
+    if not ssh.exists():
+        pytest.skip("This machine has no SSH key of its own.")
+    argv = [sys.executable, "-IB", "-c", seen[0], "[]", "30", HANDLE, str(work.folder), str(work.home / "shm")]
+    env = {**os.environ, "HOME": str(work.home), "GIT_CONFIG_GLOBAL": os.devnull}
+    found = json.loads(subprocess.run(argv, env=env, capture_output=True, text=True, check=True).stdout)
+    assert found["complete"] and [row["files"] for row in found["data"]] == [1], found

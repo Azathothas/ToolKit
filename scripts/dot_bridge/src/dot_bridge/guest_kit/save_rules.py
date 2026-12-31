@@ -3,6 +3,7 @@
 
 A program for the lease has the text of this file before that of save_collect."""
 
+import base64
 import functools
 from contextlib import contextmanager
 import hashlib
@@ -334,18 +335,163 @@ def own_work(found):
     return any(found.get(key) for key in ("problem", "uncommitted", "unpushed", "stashes"))
 
 
+# What package managers, shells and editors keep in ~/.local and ~/.config: their packages, state and histories, which
+# they write anew. The settings, scripts and unsaved buffers of the user beside them are not here.
+TOOL_HOME = (".local/state/dot-bridge", ".local/share/containers", ".local/lib/node_modules", ".local/share/uv")
+TOOL_HOME += (".local/share/pipx", ".local/pipx", ".local/share/pnpm", ".local/share/virtualenv")
+TOOL_HOME += (".local/share/claude/versions", ".config/uv/uv-receipt.json", ".config/htop/htoprc")
+TOOL_HOME += (".config/gh/hosts.yml", ".config/gh/config.yml", ".local/state/gh", ".local/share/tmux/resurrect")
+TOOL_HOME += (".config/code-server/config.yaml",)
+TOOL_HOME += tuple(
+    ".local/share/code-server/" + name
+    for name in (
+        *("extensions", "logs", "CachedExtensionVSIXs", "CachedProfilesData", "CachedData", "Machine", "coder.json"),
+        *("machineid", "heartbeat", "languagepacks.json", "serve-web-key-half"),
+        *("User/globalStorage", "User/workspaceStorage", "User/History"),
+    )
+)
+TOOL_HOME += (".local/share/nvim/lazy", ".local/share/nvim/mason", ".local/share/nvim/rplugin.vim")
+TOOL_HOME += (".config/nvim/lazy-lock.json", ".local/state/nvim/shada", ".local/state/nvim/undo")
+TOOL_HOME += (".local/state/nvim/lazy", ".local/state/nvim/log", ".local/state/nvim/lsp.log")
+TOOL_HOME += (
+    ".local/share/fish/fish_history",
+    ".local/share/fish/generated_completions",
+    ".config/fish/fish_variables",
+)
+TOOL_HOME += (".local/state/bash/history", ".local/state/zsh/history", ".local/share/zsh/history")
+# The script that pip writes for a command of a package.
+PIP_LINE = re.compile(
+    r"#!.*|'{3}exec' .*|' '{3}|# -\*- coding: .*|import (re|sys)|from [\w.]+ import \w+|if __name__ == ['\"]__main__['\"]:"
+    r"|\s+if sys\.argv\[0\]\.endswith\(.*\):|\s+sys\.argv\[0\] = .*|\s+sys\.exit\([\w.]+\(\)\)|\s*"
+)
+# The files of an installer that only put ~/.local/bin into the path.
+PATH_LINE = re.compile(
+    r"\s*(#.*|case \":\$\{PATH\}:\" in|\*:\"\$HOME/\.local/bin\":\*\)|\*\)|;;|esac|end|export PATH=\"\$HOME/\.local/bin:\$PATH\""
+    r"|if not contains \"\$HOME/\.local/bin\" \$PATH|set -x PATH \"\$HOME/\.local/bin\" \$PATH)?\s*"
+)
+FISH_EMPTY = re.compile(
+    r"\s*if status is-interactive\s+(# Commands to run in interactive sessions can go here\s+)?end\s*"
+)
+NODE_UNIT = re.compile(r"cloud-agent-[0-9a-f]{12}\.service")
+
+
+def tool_folder(path, home):
+    """If a tool keeps this folder or file below ~/.local or ~/.config, by its place. Nothing in it is looked at."""
+    if not 1 < len(path.parts) - len(home.parts) < 6:
+        return False
+    try:
+        name = path.relative_to(home).as_posix()
+    except ValueError:
+        return False
+    if name in TOOL_HOME or re.fullmatch(r"\.local/lib/python3[\d.]*/site-packages", name):
+        return True
+    return bool(re.fullmatch(r"\.local/share/gh/extensions/[^/]+", name)) and (path / "manifest.yml").is_file()
+
+
+def of_a_tool(path, home):
+    """If this path lies in what tool_folder names."""
+    return any(tool_folder(one, home) for one in (path, *path.parents) if home in one.parents)
+
+
+@functools.lru_cache(None)
+def pip_files(home):
+    """{file: (SHA-256 in the form of pip, size)} of what `pip install --user` put outside of its site-packages."""
+    found = {}
+    for record in (home / ".local/lib").glob("python3*/site-packages/*.dist-info/RECORD"):
+        try:
+            with record.open(errors="surrogateescape") as lines:
+                for line in lines:
+                    if line.startswith("../") and line.count(",") == 2:
+                        name, digest, size = line.strip().split(",")
+                        found[os.path.normpath(record.parent.parent / name)] = digest, size
+        except OSError:
+            pass
+    return found
+
+
+def tool_file(path, home):
+    """If a tool made this file or link below ~/.local or ~/.config, by what it is. In doubt it is the user's."""
+    try:
+        name, info = path.relative_to(home).as_posix(), path.lstat()
+        folder = name.rpartition("/")[0]
+        if path.is_symlink():
+            if folder == ".config/systemd/user/default.target.wants" and NODE_UNIT.fullmatch(path.name):
+                return tool_file(home / ".config/systemd/user" / path.name, home)
+            return folder.startswith(".local/") and of_a_tool(Path(os.path.realpath(path)), home)
+        if folder.startswith(".local/") and (made := pip_files(home).get(str(path))):
+            digest, size = made
+            if size != str(info.st_size):
+                return False
+            if info.st_size > 64 * 10**6 or not digest.startswith("sha256="):
+                return True
+            told = base64.urlsafe_b64encode(hashlib.sha256(path.read_bytes()).digest()).decode().rstrip("=")
+            return digest == "sha256=" + told
+        if folder == ".local/bin" and path.name in ("uv", "uvx"):  # Its installer notes what it has put there.
+            told = json.loads((home / ".config/uv/uv-receipt.json").read_text())
+            with path.open("rb") as stream:
+                return path.name in told["binaries"] and stream.read(4) == b"\x7fELF"
+        if folder == ".config/zsh":
+            return path.name.startswith(".zcompdump") or path.name == ".zsh_history"
+        if folder == ".config/configstore":
+            return path.name.startswith("update-notifier-")
+        if info.st_size > 8192:
+            return False
+        if name == ".local/share/tailscale/tailscaled.log.conf":
+            return (home / ".dtn/bin/tailscale").exists() and "PrivateID" in json.loads(path.read_text())
+        text, lines = "", []
+        if folder in (".local/bin", ".config/git", ".config/fish", ".config/fish/conf.d", ".config/systemd/user"):
+            text = path.read_text()
+            lines = text.splitlines()
+        if folder == ".local/bin":
+            if path.name in ("env", "env.fish"):
+                return all(map(PATH_LINE.fullmatch, lines))
+            source = re.findall(r"(?m)^from (\w+)[\w.]* import \w+$", text)
+            return (
+                len(source) == 1
+                and "sys.exit(" in text
+                and all(map(PIP_LINE.fullmatch, lines))
+                and any((home / ".local/lib").glob(f"python3*/site-packages/{source[0]}*"))
+            )
+        if name == ".config/git/config":
+            # `gh auth setup-git` writes it. The login and the name of the user come with each login, and the same
+            # settings in ~/.gitconfig do not count either. Everything else in it is a setting of the user.
+            sections = re.findall(r"(?m)^\s*\[\s*([\w.-]+)", text)
+            return set(map(str.lower, sections)) <= {"credential", "user", "safe"}
+        if name == ".config/fish/config.fish":
+            return bool(FISH_EMPTY.fullmatch(text))
+        if folder == ".config/fish/conf.d":  # Of an installer: it only reads a file of its own.
+            return bool(re.fullmatch(r'\s*source "\$HOME/(\.local/bin|\.cargo)/env\.fish"\s*', text))
+        if folder == ".config/systemd/user" and NODE_UNIT.fullmatch(path.name):  # The enrollment in the tailnet.
+            starts = re.findall(r"(?m)^\s*Exec\w+\s*=\s*(.*)$", text)
+            return bool(starts) and all(re.search(r"/\.dtn/bridge\.sh(\s|\"|'|$)", line) for line in starts)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return False
+
+
+def tool_source():
+    """The text of tool_folder and tool_file with what they need, for the programs that look at a machine."""
+    names = {"TOOL_HOME", "PIP_LINE", "PATH_LINE", "FISH_EMPTY", "NODE_UNIT"}
+    names |= {"tool_folder", "of_a_tool", "pip_files", "tool_file"}
+    return "import base64,functools,hashlib,json,os,re\nfrom pathlib import Path\n" + source_of(names)
+
+
 def search_source():
     """The text of `searched` and `own_work` with all that they need, to stand before a program for a machine."""
+    names = {"AGAIN", "CACHES", "PYTHON_PROJECT", "remade", "inside_remade", "searched", "own_work"}
+    names |= {"own_addresses", "named_here", "ssh_name", "outside_address", "came_from", "remote_refs", "newer_than"}
+    return "import functools,os,re,socket,subprocess\nfrom pathlib import Path\n" + source_of(names)
+
+
+def source_of(names):
+    """The text of these functions and constants of this file."""
     import ast
 
     text = Path(__file__).read_text(encoding="utf-8")
-    names = {"AGAIN", "CACHES", "PYTHON_PROJECT", "remade", "inside_remade", "searched", "own_work"}
-    names |= {"own_addresses", "named_here", "ssh_name", "outside_address", "came_from", "remote_refs", "newer_than"}
-    parts = ["import functools,os,re,socket,subprocess", "from pathlib import Path"]
+    parts = []
     for node in ast.parse(text).body:
-        if getattr(node, "name", None) in names or (
-            isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names
-        ):
+        target = getattr(node, "target", None) or (getattr(node, "targets", None) or [None])[0]
+        if getattr(node, "name", None) in names or getattr(target, "id", None) in names:
             parts += ["@" + ast.unparse(mark) for mark in getattr(node, "decorator_list", ())]
             parts.append(ast.get_source_segment(text, node))
     return "\n".join(parts) + "\n"

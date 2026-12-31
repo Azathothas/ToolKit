@@ -21,7 +21,7 @@ from .compute_errors import Outcome, printable
 from .compute_warning import plural
 from .compute_record import clock_text
 from .errors import BridgeError
-from .guest_kit.save_rules import OWN_HOME, search_source
+from .guest_kit.save_rules import OWN_HOME, search_source, tool_source
 
 LOOK_S = 30  # The program stops looking after this time and says what it did not reach.
 ANSWER_S = LOOK_S + 15
@@ -106,7 +106,14 @@ for mark in (home/".local/state/dot-bridge-cloud-worker/leases"/handle/"host",wo
         mark_time=mark.lstat().st_mtime
         home_start=min(home_start or mark_time,mark_time)
     except OSError: pass
+# A guest has none of these marks. It made its system SSH key itself, at its first start.
+if not home_start and globals().get("guest",False): home_start=since
 home_settings=(home/".config",home/".local")
+def repository(folder):
+    # uv puts an empty .git into its cache, so that Git stops there. That is no repository, and its files count.
+    try: info=(folder/".git").lstat()
+    except OSError: return False
+    return info.st_size>0 or (info.st_mode&0o170000)!=0o100000
 def left(): return until-time.monotonic()
 def missed(path,why): unfinished.append(str(path)+" ("+why+")"); skip(path,why,True)
 def run(path,*argv):
@@ -219,12 +226,12 @@ def walk(root,omit):
                 if totals or settings:
                     entries=listing
                     bare=all(os.path.lexists(folder/n) for n in ("HEAD","objects","refs"))
-                    tracked=os.path.lexists(folder/".git")
+                    tracked=repository(folder)
                 else:
                     entries=list(listing)
                     names={entry.name for entry in entries}
                     bare={"HEAD","objects","refs"} <= names
-                    tracked=".git" in names
+                    tracked=".git" in names and repository(folder)
                 if bare: check(folder,bare=True); continue
                 if tracked: check(folder); count=False
                 for entry in entries:
@@ -235,7 +242,7 @@ def walk(root,omit):
                     if path in home_settings and not home_start:
                         missed(path,"no lease start mark")
                         continue
-                    if settings and path in tool_paths: continue
+                    if settings and (path in own_paths or tool_folder(path,home)): continue
                     why=None if path in home_settings else exclusion(entry.name)
                     if why=="credential" and count and not settings and not (folder==home and entry.name.startswith(".")):
                         top="" if totals else str(root/path.relative_to(root).parts[0]); item=data.setdefault(top,[0,0]); item[0]+=1
@@ -254,18 +261,14 @@ def walk(root,omit):
                     except OSError as exc: missed(path,exc.strerror or "unreadable"); continue
                     if path in declared: skip(path,"declared output"); continue
                     if not saving and max(info.st_mtime,info.st_ctime)<=(home_start if settings else since): continue
+                    if settings and tool_file(path,home): continue
                     if saving: loose.append(path)
                     top="" if totals else str(root/path.relative_to(root).parts[0])
                     item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
         except FileNotFoundError: missed(folder,"disappeared during scan")
         except OSError as exc: missed(folder,exc.strerror or "unreadable")
 # Shared search rules
-# Managed package trees, runtime records and histories. Keep user settings, scripts and editor data beside them.
-tool_paths={home/name for name in (*OWN_HOME,".local/state/dot-bridge/jobs",
-    ".local/share/uv/python",".local/share/uv/tools",".local/lib/node_modules",
-    ".local/share/code-server/extensions",".local/share/code-server/logs",".local/share/code-server/CachedExtensionVSIXs",
-    ".local/share/fish/fish_history",".config/fish/fish_variables",".config/gh/hosts.yml",
-    ".local/state/nvim/shada",".local/state/nvim/log",".local/state/bash/history")}
+own_paths={home/name for name in OWN_HOME}
 # Inspect the job receipts
 if not saving:
     jobs,job_misses=job_inventory(home,until)
@@ -304,7 +307,7 @@ if totals:
         bytes=sum(r["bytes"] for r in rows)+sum(r.get("bytes",0) for r in lost),other=other,
         complete=not unfinished and not any(r.get("problem") for r in lost))))
 elif not saving: print(json.dumps(json.loads(json.dumps(found,ensure_ascii=False).encode("utf-8","replace"))))
-""".replace("# Shared search rules", f"OWN_HOME={OWN_HOME!r}\n" + search_source()).replace(
+""".replace("# Shared search rules", f"OWN_HOME={OWN_HOME!r}\n" + search_source() + tool_source()).replace(
     "# Inspect the job receipts", JOB_INVENTORY
 )
 
@@ -323,7 +326,7 @@ def ask_machine(manager, row, outputs, limit=None, *, totals=False):
         "/usr/bin/python3",
         "-IB",
         "-c",
-        ("totals=True\n" if totals else "") + LOOK,
+        ("totals=True\n" if totals else "") + ("guest=True\n" if "guest_options" in member else "") + LOOK,
         json.dumps(outputs),
         str(look_s),
         member["generation"],

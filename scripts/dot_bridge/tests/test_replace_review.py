@@ -33,7 +33,8 @@ def test_unscanned_settings_require_consent_before_reservation(tmp_path, monkeyp
                 env=dict(os.environ, HOME=str(home), USERPROFILE=str(home)),
             )
         )
-        assert scan["complete"] and not scan["data"]
+        # Nothing dates the files of this home, so the look says that it does not know them.
+        assert not scan["complete"] and not scan["data"] and ".config" in str(scan["unfinished"])
     manager = SimpleNamespace(path=tmp_path / "leases.json", record=lambda _: {"compute": {}}, records=lambda: {})
     monkeypatch.setattr(swap, "snapshot", lambda *a: [dict(handle="old", alias="work")])
     monkeypatch.setattr(swap, "reserve", lambda *a: pytest.fail("began replacement without consent"))

@@ -308,13 +308,18 @@ def go_on(manager, lease, directory, rows, retiring, *, skip_copy=False, credent
     return f"{kept}: {left_out(rows)}; {step}", argv
 
 
+# Only this PC asks for a text, and only the look before an end asks what tools made.
+NOT_FOR_A_SAVE = {"search_source", "tool_source", "source_of", "tool_folder", "of_a_tool", "pip_files", "tool_file"}
+
+
 def program_of(module):
     """The text of a program for the machine without its comments: a command of Windows has a limit."""
     text = Path(module.__file__).read_text(encoding="utf-8")
     drop, keep, continuation = set(), set(), set()
     for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.FunctionDef) and node.name == "search_source":
-            drop.update(range(node.lineno, node.end_lineno + 1))  # Only this PC asks for a text.
+        if isinstance(node, ast.FunctionDef) and node.name in NOT_FOR_A_SAVE:
+            first = min([node.lineno, *(mark.lineno for mark in node.decorator_list)])
+            drop.update(range(first, node.end_lineno + 1))
         elif isinstance(node, ast.ImportFrom) and node.level:
             drop.update(range(node.lineno, node.end_lineno + 1))  # The other text stands before this one: collector().
         elif isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(node, clean=False):

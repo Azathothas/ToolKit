@@ -304,7 +304,9 @@ def test_the_bridge_s_own_files_are_no_work_but_a_file_beside_them_is(tmp_path):
         return json.loads(done.stdout)
 
     found = run(compute_unsaved.LOOK, "[]", "30", "none", str(work), str(shm))
-    assert {os.path.basename(entry["path"]) for entry in found["data"]} == {".dtn-notes", "notes.txt"}
+    # Of .local only the one file beside ours: it is the user's, and the look for large files names it too.
+    seen = {os.path.basename(entry["path"]): entry["files"] for entry in found["data"]}
+    assert seen == {".dtn-notes": 1, ".local": 1, "notes.txt": 1}
     held = {
         name
         for name, _ in run(compute_fleet_end.HOLDINGS, "none", "30", str(home / "no.sock"), str(work))["files"]

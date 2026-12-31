@@ -14,7 +14,7 @@ from . import compute_unsaved as unsaved
 from .compute_errors import NO_ACTIVE_RECORD, printable
 from .compute_unsaved import Undecided, plural, size_text
 from .errors import BridgeError, ValidationError
-from .guest_kit.save_rules import OWN_HOME
+from .guest_kit.save_rules import OWN_HOME, tool_source
 
 AT_ONCE = 16
 ENDS_AT_ONCE = 8
@@ -74,6 +74,7 @@ for tool in ("docker","podman"):
     else: missed.append(tool)
 skip={".cache",".cargo",".rustup",".npm",".venv","node_modules","__pycache__"}
 own=tuple(os.path.join(home,name) for name in OWN_HOME)
+settings=(home+"/.local",home+"/.config")
 seen=set()
 for root in dict.fromkeys([home,*(sys.argv[4:] or ["/workspace","/srv","/opt","/mnt","/tmp"])]):
     try: device=os.stat(root).st_dev
@@ -81,12 +82,13 @@ for root in dict.fromkeys([home,*(sys.argv[4:] or ["/workspace","/srv","/opt","/
     for folder,inner,names in os.walk(root):
         if time.monotonic()>until: missed.append(root); break
         if {"HEAD","objects","refs"}<=set(inner+names): inner[:]=[]; continue  # A bare repository. The other look asks Git.
-        inner[:]=[n for n in inner if n not in skip and n!=".git" and os.path.join(folder,n) not in ("/workspace",home,*own)]
+        inner[:]=[n for n in inner if n not in skip and n!=".git" and os.path.join(folder,n) not in ("/workspace",home,*own) and not (folder.startswith(settings) and tool_folder(Path(folder,n),Path(home)))]
         for name in names:
             path=os.path.join(folder,name)
             try: info=os.lstat(path)
             except OSError: continue
             if info.st_dev!=device or info.st_size<20*10**6 or max(info.st_mtime,info.st_ctime)<=since: continue
+            if folder.startswith(settings) and tool_file(Path(path),Path(home)): continue
             if info.st_mode&0o170000!=0o100000 or (info.st_dev,info.st_ino) in seen: continue
             seen.add((info.st_dev,info.st_ino)); files.append([path,min(info.st_size,info.st_blocks*512)])
 # A file that Git has is no loss: the other look tells changes and commits that no remote has.
@@ -104,7 +106,7 @@ for top,names in repos.items():
 files=sorted((f for f in files if f[0] not in tracked),key=lambda f:-f[1])
 out=dict(jobs=jobs,containers=containers[:50],volumes=volumes[:50],files=files[:20],large_files=len(files),missed=missed)
 print(json.dumps(json.loads(json.dumps(out,ensure_ascii=False).encode("utf-8","replace"))))
-""".replace("# Job inventory", f"OWN_HOME={OWN_HOME!r}\n" + unsaved.JOB_INVENTORY)
+""".replace("# Job inventory", f"OWN_HOME={OWN_HOME!r}\n" + tool_source() + unsaved.JOB_INVENTORY)
 
 
 def holdings(manager, row, limit_s=None):
