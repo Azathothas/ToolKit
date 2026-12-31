@@ -205,7 +205,10 @@ class LedgerIndex:
                 and skip == prior.skip
             ):
                 if analytics.segment_digest(stream, skip) == prior.proof:
-                    return replace(prior, metadata=meta, recheck=bool(recent)), False
+                    after = analytics.ledger_metadata(stream)
+                    if after[:4] != meta[:4]:
+                        raise OSError("Analytics file changed during verification")
+                    return replace(prior, metadata=after, recheck=bool(recent or after != meta)), False
                 append = False
             if append and prior.recheck and prior.proof is not None:
                 # The first read after a same-tick edit may come long after the file was closed.
@@ -255,7 +258,11 @@ class LedgerIndex:
                         raise OSError("Analytics file changed during verification")
                     recent = False
             after = analytics.ledger_metadata(stream)
-            if after != meta:
+            if digest is not None and after[:4] == meta[:4] and after != meta:
+                # NTFS can advance change time on read. Keep the parsed rows and
+                # verify their digest once under the new stamp in case a writer raced us.
+                meta, recent = after, True
+            elif after != meta:
                 # Appends beyond our original EOF belong to the next snapshot. A
                 # replacement, truncation or changed boundary invalidates this scan.
                 if not self._same_prefix(path, meta, after):

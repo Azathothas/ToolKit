@@ -251,7 +251,7 @@ def test_ordinary_turns_read_zero_bytes_of_a_verified_closed_segment(tmp_path, m
             quota_log=lambda _: None,
         )
     assert placement.worker_usage(tmp_path)["tokens"] == 524
-    assert digest.call_count <= (1 if os.name == "nt" else 0)
+    assert digest.call_count <= (2 if os.name == "nt" else 0)
     assert operations == []
 
 
@@ -294,3 +294,49 @@ def test_change_time_alone_rechecks_closed_bytes_once(tmp_path, monkeypatch):
     assert placement.worker_usage(tmp_path)["tokens"] == 31
     digest.assert_called_once()
     assert parse.call_count == 2
+
+
+def test_read_advances_closed_segment_change_time_without_reparsing(tmp_path, monkeypatch):
+    from dot_bridge import analytics, placement_history
+
+    index = placement_history.LedgerIndex(tmp_path)
+    index.ledger.state_dir.mkdir()
+    segment = index.ledger.state_dir / "analytics.000000000001.jsonl"
+    segment.write_bytes(row(time.time(), 10))
+    index.ledger.ledger_path.touch()
+    change = time.time_ns() - 10_000_000_000
+    metadata = analytics.ledger_metadata
+
+    def observed(handle):
+        meta = metadata(handle)
+        return (*meta[:4], change) if handle.name == str(segment) else meta
+
+    digests = []
+    digest = analytics.segment_digest
+
+    def read_digest(handle, skip):
+        nonlocal change
+        result = digest(handle, skip)
+        if not digests:
+            change += 1
+        digests.append(change)
+        return result
+
+    parsed = []
+    record = placement_history._record
+
+    def read_row(file, pos, raw):
+        nonlocal change
+        change += 1
+        parsed.append(pos)
+        return record(file, pos, raw)
+
+    monkeypatch.setattr(analytics, "ledger_metadata", observed)
+    monkeypatch.setattr(analytics, "segment_digest", read_digest)
+    monkeypatch.setattr(placement_history, "_record", read_row)
+    index.refresh(False)
+    assert index.cursors[segment].metadata[4] == change
+    for _ in range(12):
+        index.refresh(False)
+    assert parsed == [0]
+    assert len(digests) == 2
