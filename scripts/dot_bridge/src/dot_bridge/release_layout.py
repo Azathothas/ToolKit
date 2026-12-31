@@ -237,7 +237,12 @@ def forward(name):
             # An older updater treats the base version number as proof it is the published tag.
             # Keep the base updater for that pin, including a repeat after it selected the real release.
             base_tag = f"dot-bridge-v{__version__}"
-            if (options.to or selected(versions)) == base_tag and build_commit():
+            if os.name == "nt" and active and number(active) <= number(base_tag):
+                from .upgrade_install import publishing_build
+
+                if publishing_build(root) == root:
+                    return  # A pinned updater may reject the mixed public receipt or omit its preview.
+            if (options.to or active) == base_tag and build_commit():
                 return
     if os.name == "posix" and "doctor" in args and not has_module(versions, "posix_install.py"):
         from .posix_install import staging_advice

@@ -1455,7 +1455,7 @@ def release_install(known, *, skill=False, profile=False):
         "Close the listed programs. Then run the installer again to retry cleanup.\n\n"
         "When install.ps1 reports `publication_deferred`, a launcher is in use. "
         "Preview waiting launchers and their holders with `dot_bridge update --dry-run`. "
-        "Use `dot_bridge update` while clients stay open. "
+        "Use `dot_bridge update` while clients and gateways stay running. "
         "To roll back, use `dot_bridge update --to TAG`. "
         "Launchers forward immediately and finish replacement automatically when free. "
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"

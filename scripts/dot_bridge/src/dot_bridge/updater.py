@@ -1277,20 +1277,24 @@ def blocking_owners(root):
         return []
 
 
-def publication_preview(root, bins, tag, *, install):
-    from .upgrade_install import holders, owner_counts
-
+def pending_launchers(root):
     stage = replacement_stage(root)
     try:
         record = json.loads(read_shared_bytes(stage / "pending.json"))
         plan = json.loads(read_shared_bytes(stage / "plan.json"))
         if not plan.get("finish") or not (stage / "publishing").is_file():
-            return None
+            return []
     except FileNotFoundError:
-        return None  # The helper may have just finished.
+        return []  # The helper may have just finished.
+    return sorted(NAMES.intersection(record["blocked"]))
+
+
+def publication_preview(blocked, bins, tag, *, install):
+    from .upgrade_install import holders, owner_counts
+
     launchers = {}
     details = []
-    for name in sorted(NAMES.intersection(record["blocked"])):
+    for name in blocked:
         counts = owner_counts(holders(bins / name))
         launchers[name] = counts
         programs = ", ".join(f"{app} ({count})" for app, count in counts.items())
@@ -1433,9 +1437,14 @@ def update_release(args, *, ask=None):
             previous_version=active or base_tag,
             mode="dry_run" if args.dry_run else "apply",
         )
-        if args.dry_run and os.name == "nt":
-            if publication := publication_preview(root, launcher.parent, tag, install=needs_install):
-                report["publication"] = publication
+        preserve_gateways = keep_gateways
+        if os.name == "nt" and (blocked := pending_launchers(root)):
+            preserve_gateways = True
+            report["gateway_policy"] = (
+                "Running gateways keep their current versions while launcher replacement is pending."
+            )
+            if args.dry_run:
+                report["publication"] = publication_preview(blocked, launcher.parent, tag, install=needs_install)
         if target and (row := old_base(base_tag, tag)):
             report["old_base"] = row
         if target and needs_first_publication(base_tag, tag):
@@ -1564,14 +1573,16 @@ def update_release(args, *, ask=None):
             if args.dry_run:
                 for home in homes:
                     row = gateways[str(home)]
-                    if keep_gateways and row["running"]:
+                    if preserve_gateways and row["running"]:
                         action = "keep_running"
-                        row["preview"] = "This gateway will keep running because you selected --keep-gateways."
+                        row["preview"] = report.get(
+                            "gateway_policy", "This gateway will keep running because you selected --keep-gateways."
+                        )
                     else:
                         action, row["preview"] = gateway_plan(home, row, tag, python)
                     if row["running"]:
                         row["update_action"] = action
-                        if row.get("owned") and not keep_gateways:
+                        if row.get("owned") and not preserve_gateways:
                             prefix = [launcher, "--codex-home", home, "gateway"]
                             row["if_idle"] = command_line([*prefix, "stop", "--if-idle", "5"])
                             row["then"] = command_line([*prefix, "start"])
@@ -1611,7 +1622,7 @@ def update_release(args, *, ask=None):
                     verify(preview / "bin" / launcher.name, tag)
                     candidate_python = python_for(preview / "tools/dot-bridge")
                 gateways = preflight(candidate_python)
-                if keep_gateways:
+                if preserve_gateways:
                     report_older(gateways, candidate_python)
             report["verify"] = ["installed launcher version", "PATH version", "managed client hashes", "gateway health"]
             summarize()
@@ -1677,7 +1688,7 @@ def update_release(args, *, ask=None):
                 verify(on_path, tag)
                 report["path_version"] = TAG.fullmatch(tag)[1]
                 report["profiles"] = clients(candidate_python, homes, launcher, args, apply=True)
-                if keep_gateways:
+                if preserve_gateways:
                     report["gateways"] = {str(h): gateway_info(h, launcher) for h in homes}
                     report_older(report["gateways"], candidate_python)
                 else:

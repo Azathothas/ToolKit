@@ -110,11 +110,115 @@ def test_preview_reports_live_holders_and_selection(pending, monkeypatch):
     rows = '"ProcessId","ParentProcessId","Name"\n"21","42","dot_bridge.exe"\n"22","42","dot_bridge.exe"\n"42","0","editor.exe"'
     monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: subprocess.CompletedProcess([], 0, rows))
     before = {p: p.read_bytes() for p in stage.iterdir() if p.is_file()}
-    report = updater.publication_preview(prefix, bins, "dot-bridge-v0.2.5", install=True)
+    report = updater.publication_preview(updater.pending_launchers(prefix), bins, "dot-bridge-v0.2.5", install=True)
     assert report["launchers"] == {"dot_bridge.exe": {"editor.exe": 2}}
     assert "dot-bridge-v0.2.5" in report["message"] and "editor.exe (2)" in report["message"]
     assert "install" in report["message"].lower() and "select" in report["message"].lower()
     assert before == {p: p.read_bytes() for p in before}
+
+
+def test_running_base_follows_the_pending_selection_for_a_rollback(pending):
+    from dot_bridge.release_layout import newest_build, VERSIONS, selected
+    from dot_bridge.updater import point
+
+    root, _, _, stage, _, _ = pending
+    name = json.loads((stage / "plan.json").read_bytes())["new"]
+    base = bootstrap.generation(root, name) / "tools/dot-bridge"
+    versions = base / VERSIONS
+    versions.mkdir()
+    for tag in ("dot-bridge-v0.2.5", "dot-bridge-v0.2.2"):
+        (versions / tag).mkdir()
+        point(versions, tag)
+        assert selected(newest_build(root) / VERSIONS) == tag
+        assert newest_build(base) == base
+
+
+def test_preview_update_and_rollback_keep_one_publication(pending, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from dot_bridge import distribution, release_layout, updater
+
+    root, bins, _, stage, held, install_candidate = pending
+    with pytest.raises(bootstrap.PublicationDeferred):
+        bootstrap.replace(
+            root,
+            bins,
+            lambda p, b: install_candidate(p, b, "0.2.5"),
+            lambda p, b: bootstrap.install_guard(p, root, bins),
+            finish=True,
+        )
+    name = json.loads((stage / "plan.json").read_bytes())["new"]
+    base = bootstrap.generation(root, name) / "tools/dot-bridge"
+    home = root.parents[1]
+    versions = base / release_layout.VERSIONS
+    launcher = bins / "dot_bridge.exe"
+    windows = SimpleNamespace(**(vars(os) | {"name": "nt"}))
+    for module in (distribution, release_layout, updater):
+        monkeypatch.setattr(module, "os", windows)
+    monkeypatch.setattr(sys, "prefix", str(base))
+    monkeypatch.setattr(distribution.sysconfig, "get_path", lambda key: str(base / "Scripts"))
+    monkeypatch.setattr(distribution, "build_commit", lambda: None)
+    monkeypatch.setattr(updater, "__version__", "0.2.5")
+    monkeypatch.setattr(updater, "release", lambda pin: pin or "dot-bridge-v0.2.6")
+    monkeypatch.setattr(updater, "find_uv", lambda: "uv")
+    monkeypatch.setattr(updater, "path_launcher", lambda: launcher)
+    monkeypatch.setattr(updater, "resolve_profile", lambda **kw: SimpleNamespace(codex_home=home, discovered=[]))
+    monkeypatch.setattr(updater, "clients", lambda *a, **kw: {})
+    monkeypatch.setattr(updater, "public_writer", lambda *_: nullcontext())
+    monkeypatch.setattr(updater, "writer", lambda *_: nullcontext())
+    monkeypatch.setattr(updater, "check_windows_target", lambda _: None)
+    monkeypatch.setattr(bootstrap, "holders", lambda _: [])
+
+    from dot_bridge import gateway
+
+    running = dict(
+        running=True, owned=True, healthy=True, running_version="0.2.2", in_flight=0, idle_seconds=60, port=18001
+    )
+    monkeypatch.setattr(updater, "gateway_info", lambda *_: running.copy())
+    monkeypatch.setattr(gateway, "_saved_settings", lambda _: {"port": running["port"]})
+    monkeypatch.setattr(gateway, "_wired", lambda *_: True)
+    monkeypatch.setattr(updater, "maintenance", lambda *_a, **_kw: pytest.fail("attempted a gateway restart"))
+
+    def install(folder, command):
+        (folder / "bin").mkdir(parents=True)
+        (folder / "bin" / launcher.name).write_text(folder.name)
+        (folder / "lease").touch()
+
+    def version(path, *args):
+        if path == launcher:
+            prefix = bootstrap.publishing_build(root) or bootstrap.current(root)[1]
+            tag = (
+                release_layout.selected(prefix / release_layout.VERSIONS)
+                or (prefix / "Scripts" / launcher.name).read_text()
+            )
+        else:
+            tag = path.read_text()
+        return {"version": tag.removeprefix("dot-bridge-v")}
+
+    monkeypatch.setattr(updater, "install_version", install)
+    monkeypatch.setattr(updater, "launcher_info", version)
+    args = SimpleNamespace(
+        to=None, profile=None, cg_config=None, codex_home=home, force=False, unattended=False, dry_run=True
+    )
+    report = updater.update_release(args)
+    assert "error" not in report, report.get("error")
+    assert report["publication"]["launchers"] == {"dot_bridge.exe": {}}
+    gateway_preview = report["gateways"][str(home)]
+    assert gateway_preview["update_action"] == "keep_running"
+    assert "launcher" in gateway_preview["preview"] and "if_idle" not in gateway_preview
+    assert not versions.exists()
+    args.dry_run = False
+    for pin, expected in ((None, "0.2.6"), ("dot-bridge-v0.2.2", "0.2.2"), ("dot-bridge-v0.2.5", "0.2.5")):
+        args.to = pin
+        report = updater.update_release(args)
+        assert "error" not in report, report.get("error")
+        assert report["path_version"] == expected
+        assert report["gateways"][str(home)] == running
+        assert json.loads((stage / "plan.json").read_bytes())["new"] == name
+        assert (bins / launcher.name).read_text() == "original"
+    held.clear()
+    bootstrap.resume_publication(root, bins, name)
+    assert not stage.exists() and bootstrap.current(root)[1] == base
 
 
 def test_public_dispatch_reads_selection_after_recovery(pending, monkeypatch):
@@ -139,6 +243,27 @@ def test_public_dispatch_reads_selection_after_recovery(pending, monkeypatch):
     bootstrap.publication_guard(root, bins)
     assert entry.run() == 0
     assert calls == [[folder / "tools/dot-bridge/Scripts/dot_bridge.exe", "mcp"]]
+
+
+def test_pin_keeps_the_publication_aware_updater(pending, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    import dot_bridge
+    from dot_bridge import release_layout
+
+    root, bins, _, stage, _, _ = pending
+    base = bootstrap.generation(root, json.loads((stage / "plan.json").read_bytes())["new"]) / "tools/dot-bridge"
+    target = base / release_layout.VERSIONS / "dot-bridge-v0.2.4"
+    target.mkdir(parents=True)
+    (target.parent / "current").write_text(target.name)
+    (target / "lease").touch()
+    monkeypatch.setattr(dot_bridge, "__version__", "0.2.5")
+    monkeypatch.setattr(release_layout, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(release_layout, "has_module", lambda *_: True)
+    monkeypatch.setattr(sys, "prefix", str(base))
+    monkeypatch.setattr(sys, "argv", [str(bins / "dot_bridge.exe"), "update", "--dry-run"])
+    monkeypatch.setattr(subprocess, "call", lambda *_: pytest.fail("delegated preview to the pinned updater"))
+    release_layout.forward("dot_bridge")
 
 
 def test_verified_publication_takes_over_a_queued_first_installation(pending, monkeypatch):
