@@ -8826,3 +8826,63 @@ pytest of the seven files on Linux: exit 0. TOTAL first pass: tests=368 passed=3
 - MEASURED with the full suite on Linux: 50bb12ea: 22,255 passed, 256 skipped and none failed, under umask 022 and under 077. ShellCheck and the Go tests passed in the proof.
 - MEASURED with the full suite on Windows: 50bb12ea: 20,134 passed, 2,065 skipped and none failed, and 23 of 25 rules passed there. The other two rules, go and shellcheck, passed in the proof.
 - Not tried live: compute clone, which stays closed. A real update over an open launcher on a user PC before publication. A second route of a group login over a public relay.
+
+## TOOL-116. Repair what testers of 0.2.4 found
+
+**Source** Testers of the published 0.2.4.
+**Category** tooling, **Priority** P1, **Effort** XL, **Status** open
+
+---
+
+## Problem
+
+Testers found faults in `dot-bridge-v0.2.4` after its release. A user can lose files, pay for a second machine or be stopped at install. The release page names the faults with a way out.
+
+Issues: #199, #200, #201, #202, #203, #204, #205, #206, #207, #208 and the collective #209. Some lines of #209 have older issues: #121, #160, #162, #178, #183 and #186.
+
+Two faults came in later. #210: on Windows the lease timer restarts without end while an app holds the launcher, which can lose work. A line of #209: `doctor` reports a healthy gateway in use as a fault.
+
+## Premise
+
+Each fault was read in the source or seen by a tester. Some were not reproduced again, and their issues say so. 0.2.3 is withdrawn. The public installs of 0.2.4 passed on Linux and Windows on 2026-12-31.
+
+## Approach
+
+Join the unreleased branches and repair what they leave open. They are local branches of the operator's checkout.
+
+- `s-z-limit25c`: fallback through Git at the release rate limit, and checks of the downloaded commit. Not finished.
+- `s-z-defer25`: update, preview and rollback beside a held launcher.
+- `s-z-endold24`: `--end-old` compares with the verified handover.
+- `s-z-small24`: copies onto nearly full disks, and ledger sync failures are reported.
+- `s-z-slash24`: portable ProxyCommand paths for Windows SSH clients.
+- `s-z-relay24`: both sides wait after a relay wake. Needs a new relay deployment.
+- `s-z-relay23`: the relay protocol guide and tests of its wire examples.
+- `s-z-three23`: shared SSH logins end before a profile moves.
+- `s-z-private24`: private profile folders and files from the first write.
+- `s-z-tight24a`: tests that depended on the wall clock.
+- `s-z-tight24b`: gateway start and profile choice under load, and timing tests. It starts at the 0.2.3 base.
+- `s-z-skips23`: test changes, not finished.
+- `s-y-empty23`: JSON errors from the gateway and the relay.
+- `s-j-all24b`: a join of several repairs above. Its first tool list was slower, and that needs a cause first.
+- `s-z-real24`: a test that checks published download addresses.
+
+## Consumers
+
+Everybody who installs or updates the bridge. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Before a release, with the full commit number that will be tagged:
+
+```powershell
+gh workflow run dot-bridge-public-install.yml -f tag=COMMIT
+```
+
+From `scripts/dot_bridge`, with `tests/test_real_addresses.py` of branch `s-z-real24`:
+
+```powershell
+$env:DOT_BRIDGE_REAL_ADDRESSES = '1'
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_real_addresses.py
+```
+
+Run the rules and the new tests before the whole runs. Require success from the workflow and exit zero from every command.

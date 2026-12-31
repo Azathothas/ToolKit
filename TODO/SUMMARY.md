@@ -2,11 +2,11 @@
 
 [PROGRESS.md](PROGRESS.md) carries the work order.
 
-## 2026-12-31 Bridge 0.2.4 stamp
+## 2026-12-31 Records after the release of 0.2.4
 
 | Area | Result | Evidence |
 | --- | --- | --- |
-| Checkout | 0.2.4: an installer that finds its release | TOOL-115 |
-| Records | total 361  open 22  blocked 0  done 339 | INDEX.md |
-| Documentation | 180 commands, 1546 examples | Package documentation check |
-| Tests | Full suite passed on Linux and Windows | TOOL-115 |
+| Release | 0.2.4 published, 0.2.3 withdrawn | Release page |
+| Faults | Known faults on the release page, issues #199 to #209 and #210 | TOOL-116 |
+| Records | total 362  open 23  blocked 0  done 339 | INDEX.md |
+| Program and tests | No change, no suite run | Git log |
