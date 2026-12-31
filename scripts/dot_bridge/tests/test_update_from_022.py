@@ -81,7 +81,12 @@ def pc(tmp_path_factory, request):
         DOT_BRIDGE_BASE_URL="http://127.0.0.1:1",
         DOT_BRIDGE_ASB_URL="http://127.0.0.1:1",
     )
+    profile = getattr(request, "param", None)
+    missing_appdata = profile == "legacy-missing-appdata"
     Path(env["CODEX_HOME"]).mkdir()
+    if not missing_appdata:
+        for name in ("LOCALAPPDATA", "APPDATA"):
+            Path(env[name]).mkdir()
 
     def run(*args, expected=0, stdin="", extra=None):
         done = subprocess.run(
@@ -100,7 +105,7 @@ def pc(tmp_path_factory, request):
             )
         return done
 
-    legacy = getattr(request, "param", None) == "legacy"
+    legacy = profile in ("legacy", "legacy-missing-appdata")
     origin = os.environ.get("DOT_BRIDGE_TEST_ORIGIN_WHEEL")
     if legacy and not origin:
         pytest.skip("requires the 0.1.15 wheel to create the original installation")
@@ -119,6 +124,7 @@ def pc(tmp_path_factory, request):
         run=run,
         root=root,
         launcher=launcher,
+        missing_appdata=missing_appdata,
         env=env,
         home=home,
         tmp=tmp_path,
@@ -247,10 +253,17 @@ def test_installed_upgrade_preserves_released_home(pc):
     pc.run(python, "-IB", FIXTURES / "managed_conversation.py", "resume", home)
 
 
-@pytest.mark.parametrize("pc", ["legacy"], indirect=True)
+@pytest.mark.parametrize("pc", ["legacy", "legacy-missing-appdata"], indirect=True)
 def test_installation_started_at_0115(pc):
     cli = pc.launcher
-    report = json.loads(pc.run(cli, "update", "--to", TAG, "--json").stdout)
+    for name in ("LOCALAPPDATA", "APPDATA"):
+        assert Path(pc.env[name]).is_dir() == (not pc.missing_appdata)
+    # 0.2.2 publishes the selected release before trying to replace the first installation.
+    expected = 13 if pc.missing_appdata and os.name == "nt" else 0
+    report = json.loads(pc.run(cli, "update", "--to", TAG, "--json", expected=expected).stdout)
+    if expected == 13:
+        assert report["first_installation"]["status"] == "manual" and report["retry"]
+        assert "WinError 2" in report["error"] and Path(pc.env["LOCALAPPDATA"]).name in report["error"]
     assert report["previous_version"] == "dot-bridge-v0.2.2" and report["path_version"] == "0.2.3"
     assert json.loads(pc.run(cli, "version", "--json").stdout)["version"] == "0.2.3"
     settings = json.loads((Path(pc.env["CODEX_HOME"]) / ".dot_bridge/gateway-settings.json").read_bytes())

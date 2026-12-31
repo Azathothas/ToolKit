@@ -94,7 +94,7 @@ try {
     Set-RehearsalEnvironment 'DOT_BRIDGE_TEST_PREVIOUS_PROJECT' (Join-Path $work '0.2.2/scripts/dot_bridge')
     Set-RehearsalEnvironment 'UV_CONFIG_FILE' (Join-Path $work 'uv-test.toml')
     $results[1] = 'ok (checked forward target 0.2.3, rollback excluded by scope)'
-    $results[0] = Invoke-RehearsalFile 'upgrade' 'test_update_from_022.py' 2
+    $results[0] = Invoke-RehearsalFile 'upgrade' 'test_update_from_022.py' 3
     if ($windows) {
         # The Windows run injects ENOSPC. The private tmpfs and POSIX lease links are Linux checks.
         $results[2] = Invoke-RehearsalFile 'recovery' 'test_update_interruptions_022.py' 12 @('-k', 'not full_selection_filesystem')
