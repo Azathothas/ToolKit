@@ -54,10 +54,18 @@ def test_proxy_supervision(tmp_path, monkeypatch, capsys, outcome):
         return 0 if outcome == "child" else None
 
     forward.poll.side_effect = poll
+    # Both children write to inherited terminal handles when a person starts the wrapper.
+    import ctypes
+    from dot_bridge import windows_console
+
+    monkeypatch.setitem(windows_console.BACKGROUND, "creationflags", 0x08000000)
+    kernel = SimpleNamespace(GetConsoleCP=lambda: 65001)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel), raising=False)
     spawn = Mock(side_effect=[listener, forward])
     monkeypatch.setattr(exec_wrapper.subprocess, "Popen", spawn)
     rc = exec_wrapper.run_exec_wrapper(["exec-server", "--remote", "offline"], log_dir=tmp_path)
     assert spawn.call_count == 2
+    assert all(not call.kwargs.get("creationflags", 0) & 0x08000000 for call in spawn.call_args_list)
     assert (rc != 0) == failed
     assert proxy.stopped.is_set()
     error = capsys.readouterr().err

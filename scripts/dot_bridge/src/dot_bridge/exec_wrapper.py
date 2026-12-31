@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .windows_console import BACKGROUND, terminal_options
+from .windows_console import terminal_options
 from .errors import ValidationError, redact_text
 from .exec_proxy import ExecWsProxy, short_hash
 from .exec_recorder import ExecPolicyGuard, default_exec_log_dir
@@ -369,7 +369,7 @@ def run_exec_wrapper(
             stdout=subprocess.PIPE,
             stderr=sys.stderr,
             **popen_extra,
-            **BACKGROUND,
+            **terminal_options(),
         )
         job.assign(listen_proc)
         assert listen_proc.stdout is not None
@@ -393,7 +393,7 @@ def run_exec_wrapper(
             stdout=sys.stdout,
             stderr=sys.stderr,
             **popen_extra,
-            **BACKGROUND,
+            **terminal_options(),
         )
         job.assign(forward_proc)
 
