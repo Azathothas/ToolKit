@@ -1241,13 +1241,23 @@ def test_full_client_cannot_monopolize_share_rechecks(monkeypatch):
 def test_held_machine_stream_announces_the_known_reset(h, clock, monkeypatch):
     from threading import Event
 
-    announced = Event()
+    announced, updated = Event(), Event()
+    script = h.asb.script
+
+    def probe(thread, turn, text):
+        if str(text).startswith("Synthetic probe"):
+            assert updated.wait(10)
+        return script(thread, turn, text)
+
+    monkeypatch.setattr(h.asb, "script", probe)
     handler = h.server.RequestHandlerClass
     write = handler._write_frame
 
     def frame(self, raw):
         write(self, raw)
         if raw.startswith(b": dot-bridge limit "):
+            if announced.is_set():
+                updated.set()
             announced.set()
 
     monkeypatch.setattr(handler, "_write_frame", frame)
@@ -1260,9 +1270,13 @@ def test_held_machine_stream_announces_the_known_reset(h, clock, monkeypatch):
         clock.return_value = START + 1801
         body = reply.result(15).text
     prefix = ": dot-bridge limit "
-    [notice] = [json.loads(line[len(prefix) :]) for line in body.splitlines() if line.startswith(prefix)]
-    assert notice["code"] == "dot_worker_limit" and notice["reset_in_s"] == 1800
-    assert notice["reset_at"] == "2026-12-25T12:30:00+00:00"
+    first, recheck = [json.loads(line[len(prefix) :]) for line in body.splitlines() if line.startswith(prefix)]
+    assert first["code"] == recheck["code"] == "dot_worker_limit"
+    assert first["retry_at"] == first["reset_at"] == recheck["reset_at"] == "2026-12-25T12:30:00+00:00"
+    assert (first["reset_in_s"], recheck["reset_in_s"]) == (1800, 0)
+    assert datetime.fromisoformat(recheck["retry_at"]).timestamp() == clock() + dot_limits.PROBE_SECONDS
+    assert recheck["retry_in_s"] == dot_limits.PROBE_SECONDS
+    assert sse_events(body)[-1]["type"] == "response.completed"
 
 
 def test_held_error_keeps_a_service_reset_when_local_evidence_has_none(h, monkeypatch):
